@@ -24,6 +24,46 @@ function defaultDbPath(): string {
 }
 
 /**
+ * The owner's removal mark of the Google mailbox as read: set, not set, or not readable (a busy or
+ * unreadable database).
+ */
+export type GoogleMailboxMark = 'removed' | 'kept' | 'unknown';
+
+/** The `inbox_settings` key of the owner's removal of the Google mailbox. */
+export const GOOGLE_MAILBOX_REMOVED_KEY = 'google.mailbox_removed';
+
+/**
+ * Read the removal mark from a mail-state connection. Also used on a read-only connection by the
+ * migration export, so a database that has no `inbox_settings` table yet reads as not removed.
+ * Any other failure (a busy or unreadable database) throws: the caller decides what an unknown
+ * mark means.
+ */
+export function readGoogleMailboxRemoved(db: Database.Database): boolean {
+  let row: { value: string } | undefined;
+  try {
+    row = db
+      .prepare<[string], { value: string }>('SELECT value FROM inbox_settings WHERE key = ?')
+      .get(GOOGLE_MAILBOX_REMOVED_KEY);
+  } catch (err: unknown) {
+    if (err instanceof Error && /^no such table: inbox_settings$/.test(err.message)) return false;
+    throw err;
+  }
+  return row?.value === 'true';
+}
+
+/** Set or clear the removal mark. Cleared means the key is absent, not stored as false. */
+export function writeGoogleMailboxRemoved(db: Database.Database, removed: boolean): void {
+  if (removed) {
+    db.prepare<[string, string, number], unknown>(
+      `INSERT INTO inbox_settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(GOOGLE_MAILBOX_REMOVED_KEY, 'true', Date.now());
+  } else {
+    db.prepare<[string], unknown>('DELETE FROM inbox_settings WHERE key = ?').run(GOOGLE_MAILBOX_REMOVED_KEY);
+  }
+}
+
+/**
  * Reserved id prefixes that must not appear in `mail_accounts.id`. The
  * inbox tables (v9+) treat the same string as a polymorphic discriminator
  * (channel detection in `inbox/watcher-hook.ts`), so a mail account with
@@ -32,7 +72,20 @@ function defaultDbPath(): string {
  */
 const RESERVED_ACCOUNT_PREFIXES: ReadonlyArray<string> = [];
 
-const MIGRATIONS: string[] = [
+/** A migration: SQL run as one script, or a step that reads the schema before it changes it. */
+type Migration = string | ((db: Database.Database) => void);
+
+/** v23's table and index, kept in one place: v25 creates them too where v23 never ran (see v25).
+ *  The text is the one v23 has always written, so `sqlite_master` reads the same either way. */
+const OWNER_KNOWN_DDL = `CREATE TABLE IF NOT EXISTS mail_sent_owner_known (
+     sent_id TEXT NOT NULL,
+     tenant_id TEXT NOT NULL,
+     address TEXT NOT NULL,
+     PRIMARY KEY (sent_id, address)
+   );
+   CREATE INDEX IF NOT EXISTS idx_mail_sent_owner_known_address ON mail_sent_owner_known(tenant_id, address);`;
+
+const MIGRATIONS: Migration[] = [
   // v1: Initial schema — Message-ID dedup table
   `CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY);
    INSERT OR IGNORE INTO schema_version (version) VALUES (1);
@@ -625,6 +678,76 @@ const MIGRATIONS: string[] = [
    INSERT OR IGNORE INTO schema_version (version) VALUES (22);
    ALTER TABLE mail_sent_log ADD COLUMN origin_owner_known INTEGER NOT NULL DEFAULT 0;
    COMMIT;`,
+
+  // v23: the recipients of the sends flagged in v22, one normalized address per row, so the
+  // check before a send (`isOwnerKnownRecipient`) is one indexed probe instead of a scan of the
+  // whole log. Written with the log row by `recordSentMail`, only for a flagged send. No
+  // backfill: nothing set the flag before this version was written, and an address missing
+  // here only reads as not known.
+  `BEGIN;
+   INSERT OR IGNORE INTO schema_version (version) VALUES (23);
+   ${OWNER_KNOWN_DDL}
+   COMMIT;`,
+
+  // v24: the rule that named an item but was not applied: its id, its name as it was then, and
+  // why (one of the reasons the CHECK below lists). Written with the item, as the bucket is, and
+  // never by a later write: an item is classified once. Deleting the rule clears the id and keeps
+  // name and reason. Rows from before carry NULL, which reads as "no rule withheld"; nothing is
+  // backfilled, as no released version withheld a rule. One transaction, as v17.
+  `BEGIN;
+   INSERT OR IGNORE INTO schema_version (version) VALUES (24);
+   ALTER TABLE inbox_items ADD COLUMN rule_withheld_id TEXT;
+   ALTER TABLE inbox_items ADD COLUMN rule_withheld_name TEXT;
+   ALTER TABLE inbox_items ADD COLUMN rule_withheld_reason TEXT
+     CHECK (rule_withheld_reason IS NULL OR rule_withheld_reason IN
+       ('rule_withheld_sensitive', 'rule_withheld_classifier', 'rule_withheld_unchecked', 'forwarded_by_person'));
+   COMMIT;`,
+
+  // v25: which prefilter rule an inbox item's mail met (`automated_sender`,
+  // `bounce`, `newsletter_domain`, `bulk_subdomain`), NULL when none did. The watcher no
+  // longer drops mail on these rules, so an automated sender's mail now costs a
+  // classifier call; this column lets that spend be counted per rule. Not shown
+  // to the user. One transaction, as v17. A build of this change once ran from a branch
+  // image that added the column as v23, so the column is added only when it is missing:
+  // such a database then opens, and its values stay. That database reads 23 and so never
+  // ran main's v23; its table and index are created here, from the same text.
+  (db) => {
+    db.transaction(() => {
+      db.prepare('INSERT OR IGNORE INTO schema_version (version) VALUES (25)').run();
+      const columns = db.prepare<[], { name: string }>('PRAGMA table_info(inbox_items)').all();
+      if (!columns.some((c) => c.name === 'prefilter_rule')) {
+        db.exec('ALTER TABLE inbox_items ADD COLUMN prefilter_rule TEXT');
+      }
+      db.exec(OWNER_KNOWN_DDL);
+    })();
+  },
+
+  // v26: what a withheld rule matched (`from`, `list_id`, `matches_description`), so an item names
+  // a fixed rule withheld because its sender was not confirmed apart from a description rule the
+  // classifier overruled: the two are shown differently. NULL on rows from before, which only a
+  // description rule withheld as `rule_withheld_classifier` or `_unchecked`. No CHECK: the kinds
+  // are read against the type's list, and an unknown one reads as NULL. Added only when missing,
+  // as v25, so the step can run twice.
+  (db) => {
+    db.transaction(() => {
+      db.prepare('INSERT OR IGNORE INTO schema_version (version) VALUES (26)').run();
+      const columns = db.prepare<[], { name: string }>('PRAGMA table_info(inbox_items)').all();
+      if (!columns.some((c) => c.name === 'rule_withheld_matcher')) {
+        db.exec('ALTER TABLE inbox_items ADD COLUMN rule_withheld_matcher TEXT');
+      }
+    })();
+  },
+
+  // v27: the recipients of a removed mailbox's sends. `deleteAccount` now removes them with the
+  // mailbox; before, they stayed after the cascade had taken the log rows they belong to, and went
+  // on into the data export. No path keeps such a row on purpose (the check before a send joins
+  // the log row, and the file is backed up whole), so every row whose log row is gone goes here.
+  // Runs again without change: a second pass finds none.
+  `BEGIN;
+   INSERT OR IGNORE INTO schema_version (version) VALUES (27);
+   DELETE FROM mail_sent_owner_known
+     WHERE NOT EXISTS (SELECT 1 FROM mail_sent_log l WHERE l.id = mail_sent_owner_known.sent_id);
+   COMMIT;`,
 ];
 
 export interface MailStateDbOptions {
@@ -1192,7 +1315,9 @@ export class MailStateDb {
    * application invariant we enforce here. Dedup state (processed_mail_messages,
    * mail_followups) is left intact — caller decides whether to forget it.
    * Rows that still carry an FK onto mail_accounts go through its ON DELETE
-   * CASCADE, the Graph delta cursors (`mail_delta_cursors`) among them.
+   * CASCADE, the Graph delta cursors (`mail_delta_cursors`) among them. The
+   * recipients of its owner-known sends (`mail_sent_owner_known`) have no FK
+   * and are removed here.
    */
   deleteAccount(id: string): boolean {
     const txn = this.db.transaction(() => {
@@ -1201,6 +1326,11 @@ export class MailStateDb {
       // ON DELETE CASCADE) cleans up audits and drafts automatically.
       this.db.prepare('DELETE FROM inbox_items WHERE account_id = ?').run(id);
       this.db.prepare('DELETE FROM inbox_rules WHERE account_id = ?').run(id);
+      // The recipients of this mailbox's sends hang off its log rows by id only, with no key the
+      // cascade follows: removed here, while those log rows still name the mailbox.
+      this.db.prepare(
+        'DELETE FROM mail_sent_owner_known WHERE sent_id IN (SELECT id FROM mail_sent_log WHERE account_id = ?)',
+      ).run(id);
       const result = this.db.prepare('DELETE FROM mail_accounts WHERE id = ?').run(id) as { changes: number };
       return result.changes > 0;
     });
@@ -1273,8 +1403,16 @@ export class MailStateDb {
     const drop = this.db.prepare('DELETE FROM mail_deferred WHERE account_id = ? AND message_id = ?');
     for (const row of rows) {
       try {
-        const env = JSON.parse(row.envelope) as MailEnvelope & { date: string };
-        out.push({ ...env, uid: stableUid ? env.uid : 0, date: new Date(env.date) });
+        const env = JSON.parse(row.envelope) as Omit<MailEnvelope, 'date' | 'arrivedAt'> & { date: string; arrivedAt?: string | undefined };
+        const { arrivedAt, ...rest } = env;
+        const arrived = typeof arrivedAt === 'string' ? new Date(arrivedAt) : undefined;
+        out.push({
+          ...rest,
+          uid: stableUid ? env.uid : 0,
+          date: new Date(env.date),
+          // Kept as text; one that no longer reads as a date leaves the mail without an arrival.
+          ...(arrived !== undefined && Number.isFinite(arrived.getTime()) ? { arrivedAt: arrived } : {}),
+        });
       } catch {
         drop.run(accountId, row.message_id);
       }
@@ -1411,33 +1549,47 @@ export class MailStateDb {
    */
   recordSentMail(input: SentMailLogInput): string {
     const id = randomUUID().slice(0, 12);
-    this.db
-      .prepare<[
-        string, string, string, string, string | null,
-        string, string | null, string | null,
-        string, number, number, string | null, number,
-      ], unknown>(
-        `INSERT INTO mail_sent_log (
-           id, tenant_id, account_id, message_id, in_reply_to,
-           to_json, cc_json, bcc_json,
-           subject, body_chars, sent_at, followup_id, origin_owner_known
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        input.tenantId ?? 'default',
-        input.accountId,
-        input.messageId,
-        input.inReplyTo ?? null,
-        JSON.stringify(input.to),
-        input.cc && input.cc.length > 0 ? JSON.stringify(input.cc) : null,
-        input.bcc && input.bcc.length > 0 ? JSON.stringify(input.bcc) : null,
-        input.subject,
-        input.bodyChars,
-        (input.sentAt ?? new Date()).getTime(),
-        input.followupId ?? null,
-        input.originOwnerKnown === true ? 1 : 0,
-      );
+    // The log row and its owner-known recipients in one transaction: a recipient is never
+    // counted for a send the log does not hold.
+    this.db.transaction(() => {
+      this.db
+        .prepare<[
+          string, string, string, string, string | null,
+          string, string | null, string | null,
+          string, number, number, string | null, number,
+        ], unknown>(
+          `INSERT INTO mail_sent_log (
+             id, tenant_id, account_id, message_id, in_reply_to,
+             to_json, cc_json, bcc_json,
+             subject, body_chars, sent_at, followup_id, origin_owner_known
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.tenantId ?? 'default',
+          input.accountId,
+          input.messageId,
+          input.inReplyTo ?? null,
+          JSON.stringify(input.to),
+          input.cc && input.cc.length > 0 ? JSON.stringify(input.cc) : null,
+          input.bcc && input.bcc.length > 0 ? JSON.stringify(input.bcc) : null,
+          input.subject,
+          input.bodyChars,
+          (input.sentAt ?? new Date()).getTime(),
+          input.followupId ?? null,
+          input.originOwnerKnown === true ? 1 : 0,
+        );
+      if (input.originOwnerKnown === true) {
+        const tenantId = input.tenantId ?? 'default';
+        const insert = this.db.prepare<[string, string, string], unknown>(
+          'INSERT OR IGNORE INTO mail_sent_owner_known (sent_id, tenant_id, address) VALUES (?, ?, ?)',
+        );
+        for (const entry of [...input.to, ...(input.cc ?? []), ...(input.bcc ?? [])]) {
+          const address = normalizeMailTarget(entry.address)?.value;
+          if (address !== undefined) insert.run(id, tenantId, address);
+        }
+      }
+    })();
     return id;
   }
 
@@ -1451,25 +1603,17 @@ export class MailStateDb {
   isOwnerKnownRecipient(address: string, opts: { tenantId?: string | undefined } = {}): boolean {
     const wanted = normalizeMailTarget(address)?.value;
     if (wanted === undefined) return false;
-    const rows = this.db
-      .prepare<[string], { to_json: string; cc_json: string | null; bcc_json: string | null }>(
-        `SELECT to_json, cc_json, bcc_json FROM mail_sent_log
-         WHERE tenant_id = ? AND origin_owner_known = 1`,
+    // One indexed probe on the normalized recipients of flagged sends (v23), joined to the log
+    // row so a recipient whose send is gone, or no longer flagged, does not count.
+    const row = this.db
+      .prepare<[string, string], { hit: number }>(
+        `SELECT 1 AS hit FROM mail_sent_owner_known r
+         JOIN mail_sent_log l ON l.id = r.sent_id
+         WHERE r.tenant_id = ? AND r.address = ? AND l.origin_owner_known = 1
+         LIMIT 1`,
       )
-      .iterate(opts.tenantId ?? 'default');
-    for (const row of rows) {
-      for (const json of [row.to_json, row.cc_json, row.bcc_json]) {
-        if (json === null) continue;
-        let list: unknown;
-        try { list = JSON.parse(json); } catch { continue; }
-        if (!Array.isArray(list)) continue;
-        for (const entry of list) {
-          const addr = (entry as { address?: unknown } | null)?.address;
-          if (typeof addr === 'string' && normalizeMailTarget(addr)?.value === wanted) return true;
-        }
-      }
-    }
-    return false;
+      .get(opts.tenantId ?? 'default', wanted);
+    return row !== undefined;
   }
 
   /**
@@ -1696,10 +1840,31 @@ export class MailStateDb {
     return this.db;
   }
 
+  /**
+   * Whether the owner removed the mailbox of the Google connection. While set, nothing attaches
+   * that mailbox again by itself (not a token refresh, a reload or a restart); a new consent or a
+   * disconnect clears it. One key of `inbox_settings`, so it is erased with the mail state.
+   */
+  googleMailboxMark(): GoogleMailboxMark {
+    try {
+      return readGoogleMailboxRemoved(this.db) ? 'removed' : 'kept';
+    } catch {
+      // A busy or unreadable database: the mark is not known. Each caller decides what that means;
+      // only the attach door reads it as removed (`MailContext._googleAttachAllowed`).
+      return 'unknown';
+    }
+  }
+
+  setGoogleMailboxRemoved(removed: boolean): void {
+    writeGoogleMailboxRemoved(this.db, removed);
+  }
+
   private _migrate(): void {
     const current = this._getVersion();
     for (let i = current; i < MIGRATIONS.length; i++) {
-      runMultiStatement(this.db, MIGRATIONS[i]!);
+      const migration = MIGRATIONS[i]!;
+      if (typeof migration === 'string') runMultiStatement(this.db, migration);
+      else migration(this.db);
     }
   }
 

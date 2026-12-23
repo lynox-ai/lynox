@@ -20,10 +20,10 @@
 // provider.send; the inbox-reply HTTP handler treats the explicit user
 // click as the confirmation and skips the prompt.
 
+import { mailTargets, UnknownSendTargetError, type SendTarget } from '../../core/send-target.js';
 import {
   MailError,
   isReceiveOnlyType,
-  personaFor,
   type MailAccountConfig,
   type MailAddress,
   type MailErrorCode,
@@ -88,6 +88,7 @@ export function accountLookupOnly(accounts: MailAccountLookup): MailAccountLooku
   return { getAccountConfig: (id) => accounts.getAccountConfig(id) };
 }
 import { reflowMailBody } from './body-reflow.js';
+import { hiddenCharIndexes, printCodePoint } from '../../core/hidden-chars.js';
 import type { MailProvider } from './provider.js';
 import type { SentMailLogInput } from './state.js';
 import { resolveProvider, type MailRegistry } from './tools/registry.js';
@@ -96,7 +97,8 @@ import {
   checkRecipientDedup,
   recordMailSend,
 } from './tools/rate-limit.js';
-import { pv, singleLine } from '../../core/prompt-value.js';
+import { joinPrompts, pv, singleLine } from '../../core/prompt-value.js';
+import { MAIL_DIALOG, escapeQuoted, type DialogLanguage, type MailDialog } from '../../tools/dialog-text.js';
 import type { PromptText } from '../../types/index.js';
 
 /**
@@ -410,22 +412,87 @@ export function writeSentLog(ctx: MailContext | MailAccountLookup | undefined, e
   }
 }
 
-/** Chars of the whitespace-flattened body rendered inline in the preview.
+/** Chars of the body rendered inline in the preview, counted over its lines
+ *  joined by one line feed each (`bodyLines`).
  *  4000 since 2026-08-14: at 200 the approver saw almost none of what they
  *  were approving (owner feedback: „damit der user auch sehen kann was er freigibt"),
  *  and the web preview's scroll container (max-h-64 + overflow-y-auto, which
- *  already exists for this prompt) never engaged. The flattening stays: a
- *  line break in a value is a block-level markdown opener (`\n\n<!--` would
- *  swallow the warning below), and the body on mail_reply can carry
- *  remote-authored quoted text — same rule the subject flattening pins. */
+ *  already exists for this prompt) never engaged. */
 const BODY_PREVIEW_CHARS = 4000;
 
+/** One line of the mail as the card shows it, and where in it a character that cannot be seen is
+ *  printed as its code point: the offsets at which those marks start, as the marking itself
+ *  decided them (`hiddenCharIndexes`), never read back from the text. */
+interface CardLine {
+  readonly text: string;
+  readonly hiddenAt: readonly number[];
+}
+
 /**
- * Render the body block for the confirmation preview.
+ * The body as the approver should read it: the text that goes out (`reflowMailBody`, as
+ * `sendMail` sends it), marked from the same table and over the same text as the approval list's
+ * card (`hiddenCharIndexes` over the whole body, as `visibleText` in `ApprovalCard` marks
+ * `bodyText`), so the two cards never mark the same mail differently. A character that shows
+ * nothing, reorders what is shown or breaks a line (`hidden-chars.ts`: format and control
+ * characters, the line and paragraph separators and the rest of the class) is printed as its code
+ * point, never removed: the mail goes out with it, so an approver who sees `1234⟨U+202E⟩5678` sees
+ * why the recipient reads the digits in another order. A typed `⟨` is printed the same way, so it
+ * cannot pass for a mark, but it is no hidden character.
+ *
+ * Then one entry per line (the mail's own line ends, `\r?\n`), so no entry holds a break of any
+ * kind. A carriage return left inside a line is marked too: a terminal would start the line again
+ * at it. White space shows as one space, as the web shows it anyway. An empty entry is a blank
+ * line between paragraphs; blank lines at the start and the end go, and a run of them becomes one:
+ * a run says nothing a single blank line does not, and it would only push the rest of the mail out
+ * of the card.
+ */
+function bodyLines(body: string): CardLine[] {
+  const text = reflowMailBody(body);
+  const chars = Array.from(text);
+  const hidden = new Set(hiddenCharIndexes(text));
+  const lines: CardLine[] = [];
+  let shown = '';
+  let hiddenAt: number[] = [];
+  const endLine = (): void => {
+    const lead = shown.length - shown.trimStart().length;
+    const line = { text: shown.trim(), hiddenAt: hiddenAt.map((at) => at - lead) };
+    shown = '';
+    hiddenAt = [];
+    if (line.text === '' && (lines.length === 0 || lines[lines.length - 1]!.text === '')) return;
+    lines.push(line);
+  };
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i]!;
+    if (c === '\n') { endLine(); continue; }
+    if (c === '\r' && chars[i + 1] === '\n') continue;
+    if (c === ' ' || c === '\t') {
+      if (!shown.endsWith(' ')) shown += ' ';
+      continue;
+    }
+    const mark = hidden.has(i) || c === '\r';
+    if (mark) hiddenAt.push(shown.length);
+    shown += printCodePoint(c, mark);
+  }
+  endLine();
+  while (lines.length > 0 && lines[lines.length - 1]!.text === '') lines.pop();
+  return lines;
+}
+
+/** The lines as a quote: each line a value behind the frame's own `> `, a blank line the bare `>`.
+ *  A value never holds a line break (`bodyLines`), so every line on the card that is not inside the
+ *  quote is the frame's: a line of the mail cannot pass for the card's `**From:**` or its warning,
+ *  on the web (a value is text, set apart by the quote) and in the flattened text of the CLI (every
+ *  line of the mail starts with `> `). */
+function quotedLines(lines: readonly CardLine[]): PromptText {
+  return joinPrompts(lines.map(({ text }) => (text === '' ? pv`>` : pv`> ${text}`)), '\n');
+}
+
+/**
+ * Render the body block for the confirmation preview, with the paragraphs it is sent with.
  *
  * The gate exists so a human approves the RESOLVED send rather than the
  * agent's description of it — so the preview must not silently hide most of
- * what goes on the wire. `truncate` alone appends a bare "…", which reads the
+ * what goes on the wire. A cut that only ends in a bare "…" reads the
  * same whether 20 or 40'000 chars were cut: an approver sees a plausible
  * opening line and no signal that a payload follows it. That is exactly the
  * shape a prompt-injection- or hallucination-driven send takes (the body is
@@ -433,18 +500,52 @@ const BODY_PREVIEW_CHARS = 4000;
  * for *credential*-shaped content, not for bulk data). So when the body does
  * not fit, say how large it really is and that the remainder is unseen.
  */
-export function buildBodyBlock(body: string): PromptText {
-  const flat = body.replace(/\s+/g, ' ').trim();
-  if (flat.length === 0) return pv`> _(empty body)_`;
-  if (flat.length <= BODY_PREVIEW_CHARS) return pv`> ${flat}`;
-  const shown = truncate(flat, BODY_PREVIEW_CHARS);
-  // Count from the rendered string (minus the ellipsis truncate appends) rather
-  // than re-deriving truncate's own `max - 1`: a change there would otherwise
-  // make this sentence quietly lie. Both numbers are `flat` lengths — mixing in
-  // the raw `body.length` would overstate the hidden volume for any normal
-  // multi-line mail, since collapsing only ever shortens.
-  const shownChars = shown.length - 1;
-  return pv`> ${shown}\n\n⚠ **Body is ${String(flat.length)} chars — only the first ${String(shownChars)} are shown above.**`;
+export function buildBodyBlock(body: string, language: DialogLanguage = 'en'): PromptText {
+  const said = MAIL_DIALOG[language];
+  const lines = bodyLines(body);
+  const total = lines.map(({ text }) => text).join('\n').length;
+  if (total === 0) return said.emptyBody;
+  if (total <= BODY_PREVIEW_CHARS) return withMarkedNote(lines, said);
+  // Whole lines while they fit, then the line the limit falls in, cut. Both numbers count the
+  // joined lines, so the sentence compares like with like (the raw `body.length` would count
+  // white space the card does not show).
+  const shown: CardLine[] = [];
+  let used = 0;
+  for (const line of lines) {
+    const cost = (shown.length > 0 ? 1 : 0) + line.text.length;
+    if (used + cost <= BODY_PREVIEW_CHARS) {
+      shown.push(line);
+      used += cost;
+      continue;
+    }
+    const separator = shown.length > 0 ? 1 : 0;
+    // Room for the cut part and its ellipsis. The cut never ends inside a code point mark (it
+    // would read as a broken one) or between the halves of a surrogate pair.
+    let kept = line.text.slice(0, Math.max(0, BODY_PREVIEW_CHARS - used - separator - 1));
+    const open = kept.lastIndexOf('\u27E8');
+    if (open > kept.lastIndexOf('⟩')) kept = kept.slice(0, open);
+    if (/[\uD800-\uDBFF]$/.test(kept)) kept = kept.slice(0, -1);
+    if (kept !== '') {
+      // A mark that starts in the kept part is whole in it (the back-out above).
+      shown.push({ text: `${kept}…`, hiddenAt: line.hiddenAt.filter((at) => at < kept.length) });
+      used += separator + kept.length;
+    }
+    break;
+  }
+  // A blank line the limit left last says nothing, and its line feed is no shown character.
+  while (shown.length > 0 && shown[shown.length - 1]!.text === '') {
+    shown.pop();
+    used -= 1;
+  }
+  return said.bodyCut(withMarkedNote(shown, said), String(total), String(used));
+}
+
+/** The quoted lines, and below them the note on marks when the shown lines print a character that
+ *  cannot be seen as its code point. A typed `⟨`, printed the same way, can be seen: alone it
+ *  brings up no note. */
+function withMarkedNote(lines: readonly CardLine[], said: MailDialog): PromptText {
+  const quoted = quotedLines(lines);
+  return lines.some((line) => line.hiddenAt.length > 0) ? pv`${quoted}\n\n${said.markedNote}` : quoted;
 }
 
 // Two mechanisms, and they cover DIFFERENT surfaces — this is the rule, not a
@@ -466,10 +567,11 @@ export function buildBodyBlock(body: string): PromptText {
 /**
  * Render an address list for a preview: one line, each address flattened.
  *
- * `mail_send` gets its recipients from `parseAddressList`, which already drops
- * any segment containing CR/LF. `mail_reply` does NOT: its default recipient is
- * `original.envelope.replyTo[0] ?? original.envelope.from[0]` and its Cc comes
- * from `original.envelope.to`/`.cc` — parsed IMAP values that never pass
+ * `mail_send`, and `mail_reply`'s `to`/`cc` overrides, get their recipients from
+ * `parseAddressList`, which already drops any segment containing CR/LF.
+ * `mail_reply`'s default recipient does NOT: it is
+ * `original.envelope.replyTo[0] ?? original.envelope.from[0]`, and reply_all's Cc
+ * comes from `original.envelope.to`/`.cc` — parsed IMAP values that never pass
  * through `parseAddress`. The guarantee is therefore not uniform across
  * callers, so the preview does not depend on it.
  */
@@ -489,39 +591,39 @@ export async function resolveSendingAddress(provider: MailProvider): Promise<str
 const PREVIEW_VALUE_MAX = 120;
 
 /**
- * A free-text value inside the sending line, as one quoted string: collapsed to one line,
- * capped at {@link PREVIEW_VALUE_MAX} characters, the double quotes U+201C–U+201F and the
- * full-width U+FF02 folded to `"`, then JSON-quoted so every `"` and `\` in it is escaped.
- * Without the quotes an id such as `x) — sends as boss@corp.ch (y` closed the parenthesis and
- * wrote a second sender phrase onto the line; a `”` the JSON escape leaves alone read the same
- * way to a human. Other quote-like characters (« », ❝ ❞, 〝 〞) are NOT folded — the address
- * stays first whatever follows it. Every account id
- * and display name on the From/Account line goes through here — the reply preview's
- * read-via note included.
+ * A free-text value in the sending line, as it stands between the marks of the question's
+ * language: collapsed to one line, capped at {@link PREVIEW_VALUE_MAX} characters, every
+ * quote-like character and `\` in it escaped (`escapeQuoted`), so it cannot close its marks and
+ * write a second sender phrase onto the line. Without the marks an id such as
+ * `x) — sends as boss@corp.ch (y` closed the parenthesis. The display name, the account id that
+ * stands in for an unknown address, and the reply's read-via note all go through here.
  */
-export function quotedPreviewValue(value: string): string {
-  const chars = [...singleLine(value).replace(/[\u201C-\u201F\uFF02]/gu, '"')];
-  const capped = chars.length > PREVIEW_VALUE_MAX ? `${chars.slice(0, PREVIEW_VALUE_MAX - 1).join('')}…` : chars.join('');
-  return JSON.stringify(capped);
+export function quotedLineValue(value: string): string {
+  const chars = [...singleLine(value)];
+  return escapeQuoted(chars.length > PREVIEW_VALUE_MAX ? `${chars.slice(0, PREVIEW_VALUE_MAX - 1).join('')}…` : chars.join(''));
 }
 
 /**
  * The sending account as the user should see it before approving: the address the mail goes
- * out from first, then — quoted, after it — the account id when it differs and the display
- * name the recipient will see next to the address. Both are free text, so they come after the
- * address, as quoted strings, where they cannot pass themselves off as the address.
+ * out from first, then, in brackets, the display name the recipient will see next to it, in the
+ * quotation marks of the question's language. The address and the name are values; the
+ * brackets and the marks are the question's own, and no words stand around them, so the line
+ * reads the same in every language. The name is free text (a model can set it when it connects
+ * an account), so it comes after the address and quoted, where it cannot pass itself off as the
+ * address. The account id is not shown: the address already says which mailbox sends. Only when
+ * no address is known does the id stand in for it, quoted.
  */
-export function previewSendingAccount(provider: MailProvider, sendingAddress: string): string {
+export function previewSendingAccount(provider: MailProvider, sendingAddress: string, language: DialogLanguage = 'en'): PromptText {
   const address = singleLine(sendingAddress);
-  const parts: string[] = [];
-  if (address === '' || address !== singleLine(provider.accountId)) parts.push(`account ${quotedPreviewValue(provider.accountId)}`);
+  // The marks are written here, not interpolated: an interpolated mark would be a value.
+  const quoted = (value: string): PromptText => language === 'de' ? pv`„${quotedLineValue(value)}“` : pv`“${quotedLineValue(value)}”`;
   const name = provider.fromDisplayName ?? '';
-  // Hidden only when it is blank or the address byte for byte. A name that merely looks equal
+  // Hidden when it is blank or the address itself, in any case. A name that merely looks equal
   // once collapsed — a bidi override in it — is still shown, so the user learns a name is set;
   // the preview shows it collapsed and cannot show the override the recipient gets.
-  if (name.trim() !== '' && name !== sendingAddress) parts.push(`display name ${quotedPreviewValue(name)}`);
-  if (address === '') return parts.join(', ');
-  return parts.length > 0 ? `${address} (${parts.join(', ')})` : address;
+  const named = name.trim() !== '' && name.toLowerCase() !== sendingAddress.toLowerCase()
+    ? pv` (${quoted(name)})` : pv``;
+  return address === '' ? pv`${quoted(provider.accountId)}${named}` : pv`${address}${named}`;
 }
 
 /**
@@ -529,38 +631,51 @@ export function previewSendingAccount(provider: MailProvider, sendingAddress: st
  * user. Kept in send-core so the inbox-pane (if it ever surfaces a
  * preview elsewhere) can render the same shape.
  */
-export function buildSendPreview(ctx: SendCoreBeforeSendCtx): PromptText {
-  const personaLine = ctx.accountConfig
-    ? `\n  Persona: ${truncate(personaFor(ctx.accountConfig), 160)}`
-    : '';
-  const bodyPreview = buildBodyBlock(ctx.body);
+export function buildSendPreview(ctx: SendCoreBeforeSendCtx, language: DialogLanguage = 'en'): PromptText {
+  const said = MAIL_DIALOG[language];
+  const bodyPreview = buildBodyBlock(ctx.body, language);
+  const from = previewSendingAccount(ctx.provider, ctx.sendingAddress, language);
   if (ctx.isMassSend) {
-    return pv`⚠ **MASS SEND** — ${String(ctx.uniqueRecipientCount)} recipients
-
-**Account:** ${previewSendingAccount(ctx.provider, ctx.sendingAddress)}${personaLine ? pv`
-**Persona:** ${truncate(personaFor(ctx.accountConfig!), 120)}` : ''}
-**Recipients:**
-${[...ctx.to, ...ctx.cc, ...ctx.bcc].map((a) => `  • ${singleLine(a.address)}`).join('\n')}
-**Subject:** ${singleLine(ctx.subject)}
-
-${bodyPreview}`;
+    const recipients = [...ctx.to, ...ctx.cc, ...ctx.bcc].map((a) => `  • ${singleLine(a.address)}`).join('\n');
+    return said.massSend(String(ctx.uniqueRecipientCount), from, recipients, singleLine(ctx.subject), bodyPreview);
   }
-  return pv`**Send email?**
-
-**To:** ${previewAddressList(ctx.to)}${ctx.cc.length > 0 ? pv`
-**Cc:** ${previewAddressList(ctx.cc)}` : ''}${ctx.bcc.length > 0 ? pv`
-**Bcc:** ${previewAddressList(ctx.bcc)}` : ''}
-**Subject:** ${singleLine(ctx.subject)}
-**From:** ${previewSendingAccount(ctx.provider, ctx.sendingAddress)}${personaLine ? pv`
-**Persona:** ${truncate(personaFor(ctx.accountConfig!), 120)}` : ''}
-
-${bodyPreview}`;
+  const copies = joinPrompts([
+    ctx.cc.length > 0 ? said.cc(previewAddressList(ctx.cc)) : pv``,
+    ctx.bcc.length > 0 ? said.bcc(previewAddressList(ctx.bcc)) : pv``,
+  ], '');
+  return said.send(previewAddressList(ctx.to), copies, singleLine(ctx.subject), from, bodyPreview);
 }
 
 /**
  * Parse a comma-separated recipient list into MailAddress objects.
  * Accepts `Name <addr@host>`, `"Name" <addr@host>`, or bare `addr@host`.
  */
+/**
+ * The send targets of a call's recipient fields, parsed as the send parses them. A field that is
+ * set but yields no address (only text that does not parse, or a value that is not text) makes the
+ * whole call's targets unreadable: the check before a send then refuses it.
+ *
+ * `requireOne`: a send whose recipients are only these fields (no default recipient) with none
+ * set at all is unreadable too. An empty list never means "nothing to check, so send".
+ */
+export function recipientFieldTargets(
+  fields: readonly unknown[],
+  parse: (raw: string) => MailAddress[] = parseAddressList,
+  requireOne = false,
+): SendTarget[] {
+  const addresses: string[] = [];
+  for (const field of fields) {
+    if (field === undefined || field === null) continue;
+    if (typeof field !== 'string') throw new UnknownSendTargetError('recipient field');
+    if (field.trim() === '') continue;
+    const parsed = parse(field);
+    if (parsed.length === 0) throw new UnknownSendTargetError('recipient field');
+    addresses.push(...parsed.map((a) => a.address));
+  }
+  if (requireOne && addresses.length === 0) throw new UnknownSendTargetError('recipient field');
+  return mailTargets(addresses);
+}
+
 export function parseAddressList(raw: string | undefined): MailAddress[] {
   if (!raw) return [];
   return raw
@@ -587,9 +702,4 @@ function parseAddress(raw: string): MailAddress | null {
   }
   if (raw.includes('@')) return { address: raw };
   return null;
-}
-
-function truncate(s: string, max: number): string {
-  if (s.length <= max) return s;
-  return s.slice(0, max - 1) + '…';
 }

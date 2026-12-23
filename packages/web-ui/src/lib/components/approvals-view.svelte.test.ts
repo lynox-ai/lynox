@@ -217,7 +217,7 @@ describe('a refused decision', () => {
 
 describe('what the card shows', () => {
 	it('a hidden character in the body and the subject shows as its code point', async () => {
-		lists.open = { entries: [card({ mail: { ...(card().mail as Card), subject: 'Rech​nung', bodyText: 'Bitte ‮zahlen​.' } })], pending: 1 };
+		lists.open = { entries: [card({ mail: { ...(card().mail as Card), subject: 'Rech\u200Bnung', bodyText: 'Bitte \u202Ezahlen\u200B.' } })], pending: 1 };
 		await render();
 		expect(q('[data-body]')?.textContent).toBe('Bitte ⟨U+202E⟩zahlen⟨U+200B⟩.');
 		expect(q('h2')?.textContent?.trim()).toBe('Rech⟨U+200B⟩nung');
@@ -244,6 +244,16 @@ describe('what the card shows', () => {
 		expect(q('[data-note="reply-to"]')?.textContent).toContain('an pay⟨U+200C⟩pal@x.example.');
 		expect(q('[data-note="reply-to"]')?.textContent).toContain('von shop⟨U+200C⟩ping@x.example');
 		expect(target.textContent).not.toContain('pay\u200Cpal');
+	});
+
+	// The persona is an instruction for writing, not a detail of the sender: "Von:" showed it in
+	// brackets behind the address. A server from before still sends it; the card does not show it.
+	it('shows only the address behind "Von:", never a persona the server still sends', async () => {
+		const mail = { ...(card().mail as Card), persona: 'Casual, warm, first-person.' } as Card;
+		lists.open = { entries: [card({ kind: 'mail_reply', mail })], pending: 1 };
+		await render();
+		expect(q('[data-from]')?.textContent).toBe('owner@example.com');
+		expect(target.textContent).not.toContain('Casual');
 	});
 
 	it('has no Reply-To line when the card carries none', async () => {
@@ -858,5 +868,16 @@ describe('the note on a mail filed after outside content names which (U-209)', (
 		await render();
 		const notes = [...target.querySelectorAll('[data-note="after-untrusted"]')].map((n) => n.textContent?.trim());
 		expect(notes).toEqual([t('approvals.after_untrusted')]);
+	});
+});
+
+describe('the card says where a recipient the owner did not name comes from', () => {
+	it('shows the engine\'s line in the page\'s language, and none on a card without it', async () => {
+		const { getLocale } = await import('../i18n.svelte.js');
+		const line = { de: 'Empfänger stammt aus dem Trigger "Bericht" von h@x.ch.', en: 'Recipient comes from the trigger "Bericht" set up by h@x.ch.' };
+		lists.open = { entries: [card({ targetOrigin: line }), card({ id: 'e-2' }), card({ id: 'e-3', targetOrigin: null })], pending: 3, viewer: 'owner' };
+		await render();
+		const notes = [...target.querySelectorAll('[data-note="target-origin"]')].map((n) => n.textContent?.trim());
+		expect(notes).toEqual([getLocale() === 'de' ? line.de : line.en]);
 	});
 });

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { mkdtempSync } from 'node:fs';
@@ -64,7 +64,7 @@ describe('CRM', () => {
   describe('ensureSchema', () => {
     it('creates contacts, deals, and interactions tables', () => {
       crm.ensureSchema();
-      const collections = ds.listCollections().map(c => c.name);
+      const collections = ds.listCollections({ kind: 'owner' }).map(c => c.name);
       expect(collections).toContain('contacts');
       expect(collections).toContain('deals');
       expect(collections).toContain('interactions');
@@ -73,7 +73,7 @@ describe('CRM', () => {
     it('is idempotent', () => {
       crm.ensureSchema();
       crm.ensureSchema();
-      const collections = ds.listCollections().map(c => c.name);
+      const collections = ds.listCollections({ kind: 'owner' }).map(c => c.name);
       expect(collections.filter(c => c === 'contacts')).toHaveLength(1);
     });
 
@@ -86,7 +86,7 @@ describe('CRM', () => {
     it('listForExport as the first read answers empty instead of throwing', () => {
       // The constructor creates nothing; an export that is the CRM's first read
       // must create the collections like every other read does.
-      expect(ds.listCollections().map(c => c.name), 'fixture guard').not.toContain('contacts');
+      expect(ds.listCollections({ kind: 'owner' }).map(c => c.name), 'fixture guard').not.toContain('contacts');
       expect(crm.listForExport('contacts', { limit: 10 })).toEqual([]);
       expect(crm.listForExport('deals', { limit: 10 })).toEqual([]);
     });
@@ -177,13 +177,13 @@ describe('CRM', () => {
         scope: { type: 'global', id: '' },
         columns: [{ name: 'name', type: 'string' }, { name: 'email', type: 'string' }],
         uniqueKey: ['name'],
-      });
-      ds.insertRecords({ collection: 'contacts', records: [{ name: 'Legacy', email: 'legacy@x.com' }], stamp: TEST_STAMP });
+      }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'contacts', records: [{ name: 'Legacy', email: 'legacy@x.com' }], stamp: TEST_STAMP }, { kind: 'owner' });
 
       expect(() => crm.ensureSchema()).not.toThrow();
       // The legacy key survives (degrades to name-dedup) rather than being
       // silently rebuilt under the agent's data.
-      expect(ds.getCollectionInfo('contacts')!.uniqueKey).toEqual(['name']);
+      expect(ds.getCollectionInfo('contacts', { kind: 'owner' })!.uniqueKey).toEqual(['name']);
     });
 
     it('lists contacts sorted by last update', () => {
@@ -455,6 +455,44 @@ describe('CRM', () => {
       const stats = crm.getContactStats();
       const customers = stats.find(s => s['type'] === 'customer');
       expect(customers!['count']).toBe(2);
+    });
+  });
+
+  describe('hasName', () => {
+    it('says whether a contact, a deal or an interaction carries exactly that name, reading no field of it and creating nothing', () => {
+      // Asked before the CRM has a schema: no, and no collection is created for the question.
+      expect(crm.hasName('Dana')).toBe(false);
+      expect(ds.listCollections({ kind: 'owner' }).map((c) => c.name)).not.toContain('contacts');
+      crm.upsertContact({ name: 'Dana' }, TEST_STAMP);
+      crm.upsertDeal({ title: 'Offer', contact_name: 'Eli' }, TEST_STAMP);
+      crm.logInteraction({ contact_name: 'Finn', type: 'call', channel: 'manual', summary: 'x' }, TEST_STAMP);
+      const db = (ds as unknown as { db: { prepare(sql: string): unknown } }).db;
+      const prepare = db.prepare.bind(db);
+      const prepared: string[] = [];
+      const spy = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => { prepared.push(sql); return prepare(sql); });
+      try {
+        expect([crm.hasName('Dana'), crm.hasName('Eli'), crm.hasName('Finn')]).toEqual([true, true, true]);
+        // Exactly: another case, a space at the end, a name nobody carries.
+        expect([crm.hasName('dana'), crm.hasName('Dana '), crm.hasName('Gus')]).toEqual([false, false, false]);
+      } finally {
+        spy.mockRestore();
+      }
+      // Each question reads a collection's description, its stamp (the read rule) and whether a row
+      // is there, nothing else.
+      expect(prepared.length).toBeGreaterThan(0);
+      for (const sql of prepared) {
+        expect(sql, sql).toMatch(/^(SELECT \* FROM ds_collections WHERE name = \?|SELECT stamp_json FROM collection_stamps WHERE collection = \?|SELECT 1 FROM "ds_(contacts|deals|interactions)" WHERE "(name|contact_name)" = \? LIMIT 1)$/);
+      }
+      // A collection or column name not of the stored form is not put into a query at all.
+      prepared.length = 0;
+      const again = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => { prepared.push(sql); return prepare(sql); });
+      try {
+        expect(ds.holdsValue('contacts" WHERE 1=1 --', 'name', 'Dana', { kind: 'owner' })).toBe(false);
+        expect(ds.holdsValue('contacts', 'name" OR 1=1 --', 'Dana', { kind: 'owner' })).toBe(false);
+        expect(prepared).toEqual([]);
+      } finally {
+        again.mockRestore();
+      }
     });
   });
 });

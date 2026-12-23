@@ -10,7 +10,6 @@ export interface ApprovalAddress {
 export interface ApprovalMail {
 	accountId: string;
 	from: string;
-	persona?: string | undefined;
 	to: ApprovalAddress[];
 	cc: ApprovalAddress[];
 	bcc: ApprovalAddress[];
@@ -50,6 +49,9 @@ export interface ApprovalCardData {
 	afterUntrusted: boolean;
 	/** Which sentence goes with `afterUntrusted` (U-209). Absent from an engine that predates it. */
 	afterUntrustedBy?: 'run' | 'instruction' | 'both' | null | undefined;
+	/** Where the recipients the owner did not name come from, as the engine words it in each
+	 *  language. Absent from an engine that predates it; null when every recipient was named. */
+	targetOrigin?: { de: string; en: string } | null | undefined;
 	origin: { source: 'workflow' | 'task'; triggerId: string; runId: string; threadId?: string | undefined; eventId?: string | undefined } | null;
 	outcome: string | null;
 	setup: ApprovalSetupLine[];
@@ -87,6 +89,15 @@ export const APPROVAL_LIST_LIMIT = 200;
 
 /** The engine's neutral name for a mandate it has neither a name nor an address for. */
 export const UNNAMED_MANDATE = 'unnamed mandate';
+
+/** The engine's neutral name for another mandate, as a mandate reads it: not its own, never whose. */
+export const OTHER_MANDATE = 'other mandate';
+
+/** The engine's neutral name for a mark without a grant id, as a mandate reads it: its own or another's. */
+export const SOME_MANDATE = 'some mandate';
+
+/** The engine's name for a mandate a person erasure took the address of. */
+export const ERASED_MANDATE = 'deleted person';
 
 /** The two i18n lookups the helpers need, `t` and `tf` from `i18n.svelte.ts`. */
 export interface ApprovalsI18n {
@@ -302,7 +313,7 @@ export function approvalNoteLines(code: string, ref: ApprovalNoteRef | undefined
 }
 
 /** The decide refusals the page has a sentence for; anything else reads as the general one. */
-export const APPROVAL_DECIDE_REFUSALS: readonly string[] = ['not_found', 'not_pending', 'not_unknown', 'expired', 'checksum', 'not_executable', 'mandate_ended'];
+export const APPROVAL_DECIDE_REFUSALS: readonly string[] = ['not_found', 'not_pending', 'not_unknown', 'expired', 'checksum', 'not_executable', 'mandate_ended', 'plan_erased'];
 const DECIDE_REFUSALS: ReadonlySet<string> = new Set(APPROVAL_DECIDE_REFUSALS);
 
 /** The i18n key for a decide refusal's code. The server's sentence is never shown. */
@@ -312,7 +323,7 @@ export function approvalDecideErrorKey(code: unknown): string {
 
 /** Whether a refusal means the list the owner decided from is stale and is read again. */
 export function approvalRefusalReloads(code: unknown): boolean {
-	return code === 'checksum' || code === 'not_pending' || code === 'not_unknown' || code === 'expired' || code === 'mandate_ended' || code === 'not_found';
+	return code === 'checksum' || code === 'not_pending' || code === 'not_unknown' || code === 'expired' || code === 'mandate_ended' || code === 'not_found' || code === 'plan_erased';
 }
 
 /**
@@ -326,9 +337,13 @@ export function approvalSetupKind(line: Pick<ApprovalSetupLine, 'kind' | 'takenO
 	return `${what}_taken_over_${viewer === 'owner' ? 'you' : 'owner'}`;
 }
 
-/** A setup line's name, with the engine's neutral label translated. */
+/** A setup line's name, with the engine's neutral labels translated. */
 export function approvalSetupName(name: string, i18n: Pick<ApprovalsI18n, 't'>): string {
-	return name === UNNAMED_MANDATE ? i18n.t('approvals.unnamed_mandate') : name;
+	if (name === UNNAMED_MANDATE) return i18n.t('approvals.unnamed_mandate');
+	if (name === OTHER_MANDATE) return i18n.t('approvals.other_mandate');
+	if (name === SOME_MANDATE) return i18n.t('approvals.some_mandate');
+	if (name === ERASED_MANDATE) return i18n.t('mandate.deleted');
+	return name;
 }
 
 /** The line under a list the engine cut at its cap, or null when it is whole. The open tab says

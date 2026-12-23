@@ -208,7 +208,7 @@ function agentOf(store: ApiStore, vault: Vault): never {
     principal: { kind: 'owner' },
     sessionCounters: { httpRequests: 0 },
     secretStore: vault,
-    promptUser: async () => 'Allow',
+    promptUser: async () => 'allow',
     getAvailableTools: () => [{ definition: { name: 'http_request' } }, { definition: { name: 'api_setup' } }],
     toolContext: { apiStore: store, secretReleases: null, mandateEnds: null, vaultNameBindings: bindingsAsMigrated(store), userConfig: {}, tools: [], allowedWildcards: [], hourlyRateLimit: Infinity, dailyRateLimit: Infinity },
   } as never;
@@ -227,7 +227,7 @@ async function referenced(store: ApiStore, vault: Record<string, string>, url: s
   mockProcess
     .mockResolvedValueOnce({ content: [{ type: 'tool_use' as const, id: 'tu_1', name: 'http_request', input: { url, method: 'GET', headers: { 'X-Data': `secret:${name}` } } }], stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } })
     .mockResolvedValueOnce({ content: [{ type: 'text' as const, text: 'Done' }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } });
-  const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [httpRequestTool], secretStore: agentVault, toolContext: ctx, promptUser: vi.fn().mockResolvedValue('Allow') });
+  const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [httpRequestTool], secretStore: agentVault, toolContext: ctx, promptUser: vi.fn().mockResolvedValue('allow') });
   await agent.send('go');
   return JSON.stringify(agent.getMessages()[2]);
 }
@@ -356,7 +356,7 @@ describe('deleting the owner of a grant a reader shares through a built-in provi
     const store = new ApiStore();
     store.setConnectionStore(cs);
     store.loadFromConnections(cs);
-    expect(store.remove('bexio-a')).toBe(true);
+    expect(store.remove('bexio-a', undefined, { record: 'closing' })).toBe(true);
     const again = new ApiStore();
     again.setConnectionStore(cs);
     again.loadFromConnections(cs);
@@ -408,7 +408,7 @@ describe('deleting the owner of a grant a reader shares through a built-in provi
     store.loadFromDirectory(dir);
     expect(store.get('own-a')).toBeUndefined();
     expect(store.get('own-b')).toBeUndefined();
-    expect(store.remove('own-a', dir)).toBe(true);
+    expect(store.remove('own-a', dir, { record: 'closing' })).toBe(true);
     const again = new ApiStore();
     again.loadFromDirectory(dir);
     expect(again.get('own-b')?.oauth_grant?.lapsed_slots).toEqual(['OWN_A_REFRESH_TOKEN']);

@@ -44,6 +44,14 @@ export function isShopifyAdminUrl(url: string): boolean {
  * "temporarily" unavailable, since no refusal here has an end the engine knows of.
  */
 
+/**
+ * Why a bulk run's request to a store got no pass, by the halt it ends in (`BULK_HALT_REASONS`):
+ * self-hosted, a part missing, the control plane did not answer or refused, or the run could not
+ * be recorded as one that reads the store. A missing connection is not among them: that halt is
+ * `credential`, as for any host.
+ */
+export type StoreAttachRefusal = 'shopifySelfHosted' | 'shopifyNotSetUp' | 'shopifyUnconfirmed' | 'shopifyNotCleared' | 'containmentUnwritable' | 'connectionErasing' | 'containedTarget';
+
 /** A request to a store carried a `secret:` reference, while a store pass would be possible. */
 export const SHOPIFY_CREDENTIAL_REFERENCE =
   'a request to a Shopify store may not carry a credential reference (secret:…). Remove it and send the request again; the engine attaches the store connection itself.';
@@ -63,6 +71,24 @@ export const SHOPIFY_UNCONFIRMED =
 /** The control plane refused the instance. */
 export const SHOPIFY_NOT_CLEARED =
   'lynox has not cleared this instance for Shopify stores right now, so nothing was sent. Retrying does not change that, and do not try to reach the store another way. Tell the user that Shopify is not cleared for their instance right now and that only lynox can clear it.';
+
+/**
+ * The container holds this store connection at another store: the profile was connected to another
+ * store since this chat or run first read through it. Nothing was sent.
+ */
+export const STORE_HOST_CHANGED =
+  'this chat or run read this store connection while it named another store, and the connection now names a different one, so nothing was sent. Retrying does not change that. Tell the user to start a new chat for this store.';
+
+/** A bulk run that holds one store connection would get a second one. Nothing was sent. */
+export const STORE_SECOND_CONNECTION =
+  'this bulk run already reads another store connection, and a bulk run reads through one connection only, so nothing was sent. Retrying does not change that.';
+
+/**
+ * The store connection is being erased (`containment-erasure.ts`): nothing new is contained for it,
+ * and no request goes out through it any more.
+ */
+export const CONNECTION_ERASING =
+  'this store connection is being erased at the owner\'s request, so nothing was sent to the store, and nothing will be sent through this connection again. Retrying, another profile or address does not change that. Tell the user that the store connection is being erased.';
 
 /**
  * A redirect from another host to a store. It names no address to send to: the one in the redirect
@@ -102,10 +128,27 @@ const CLEARANCE_UNCONFIRMED: ReadonlySet<ExactClearanceRefusal> = new Set([
  * one to ask again, since the engine cannot tell it from a passing fault of the control plane.
  */
 export function clearanceRefusalText(reason: ExactClearanceRefusal, held: ExactClearanceRefusal | null = null): string {
+  return CLEARANCE_TEXTS[clearanceRefusalCause(reason, held)];
+}
+
+/** What a clearance the control plane did not give comes to: the three causes the texts name. */
+export type ClearanceRefusalCause = 'unconfirmed' | 'not_set_up' | 'not_cleared';
+
+const CLEARANCE_TEXTS: Readonly<Record<ClearanceRefusalCause, string>> = {
+  unconfirmed: SHOPIFY_UNCONFIRMED,
+  not_set_up: SHOPIFY_NOT_SET_UP,
+  not_cleared: SHOPIFY_NOT_CLEARED,
+};
+
+/**
+ * The cause behind {@link clearanceRefusalText}, for a caller that words it itself (the connect
+ * callback's page). The same rules: `reason` decides, never the time.
+ */
+export function clearanceRefusalCause(reason: ExactClearanceRefusal, held: ExactClearanceRefusal | null = null): ClearanceRefusalCause {
   const cause = reason === 'backoff' ? held : reason;
-  if (cause === null || cause === 'backoff') return SHOPIFY_UNCONFIRMED;
-  if (cause === 'not_provisioned' || cause === 'marker_unwritable') return SHOPIFY_NOT_SET_UP;
-  return CLEARANCE_UNCONFIRMED.has(cause) ? SHOPIFY_UNCONFIRMED : SHOPIFY_NOT_CLEARED;
+  if (cause === null || cause === 'backoff') return 'unconfirmed';
+  if (cause === 'not_provisioned' || cause === 'marker_unwritable') return 'not_set_up';
+  return CLEARANCE_UNCONFIRMED.has(cause) ? 'unconfirmed' : 'not_cleared';
 }
 
 /**

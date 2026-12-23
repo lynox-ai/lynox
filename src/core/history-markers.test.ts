@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
-import { BulkLedger, type PlannedTarget } from './bulk-ledger.js';
+import { BulkLedger } from './bulk-ledger.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { Containment, containThreadFrom, containedThreads, threadIsContained } from './containment.js';
 import {
@@ -26,7 +26,6 @@ import { generateBriefing } from './project.js';
 import { compose } from './data-boundary.js';
 
 const SHOP = { kind: 'api', connectionId: 'shop-acme' } as const;
-const targets = (): PlannedTarget[] => [0, 1].map((i) => ({ key: `k${String(i)}`, before: { absent: false, value: `v${String(i)}` }, after: `w${String(i)}` }));
 const CP_ENV = {
   LYNOX_MANAGED_CONTROL_PLANE_URL: 'https://cp.example.invalid',
   LYNOX_MANAGED_INSTANCE_ID: 'inst-1',
@@ -77,11 +76,11 @@ describe('the tables (history.db v70)', () => {
     const path = join(dir, 'old-history.db');
     new RunHistory(path).close();
     const raw = new Database(path);
-    raw.exec('DELETE FROM schema_version WHERE version >= 70; ALTER TABLE thread_messages DROP COLUMN author; ALTER TABLE run_tool_calls DROP COLUMN api_cost_source; DROP INDEX idx_pipeline_runs_started_by; ALTER TABLE pipeline_runs DROP COLUMN started_by_run_id; ALTER TABLE run_tool_calls DROP COLUMN api_cost_usd; DROP TABLE contained_threads; DROP TABLE exact_marker_mirror;');
+    raw.exec('ALTER TABLE deleted_threads DROP COLUMN cleanup_json; DELETE FROM schema_version WHERE version >= 70; DROP INDEX idx_runs_client_key; ALTER TABLE runs DROP COLUMN client_author; ALTER TABLE runs DROP COLUMN client_key; ALTER TABLE thread_messages DROP COLUMN client_key; ALTER TABLE thread_messages DROP COLUMN author; ALTER TABLE run_tool_calls DROP COLUMN api_cost_source; DROP INDEX idx_pipeline_runs_started_by; ALTER TABLE pipeline_runs DROP COLUMN started_by_run_id; ALTER TABLE run_tool_calls DROP COLUMN api_cost_usd; DROP TABLE contained_threads; DROP TABLE exact_marker_mirror;');
     raw.close();
     const upgraded = new RunHistory(path);
     try {
-      expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(73);
+      expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(82);
       new ContainmentMirror(upgraded.getDb()).write('t1', SHOP);
       expect(new ContainmentMirror(upgraded.getDb()).has('t1')).toBe(true);
     } finally {
@@ -92,7 +91,7 @@ describe('the tables (history.db v70)', () => {
 
 describe('containment survives an engine.db that comes back empty', () => {
   it('a thread contained before stays contained, in every read', () => {
-    new Containment(engineDb.getDb(), mirror).contain({ kind: 'thread', id: 't1' }, SHOP);
+    new Containment(engineDb.getDb(), mirror).contain({ kind: 'thread', id: 't1' }, SHOP, 'acme.myshopify.com');
     const after = new Containment(freshEngineDb().getDb(), mirror);
     expect(after.isContained({ threadId: 't1' })).toBe(true);
     expect(after.containedThreadIds(['t1', 't2'])).toEqual(new Set(['t1']));
@@ -103,12 +102,12 @@ describe('containment survives an engine.db that comes back empty', () => {
   });
 
   it('without the copy the same thread reads as not contained (the gap this closes)', () => {
-    new Containment(engineDb.getDb(), null).contain({ kind: 'thread', id: 't1' }, SHOP);
+    new Containment(engineDb.getDb(), null).contain({ kind: 'thread', id: 't1' }, SHOP, 'acme.myshopify.com');
     expect(new Containment(freshEngineDb().getDb(), null).isContained({ threadId: 't1' })).toBe(false);
   });
 
   it('a reader of a thread contained only in the copy is contained for its connections', () => {
-    new Containment(engineDb.getDb(), mirror).contain({ kind: 'thread', id: 'src' }, SHOP);
+    new Containment(engineDb.getDb(), mirror).contain({ kind: 'thread', id: 'src' }, SHOP, 'acme.myshopify.com');
     const after = new Containment(freshEngineDb().getDb(), mirror);
     const threads = { getThread: () => ({ skip_extraction: 1 }), updateThread: () => undefined } as never;
     containThreadFrom({ containment: after, threadStore: threads }, 'src', 'reader');
@@ -118,15 +117,22 @@ describe('containment survives an engine.db that comes back empty', () => {
       .toEqual([{ kind: 'api', connection_id: 'shop-acme' }]);
   });
 
-  it('a bulk run planned from a thread contained only in the copy is contained', () => {
-    new Containment(engineDb.getDb(), mirror).contain({ kind: 'thread', id: 'planner' }, SHOP);
+  it('a bulk run planned from a thread contained only in the copy is held at the unknown host: the lock refuses it', () => {
+    new Containment(engineDb.getDb(), mirror).contain({ kind: 'thread', id: 'planner' }, SHOP, 'acme.myshopify.com');
     const fresh = freshEngineDb();
-    const plan = { createdBy: 'planner', planningThread: 'planner', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem', targets: targets() } as const;
-    const run = new BulkLedger(fresh, mirror).recordDryRun({ ...plan, targets: targets() });
-    expect(new Containment(fresh.getDb(), null).isContained({ bulkRunId: run.id })).toBe(true);
-    // The control: the same plan without the copy leaves the run uncontained.
-    const other = new BulkLedger(fresh, null).recordDryRun({ ...plan, targets: targets() });
-    expect(new Containment(fresh.getDb(), null).isContained({ bulkRunId: other.id })).toBe(false);
+    const plan = {
+      createdBy: 'planner', planningThread: 'planner', principal: OWNER_PRINCIPAL, host: 'acme.myshopify.com',
+      targets: [{ key: 'https://acme.myshopify.com/admin/api/2025-10/products/1.json', after: { status: 'draft' } }],
+      contract: { version: 1, grants: [] } as never,
+    };
+    // The copy holds the chat, engine.db does not: the run would be contained for a connection at a
+    // host no record names, so it is not planned, and nothing of it stays.
+    expect(() => new BulkLedger(fresh, mirror).recordExternalPlan(plan)).toThrow(expect.objectContaining({ targetCause: 'unknown_host' }) as Error);
+    expect(fresh.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
+    // The control: the same plan without the copy is planned, and the run is not contained.
+    const other = new BulkLedger(fresh, null).recordExternalPlan(plan);
+    if (!other.ok) throw new Error(other.reason);
+    expect(new Containment(fresh.getDb(), null).isContained({ bulkRunId: other.status.id })).toBe(false);
   });
 
   it('a copy that cannot be read counts as contained', () => {
@@ -138,11 +144,11 @@ describe('containment survives an engine.db that comes back empty', () => {
 
   it('writes both records, and `holds` answers false when the copy is missing', () => {
     const c = new Containment(engineDb.getDb(), mirror);
-    c.contain({ kind: 'thread', id: 't1' }, SHOP);
-    expect(c.holds({ kind: 'thread', id: 't1' }, SHOP)).toBe(true);
+    c.contain({ kind: 'thread', id: 't1' }, SHOP, 'acme.myshopify.com');
+    expect(c.holds({ kind: 'thread', id: 't1' }, SHOP, 'acme.myshopify.com')).toBe(true);
     // A row in engine.db alone, as a lost mirror write leaves it.
     engineDb.getDb().prepare("INSERT INTO contained VALUES ('thread', 't2', 'api', 'shop-acme', datetime('now'))").run();
-    expect(c.holds({ kind: 'thread', id: 't2' }, SHOP)).toBe(false);
+    expect(c.holds({ kind: 'thread', id: 't2' }, SHOP, 'acme.myshopify.com')).toBe(false);
   });
 
   it('the boot copies engine.db rows into history.db, idempotently, without thread rows', () => {
@@ -163,7 +169,7 @@ describe('without engine.db', () => {
     expect(c.isContained({ threadId: 't1' })).toBe(true);
     expect(c.isContained({ threadId: 't2' })).toBe(false);
     expect(c.containedThreadIds(['t1', 't2'])).toEqual(new Set(['t1']));
-    expect(() => c.contain({ kind: 'thread', id: 't3' }, SHOP)).toThrow(/no containment store/);
+    expect(() => c.contain({ kind: 'thread', id: 't3' }, SHOP, 'acme.myshopify.com')).toThrow(/no containment store/);
     expect(() => c.containFromThread('t1', 't3')).toThrow(/no containment store/);
   });
 

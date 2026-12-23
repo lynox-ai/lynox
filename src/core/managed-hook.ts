@@ -9,6 +9,8 @@
  *   under CP outage); on a credit refuse (`allowed` false or the local mirror
  *   spent) it forces at most one flush→/status per 30 s and decides again on that
  *   fresh answer, so a credit pack bought since the last sync admits the run
+ *   While the control plane asks for runs only within the balance (`overrun_hold`),
+ *   an admitted run reserves what is free and is bounded to it (`admitWithinBalance`)
  * - onAfterRun: queues cost report and periodically flushes to control plane
  * - Periodic re-sync: refreshes `allowed` flag every 5 min when denied
  *
@@ -22,19 +24,23 @@
  *    tighten the threshold via LYNOX_MANAGED_FLUSH_INTERVAL_MS.
  */
 
-import type { LynoxHooks, RunContext } from './engine.js';
+import type { CostPot, LynoxHooks, RunContext } from './engine.js';
 import type {
   UsageReportRun,
   UsageFlushRequest,
+  SetupPotFlushRequest,
   UsageFlushResponse,
   UsageStatusResponse,
   ProviderIncidentRequest,
   EscalationNoticeRequest,
+  EscalationNoticeKind,
 } from '../contract/http.js';
-import { readExactHeld } from '../contract/http.js';
+import { readExactHeld, readOverrunHold, readSetupPotRemaining, SETUP_POT_PATH } from '../contract/http.js';
+import { RunAdmissionRefusedError, type RunAdmission } from './run-admission.js';
 import { keyDeliveryHeaders } from './vault-key-source.js';
 import type { ProviderBillingFailure } from './provider-failure.js';
 import type { DeliverySummary } from './notification-router.js';
+import type { NoticeLanguage } from './notice-language.js';
 
 const DEFAULT_FLUSH_INTERVAL_MS = 30_000;
 const FLUSH_BATCH_SIZE = 10;
@@ -55,9 +61,11 @@ const PROVIDER_INCIDENT_COALESCE_MS = 10 * 60_000;
 // or hostile host-cycling proxy from growing the map without bound — same shape as
 // SEEN_RUN_IDS_CAP.
 const INCIDENT_HOSTS_CAP = 100;
-// At most one escalation notice per window. The CP throttles the MAIL on its side (one per six
-// hours per instance); this only keeps a burst of failing schedules, or a CP that does not have
-// the route yet and answers 404, from turning every escalation into a POST.
+// At most one escalation notice per kind per window. The CP throttles the MAIL on its side (one
+// per six hours per instance and kind); this only keeps a burst of failing schedules, or a CP
+// that does not have the route yet and answers 404, from turning every escalation into a POST.
+// Per kind, as the CP's throttle is: a failure reported a minute ago must not hold back the
+// notice that a run is waiting for its owner's answer.
 const ESCALATION_NOTICE_COALESCE_MS = 10 * 60_000;
 const SYNC_TIMEOUT_MS = 5_000;
 // Stale threshold: how long we trust the cached `allowed` flag when the
@@ -83,6 +91,24 @@ const DEFAULT_RESYNC_INTERVAL_MS = 5 * 60_000;
 // enough that the first message after a credit-pack purchase is decided on the CP's
 // current answer, long enough that a looping agent cannot storm the CP.
 const REFUSE_RESYNC_COALESCE_MS = 30_000;
+/**
+ * Why a call on lynox's setup pot was refused. Not shown to anyone: the one caller that asks
+ * for the pot stops with a reason of its own, so this text only reaches logs.
+ */
+export const SETUP_POT_REFUSED = 'The setup pot cannot cover this call: the control plane states no amount left, or less than the call may cost.';
+// How long a pot admission holds its worst case against the pot when its call never reports
+// (it failed, or cost nothing): longer than any single model call may run.
+export const POT_RESERVATION_TTL_MS = 15 * 60_000;
+// How many run ids admitted on the pot are remembered, so their report is booked on the pot,
+// and for how long: a call that fails or costs nothing never reports, and its binding goes
+// after this long. Longer than any single model call may run, as the reservation's TTL.
+const POT_BOUND_CAP = 10_000;
+export const POT_BINDING_TTL_MS = 60 * 60_000;
+// The pot's own queue: at most this many reports, none older than this. A control plane that
+// does not know the pot route (an older one) answers 404 and the reports wait; past either
+// bound they are dropped as lynox's own cost, never sent anywhere else.
+export const MAX_POT_PENDING = 500;
+export const POT_REPORT_MAX_AGE_MS = 24 * 60 * 60_000;
 
 /** Parse a positive integer env var with fallback; rejects 0/NaN/negative.
  *  Clamps to [min, max] so an out-of-range env value can't disable safety. */
@@ -94,10 +120,36 @@ function parsePositiveIntEnv(name: string, fallback: number, min = 1, max = Numb
   return Math.min(Math.max(n, min), max);
 }
 
+interface ManagedHookText {
+  /** The billing service did not answer in time, so the credit could not be confirmed. */
+  readonly unreachable: string;
+  /** The credit of this period is used up. */
+  readonly exhausted: string;
+}
+
+/** Why the hook refused a run, in the instance's language: the chat shows it under the note. */
+export const MANAGED_HOOK_TEXT: Readonly<Record<NoticeLanguage, ManagedHookText>> = {
+  en: {
+    unreachable: 'lynox cannot reach its billing service right now, so it could not confirm your credit and holds new runs for safety. '
+      + 'This usually clears within a minute; runs start again on their own.',
+    exhausted: 'AI budget for this period reached. Buy a credit pack to continue now, or wait for your next billing cycle.\n'
+      + 'Manage your account at https://lynox.ai/managed/account',
+  },
+  de: {
+    unreachable: 'lynox erreicht gerade seinen Abrechnungsdienst nicht und konnte darum dein Guthaben nicht bestätigen. '
+      + 'Neue Läufe hält lynox zur Sicherheit an. Meist ist das nach einer Minute vorbei, danach starten sie von selbst wieder.',
+    exhausted: 'Das KI-Budget für diesen Zeitraum ist aufgebraucht. Kauf ein Guthaben-Paket, um gleich weiterzumachen, '
+      + 'oder warte auf deinen nächsten Abrechnungszeitraum.\nDein Konto: https://lynox.ai/managed/account',
+  },
+};
+
 export function createManagedHook(opts: {
   /** What each successful status sync read for `exact_held` (`readExactHeld`), for the re-assert (B7). */
   onExactHeld?: ((held: boolean | null) => void) | undefined;
+  /** The instance's language, read per refusal: a person reads the reason in the chat. */
+  language?: (() => NoticeLanguage) | undefined;
 } = {}): LynoxHooks {
+  const text = (): ManagedHookText => MANAGED_HOOK_TEXT[opts.language?.() ?? 'en'];
   const controlPlaneUrl = process.env['LYNOX_MANAGED_CONTROL_PLANE_URL'] ?? '';
   const instanceId = process.env['LYNOX_MANAGED_INSTANCE_ID'] ?? '';
   const secret = process.env['LYNOX_HTTP_SECRET'] ?? '';
@@ -154,11 +206,64 @@ export function createManagedHook(opts: {
   // Coalesce forced resyncs on the refuse path so a looping/injected agent cannot
   // turn refuses into a CP fetch-storm (S2).
   let lastForcedResyncAtMs = 0;
+  // Whether the control plane asks the engine to admit new runs only within the balance
+  // (`overrun_hold`). /status states it every time (absent = no); a flush answer that
+  // leaves it out keeps what the last statement said.
+  let overrunHold = false;
+  // Whether the last /status said the balance gates this instance (`spend_gate: 'balance'`).
+  // The hold applies only then: an unfunded (hosted/BYOK) or ungated instance has no balance
+  // to admit runs within, so a stray `overrun_hold` there holds nothing.
+  let balanceGated = false;
+  // What runs admitted while that holds have set aside, in cents, until they end. Held
+  // in this process only and given back by each caller's `finally`; there is no expiry, so
+  // a run that holds its reservation for hours (a question waiting for its owner) still
+  // keeps a second run out. A reservation never given back refuses until a restart.
+  const reservations = new Map<number, number>();
+  let nextReservationId = 0;
   // Sub-cent billing carry, in integer micro-cents (1 cent = 1000 micro-cents).
   // The CP debits whole cents, so each run's exact cost accumulates here and only
   // whole cents are reported — the sub-cent fraction carries to the next run.
   // Integer units, not a float, so millions of tiny runs can't drift the total.
   let microCentsCarry = 0;
+  // ── Setup pot (lynox pays, not the customer) ─────────────────────────────────
+  // Pot reports have their own queue and their own route (SETUP_POT_PATH); they never join
+  // `pending`, so no path can send one to the usage route, where a control plane books on the
+  // customer's balance.
+  const potPending: Array<{ report: UsageReportRun; atMs: number }> = [];
+  let potFlushing = false;
+  let potInFlight: { batch: Array<{ report: UsageReportRun; atMs: number }>; done: Promise<void> } | null = null;
+  let inflightPotCents = 0;
+  // What is left of the pot this month: the control plane's last statement minus the pot
+  // reports it has not booked yet. `undefined` while no statement holds: no call is admitted.
+  let potMirror: number | undefined = undefined;
+  let potMicroCentsCarry = 0;
+  // The calls admitted on the pot whose report has not come in yet: each holds its stated
+  // worst case against what is left, so calls running side by side cannot all be admitted on
+  // the same remainder. Given back by the call's report, or after POT_RESERVATION_TTL_MS.
+  const potReservations = new Map<string, { cents: number; atMs: number }>();
+  // Which run ids were admitted on the pot. A report goes to the pot because its run id is in
+  // here, not because the caller says so: a caller that loses the pot on the way still books
+  // on it, and one that names the pot without an admission books on neither side.
+  const potBound = new Map<string, number>(); // run id → when it was admitted
+  // Set when the pot route did not take a batch (404, 5xx, network): no call is admitted on
+  // the pot, whatever a status answer states, until the route itself answers again. Otherwise
+  // reports dropped past the queue's bounds would give their cents back as room on the pot,
+  // and calls would go on while none of their cost is booked.
+  let potRouteDown = false;
+  // Run ids whose binding aged out or was pushed out before they reported. A late report of one
+  // is lynox's cost the pot did not book: it is dropped as such, never booked on the balance.
+  const potExpired = new Set<string>();
+  function retirePotBinding(id: string): void {
+    potBound.delete(id);
+    potExpired.add(id);
+    if (potExpired.size > POT_BOUND_CAP) {
+      const oldest = potExpired.values().next().value; // FIFO evict
+      if (oldest !== undefined) potExpired.delete(oldest);
+    }
+  }
+  // Dropped pot reports: lynox's own cost left unrecorded, not money a customer owes.
+  let droppedPotReports = 0;
+  let droppedPotCents = 0;
   // Run-level idempotency for the carry. Session.run() can fire onAfterRun a
   // SECOND time with the SAME run_id — the success path reports, then a throw in
   // the post-hook window re-fires from the catch (session.ts). The CP dedups
@@ -202,6 +307,105 @@ export function createManagedHook(opts: {
       .catch(() => { /* monitoring is best-effort */ });
   }
 
+  /** A pot report dropped: lynox's own cost unrecorded. Said apart from un-debited customer spend. */
+  function reportPotDrop(dropped: UsageReportRun[], reason: string): void {
+    if (dropped.length === 0) return;
+    const cents = sumReportCents(dropped);
+    droppedPotReports += dropped.length;
+    droppedPotCents += cents;
+    try {
+      process.stderr.write(
+        `[lynox] Managed setup-pot report DROP (${reason}): ${dropped.length} report(s), ${cents}c of lynox's own cost unrecorded; ` +
+        `lifetime ${droppedPotReports} report(s)/${droppedPotCents}c\n`,
+      );
+    } catch { /* stderr unavailable — the Bugsink capture below still fires */ }
+    void import('./error-reporting.js')
+      .then(({ captureError }) => {
+        captureError(
+          new Error(
+            `Managed setup-pot report dropped (${reason}) on instance ${instanceId}: ` +
+            `${dropped.length} report(s) / ${cents}c of lynox's own cost unrecorded this event; ` +
+            `${droppedPotReports} report(s) / ${droppedPotCents}c cumulative`,
+          ),
+        );
+      })
+      .catch(() => { /* monitoring is best-effort */ });
+  }
+
+  /** Σ the pot reports not yet booked: those queued. */
+  function potPendingCents(): number {
+    return sumReportCents(potPending.map((p) => p.report));
+  }
+
+  /** Drop the pot reports past the queue's bounds (oldest first), as lynox's own cost. */
+  function trimPotPending(): void {
+    const now = Date.now();
+    const expired: UsageReportRun[] = [];
+    while (potPending.length > 0 && now - potPending[0]!.atMs > POT_REPORT_MAX_AGE_MS) expired.push(potPending.shift()!.report);
+    reportPotDrop(expired, 'pot-report-expired');
+    const over: UsageReportRun[] = [];
+    while (potPending.length > MAX_POT_PENDING) over.push(potPending.shift()!.report);
+    reportPotDrop(over, 'pot-queue-full');
+  }
+
+  /**
+   * Send the queued pot reports to the pot route. Never to the usage route. While the route is
+   * down and nothing is queued (the reports were dropped), an empty batch asks the route
+   * whether it is back: only its answer opens the pot again.
+   */
+  function flushPot(timeoutMs: number = FLUSH_TIMEOUT_MS): Promise<void> {
+    trimPotPending();
+    if (potFlushing || (potPending.length === 0 && !potRouteDown)) return Promise.resolve();
+    potFlushing = true;
+    const batch = potPending.splice(0);
+    // run-group-starter: clears the slot when this one request ends; it reports no spend.
+    const done: Promise<void> = sendPotBatch(batch, timeoutMs).finally(() => {
+      if (potInFlight?.done === done) potInFlight = null;
+    });
+    potInFlight = { batch, done };
+    return done;
+  }
+
+  async function sendPotBatch(batch: Array<{ report: UsageReportRun; atMs: number }>, timeoutMs: number): Promise<void> {
+    inflightPotCents = sumReportCents(batch.map((p) => p.report));
+    try {
+      const res = await fetch(`${controlPlaneUrl}/internal/usage/${instanceId}${SETUP_POT_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-instance-secret': secret },
+        body: JSON.stringify({ runs: batch.map((p) => p.report) } satisfies SetupPotFlushRequest),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) {
+        // What is left after this batch, minus what was queued since. An answer without it is
+        // no statement: no call is admitted on the pot until one comes.
+        const potLeft = readSetupPotRemaining(await res.json() as unknown);
+        potRouteDown = false;
+        potMirror = potLeft === null ? undefined : potLeft - potPendingCents();
+      } else {
+        // A control plane that does not know the route (404) predates the pot; one that answers
+        // 5xx cannot book it now. Either way no call is admitted on the pot until the route
+        // takes a batch again. The reports wait, bounded.
+        potRouteDown = true;
+        potMirror = undefined;
+        potPending.unshift(...batch);
+        potFlushing = false;
+        trimPotPending();
+        process.stderr.write(`[lynox] Managed setup-pot report failed: ${res.status}\n`);
+      }
+    } catch (err: unknown) {
+      potRouteDown = true;
+      potMirror = undefined;
+      potPending.unshift(...batch);
+      potFlushing = false;
+      trimPotPending();
+      const msg = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`[lynox] Managed setup-pot report error: ${msg}\n`);
+    } finally {
+      potFlushing = false;
+      inflightPotCents = 0;
+    }
+  }
+
   /** Σ the whole-cent reports in a list — a mirror in-flight bucket sum. */
   function sumReportCents(reports: UsageReportRun[]): number {
     return reports.reduce((n, r) => n + (Number.isFinite(r.cost_cents) ? r.cost_cents : 0), 0);
@@ -242,9 +446,13 @@ export function createManagedHook(opts: {
       });
 
       if (res.ok) {
-        const data = (await res.json()) as UsageFlushResponse;
+        const raw: unknown = await res.json();
+        const data = raw as UsageFlushResponse;
         // Only the boolean `true` allows: a malformed truthy value must not open the gate.
         allowed = data.allowed === true;
+        // No statement (absent, not a boolean) keeps the last one.
+        const hold = readOverrunHold(raw);
+        if (hold !== null) overrunHold = hold;
         lastSyncedAtMs = Date.now();
       } else {
         requeueBatch(batch);
@@ -300,6 +508,9 @@ export function createManagedHook(opts: {
         // Read off the raw body, so only a boolean speaks; absent is no statement (F7).
         opts.onExactHeld?.(readExactHeld(raw));
         allowed = data.allowed === true; // as in flush(): only the boolean `true` allows
+        // /status states the hold on every answer: anything but `true` is no hold.
+        overrunHold = readOverrunHold(raw) === true;
+        balanceGated = data.spend_gate === 'balance';
         lastSyncedAtMs = Date.now();
         // Whether the control plane FUNDS this instance's LLM spend (a pooled
         // key). Only a CP-funded instance's provider failure is the CP's account
@@ -328,6 +539,10 @@ export function createManagedHook(opts: {
         } else if (typeof data.balance_cents === 'number') {
           mirror = data.balance_cents - sumReportCents(pending) - inflightCents;
         }
+        // The pot is stated on every answer that has one: no statement means no call is
+        // admitted on it, until an answer states it again.
+        const potLeft = readSetupPotRemaining(raw);
+        potMirror = potLeft === null || potRouteDown ? undefined : potLeft - potPendingCents() - inflightPotCents;
         // Anything else keeps the current mirror, exactly as a failed sync does:
         // `'unfunded'`, an absent or unrecognised token (`'NONE'`, `'none '` —
         // strict equality is what makes that true), and a bare `null`. The
@@ -347,6 +562,99 @@ export function createManagedHook(opts: {
   /** The mirror term: the local balance is unknown or not spent. */
   function mirrorAdmits(): boolean {
     return mirror === undefined || mirror > 0;
+  }
+
+  /** Σ live reservations. */
+  function reservedCents(): number {
+    let sum = 0;
+    for (const cents of reservations.values()) sum += cents;
+    return sum;
+  }
+
+  /**
+   * Admission while the control plane asks for runs only within the balance. Free is the
+   * mirror minus what admitted runs have set aside. A run (no `maxCostCents` in its
+   * context) takes ALL of it and is bounded to it, so a second run is refused until the
+   * first gives it back. A call with a stated worst case takes that much, if it fits. An
+   * unknown mirror admits nothing.
+   */
+  function admitWithinBalance(context: RunContext): RunAdmission {
+    if (mirror === undefined) throw new RunAdmissionRefusedError(text().exhausted);
+    const available = mirror - reservedCents();
+    const requested = context.maxCostCents;
+    if (!(available > 0)) throw new RunAdmissionRefusedError(text().exhausted);
+    // A stated worst case that is negative, NaN or not a number cannot be held to: refused.
+    if (requested !== undefined && !(typeof requested === 'number' && requested >= 0)) {
+      throw new RunAdmissionRefusedError(text().exhausted);
+    }
+    const cents = requested === undefined ? available : requested;
+    if (!(cents <= available)) throw new RunAdmissionRefusedError(text().exhausted);
+    const id = nextReservationId++;
+    reservations.set(id, cents);
+    return { maxCostCents: cents, release: () => { reservations.delete(id); } };
+  }
+
+  /**
+   * Admission of a call lynox pays for. Only the pot counts: neither `allowed`, the balance
+   * mirror nor the hold, which are the customer's money. The call must state its worst case,
+   * and that much must be left of the pot after what calls admitted before it and not yet
+   * reported hold. A call that costs more than it stated can still take the pot below zero;
+   * the control plane books it all, and the pot then shows less than nothing until it is
+   * raised or the month turns.
+   */
+  function admitOnPot(runId: string, context: RunContext): RunAdmission {
+    const now = Date.now();
+    for (const [id, r] of potReservations) if (now - r.atMs > POT_RESERVATION_TTL_MS) potReservations.delete(id);
+    for (const [id, atMs] of potBound) {
+      if (now - atMs <= POT_BINDING_TTL_MS) break; // admitted in order: the rest are younger
+      retirePotBinding(id);
+    }
+    let reserved = 0;
+    for (const r of potReservations.values()) reserved += r.cents;
+    const available = potMirror === undefined ? undefined : potMirror - reserved;
+    const requested = context.maxCostCents;
+    if (context.pot !== 'setup' || available === undefined || !(available > 0) || !runId
+      || !(typeof requested === 'number' && requested > 0 && requested <= available)) {
+      throw new Error(SETUP_POT_REFUSED);
+    }
+    potReservations.set(runId, { cents: requested, atMs: now });
+    potBound.delete(runId); // so the map's order stays the order of admission
+    potBound.set(runId, now);
+    potExpired.delete(runId);
+    if (potBound.size > POT_BOUND_CAP) {
+      const oldest = potBound.keys().next().value; // FIFO evict, as seenRunIds
+      if (oldest !== undefined) retirePotBinding(oldest);
+    }
+    // Called when a later hook refuses the call: it never runs, so it holds nothing. A call
+    // that is admitted keeps its hold until it reports (the gate does not release a pot call).
+    return {
+      release: () => {
+        potReservations.delete(runId);
+        potBound.delete(runId);
+      },
+    };
+  }
+
+  /** Queue a pot call's cost on the pot's own queue, with its own sub-cent carry. */
+  function reportOnPot(runId: string, costUsd: number, context: RunContext): void {
+    potMicroCentsCarry += Math.round(costUsd * 100_000);
+    const costCents = Math.floor(potMicroCentsCarry / 1000);
+    if (costCents <= 0) return;
+    potMicroCentsCarry -= costCents * 1000;
+    potPending.push({
+      report: {
+        run_id: runId,
+        model: context.modelTier,
+        cost_cents: costCents,
+        ...(context.runGroupId !== undefined && context.runGroupId !== runId
+          ? { run_group_id: context.runGroupId }
+          : {}),
+      },
+      atMs: Date.now(),
+    });
+    if (potMirror !== undefined) potMirror -= costCents;
+    trimPotPending();
+    if (potPending.length >= FLUSH_BATCH_SIZE) void flushPot();
   }
 
   /** Has the cached `allowed` state grown stale (CP unreachable too long)? */
@@ -411,28 +719,43 @@ export function createManagedHook(opts: {
   // An escalation whose push reached nobody: tell the CP, which may mail the owner from a lynox
   // sender (fixed text, nothing from the run). Every CP-provisioned instance, whatever its tier:
   // the hook is installed only where the CP set LYNOX_BILLING_TIER, so self-host never posts.
-  let lastEscalationNoticeAtMs: number | undefined;
+  const lastEscalationNoticeAtMs = new Map<EscalationNoticeKind, number>();
 
-  function reportEscalation(delivery: DeliverySummary): void {
+  function reportEscalation(delivery: DeliverySummary, kind: EscalationNoticeKind): void {
     if (delivery === 'delivered') return;
     const now = Date.now();
-    if (lastEscalationNoticeAtMs !== undefined && now - lastEscalationNoticeAtMs < ESCALATION_NOTICE_COALESCE_MS) return;
+    const last = lastEscalationNoticeAtMs.get(kind);
+    if (last !== undefined && now - last < ESCALATION_NOTICE_COALESCE_MS) return;
     // The stamp holds whether or not the POST lands. Unlike the incident report, a failed notice
     // is not retried at once: a CP without the route, or a slow one, would otherwise get a POST
     // for every escalation. The next one after the window tries again.
-    lastEscalationNoticeAtMs = now;
-    const body: EscalationNoticeRequest = { kind: 'escalation' };
+    lastEscalationNoticeAtMs.set(kind, now);
+    const body: EscalationNoticeRequest = { kind };
     void fetch(`${controlPlaneUrl}/internal/usage/${instanceId}/escalation`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-instance-secret': secret },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(FLUSH_TIMEOUT_MS),
-    }).catch(() => { /* a liveness signal, not money owed: the next escalation tries again */ });
+    })
+      // A refusal is said in the log: a control plane that predates a kind answers it with 400,
+      // and then the owner gets no mail at all. Nothing else tells anyone.
+      .then((res) => {
+        if (!res.ok) process.stderr.write(`[lynox] escalation notice (${kind}) refused by the control plane: HTTP ${res.status}\n`);
+      })
+      .catch(() => { /* a liveness signal, not money owed: the next escalation tries again */ });
   }
 
   return {
-    onEscalationReported(delivery: DeliverySummary) {
-      reportEscalation(delivery);
+    fundsPot(pot: CostPot): boolean {
+      // lynox pays for the pot wherever it funds the instance's model spend: the last status
+      // answer said so (`balance` or `none`). On an own-key instance the call is the
+      // customer's money. Whether anything is left is the admission's question, not this one:
+      // a funded instance's pot call never falls back onto the customer's balance.
+      return pot === 'setup' && cpFunded;
+    },
+
+    onEscalationReported(delivery: DeliverySummary, kind: EscalationNoticeKind) {
+      reportEscalation(delivery, kind);
     },
 
     async onInit() {
@@ -440,7 +763,8 @@ export function createManagedHook(opts: {
       process.stderr.write(
         `[lynox] Managed hook initialized: allowed=${allowed}, instance=${instanceId}, flushInterval=${flushIntervalMs}ms, staleThreshold=${staleThresholdMs}ms, resyncInterval=${resyncIntervalMs}ms\n`,
       );
-      flushTimer = setInterval(() => { void flush(); }, flushIntervalMs);
+      // run-group-starter: started at boot, before any run; it sends reports, it reports no spend.
+      flushTimer = setInterval(() => { void flush(); void flushPot(); }, flushIntervalMs);
       // Heartbeat re-sync on a fixed cadence that is always shorter than the
       // staleness threshold (resyncIntervalMs targets staleThreshold/2). This
       // is UNCONDITIONAL on purpose: an IDLE tenant produces no usage reports,
@@ -459,18 +783,16 @@ export function createManagedHook(opts: {
       resyncTimer = setInterval(() => { void syncStatus(); }, resyncIntervalMs);
     },
 
-    async onBeforeRun(_runId: string, _context: RunContext) {
+    async onBeforeRun(runId: string, context: RunContext): Promise<void | RunAdmission> {
       // Admit predicate: three terms CONJOINED over one snapshot, `isStale()` FIRST as
       // the fail-closed staleness backstop. The mirror is a THIRD condition
       // ANDed after the existing two — it can only REFUSE more, never admit what
       // `!isStale() && allowed` already refuses.
       if (isStale()) {
-        throw new Error(
-          'Managed control plane temporarily unreachable — credit status could not be confirmed and the engine paused new runs for safety. ' +
-          'This usually clears within a minute; runs resume automatically once the control plane responds again.',
-        );
+        throw new Error(text().unreachable);
       }
-      if (allowed && mirrorAdmits()) return;
+      if (context.pot !== undefined) return admitOnPot(runId, context);
+      if (allowed && mirrorAdmits()) return overrunHold && balanceGated ? admitWithinBalance(context) : undefined;
       // Refused on the cached state, which can be minutes old: a credit pack bought since
       // then shows up only at the next heartbeat. Force ONE coalesced authoritative resync —
       // flush pending THEN /status, so `/status` is the LAST writer of `allowed` (a bare
@@ -485,12 +807,9 @@ export function createManagedHook(opts: {
       if (now - lastForcedResyncAtMs >= REFUSE_RESYNC_COALESCE_MS) {
         lastForcedResyncAtMs = now;
         await flush();
-        if ((await syncStatus()) && mirrorAdmits()) return;
+        if ((await syncStatus()) && mirrorAdmits()) return overrunHold && balanceGated ? admitWithinBalance(context) : undefined;
       }
-      throw new Error(
-        'AI budget for this period reached. Buy a credit pack to continue now, or wait for your next billing cycle.\n' +
-        'Manage your account at https://lynox.ai/managed/account',
-      );
+      throw new Error(text().exhausted);
     },
 
     onAfterRun(runId: string, costUsd: number, context: RunContext) {
@@ -500,6 +819,11 @@ export function createManagedHook(opts: {
       if (context.failure?.kind === 'provider_billing') {
         reportProviderIncident(context.failure);
       }
+
+      // The call's report gives back what its admission held on the pot, whatever it cost.
+      const onPot = runId !== '' && potBound.has(runId);
+      const potLapsed = !onPot && runId !== '' && potExpired.has(runId);
+      if (onPot) potReservations.delete(runId);
 
       if (!Number.isFinite(costUsd) || costUsd <= 0) return; // Skip zero/negative/NaN
 
@@ -514,6 +838,27 @@ export function createManagedHook(opts: {
           const oldest = seenRunIds.values().next().value; // FIFO evict
           if (oldest !== undefined) seenRunIds.delete(oldest);
         }
+      }
+
+      if (onPot) {
+        // Taken now: the binding goes once the report is in. Calls that never report (failed,
+        // cost nothing) age out after POT_BINDING_TTL_MS, so the FIFO cap meets them first; a
+        // late report of one is still kept off the balance (potExpired).
+        potBound.delete(runId);
+        reportOnPot(runId, costUsd, context);
+        return;
+      }
+      if (potLapsed) {
+        // Admitted on the pot, but reporting after its binding lapsed: lynox's cost, never the
+        // customer's, whatever the report says.
+        potExpired.delete(runId);
+        reportPotDrop([{ run_id: runId, model: context.modelTier, cost_cents: Math.round(costUsd * 100) }], 'pot-binding-expired');
+        return;
+      }
+      if (context.pot !== undefined) {
+        // Booked on neither side, so counted and reported like any other pot drop.
+        reportPotDrop([{ run_id: runId, model: context.modelTier, cost_cents: Math.round(costUsd * 100) }], 'pot-named-without-admission');
+        return;
       }
 
       // Exact whole-cent billing with a carried sub-cent remainder. The old
@@ -567,7 +912,8 @@ export function createManagedHook(opts: {
       for (;;) {
         const left = deadline - Date.now();
         if (left <= 0) break;
-        const running = inFlight;
+        // The pot's queue is flushed in the same rounds, to its own route.
+        const running = inFlight ?? potInFlight;
         if (running) {
           let timer: ReturnType<typeof setTimeout> | undefined;
           // run-group-starter: a timer that ends this wait at the budget; it reports no spend.
@@ -578,10 +924,10 @@ export function createManagedHook(opts: {
           clearTimeout(timer);
           continue;
         }
-        if (pending.length === 0 || attempts === 3) break;
+        if ((pending.length === 0 && potPending.length === 0) || attempts === 3) break;
         attempts++;
-        await flush(Math.min(FLUSH_TIMEOUT_MS, left));
-        if (pending.length > 0 && attempts < 3 && deadline - Date.now() > SHUTDOWN_RETRY_PAUSE_MS) {
+        await Promise.all([flush(Math.min(FLUSH_TIMEOUT_MS, left)), flushPot(Math.min(FLUSH_TIMEOUT_MS, left))]);
+        if ((pending.length > 0 || potPending.length > 0) && attempts < 3 && deadline - Date.now() > SHUTDOWN_RETRY_PAUSE_MS) {
           // run-group-starter: the 1 s pause between attempts; it reports no spend.
           await new Promise(r => setTimeout(r, SHUTDOWN_RETRY_PAUSE_MS));
         }
@@ -599,6 +945,9 @@ export function createManagedHook(opts: {
         // Reports that survived all retries at shutdown are lost — report them.
         reportDrop(pending.splice(0), 'shutdown-unflushed');
       }
+      const unsettledPot = potInFlight;
+      if (unsettledPot) reportPotDrop(unsettledPot.batch.map((p) => p.report), 'shutdown-unflushed');
+      if (potPending.length > 0) reportPotDrop(potPending.splice(0).map((p) => p.report), 'shutdown-unflushed');
     },
   };
 }

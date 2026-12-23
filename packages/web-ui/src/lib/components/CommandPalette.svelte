@@ -6,6 +6,7 @@
 	import { getApiBase } from '../config.svelte.js';
 	import { keepSettingsItem } from '../utils/billing-tier.js';
 	import Icon from '../primitives/Icon.svelte';
+	import { Z_ABOVE_TOAST } from '../utils/layers.js';
 	import { getApprovalsEnabled } from '../stores/approvals.svelte.js';
 	import { isMandateSession, viewerNote } from '../stores/settings-viewer.svelte.js';
 
@@ -63,6 +64,7 @@
 		// is Settings. Palette lands directly on the Settings route (skips the
 		// `?section=keys` redirect bounce).
 		{ id: 'nav-keys', label: t('settings.keys'), group: t('cmd.nav'), action: () => goto('/app/settings/llm/keys'), keywords: 'keys api schluessel settings einstellungen', ownerOnly: true },
+		{ id: 'nav-search-terms', label: t('settings.search_terms'), group: t('cmd.nav'), action: () => goto('/app/settings/search-terms'), keywords: 'search terms suchbegriffe keywords dataforseo country land language sprache settings einstellungen' },
 		// PRD-IA-V2 P3-PR-A2 — `settings.integrations` retired in favour of
 		// `settings.channels`. Keywords still include the old "integrations"
 		// term so muscle-memory queries still hit the right command.
@@ -94,9 +96,9 @@
 		// PRD-IA-V2 P3-PR-B — Workspace & System sub-pages (Self-Host only;
 		// `keepItem()`-equivalent below filters these out on Managed). Reuses
 		// `settings.workspace.*` keys — no new i18n needed.
-		{ id: 'nav-workspace-backups', label: t('settings.workspace.backups'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/backups'), keywords: 'backups backup wiederherstellen restore schedule plan workspace system', selfHostOnly: true },
+		{ id: 'nav-workspace-backups', label: t('settings.workspace.backups'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/backups'), keywords: 'backups backup wiederherstellen restore workspace system', selfHostOnly: true },
 		{ id: 'nav-workspace-security', label: t('settings.workspace.security'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/security'), keywords: 'security sicherheit vault schlüssel key engine token access workspace system', selfHostOnly: true, ownerOnly: true },
-		{ id: 'nav-workspace-limits', label: t('settings.workspace.limits'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/limits'), keywords: 'limits caps spend ausgaben session day tag month monat http rate workspace system', selfHostOnly: true },
+		{ id: 'nav-workspace-limits', label: t('settings.workspace.limits'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/limits'), keywords: 'limits caps spend ausgaben session day tag month monat http rate workspace system' },
 		{ id: 'nav-workspace-updates', label: t('settings.workspace.updates'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/updates'), keywords: 'updates versions versionen upgrade engine startup workspace system', selfHostOnly: true },
 		// IA reorg (M6): ToolToggles unified from two tier-split mounts
 		// (workspace/privacy) into one all-tier route — a single palette entry
@@ -150,9 +152,23 @@
 		item.action();
 	}
 
+	/** A modal stands open: a dialog marked modal, or a dialog inside a window-wide overlay with a
+	 *  layer of its own (the app's own root is window-wide too, but has none). The palette does not
+	 *  open over one: a modal asks to be finished first, and navigation does not belong into a
+	 *  decision or the entry of a secret. */
+	function modalOpen(): boolean {
+		if (document.querySelector('[aria-modal="true"]')) return true;
+		for (const dialog of document.querySelectorAll('[role="dialog"]')) {
+			const overlay = dialog.closest('.fixed.inset-0');
+			if (overlay && getComputedStyle(overlay).zIndex !== 'auto') return true;
+		}
+		return false;
+	}
+
 	function handleGlobalKeydown(e: KeyboardEvent) {
 		if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
 			e.preventDefault();
+			if (!open && modalOpen()) return;
 			open = !open;
 			if (open) {
 				query = '';
@@ -177,11 +193,11 @@
 </script>
 
 {#if open}
-	<!-- Backdrop -->
-	<button class="fixed inset-0 z-50 bg-bg-overlay/60" onclick={() => (open = false)} aria-label="Close"></button>
+	<!-- Backdrop. Both layers stand above a standing toast (see ToastContainer.svelte). -->
+	<button class="fixed inset-0 {Z_ABOVE_TOAST} bg-bg-overlay/60" onclick={() => (open = false)} aria-label="Close"></button>
 
 	<!-- Palette -->
-	<div class="fixed inset-x-2 md:inset-x-4 z-50 mx-auto max-w-lg rounded-[var(--radius-lg)] border border-border bg-bg shadow-2xl overflow-hidden" style="top: calc(1rem + env(safe-area-inset-top, 0px));">
+	<div class="fixed inset-x-2 md:inset-x-4 {Z_ABOVE_TOAST} mx-auto max-w-lg rounded-[var(--radius-lg)] border border-border bg-bg shadow-2xl overflow-hidden" style="top: calc(1rem + env(safe-area-inset-top, 0px));">
 		<!-- Input -->
 		<div class="flex items-center gap-3 border-b border-border px-4 py-3">
 			<Icon name="search" size="sm" class="text-text-subtle" />

@@ -102,6 +102,8 @@ export function notQueuedMessage(result: Exclude<FileResult, { ok: true }>): str
       return `Not queued: this run cannot file for approval. Nothing was sent.`;
     case 'too_large':
       return `Not queued: the mail body is larger than 64 KiB. Nothing was sent.`;
+    case 'plan_erased':
+      return `Not queued: the plan this run belongs to was erased with its store. Nothing was sent.`;
   }
 }
 
@@ -134,6 +136,7 @@ const REFUSAL_SAMPLES: { readonly [R in Refusal['reason']]: Refusal & { reason: 
   flood: { ok: false, reason: 'flood', pending: COUNT_SLOT },
   invalid_origin: { ok: false, reason: 'invalid_origin' },
   too_large: { ok: false, reason: 'too_large' },
+  plan_erased: { ok: false, reason: 'plan_erased' },
 };
 const FILING_RESULTS: readonly RegExp[] = [
   queuedMessage(ID_SLOT),

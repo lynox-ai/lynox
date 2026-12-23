@@ -21,8 +21,20 @@ import { EPOCH_START_SQL, currentGrantSql } from './grant-ledger.js';
  * Single-authority (not an additive mirror): unlike the S3/S4a verb stores, the
  * `connections` table is the SOLE source of truth for the kinds it holds — the
  * legacy flat-JSON api profiles are imported once then retired (see
- * {@link import('./api-store.js').ApiStore.importFromDirectoryIfNeeded}).
+ * {@link import('./api-store.js').ApiStore.importFromDirectoryIfNeeded}). Where that import
+ * stands is kept here too (`api_flat_import`), not in the profile directory.
+ *
+ * An `api` row is deleted only through {@link ConnectionStore.removeApiWithRecord}, which records
+ * the removal and keeps the removed id (`api_removed_ids`): {@link ConnectionStore.remove} refuses
+ * that kind, and its unscoped form leaves `api` rows alone.
  */
+
+/**
+ * Where the one-shot import of the API profile files from before the move to engine.db stands:
+ * `open` (it runs at the next start), `done`, or `lost` (it can no longer be told which files are
+ * new, so none is imported). No row: it was never mapped, or there was nothing to map.
+ */
+export type FlatImportState = 'open' | 'done' | 'lost';
 
 /** A `connections` row as this store reads/writes it. `configJson` is opaque
  *  TEXT (the caller owns its typed schema); `vaultKeys` is a name-array (never
@@ -181,6 +193,35 @@ export class ConnectionStore {
     tx(rows);
   }
 
+  /**
+   * The rows of the flat-file import, stored and the import recorded `done` in the same
+   * transaction: either both land or neither does, so a failed write leaves the import open.
+   */
+  importFlatRows(rows: readonly ConnectionRow[], now: Date): void {
+    this.db.transaction(() => {
+      this.upsertMany(rows);
+      this.setFlatImportState('done', now);
+    })();
+  }
+
+  /** The recorded state of the flat-file import, or null when none is recorded. */
+  flatImportState(): FlatImportState | null {
+    const row = this.db.prepare('SELECT state FROM api_flat_import WHERE id = 1').get() as { state: FlatImportState } | undefined;
+    return row?.state ?? null;
+  }
+
+  /** Record the state of the flat-file import. */
+  setFlatImportState(state: FlatImportState, now: Date): void {
+    this.db.prepare(`INSERT INTO api_flat_import (id, state, changed_at) VALUES (1, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET state = excluded.state, changed_at = excluded.changed_at`).run(state, now.toISOString());
+  }
+
+  /** The ids of the API connections that were removed ({@link removeApiWithRecord}). */
+  removedApiIds(): Set<string> {
+    const rows = this.db.prepare('SELECT id FROM api_removed_ids').all() as Array<{ id: string }>;
+    return new Set(rows.map((r) => r.id));
+  }
+
   /** Read one connection by exact id. */
   get(id: string): ConnectionRow | undefined {
     const row = this.db.prepare(
@@ -222,11 +263,16 @@ export class ConnectionStore {
    * `kind` scopes the delete: since `id` is a global PK but ids are agent-slugged
    * per kind, a caller owning one kind (e.g. the api layer) passes its `kind` so a
    * cross-kind id collision can never delete a neighbour's connection once
-   * mail/google/push land. Omit `kind` for an unscoped delete-by-PK.
+   * mail/google/push land. Omit `kind` for a delete-by-PK of any kind but `api`.
+   *
+   * An `api` row is never deleted here: it goes through {@link removeApiWithRecord}, which records
+   * the removal and keeps the removed id, so that a profile file from before the move to engine.db
+   * does not bring it back. Asked for `api`, this throws.
    */
   remove(id: string, kind?: string): boolean {
+    if (kind === 'api') throw new Error('An API connection is removed with its record (removeApiWithRecord), not here.');
     const stmt = kind === undefined
-      ? this.db.prepare('DELETE FROM connections WHERE id = ?')
+      ? this.db.prepare("DELETE FROM connections WHERE id = ? AND kind <> 'api'")
       : this.db.prepare('DELETE FROM connections WHERE id = ? AND kind = ?');
     const result = kind === undefined ? stmt.run(id) : stmt.run(id, kind);
     return result.changes > 0;
@@ -236,6 +282,10 @@ export class ConnectionStore {
    * Delete an `api` connection and write the record of its removal in the same transaction
    * (PRD source-connection R8-3): the record is written only when the row is there, while it
    * still is, so it can read the row's epoch. Either both land or neither does.
+   *
+   * The removed id is kept in the same transaction (`api_removed_ids`), only once the row was
+   * deleted, so that the import of the profile files from before the move to engine.db passes a
+   * file with that id over. Nothing is written when there is no row.
    */
   removeApiWithRecord(id: string, kind: ConnectionRecordKind, now: Date, onSuperseded?: (recordIds: readonly number[]) => void): boolean {
     return this.db.transaction(() => {
@@ -249,7 +299,9 @@ export class ConnectionStore {
         if (superseded.length > 0) onSuperseded?.(superseded);
       }
       writeConnectionRecord(this.db, id, kind, now);
-      return this.remove(id, 'api');
+      const deleted = this.db.prepare("DELETE FROM connections WHERE id = ? AND kind = 'api'").run(id).changes > 0;
+      if (deleted) this.db.prepare('INSERT OR REPLACE INTO api_removed_ids (id, removed_at) VALUES (?, ?)').run(id, now.toISOString());
+      return deleted;
     })();
   }
 

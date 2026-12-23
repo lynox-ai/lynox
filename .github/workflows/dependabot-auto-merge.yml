@@ -27,24 +27,54 @@ name: dependabot-auto-merge
 # Known limits, stated:
 #   · auto-merge, once on, is not re-checked when main moves without a push to the PR; the next
 #     dependabot rebase (synchronize) re-decides.
-#   · a push by a HUMAN to a dependabot branch skips this whole job (the actor is not dependabot),
+#   · a push by a HUMAN to a dependabot branch skips both jobs (the actor is not dependabot),
 #     including the switch-off step — auto-merge that was on stays on over that push. Whoever
 #     pushes to a dependabot branch should switch auto-merge off by hand.
 #
 # Branch protection still requires green CI before the merge happens; this only flips the bit.
+#
+# Trigger: `pull_request`, not `pull_request_target`. Since 2026-12-02 every run of this file on
+# `pull_request_target` ended in a startup failure; GitHub now blocks that trigger by default in
+# public repositories. On `pull_request` a run that dependabot starts gets a read-only token unless
+# `permissions:` raises it. A pull request from a fork gets a read-only token and no secrets,
+# whatever this file asks for.
+#
+# Both jobs run only when all of these hold:
+#   · the pull request was opened by dependabot (`pull_request.user.login`) — a human cannot open
+#     one in its name;
+#   · this event was caused by dependabot (`github.actor`) — so a human push to its branch does not
+#     run them (see the known limit above);
+#   · the branch lives in this repository — a fork's branch never runs them;
+#   · the pull request is not a draft.
+#
+# Two jobs, because on this trigger the workflow file is read from the pull request's merge ref,
+# not from main. A dependabot update of `dependabot/fetch-metadata` therefore runs the NEW,
+# unreviewed action. That action runs in `decide`, which holds a read-only token; it can still
+# write whatever outputs it likes, so `decide`'s answer is a proposal, not a decision. The write
+# token lives in `switch`, on a fresh runner, running only the preinstalled `gh` — no action from
+# the pull request. `switch` refuses, whatever `decide` said, a pull request that changes this
+# file, and binds the switch to the head commit that was decided on.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
-  enable-auto-merge:
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.draft == false
+  decide:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    # fetch-metadata and the compare API only read.
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      eligible: ${{ steps.decide.outputs.eligible }}
     steps:
       - id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3
@@ -93,15 +123,63 @@ jobs:
             echo "auto-merge: not eligible — $reason"
           fi
 
+  switch:
+    needs: decide
+    # `always()`: when `decide` fails, this job still runs and switches auto-merge OFF.
+    if: >-
+      always()
+      && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    # Read the changed files, switch auto-merge on or off. Nothing else.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check the proposal against what this job reads itself
+        id: guard
+        env:
+          PROPOSED: ${{ needs.decide.result == 'success' && needs.decide.outputs.eligible == 'true' }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Fail-CLOSED, like the decision: only a proposal this step confirms switches auto-merge on.
+          reason=""
+          if [ "$PROPOSED" != "true" ]; then reason="the decision did not propose it"; fi
+          if [ -z "$reason" ]; then
+            # Read here, with the write job's own gh: a pull request that changes this file changed
+            # the code that just decided, and that code is not reviewed yet. A rename lists the old
+            # path only as `previous_filename`, so both are read.
+            files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) || files=""
+            if [ -z "$files" ]; then
+              reason="could not read the changed files"
+            elif printf '%s\n' "$files" | grep -Fqx '.github/workflows/dependabot-auto-merge.yml'; then
+              reason="it changes this workflow, which decided on it"
+            fi
+          fi
+          if [ -z "$reason" ]; then
+            echo "eligible=true" >> "$GITHUB_OUTPUT"
+            echo "auto-merge: confirmed"
+          else
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            echo "auto-merge: not eligible — $reason"
+          fi
+
       - name: Enable auto-merge
-        if: steps.decide.outputs.eligible == 'true'
+        if: steps.guard.outputs.eligible == 'true'
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr merge --auto --squash "$PR_URL"
+        # `--match-head-commit`: the switch goes on only while the branch head is still the one this
+        # run decided on — not after a push that came in between, nor from a re-run of an old run.
+        run: gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
 
       - name: Switch auto-merge off if it was on
-        if: steps.decide.outputs.eligible != 'true'
+        if: steps.guard.outputs.eligible != 'true'
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

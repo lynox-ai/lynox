@@ -52,6 +52,7 @@
 import type { ChannelOutcome, NotificationChannel, NotificationMessage } from '../../core/notification-router.js';
 import type { MailRegistry } from './tools/registry.js';
 import { accountLookupOnly, sendMail, parseAddressList, type MailAccountLookup } from './send-core.js';
+import { processErrorText } from '../../core/error-egress.js';
 
 export interface EscalationMailChannelOptions {
   registry: MailRegistry;
@@ -75,6 +76,22 @@ export interface EscalationMailChannelOptions {
    * that mailbox as the sender.
    */
   account?: string | undefined;
+}
+
+/** Whether a message names one side of the instance. Every audience is named: one this does not know does not compile. */
+function namesASide(audience: NotificationMessage['audience']): boolean {
+  switch (audience) {
+    case undefined: return false;
+    case 'owner':
+    case 'mandates':
+    case 'all_mandates':
+      return true;
+    default: {
+      const unknown: never = audience;
+      void unknown;
+      return true;
+    }
+  }
 }
 
 export class EscalationMailChannel implements NotificationChannel {
@@ -155,7 +172,7 @@ export class EscalationMailChannel implements NotificationChannel {
     if (raw === undefined) return 'skipped';
     // A message for one side of the instance (the owner's or the mandates' sentence): this channel
     // cannot tell whose mailbox a recipient is, so it does not deliver either.
-    if (msg.audience !== undefined) return 'skipped';
+    if (namesASide(msg.audience)) return 'skipped';
 
     // Parse rather than trust: a bare `{ address: raw }` would hand the whole
     // string to the provider, and a comma-separated or bare-word value is not
@@ -190,7 +207,8 @@ export class EscalationMailChannel implements NotificationChannel {
         body: formatEscalationBody(msg),
       }, {}, this.accounts);
       if (!result.ok) {
-        process.stderr.write(`[escalation-mail] send failed (${result.status}): ${result.message}\n`);
+        // The provider's failure text can quote the escalation it was sent (an SMTP reply line uncut).
+        process.stderr.write(`[escalation-mail] send failed (${result.status}): ${processErrorText(new Error(result.message))}\n`);
         return 'failed';
       }
       return 'delivered';
@@ -198,8 +216,7 @@ export class EscalationMailChannel implements NotificationChannel {
       // `resolveProvider` throws a MailError when no account is configured,
       // which is the normal state of an instance without mail set up. Without
       // this the documented boolean contract would be a lie on that path.
-      const detail = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`[escalation-mail] send threw: ${detail}\n`);
+      process.stderr.write(`[escalation-mail] send threw: ${processErrorText(err)}\n`);
       return 'failed';
     }
   }

@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
+import { bulkRunsPromptSuffix } from './prompts.js';
 import type { LynoxConfig, IAgent } from '../types/index.js';
 import type { Session } from './session.js';
+import { _resetVaultKeySource } from './vault-key-source.js';
 
 /**
  * Bulk runs follow the switch LIVE, without a restart: a real
@@ -28,6 +30,12 @@ function toolNames(session: Session): string[] {
 
 /** What `Session.run` checks before each turn to rebuild its agent (session.ts, the registry
  *  hot-reload): the registry's version against the one the agent was built from. */
+function promptOf(session: Session): string {
+  const agent = (session as unknown as { agent: { systemPrompt?: string } | null }).agent;
+  if (typeof agent?.systemPrompt !== 'string') throw new Error('no agent prompt on the session — the probe broke, this is not a pass');
+  return agent.systemPrompt;
+}
+
 function sessionIsStale(engine: Engine, session: Session): boolean {
   return engine.getRegistry().version !== (session as unknown as { _registryVersion: number })._registryVersion;
 }
@@ -40,7 +48,7 @@ describe('Engine — bulk runs switched live', () => {
   const dirs: string[] = [];
   const engines: Engine[] = [];
   const ENV_KEYS = ['LYNOX_DATA_DIR', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE', 'LYNOX_FEATURE_BULK_RUNS',
-    'LYNOX_MANAGED_CONTROL_PLANE_URL', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_HTTP_SECRET'] as const;
+    'LYNOX_MANAGED_CONTROL_PLANE_URL', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_HTTP_SECRET', 'LYNOX_VAULT_KEY', 'LYNOX_VAULT_KEY_SOURCE'] as const;
   const saved = new Map<string, string | undefined>();
 
   function setEnv(key: string, value: string | undefined): void {
@@ -79,6 +87,10 @@ describe('Engine — bulk runs switched live', () => {
     setEnv('LYNOX_MANAGED_CONTROL_PLANE_URL', 'http://127.0.0.1:9');
     setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test');
     setEnv('LYNOX_HTTP_SECRET', 'x'.repeat(32));
+    // A hosted instance starts only on the vault key the platform delivers in the environment.
+    setEnv('LYNOX_VAULT_KEY', 'A'.repeat(64));
+    setEnv('LYNOX_VAULT_KEY_SOURCE', undefined);
+    _resetVaultKeySource();
   }
 
   async function boot(): Promise<Engine> {
@@ -114,6 +126,25 @@ describe('Engine — bulk runs switched live', () => {
     expect(sessionIsStale(engine, session)).toBe(true);
     rebuild(session);
     expect(toolNames(session)).toEqual(expect.arrayContaining([...BULK_TOOLS]));
+  });
+
+  it('tells the model what a bulk run is either way, and while they are off that they are off and to offer none', async () => {
+    const dir = dataDir({ bulk_runs_enabled: true });
+    const engine = await boot();
+    const session = engine.createSession();
+    expect(promptOf(session)).toContain(bulkRunsPromptSuffix(true));
+    expect(promptOf(session)).not.toContain(bulkRunsPromptSuffix(false));
+
+    writeConfig(dir, { bulk_runs_enabled: false });
+    await engine.reloadUserConfig();
+    rebuild(session);
+    expect(promptOf(session)).toContain(bulkRunsPromptSuffix(false));
+
+    writeConfig(dir, { bulk_runs_enabled: true });
+    await engine.reloadUserConfig();
+    rebuild(session);
+    expect(promptOf(session)).not.toContain(bulkRunsPromptSuffix(false));
+    expect(promptOf(session)).toContain(bulkRunsPromptSuffix(true));
   });
 
   it('a credentials reload installs the fresh config, and the switch follows it there too', async () => {
@@ -157,6 +188,25 @@ describe('Engine — bulk runs switched live', () => {
     writeConfig(dir, { bulk_runs_enabled: true });
     await engine.reloadUserConfig();
     expect(engine.getBulkLedger(), 'and back on').not.toBeNull();
+  });
+
+  it('after a boot without the flag on a pool tier, bulk runs read as off by the lynox team; the owner\'s false reads as the owner\'s', async () => {
+    const dir = dataDir({});
+    managedTier();
+    const engine = await boot();
+    expect(engine.getBulkLedger()).toBeNull();
+    expect(engine.getBulkLedgerSwitchedOff()).not.toBeNull();
+    expect(engine.bulkOffByOperator()).toBe(true);
+    writeConfig(dir, { bulk_runs_enabled: false });
+    await engine.reloadUserConfig();
+    expect(engine.bulkOffByOperator()).toBe(false);
+  });
+
+  it('a self-hosted instance with bulk runs off never reads as off by the lynox team', async () => {
+    dataDir({ bulk_runs_enabled: false });
+    const engine = await boot();
+    expect(engine.getBulkLedger()).toBeNull();
+    expect(engine.bulkOffByOperator()).toBe(false);
   });
 
   it('on a managed pool tier without the flag the owner\'s true opens nothing', async () => {

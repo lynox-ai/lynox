@@ -9,7 +9,7 @@ import { mintBulkContract } from './bulk-external.js';
 import { parseListSource } from './bulk-list.js';
 import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import { runBulkJudge, verdictTextRefusal, type BulkJudgeDeps } from './bulk-judge.js';
-import { checkMarkup, droppedTagsOf, endsClosed, shortcodeChangedBy, shortcodeRefusalOf, shortcodeTextOf } from './bulk-html.js';
+import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION, checkMarkup, droppedTagsOf, endsClosed, shortcodeChangedBy, shortcodeRefusalOf, shortcodeTextOf } from './bulk-html.js';
 import { canonicalHtml } from './html-tree.js';
 import { formatStatus } from '../tools/builtin/bulk.js';
 import { rawHtmlField, runBulkEffect, type TargetWriter } from './bulk-apply.js';
@@ -77,7 +77,7 @@ describe('the ledger stores an HTML field in its canonical bytes (1130)', () => 
     expect(ledger.recordRead(id, seq, { before: { description: before } })).toBe(true);
     const verdict = '<p>neu<br/>Text</p><body class="z">';
     // The check holds the stretch the before-image carries, because what is sent is canonical.
-    expect(checkMarkup({ before, after: verdict, storeHost: HOST, startDomains: [] }).ok).toBe(true);
+    expect(checkMarkup({ before, after: verdict, storeHost: HOST, startDomains: [], runsShortcodes: false }).ok).toBe(true);
     expect(ledger.claimJudge(id, seq, 'tok', Date.now(), 60_000)).toBe(true);
     expect(ledger.recordJudgement(id, seq, 'tok', { after: { description: verdict } })).toBe(true);
     const stored = storedAfter(id)['description'] as string;
@@ -120,7 +120,7 @@ describe('the ledger stores an HTML field in its canonical bytes (1130)', () => 
 });
 
 describe('a shortcode the canonical form would change is refused, not rewritten (1130, U-103)', () => {
-  const check = (after: string, before: string | null = null) => checkMarkup({ before, after, storeHost: HOST, startDomains: [] });
+  const check = (after: string, before: string | null = null) => checkMarkup({ before, after, storeHost: HOST, startDomains: [], runsShortcodes: false });
   it('refuses &, < and > in a shortcode\'s attributes and in what it encloses, naming the shortcode', () => {
     expect(check('<p>[button url="/a?x=1&y=2"]Kaufen[/button]</p>')).toEqual({ ok: false, reason: 'shortcode_changed', detail: 'Writing would change the shortcode text: [button url="/a?x=1&y=2"]' });
     expect(check('[x a="b>c"]')).toMatchObject({ ok: false, reason: 'shortcode_changed' });
@@ -178,7 +178,8 @@ describe('a shortcode the canonical form would change is refused, not rewritten 
     const after = { description: '[button url="/a?x=1&y=2"]Neu[/button]' };
     const { form } = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after }, 'PUT', () => null);
     // The preview's rule for a planner's after-state (bulk-preview.ts `planMarkupRefusal`).
-    const reason = verdictTextRefusal(after, { description: '<p>x</p>' }, { listForm: form, storeHost: HOST, startDomains: [] });
+    // A shortcode the field holds: a new one is refused as added on a WooCommerce run.
+    const reason = verdictTextRefusal(after, { description: '[button url="/a?x=1&y=2"]Alt[/button]' }, { listForm: form, storeHost: HOST, startDomains: [], runsShortcodes: true });
     expect(reason).toBe('shortcode_changed');
     const { id, seq } = listed(after);
     expect(ledger.recordRead(id, seq, { invalid: reason! })).toBe(true);
@@ -234,7 +235,8 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
   } }, { idField: 'id' });
   // A shortcode the description already holds, a reference and all: the owner's own, not refused.
   const own = '[button url="/a?x=1&amp;y=2"]Kaufen[/button]';
-  const before = { description: `<p>alt</p>${own}`, short_description: '<p>kurz</p>' };
+  // The short description holds its shortcode too: a WooCommerce run refuses a new one as added.
+  const before = { description: `<p>alt</p>${own}`, short_description: '<p>kurz</p>[pbutton url="/b?x=1&y=2"]Alt[/pbutton]' };
   const verdict = { description: `<p>neu</p>${own}`, short_description: '[pbutton url="/b?x=1&y=2"]Los[/pbutton]' };
 
   /** Judge the run's one target with a stub model that answers `after`; `over` replaces deps. */
@@ -254,7 +256,7 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
   }
 
   it('shows only the field the check refuses, not the one whose shortcode the field already holds', async () => {
-    expect(verdictTextRefusal(verdict, before, { listForm: 'woocommerce', storeHost: HOST, startDomains: [] })).toBe('shortcode_changed');
+    expect(verdictTextRefusal(verdict, before, { listForm: 'woocommerce', storeHost: HOST, startDomains: [], runsShortcodes: true })).toBe('shortcode_changed');
     const { id, seq } = await judge(verdict);
     const shown = ledger.getPreview(id).find((p) => p.seq === seq)!;
     expect([shown.change, shown.error]).toEqual(['invalid', 'shortcode_changed']);
@@ -263,7 +265,7 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
 
   it('shows no field the verdict leaves as it is, though its own shortcode would be refused', async () => {
     // The description holds a raw-& shortcode the canonical form would change; the verdict leaves it.
-    const raw = { description: '<p>alt</p>[x a="1&2"]', short_description: '<p>kurz</p>' };
+    const raw = { description: '<p>alt</p>[x a="1&2"]', short_description: before.short_description };
     expect(shortcodeRefusalOf(raw.description, raw.description)).not.toBeNull();
     const kept = { description: raw.description, short_description: verdict.short_description };
     const { id, seq } = await judge(kept, {}, raw);
@@ -289,20 +291,22 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
 
   it('shows each field the check refuses when both are', async () => {
     const twice = { description: '[box a="1&2"]x[/box]', short_description: verdict.short_description };
-    const { id, seq } = await judge(twice);
+    const { id, seq } = await judge(twice, {}, { ...before, description: '[box a="1&2"]alt[/box]' });
     expect(ledger.getPreview(id).find((p) => p.seq === seq)!.refusedValues).toEqual([
       { field: 'description', value: twice.description }, { field: 'short_description', value: twice.short_description },
     ]);
   });
 
   it('records a credential among the values as that, with nothing to show', async () => {
-    const secret = await judge({ ...verdict, short_description: '[pbutton url="/b?k=sk-live-1&y=2"]Los[/pbutton]' });
+    // Inside the shortcode the field holds, so the credential is the one reason left.
+    const secret = await judge({ ...verdict, short_description: '[pbutton url="/b?x=1&y=2"]Los sk-live-1[/pbutton]' });
     const s = ledger.getPreview(secret.id).find((p) => p.seq === secret.seq)!;
     expect([s.error, s.refusedValues]).toEqual(['secret_in_after', undefined]);
   });
 
   it('records a vault value among the values as a credential, with nothing to show', async () => {
-    const vaulted = await judge(verdict, { maskVault: (t) => t.replace('/b?x=1', '***') });
+    // A value only the verdict holds: the before-image now holds the shortcode itself.
+    const vaulted = await judge(verdict, { maskVault: (t) => t.replace('Los', '***') });
     const v = ledger.getPreview(vaulted.id).find((p) => p.seq === vaulted.seq)!;
     expect([v.error, v.refusedValues]).toEqual(['secret_in_after', undefined]);
   });
@@ -431,7 +435,15 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
       expect([secret.error, secret.linkDomain]).toEqual(['new_link_domain', undefined]);
     });
 
-    it('stores a domain only with new_link_domain, whatever a caller hands in', () => {
+    it('stores and shows the domain of a link whose field was not read', () => {
+      const { id, seq } = listed({}, true, both);
+      expect(ledger.recordRead(id, seq, { before })).toBe(true);
+      expect(ledger.claimJudge(id, seq, 'tok', Date.now(), 60_000)).toBe(true);
+      expect(ledger.recordJudgement(id, seq, 'tok', { invalid: 'new_link_domain_unread', linkDomain: 'evil.example' })).toBe(true);
+      expect([shownOf({ id, seq }).error, shownOf({ id, seq }).linkDomain]).toEqual(['new_link_domain_unread', 'evil.example']);
+    });
+
+    it('stores a domain only with a link domain reason, whatever a caller hands in', () => {
       const { id, seq } = listed({}, true, both);
       expect(ledger.recordRead(id, seq, { before })).toBe(true);
       expect(ledger.claimJudge(id, seq, 'tok', Date.now(), 60_000)).toBe(true);
@@ -443,7 +455,7 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
       expect(cell.link_domain).toBeNull();
     });
 
-    it('stores a domain from a read only with new_link_domain, whatever a caller hands in', () => {
+    it('stores a domain from a read only with a link domain reason, whatever a caller hands in', () => {
       const { id, seq } = listed({ short_description: '<p>neu</p>' });
       expect(ledger.recordRead(id, seq, { invalid: 'url_scheme', linkDomain: 'evil.example' })).toBe(true);
       expect(shownOf({ id, seq })).toMatchObject({ error: 'url_scheme' });
@@ -466,19 +478,52 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
   it('refuses a value for its link, script or hidden character before its shortcode, so none is offered to paste', () => {
     const sc = '[box a="1&2"]x[/box]';
     const at = (after: string): string => {
-      const r = checkMarkup({ before: '<p>kurz</p>', after, storeHost: HOST, startDomains: [] });
+      const r = checkMarkup({ before: '<p>kurz</p>', after, storeHost: HOST, startDomains: [], runsShortcodes: false });
       return r.ok ? 'ok' : r.reason;
     };
     expect(at(sc)).toBe('shortcode_changed');
     expect(at(`${sc}<p><a href="https://evil.example/x">x</a></p>`)).toBe('new_link_domain');
     expect(at(`${sc}<script>x()</script>`)).toBe('element_not_allowed');
-    expect(at(`<p>a‮b</p>${sc}`)).toBe('hidden_char');
+    expect(at(`<p>a\u202Eb</p>${sc}`)).toBe('hidden_char');
     // Across fields: the other field's reason wins, whichever field comes first.
-    const run = { listForm: 'woocommerce' as const, storeHost: HOST, startDomains: [] as string[] };
-    expect(verdictTextRefusal({ description: sc, short_description: '<p><a href="https://evil.example/x">x</a></p>' }, before, run)).toBe('new_link_domain');
-    expect(verdictTextRefusal({ description: sc, short_description: '<p>neu</p>' }, before, run)).toBe('shortcode_changed');
+    const run = { listForm: 'woocommerce' as const, storeHost: HOST, startDomains: [] as string[], runsShortcodes: true };
+    // The description holds the shortcode: a new one would be refused as added before any other field.
+    const held = { ...before, description: `${sc}<p>alt</p>` };
+    expect(verdictTextRefusal({ description: sc, short_description: '<p><a href="https://evil.example/x">x</a></p>' }, held, run)).toBe('new_link_domain');
+    expect(verdictTextRefusal({ description: sc, short_description: '<p>neu</p>' }, held, run)).toBe('shortcode_changed');
+    // Not held, the new shortcode is refused as added, before the other field's link.
+    expect(verdictTextRefusal({ description: sc, short_description: '<p><a href="https://evil.example/x">x</a></p>' }, before, run)).toBe('shortcode_added');
   });
 });
+
+// Linear is read as a ratio, not against the clock: each shape is read at k and at 2k repeats,
+// and the larger takes well under the four times a quadratic reading would. A slower machine
+// slows both alike. Each value is built before it is timed and read often enough to take some
+// milliseconds; the faster of three rounds counts. A pause of the runtime can still lift one
+// ratio, so the best of three tries counts: a quadratic reading stays near four in every try.
+// Each shape is its own test.
+const LINEAR = 3;
+const ratioOf = (read: (value: string) => void, build: (k: number) => string, k: number): number => {
+  const small = build(k);
+  const large = build(2 * k);
+  read(build(Math.max(1, Math.floor(k / 8))));
+  const timed = (value: string, times: number, rounds = 3): number => {
+    let best = Infinity;
+    for (let round = 0; round < rounds; round++) {
+      const start = performance.now();
+      for (let i = 0; i < times; i++) read(value);
+      best = Math.min(best, performance.now() - start);
+    }
+    return best;
+  };
+  let times = 1;
+  while (times < 256 && timed(small, times, 1) < 10) times *= 2;
+  let ratio = Infinity;
+  for (let attempt = 0; attempt < 3 && ratio >= LINEAR; attempt++) {
+    ratio = Math.min(ratio, timed(large, times) / timed(small, times));
+  }
+  return ratio;
+};
 
 describe('the shortcode scans read what the patterns read, in linear time (1130)', () => {
   // The patterns the scans replace, kept here as their specification.
@@ -515,12 +560,15 @@ describe('the shortcode scans read what the patterns read, in linear time (1130)
     expect(vs.some((v) => JSON.stringify(byPatterns(v)) !== JSON.stringify(byPatterns(v, PAIR, noCdata)))).toBe(true);
   });
 
-  it('reads a value of many brackets without a closing one in linear time', () => {
-    for (const value of ['['.repeat(200_000), '[a'.repeat(100_000), '[/'.repeat(100_000) + ']', '<![CDATA['.repeat(20_000) + ']', `[${'a'.repeat(100_000)}]` + '[/'.repeat(200_000) + ']', `[${'a'.repeat(100_000)}]`.repeat(2) + '[/a]'.repeat(1000)]) {
-      const start = performance.now();
-      shortcodeTextOf(value);
-      expect(performance.now() - start, `${value.slice(0, 12)}… of ${value.length}`).toBeLessThan(1500);
-    }
+  it.each([
+    ['many opening brackets and no closing one', (k: number) => '['.repeat(k), 100_000],
+    ['many names after brackets and no closing one', (k: number) => '[a'.repeat(k), 50_000],
+    ['many closing starts', (k: number) => '[/'.repeat(k) + ']', 50_000],
+    ['many CDATA openings', (k: number) => '<![CDATA['.repeat(k) + ']', 20_000],
+    ['many closing starts after a long tag', (k: number) => `[${'a'.repeat(k)}]` + '[/'.repeat(2 * k) + ']', 50_000],
+    ['long tags and a run of closers', (k: number) => `[${'a'.repeat(k)}]`.repeat(2) + '[/a]'.repeat(Math.max(1, Math.floor(k / 100))), 50_000],
+  ] as const)('reads a value of %s in linear time', (_name, build, k) => {
+    expect(ratioOf((v) => { shortcodeTextOf(v); }, build, k)).toBeLessThan(LINEAR);
   });
 });
 
@@ -590,6 +638,109 @@ describe('a write sends what the ledger stored, and never raw HTML (1130)', () =
     expect(out.status).toBe('done');
     expect(s.sent).toEqual([{ description: '<p>a<br>b</p>' }, { description: own }]);
   });
+
+  describe('a run previewed with the HTML parser before', () => {
+    const setVersion = (id: string, v: number | null): void => {
+      engineDb.getDb().prepare('UPDATE bulk_runs SET markup_rule_version = ? WHERE id = ?').run(v, id);
+    };
+    const apply = (id: string, s: { writer: TargetWriter }) =>
+      runBulkEffect(id, 'bulk_apply', { ledger, trailFor: () => null, writerFor: () => s.writer });
+
+    it('halts before its first write and sends nothing, as a run of a changed rule', async () => {
+      for (const v of [MARKUP_PARSER_RULE_VERSION - 1, null]) {
+        const runId = approved('<p>Neu</p>', false);
+        setVersion(runId, v);
+        const s = shop();
+        const out = await apply(runId, s);
+        expect(out.status).toBe('refused');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.markupRuleChanged, applied: 0 });
+        expect(s.sent).toEqual([]);
+      }
+    });
+
+    it('CONTROL: writes once previewed with the parser this engine holds', async () => {
+      const runId = approved('<p>Neu</p>', false);
+      setVersion(runId, MARKUP_PARSER_RULE_VERSION);
+      const s = shop();
+      await apply(runId, s);
+      expect(s.sent).toEqual([{ description: '<p>Neu</p>' }]);
+    });
+
+    it('keeps the older stamp of a run whose preview an engine update interrupted', async () => {
+      // Planned and partly read by an engine before, which stamped none (null) or an older rule;
+      // finished by this one: the values read before are not checked with this parser.
+      for (const v of [null, MARKUP_PARSER_RULE_VERSION - 1]) {
+        const { id, seq } = listed({ description: '<p>Neu</p>' });
+        setVersion(id, v);
+        if (!ledger.recordRead(id, seq, { before: { description: '<p>x</p>' } })) throw new Error('read');
+        if (!ledger.finishPreview(id)) throw new Error('preview not finished');
+        expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)! }).ok).toBe(true);
+        const row = engineDb.getDb().prepare('SELECT markup_rule_version AS v FROM bulk_runs WHERE id = ?').get(id) as { v: number | null };
+        expect(row.v).toBe(v);
+        const s = shop();
+        await apply(id, s);
+        expect(ledger.getStatus(id)?.haltReason).toBe(BULK_HALT_REASONS.markupRuleChanged);
+        expect(s.sent).toEqual([]);
+      }
+    });
+
+    it('CONTROL: stamps a run planned and finished by this engine with its rule', () => {
+      const { id, seq } = listed({ description: '<p>Neu</p>' });
+      if (!ledger.recordRead(id, seq, { before: { description: '<p>x</p>' } })) throw new Error('read');
+      if (!ledger.finishPreview(id)) throw new Error('preview not finished');
+      const row = engineDb.getDb().prepare('SELECT markup_rule_version AS v FROM bulk_runs WHERE id = ?').get(id) as { v: number | null };
+      expect(row.v).toBe(MARKUP_RULE_VERSION);
+    });
+
+    it('writes a run whose HTML value is the one the store holds', async () => {
+      const { id, seq } = listed({ name: 'Neu', description: '<p>x</p>' });
+      if (!ledger.recordRead(id, seq, { before: { name: 'Alt', description: '<p>x</p>' } })) throw new Error('read');
+      if (!ledger.finishPreview(id)) throw new Error('preview not finished');
+      if (!ledger.approve(id, { checksum: ledger.computeChecksum(id)! }).ok) throw new Error('approve');
+      setVersion(id, null);
+      const sent: unknown[] = [];
+      let held: Record<string, unknown> = { name: 'Alt', description: '<p>x</p>' };
+      const writer: TargetWriter = {
+        async read() { return { absent: false, value: held }; },
+        async write(_key, after) { if (!after.absent) { sent.push(after.value); held = after.value as Record<string, unknown>; } return 'written'; },
+      };
+      await apply(id, { writer });
+      expect(sent).toEqual([{ name: 'Neu', description: '<p>x</p>' }]);
+      expect(ledger.getStatus(id)?.haltReason ?? null).toBeNull();
+    });
+
+    it('writes a run that leaves every HTML field as it is', async () => {
+      const { id, seq } = listed({ name: 'Neu' });
+      if (!ledger.recordRead(id, seq, { before: { name: 'Alt', description: '<p>x</p>' } })) throw new Error('read');
+      if (!ledger.finishPreview(id)) throw new Error('preview not finished');
+      if (!ledger.approve(id, { checksum: ledger.computeChecksum(id)! }).ok) throw new Error('approve');
+      setVersion(id, null);
+      const sent: unknown[] = [];
+      let held: Record<string, unknown> = { name: 'Alt', description: '<p>x</p>' };
+      const writer: TargetWriter = {
+        async read() { return { absent: false, value: held }; },
+        async write(_key, after) { if (!after.absent) { sent.push(after.value); held = after.value as Record<string, unknown>; } return 'written'; },
+      };
+      await apply(id, { writer });
+      expect(sent).toHaveLength(1);
+      expect(ledger.getStatus(id)?.haltReason ?? null).toBeNull();
+    });
+
+    it('lets its undo restore what it found', async () => {
+      const own = '<p>x</p>';
+      const runId = approved('<p>Neu</p>', false, own);
+      const s = shop(own);
+      await apply(runId, s);
+      setVersion(runId, null);
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      setVersion(undo.status.id, null);
+      expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+      const out = await runBulkEffect(undo.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: () => s.writer });
+      expect(out.status).toBe('done');
+      expect(s.sent).toEqual([{ description: '<p>Neu</p>' }, { description: own }]);
+    });
+  });
 });
 
 // A value the engine sends is its canonical form, and only one that stays itself under it (the send
@@ -624,7 +775,7 @@ describe('a value the engine sends ends closed', () => {
 
   it('refuses the one input it cannot send in the markup check too', () => {
     const sent = canonicalHtml('<plaintext>x');
-    expect(checkMarkup({ before: null, after: sent, storeHost: HOST, startDomains: [] }).ok).toBe(false);
+    expect(checkMarkup({ before: null, after: sent, storeHost: HOST, startDomains: [], runsShortcodes: false }).ok).toBe(false);
   });
 });
 
@@ -633,7 +784,7 @@ describe('a value the engine sends ends closed', () => {
 describe('a link inside a shortcode is held to the run\'s domains', () => {
   // The host as written (`hostWritten`) has its own tests; these hold the domain a link is read as.
   const check = (after: string, before: string | null = null, startDomains: string[] = []) => {
-    const result = checkMarkup({ before, after, storeHost: HOST, startDomains });
+    const result = checkMarkup({ before, after, storeHost: HOST, startDomains, runsShortcodes: false });
     if (!('hostWritten' in result)) return result;
     const { hostWritten: _written, ...rest } = result;
     return rest;
@@ -820,18 +971,47 @@ describe('a link inside a shortcode is held to the run\'s domains', () => {
     expect(check(`<p>${own}</p>`)).toMatchObject({ ok: false, reason: 'url_scheme' });
   });
 
-  it('reads values of many attributes, quotes and colons in linear time', () => {
-    for (const value of [`[x ${'"a'.repeat(100_000)}]`, `[x ${'a='.repeat(100_000)}]`, `[x ${"a='".repeat(60_000)}]`, `[e]${'a:'.repeat(100_000)}[/e]`, `[e]${' //'.repeat(60_000)}[/e]`, `${'\n'.repeat(100_000)}x`, `${' \n'.repeat(60_000)}x`, `${'\r'.repeat(100_000)}x`, `${' \r'.repeat(60_000)}x`, `[e]${'%'.repeat(30_000)}${'0a'.repeat(30_000)}[/e]`, `[x a="${'%'.repeat(30_000)}${'0a'.repeat(30_000)}"]`]) {
-      const start = performance.now();
-      check(value);
-      expect(performance.now() - start, `${value.slice(0, 12)}… of ${value.length}`).toBeLessThan(3000);
-    }
-    // A value the tree check refuses never reaches the links; a before-image is read for them all the
-    // same, so the shapes that would refuse go there.
-    for (const before of ['<p '.repeat(80_000), '<p a'.repeat(60_000), `${'\r'.repeat(100_000)}x`]) {
-      const start = performance.now();
-      check('<p>x</p>', before);
-      expect(performance.now() - start, `before ${before.slice(0, 12)}… of ${before.length}`).toBeLessThan(3000);
-    }
+
+  it.each([
+    ['many quotes', (k: number) => `[x ${'"a'.repeat(k)}]`, 6_250],
+    ['many attributes', (k: number) => `[x ${'a='.repeat(k)}]`, 6_250],
+    ['many single quotes', (k: number) => `[x ${"a='".repeat(k)}]`, 3_750],
+    ['many colons in a pair', (k: number) => `[e]${'a:'.repeat(k)}[/e]`, 6_250],
+    ['many slashes in a pair', (k: number) => `[e]${' //'.repeat(k)}[/e]`, 3_750],
+    ['many line feeds', (k: number) => `${'\n'.repeat(k)}x`, 6_250],
+    ['many spaced line feeds', (k: number) => `${' \n'.repeat(k)}x`, 3_750],
+    ['many carriage returns', (k: number) => `${'\r'.repeat(k)}x`, 6_250],
+    ['many spaced carriage returns', (k: number) => `${' \r'.repeat(k)}x`, 3_750],
+    ['many encoded line breaks in a pair', (k: number) => `[e]${'%'.repeat(k)}${'0a'.repeat(k)}[/e]`, 2_000],
+    ['many encoded line breaks in an attribute', (k: number) => `[x a="${'%'.repeat(k)}${'0a'.repeat(k)}"]`, 2_000],
+    ['many spaces inside an attribute', (k: number) => `[x a="b${' '.repeat(k)}c"]`, 10_000],
+    ['a long shortcode name with many attributes', (k: number) => `[${'n'.repeat(k)}${' a'.repeat(k)}]`, 5_000],
+    ['a host of many combining marks', (k: number) => `[x a="//a${'\u0301'.repeat(k)}${'\u0323'.repeat(k)}.example"]`, 10_000],
+    ['a host of many combining marks without a scheme', (k: number) => `[x a="a${'\u0301'.repeat(k)}${'\u0323'.repeat(k)}.example"]`, 10_000],
+    ['a mail address of many dots', (k: number) => `<p><a href="mailto:a@${'a.'.repeat(k)}example">x</a></p>`, 20_000],
+  ] as const)('reads a value of %s in linear time', (_name, value, k) => {
+    expect(ratioOf((v) => { check(v); }, value, k)).toBeLessThan(LINEAR);
+  });
+
+  // A value the tree check refuses never reaches the links; a before-image is read for them all the
+  // same, so the shapes that would refuse go there. The two paragraph shapes are one tag of ever more
+  // attributes, which the bound refuses before any reader runs: their cost is one count of the
+  // bytes and a parse that stops at the bound, and what they hold is that the bound comes first and
+  // that nothing before it reads the value twice.
+  it.each([
+    ['many open paragraphs', (k: number) => '<p '.repeat(k), 5_000],
+    ['many paragraphs with an attribute', (k: number) => '<p a'.repeat(k), 3_750],
+    ['many carriage returns', (k: number) => `${'\r'.repeat(k)}x`, 6_250],
+    ['many spaces written as references inside a link', (k: number) => `[x a="https://a${'&#32;'.repeat(k)}b"]`, 10_000],
+    ['a long shortcode name with many attributes', (k: number) => `[${'n'.repeat(k)}${' a'.repeat(k)}]`, 5_000],
+  ] as const)('reads a before-image of %s in linear time', (_name, before, k) => {
+    expect(ratioOf((v) => { check('<p>x</p>', v); }, before, k)).toBeLessThan(LINEAR);
+  });
+
+  it('checks many new links against many linked domains in linear time', () => {
+    const links = (name: string, k: number): string => `[${name} ${Array.from({ length: k }, (_, i) => `//${i.toString(36)}.example`).join(' ')}]`;
+    // Both values from one size: the before-image's domains, and as many links at new places.
+    const read = (v: string): void => { const [before, after] = v.split('|') as [string, string]; check(after, before); };
+    expect(ratioOf(read, (k) => `${links('x', k)}|${links('y', k)}`, 2_000)).toBeLessThan(LINEAR);
   });
 });

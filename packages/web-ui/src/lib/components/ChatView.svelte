@@ -1,7 +1,16 @@
 <script lang="ts">
+	import { consentAnswer, consentTakesText } from '../contract/prompt.js';
+	import { ANSWERED_RUNNING_KEY, ANSWERED_STATE_KEY, answeredState, type AnsweredState, type RunningState } from '../utils/answered-state.js';
+	import { getLinkPolicy } from '../stores/chat.svelte.js';
+	import { uncheckedWordsIn } from '../stores/link-policy.js';
+	import { isAccessEnded } from '../stores/session.svelte.js';
+	import { insertChecked } from '../utils/allowed-targets.js';
+	import { consentButtons, isToolConsent } from '../utils/consent-buttons.js';
 	import {
 		sendMessage,
 		retryFailedTurn,
+		sendHeldMessage,
+		removeHeldMessage,
 		abortRun,
 		replyPermission,
 		replyPermissionTabs,
@@ -24,12 +33,15 @@
 		getPendingSecretPrompt,
 		getSecretPromptGeneration,
 		submitSecret,
+		secretSubmitToast,
 		cancelSecret,
 		getPendingMailConnect,
+		getPendingTestQuestion,
 		getMailConnectGeneration,
 		submitMailConnect,
 		cancelMailConnect,
 		getChatError,
+		getUnmatchedAnswerCount,
 		getChatErrorDetail,
 		getRetryStatus,
 		getIsOffline,
@@ -40,6 +52,7 @@
 		getContextBudget,
 		getCompactionOffer,
 		getPendingChangeset,
+		getRollbackStopped,
 		sendBlockedByReview,
 		getChangesetLoading,
 		submitChangesetReview,
@@ -65,23 +78,32 @@
 		registerComposerDraft,
 		registerKeyRefusalReset,
 		planInNewChat,
+		getWayBackOrigin,
+		getWayBackPrefill,
+		returnToOriginChat,
 		newChat,
 		type FileAttachment,
 		type UsageInfo,
 		type ToolCallInfo,
 		type ChatMessage,
+		getBudgetAudience,
+		learnBudgetAudience,
+		isInstanceSelfHosted,
 	} from '../stores/chat.svelte.js';
 	import type { PromptOrigin } from '../utils/prompt-origin.js';
-	import { getSessionArtifacts, loadArtifacts } from '../stores/artifacts.svelte.js';
+	import { getArtifacts, getSessionArtifacts, loadArtifacts } from '../stores/artifacts.svelte.js';
 	import { getApiBase, getDemoMode } from '../config.svelte.js';
 	import { isDiagnosticsEnabled } from '../stores/diagnostics.svelte.js';
 	import { footerChipSeparator, footerStatParts } from '../stores/chat-usage.js';
 	import { formatCompactionDelta } from '../stores/compaction-result.js';
-	import { taskPreview } from '../stores/follow-ups.js';
+	import { shownFollowUps as chipsAsShown, taskPreview } from '../stores/follow-ups.js';
+	import { bulkRunHref, followUpsWithoutRun } from '../stores/planned-bulk-run.js';
 	import { batchTotals, foldToolRows, worstStatus } from '../stores/chat-attribution.js';
 	import { approvalNoteLines } from './approvals.js';
 	import { getApprovalsViewer } from '../stores/approvals.svelte.js';
-	import { originLineKeys, refusalOffersNewChat } from '../stores/contained-way-out.js';
+	import { containedLineText, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget } from '../stores/contained-way-out.js';
+	import { getThreads } from '../stores/threads.svelte.js';
+	import { configEpoch } from '../stores/config-epoch.svelte.js';
 	import { containedTextKeys } from '../stores/contained-text.js';
 	import { formatCost } from '../format.js';
 	import { knowledgeCauseKey } from '../stores/knowledge-chip.js';
@@ -98,15 +120,23 @@
 	import { scheduledTaskTurn } from '../utils/scheduled-task-turn.js';
 	import { getToolIcon } from '../utils/tool-icons.js';
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
-	import { formatCountdown } from '../utils/time.js';
+	import { promptExpiry } from '../utils/time.js';
 	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS } from '../utils/tool-call-label.js';
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
-	import { isPipelineRunning } from '../utils/pipeline-status.js';
+	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
+	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
+	import ChatBulkRuns from './ChatBulkRuns.svelte';
+	import ChatKeywordCards from './ChatKeywordCards.svelte';
+	import PromptQuestionField from './PromptQuestionField.svelte';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import ChangesetReview from './ChangesetReview.svelte';
 	import PipelineProgress from './PipelineProgress.svelte';
+	import { waitingStep, workflowRunsOnScreen } from '../utils/workflow-progress.js';
 	import PromptAnchor from './PromptAnchor.svelte';
+	import ThinkingLine from './ThinkingLine.svelte';
+	import AnsweredLine from './AnsweredLine.svelte';
+	import type { PromptSegment } from '../stores/chat.svelte.js';
 	import { setPromptAttention, clearPromptAttention } from '../utils/prompt-attention.js';
 	import StreamingActivityBar from './StreamingActivityBar.svelte';
 	import AgentPresenceIcon from './AgentPresenceIcon.svelte';
@@ -114,7 +144,10 @@
 	import ThreadModelControl from './ThreadModelControl.svelte';
 	import OnboardingBasics from './OnboardingBasics.svelte';
 	import { canChooseModel, isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { t, tf, getLocale } from '../i18n.svelte.js';
+	import ProviderResetLine from './ProviderResetLine.svelte';
+	import { t, tf, tIn, tfIn, getLocale, type Locale } from '../i18n.svelte.js';
+	import { tierName } from '../utils/tier-words.js';
+	import { budgetNoteLines, splitAtLink, type BudgetNoteRef } from '../utils/budget-note.js';
 	import { speakHttpFailureText, transcribeFailureText } from './voice-failure.js';
 	import { currentQuote, currentGreeting, startWallClock } from '../stores/wall-clock.svelte.js';
 	import { createMicSession, MicSessionReleased } from '../utils/mic-session.js';
@@ -125,8 +158,11 @@
 	import { isAutoSpeakEnabled } from '../stores/autospeak.svelte.js';
 	import { isVoiceAutoSendEnabled } from '../stores/voice-autosend.svelte.js';
 	import { goto, afterNavigate } from '$app/navigation';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
+	import PasskeyPrompt from './PasskeyPrompt.svelte';
 	import { isMistralPresetBase } from '../utils/mistral-endpoint.js';
+	import { keepEndInView } from '../utils/keep-end-in-view.js';
+	import { streamSignalOf } from '../utils/stream-signal.js';
 
 	// Welcome screen state
 	let displayName = $state('');
@@ -521,7 +557,7 @@
 
 	/** Tool call label: returns { action, subject } or null if hidden.
 	 *  Logic lives in `utils/tool-call-label.ts` so the per-tool rules
-	 *  (especially memory_recall's query/namespace fallback) are unit-tested
+	 *  (the subject each tool shows, and the bounds on it) are unit-tested
 	 *  outside this component. */
 	function toolCallLabel(tc: ToolCallInfo): { action: string; subject: string } | null {
 		return resolveToolCallLabel(tc.name, tc.input, t);
@@ -529,10 +565,11 @@
 
 	type GroupedBlock =
 		| { type: 'text'; text: string }
-		| { type: 'thinking'; text: string }
+		| { type: 'thinking'; text: string; startedAt?: number | undefined; live: boolean }
 		| { type: 'tools'; action: string; subjects: string[]; toolName: string; status: ToolCallInfo['status']; unsuccessful: boolean }
 		| { type: 'plan'; summary: string; phases: Array<{ name: string; steps: string[] }> }
-		| { type: 'spawn'; spawnId: string };
+		| { type: 'spawn'; spawnId: string }
+		| { type: 'notice'; code: string; text: string; budget?: BudgetNoteRef };
 
 	/** Wrap artifact content in a fenced code block whose delimiter is long
 	 *  enough to survive any backtick run inside the content. CommonMark closes
@@ -592,9 +629,11 @@
 
 		for (const block of blocks) {
 			if (block.type === 'thinking') {
-				if (block.text) result.push({ type: 'thinking', text: block.text });
+				if (block.text) result.push({ type: 'thinking', text: block.text, startedAt: block.startedAt, live: block === blocks.at(-1) && block.done !== true });
 			} else if (block.type === 'text' && block.text) {
 				result.push({ type: 'text', text: block.text });
+			} else if (block.type === 'notice') {
+				result.push(block.budget ? { type: 'notice', code: block.code, text: block.text, budget: block.budget } : { type: 'notice', code: block.code, text: block.text });
 			} else if (block.type === 'spawn') {
 				// Never folded into a neighbouring group: a delegation is its own
 				// panel, and two batches in a row must stay two panels.
@@ -625,11 +664,18 @@
 						// the id in its result string. Thread it into the fence so the
 						// inline card LINKS to that existing entry instead of re-saving on
 						// pin/open — the re-save added a duplicate gallery row per click.
+						const id = parseArtifactIdFromResult(tc.result);
 						const header = artifactFenceHeader({
 							title,
 							type: artifactType,
-							id: parseArtifactIdFromResult(tc.result),
+							id,
 							typed: TYPED_ARTIFACT_FENCE.has(artifactType),
+							// The store's flag, as the gallery and the chips show it. Not the call's
+							// content: an older thread can hold the placeholder there while the file
+							// holds the document. The flag is the artifact's, read from its current
+							// file, so every card of that artifact carries it, as the file its open
+							// button opens does.
+							lost: id !== '' && getArtifacts().some((a) => a.id === id && a.lostOnSave === true),
 						});
 						result.push({ type: 'text', text: artifactFenceWrap(header, content) });
 					}
@@ -673,6 +719,12 @@
 	}
 
 	let inputText = $state('');
+	/** Whether something other than the person put text into the composer since it was last
+	 *  empty (a draft handed back, a prefill): such a message does not say it was typed. */
+	let composerPrefilled = false;
+	$effect(() => { if (inputText === '') composerPrefilled = false; });
+	/** The confirmation that typed text was held back from (its id); the hint shows while it is open. */
+	let typedToConsent = $state<string | null>(null);
 	let messagesEl: HTMLDivElement;
 	let autoScroll = $state(true);
 	// DK-UX: inline edit state for the untrusted-knowledge review chip (edit_approve).
@@ -687,6 +739,85 @@
 	let isDragging = $state(false);
 	let recording = $state(false);
 	let selectedOptions = $state<string[]>([]);
+	/** Set by the confirmation's question field when too little height is left for about four of its
+	 *  lines: the card then keeps its height and the stack scrolls, buttons included. */
+	let promptTooLow = $state(false);
+	/** Lines of a question without a consent kind (the model's own, a tool's confirmation) that lie
+	 *  below its box's edge. Such a question is rendered markup in a box of fixed height; without a
+	 *  count and a fade the end of it is not seen, and it may be what the yes is for. */
+	let questionBelow = $state(0);
+	/** Set by "read more": the question's box then shows all of it, from its first line, and no
+	 *  longer scrolls on its own. A box that scrolled moved the tool and the act out of sight with
+	 *  nothing to say they were there; a taller card makes the prompt stack scroll as a page. */
+	let questionOpen = $state(false);
+	function questionBox(): HTMLElement | null {
+		return typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-pending-prompt] [data-prompt-markdown]');
+	}
+	function measureQuestion(): void {
+		const el = questionBox();
+		if (!el) { questionBelow = 0; return; }
+		const contentBottom = contentBottomOf(el.lastChild);
+		const left = contentLeftBelow({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop, bottom: el.getBoundingClientRect().bottom }, contentBottom);
+		questionBelow = linesLeftBelow(left, parseFloat(getComputedStyle(el).lineHeight) || 22);
+	}
+	/** Opens the box to its full height. Its first line stays in view: if the prompt stack has to
+	 *  scroll for the taller card, it is brought to the question's start, not to its end. The button
+	 *  goes once nothing lies below, so focus moves to the card instead of falling to the page. */
+	function readOnQuestion(): void {
+		questionOpen = true;
+		void tick().then(() => {
+			const el = questionBox();
+			const stack = el?.closest<HTMLElement>('[data-chat-stack]');
+			if (!el || !stack) return;
+			// The stack's visible top, or the window's when the stack starts above it (keyboard open).
+			const above = el.getBoundingClientRect().top - Math.max(stack.getBoundingClientRect().top, 0);
+			if (above < 0) stack.scrollBy({ top: above, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+			el.closest<HTMLElement>('[data-pending-prompt]')?.focus({ preventScroll: true });
+		});
+	}
+	// A new question, or one whose text changed in place, opens closed. Keyed on id and text as one
+	// value, not on the prompt object or its parsed segments, which a reconnect rebuilds for the
+	// same question.
+	const openQuestionKey = $derived.by(() => (pendingPermission ? `${pendingPermission.promptId ?? ''}\u0000${pendingPermission.question}` : ''));
+	$effect(() => {
+		void openQuestionKey;
+		questionOpen = false;
+	});
+	$effect(() => {
+		void pendingPermission?.promptId;
+		void pendingPermission?.question;
+		void pendingPermission?.segments;
+		void inBatchMode;
+		let frame = 0;
+		const schedule = (): void => {
+			if (typeof requestAnimationFrame === 'undefined') { measureQuestion(); return; }
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(measureQuestion);
+		};
+		questionBelow = 0;
+		let ro: ResizeObserver | null = null;
+		let disposed = false;
+		// The box renders after this effect's own pass; it is looked up once the DOM is updated, and
+		// measured at once, so the count is there on the first painted frame.
+		void tick().then(() => {
+			if (disposed) return;
+			measureQuestion();
+			const el = questionBox();
+			if (el && typeof ResizeObserver !== 'undefined') {
+				ro = new ResizeObserver(schedule);
+				ro.observe(el);
+				for (const child of el.children) ro.observe(child);
+			}
+			schedule();
+		});
+		if (typeof window !== 'undefined') window.addEventListener('resize', schedule);
+		return () => {
+			disposed = true;
+			ro?.disconnect();
+			if (typeof window !== 'undefined') window.removeEventListener('resize', schedule);
+			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
+		};
+	});
 	// Clear the multi-select working set whenever the ACTIVE prompt changes, so a
 	// selection from a prompt that was replaced without a click (server timeout →
 	// next ask_user, or a thread switch) can't leak pre-checked into the next
@@ -696,7 +827,9 @@
 		void pendingPermission?.promptId;
 		selectedOptions = [];
 	});
-	let answeredPrompts = $state<{ question: string; answer: string }[]>([]);
+	/** The last answered question of this run. An answer with a state (`answeredState`) keeps it, so
+	 *  the bar says what was decided, not which button said it. */
+	let answeredPrompts = $state<{ question: string; segments?: PromptSegment[]; answer: string; decided?: AnsweredState }[]>([]);
 
 	// Prompt timeout countdown
 	let promptSecondsLeft = $state<number | null>(null);
@@ -705,13 +838,17 @@
 		if (!p?.timeoutMs || !p.receivedAt) { promptSecondsLeft = null; return; }
 		const update = () => {
 			const elapsed = Date.now() - p.receivedAt!;
-			const left = Math.max(0, Math.ceil((p.timeoutMs! - elapsed) / 1000));
+			// Rounded down: the card never says more time than there is.
+			const left = Math.max(0, Math.floor((p.timeoutMs! - elapsed) / 1000));
 			promptSecondsLeft = left;
 		};
 		update();
 		const timer = setInterval(update, 1000);
 		return () => clearInterval(timer);
 	});
+
+	/** What the card says about that time: nothing with an hour or more left. */
+	const promptExpiryShown = $derived(promptSecondsLeft !== null ? promptExpiry(promptSecondsLeft) : null);
 
 	// Secret prompt state
 	let secretValue = $state('');
@@ -737,14 +874,8 @@
 
 	async function handleSecretSave() {
 		if (!pendingSecret || !secretValue.trim()) return;
-		const result = await submitSecret(pendingSecret.name, secretValue.trim());
-		if (result === 'saved') {
-			addToast(t('chat.secret_saved'), 'success', 3000);
-		} else if (result === 'managed_blocked') {
-			addToast(t('chat.secret_managed_blocked'), 'error', 7000);
-		} else {
-			addToast(t('chat.secret_vault_error'), 'error', 5000);
-		}
+		const toast = secretSubmitToast(await submitSecret(pendingSecret.name, secretValue.trim()));
+		addToast(t(toast.key), toast.type, toast.ms);
 		secretValue = '';
 		secretConsented = false;
 	}
@@ -826,7 +957,7 @@
 	// streaming spinner with no visible confirmation that their click was
 	// received. We hold the form open in an "in-flight" state for a few
 	// seconds so the click feels like it produced a result.
-	let approvalInflight = $state<{ question: string; answer: 'y' | 'n' } | null>(null);
+	let approvalInflight = $state<{ question: string; state: RunningState } | null>(null);
 	let approvalInflightTimer: ReturnType<typeof setTimeout> | null = null;
 	let recordingSeconds = $state(0);
 	let recordingTimer: ReturnType<typeof setInterval> | null = null;
@@ -849,6 +980,7 @@
 	);
 
 	const pendingChangeset = $derived(getPendingChangeset());
+	const rollbackStopped = $derived(getRollbackStopped());
 	const changesetLoading = $derived(getChangesetLoading());
 
 	const UNSUPPORTED_FORMATS = new Set(['image/heic', 'image/heif']);
@@ -930,7 +1062,7 @@
 	}
 
 	function handleDragOver(e: DragEvent) {
-		if (!ready || !dragHasFiles(e)) return;
+		if (!ready || accessEnded || !dragHasFiles(e)) return;
 		// preventDefault is REQUIRED for the drop event to fire at all.
 		e.preventDefault();
 		if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
@@ -938,7 +1070,7 @@
 	}
 
 	function handleDrop(e: DragEvent) {
-		if (!dragHasFiles(e)) { isDragging = false; return; }
+		if (accessEnded || !dragHasFiles(e)) { isDragging = false; return; }
 		e.preventDefault();
 		isDragging = false;
 		for (const file of e.dataTransfer?.files ?? []) {
@@ -1012,6 +1144,8 @@
 		// The keyboard shortcut reaches here too: where the mic is hidden (ux U-074) a recording
 		// would run with no visible indicator and could only fail.
 		if (micHidden) return;
+		// After an ended access the shortcut must not start what the button no longer offers.
+		if (accessEnded) return;
 		isStartingRecording = true;
 		try {
 			if (!navigator.mediaDevices?.getUserMedia) {
@@ -1132,7 +1266,7 @@
 								// through `await sendMessage` would freeze the composer on
 								// "Transcribing…" for the entire answer.
 								transcribing = false;
-								void sendMessage(`🎤 ${trimmed}`, undefined, undefined, { typed: true });
+								void sendMessage(`🎤 ${trimmed}`, undefined, undefined, { typed: true, composedFromEmpty: true });
 							} else {
 								// Append rather than replace so a typed prefix isn't
 								// clobbered when the user dictates after typing.
@@ -1295,20 +1429,34 @@
 		// were stacking the entire decision history above the active prompt
 		// and pushing the chat off-screen. Users only need the last answer
 		// to reconsider via the "edit" button below.
-		answeredPrompts = [{ question: pendingPermission.question, answer: display ?? answer }];
-		// Permission-guard answers ('y'/'n') hand off to a tool that takes
+		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key, except a skip.
+		const state = answeredState(pendingPermission.consent, answer);
+		answeredPrompts = [{ question: pendingPermission.question, ...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}), answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
+		// Answers to the engine's confirmations (its keys) hand off to a tool that takes
 		// seconds to run. The store clears `pendingPermission` synchronously
 		// inside replyPermission(), so without this we'd swap straight from
 		// the prompt card to the streaming spinner with no acknowledgment
 		// that the click landed. Hold a transient confirmation in the same
 		// slot until the next assistant token streams or a short timeout.
-		if (answer === 'y' || answer === 'n') {
-			approvalInflight = { question: pendingPermission.question, answer };
+		// It says the bar's state. An adjust asks what to change and the run goes on, and a skip
+		// decided nothing: neither is acknowledged.
+		if (state !== undefined && state !== 'skipped') {
+			approvalInflight = { question: pendingPermission.question, state };
 			if (approvalInflightTimer) clearTimeout(approvalInflightTimer);
 			approvalInflightTimer = setTimeout(() => { approvalInflight = null; approvalInflightTimer = null; }, 6000);
 		}
 		selectedOptions = [];
 		void replyPermission(answer); /* never rejects; a reply that does not arrive is reported */
+	}
+
+	/**
+	 * The bar's refusal. It answers the question the bar SHOWED (`promptId`), so one that has been
+	 * replaced since is left alone. Only the engine's own yes/no confirmation (`guard`) has it. The
+	 * bar never allows anything: it leaves out what the card says.
+	 */
+	function denyFromBar(promptId: string): void {
+		if (inBatchMode || pendingPermission?.consent !== 'guard' || pendingPermission.promptId !== promptId) return;
+		answerPrompt('deny', t('chat.deny'));
 	}
 
 	/** Toggle an option in/out of the multi-select working set. */
@@ -1338,8 +1486,14 @@
 		// answer. Fixed timing (setTimeout) raced on slow connections; the
 		// observer approach below removes that race for legacy engines.
 		for (let idx = 0; idx < batchAnswers.length; idx++) {
+			// A model's answers answer the model's questions only: the engine's own confirmation,
+			// arrived between two of them, is left for its own card.
+			if (getPendingPermission()?.consent !== undefined) break;
 			const prevPromptId = getPendingPermission()?.promptId;
 			void replyPermission(batchAnswers[idx]!); /* never rejects; a reply that does not arrive is reported */
+			// A question without its id is not answered (`replyPermission` brings the open one back
+			// instead), and that one is not the next of this batch: stop, so no later answer lands on it.
+			if (prevPromptId === undefined) break;
 			if (idx + 1 < batchAnswers.length) {
 				const arrived = await waitForNextPrompt(prevPromptId);
 				if (!arrived) break; // tool errored or completed early — stop sending
@@ -1407,6 +1561,12 @@
 			if (!isStreaming && inBatchMode && batchMode === 'v1') resetBatch();
 			return;
 		}
+		// The engine's own confirmation is never one of the model's batched questions: its card
+		// is shown, and no batch answer can reach it.
+		if (pendingPermission.consent !== undefined) {
+			if (inBatchMode && batchMode === 'v1') resetBatch();
+			return;
+		}
 		const lastMsg = messages[messages.length - 1];
 		if (!lastMsg?.toolCalls) return;
 		const askUserTc = lastMsg.toolCalls.findLast(tc => tc.name === 'ask_user' && tc.status === 'running');
@@ -1456,6 +1616,11 @@
 	$effect(() => { if (!isStreaming && !pendingPermission && answeredPrompts.length > 0) answeredPrompts = []; });
 
 	const messages = $derived(getMessages());
+	// A note for a capped message names a step by who can change the cap; whichever way the note
+	// arrived (live, from the server, from this browser's copy), ask for that once.
+	$effect(() => {
+		if (messages.some((m) => m.note?.budget !== undefined || (m.blocks?.some((b) => b.type === 'notice' && b.budget !== undefined) ?? false))) learnBudgetAudience();
+	});
 	const isStreaming = $derived(getIsStreaming());
 	const streamActivity = $derived(getStreamingActivity());
 	const streamToolName = $derived(getStreamingToolName());
@@ -1644,6 +1809,13 @@
 	});
 	const queueLength = $derived(getQueueLength());
 	const pendingPermission = $derived(getPendingPermission());
+	/** The language of the open confirmation's card: the one the engine worded it in, so its buttons
+	 *  and its other words match its text, also after a reload or a switch of the page's language.
+	 *  Any other question, and a confirmation from an engine that does not say: the page's. */
+	const cardLang = $derived(pendingPermission?.consent !== undefined && pendingPermission.consentLanguage !== undefined ? pendingPermission.consentLanguage : getLocale());
+	const ct = (key: string): string => tIn(cardLang, key);
+	const ctf = (key: string, vars: Record<string, string>): string => tfIn(cardLang, key, vars);
+	const questionBelowLabel = $derived(questionBelow === 1 ? ct('common.read_more_lines_one') : ctf('common.read_more_lines', { n: String(questionBelow) }));
 	const pendingTabsPrompt = $derived(getPendingTabsPrompt());
 	const pendingSecret = $derived(getPendingSecretPrompt());
 
@@ -1660,7 +1832,17 @@
 		pendingSecret ? sanitizeFramingField(pendingSecret.prompt, 1200) : '',
 	);
 	const pendingMailConnect = $derived(getPendingMailConnect());
+	const pendingTestQuestion = $derived(getPendingTestQuestion());
 	const chatError = $derived(getChatError());
+	// After an answer that named no question, focus goes to the sentence, not to a button of the
+	// card that came back: that card may ask something else, and a button with focus is one key away.
+	let chatErrorBanner = $state<HTMLDivElement | null>(null);
+	// Runs on each such answer, and only then: not on a language switch or a later error.
+	let unmatchedSeen = untrack(() => getUnmatchedAnswerCount());
+	$effect(() => {
+		const n = getUnmatchedAnswerCount();
+		if (n > unmatchedSeen) { unmatchedSeen = n; untrack(() => chatErrorBanner)?.focus(); }
+	});
 	const chatErrorDetail = $derived(getChatErrorDetail());
 	const runInterrupted = $derived(getRunInterrupted());
 	const retryStatus = $derived(getRetryStatus());
@@ -1681,9 +1863,13 @@
 	 *  left and opened again shows what the newer read found. */
 	let originKeys = $state<string[] | null>(null);
 	let originRead = 0;
+	// The config this tab saved last: read again after a save, so a model switch shows without a reload.
+	let originEpoch = -1;
 	$effect(() => {
+		const epoch = configEpoch();
 		if (!containedOrigin) { originRead++; if (originKeys !== null) originKeys = null; return; }
-		if (originKeys !== null) return;
+		if (originKeys !== null && epoch === originEpoch) return;
+		originEpoch = epoch;
 		const read = ++originRead;
 		const keep = (keys: string[]): void => { if (read === originRead) originKeys = keys; };
 		fetch(`${getApiBase()}/config`)
@@ -1691,11 +1877,63 @@
 			.catch(() => { keep(originLineKeys(false, null)); });
 	});
 
+	/** Whether a read-only chat's bar adds the line that its model may not plan a bulk run
+	 *  (`planLockLineShown`), read again after this tab saved the config. */
+	let planLockLine = $state(false);
+	let planLockRead = 0;
+	$effect(() => {
+		void configEpoch();
+		if (!threadContained) { planLockRead++; planLockLine = false; return; }
+		const read = ++planLockRead;
+		const keep = (shown: boolean): void => { if (read === planLockRead) planLockLine = shown; };
+		fetch(`${getApiBase()}/config`)
+			.then(async (r) => { keep(planLockLineShown(r.ok, r.ok ? await r.json() : null)); })
+			.catch(() => { keep(false); });
+	});
+
 	/** "Plan in a new chat": the store opens the chat; the composer takes the user's words,
 	 *  unsent, for the user to read and change first. */
 	function openPlanInNewChat() {
 		planInNewChat();
 		inputText = getContainedPrefill() ?? '';
+		composerPrefilled = inputText !== '';
+		void tick().then(() => {
+			if (!textareaEl) return;
+			autoResize({ target: textareaEl } as unknown as Event);
+			textareaEl.focus();
+		});
+	}
+	/** The chat this one came from with "Plan in a new chat", while it still exists and only reads. */
+	const wayBack = $derived(wayBackTarget(getWayBackOrigin(), getThreads()));
+	/** The way back is offered once this chat has an answer, and not while a run goes. */
+	const wayBackShown = $derived(wayBack !== null && !isStreaming && messages.some((m) => m.role === 'assistant' && m.content.trim() !== ''));
+
+	/** The sentence "Back to the shop chat" the composer took from the store. When the store lets
+	 *  it go (another chat opened, or a run was sent) and the composer still holds it unchanged,
+	 *  it goes from the composer too: opening a chat from the sidebar navigates first, so the
+	 *  composer may have copied it again for a chat it does not belong to. */
+	const wayBackPrefill = $derived(getWayBackPrefill());
+	let composerWayBack: string | null = null;
+	$effect(() => {
+		const sentence = wayBackPrefill;
+		untrack(() => {
+			if (sentence === null && composerWayBack !== null && composerPrefilled && inputText === composerWayBack) inputText = '';
+			composerWayBack = sentence;
+		});
+	});
+
+	/** "Remember the results for the shop chat": a fixed request, sent as the app's text, not as typed. */
+	function rememberForShopChat() {
+		void sendMessage(t('contained.way_back_remember_task')); /* never rejects */
+	}
+
+	/** "Back to the shop chat": the store opens the old chat; the composer takes a fixed sentence,
+	 *  unsent, for the user to send or change. */
+	function openWayBack() {
+		const sentence = t('contained.way_back_prefill');
+		returnToOriginChat(sentence);
+		inputText = getWayBackPrefill() ?? '';
+		composerPrefilled = inputText !== '';
 		void tick().then(() => {
 			if (!textareaEl) return;
 			autoResize({ target: textareaEl } as unknown as Event);
@@ -1720,22 +1958,11 @@
 		}
 	}
 
-	// Active pipeline from the latest message (for sticky progress bar)
-	const activePipeline = $derived(
-		(() => {
-			for (let i = messages.length - 1; i >= 0; i--) {
-				if (messages[i]?.pipeline) return messages[i]!.pipeline!;
-			}
-			return null;
-		})(),
-	);
-	// Guarded against malformed persisted shapes (pre-1.18 thread localStorage) —
-	// see isPipelineRunning. A non-array `steps` would otherwise crash this
-	// $derived and the whole render when an old workflow thread is opened.
-	const pipelineRunning = $derived(isPipelineRunning(activePipeline));
+	// The workflow runs of the turn in progress, one card each (sticky above the composer).
+	const workflowRuns = $derived(isStreaming ? workflowRunsOnScreen(messages) : []);
 
 	const pendingPromptHead = $derived(getPendingPrompt());
-	const waitingOnUser = $derived(pendingPromptHead !== null);
+	const workflowWaiting = $derived(waitingStep(workflowRuns, pendingPromptHead?.origin));
 	const runStartedAt = $derived(getRunStartedAt());
 	const runPromptCount = $derived(getRunPromptCount());
 
@@ -1768,9 +1995,16 @@
 	// re-render doesn't re-walk the whole ternary chain.
 	const tabsPromptActive = $derived(!!pendingTabsPrompt && !inBatchMode);
 	const permissionPromptActive = $derived(!!pendingPermission && !inBatchMode);
-	const inputGateDisabled = $derived(!!pendingSecret || tabsPromptActive || (!ready && !pendingPermission));
+	/** An engine confirmation is open that only its buttons answer: the send arrow has nothing to send. */
+	const consentTakesNoText = $derived(pendingPermission?.consent !== undefined && !consentTakesText(pendingPermission.consent));
+	// A delegated access that has ended: the banner says so, and nothing here may look
+	// usable — not the input, not the attachment, not the microphone (button and shortcut; a
+	// recording already running can still be stopped). Every write would be refused.
+	const accessEnded = $derived(isAccessEnded());
+	const inputGateDisabled = $derived(accessEnded || !!pendingSecret || tabsPromptActive || (!ready && !pendingPermission));
 	const placeholderText = $derived(
-		pendingSecret ? t('chat.placeholder_secret')
+		accessEnded ? t('chat.placeholder_access_ended')
+		: pendingSecret ? t('chat.placeholder_secret')
 		: tabsPromptActive ? t('chat.placeholder_tabs')
 		: permissionPromptActive ? t('chat.placeholder_answer')
 		: isStreaming ? t('chat.placeholder_streaming')
@@ -1817,6 +2051,7 @@
 	$effect(() => registerComposerDraft((text) => {
 		if (inputText.trim() !== '') return false;
 		inputText = text;
+		composerPrefilled = true;
 		focusInput();
 		return true;
 	}));
@@ -1825,8 +2060,10 @@
 	// Releases the persistent mic stream too, since changing route / chat
 	// session is the user's "I'm done with voice for now" signal.
 	afterNavigate(() => {
-		// A chat opened with "Plan in a new chat" keeps its prefill until its first run.
-		inputText = getContainedPrefill() ?? '';
+		// A chat opened with "Plan in a new chat" keeps its prefill until its first run, and one
+		// opened with "Back to the shop chat" its sentence until a run is sent there.
+		inputText = getContainedPrefill() ?? getWayBackPrefill() ?? '';
+		composerPrefilled = inputText !== '';
 		focusInput();
 		stopSpeech();
 		releaseMicNow();
@@ -1886,6 +2123,16 @@
 			return;
 		}
 
+		// An engine confirmation is answered with its buttons only: typed text is no key, even when
+		// it spells one ("send"). It stays in the field and the person is told how to answer. A plan
+		// is the exception: what is written there is the change asked for — unless it spells one of
+		// the plan's keys ("proceed"), which only its button may send.
+		if (pendingPermission && task && pendingPermission.consent !== undefined
+			&& (!consentTakesText(pendingPermission.consent) || consentAnswer(pendingPermission.consent, task) !== undefined)) {
+			typedToConsent = pendingPermission.promptId ?? pendingPermission.question;
+			return;
+		}
+
 		// If a prompt is active, treat chat input as answer
 		if (pendingPermission && task) {
 			inputText = '';
@@ -1898,6 +2145,7 @@
 		// An open changeset review holds the send. Ask before clearing, so the text stays.
 		if (sendBlockedByReview()) return;
 		const files = pendingFiles.length > 0 ? [...pendingFiles] : undefined;
+		const fromEmpty = !composerPrefilled;
 		inputText = '';
 		pendingFiles = [];
 		if (textareaEl) textareaEl.style.height = 'auto';
@@ -1909,7 +2157,7 @@
 		// after) is what makes it robust.
 		pinToBottomFor(1500);
 		// Only text the user typed is marked: the stand-in for a files-only send is the app's.
-		await sendMessage(task || t('chat.analyze_files'), undefined, files, task ? { typed: true } : undefined);
+		await sendMessage(task || t('chat.analyze_files'), undefined, files, task ? { typed: true, ...(fromEmpty ? { composedFromEmpty: true } : {}) } : undefined);
 	}
 
 	function isAtBottom(): boolean {
@@ -1960,21 +2208,8 @@
 
 	// Track streaming token churn and tool-call activity so the effect
 	// re-runs while the assistant is writing, not just when a turn ends.
-	const streamSignal = $derived.by(() => {
-		let s = messages.length;
-		for (const m of messages) {
-			s += m.content.length;
-			if (m.blocks) s += m.blocks.length;
-			if (m.toolCalls) s += m.toolCalls.length;
-			// Knowledge chips arrive via SSE near the very END of a turn, appended to the
-			// last assistant message after the text settled. Without them in this signal
-			// the stick-to-bottom effect never re-runs for that late height change and the
-			// review chip renders below the fold, under the composer — the person then
-			// judges an untrusted capture without ever seeing its wording.
-			if (m.knowledgeWrites) s += m.knowledgeWrites.length;
-		}
-		return s;
-	});
+	// Late arrivals (knowledge chips, follow-up chips after `done`) count too: see streamSignalOf.
+	const streamSignal = $derived.by(() => streamSignalOf(messages));
 
 	// Stick-to-bottom during streaming WITHOUT yanking a user who scrolled up.
 	// The trap the old `autoScroll && isAtBottom()` gate fell into: this effect
@@ -2030,6 +2265,17 @@
 		pinUntil = performance.now() + ms;
 		if (pinFrame === null) pinFrame = requestAnimationFrame(pinToBottomStep);
 	}
+
+	// The review card opens below the message list once a run ends, and the list gives up that
+	// height: the end of the answer would slide under the card. Whenever the card appears or
+	// changes height (it is opened or folded), a reader who was following the end stays there.
+	let changesetEl = $state<HTMLElement | null>(null);
+	$effect(() => {
+		const panel = changesetEl;
+		const list = messagesEl;
+		if (!panel || !list) return;
+		return keepEndInView(list, panel, () => !userScrollLock && autoScroll);
+	});
 
 	$effect(() => {
 		const tid = currentSessionId;
@@ -2195,7 +2441,7 @@
 						{/if}
 						{#if child.tier}
 							<span class="text-text-subtle/50" aria-hidden="true">·</span>
-							<span class="uppercase tracking-wide text-[9px] {child.downgraded ? 'text-warning/80' : 'text-text-subtle/50'}">{child.tier}</span>
+							<span class="uppercase tracking-wide text-[9px] {child.downgraded ? 'text-warning/80' : 'text-text-subtle/50'}">{tierName(child.tier) ?? child.tier}</span>
 						{/if}
 						{#if child.downgraded}
 							<span class="text-warning/80">{t('spawn.downgraded_note')}</span>
@@ -2245,7 +2491,7 @@
      that cause. Rendered only when the engine supplied an origin: a prompt from
      the main agent has its cause in the message directly above, and a redundant
      "asked by" line there would be noise. -->
-{#snippet promptOrigin(origin: PromptOrigin | undefined)}
+{#snippet promptOrigin(origin: PromptOrigin | undefined, lang: Locale)}
 	{#if origin && (origin.workflowName || origin.stepId || origin.subagent)}
 		<!-- Workflow and step are SEPARATE elements with a real separator element
 		     between them, not one joined string. Both names come from a manifest
@@ -2276,7 +2522,7 @@
 						<path stroke-linecap="round" stroke-linejoin="round" d="M12 4a4 4 0 100 8 4 4 0 000-8zM4 20a8 8 0 0116 0" />
 					</svg>
 					<span class="min-w-0 [overflow-wrap:anywhere]">
-						<span>{t('chat.prompt_origin_subagent')}</span>
+						<span>{tIn(lang, 'chat.prompt_origin_subagent')}</span>
 						{#if origin.subagentName}<span class="mx-1" aria-hidden="true">·</span><span>{origin.subagentName}</span>{/if}
 					</span>
 				</div>
@@ -2290,15 +2536,18 @@
 						<path stroke-linecap="round" stroke-linejoin="round" d="M4 6h6a2 2 0 012 2v8a2 2 0 002 2h4m0 0l-3-3m3 3l-3 3M4 6V4m0 2v2" />
 					</svg>
 					<span class="min-w-0 [overflow-wrap:anywhere]">
-						{#if origin.workflowName}<span>{tf('chat.prompt_origin_workflow', { name: origin.workflowName })}</span>{/if}
+						{#if origin.workflowName}<span>{tfIn(lang, 'chat.prompt_origin_workflow', { name: origin.workflowName })}</span>{/if}
 						{#if origin.workflowName && origin.stepId}<span class="mx-1" aria-hidden="true">·</span>{/if}
-						{#if origin.stepId}<span>{tf('chat.prompt_origin_step', { id: origin.stepId })}</span>{/if}
+						{#if origin.stepId}<span>{tfIn(lang, 'chat.prompt_origin_step', { id: origin.stepId })}</span>{/if}
 					</span>
 				</div>
 				{#if origin.stepTask}
 					<!-- The readable half. It was hover-only `title` first, which is
 					     invisible on touch — where most of these prompts are answered. -->
-					<p class="mt-0.5 ml-5 text-text-subtle/80 [overflow-wrap:anywhere]">{origin.stepTask}</p>
+					<!-- One line, in full on a click: the question stands below it. -->
+					<details class="group mt-0.5 ml-5 text-text-subtle/80" data-step-task>
+						<summary class="cursor-pointer list-none truncate group-open:whitespace-normal group-open:[overflow-wrap:anywhere] [&::-webkit-details-marker]:hidden">{origin.stepTask}</summary>
+					</details>
 				{/if}
 			{/if}
 		</div>
@@ -2333,7 +2582,7 @@
 			primeIosTts();
 			if (recording) { stopRecording(); } else { void startRecording(); }
 		}}
-		disabled={!ready || isStartingRecording}
+		disabled={!ready || isStartingRecording || (accessEnded && !recording)}
 		class="relative shrink-0 h-11 w-11 flex items-center justify-center rounded-full transition-all select-none disabled:opacity-30 {recording ? 'bg-danger text-white shadow-[0_0_0_4px_color-mix(in_srgb,var(--color-danger)_20%,transparent)] mic-recording-pulse' : 'text-text-subtle hover:text-text active:bg-accent/20 active:text-accent'}"
 		aria-label={recording ? t('chat.voice_stop') : t('chat.voice_input')}
 		title={recording ? t('chat.voice_stop') : t('chat.voice_input')}
@@ -2347,6 +2596,71 @@
 			</span>
 		{/if}
 	</button>
+{/snippet}
+
+{#snippet noteRow(note: { code: string; detail?: string; approval?: { id: string; outcome: string }; budget?: BudgetNoteRef })}
+	<!-- B-full failure note (display-only, survives reload). Localized
+	     from the engine's structured code; the raw provider detail is
+	     a small monospace line so the user can debug without it
+	     dominating the transcript. This row never enters the model's
+	     API context (filtered at resume hydration). -->
+	{@const approvalLines = approvalNoteLines(note.code, note.approval, getApprovalsViewer())}
+	{@const noteKey = approvalLines?.bodyKey ?? `chat.note.${note.code}`}
+	<!-- A message the content check did not send: its note carries the engine's sentence,
+	     the words the chat showed live, so that sentence is the body, not a debug line. -->
+	{@const refusedSentence = note.code === 'content_refused' && note.detail ? note.detail : undefined}
+	{@const noteBody = refusedSentence ?? (t(noteKey) === noteKey ? t('chat.note.generic') : t(noteKey))}
+	<!-- A message the spending cap blocked: why, when it opens again, and who can change it. -->
+	{@const budgetLines = note.code === 'run_blocked' && note.budget ? budgetNoteLines(note.budget, getBudgetAudience(), isInstanceSelfHosted(), new Date(), getLocale()) : undefined}
+	{@const titleKey = `chat.note.${note.code}.title`}
+	{@const noteTitle = t(titleKey) === titleKey ? t('chat.note.title') : t(titleKey)}
+	{@const isInfoNote = note.code === 'context_compacted' || note.code === 'run_interrupted' || note.code === 'tool_loop_break' || note.code === 'continuation_loop' || note.code === 'thinking_loop' || note.code === 'tool_call_imitation' || note.code === 'turn_limit' || note.code === 'cost_budget' || note.code === 'input_required' || note.code === 'approval_sent' || note.code === 'hold_exhausted' || note.code === 'content_refused' || note.code === 'run_blocked'}
+	<div class="flex items-start gap-2 text-[13px] md:text-[12px] border-l-2 {isInfoNote ? 'border-border' : 'border-danger/40'} pl-3 py-1 my-1" role="status">
+		{#if isInfoNote}
+			<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 md:h-3.5 md:w-3.5 shrink-0 text-text-subtle mt-px" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" /></svg>
+		{:else}
+			<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 md:h-3.5 md:w-3.5 shrink-0 text-danger/70 mt-px" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" /></svg>
+		{/if}
+		<div class="min-w-0">
+			<div class="text-text-muted">{noteTitle}</div>
+			<div class="text-text-subtle">{noteBody}</div>
+			{#if budgetLines}
+				<div class="text-text-subtle" data-budget-reason>{tf(budgetLines.reasonKey, budgetLines.reasonVars)}</div>
+				{#if budgetLines.nextKey}
+					<!-- Only the place the step leads to is a link; the rest of the step is plain text. -->
+					{@const stepParts = budgetLines.href && budgetLines.linkKey ? splitAtLink(t(budgetLines.nextKey)) : null}
+					<div class="text-text-subtle" data-budget-next>{#if stepParts && budgetLines.linkKey}{stepParts.before}<a href={budgetLines.href} class="text-accent hover:underline">{t(budgetLines.linkKey)}</a>{stepParts.after}{:else}{t(budgetLines.nextKey)}{/if}</div>
+				{/if}
+			{/if}
+			{#if (note.code === 'thinking_loop' || note.code === 'tool_call_imitation') && canChooseModel()}
+				<div class="text-text-subtle" data-model-choice>{t('chat.note.thinking_loop.model')}</div>
+			{/if}
+			{#if approvalLines?.nextKey}
+				<div class="text-text-subtle" data-approval-next>{t(approvalLines.nextKey)}</div>
+			{/if}
+			{#if approvalLines?.href}
+				<a href={approvalLines.href} class="inline-flex min-h-6 items-center py-1 text-accent hover:underline" data-approval-entry>{t('chat.note.approval_view_entry')}</a>
+			{/if}
+			{#if approvalLines?.rewriteId}
+				{@const rewriteId = approvalLines.rewriteId}
+				<div>
+					<button type="button" class="mt-1 inline-flex min-h-6 items-center rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs text-text-muted hover:text-text" onclick={() => rewriteApprovalInChat(rewriteId)} data-approval-rewrite>{t('chat.note.approval_rewrite')}</button>
+				</div>
+			{/if}
+			<!-- A hold_exhausted note's code carries the whole sentence; its detail is the engine's English copy of it. -->
+			{#if note.detail && note.code !== 'hold_exhausted' && refusedSentence === undefined && budgetLines}
+				<!-- A capped message's note says it in the reader's words; the engine's sentence
+				     names the amounts again and waits behind Details. -->
+				<details class="mt-1" data-budget-details>
+					<summary class="cursor-pointer text-[11px] text-text-subtle/80">{t('chat.note.budget.details')}</summary>
+					<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{note.detail}</div>
+				</details>
+			{:else if note.detail && note.code !== 'hold_exhausted' && refusedSentence === undefined}
+				<!-- A blocked run's reason is the engine's sentence, in the instance's language. -->
+				<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{note.detail}</div>
+			{/if}
+		</div>
+	</div>
 {/snippet}
 
 {#snippet messageActions(msgKey: string, msgContent: string, hasArtifact: boolean, usage: UsageInfo | undefined, isStreamingMsg: boolean, isLast: boolean)}
@@ -2537,15 +2851,20 @@
 	     overscroll-locked this is belt-and-suspenders, not load-bearing —
 	     it stays so the transcript's overscroll semantics remain local even
 	     if an ancestor becomes scrollable again someday. -->
-	<div class="relative flex min-h-0 flex-1 flex-col">
-	<div class="flex-1 min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 py-6 md:px-6" bind:this={messagesEl} onscroll={onMessagesScroll}>
+	<!-- `min-h-12`: with little height (a phone in landscape with the keyboard open) the
+	     transcript keeps a strip of its own instead of running under the prompt stack. -->
+	<div data-chat-transcript class="relative flex min-h-12 flex-1 flex-col">
+	<div class="flex flex-1 min-w-0 flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 py-6 md:px-6" bind:this={messagesEl} onscroll={onMessagesScroll}>
+		<!-- The passkey hint (U-454): a strip at the top of the transcript, in its column, the only place
+		     it shows. It scrolls away with a long thread and never covers the composer or a work page. -->
+		<PasskeyPrompt />
 		{#if threadReadRefusal !== null && messages.length === 0}
 			<!-- Not this reader's chat to read: the reason, not an empty start page. -->
-			<div class="flex h-full items-center justify-center">
+			<div class="flex flex-1 items-center justify-center">
 				<p class="max-w-md text-center text-sm text-text-muted" role="status" data-thread-read-refused>{t(threadReadRefusal)}</p>
 			</div>
 		{:else if messages.length === 0 && !isStreaming}
-			<div class="flex h-full items-center justify-center">
+			<div class="flex flex-1 items-center justify-center">
 				{#if hasApiKey === false}
 					{@const variant = inlineProviderVariant()}
 					{@const labelText = variant === 'mistral' ? 'Mistral API Key' : variant === 'openai-custom' ? 'API Key' : t('onboard.api_key_label')}
@@ -2758,7 +3077,7 @@
 			</div>
 		{/if}
 
-		<div class="mx-auto max-w-3xl lg:max-w-4xl xl:max-w-5xl space-y-5">
+		<div class="mx-auto w-full max-w-3xl lg:max-w-4xl xl:max-w-5xl space-y-5">
 			{#each messages as msg, msgIdx (msg.queueId ?? msgIdx + ':' + msg.content.slice(0, 20))}
 				{#if msg.compactionNote}
 					<!-- Rendered as a left-bordered inline block, the same visual
@@ -2779,46 +3098,7 @@
 						{/if}
 					</div>
 				{:else if msg.note}
-					<!-- B-full failure note (display-only, survives reload). Localized
-					     from the engine's structured code; the raw provider detail is
-					     a small monospace line so the user can debug without it
-					     dominating the transcript. This row never enters the model's
-					     API context (filtered at resume hydration). -->
-					{@const approvalLines = approvalNoteLines(msg.note.code, msg.note.approval, getApprovalsViewer())}
-					{@const noteKey = approvalLines?.bodyKey ?? `chat.note.${msg.note.code}`}
-					{@const noteBody = t(noteKey) === noteKey ? t('chat.note.generic') : t(noteKey)}
-					{@const titleKey = `chat.note.${msg.note.code}.title`}
-					{@const noteTitle = t(titleKey) === titleKey ? t('chat.note.title') : t(titleKey)}
-					{@const isInfoNote = msg.note.code === 'context_compacted' || msg.note.code === 'run_interrupted' || msg.note.code === 'tool_loop_break' || msg.note.code === 'continuation_loop' || msg.note.code === 'thinking_loop' || msg.note.code === 'tool_call_imitation' || msg.note.code === 'turn_limit' || msg.note.code === 'cost_budget' || msg.note.code === 'input_required' || msg.note.code === 'approval_sent'}
-					<div class="flex items-start gap-2 text-[13px] md:text-[12px] border-l-2 {isInfoNote ? 'border-border' : 'border-danger/40'} pl-3 py-1 my-1" role="status">
-						{#if isInfoNote}
-							<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 md:h-3.5 md:w-3.5 shrink-0 text-text-subtle mt-px" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" /></svg>
-						{:else}
-							<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 md:h-3.5 md:w-3.5 shrink-0 text-danger/70 mt-px" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" /></svg>
-						{/if}
-						<div class="min-w-0">
-							<div class="text-text-muted">{noteTitle}</div>
-							<div class="text-text-subtle">{noteBody}</div>
-							{#if (msg.note.code === 'thinking_loop' || msg.note.code === 'tool_call_imitation') && canChooseModel()}
-								<div class="text-text-subtle" data-model-choice>{t('chat.note.thinking_loop.model')}</div>
-							{/if}
-							{#if approvalLines?.nextKey}
-								<div class="text-text-subtle" data-approval-next>{t(approvalLines.nextKey)}</div>
-							{/if}
-							{#if approvalLines?.href}
-								<a href={approvalLines.href} class="inline-flex min-h-6 items-center py-1 text-accent hover:underline" data-approval-entry>{t('chat.note.approval_view_entry')}</a>
-							{/if}
-							{#if approvalLines?.rewriteId}
-								{@const rewriteId = approvalLines.rewriteId}
-								<div>
-									<button type="button" class="mt-1 inline-flex min-h-6 items-center rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs text-text-muted hover:text-text" onclick={() => rewriteApprovalInChat(rewriteId)} data-approval-rewrite>{t('chat.note.approval_rewrite')}</button>
-								</div>
-							{/if}
-							{#if msg.note.detail}
-								<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{msg.note.detail}</div>
-							{/if}
-						</div>
-					</div>
+					{@render noteRow(msg.note)}
 				{:else if msg.role === 'user' && scheduledTaskTurn(stripLoadedContext(stripNowMarker(msg.content)))}
 					<!-- A scheduled run's opening turn: the engine wrote it, not the owner, so it is
 					     shown as the task it carries out, not as the owner's bubble (U-160). -->
@@ -2845,6 +3125,16 @@
 							{@const ts = formatMessageTime(msg.createdAt)}
 							{#if ts}<span class="mr-auto mt-2.5 shrink-0 text-[10px] text-text-subtle/50 select-none tabular-nums">{ts}</span>{/if}
 						{/if}
+						{#if msg.held}
+							<button
+								onclick={() => removeHeldMessage(msg)}
+								aria-label={t('chat.remove_held')}
+								title={t('chat.remove_held')}
+								class="mt-1 shrink-0 rounded-full p-1 text-text-subtle hover:text-danger hover:bg-danger/10 transition-colors"
+							>
+								<svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" /></svg>
+							</button>
+						{/if}
 						{#if msg.queued}
 							<button
 								onclick={() => removeQueuedMessage(msg)}
@@ -2856,8 +3146,8 @@
 							</button>
 						{/if}
 						<button
-							onclick={() => { if (msg.failed) void retryFailedTurn(msg, userText); /* never rejects; asks the server before sending again */ else void copyWithToast(userText); }}
-							class="rounded-[var(--radius-md)] px-4 py-2.5 text-sm max-w-[80%] text-left whitespace-pre-wrap break-words cursor-pointer hover:opacity-80 transition-opacity {msg.failed ? 'bg-danger/10 border border-danger/30 text-danger' : msg.queued ? 'bg-bg-muted border border-border text-text-muted' : 'bg-accent/10 border border-accent/20'}"
+							onclick={() => { if (msg.held) void sendHeldMessage(msg); /* never rejects; asks the server before sending */ else if (msg.failed) void retryFailedTurn(msg, userText); /* never rejects; asks the server before sending again */ else void copyWithToast(userText); }}
+							class="rounded-[var(--radius-md)] px-4 py-2.5 text-sm max-w-[80%] text-left whitespace-pre-wrap break-words cursor-pointer hover:opacity-80 transition-opacity {msg.failed ? 'bg-danger/10 border border-danger/30 text-danger' : msg.held || msg.queued ? 'bg-bg-muted border border-border text-text-muted' : 'bg-accent/10 border border-accent/20'}"
 						>
 							{#if hasVoicePrefix(userText)}
 								<svg xmlns="http://www.w3.org/2000/svg" class="inline-block h-3.5 w-3.5 mr-1.5 -mt-0.5 text-current opacity-70" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d={MIC_SVG_PATH} /></svg>{stripVoicePrefix(userText)}
@@ -2865,7 +3155,9 @@
 								{userText}
 							{/if}
 							{#if msg.failed}
-								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-danger/70 mt-1">{t('chat.send_failed')}</span>
+								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-danger/70 mt-1">{t(msg.noResponse || msg.sendUnconfirmed ? 'chat.send_no_response' : 'chat.send_failed')}</span>
+							{:else if msg.held}
+								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-text-subtle mt-1">{t('chat.send_held')}</span>
 							{:else if msg.queued}
 								<span class="text-[10px] font-mono uppercase tracking-widest text-text-subtle ml-2">{t('chat.queued')}</span>
 							{/if}
@@ -2886,7 +3178,10 @@
 					     reader's eye actually lands on the model's words. -->
 					{@const grouped = msg.blocks?.length ? groupedToolCalls(msg.blocks, msg.toolCalls ?? []) : []}
 					{@const firstTextIdx = grouped.findIndex((b) => b.type === 'text' && !!b.text)}
-					<div class="ai-message-wrap space-y-2" data-ai-generated="true">
+					<!-- A reply that holds only lynox's own sentence is not the model's: no AI mark, and
+					     not declared AI-generated. -->
+					{@const lynoxOnly = grouped.some((b) => b.type === 'notice') && !grouped.some((b) => b.type === 'text' || b.type === 'thinking' || b.type === 'tools' || b.type === 'plan' || b.type === 'spawn')}
+					<div class="ai-message-wrap space-y-2" data-ai-generated={lynoxOnly ? 'false' : 'true'}>
 						{#if msg.thinking && !msg.blocks?.some((b) => b.type === 'thinking')}
 							<!-- Legacy threads saved before interleaved thinking blocks
 							     existed keep the single trailing pill. New messages
@@ -2945,19 +3240,13 @@
 								</div>
 							{:else if gBlock.type === 'spawn'}
 								{@render subAgentPanel(msg, gBlock.spawnId)}
+							{:else if gBlock.type === 'notice'}
+								<!-- The run ended with lynox's own sentence, not a model reply: shown as the
+								     same note a reload shows, without the AI mark. -->
+								<div data-engine-notice data-ai-generated="false">{@render noteRow(gBlock.budget ? { code: gBlock.code, detail: gBlock.text, budget: gBlock.budget } : { code: gBlock.code, detail: gBlock.text })}</div>
 							{:else if gBlock.type === 'thinking' && gBlock.text}
-								<!-- Mask once: the preview must be redacted too, not just
-								     the body — a secret in the first chars would otherwise
-								     leak in the always-visible summary line. -->
-								{@const maskedThinking = maskText(gBlock.text)}
-								{@const thinkPreview = maskedThinking.slice(0, 300).replace(/\s+/g, ' ').trim()}
-								<details class="text-xs text-text-subtle border-l-2 border-accent/20 pl-3 py-0.5 my-1">
-									<summary class="cursor-pointer hover:text-text-muted">
-										<span class="font-mono uppercase tracking-widest text-[10px] text-text-subtle/60">{t('chat.thinking_label')}</span>
-										<span class="text-text-subtle/50 ml-1.5">{thinkPreview.slice(0, 90)}{thinkPreview.length > 90 ? '…' : ''}</span>
-									</summary>
-									<pre class="mt-1.5 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-text-subtle/60">{maskedThinking}</pre>
-								</details>
+								<!-- Masked before the line cuts it: the preview must be redacted too, not just the body. -->
+								<ThinkingLine text={maskText(gBlock.text)} live={gBlock.live && isStreaming && msgIdx === messages.length - 1} startedAt={gBlock.startedAt} />
 							{:else if gBlock.type === 'text' && gBlock.text}
 								{#if gIdx === firstTextIdx}
 									<span
@@ -2965,7 +3254,7 @@
 										aria-label={t('chat.ai_generated_aria')}
 									>{t('chat.ai_generated_badge')}</span>
 								{/if}
-								<MarkdownRenderer content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} />
+								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
 						{/if}
 						{/each}
 						<!-- One footer per logical reply, not per text-block. A single
@@ -2974,7 +3263,8 @@
 						     segment makes the same numbers repeat and clutters the
 						     thumb zone. Aggregate hasArtifact across the whole
 						     message content. -->
-						{#if msg.blocks?.length && msg.content}
+						<!-- A note of lynox's alone has no reply to copy: no actions, as after a reload. -->
+						{#if msg.blocks?.length && msg.content && !lynoxOnly}
 							{@const hasArtifact = msg.content.includes('```html') && (msg.content.includes('<!DOCTYPE') || msg.content.includes('<html'))}
 							{@render messageActions(`msg-${msgIdx}`, msg.content, hasArtifact, msg.usage, isStreaming && msgIdx === messages.length - 1, msgIdx === messages.length - 1)}
 						{/if}
@@ -3001,12 +3291,12 @@
 									<!-- Artifact card (the only non-prose text group here) the
 									     pre-blocks path used to drop. Prose (=== msg.content)
 									     renders once below, so it's skipped here. -->
-									<MarkdownRenderer content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} />
+									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
 								{/if}
 							{/each}
 							{#if msg.content}
 								{@const hasArtifact = msg.content.includes('```html') && (msg.content.includes('<!DOCTYPE') || msg.content.includes('<html'))}
-								<MarkdownRenderer content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} />
+								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
 								{@render messageActions(`msg-${msgIdx}`, msg.content, hasArtifact, msg.usage, isStreaming && msgIdx === messages.length - 1, msgIdx === messages.length - 1)}
 							{/if}
 						{/if}
@@ -3132,10 +3422,21 @@
 								{#if threadContained && threadContainedUnknown === null}<div>{@render planNewChatButton()}</div>{/if}
 							</div>
 						{:else if msg.toolCalls?.some(refusalOffersNewChat) && threadContained && threadContainedUnknown === null}
-							<!-- The engine refused a store write or a bulk plan because this chat only
-							     reads. Keyed on the refusal's reason, never on its text; the agent's
-							     sentence names this button. -->
+							<!-- The engine refused a call because this chat only reads: a store write,
+							     a bulk plan, or a request to another service. Keyed on the refusal's
+							     reason, never on its text; the agent's sentence names the new chat. -->
 							<div class="pt-1">{@render planNewChatButton()}</div>
+						{/if}
+						{#if msg.plannedBulkRunId}
+							<!-- bulk_plan recorded a run: open its page. The id is the ledger's, from the
+							     stream, never the model's text (U-361). -->
+							<div class="pt-1">
+								<a
+									href={bulkRunHref(msg.plannedBulkRunId)}
+									class="inline-flex items-center rounded-[var(--radius-sm)] border border-accent/30 bg-accent/10 px-2.5 py-1 text-[13px] md:text-xs text-accent-text hover:bg-accent/20"
+									data-open-bulk-run
+								>{t('bulk.chat.open_run')}</a>
+							</div>
 						{/if}
 					</div>
 				{/if}
@@ -3149,7 +3450,8 @@
 			<!-- Follow-up suggestion chips -->
 			{#if !isStreaming && messages.length > 0}
 				{@const lastAssistant = messages[messages.length - 1]}
-				{#if lastAssistant?.role === 'assistant' && lastAssistant.followUps?.length}
+				{@const shownFollowUps = lastAssistant?.role === 'assistant' ? chipsAsShown(followUpsWithoutRun(lastAssistant.followUps ?? [], lastAssistant.plannedBulkRunId), t) : []}
+				{#if shownFollowUps.length > 0}
 					<!-- The chip shows what it will SEND, not only what it is called.
 					     Clicking runs `task` as a full agent turn with the whole tool
 					     set and no second confirmation, so the click is the only
@@ -3170,7 +3472,7 @@
 					     When the task only restates the label there is no second line:
 					     a line that always repeats itself is one people stop reading. -->
 					<div class="flex flex-wrap gap-2 mt-1">
-						{#each lastAssistant.followUps as fu}
+						{#each shownFollowUps as fu}
 							{@const preview = taskPreview(fu)}
 							<button
 								onclick={() => takeFollowUp(fu)}
@@ -3256,7 +3558,7 @@
 			{/if}
 
 			{#if chatError}
-				<div role="alert" class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger flex items-center justify-between gap-3">
+				<div role="alert" tabindex="-1" bind:this={chatErrorBanner} class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger flex items-center justify-between gap-3">
 					<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" /></svg>
 					<!-- eslint-disable-next-line svelte/no-at-html-tags -- chatError is HTML-escaped right here before the one link substitution, which keeps http(s) and relative URLs only -->
 					<span class="flex-1">{@html chatError
@@ -3320,19 +3622,29 @@
 		 worse than the bug. `max-h-[60%]` keeps the transcript from collapsing
 		 to 0px behind a tall block (flex-1 has basis 0, so in the shrink phase
 		 it loses everything without the cap). -->
-	<div data-chat-stack class="min-h-0 max-h-[60%] shrink overflow-y-auto scrollbar-thin">
-	<!-- Pipeline progress: sticky above input during active execution only -->
-	{#if activePipeline && isStreaming && pipelineRunning}
+	<!-- A flex column, so a permission card can shrink inside it: its question block scrolls and
+	     its buttons stay in view. The other blocks keep their content height and scroll with the
+	     stack as before. -->
+	<div data-chat-stack class="flex min-h-0 max-h-[60%] shrink flex-col overflow-y-auto scrollbar-thin">
+	<!-- Workflow progress: sticky above input while the turn runs, one card per run -->
+	{#if workflowRuns.length > 0}
 		<div class="border-t border-border bg-bg-subtle px-4 py-2">
-			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto">
-				<PipelineProgress pipeline={activePipeline} waitingOnUser={waitingOnUser} />
+			<!-- Under an open question many cards scroll in their own box: they never push it out of view. -->
+			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-1.5 {pendingPromptHead !== null ? 'max-h-[30dvh] overflow-y-auto scrollbar-thin' : ''}">
+				{#each workflowRuns as run (run.pipelineId)}
+					<PipelineProgress
+						pipeline={run}
+						questionOpen={pendingPromptHead !== null}
+						waitingStepId={workflowWaiting?.pipelineId === run.pipelineId ? workflowWaiting.stepId : undefined}
+					/>
+				{/each}
 			</div>
 		</div>
 	{/if}
 
 	<!-- Changeset review: show after run completes with file changes -->
 	{#if !isStreaming && (pendingChangeset || changesetLoading)}
-		<div class="border-t border-border bg-bg-subtle px-4 py-3" data-changeset-review>
+		<div class="border-t border-border bg-bg-subtle px-4 py-3" data-changeset-review bind:this={changesetEl}>
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto">
 				{#if changesetLoading}
 					<div class="text-xs text-text-muted font-mono animate-pulse">{t('changeset.loading')}</div>
@@ -3340,6 +3652,8 @@
 					<ChangesetReview
 						files={pendingChangeset}
 						onReview={(action, rolledBackFiles) => submitChangesetReview(action, rolledBackFiles)}
+						messagesWaiting={queueLength}
+						{rollbackStopped}
 					/>
 				{/if}
 			</div>
@@ -3356,7 +3670,7 @@
 				     A `??` fallback would hand a v2 tabs prompt the provenance of a
 				     permission prompt that merely happens to still be pending —
 				     naming the wrong asker is worse than naming none. -->
-				{@render promptOrigin(batchMode === 'v2' ? pendingTabsPrompt?.origin : pendingPermission?.origin)}
+				{@render promptOrigin(batchMode === 'v2' ? pendingTabsPrompt?.origin : pendingPermission?.origin, getLocale())}
 				{#each batchQuestions as q, i}
 					{#if batchFocusIdx === i}
 						<!-- Focused question: expanded -->
@@ -3439,13 +3753,19 @@
 		<div class="border-t border-border bg-bg-subtle/50 px-4 py-2">
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-1">
 				{#each answeredPrompts as ap}
-					<div class="flex items-center gap-2 text-xs group">
+					<div class="flex items-center gap-2 text-xs group" data-answered-row>
+						{#if ap.decided === 'allowed' || ap.decided === 'denied'}
+						<AnsweredLine question={ap.question} segments={ap.segments} state={ap.decided} />
+						{:else}
 						<span class="text-text-subtle flex-1">{ap.question}</span>
-						<span class="text-accent-text font-medium">{ap.answer}</span>
+						<!-- A state, or the answer given: plain text, not the link colour of something to click. -->
+						<span class="text-text-muted font-medium" data-answered data-answered-state={ap.decided ?? null}>{ap.decided !== undefined ? t(ANSWERED_STATE_KEY[ap.decided]) : ap.answer}</span>
+						{/if}
 						<button
 							onclick={() => { void abortRun().then((stopped) => { if (stopped) { answeredPrompts = []; addToast(t('chat.retry_hint'), 'info'); } }); /* never rejects; a stop that does not arrive is reported instead */ }}
 							class="text-text-subtle hover:text-accent-text transition-colors shrink-0 p-1.5"
 							title={t('chat.edit_answer')}
+							aria-label={t('chat.edit_answer')}
 						>
 							<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" /></svg>
 						</button>
@@ -3462,8 +3782,8 @@
 	{#if approvalInflight && !pendingPermission && !inBatchMode}
 		<div class="border-t border-border bg-bg-subtle px-4 py-3" role="status" aria-live="polite">
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto flex items-start gap-2">
-				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mt-0.5 shrink-0 {approvalInflight.answer === 'y' ? 'text-success' : 'text-text-subtle'}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-					{#if approvalInflight.answer === 'y'}
+				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mt-0.5 shrink-0 {approvalInflight.state !== 'denied' ? 'text-success' : 'text-text-subtle'}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+					{#if approvalInflight.state !== 'denied'}
 						<path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
 					{:else}
 						<path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -3476,7 +3796,7 @@
 							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
 							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
 						</svg>
-						<span>{approvalInflight.answer === 'y' ? t('chat.permission_running') : t('chat.permission_denied_running')}</span>
+						<span data-answered-running={approvalInflight.state}>{t(ANSWERED_RUNNING_KEY[approvalInflight.state])}</span>
 					</div>
 				</div>
 			</div>
@@ -3486,15 +3806,27 @@
 	<!-- Permission / Ask User prompt (hidden in batch mode) -->
 	{#if pendingPermission && !inBatchMode}
 		{@const opts = pendingPermission.options ?? []}
-		{@const isPermissionGuard = opts.includes('Allow') && opts.includes('Deny')}
-		{@const isDeepConsent = opts.includes('Run on balanced')}
+		<!-- The engine's own confirmation is known by its marker alone, never by its option texts:
+		     a question the model writes may offer "Allow" and "Deny" and stays an ordinary one. -->
+		{@const isPermissionGuard = pendingPermission.consent === 'guard'}
+		{@const isDeepConsent = pendingPermission.consent === 'deep'}
+		<!-- A tool's own confirmation (mail, Google, memory, plan): its question is markdown, its
+		     buttons send keys and show them in the words of the language it is worded in (`cardLang`). -->
+		{@const toolConsent = isToolConsent(pendingPermission.consent) ? pendingPermission.consent : undefined}
 		{@const visibleOptions = (isPermissionGuard || isDeepConsent) ? [] : opts.filter(o => o !== '\x00')}
-		<div data-pending-prompt data-prompt-kind="permission" tabindex="-1" class="border-t border-border bg-bg-subtle px-4 py-3">
-			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-2">
-				{@render promptOrigin(pendingPermission.origin)}
-				<div class="flex items-start gap-2">
+		<!-- The engine's own confirmation: with little height the card shrinks, not its buttons. Only
+		     the question row gives way; its head stays and its value scrolls, with a count of the lines
+		     below. When not even about four lines would fit, the card keeps its height and the stack
+		     scrolls instead: the question wins over the buttons. A model's own question keeps its
+		     height as before. -->
+		{@const shrinks = (isPermissionGuard || isDeepConsent) && !promptTooLow}
+		<div data-pending-prompt data-prompt-kind="permission" tabindex="-1" class="flex {shrinks ? 'min-h-0' : ''} flex-col border-t border-border bg-bg-subtle px-4 py-3">
+			<div class="flex {shrinks ? 'min-h-0' : ''} w-full flex-col max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-2">
+				{@render promptOrigin(pendingPermission.origin, cardLang)}
+				<div data-prompt-question-row class="flex {shrinks ? 'min-h-0' : ''} items-stretch gap-2">
 					{#if isPermissionGuard || isDeepConsent}
-						<pre class="flex-1 text-sm text-text-muted whitespace-pre-wrap font-sans leading-relaxed max-h-64 overflow-y-auto scrollbar-thin">{pendingPermission.question}</pre>
+						{@const split = splitPromptHead(pendingPermission.question, pendingPermission.segments)}
+						<PromptQuestionField head={split.head} lines={split.lines} block={split.block} bind:tooLow={promptTooLow} locale={cardLang} />
 					{:else}
 						<!-- renderPromptMarkdown, NOT MarkdownRenderer: the chat renderer
 						     keeps DOMPurify's defaults, which permit `div`, `style` and
@@ -3505,18 +3837,31 @@
 						     with MarkdownRenderer's own stylesheet: without them a single
 						     long token — a tracking URL in a body preview — scrolls the
 						     prompt sideways. -->
-						<div class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed max-h-64 overflow-y-auto scrollbar-thin [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
-							<!-- eslint-disable-next-line svelte/no-at-html-tags -- renderPromptSegments/renderPromptMarkdown (utils/prompt-markdown.ts): marked with escaping overrides, then DOMPurify with a pinned tag/attribute list; segment values are spliced in afterwards, HTML-escaped -->
-							{@html pendingPermission.segments
-								? renderPromptSegments(pendingPermission.segments)
-								: renderPromptMarkdown(pendingPermission.question)}
+						<!-- While its end lies below the box's edge, a fade on the box and a button on its own row
+						     under it say how many lines, as the engine's own confirmation does. -->
+						<div class="flex flex-1 min-w-0 flex-col">
+						<div class="relative flex min-w-0 flex-col">
+						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed {questionOpen ? '' : 'max-h-64 overflow-y-auto scrollbar-thin'} [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5" use:insertChecked={{ html: pendingPermission.segments ? renderPromptSegments(pendingPermission.segments) : renderPromptMarkdown(pendingPermission.question), links: getLinkPolicy(), words: uncheckedWordsIn(cardLang) }}>
+							<!-- Filled by insertChecked: renderPromptSegments/renderPromptMarkdown (utils/prompt-markdown.ts), its links checked on the inserted nodes. -->
 						</div>
-					{/if}
-					<div class="flex items-center gap-1.5 shrink-0">
-						{#if promptSecondsLeft !== null && promptSecondsLeft !== undefined}
-							<span class="text-[11px] font-mono tabular-nums {promptSecondsLeft < 60 ? 'text-warning' : 'text-text-subtle'}" title={t('chat.prompt_timeout_left')}>{formatCountdown(promptSecondsLeft)}</span>
+						{#if questionBelow > 0}
+							<div data-prompt-fade class="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-bg-subtle to-transparent"></div>
 						{/if}
-						{#if !isPermissionGuard && !isDeepConsent}
+						</div>
+						{#if questionBelow > 0}
+							<div class="flex shrink-0 justify-end pt-1">
+								<button data-prompt-read-more type="button" onclick={readOnQuestion} class="whitespace-nowrap rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-xs text-text-muted hover:text-text">{questionBelowLabel} <span aria-hidden="true">↓</span></button>
+							</div>
+						{/if}
+					</div>
+					{/if}
+					<div class="flex items-center gap-1.5 shrink-0 self-start">
+						<!-- Only when it matters (under an hour), in words; no aria-live, so a screen reader is
+						     not told every tick. -->
+						{#if promptExpiryShown}
+							<span class="text-[11px] tabular-nums {promptExpiryShown.key === 'chat.prompt_expires_s' ? 'text-warning' : 'text-text-subtle'}" data-prompt-expiry>{ctf(promptExpiryShown.key, { n: String(promptExpiryShown.n) })}</span>
+						{/if}
+						{#if !isPermissionGuard && !isDeepConsent && !toolConsent}
 							<button onclick={() => answerPrompt('__dismissed__')} class="p-1.5 rounded text-text-subtle hover:text-text hover:bg-bg-muted transition-colors" aria-label={t('chat.dismiss')}>
 								<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
 							</button>
@@ -3526,15 +3871,28 @@
 
 				{#if isDeepConsent}
 					<div class="flex flex-wrap gap-2">
-						<button onclick={() => answerPrompt('allow deep')} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{t('chat.consent_allow_deep')}</button>
-						<button onclick={() => answerPrompt('run on balanced')} class="rounded-[var(--radius-sm)] bg-accent/15 border border-accent/30 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/25 transition-opacity">{t('chat.consent_run_balanced')}</button>
-						<button onclick={() => answerPrompt('n')} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{t('chat.consent_cancel')}</button>
+						<button onclick={() => answerPrompt('deep', ct('chat.consent_allow_deep'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{ct('chat.consent_allow_deep')}</button>
+						<button onclick={() => answerPrompt('balanced', ct('chat.consent_run_balanced'))} class="rounded-[var(--radius-sm)] bg-accent/15 border border-accent/30 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/25 transition-opacity">{ct('chat.consent_run_balanced')}</button>
+						<button onclick={() => answerPrompt('cancel', ct('chat.consent_cancel'))} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{ct('chat.consent_cancel')}</button>
 					</div>
 				{:else if isPermissionGuard}
 					<div class="flex flex-wrap gap-2">
-						<button onclick={() => answerPrompt('y')} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{t('chat.allow')}</button>
-						<button onclick={() => answerPrompt('n')} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{t('chat.deny')}</button>
+						<button onclick={() => answerPrompt('allow', ct('chat.allow'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{ct('chat.allow')}</button>
+						<button onclick={() => answerPrompt('deny', ct('chat.deny'))} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{ct('chat.deny')}</button>
 					</div>
+				{:else if toolConsent}
+					<div class="flex flex-wrap gap-2" data-consent-buttons={toolConsent}>
+						{#each consentButtons(toolConsent, pendingPermission.consentAction) as button (button.key)}
+							<button
+								data-consent-key={button.key}
+								onclick={() => answerPrompt(button.key, ct(button.label))}
+								class="rounded-[var(--radius-sm)] border px-3 py-1.5 text-sm transition-opacity {button.tone === 'danger' ? 'bg-danger/15 border-danger/30 text-danger hover:bg-danger/25' : button.tone === 'primary' ? 'bg-accent/15 border-accent/30 text-accent-text hover:bg-accent/25' : 'border-border bg-bg text-text-muted hover:text-text'}"
+							>{ct(button.label)}</button>
+						{/each}
+					</div>
+					{#if toolConsent === 'plan'}
+						<p class="text-xs text-text-subtle" data-consent-hint>{ct('chat.consent.plan_hint')}</p>
+					{/if}
 				{:else if pendingPermission.multiSelect && visibleOptions.length > 0}
 					<!-- Multi-select: toggle several, then Send. -->
 					<div class="flex flex-wrap gap-2">
@@ -3577,7 +3935,7 @@
 	{#if pendingSecret}
 		<div data-pending-prompt data-prompt-kind="secret" tabindex="-1" class="border-t border-border bg-bg-subtle px-4 py-3">
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-3">
-				{@render promptOrigin(pendingSecret.origin)}
+				{@render promptOrigin(pendingSecret.origin, getLocale())}
 				<!-- Product copy: the agent must never own this slot. -->
 				<div class="flex items-center gap-2">
 					<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-warning shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" /></svg>
@@ -3638,13 +3996,22 @@
 		</div>
 	{/if}
 
+	<!-- A member's test question, as the owner sees it (U-529): whom it waits for, and why the owner
+	     does not answer. The engine refuses the owner's answer, so there is no card to answer it with,
+	     and this line repeats none of the card's fields. -->
+	{#if pendingTestQuestion}
+		<div data-pending-prompt data-prompt-kind="test-question" tabindex="-1" class="border-t border-border bg-bg-subtle px-4 py-3">
+			<p class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto text-sm text-text-muted break-words">{tf('chat.test_question_owner', { who: pendingTestQuestion.who })}</p>
+		</div>
+	{/if}
+
 	<!-- Secure connect-mail prompt — the agent staged the account; the user
 	     enters the app-password here and it goes straight to the mail-account
 	     route, never through chat/SSE/agent context. -->
 	{#if pendingMailConnect}
 		<div data-pending-prompt data-prompt-kind="mail" tabindex="-1" class="border-t border-border bg-bg-subtle px-4 py-3">
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-3">
-				{@render promptOrigin(pendingMailConnect.origin)}
+				{@render promptOrigin(pendingMailConnect.origin, getLocale())}
 				<div class="flex items-center gap-2">
 					<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-accent shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
 					<span class="text-sm font-medium text-text">{t('chat.mail_connect_title')}</span>
@@ -3803,8 +4170,8 @@
 	     `inBatchMode` flips) AND for `permission` (single ask_user / tool consent):
 	     both are easily missed once the inline form scrolls off, so a run can park
 	     unanswered for many minutes and read as stuck. The [Antworten] button is a
-	     scroll-locator to the inline form (which owns the reply controls), not a
-	     second reply surface. `secret`/`mail` stay excluded — surfacing a credential
+	     scroll-locator to the inline form, which owns the reply controls; the bar
+	     itself can only refuse a yes/no confirmation, never allow one. `secret`/`mail` stay excluded — surfacing a credential
 	     prompt's context in a persistent bar risks leaking it (pipeline-status.ts). -->
 	</div>
 
@@ -3813,7 +4180,7 @@
 		 bar shows life during long tool calls) — inside the stack a tall block
 		 above them could scroll them out of view, defeating their point. -->
 	{#if pendingPromptHead && (pendingPromptHead.kind === 'permission' || (pendingPromptHead.kind === 'tabs' && !inBatchMode))}
-		<PromptAnchor prompt={pendingPromptHead} promptCount={runPromptCount} runStartedAt={runStartedAt} />
+		<PromptAnchor prompt={pendingPromptHead} promptCount={runPromptCount} runStartedAt={runStartedAt} onDeny={denyFromBar} />
 	{:else if isStreaming && !pendingPermission && !pendingSecret && !pendingTabsPrompt}
 		<!-- Sticky activity surface above the input. Stays visible during
 		     long tool calls where the inline pulsing-dot indicator would
@@ -3838,18 +4205,52 @@
 			<!-- The history is shown, its live part is not: say why, where it shows at 390px too. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 text-[13px] md:text-xs text-text-muted" role="status" data-thread-read-refused-bar>{t(threadReadRefusal)}</div>
 		{/if}
+		{#if threadContained && currentSessionId}
+			<!-- The bulk runs planned from this chat, in a new chat opened from it: above the composer. -->
+			<ChatBulkRuns threadId={currentSessionId} />
+			<!-- The search term lists of this chat, for the owner to approve term by term. -->
+			<ChatKeywordCards threadId={currentSessionId} />
+		{/if}
 		{#if threadContained}
 			<!-- As long as the chat only reads: in the composer, so it shows on touch and at
 			     390px too, where the sidebar icon's tooltip never does. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] md:text-xs text-text-muted" role="status" data-contained-bar>
 				<span>{containedTextKeys('bar', threadContainedUnknown).map((k) => t(k)).join(' ')}</span>
 				{#if threadContainedUnknown === null}{@render planNewChatButton()}{/if}
+				<!-- The new chat stays offered; only planning a bulk run waits for another chat model. -->
+				{#if planLockLine}<p class="basis-full" data-plan-lock-line>{containedLineText('contained.plan_lock_line', t, tf)}</p>{/if}
+				<!-- Said where the button is, before it is pressed: lynox's answers stay behind. -->
+				{#if threadContainedUnknown === null}<p class="basis-full" data-plan-new-chat-note>{t('contained.plan_new_chat_note')}</p>{/if}
 			</div>
 		{:else if containedOrigin}
 			<!-- A chat opened with "Plan in a new chat", before its first run. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 space-y-1 text-[13px] md:text-xs text-text-muted" role="status" data-contained-origin>
-				{#if originKeys && originKeys.length > 0}<p data-contained-origin-line>{originKeys.map((k) => t(k)).join(' ')}</p>{/if}
+				{#if originKeys && originKeys.length > 0}<p data-contained-origin-line>{originKeys.map((k) => containedLineText(k, t, tf)).join(' ')}</p>{/if}
+				<!-- Only while the input still holds what was carried over: after an edit or a paste it may not. -->
+				{#if inputText !== '' && inputText === getContainedPrefill()}<p data-contained-input-note>{t('contained.new_chat_input_note')}</p>{/if}
 				{#if containedOrigin.removedHidden}<p data-contained-removed-hidden>{t('contained.removed_hidden')}</p>{/if}
+			</div>
+		{/if}
+		{#if wayBackShown}
+			<!-- A chat opened with "Plan in a new chat", after its first answer: what it found can go
+			     back through memory, which the chat that only reads may read. -->
+			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] md:text-xs text-text-muted" data-way-back>
+				{#if !threadContained}
+					<!-- A chat that read store data itself remembers nothing: neither the promise nor the button. -->
+					<p class="basis-full">{t('contained.way_back_note')}</p>
+					<button
+						type="button"
+						class="inline-flex items-center rounded-[var(--radius-sm)] border border-border bg-bg px-2.5 py-1 text-[13px] md:text-xs text-text hover:bg-bg-muted"
+						onclick={rememberForShopChat}
+						data-way-back-remember
+					>{t('contained.way_back_remember')}</button>
+				{/if}
+				<button
+					type="button"
+					class="inline-flex items-center rounded-[var(--radius-sm)] border border-accent/30 bg-accent/10 px-2.5 py-1 text-[13px] md:text-xs text-accent-text hover:bg-accent/20"
+					onclick={openWayBack}
+					data-way-back-open
+				>{t('contained.way_back')}</button>
 			</div>
 		{/if}
 		<!-- Pending files -->
@@ -3875,6 +4276,10 @@
 		     the same split — its full "Läuft auf: […]" row cost a composer line on
 		     every running thread, so on desktop it now renders compact in the header
 		     (AppShell) and only mobile keeps the row here. -->
+		<!-- The engine put the provider back on Anthropic while the Shopify exchange is on. -->
+		<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto empty:hidden mb-2">
+			<ProviderResetLine />
+		</div>
 		{#if currentSessionId === null}
 			<div class="sm:hidden">
 				<ComposerModelPicker />
@@ -3885,6 +4290,11 @@
 			</div>
 		{/if}
 
+		<!-- Said as soon as there is text the open confirmation will not take: the arrow is off, and on a
+		     phone Enter is a new line, so waiting for a send attempt would say it to no one. -->
+		{#if pendingPermission && ((consentTakesNoText && inputText.trim() !== '') || (typedToConsent !== null && (pendingPermission.promptId ?? pendingPermission.question) === typedToConsent))}
+			<p class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 text-[13px] md:text-xs text-text-muted" role="status" data-consent-typed>{t('chat.consent.typed_hint')}</p>
+		{/if}
 		<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto flex items-center gap-1.5 md:gap-2">
 			<!-- SVG is accepted: addFile() routes it through the image branch, which
 		     rasterizes it to JPEG via <img src=blob> + canvas before upload — the
@@ -3905,7 +4315,7 @@
 				<!-- Normal: 📎  [Nachricht eingeben...]  ➤ -->
 				<button
 					onclick={() => fileInputEl.click()}
-					disabled={!ready}
+					disabled={!ready || accessEnded}
 					class="shrink-0 h-11 w-11 flex items-center justify-center rounded-full text-text-subtle hover:text-text disabled:opacity-30 transition-opacity outline-none focus:outline-none"
 					aria-label={t('chat.attach_file')}
 				>
@@ -3935,10 +4345,26 @@
 				</div>
 
 				{#if isStreaming && !pendingPermission}
+					<!-- While a turn runs, a typed message queues behind it. On a desktop Enter does that;
+					     on a touch screen Enter is a newline, so without this button the only ways out were
+					     to wait or to stop. It stands LEFT of stop, so stop keeps its place at the right
+					     end whether or not there is text, and typing does not move it under the thumb.
+					     Hidden while recording, as in the idle row. -->
+					{#if !recording && (inputText.trim() || pendingFiles.length > 0)}
+						<button
+							onclick={handleSend}
+							disabled={inputGateDisabled || !!pendingChangeset}
+							class="shrink-0 h-11 w-11 flex items-center justify-center rounded-full bg-accent text-accent-fg hover:opacity-90 disabled:opacity-30 transition-all"
+							aria-label={t('chat.send')}
+						>
+							<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" /></svg>
+						</button>
+					{/if}
 					<button
 						onclick={() => abortRun()}
 						class="shrink-0 h-11 w-11 flex items-center justify-center rounded-full border border-danger/30 bg-danger/15 text-danger hover:bg-danger/25 transition-all"
 						aria-label={t('chat.abort')}
+						title={t('chat.abort')}
 					>
 						<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor"><rect x="5" y="5" width="10" height="10" rx="1" /></svg>
 					</button>
@@ -3959,7 +4385,7 @@
 					{#if !recording && (inputText.trim() || pendingFiles.length > 0 || pendingPermission)}
 						<button
 							onclick={handleSend}
-							disabled={(!inputText.trim() && pendingFiles.length === 0) || inputGateDisabled || !!pendingChangeset}
+							disabled={(!inputText.trim() && pendingFiles.length === 0) || inputGateDisabled || !!pendingChangeset || consentTakesNoText}
 							class="shrink-0 h-11 w-11 flex items-center justify-center rounded-full bg-accent text-accent-fg hover:opacity-90 disabled:opacity-30 transition-all"
 							aria-label={t('chat.send')}
 						>
@@ -4051,6 +4477,26 @@
 {/if}
 
 <style>
+	/* A link in the permission prompt must read as one at a glance, beside an address shown as text
+	   with its "not checked" note: the accent colour and an opaque underline (the colour alone sits
+	   too close to the text), two pixels on hover. Bold words inside it keep the link's colour. The
+	   same look as a link in a chat answer (MarkdownRenderer). */
+	div[data-prompt-markdown] :global(a[href]) {
+		color: var(--color-accent-text);
+		text-decoration-line: underline;
+		text-decoration-thickness: 1px;
+		text-decoration-color: currentColor;
+		text-underline-offset: 2px;
+	}
+
+	div[data-prompt-markdown] :global(a[href]:hover) {
+		text-decoration-thickness: 2px;
+	}
+
+	div[data-prompt-markdown] :global(a[href] strong) {
+		color: inherit;
+	}
+
 	/* On touch devices (no hover capability), reveal hover-only action buttons
 	   like the per-message copy + speak controls. Without this, the
 	   `opacity-0 group-hover/copy:opacity-100` Tailwind pattern leaves them

@@ -7,7 +7,7 @@ import { canSupersede, deriveProvenanceTier, provenanceRank } from './provenance
 import type { ProvenanceEvidence } from './provenance.js';
 import { subjectsDisagree } from './contradiction-detector.js';
 import { isTopicShapedName } from './kg-stopwords.js';
-import { maskSecretPatterns, matchesSecretPattern, matchesSecretPatternStrict } from './secret-store.js';
+import { GENERIC_SHAPE_MIN_TEXT, maskSecretPatterns, matchesSecretPattern, matchesSecretPatternStrict } from './secret-store.js';
 import type { ProvenanceKind } from '../types/memory.js';
 import { collapseToSingleLine } from './sanitize.js';
 import type { SecretStoreLike } from '../types/security.js';
@@ -32,6 +32,9 @@ import {
  * unknown name is not a dead end, it MINTS an organization — a consequence of pressing
  * approve that the hint alone does not reveal.
  */
+/** A masker a caller brings for a list it writes somewhere (the data export brings its own). */
+export type TextMask = (text: string) => string;
+
 export type KnowledgeSubjectTarget =
   /** The name identifies exactly one subject; approval links the entry to it. */
   | { resolution: 'existing'; id: string; name: string; kind: string }
@@ -200,8 +203,12 @@ export class KnowledgeStore {
     private readonly engine: EngineDb,
     private readonly subjects: SubjectStore,
     private readonly secretStore: SecretStoreLike | null = null,
+    opts: { readOnly?: boolean } = {},
   ) {
     this.db = engine.getDb();
+    // A store built only to read (the data export while durable knowledge is switched off)
+    // writes nothing, the backfill included.
+    if (opts.readOnly === true) return;
     // Once per database, and never fatal: a store that cannot backfill still works, and the
     // marker stays at 0 so the next boot tries again.
     try {
@@ -810,12 +817,12 @@ export class KnowledgeStore {
    * Each source's wording, masked, for the access export: a source keeps the words that
    * conversation used, which the entry itself may not carry.
    */
-  listSourcesMasked(limit = 500): Array<{ entryId: string; threadId: string | null; text: string; addedAt: string; threadDeletedAt: string | null }> {
+  listSourcesMasked(limit = 500, mask?: TextMask): Array<{ entryId: string; threadId: string | null; text: string; addedAt: string; threadDeletedAt: string | null }> {
     const rows = this.db.prepare(
       'SELECT entry_id, thread_id, text, added_at, thread_deleted_at FROM entry_sources ORDER BY id LIMIT ?',
     ).all(limit) as Array<{ entry_id: string; thread_id: string | null; text: string; added_at: string; thread_deleted_at: string | null }>;
     return rows.map(r => ({
-      entryId: r.entry_id, threadId: r.thread_id, text: this._maskText(this.engine.dec(r.text)),
+      entryId: r.entry_id, threadId: r.thread_id, text: (mask ?? this._maskText.bind(this))(this.engine.dec(r.text)),
       addedAt: r.added_at, threadDeletedAt: r.thread_deleted_at,
     }));
   }
@@ -980,8 +987,8 @@ export class KnowledgeStore {
    * forwarded, and shipping the queue raw beside a MASKED active list means the same fact is
    * redacted when approved and in the clear while it waits.
    */
-  listPendingMasked(limit = 100): KnowledgeEntry[] {
-    return this.listPending(limit).map(e => ({ ...e, text: this._maskText(e.text) }));
+  listPendingMasked(limit = 100, mask?: TextMask): KnowledgeEntry[] {
+    return this.listPending(limit).map(e => this._maskListed(e, mask));
   }
 
   /**
@@ -992,10 +999,27 @@ export class KnowledgeStore {
    * `listPendingForThread` would carry vault values into a file that gets forwarded.
    */
   listPendingForThreadMasked(threadId: string, limit = 100): KnowledgeEntry[] {
-    return this.listPendingForThread(threadId, limit).map(e => ({ ...e, text: this._maskText(e.text) }));
+    return this.listPendingForThread(threadId, limit).map(e => this._maskListed(e));
   }
 
-  listActive(limit = 200): Array<KnowledgeEntry & { subjectName: string | null }> {
+  /**
+   * The entries still stored that no other list here returns: rejected by the owner, or
+   * retired (`superseded`; `supersededBy` names a successor where one was recorded, and is null
+   * where the entry was retired without one). Each carries its `status`. MASKED, as
+   * the active list is: the reader is the data export, a file that gets stored and forwarded.
+   * Newest change first, capped at 500 like the other lists.
+   */
+  listRejectedOrSupersededMasked(limit = 200, mask?: TextMask): KnowledgeEntry[] {
+    const capped = Math.max(1, Math.min(limit, 500));
+    const rows = this.db.prepare(
+      "SELECT * FROM knowledge_entries WHERE status IN ('rejected', 'superseded') ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+    ).all(capped) as KnowledgeRow[];
+    return rows.map(r => {
+      return this._maskListed(this._rowToEntry(r), mask);
+    });
+  }
+
+  listActive(limit = 200, mask?: TextMask): Array<KnowledgeEntry & { subjectName: string | null }> {
     const capped = Math.max(1, Math.min(limit, 500));
     const rows = this.db.prepare(
       "SELECT * FROM knowledge_entries WHERE status = 'active' ORDER BY pinned DESC, created_at DESC LIMIT ?",
@@ -1008,7 +1032,7 @@ export class KnowledgeStore {
       const subjectName = e.subjectId
         ? this.subjects.getSubject(this.subjects.resolveActiveSubject(e.subjectId))?.name ?? null
         : null;
-      return { ...e, text: this._maskText(e.text), subjectName };
+      return { ...this._maskListed(e, mask), subjectName: subjectName === null ? null : (mask ?? this._maskListedText.bind(this))(subjectName) };
     });
   }
 
@@ -1048,6 +1072,13 @@ export class KnowledgeStore {
       if (text.startsWith(prefix)) return { id: r.id, text, sourceType: r.source_type as ProvenanceKind };
     }
     return null;
+  }
+
+  /** One block's content, decrypted and masked as {@link readSurfaceBlocks} masks it, for a
+   *  file that gets stored and forwarded (the data export); null when the block was never set. */
+  getBlockMasked(id: MemoryBlockId, mask?: TextMask): string | null {
+    const block = this.getBlock(id);
+    return block === null ? null : (mask ?? this._maskText.bind(this))(block.content);
   }
 
   /** The always-loaded blocks (profile + playbook) for the read-surface, decrypted AND
@@ -1412,44 +1443,142 @@ export class KnowledgeStore {
    * re-derives the lines from them. Returns the number of entries deleted.
    */
   deleteByThread(threadId: string): number {
+    return this._deleteByThreads([threadId], (minted) => {
+      // Same check, and same transaction, as the legacy memories' purge. A subject something
+      // else still holds stays, and is no longer this conversation's.
+      if (minted.length === 0) return;
+      if (this._subjectRefs) {
+        this.subjects.reapOrphans(minted, this._subjectRefs);
+        this.db.prepare('DELETE FROM subject_mints WHERE thread_id = ?').run(threadId);
+      } else if (!this._subjectReapSkipWarned) {
+        this._subjectReapSkipWarned = true;
+        process.stderr.write('[lynox:private] subjects left in place: no thread or table store to check them against\n');
+      }
+    }).removed;
+  }
+
+  /**
+   * {@link deleteByThread} for several conversations at once, as one: what any of them said goes,
+   * and an entry another of them also said is not handed to that one's wording, only to a
+   * conversation outside the set. The subjects they created are neither reaped nor forgotten
+   * here: a caller that deletes the conversations themselves first reaps them after
+   * ({@link reapThreadMints}), so a conversation anchored on its own subject does not keep it.
+   * Returns the entries deleted and the subjects the conversations created that nothing they
+   * did not create was merged into (the ones a reap may take).
+   */
+  deleteByThreads(threadIds: readonly string[]): { removed: number; minted: string[] } {
+    if (threadIds.length === 0) return { removed: 0, minted: [] };
+    return this._deleteByThreads(threadIds, () => undefined);
+  }
+
+  /**
+   * Records as created by `threadId` (`subject_mints`) every subject the engine.db copies of
+   * `memoryIds` link (`memory_subjects`), so a later {@link reapThreadMints} reaches them: a
+   * legacy memory's subjects are linked, never recorded, when it is written. A subject already
+   * recorded keeps its record (one per subject), whichever chat it names. Returns how many it
+   * recorded.
+   */
+  recordLinkedMints(threadId: string, memoryIds: readonly string[]): number {
+    if (memoryIds.length === 0) return 0;
+    return this.db.prepare(`
+      INSERT OR IGNORE INTO subject_mints (subject_id, thread_id)
+      SELECT DISTINCT subject_id, ? FROM memory_subjects WHERE memory_id IN (SELECT value FROM json_each(?))
+    `).run(threadId, JSON.stringify(memoryIds)).changes;
+  }
+
+  /**
+   * Every subject one of `threadIds` created (`subject_mints`), whatever was merged into it,
+   * sorted. What {@link reapThreadMints} decides over.
+   */
+  threadMintIds(threadIds: readonly string[]): string[] {
+    if (threadIds.length === 0) return [];
+    return (this.db.prepare(
+      'SELECT DISTINCT subject_id FROM subject_mints WHERE thread_id IN (SELECT value FROM json_each(?)) ORDER BY subject_id',
+    ).all(JSON.stringify(threadIds)) as Array<{ subject_id: string }>).map(r => r.subject_id);
+  }
+
+  /**
+   * After {@link deleteByThreads}, once the conversations themselves are gone: the subjects they
+   * created go where nothing else holds them ({@link SubjectStore.reapOrphans}, asked through
+   * `refs`), and their record of having created them goes. One transaction.
+   *
+   * `kept` names what stays of them: a subject they created that something else holds, or that
+   * absorbed by a merge a subject they did not create, and the subject one they created was
+   * merged into. Each still carries what the conversations wrote into it (its name, the names
+   * merged into it), and nothing records that any more once this returns. `onKept` is handed
+   * them inside the transaction, before their record goes: a caller that writes them on this
+   * connection writes them in the same transaction.
+   */
+  reapThreadMints(threadIds: readonly string[], refs: SubjectExternalRefs, onKept?: (kept: readonly string[]) => void): { reaped: string[]; kept: string[] } {
+    if (threadIds.length === 0) return { reaped: [], kept: [] };
+    return this.db.transaction(() => {
+      const all = this.threadMintIds(threadIds);
+      const candidates = this._mintedByThreads(threadIds);
+      const into = new Set<string>();
+      for (const id of all) {
+        if (this.subjects.getSubject(id)?.merged_into) into.add(this.subjects.resolveActiveSubject(id));
+      }
+      const reaped = new Set(this.subjects.reapOrphans(candidates, refs));
+      const kept = [...new Set([...all, ...into])]
+        .filter(id => !reaped.has(id) && this.subjects.getSubject(id) !== null)
+        .sort();
+      onKept?.(kept);
+      this.db.prepare('DELETE FROM subject_mints WHERE thread_id IN (SELECT value FROM json_each(?))').run(JSON.stringify(threadIds));
+      return { reaped: [...reaped].sort(), kept };
+    })();
+  }
+
+  /**
+   * The subjects `threadIds` created that a reap may take. One that absorbed, by a merge, a
+   * subject none of them created is no longer only theirs: the merge brought in what the other
+   * one held. The caller reads it inside its transaction, so a merge cannot land in between.
+   */
+  private _mintedByThreads(threadIds: readonly string[]): string[] {
+    const ids = JSON.stringify(threadIds);
+    return (this.db.prepare(`
+      SELECT DISTINCT m.subject_id FROM subject_mints m
+      WHERE m.thread_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (
+        WITH RECURSIVE absorbed(id) AS (
+          SELECT id FROM subjects WHERE merged_into = m.subject_id
+          UNION SELECT s.id FROM subjects s JOIN absorbed a ON s.merged_into = a.id
+        )
+        SELECT 1 FROM absorbed WHERE id NOT IN (SELECT subject_id FROM subject_mints WHERE thread_id IN (SELECT value FROM json_each(?)))
+      )
+    `).all(ids, ids) as Array<{ subject_id: string }>).map(r => r.subject_id);
+  }
+
+  /** The body of {@link deleteByThread} and {@link deleteByThreads}; `inTx` runs last in the transaction, with the minted subjects. */
+  private _deleteByThreads(threadIds: readonly string[], inTx: (minted: string[]) => void): { removed: number; minted: string[] } {
+    const ids = JSON.stringify(threadIds);
+    const ours = new Set(threadIds);
     const touched = this.db.prepare(`
       SELECT id, text, source_thread_id FROM knowledge_entries
-      WHERE source_thread_id = ? OR id IN (SELECT entry_id FROM entry_sources WHERE thread_id = ?)
-    `).all(threadId, threadId) as Array<{ id: string; text: string; source_thread_id: string | null }>;
+      WHERE source_thread_id IN (SELECT value FROM json_each(?))
+         OR id IN (SELECT entry_id FROM entry_sources WHERE thread_id IN (SELECT value FROM json_each(?)))
+    `).all(ids, ids) as Array<{ id: string; text: string; source_thread_id: string | null }>;
     const nextSource = this.db.prepare(`
       SELECT thread_id, run_id, text, thread_deleted_at, source_channel, source_untrusted, pinned FROM entry_sources
-      WHERE entry_id = ? AND (thread_id IS NULL OR thread_id != ?) ORDER BY id LIMIT 1
+      WHERE entry_id = ? AND (thread_id IS NULL OR thread_id NOT IN (SELECT value FROM json_each(?))) ORDER BY id LIMIT 1
     `);
     type Source = { thread_id: string | null; run_id: string | null; text: string; thread_deleted_at: string | null; source_channel: string | null; source_untrusted: number; pinned: number };
     const doomed: string[] = [];
     const rewritten: Array<{ id: string; next: Source }> = [];
     for (const row of touched) {
-      const next = nextSource.get(row.id, threadId) as Source | undefined;
+      const next = nextSource.get(row.id, ids) as Source | undefined;
       // The entry's text is this conversation's when it is the first source; then its seeded
       // line is this conversation's wording too, and goes whether or not the entry stays.
       if (next === undefined) {
         this._removeSeededProfileLine(row.id, this.engine.dec(row.text));
         doomed.push(row.id);
-      } else if (row.source_thread_id === threadId) {
+      } else if (row.source_thread_id !== null && ours.has(row.source_thread_id)) {
         this._removeSeededProfileLine(row.id, this.engine.dec(row.text));
         rewritten.push({ id: row.id, next });
       }
     }
     return this.db.transaction(() => {
-      // The subjects this conversation created. One that absorbed, by a merge, a subject this
-      // conversation did not create is no longer only its own: the merge brought in what the
-      // other one held. Read inside the transaction, so a merge cannot land in between.
-      const minted = (this.db.prepare(`
-        SELECT m.subject_id FROM subject_mints m
-        WHERE m.thread_id = ? AND NOT EXISTS (
-          WITH RECURSIVE absorbed(id) AS (
-            SELECT id FROM subjects WHERE merged_into = m.subject_id
-            UNION SELECT s.id FROM subjects s JOIN absorbed a ON s.merged_into = a.id
-          )
-          SELECT 1 FROM absorbed WHERE id NOT IN (SELECT subject_id FROM subject_mints WHERE thread_id = m.thread_id)
-        )
-      `).all(threadId) as Array<{ subject_id: string }>).map(r => r.subject_id);
-      this.db.prepare('DELETE FROM entry_sources WHERE thread_id = ?').run(threadId);
+      // The subjects these conversations created, read inside the transaction.
+      const minted = this._mintedByThreads(threadIds);
+      this.db.prepare('DELETE FROM entry_sources WHERE thread_id IN (SELECT value FROM json_each(?))').run(ids);
       // The entry becomes the remaining source's: its wording, its trust and its pin. The tier is
       // derived from that source's evidence, never kept from the removed one. The entry stays
       // pinned only if that source pinned it and the H6 bar holds: the entry is active and its
@@ -1474,18 +1603,8 @@ export class KnowledgeStore {
       const del = this.db.prepare('DELETE FROM knowledge_entries WHERE id = ?');
       let removed = 0;
       for (const id of doomed) removed += del.run(id).changes;
-      // Same check, and same transaction, as the legacy memories' purge. A subject something
-      // else still holds stays, and is no longer this conversation's.
-      if (minted.length > 0) {
-        if (this._subjectRefs) {
-          this.subjects.reapOrphans(minted, this._subjectRefs);
-          this.db.prepare('DELETE FROM subject_mints WHERE thread_id = ?').run(threadId);
-        } else if (!this._subjectReapSkipWarned) {
-          this._subjectReapSkipWarned = true;
-          process.stderr.write('[lynox:private] subjects left in place: no thread or table store to check them against\n');
-        }
-      }
-      return removed;
+      inTx(minted);
+      return { removed, minted };
     })();
   }
 
@@ -1702,10 +1821,26 @@ export class KnowledgeStore {
 
   /** Two-layer secret masking for display surfaces (H7): tenant-known secret VALUES
    *  (`maskSecrets`) then secret-SHAPED tokens (`maskSecretPatterns` — API keys, JWTs,
-   *  Bearer). Shared by {@link renderBlocks} and the read-surface reads. */
+   *  Bearer). Used by {@link renderBlocks}, the blocks, the sources and the search results;
+   *  the entry lists use {@link _maskListedText}. */
   private _maskText(text: string): string {
     const tenantMasked = this.secretStore ? this.secretStore.maskSecrets(text) : text;
     return maskSecretPatterns(tenantMasked);
+  }
+
+  /** The lists' masker: the tenant's secret values, then every shape {@link checkKnowledgeText}
+   *  refuses (the long-token one included on a text long enough for that check to read it), so a
+   *  list carries nothing its write check would have refused. Read over the text as stored. */
+  private _maskListedText(text: string): string {
+    const tenantMasked = this.secretStore ? this.secretStore.maskSecrets(text) : text;
+    return maskSecretPatterns(tenantMasked, { includeGeneric: text.length >= GENERIC_SHAPE_MIN_TEXT });
+  }
+
+  /** An entry as a list carries it: its text and the subject name it was filed under, masked —
+   *  with `mask` where the caller brings its own (the data export), else {@link _maskListedText}. */
+  private _maskListed<E extends KnowledgeEntry>(e: E, mask?: TextMask): E {
+    const m = mask ?? this._maskListedText.bind(this);
+    return { ...e, text: m(e.text), subjectHint: e.subjectHint === null ? null : m(e.subjectHint) };
   }
 
   private _overlap(queryTokens: Set<string>, docTokens: string[]): number {

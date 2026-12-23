@@ -1,3 +1,5 @@
+import { printCodePoint } from '../visible-text.js';
+
 /**
  * Whether a trigger is held back until a person confirms it: an agent run
  * (`effect: 'run_agent'`) with no `confirmed_at`. The engine's scheduler skips
@@ -135,12 +137,52 @@ const DROPPED_SILENTLY = /[\u00AD\r]/gu;
  * instead, so a reader sees WHERE text was hidden. `DROPPED_SILENTLY` still goes without a mark.
  */
 export function markHidden(text: string): string {
-	return text.replace(MARKED, (c) => (c === '\u00AD' || c === '\r' ? '' : `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`));
+	// A value that draws nothing at all reads as an empty box: Hangul fillers, joiners, variation
+	// selectors, non-spacing marks without a base, U+2800. Then each of its characters but a plain
+	// space, tab or line break is shown by its code point (U+FEFF and the line separators count as
+	// space for `\s`, and are marked all the same). Inside text with something visible they stay as
+	// written: Korean spells decomposed syllables with the fillers, an emoji needs its joiner. A soft
+	// hyphen and a CR go without a mark here too (`DROPPED_SILENTLY`).
+	// `printCodePoint` prints every `⟨` as well, so typed text that spells a mark with it never
+	// reads as one. Brackets of other scripts that look alike are not covered.
+	const kept = text.replace(DROPPED_SILENTLY, '');
+	if (drawsNothing(text)) return Array.from(kept, (c) => printCodePoint(c, !/[ \t\n]/u.test(c))).join('');
+	return Array.from(kept, (c) => printCodePoint(c, MARKED_CHAR.test(c))).join('');
 }
 
-/** Whether `markHidden` marks anything in this text. */
+const MARKED_CHAR = new RegExp(`^(?:${MARKED.source})$`, 'u');
+
+/**
+ * Only characters that draw nothing: space, the Hangul fillers, U+2800, default-ignorables,
+ * non-spacing marks and format characters. Spacing and enclosing marks (Mc, Me) draw something and
+ * are not here. A few format characters draw a sign (the Arabic number and end-of-ayah marks,
+ * U+0600-0605, U+06DD): a value of them alone is marked too, the side that refuses.
+ */
+const DRAWS_NOTHING = /^[\s\u115F\u1160\u3164\uFFA0\u2800\p{Default_Ignorable_Code_Point}\p{Mn}\p{Cf}]*$/u;
+
+/**
+ * Whether a value draws nothing at all ({@link DRAWS_NOTHING}) but is more than plain space: the
+ * value {@link markHidden} shows character by character.
+ */
+export function drawsNothing(text: string): boolean {
+	return DRAWS_NOTHING.test(text) && /\S/u.test(text);
+}
+
+/**
+ * The instruction as the block shows it ({@link instructionOf}), each field marked on its own
+ * first: a field that draws nothing is shown by its code points also next to a field that does,
+ * as `stamp-confirm.ts` `hiddenIn` reads each field on its own.
+ */
+export function markedInstruction(trigger: { title: string; description?: string | undefined }): string {
+	return instructionOf({ title: markHidden(trigger.title), description: trigger.description === undefined ? undefined : markHidden(trigger.description) });
+}
+
+/**
+ * Whether `markHidden` marks a hidden character in this text. A `⟨` it prints is no hidden
+ * character: someone may have pasted text the block showed, and it does not refuse a plan.
+ */
 export function marksHidden(text: string): boolean {
-	return markHidden(text) !== text.replace(DROPPED_SILENTLY, '');
+	return markHidden(text) !== Array.from(text.replace(DROPPED_SILENTLY, ''), (c) => printCodePoint(c, false)).join('');
 }
 
 /**

@@ -174,7 +174,7 @@ export class EntityResolver {
 }
 
 /** Convert a DB row to an EntityRecord. */
-export function toEntityRecord(row: EntityRow): EntityRecord {
+export function toEntityRecord(row: Omit<EntityRow, 'embedding'>): EntityRecord {
   return {
     id: row.id,
     canonicalName: row.canonical_name,

@@ -16,8 +16,8 @@ import { ENCRYPTED_PREFIX } from './strict-decrypt.js';
  */
 
 const OWNER: ApprovalScope = { viewer: 'owner' };
-const GRANT_A: ApprovalScope = { viewer: 'mandate', mandateId: 'grant-a' };
-const GRANT_B: ApprovalScope = { viewer: 'mandate', mandateId: 'grant-b' };
+const GRANT_A: ApprovalScope = { viewer: 'mandate', mandateId: 'grant-a', tag: 'mandate:anna@example.com' };
+const GRANT_B: ApprovalScope = { viewer: 'mandate', mandateId: 'grant-b', tag: 'mandate:bea@example.com' };
 
 const send = (over: Partial<MailSendPayload> = {}): MailSendPayload => ({
   accountId: 'acc-1', fromAddress: 'owner@example.com', to: [{ name: 'Bob', address: 'bob@example.com' }],
@@ -184,6 +184,18 @@ describe('the approval chat context', () => {
     expect(head).toContain('In reply to, folder: CANARY-FOLDER-7f8e');
   });
 
+  it('says a reply\'s subject is fixed, on both routes, and a new mail does not', () => {
+    const subject = 'A reply\'s subject is fixed, the one under Subject in the first block, and mail_reply cannot change it. If the user asks for another subject, say so and offer the two ways: send the reply under its subject, or send it as a new mail with the new subject: mail_send from account "acc-b" with to and cc as in the draft unless the user changed them; it reaches the recipient as a new mail, not as a reply in the thread of the mail it answers. Do the one the user picks.';
+    const fixed = outside(replyOut({ readAccountId: 'acc-read' }));
+    expect(fixed).toContain('call mail_reply with account: "acc-read"');
+    expect(fixed).toContain(subject);
+    const searched = outside(replyOut());
+    expect(searched).toContain('To send a changed reply: Find the original with mail_search');
+    expect(searched).toContain(subject);
+    const fresh = load(moved(file({ filing: { kind: 'mail_send', payload: send({ subject: 'Neu' }) } })), OWNER)!;
+    expect(outside(fresh)).not.toContain('subject is fixed');
+  });
+
   it('searches for the original when the entry names no account it was read through', () => {
     const said = outside(replyOut());
     expect(said).not.toContain('call mail_reply with account');
@@ -202,10 +214,23 @@ describe('the approval chat context', () => {
     expect(said).toContain('using what the first block shows under "In reply to": from set to its sender, subject set to its subject, folder set to its folder, since set to the day before its date');
     expect(said).toContain('first in account "acc-b", then with account omitted, which searches every account.');
     expect(said).toContain('If it finds several, take the earliest dated on or after the original\'s date; if that does not single one out, ask the user.');
-    expect(said).toContain('If it finds none, ask the user.');
+    expect(said).toContain('If it finds none, search again without since; if that finds none, ask the user.');
     expect(said).toContain('reply with mail_reply using the account and uid of the mail it found and that folder.');
     expect(said).not.toMatch(/uid: ?\d/);
     expect(said).not.toContain('CANARY');
+  });
+
+  it('does not start the search from a date after the day the entry was filed, and keeps the rest of the search', () => {
+    // A sender dated the mail ahead: it cannot have arrived after it was filed.
+    const ahead = outside(replyOut({}, { date: '2099-01-01T10:00:00.000Z' }));
+    expect(ahead).not.toContain('since set to');
+    expect(ahead).toContain('If it finds none, ask the user.');
+    expect(ahead).not.toContain('search again without since');
+    expect(ahead).toContain('from set to its sender, subject set to its subject, folder set to its folder —');
+    expect(ahead).toContain('If it finds several, take the earliest dated on or after the original\'s date; if that does not single one out, ask the user.');
+    // Control: dated the day it was filed, the search still starts the day before.
+    const today = outside(replyOut({}, { date: new Date().toISOString() }));
+    expect(today).toContain('folder set to its folder, since set to the day before its date —');
   });
 
   it('does not show or search by a cut subject, and names only the criteria the original has', () => {

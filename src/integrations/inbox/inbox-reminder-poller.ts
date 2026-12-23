@@ -72,6 +72,8 @@ export function startReminderPoller(opts: ReminderPollerOptions): ReminderPoller
           // as in the inbox push.
           body: opts.isFlagged?.(item) === true ? FLAGGED_REMINDER_TEXT[language] : item.subject || item.reasonDe,
           priority: 'normal',
+          // The owner's mail: the owner's devices only, as the inbox push.
+          audience: 'owner',
         });
       } catch {
         // Notification failure is logged by the router; we don't unwind

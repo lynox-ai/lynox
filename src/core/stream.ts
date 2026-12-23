@@ -39,6 +39,9 @@ export class StreamProcessor {
     private onEvent: EmittingStreamHandler,
     private agentName: string,
     private guard?: ImitationGuard | undefined,
+    /** Rewrites a tool call's input once it is read, before it is shown or kept: what this
+     *  returns is the input the event carries and the block keeps. */
+    private toolInputFilter?: ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined,
   ) {}
 
   /** Usage seen so far in the current stream; the `message_delta` merge updates it in place. */
@@ -157,7 +160,7 @@ export class StreamProcessor {
     const block = event.content_block;
     content.push(block);
 
-    if (block.type === 'tool_use') {
+    if (block.type === 'tool_use' || block.type === 'server_tool_use') {
       rawInputs.set(event.index, '');
     }
     // A real call has started (a server tool, such as web search, counts as one).
@@ -216,6 +219,19 @@ export class StreamProcessor {
       return;
     }
 
+    // A server tool (the provider's web search) ran at the provider: its input is kept with the
+    // block, so what it searched for can be read next to its result block, and nothing is dispatched.
+    if (block.type === 'server_tool_use') {
+      const rawJson = rawInputs.get(event.index) ?? '';
+      if (rawJson === '') return;
+      try {
+        (block as { input: unknown }).input = JSON.parse(rawJson) as unknown;
+      } catch {
+        // Left as the block started: a search whose input could not be read names no query.
+      }
+      return;
+    }
+
     if (block.type !== 'tool_use') return;
 
     const toolBlock = block as BetaToolUseBlock;
@@ -230,6 +246,9 @@ export class StreamProcessor {
       // decide a live run had died.
       await this.onEvent({ type: 'error', message: `Failed to parse tool input for ${toolBlock.name}`, fatal: false, agent: this.agentName });
       return;
+    }
+    if (this.toolInputFilter) {
+      (toolBlock as { input: unknown }).input = this.toolInputFilter(toolBlock.name, toolBlock.input, content);
     }
 
     await this.onEvent({

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, consentFrameProblems, consentNoticeVersion, derivePresetEndpoints, presetNotFollowed, presetRegisterOf, presetScopeRequest, presetStoreHost } from './oauth-presets.js';
+import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS, consentFrameProblems, consentNoticeVersion, derivePresetEndpoints, presetNotFollowed, presetConsentNotice, presetHasConsentText, presetRegisterOf, presetScopeNeedUnmet, presetScopeRequest, presetStoreHost } from './oauth-presets.js';
 import { decideConnect, isRefusal } from '../server/oauth-connect-decision.js';
 import { SHOPIFY_MEDIA_WRITABLE_FIELDS, isShopifyStoreHostName, shopifyGraphqlEndpoint } from './shopify-graphql.js';
 
@@ -35,11 +35,12 @@ describe('the Shopify preset', () => {
     expect(derivePresetEndpoints('shopify', { shop: 'a'.repeat(64) })).toMatchObject({ kind: 'bad-param' });
   });
 
-  it('allows the read scopes, write_products and write_files, and asks for nothing it does not name', () => {
+  it('allows the read scopes, write_products, write_files and write_translations, and asks for nothing it does not name', () => {
     expect(shopify.requiredScopes).toEqual([]);
     // The whole list: a scope added here reaches every store the preset connects. Two write
-    // scopes, for the bulk run's product write and its image form; any other is a reviewed change.
-    expect(shopify.allowedScopes).toEqual(['read_products', 'read_orders', 'read_customers', 'read_inventory', 'read_fulfillments', 'write_products', 'write_files']);
+    // scopes, for the bulk run's product write and its image form, and the translation form's
+    // three (write_translations with the two reads it needs); any other is a reviewed change.
+    expect(shopify.allowedScopes).toEqual(['read_products', 'read_orders', 'read_customers', 'read_inventory', 'read_fulfillments', 'write_products', 'write_files', 'write_translations', 'read_translations', 'read_locales']);
     expect(presetScopeRequest(shopify, 'read_products read_orders')).toEqual({ scopes: ['read_products', 'read_orders'] });
     expect(presetScopeRequest(shopify, 'read_all_orders')).toEqual({ refused: ['read_all_orders'] });
   });
@@ -48,6 +49,14 @@ describe('the Shopify preset', () => {
     expect(presetScopeRequest(shopify, 'read_products write_products')).toEqual({ scopes: ['read_products', 'write_products'] });
     expect(presetScopeRequest(shopify, 'read_products write_products write_files')).toEqual({ scopes: ['read_products', 'write_products', 'write_files'] });
     expect(presetScopeRequest(shopify, 'read_products')).toEqual({ scopes: ['read_products'] });
+  });
+
+  it('asks for write_translations only with the two reads a translation run needs', () => {
+    expect(presetScopeNeedUnmet(shopify, 'read_products write_translations')).not.toBeNull();
+    expect(presetScopeNeedUnmet(shopify, 'read_products write_translations read_translations')).not.toBeNull();
+    expect(presetScopeNeedUnmet(shopify, 'read_products write_translations read_locales')).not.toBeNull();
+    expect(presetScopeNeedUnmet(shopify, 'read_products write_translations read_translations read_locales')).toBeNull();
+    expect(presetScopeNeedUnmet(shopify, 'read_products write_products')).toBeNull();
   });
 
   // `write_themes` would also let the image form write, but it reaches theme code (Liquid and
@@ -146,9 +155,56 @@ describe('the Shopify customer text', () => {
     },
   }, OAUTH_PRESETS);
 
-  it('covers every write scope the preset allows, no more and no fewer, and has no frame problem', () => {
-    expect(shopify.consentNotice?.writeScopes).toEqual(shopify.allowedScopes.filter((s) => s.startsWith('write_')));
+  it('covers every write scope the preset allows with its texts, and has no frame problem', () => {
+    expect(shopify.consentNotice?.writeScopes).toEqual(['write_products', 'write_files']);
+    expect(shopify.wideConsentNotices?.map((n) => n.writeScopes)).toEqual([['write_products', 'write_files', 'write_translations']]);
+    expect(shopify.wideConsentNotices?.[0]?.writeScopes).toEqual(shopify.allowedScopes.filter((s) => s.startsWith('write_')));
     expect(consentFrameProblems(shopify.consentNotice!)).toEqual([]);
+    expect(consentFrameProblems(shopify.wideConsentNotices![0]!)).toEqual([]);
+  });
+
+  it('shows the wider text to a link that asks for write_translations, and the product text otherwise', () => {
+    const wide = connect('read_products write_products write_translations read_translations read_locales');
+    expect(isRefusal(wide)).toBe(false);
+    if (isRefusal(wide)) return;
+    expect(wide.consent?.writeScopes).toEqual(['write_products', 'write_translations']);
+    expect(wide.consent?.paragraphs[0]).toContain('Produkte und Übersetzungen ändern');
+    const only = connect('read_products write_translations read_translations read_locales');
+    expect(isRefusal(only)).toBe(false);
+    if (isRefusal(only)) return;
+    expect(only.consent?.writeScopes).toEqual(['write_translations']);
+    expect(consentNoticeVersion(only.consent!)).toBe(SHOPIFY_TRANSLATION_CONSENT_VERSIONS[0]);
+    const products = connect('read_products write_products write_files');
+    expect(isRefusal(products)).toBe(false);
+    if (isRefusal(products)) return;
+    expect(consentNoticeVersion(products.consent!)).toBe(SHOPIFY_CONSENT_VERSION);
+    expect(presetConsentNotice(shopify, ['read_products'])).toBe(shopify.consentNotice);
+  });
+
+  it('finds no text for a link whose write scopes no single text of its preset names', () => {
+    const wide = shopify.wideConsentNotices![0]!;
+    const split = { ...shopify, wideConsentNotices: [{ ...wide, writeScopes: ['write_products', 'write_translations'] }] };
+    expect(presetConsentNotice(split, ['write_files', 'write_translations'])).toBeUndefined();
+    expect(presetConsentNotice(split, ['write_products', 'write_translations'])).toBe(split.wideConsentNotices[0]);
+    expect(presetConsentNotice(split, ['write_files'])).toBe(shopify.consentNotice);
+    const { consentNotice, ...withoutNotice } = shopify;
+    void consentNotice;
+    expect(presetConsentNotice(withoutNotice, ['write_products'])).toBeUndefined();
+  });
+
+  it('refuses a connect link that no single text covers, rather than going without a page', () => {
+    const wide = shopify.wideConsentNotices![0]!;
+    const split = presetRegisterOf([{ ...shopify, wideConsentNotices: [{ ...wide, writeScopes: ['write_products', 'write_translations'] }] }]);
+    const decide = (scope: string): ReturnType<typeof decideConnect> => decideConnect({
+      authenticated: true, fetchSite: 'same-origin', fetchDest: 'document', httpSecretSet: true,
+      profile: {
+        id: 'shop', name: 'Shop', base_url: 'https://my-store.myshopify.com', description: 'Shop',
+        auth: { type: 'oauth2', vault_keys: [], oauth: { preset_id: 'shopify', preset_params: { shop: 'my-store' }, scope } },
+        custom_endpoint_ack: { accepted: true, hosts: ['my-store.myshopify.com'], redirect_hosts: ['my-store.myshopify.com'], accepted_at: '2026-10-28T00:00:00.000Z' },
+      },
+    }, split);
+    expect(decide('read_products write_files write_translations read_translations read_locales')).toMatchObject({ kind: 'broken-preset', status: 500 });
+    expect(isRefusal(decide('read_products write_products write_translations read_translations read_locales'))).toBe(false);
   });
 
   // `decideConnect` takes no existing grant, so a reconnect decides the same way as a first link.
@@ -165,14 +221,15 @@ describe('the Shopify customer text', () => {
   });
 
   // Paragraph 3 says lynox asks for no write access to orders, customers, stock or shipping. It
-  // holds while the preset's write scopes are exactly the two the line under the list names, and
-  // the page comes before every link that asks for either.
-  it('asks for no write scope besides write_products and write_files, and shows the page for both', () => {
+  // holds while the preset's write scopes are exactly the three the wider text names. That a page
+  // comes before each is held by the tests of each scope; here only for write_files.
+  it('asks for no write scope besides write_products, write_files and write_translations', () => {
     expect(shopify.consentNotice?.paragraphs[2]).toContain('Für Bestellungen, Kunden, Lagerbestand und Versand fragt lynox bei Shopify keine Schreibrechte an.');
     const writing = shopify.allowedScopes.filter((s) => s.startsWith('write_'));
-    expect(writing, 'Zustimmungstext Absatz 3 und Rahmen neu fassen und neu freigeben').toEqual(['write_products', 'write_files']);
-    expect([...(shopify.consentNotice?.writeScopes ?? [])].sort()).toEqual([...writing].sort());
-    expect(Object.keys(shopify.consentNotice?.scopeNames ?? {}).sort()).toEqual([...writing].sort());
+    expect(shopify.wideConsentNotices?.[0]?.paragraphs[2]).toBe(shopify.consentNotice?.paragraphs[2]);
+    expect(writing, 'Zustimmungstext Absatz 3 und Rahmen neu fassen und neu freigeben').toEqual(['write_products', 'write_files', 'write_translations']);
+    expect([...(shopify.wideConsentNotices?.[0]?.writeScopes ?? [])].sort()).toEqual([...writing].sort());
+    expect(Object.keys(shopify.wideConsentNotices?.[0]?.scopeNames ?? {}).sort()).toEqual([...writing].sort());
     const files = connect('read_products write_files');
     expect(isRefusal(files)).toBe(false);
     if (isRefusal(files)) return;
@@ -200,6 +257,72 @@ describe('the Shopify customer text', () => {
     expect(shopify.consentNotice?.scopeNames).toEqual({ write_products: 'Produkte: Schreibzugriff', write_files: 'Dateien: Schreibzugriff' });
   });
 
+  // The wider text as approved 2026-12-15 (consent text md5 fee90fac): the first sentence of the
+  // first paragraph, one passage in the line under the list, one name. Any word changed is a new
+  // approval.
+  it('holds the wider customer text byte for byte', () => {
+    const wide = shopify.wideConsentNotices![0]!;
+    expect(wide.lang).toBe('de');
+    expect(wide.paragraphs).toEqual([
+      'lynox kann in deinem Shopify-Store Produkte und Übersetzungen ändern, wenn du es beim Verbinden erlaubst. Ohne deine Erlaubnis liest lynox nur. Jeden Schreibschritt zeigt lynox vorher der Person, für die es gerade arbeitet, mit allem, was lynox an Shopify schickt. Das kann auch jemand sein, dem der Inhaber dieser lynox-Instanz Zugang gegeben hat. Der Schritt geschieht erst nach einem Ja dieser Person oder des Inhabers; das Ja einer Person mit Zugang gilt für diese Verbindung, und lynox protokolliert jede solche Anfrage. Ohne ein solches Ja schreibt lynox nicht in Shopify, auch nicht in einem geplanten Ablauf: Dort wartet der Schritt auf die Antwort, und kommt keine, unterbleibt er.',
+      shopify.consentNotice!.paragraphs[1],
+      shopify.consentNotice!.paragraphs[2],
+    ]);
+    expect(wide.frame).toEqual({
+      ...shopify.consentNotice!.frame,
+      scopesNote: 'Ein Schreibzugriff auf Produkte gilt bei Shopify für alle Produkte und Kollektionen, also etwa anlegen, ändern und löschen, auch Preise und Varianten. Ein Schreibzugriff auf Dateien gilt für alle Dateien des Stores, also Bilder, Videos, 3D-Modelle und andere Dateien, etwa hochladen, ersetzen, umbenennen, Alt-Texte ändern und löschen. Ein Schreibzugriff auf Übersetzungen gilt für alle Übersetzungen des Stores, also etwa anlegen, ändern und löschen. Das betrifft nicht nur Produkte und Kollektionen, sondern auch Seiten, Blogbeiträge, Navigation, Richtlinien, E-Mail-Vorlagen und Theme-Texte. Dazu gehören auch Texte nur für Käufer eines bestimmten Marktes, selbst in der Hauptsprache des Stores. Ist seine Sprache im Shop veröffentlicht, ist ein geschriebener Text sofort live. Ein Massenlauf ändert nur, was in seiner Liste steht. Jeder andere Schreibschritt geschieht erst nach einem Ja.',
+    });
+    expect(wide.scopeNames).toEqual({ write_products: 'Produkte: Schreibzugriff', write_files: 'Dateien: Schreibzugriff', write_translations: 'Übersetzungen: Schreibzugriff' });
+  });
+
+  // A consent to the wider text opens what one to the product text opens (`shopifyConsentBlock`),
+  // so the wider text must say every sentence the product text says: its first sentence is the
+  // product one with translations named, and the translation passage comes on top. Held sentence
+  // by sentence, so that a change to the product text fails here until the wider text, and its
+  // version, change with it.
+  it('says every sentence of the product text, the first one with translations added', () => {
+    const base = shopify.consentNotice!;
+    const wide = shopify.wideConsentNotices![0]!;
+    const sentences = (text: string): string[] => text.split(/(?<=[.:;])\s+/);
+    const [first, ...rest] = sentences(base.paragraphs[0]!);
+    expect(sentences(wide.paragraphs[0]!)[0]).toBe(first!.replace('Produkte ändern', 'Produkte und Übersetzungen ändern'));
+    expect(sentences(wide.paragraphs[0]!).slice(1)).toEqual(rest);
+    expect(wide.paragraphs.slice(1)).toEqual(base.paragraphs.slice(1));
+    const wideNote = sentences(wide.frame!.scopesNote);
+    for (const sentence of sentences(base.frame!.scopesNote)) expect(wideNote, sentence).toContain(sentence);
+    expect(wideNote.filter((s) => sentences(base.frame!.scopesNote).includes(s))).toEqual(sentences(base.frame!.scopesNote));
+    const { scopesNote: _wideNote, ...wideFrame } = wide.frame!;
+    const { scopesNote: _baseNote, ...baseFrame } = base.frame!;
+    void _wideNote; void _baseNote;
+    expect(wideFrame).toEqual(baseFrame);
+    expect(wide.scopeNames).toMatchObject(base.scopeNames!);
+    expect(wide.writeScopes).toEqual(expect.arrayContaining([...base.writeScopes]));
+  });
+
+  // Callers refuse a link no text covers only where the preset has a text; one with wider texts
+  // and no own text must count as having one, or its links would go out without a page.
+  it('refuses a link to a preset with wider texts and no own text', () => {
+    const { consentNotice, ...rest } = shopify;
+    void consentNotice;
+    expect(presetHasConsentText(rest)).toBe(true);
+    expect(presetHasConsentText({ ...rest, wideConsentNotices: [] })).toBe(false);
+    const wideOnly = presetRegisterOf([rest]);
+    const decision = decideConnect({
+      authenticated: true, fetchSite: 'same-origin', fetchDest: 'document', httpSecretSet: true,
+      profile: {
+        id: 'shop', name: 'Shop', base_url: 'https://my-store.myshopify.com', description: 'Shop',
+        auth: { type: 'oauth2', vault_keys: [], oauth: { preset_id: 'shopify', preset_params: { shop: 'my-store' }, scope: 'read_products write_products' } },
+        custom_endpoint_ack: { accepted: true, hosts: ['my-store.myshopify.com'], redirect_hosts: ['my-store.myshopify.com'], accepted_at: '2026-10-28T00:00:00.000Z' },
+      },
+    }, wideOnly);
+    expect(decision).toMatchObject({ kind: 'broken-preset', status: 500 });
+  });
+
+  it('holds the version of the wider text equal to the text, and apart from the product one', () => {
+    expect(SHOPIFY_TRANSLATION_CONSENT_VERSIONS, 'Text geändert: SHOPIFY_TRANSLATION_CONSENT_VERSIONS mit neu festlegen').toEqual([consentNoticeVersion(shopify.wideConsentNotices![0]!)]);
+    expect(SHOPIFY_TRANSLATION_CONSENT_VERSIONS).not.toContain(SHOPIFY_CONSENT_VERSION);
+  });
+
   // A connection confirmed under another text does not cover the fields this text added
   // (`shopifyConsentBlock`). A changed word changes the version, and this test fails until the
   // constant is changed with the text.
@@ -221,5 +344,21 @@ describe('the Shopify customer text', () => {
     ];
     for (const c of changed) expect(consentNoticeVersion(c)).not.toBe(base);
     expect(consentNoticeVersion({ ...notice, writeScopes: ['write_products'] })).toBe(base);
+  });
+});
+
+describe('codeExchangeExtraParams', () => {
+  it('asks for an expiring token for the Shopify preset, unless the profile holds a token that does not expire', async () => {
+    const { OAUTH_PRESETS, codeExchangeExtraParams } = await import('./oauth-presets.js');
+    const shopify = OAUTH_PRESETS.get('shopify');
+    expect(codeExchangeExtraParams(shopify, { hasAccessToken: false, expiringHeld: false })).toEqual({ expiring: '1' });
+    expect(codeExchangeExtraParams(shopify, { hasAccessToken: true, expiringHeld: true })).toEqual({ expiring: '1' });
+    expect(codeExchangeExtraParams(shopify, { hasAccessToken: true, expiringHeld: false })).toEqual({});
+  });
+
+  it('adds nothing for a preset without the ask, or without a preset', async () => {
+    const { OAUTH_PRESETS, codeExchangeExtraParams } = await import('./oauth-presets.js');
+    expect(codeExchangeExtraParams(OAUTH_PRESETS.get('bexio'), { hasAccessToken: false, expiringHeld: false })).toEqual({});
+    expect(codeExchangeExtraParams(undefined, { hasAccessToken: false, expiringHeld: false })).toEqual({});
   });
 });

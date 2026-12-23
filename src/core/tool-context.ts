@@ -95,6 +95,9 @@ export interface ToolContext {
    *  without engine.db; the funnel then attaches no store connection, and a provisioned
    *  instance reads every chat as contained. */
   containment: import('./containment.js').Containment | null;
+  /** The erasure of one store connection's contained data (`containment-erasure.ts`), the one
+   *  way a store connection is removed. Null or absent without engine.db. */
+  containmentErasure?: import('./containment-erasure.js').ContainmentErasure | null | undefined;
   /** Where each of the owner's vault secrets may go (`vault-name-bindings.ts`). Null when
    *  engine.db is unavailable; then no name is bound and none of them is sent. */
   vaultNameBindings: import('./vault-name-bindings.js').VaultNameBindings | null;
@@ -106,6 +109,9 @@ export interface ToolContext {
   /** The bulk-run ledger in engine.db. Null unless `bulk_runs_enabled` is on and
    *  engine.db opened. */
   bulkLedger: import('./bulk-ledger.js').BulkLedger | null;
+  /** The keyword cards in engine.db (`keyword-cards.ts`), where `keyword_card_propose` stores a
+   *  proposal. Null or absent without engine.db. */
+  keywordCards?: import('./keyword-cards.js').KeywordCardStore | null | undefined;
   /** One pass of the connection erasure sweep (PRD source-connection R8-3), run by the delete
    *  that wrote an erasure record. Null without engine.db or run history. */
   connectionErasureSweep: (() => void) | null;
@@ -159,6 +165,7 @@ export function createToolContext(userConfig: LynoxUserConfig): ToolContext {
     exactClearance: null,
     storeBindingDigest: null,
     containment: null,
+    containmentErasure: null,
     vaultNameBindings: null,
     artifactStore: null,
     bulkLedger: null,
@@ -212,9 +219,17 @@ export function isPolicyUnread(ctx: ToolContext): boolean {
   return (ctx as Marked)[POLICY_UNREAD] === true;
 }
 
-/** A shallow copy of `ctx` (distinct object, shared refs); the spread keeps its policy mark. */
+/**
+ * A shallow copy of `ctx` (distinct object, shared refs); the spread keeps its policy mark.
+ *
+ * The bulk ledger is the one field the copy reads from `ctx` at each use rather than at the copy:
+ * turning bulk runs off clears it on the engine's context, and a sub-agent spawned while they
+ * were on must not plan runs on it to its end. Read only: the copy cannot turn bulk runs on.
+ */
 export function copyToolContext(ctx: ToolContext): ToolContext {
-  return { ...ctx };
+  const copy = { ...ctx };
+  Object.defineProperty(copy, 'bulkLedger', { get: () => ctx.bulkLedger, enumerable: true, configurable: true });
+  return copy;
 }
 
 /**

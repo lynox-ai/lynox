@@ -23,16 +23,16 @@ const VS16 = 0xfe0f;
 describe('hiddenAddsOf', () => {
   it('names no code point a field holds as often as before, nor one it holds less often', () => {
     expect(hiddenAddsOf('Ketab\u200cha', 'Ketab\u200cha neu')).toEqual([]);
-    expect(hiddenAddsOf('Was\u00adser\u00adfilter', 'Wasser\u00adfilter')).toEqual([]);
+    expect(hiddenAddsOf('Glas\u00adka\u00adraffe', 'Glas\u00adkaraffe')).toEqual([]);
   });
 
   it('names a code point the field holds once more than before', () => {
     expect(hiddenAddsOf('Ketab\u200cha', 'Ketab\u200cha\u200cye')).toEqual([ZWNJ]);
-    expect(hiddenAddsOf(null, 'Wasser\u00adfilter')).toEqual([SHY]);
+    expect(hiddenAddsOf(null, 'Glas\u00adkaraffe')).toEqual([SHY]);
   });
 
   it('counts an emoji\'s presentation selector and joiner, inside a valid sequence too', () => {
-    expect(hiddenAddsOf('Wasserfilter', 'Wasserfilter ❤\ufe0f')).toEqual([VS16]);
+    expect(hiddenAddsOf('Glaskaraffe', 'Glaskaraffe ❤\ufe0f')).toEqual([VS16]);
     expect(hiddenAddsOf('Team', 'Team \u{1F468}\u200d\u{1F469}\u200d\u{1F467}')).toEqual([0x200d]);
   });
 
@@ -60,19 +60,19 @@ describe('character references in an HTML field', () => {
   });
 
   it('counts a reference with the characters in an HTML field, and not in a plain one', () => {
-    expect(hiddenAddsOf('<p>Wasserfilter</p>', '<p>Wasser&shy;filter</p>', true)).toEqual([SHY]);
-    expect(hiddenAddsOf('Wasserfilter', 'Wasser&shy;filter')).toEqual([]);
+    expect(hiddenAddsOf('<p>Glaskaraffe</p>', '<p>Glas&shy;karaffe</p>', true)).toEqual([SHY]);
+    expect(hiddenAddsOf('Glaskaraffe', 'Glas&shy;karaffe')).toEqual([]);
     // The character and its reference are the same on the page: one for the other adds nothing.
-    expect(hiddenAddsOf('<p>Wasser\u00adfilter</p>', '<p>Wasser&shy;filter</p>', true)).toEqual([]);
-    expect(hiddenAddsOf('<p>Wasserfilter</p>', '<p>Wasser&#00000000000173;filter</p>', true)).toEqual([SHY]);
+    expect(hiddenAddsOf('<p>Glas\u00adkaraffe</p>', '<p>Glas&shy;karaffe</p>', true)).toEqual([]);
+    expect(hiddenAddsOf('<p>Glaskaraffe</p>', '<p>Glas&#00000000000173;karaffe</p>', true)).toEqual([SHY]);
   });
 
   // Counted as the parser reads the value, as checkMarkup counts it: a reference a browser leaves as
   // it is holds no character, so it does not stand in for one the after-state adds.
   it('counts no reference the parser leaves as it is', () => {
     // `&shy` before `=` in an attribute is not a reference, and a comment is not decoded.
-    expect(hiddenAddsOf('<a href="/x?q=1&shy=2">Mehr</a><p>Wasserfilter</p>', '<a href="/x?q=1&amp;shy=2">Mehr</a><p>Wasser\u00adfilter</p>', true)).toEqual([SHY]);
-    expect(hiddenAddsOf('<!-- &shy; --><p>Wasserfilter</p>', '<p>Wasser\u00adfilter</p>', true)).toEqual([SHY]);
+    expect(hiddenAddsOf('<a href="/x?q=1&shy=2">Mehr</a><p>Glaskaraffe</p>', '<a href="/x?q=1&amp;shy=2">Mehr</a><p>Glas\u00adkaraffe</p>', true)).toEqual([SHY]);
+    expect(hiddenAddsOf('<!-- &shy; --><p>Glaskaraffe</p>', '<p>Glas\u00adkaraffe</p>', true)).toEqual([SHY]);
   });
 
   it('names an HTML field as such, for the page to mark its references', () => {
@@ -86,27 +86,33 @@ describe('an HTML value past the reading bounds', () => {
   const deep = (inner: string): string => `${'<div>'.repeat(600)}${inner}`;
   const large = (inner: string): string => `<p>${'a'.repeat(1024 * 1024)}</p>${inner}`;
 
-  it('is not read for what it adds, nested too deep or too large', () => {
-    expect(hiddenAddsOf('<p>Wasserfilter</p>', deep('<p>Wasser\u00adfilter</p>'), true)).toEqual([]);
-    expect(hiddenAddsOf('<p>Wasserfilter</p>', large('<p>Wasser\u00adfilter</p>'), true)).toEqual([]);
+  // Unread is said as such (`null`), never as "adds none" (`[]`): a caller that took the answer
+  // for a check would otherwise let a hidden character through in a value it could not read.
+  it('is not read for what it adds, nested too deep or too large, and says so instead of "none"', () => {
+    expect(hiddenAddsOf('<p>Glaskaraffe</p>', deep('<p>Glas\u00adkaraffe</p>'), true)).toBeNull();
+    expect(hiddenAddsOf('<p>Glaskaraffe</p>', large('<p>Glas\u00adkaraffe</p>'), true)).toBeNull();
+    // A before-image past the bounds is not read either.
+    expect(hiddenAddsOf(deep('<p>Glaskaraffe</p>'), '<p>Glas\u00adkaraffe</p>', true)).toBeNull();
+    expect(hiddenAddsOf(large('<p>Glaskaraffe</p>'), '<p>Glas\u00adkaraffe</p>', true)).toBeNull();
     // CONTROL: the same character within the bounds is found.
-    expect(hiddenAddsOf('<p>Wasserfilter</p>', '<p>Wasser\u00adfilter</p>', true)).toEqual([SHY]);
+    expect(hiddenAddsOf('<p>Glaskaraffe</p>', '<p>Glas\u00adkaraffe</p>', true)).toEqual([SHY]);
   });
 
   it('leaves a field whose before-image is past them unread too, claiming nothing it adds', () => {
-    expect(targetHiddenAdds({ description: deep('<p>Wasserfilter</p>') }, { description: '<p>Wasser\u00adfilter</p>' }, ['description']))
+    expect(targetHiddenAdds({ description: deep('<p>Glaskaraffe</p>') }, { description: '<p>Glas\u00adkaraffe</p>' }, ['description']))
       .toEqual([{ field: 'description', codePoints: [], html: true, unread: true }]);
     // CONTROL: within the bounds, the soft hyphen the field adds is named.
-    expect(targetHiddenAdds({ description: '<p>Wasserfilter</p>' }, { description: '<p>Wasser\u00adfilter</p>' }, ['description']))
+    expect(targetHiddenAdds({ description: '<p>Glaskaraffe</p>' }, { description: '<p>Glas\u00adkaraffe</p>' }, ['description']))
       .toEqual([{ field: 'description', codePoints: [SHY], html: true }]);
   });
 
-  it('counts a before-image past them as empty for a value the owner copies by hand, so its character is marked', () => {
-    expect(hiddenAddsToCopy(deep('<p>Wasser\u00adfilter</p>'), '<p>Wasser\u00adfilter</p>')).toEqual([SHY]);
+  it('counts a before-image past them as empty for a value the owner copies by hand, so its character is marked, and leaves a value past them unread', () => {
+    expect(hiddenAddsToCopy(deep('<p>Glas\u00adkaraffe</p>'), '<p>Glas\u00adkaraffe</p>')).toEqual([SHY]);
     // CONTROL: a before-image within the bounds is read, and holds the character already.
-    expect(hiddenAddsToCopy('<p>Wasser\u00adfilter</p>', '<p>Wasser\u00adfilter</p>')).toEqual([]);
-    // A value to copy past the bounds itself marks nothing.
-    expect(hiddenAddsToCopy(null, deep('<p>Wasser\u00adfilter</p>'))).toEqual([]);
+    expect(hiddenAddsToCopy('<p>Glas\u00adkaraffe</p>', '<p>Glas\u00adkaraffe</p>')).toEqual([]);
+    // A value to copy past the bounds itself is not read, and says so instead of "none".
+    expect(hiddenAddsToCopy(null, deep('<p>Glas\u00adkaraffe</p>'))).toBeNull();
+    expect(hiddenAddsToCopy('<p>Glaskaraffe</p>', large('<p>Glas\u00adkaraffe</p>'))).toBeNull();
   });
 
   it('is named as an unread field with nothing to mark, so it is never left out', () => {
@@ -146,7 +152,7 @@ describe('the tree the reading bounds return', () => {
 
 describe('targetHiddenAdds', () => {
   it('names each text field that adds one, and a target whose value is one text', () => {
-    expect(targetHiddenAdds({ name: 'Mug', description: '<p>Alt</p>' }, { name: 'Mug', description: '<p>Wasser\u00adfilter</p>', stock: 3 }))
+    expect(targetHiddenAdds({ name: 'Mug', description: '<p>Alt</p>' }, { name: 'Mug', description: '<p>Glas\u00adkaraffe</p>', stock: 3 }))
       .toEqual([{ field: 'description', codePoints: [SHY] }]);
     expect(targetHiddenAdds('Ketab', 'Ke\u00adtab')).toEqual([{ field: '', codePoints: [SHY] }]);
     expect(targetHiddenAdds({ name: 'Ke\u00adtab' }, { name: 'Ke\u00adtab blau' })).toEqual([]);
@@ -202,18 +208,18 @@ function previewed(after: Record<string, unknown>, befores: Record<string, unkno
 
 describe('the preview and the run\'s count', () => {
   it('names in the preview the soft hyphen an HTML description adds, and counts the target', () => {
-    const id = previewed({ description: '<p>Wasser\u00adfilter</p>' }, [{ description: '<p>Wasserfilter</p>' }]);
+    const id = previewed({ description: '<p>Glas\u00adkaraffe</p>' }, [{ description: '<p>Glaskaraffe</p>' }]);
     const [t] = ledger.getPreview(id);
     expect(t!.change).toBe('update');
     expect(t!.hiddenAdds).toEqual([{ field: 'description', codePoints: [SHY], html: true }]);
     // The value itself is the one planned: a mark is the page's, never part of what is written.
-    expect((t!.after as Record<string, unknown>)['description']).toBe('<p>Wasser\u00adfilter</p>');
+    expect((t!.after as Record<string, unknown>)['description']).toBe('<p>Glas\u00adkaraffe</p>');
     expect(ledger.hiddenAddsTargets(id)).toBe(1);
   });
 
   it('names a description nested past the reading bounds as unchecked in the preview, and counts its target on its own', () => {
-    const deep = `${'<div>'.repeat(600)}<p>Wasser\u00adfilter</p>`;
-    const id = previewed({ description: deep }, [{ description: '<p>Wasserfilter</p>' }, { description: '<p>Filter</p>' }]);
+    const deep = `${'<div>'.repeat(600)}<p>Glas\u00adkaraffe</p>`;
+    const id = previewed({ description: deep }, [{ description: '<p>Glaskaraffe</p>' }, { description: '<p>Filter</p>' }]);
     const [t] = ledger.getPreview(id);
     expect(t!.hiddenUnchecked).toEqual(['description']);
     expect(t!.hiddenAdds).toBeUndefined();
@@ -222,7 +228,7 @@ describe('the preview and the run\'s count', () => {
   });
 
   it('counts a target that adds one and a target left unchecked each in its own count', () => {
-    const id = previewed({ description: '<p>Wasser\u00adfilter</p>' }, [{ description: '<p>Wasserfilter</p>' }, { description: `${'<div>'.repeat(600)}<p>x</p>` }]);
+    const id = previewed({ description: '<p>Glas\u00adkaraffe</p>' }, [{ description: '<p>Glaskaraffe</p>' }, { description: `${'<div>'.repeat(600)}<p>x</p>` }]);
     const [a, b] = ledger.getPreview(id);
     expect(a!.hiddenAdds).toEqual([{ field: 'description', codePoints: [SHY], html: true }]);
     expect(a!.hiddenUnchecked).toBeUndefined();
@@ -231,8 +237,8 @@ describe('the preview and the run\'s count', () => {
   });
 
   it('counts a target in both counts when one field adds and another is unchecked', () => {
-    const id = previewed({ description: '<p>Wasser\u00adfilter</p>', short_description: `${'<div>'.repeat(600)}<p>x</p>` },
-      [{ description: '<p>Wasserfilter</p>', short_description: '<p>x</p>' }]);
+    const id = previewed({ description: '<p>Glas\u00adkaraffe</p>', short_description: `${'<div>'.repeat(600)}<p>x</p>` },
+      [{ description: '<p>Glaskaraffe</p>', short_description: '<p>x</p>' }]);
     const [t] = ledger.getPreview(id);
     expect(t!.hiddenAdds).toEqual([{ field: 'description', codePoints: [SHY], html: true }]);
     expect(t!.hiddenUnchecked).toEqual(['short_description']);
@@ -263,9 +269,9 @@ describe('the preview and the run\'s count', () => {
   // A list run stores its planned HTML in canonical form, which writes `&shy;` as the character;
   // a before-image read from the store keeps the source as the store sent it.
   it('stores a planned reference as the character, and counts one the before-image held as a reference as held', () => {
-    const id = previewed({ description: '<p>Wasser&shy;filter blau</p>' }, [{ description: '<p>Wasser&shy;filter</p>' }]);
+    const id = previewed({ description: '<p>Glas&shy;karaffe blau</p>' }, [{ description: '<p>Glas&shy;karaffe</p>' }]);
     const [t] = ledger.getPreview(id);
-    expect((t!.after as Record<string, unknown>)['description']).toBe('<p>Wasser\u00adfilter blau</p>');
+    expect((t!.after as Record<string, unknown>)['description']).toBe('<p>Glas\u00adkaraffe blau</p>');
     expect(t!.hiddenAdds).toBeUndefined();
     expect(ledger.hiddenAddsTargets(id)).toBe(0);
   });
@@ -273,9 +279,9 @@ describe('the preview and the run\'s count', () => {
   // An after-state that keeps the reference as written, planted as a value the canonical form did
   // not pass through would hold it: counted and named all the same.
   it('names and counts a soft hyphen an HTML description adds as its reference', () => {
-    const id = previewed({ description: '<p>Wasser filter</p>' }, [{ description: '<p>Wasserfilter</p>' }]);
+    const id = previewed({ description: '<p>Glas karaffe</p>' }, [{ description: '<p>Glaskaraffe</p>' }]);
     engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ? WHERE run_id = ?')
-      .run(engineDb.enc(JSON.stringify({ description: '<p>Wasser&shy;filter</p>' })), id);
+      .run(engineDb.enc(JSON.stringify({ description: '<p>Glas&shy;karaffe</p>' })), id);
     expect(ledger.getPreview(id)[0]).toMatchObject({ change: 'update', hiddenAdds: [{ field: 'description', codePoints: [SHY], html: true }] });
     expect(ledger.hiddenAddsTargets(id)).toBe(1);
   });

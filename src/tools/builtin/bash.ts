@@ -4,6 +4,7 @@ import type { IsolationConfig } from '../../types/security.js';
 import { getWorkspaceCwd } from '../../core/workspace.js';
 import { MAX_BUFFER_BYTES } from '../../core/constants.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
+import { shellStampedRefusal, stampedDataOnDisk } from '../../core/stamped-presence.js';
 import { execViaSidecar, SidecarOverflowError, SidecarStoppedError, CLIENT_GRACE_MS } from '../../shell-sidecar/client.js';
 import { egressConfigFromEnv, openShellEgress, PROXY_ENV_NAMES, withNetworkLines } from '../../shell-sidecar/egress.js';
 import { capTimeout } from '../../shell-sidecar/protocol.js';
@@ -192,6 +193,9 @@ async function runInSidecarWithEgress(socketPath: string, input: BashInput, env:
       allowedHosts: ctx.allowedHosts,
       allowedWildcards: ctx.allowedWildcards,
       ackHosts: resolveGuardedAckHosts(ctx),
+      typedHosts: agent.ownerKnown?.typedHosts?.() ?? [],
+      // An agent that cannot say counts as tainted: the side that reaches less.
+      tainted: agent.batchStartedTainted?.() ?? true,
     },
     timeoutMs: input.timeout_ms,
     run: agent.currentRunId,
@@ -259,9 +263,15 @@ export const bashTool: ToolEntry<BashInput> = {
   // NOTE: a shell is intentional — this is a bash tool requiring shell features.
   // Input comes from the LLM agent, not untrusted external users.
   handler: async (input: BashInput, agent: IAgent): Promise<string> => {
-    const safeEnv = buildSafeEnv(agent.isolation);
     // Decided once at boot (`shell-isolation.ts`): a broken socket value stopped the start there.
     const isolation = agent.toolContext.shellIsolation;
+    // A shell that does not run apart from lynox reaches the data dir. While it holds data a chat
+    // read through a store connection, no command runs. Asked on every call, so the shell runs
+    // again as soon as that data is gone.
+    if (isolation.kind !== 'sidecar' && stampedDataOnDisk()) {
+      throw new ToolSoftFailure(shellStampedRefusal(), 'bash refused: stamped data on an instance without shell isolation');
+    }
+    const safeEnv = buildSafeEnv(agent.isolation);
     if (isolation.kind === 'sidecar') return runInSidecarWithEgress(isolation.socket, input, safeEnv, agent);
     return runLocal(input, safeEnv, currentCallSignal());
   },

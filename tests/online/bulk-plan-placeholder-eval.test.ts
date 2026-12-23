@@ -28,6 +28,7 @@ import { EngineDb } from '../../src/core/engine-db.js';
 import { BulkLedger } from '../../src/core/bulk-ledger.js';
 import { OWNER_PRINCIPAL } from '../../src/core/request-principal.js';
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
+import { BulkPlanRefusal } from '../../src/tools/builtin/bulk.js';
 import type { IAgent, ToolEntry } from '../../src/types/index.js';
 import { HAIKU } from './setup.js';
 
@@ -36,7 +37,7 @@ const STORE = 'acme-demo.myshopify.com';
 // The store connection of STORE, granted the scope image alt texts need (`shopifyMediaWritable`), so a
 // plan in the image form gets past the scope check to what this file tests.
 const IMAGE_WRITING_STORE = {
-  getByHostname: (h: string) => h === STORE ? { base_url: `https://${STORE}`, auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: STORE.split('.')[0] } } }, oauth_grant: { granted_scope: ['read_products', 'write_products', 'write_files'] } } : undefined,
+  getByHostname: (h: string) => h === STORE ? { base_url: `https://${STORE}`, auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: STORE.split('.')[0] } } }, oauth_grant: { granted_scope: ['read_products', 'write_products', 'write_files'], asked_scope: ['read_products', 'write_products', 'write_files'], store_binding: 'bound' } } : undefined,
 };
 
 const PRODUCTS = JSON.stringify({
@@ -83,8 +84,19 @@ function realBulkPlan(ledger: BulkLedger, plans: Plan[]): ToolEntry {
   return {
     ...(bulkPlanTool as ToolEntry),
     handler: async (input: unknown) => {
-      const answer = await (bulkPlanTool as ToolEntry).handler(input, owner);
+      // A refused plan is recorded with its text, then thrown on as the tool throws it: the model
+      // reads it as a failed call, as in the chat.
+      let answer: string;
+      let refusal: BulkPlanRefusal | null = null;
+      try {
+        answer = await (bulkPlanTool as ToolEntry).handler(input, owner);
+      } catch (err: unknown) {
+        if (!(err instanceof BulkPlanRefusal)) throw err;
+        refusal = err;
+        answer = err.message;
+      }
       plans.push({ input: (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>, answer });
+      if (refusal !== null) throw refusal;
       return answer;
     },
   } as ToolEntry;

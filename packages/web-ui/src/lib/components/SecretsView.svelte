@@ -17,12 +17,14 @@
 	import { cpSuppliesLLMKey } from '../utils/billing-tier.js';
 	import { getApiBase } from '../config.svelte.js';
 	import { t } from '../i18n.svelte.js';
+	import { loadFailedText } from '../load-failed.js';
 	import { clearError } from '../stores/chat.svelte.js';
 	import { secretWriteRefusal, type SecretWriteRefusal } from '../utils/secret-write-refusal.js';
 	import { isMandateSession, viewerNote } from '../stores/settings-viewer.svelte.js';
 
 	function refusalText(why: SecretWriteRefusal): string {
 		if (why === 'preset_client') return t('secrets.preset_client_use_form');
+		if (why === 'retired_preset_client') return t('secrets.retired_preset_client');
 		return why === 'managed' ? t('secrets.managed_blocked') : t('common.save_failed');
 	}
 
@@ -57,12 +59,12 @@
 	}
 
 	// Suggested names — drives the "Add new key" dropdown. Free-text still
-	// works for anything custom (zapier, replicate, etc.). Search-related
-	// keys (TAVILY_API_KEY / SEARCH_API_KEY) intentionally omitted — the
-	// Tavily backend was retired 2026-05-24 and SearXNG uses a URL, not a
-	// key. Suggesting these names would mislead users into thinking they
-	// need a key for search.
+	// works for anything custom (zapier, replicate, etc.). TAVILY_API_KEY /
+	// SEARCH_API_KEY are intentionally omitted — the Tavily backend was retired
+	// 2026-05-24. BRAVE_SEARCH_API_KEY is the one search key the engine reads
+	// (optional; SearXNG uses a URL). It takes effect on the next restart.
 	const SUGGESTED_NAMES = [
+		'BRAVE_SEARCH_API_KEY',
 		'DATAFORSEO_LOGIN',
 		'DATAFORSEO_PASSWORD',
 		'BREVO_API_KEY',
@@ -102,15 +104,15 @@
 				// instead of silently showing an empty list.
 				error = t('secrets.no_admin');
 			} else {
-				error = t('common.load_failed');
+				error = loadFailedText(secretsRes);
 			}
 			if (configRes.ok) {
 				const cfg = (await configRes.json()) as { managed?: string };
 				managed = cpSuppliesLLMKey(cfg.managed);
 				noteViewer(cfg);
 			}
-		} catch {
-			error = t('common.load_failed');
+		} catch (e) {
+			error = loadFailedText(e);
 		}
 		loading = false;
 	}

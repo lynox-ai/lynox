@@ -2,30 +2,86 @@
 	import { goto } from '$app/navigation';
 	import { getApiBase } from '../config.svelte.js';
 	import { getLocale, t, tf } from '../i18n.svelte.js';
-	import { apiDeleteNotice } from '../utils/api-delete-notice.js';
+	import { ensureOk, loadFailedText } from '../load-failed.js';
+	import { apiDeleteNotice, storeDeleteRefusalKey } from '../utils/api-delete-notice.js';
+	import { loadManagedStatus, managedWayOut } from '../stores/integrations/managed.svelte.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import Icon from '../primitives/Icon.svelte';
 	import PresetClientForm from './PresetClientForm.svelte';
+	import MarkedLine from './MarkedLine.svelte';
+	import MarkedValue from './MarkedValue.svelte';
+	import { plainText, shownValue, shownWhole } from '../utils/plan-takeover.js';
 	import { connectionLine, type ConnectionLine, type OAuthGrantView } from '../utils/oauth-connection.js';
-	import { localDay, noticesByProfile, revocationView, type ProviderNotice } from '../utils/provider-revocation.js';
+	import { authChipLabel } from '../utils/api-auth-label.js';
+	import { noticesByProfile, revocationView, type ProviderNotice } from '../utils/provider-revocation.js';
 	import { connectHref } from '../oauth-connect-path.js';
+	import { longDay, storeAccessShown, type StoreAccessEnd, type StoreAccessShown } from '../utils/store-access-end.js';
+	import { placeholderParts } from '../utils/value-breaks.js';
+	import WholeValue from './WholeValue.svelte';
+	import HyphenGlue from './HyphenGlue.svelte';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 
 	interface ApiEndpoint { method: string; path: string; description: string; }
-	interface ApiProfile { id: string; name: string; base_url: string; description: string; auth?: { type: string; oauth?: { preset_id?: string } }; endpoints?: ApiEndpoint[]; guidelines?: string[]; oauth_grant?: OAuthGrantView & { state?: unknown; revoked_at?: unknown };
-		/** Whether this reader's connect start goes through: a mandate's only for a profile it set up. */
-		reader_may_connect?: boolean; }
+	interface ApiProfile { id: string; name: string; base_url: string; description: string; /** Who set it up (`owner` or `mandate:<address>`). */ created_by?: string; auth?: { type: string; oauth?: { preset_id?: string } }; endpoints?: ApiEndpoint[]; guidelines?: string[]; oauth_grant?: OAuthGrantView & { state?: unknown; revoked_at?: unknown };
+		/** Whether this reader's connect start goes through: a mandate's only for a profile it set up,
+		 *  the owner's on every profile but one a person with access set up. */
+		reader_may_connect?: boolean;
+		/** Sent only to the person who set up an oauth2 profile: whether its client pair is still
+		 *  withheld from them (the owner has not released it). */
+		reader_client_withheld?: boolean;
+		/** Only to the owner, on a profile a person with access set up: whether the owner's save would take it over. */
+		owner_may_take_over?: boolean;
+		/** A store whose access runs out soon, has, or whose refresh ended (`storeAccessEnd` in the engine). */
+		store_access_ends?: StoreAccessEnd;
+		/** The built-in provider the profile signs in through, by its display name; null for none (`builtInPresetOf`). */
+		built_in_provider?: string | null;
+		/** On a profile whose connect ends at the store exchange: why the engine would refuse that
+		 *  connect after the sign-in whatever it carries (`storeConnectOff`), so the page offers none. */
+		connect_off?: 'self_hosted' | 'switched_off'; }
 
-	// Who connected the profile and with which provider account (`utils/oauth-connection.ts`).
-	function connectionText(line: ConnectionLine): string {
+	// A connect the engine would refuse after the sign-in: a self-hosted instance, or the store exchange switched off.
+	function connectOff(p: ApiProfile): boolean {
+		return p.connect_off === 'self_hosted' || p.connect_off === 'switched_off';
+	}
+	// What stands where that connect would: why it is missing, and who can change it.
+	function connectOffText(p: ApiProfile, step: 'first' | 'reconnect'): string {
+		if (p.connect_off === 'self_hosted') return t('apis.connect_off_self_hosted');
+		return t(step === 'first' ? 'apis.connect_off_first' : 'apis.connect_off_reconnect');
+	}
+
+	// A profile a person with access set up, in the owner's view: its name is that person's words.
+	function setUpByMember(profile: ApiProfile): boolean {
+		return isOwnerSession() && (profile.created_by ?? '').startsWith('mandate:');
+	}
+
+	// The hostname of a profile's web address, or '' when it is not one. Only http(s), and only the
+	// characters a host name or an IPv6 literal is made of: an opaque host (`foo://…`) keeps case and
+	// punctuation, and a special one still keeps quotes, so neither reaches the dialog. Length is
+	// bounded, so the question after it stays in view.
+	const HOST = /^(?:[a-z0-9-]{1,63}\.)*[a-z0-9-]{1,63}\.?$|^\[[0-9a-f:.]+\]$/;
+	function hostOf(url: string): string {
+		try {
+			const u = new URL(url);
+			if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+			return u.hostname.length <= 253 && HOST.test(u.hostname) ? u.hostname : '';
+		} catch {
+			return '';
+		}
+	}
+
+	// Who connected the profile and with which provider account (`utils/oauth-connection.ts`). A
+	// person's address and an account's label are someone else's values, set apart (`MarkedLine`).
+	// The account goes in its own box, kept whole while it fits a line (U-391): `acme-store` does
+	// not break at its hyphen.
+	function connectionParts(line: ConnectionLine): { lead: string; account: string | null; after: string } {
 		const who = line.by.kind === 'you' ? t('apis.connected_by_you')
 			: line.by.kind === 'owner' ? t('apis.connected_by_owner')
-			: tf('apis.connected_by', { who: line.by.kind === 'helper' ? line.by.address : line.by.tag });
-		const account = line.withheld ? t('apis.account_withheld')
-			: line.account === null ? t('apis.account_unknown') : tf('apis.account', { account: line.account });
-		return `${who} · ${account}`;
+			: tf('apis.connected_by', { who: shownValue(line.by.kind === 'helper' ? line.by.address : line.by.tag) });
+		if (line.withheld || line.account === null) return { lead: `${who} · ${t(line.withheld ? 'apis.account_withheld' : 'apis.account_unknown')}`, account: null, after: '' };
+		const parts = placeholderParts(tf('apis.account', { account: '{account}' }), '{account}');
+		return { lead: `${who} · ${parts.before}`, account: shownValue(line.account), after: parts.after };
 	}
 
 	// A profile on a built-in provider gets its app credentials through its own form, not the chat.
@@ -33,17 +89,45 @@
 		return p.auth?.type === 'oauth2' && typeof p.auth.oauth?.preset_id === 'string' && p.auth.oauth.preset_id !== '';
 	}
 
-	// A file the import of the earlier profiles waits on (`ApiStore.importWaitsOn`).
-	interface ImportWait { file: string; reason: 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id'; deleteId: string | null; }
+	// Whether the revocation view of this profile shows its own reconnect link (the markup below).
+	function viewLinks(view: ReturnType<typeof revocationView>): boolean {
+		return view !== null && (view.kind === 'revoked' || view.kind === 'ended' || view.kind === 'connectedAgain' || (view.kind === 'reconnected' && view.avertable));
+	}
+
+	// Never connected: the first connect is still to make, unless a revocation view already offers
+	// its own reconnect link, so the two never show together. An erasure past its hold shows no
+	// link of its own, and the first connect is then the way back. Whether a grant is a connection
+	// is the engine's answer (`connection`): a save records a grant for every new profile before
+	// anyone connected it.
+	function notYetConnected(p: ApiProfile): boolean {
+		return onBuiltInProvider(p) && p.oauth_grant?.connection !== true
+			&& !viewLinks(revocationView(p.oauth_grant, notices.get(p.id), now));
+	}
+
+	// A file the import of the earlier profiles waits on (`ApiStore.importWaitsOn`), or, with the
+	// reason `not_imported`, one it will not take in (`ApiStore.importNotImported`).
+	interface ImportWait { file: string; reason: 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id' | 'not_imported'; deleteId: string | null; }
 	const WAIT_REASON: Record<ImportWait['reason'], string> = {
 		unread: 'apis.import_waiting_unread',
 		malformed: 'apis.import_waiting_malformed',
 		not_a_profile: 'apis.import_waiting_not_a_profile',
 		invalid_id: 'apis.import_waiting_invalid_id',
+		not_imported: 'apis.import_not_imported',
 	};
 
 	let profiles = $state<ApiProfile[]>([]);
 	let importWaiting = $state<ImportWait[]>([]);
+	// The engine could not check at its start whether files wait at all; sent to the owner only.
+	let importUndetermined = $state(false);
+	// What the owner can do about it, by the way out the instance has; nothing until that is known.
+	const undeterminedWayOut = $derived({ loading: null, failed: 'apis.import_undetermined_failed', managed: 'apis.import_undetermined_managed', self: 'apis.import_undetermined_self' }[managedWayOut()]);
+	// Apart from the files the import waits on: nothing in lynox removes these yet, so no line
+	// offers a delete.
+	const importLost = $derived(importWaiting.filter((w) => w.reason === 'not_imported'));
+	const importWaitingOn = $derived(importWaiting.filter((w) => w.reason !== 'not_imported'));
+	// One of the notices above the list stands for the owner: connections may be stored that are not
+	// in the list, so an empty one does not mean none was set up.
+	const ownerImportNotice = $derived(isOwnerSession() && (importUndetermined || importWaiting.length > 0));
 	let loading = $state(true);
 	let expanded = $state<string | null>(null);
 	let deleting = $state<string | null>(null);
@@ -56,6 +140,20 @@
 	// The time the notices are read against, moved on each minute: a hold or a deadline that passes
 	// while the page is open takes the way out and the dates away without a reload.
 	let now = $state(new Date());
+
+	/**
+	 * A store's access end on its row (U-391), before and after it, unless the revocation view says
+	 * what to do instead (`revoked`, or `ended` for a refresh that ended). Beside any other view (an
+	 * erasure that stands) the line shows too; its own "Reconnect" only where that view shows none.
+	 */
+	function accessLine(profile: ApiProfile): { access: StoreAccessShown; button: boolean } | null {
+		const access = storeAccessShown(profile, now, getLocale());
+		if (access === null) return null;
+		const view = revocationView(profile.oauth_grant, notices.get(profile.id), now);
+		if (view?.kind === 'revoked' || view?.kind === 'ended') return null;
+		const viewButton = view?.kind === 'connectedAgain' || (view?.kind === 'reconnected' && view.avertable);
+		return { access, button: !viewButton };
+	}
 	$effect(() => {
 		const timer = setInterval(() => { now = new Date(); }, 60_000);
 		return () => clearInterval(timer);
@@ -70,17 +168,23 @@
 		}
 	}
 
+	/** Reads the list and what the engine says about its import. Throws, with the page as it was, when there is no answer. */
+	async function readProfiles(): Promise<void> {
+		const res = await fetch(`${getApiBase()}/api-profiles`);
+		ensureOk(res);
+		const data = (await res.json()) as { profiles: ApiProfile[]; importWaiting?: ImportWait[]; importUndetermined?: boolean };
+		profiles = data.profiles;
+		importWaiting = data.importWaiting ?? [];
+		importUndetermined = data.importUndetermined === true;
+	}
+
 	async function loadProfiles() {
 		loading = true;
 		error = '';
 		try {
-			const res = await fetch(`${getApiBase()}/api-profiles`);
-			if (!res.ok) throw new Error();
-			const data = (await res.json()) as { profiles: ApiProfile[]; importWaiting?: ImportWait[] };
-			profiles = data.profiles;
-			importWaiting = data.importWaiting ?? [];
-		} catch {
-			error = t('common.load_failed');
+			await readProfiles();
+		} catch (e) {
+			error = loadFailedText(e);
 		}
 		loading = false;
 	}
@@ -88,7 +192,11 @@
 	async function deleteProfile(profile: ApiProfile) {
 		// Native confirm keeps the surface small; matches the rest of the
 		// destructive-action UX in this app (HistoryView, ArtifactsView).
-		const msg = t('apis.delete_confirm').replace('{name}', profile.name);
+		// A native dialog cannot set a value apart: a name a person with access gave stays out of it.
+		// The host of its address names it instead, when it is a plain host name (`hostOf`).
+		const host = setUpByMember(profile) ? hostOf(profile.base_url) : '';
+		const msg = !setUpByMember(profile) ? tf('apis.delete_confirm', { name: profile.name })
+			: host !== '' ? tf('apis.delete_confirm_host', { host }) : t('apis.delete_confirm_unnamed');
 		if (!confirm(msg)) return;
 		deleting = profile.id;
 		error = '';
@@ -96,9 +204,16 @@
 		try {
 			const res = await fetch(`${getApiBase()}/api-profiles/${encodeURIComponent(profile.id)}`, { method: 'DELETE' });
 			if (!res.ok) {
-				// An engine that started without engine.db refuses every delete; it says so with a code.
+				// An engine that started without engine.db refuses every delete, a start that could not look into
+				// the profile directory that of a connection with a stored token, and a store connection is
+				// not deleted here; each says so with a code.
 				const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
-				error = t(body?.code === 'engine_less' ? 'apis.delete_engine_less' : 'apis.delete_failed');
+				error = t(body?.code === 'engine_less' ? 'apis.delete_engine_less'
+					: body?.code === 'import_undetermined' ? 'apis.delete_undetermined'
+					: body?.code === 'store_erasure_support' ? storeDeleteRefusalKey(managedWayOut()) : 'apis.delete_failed');
+				// The engine started again since this page read its list: read it once more, so the notice
+				// that says what to do stands beside the refusal, which stays whatever comes of the read.
+				if (body?.code === 'import_undetermined') await readProfiles().catch(() => undefined);
 				deleting = null;
 				return;
 			}
@@ -131,7 +246,7 @@
 		void goto('/app');
 	}
 
-	$effect(() => { void loadProfiles(); /* catches and sets its error */ void loadNotices(); void loadSettingsViewer(); });
+	$effect(() => { void loadProfiles(); /* catches and sets its error */ void loadNotices(); void loadSettingsViewer(); void loadManagedStatus(); /* never rejects; picks the sentence of a refused store delete */ });
 </script>
 
 <div class="p-6 max-w-4xl mx-auto">
@@ -150,6 +265,12 @@
 	{#if error}
 		<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger mb-4">{error}</div>
 	{/if}
+	{#if importUndetermined && isOwnerSession()}
+		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-import-undetermined">
+			<p>{t('apis.import_undetermined')}</p>
+			{#if undeterminedWayOut !== null}<p>{t(undeterminedWayOut)}</p>{/if}
+		</div>
+	{/if}
 	{#if left.length > 0}
 		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-delete-left">
 			{#each left as line}<p>{line}</p>{/each}
@@ -157,12 +278,24 @@
 	{/if}
 
 	<!-- Repairing or deleting the waiting files is the owner's; only the owner's session is asked to. -->
-	{#if importWaiting.length > 0 && isOwnerSession()}
+	{#if importWaitingOn.length > 0 && isOwnerSession()}
 		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-import-waiting">
 			<p>{t('apis.import_waiting')}</p>
 			<ul class="list-disc pl-5 space-y-1">
-				{#each importWaiting as w (w.file)}
+				{#each importWaitingOn as w (w.file)}
 					<li><span class="font-mono">{w.file}</span> {t(WAIT_REASON[w.reason] ?? 'apis.import_waiting_not_a_profile')}. {w.deleteId === null ? t('apis.import_waiting_by_hand') : tf('apis.import_waiting_delete', { id: w.deleteId })}</li>
+				{/each}
+			</ul>
+		</div>
+	{/if}
+
+	<!-- Files the import will not take in: the owner's to know; no line offers a delete. -->
+	{#if importLost.length > 0 && isOwnerSession()}
+		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-import-lost">
+			<p>{t('apis.import_lost')}</p>
+			<ul class="list-disc pl-5 space-y-1">
+				{#each importLost as w (w.file)}
+					<li><span class="font-mono">{w.file}</span> {t(WAIT_REASON[w.reason])}</li>
 				{/each}
 			</ul>
 		</div>
@@ -171,33 +304,47 @@
 	{#if loading}
 		<p class="text-text-subtle text-sm">{t('common.loading')}</p>
 	{:else if profiles.length === 0}
-		<p class="text-text-subtle text-sm">{t('apis.no_profiles')}</p>
+		{#if !ownerImportNotice}<p class="text-text-subtle text-sm">{t('apis.no_profiles')}</p>{/if}
 	{:else}
 		<div class="space-y-2">
 			{#each profiles as profile}
 				<div class="rounded-[var(--radius-md)] border border-border bg-bg-subtle overflow-hidden">
-					<div class="flex items-stretch">
-						<button onclick={() => expanded = expanded === profile.id ? null : profile.id}
-							class="flex-1 px-4 py-3 text-left hover:bg-bg-muted transition-colors">
-							<div class="flex items-center gap-2">
-								<span class="text-sm font-medium">{profile.name}</span>
-								{#if profile.auth}<span class="text-xs rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted">{profile.auth.type}</span>{/if}
-							</div>
-							<p class="text-xs text-text-subtle mt-1 font-mono">{profile.base_url}</p>
-							{#if connectionLine(profile.oauth_grant)}<p class="text-xs text-text-muted mt-1" data-testid="api-connection">{connectionText(connectionLine(profile.oauth_grant)!)}</p>{/if}
-							{#if profile.description}<p class="text-xs text-text-muted mt-1">{profile.description}</p>{/if}
-						</button>
-						<button onclick={() => manageInChat(profile)}
-							aria-label={t('apis.manage_in_chat')}
-							title={t('apis.manage_in_chat')}
-							class="px-3 text-sm text-text-subtle hover:text-text hover:bg-bg-muted transition-colors border-l border-border">
+					<button onclick={() => expanded = expanded === profile.id ? null : profile.id}
+						aria-expanded={expanded === profile.id}
+						class="block w-full min-w-0 px-4 py-3 text-left hover:bg-bg-muted transition-colors">
+						<!-- The row wraps its items whole, at their one-line width: when the name leaves no room
+						     the chip moves under it on one line. Only a chip wider than the whole row wraps its
+						     text, still one box and never cut. Its own border and surface keep it apart from the
+						     head's hover and open surface. The name breaks only where it does not fit, never right
+						     after a hyphen (`HyphenGlue`); a word longer than the row breaks inside rather than running
+						     out of the card (`overflow-wrap: anywhere`, which also lets the name shrink to the row). -->
+						<div class="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="api-card-title">
+							<span class="text-sm font-medium [overflow-wrap:anywhere]" data-profile-name>{#if setUpByMember(profile)}<MarkedLine text={shownWhole(profile.name)} mono={false} glueHyphens />{:else}<HyphenGlue text={profile.name} />{/if}</span>
+							{#if authChipLabel(profile.auth, profile.built_in_provider)}{@const chip = authChipLabel(profile.auth, profile.built_in_provider)!}{@const chipText = chip.values ? tf(chip.key, chip.values) : t(chip.key)}<span class="text-xs max-w-full rounded-[var(--radius-sm)] border border-border bg-bg px-1.5 py-0.5 text-text-muted" title={chipText} data-testid="api-auth-chip">{chipText}</span>{/if}
+						</div>
+						<!-- The address is the profile's own value: its invisible characters printed as their code
+						     point (`shownWhole`), kept whole between its dots and slashes. -->
+						<p class="text-xs text-text-subtle mt-1 font-mono"><WholeValue value={plainText(shownWhole(profile.base_url))} kind="url" testid="api-base-url" /></p>
+						{#if connectionLine(profile.oauth_grant)}
+							{@const conn = connectionParts(connectionLine(profile.oauth_grant)!)}
+							<p class="text-xs text-text-muted mt-1" data-testid="api-connection"><MarkedLine text={conn.lead} />{#if conn.account !== null}<MarkedValue text={conn.account} testid="api-connection-account" />{/if}{conn.after}</p>
+						{/if}
+					</button>
+					<!-- The actions in a row of their own, each with its name in view: a touch screen shows
+					     no tooltip, and texts that send the owner here name the button by its label. The head
+					     above keeps the whole width for the name, its chip and the address. -->
+					<div class="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2" data-testid="api-actions">
+						<button onclick={() => manageInChat(profile)} data-testid="api-manage-in-chat"
+							class="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-1 text-xs text-text-muted hover:text-text hover:bg-bg-muted transition-colors">
 							<Icon name="chat" size="xs" />
+							<span>{t('apis.manage_in_chat')}</span>
 						</button>
 						{#if isOwnerSession()}
 						<button onclick={() => deleteProfile(profile)}
 							disabled={deleting === profile.id}
 							aria-label={t('apis.delete')}
-							class="px-3 text-xs text-text-subtle hover:text-danger hover:bg-danger/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed border-l border-border">
+							data-testid="api-delete"
+							class="ml-auto rounded-[var(--radius-sm)] px-2 py-1 text-xs text-text-subtle hover:text-danger hover:bg-danger/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
 							{t('apis.delete')}
 						</button>
 						{/if}
@@ -207,32 +354,41 @@
 						<div class="border-t border-border px-4 py-3 space-y-2 text-xs text-text-muted" data-testid="api-revoked">
 							{#if view.kind === 'revoked' || view.kind === 'pending'}
 								{@const since = view.kind === 'revoked' ? view.revokedAt : view.notice.revokedAt}
-								{#if since}<p>{tf('apis.revoked_on', { date: localDay(since, getLocale()) })}</p>{/if}
+								{#if since}<p>{tf('apis.revoked_on', { date: longDay(since, getLocale()) })}</p>{/if}
+							{:else if view.kind === 'ended'}
+								<p data-testid="api-access-ended">{t('apis.access_ended')}</p>
 							{/if}
 							<!-- First the dates and the way out with its button; the long text below, closed. -->
 							{#if view.notice}
-								<p data-testid="api-erasure-window">{tf('apis.erasure_window', { earliest: localDay(view.notice.holdUntil, getLocale()), latest: localDay(view.notice.deadline, getLocale()) })}</p>
+								<p data-testid="api-erasure-window">{tf('apis.erasure_window', { earliest: longDay(view.notice.holdUntil, getLocale()), latest: longDay(view.notice.deadline, getLocale()) })}</p>
 								{#if view.kind === 'revoked' && view.avertable}
 									<p data-testid="api-erasure-avert">{t('apis.erasure_notice_avert')}</p>
 								{:else if view.kind === 'reconnected' && view.avertable}
 									<p data-testid="api-erasure-avert">{tf('apis.erasure_reconnected_avert', { who: view.who })}</p>
 								{:else if view.kind === 'connectedAgain'}
 									<p data-testid="api-erasure-avert">{t('apis.erasure_connected_again_avert')}</p>
+								{:else if view.kind === 'pending'}
+									<p data-testid="api-erasure-avert">{t('apis.erasure_pending_avert')}</p>
 								{/if}
 							{/if}
-							{#if view.kind === 'revoked' || view.kind === 'connectedAgain' || (view.kind === 'reconnected' && view.avertable)}
-								{#if profile.reader_may_connect !== false}
+							{#if viewLinks(view)}
+								{#if profile.reader_may_connect !== false && connectOff(profile)}
+									<!-- Where the link would stand: the engine would refuse the reconnect after the sign-in. -->
+									<p data-testid="api-connect-off">{connectOffText(profile, 'reconnect')}</p>
+								{:else if profile.reader_may_connect !== false}
 									<!-- A full page load: the engine's route answers with a page or a redirect to the provider. -->
 									<a href={connectHref(getApiBase(), profile.id)} data-sveltekit-reload data-testid="api-reconnect"
 										class="inline-block rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/15">{t('apis.reconnect')}</a>
+								{:else if isOwnerSession()}
+									<!-- The owner, on a profile a person with access set up: the line below the card says why. -->
 								{:else}
-									<!-- No link (ux U-109): the server says `false` only to a mandate, which reconnects
-									     only a profile it set up; the line says why. -->
+									<!-- No link (U-109): to a mandate the server says `false` for a profile it did not
+									     set up; the line says why. -->
 									<p data-testid="api-reconnect-not-yours">{t('apis.reconnect_not_yours')}</p>
 								{/if}
 							{/if}
-							{#if view.notice && view.kind !== 'pending'}
-								{@const dates = { revoked: localDay(view.notice.revokedAt, getLocale()), earliest: localDay(view.notice.holdUntil, getLocale()), latest: localDay(view.notice.deadline, getLocale()) }}
+							{#if view.notice}
+								{@const dates = { revoked: longDay(view.notice.revokedAt, getLocale()), earliest: longDay(view.notice.holdUntil, getLocale()), latest: longDay(view.notice.deadline, getLocale()) }}
 								<details data-testid="api-erasure-details">
 									<summary class="cursor-pointer text-text-subtle hover:text-text">{t('apis.erasure_details')}</summary>
 									{#if view.kind === 'revoked'}
@@ -241,14 +397,89 @@
 										<p class="mt-2" data-testid="api-erasure-reconnected">{tf('apis.erasure_reconnected_notice', { ...dates, who: view.who })}</p>
 									{:else if view.kind === 'connectedAgain'}
 										<p class="mt-2" data-testid="api-erasure-connected-again">{tf('apis.erasure_connected_again_notice', dates)}</p>
+									{:else if view.kind === 'pending'}
+										<p class="mt-2" data-testid="api-erasure-pending">{tf('apis.erasure_pending_notice', dates)}</p>
 									{/if}
 								</details>
 							{/if}
 						</div>
 					{/if}
-					{#if onBuiltInProvider(profile) && isOwnerSession()}
+					<!-- A store's access end (U-391), as `accessLine` has it. -->
+					{#if accessLine(profile)}
+						{@const line = accessLine(profile)!}
+						{@const access = line.access}
+						<div class="border-t border-border px-4 py-3 space-y-2 text-xs text-text-muted" data-testid="api-access-ends">
+							{#if access.kind === 'soon'}
+								<p data-testid="api-access-ends-text">{isOwnerSession() ? `${tf('apis.access_ends_on', { date: access.date })} ${t('apis.access_ends_way')}` : tf('apis.access_ends_on', { date: access.date })}</p>
+							{:else}
+								<p data-testid="api-access-ended">{t('apis.access_ended')}</p>
+							{/if}
+							{#if !line.button}
+								<!-- The revocation view above already offers the way. -->
+							{:else if access.mayConnect && connectOff(profile)}
+								<p data-testid="api-connect-off">{connectOffText(profile, 'reconnect')}</p>
+							{:else if access.mayConnect}
+								<a href={connectHref(getApiBase(), profile.id)} data-sveltekit-reload data-testid="api-reconnect"
+									class="inline-block rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/15">{t('apis.reconnect')}</a>
+							{:else if isOwnerSession()}
+								<!-- The owner, on a profile a person with access set up: the line below says why. -->
+							{:else}
+								<p data-testid="api-reconnect-not-yours">{t('apis.reconnect_not_yours')}</p>
+							{/if}
+						</div>
+					{/if}
+					{#if isOwnerSession() && setUpByMember(profile) && profile.auth?.type === 'oauth2'}
+						<!-- No connect for the owner on a profile a person with access set up: the view hides a
+						     connection the owner makes there from every reader, the owner included, so it would show as
+						     connected and carry nothing (`hiddenFromProfile`); the engine refuses the start too. The line
+						     names the way, taking it over in the chat, below the app credentials where the first connect
+						     would stand, and only where the engine says that save goes through (`owner_may_take_over`): not
+						     over that person's connection while their access lasts. Its own row, outside the form, so it
+						     stands whatever state the form is in (loading, failed, other names). The client pair can still
+						     be set for that person. -->
+						{#if onBuiltInProvider(profile)}
+							<div class="border-t border-border px-4 py-3">
+								<PresetClientForm profileId={profile.id} connectHref={null} />
+							</div>
+						{/if}
+						{#if profile.owner_may_take_over === true}
+							<div class="border-t border-border px-4 py-3" data-testid="api-set-up-by-member-row">
+								<p class="text-sm text-text-muted" data-testid="api-set-up-by-member">{t('apis.set_up_by_member_owner')}</p>
+							</div>
+						{/if}
+					{:else if onBuiltInProvider(profile) && isOwnerSession()}
 						<div class="border-t border-border px-4 py-3">
-							<PresetClientForm profileId={profile.id} />
+							<PresetClientForm profileId={profile.id} connectHref={notYetConnected(profile) && !connectOff(profile) ? connectHref(getApiBase(), profile.id) : null}
+								connectOff={notYetConnected(profile) && connectOff(profile) ? connectOffText(profile, 'first') : null} />
+						</div>
+					{:else if notYetConnected(profile) && profile.reader_client_withheld === false && profile.reader_may_connect !== false && connectOff(profile)}
+						<!-- Where the first connect of the person who set it up would stand: the engine would refuse it. -->
+						<div class="border-t border-border px-4 py-3 text-xs text-text-muted">
+							<p data-testid="api-connect-off">{connectOffText(profile, 'first')}</p>
+						</div>
+					{:else if notYetConnected(profile) && profile.reader_client_withheld === false && profile.reader_may_connect !== false}
+						<!-- The person who set it up, once the owner released the client pair to it: the first connect. -->
+						<div class="border-t border-border px-4 py-3">
+							<a href={connectHref(getApiBase(), profile.id)} data-sveltekit-reload data-testid="api-connect-first-member"
+								class="inline-block rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/15">{t('apis.connect_first')}</a>
+						</div>
+					{:else if notYetConnected(profile) && profile.reader_client_withheld === true}
+						<!-- The person who set it up, before the owner released the client pair: who has to act. -->
+						<div class="border-t border-border px-4 py-3 text-xs text-text-muted">
+							<p data-testid="api-connect-first-withheld">{t('apis.connect_first_client_withheld')}</p>
+						</div>
+					{:else if notYetConnected(profile) && profile.reader_may_connect === false}
+						<!-- The server says `false` only to a mandate, which connects only a profile it set up. -->
+						<div class="border-t border-border px-4 py-3 text-xs text-text-muted">
+							<p data-testid="api-connect-first-not-yours">{t('apis.connect_first_not_yours')}</p>
+						</div>
+					{/if}
+					<!-- The description is free text the profile was written with, a word or a sentence; under
+					     its label in the opened card, whole and wrapped, not unlabelled in the head. One a person
+					     with access wrote is set apart in the owner's view, the label stays lynox's words. -->
+					{#if expanded === profile.id && profile.description}
+						<div class="border-t border-border px-4 py-3">
+							<p class="text-xs text-text-muted whitespace-normal break-words" data-testid="api-description" data-profile-description>{#if setUpByMember(profile)}<MarkedLine text={tf('apis.description', { text: shownWhole(profile.description) })} mono={false} />{:else}{tf('apis.description', { text: profile.description })}{/if}</p>
 						</div>
 					{/if}
 					{#if expanded === profile.id && profile.endpoints && profile.endpoints.length > 0}

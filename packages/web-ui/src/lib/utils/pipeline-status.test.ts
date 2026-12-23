@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
 	formatRunElapsed,
-	isPipelineRunning,
+	promptAnchorShown,
+	promptFormInView,
 	prefersReducedMotion,
 	scrollBehaviorForMotion,
 	selectPendingPromptHead,
@@ -30,6 +31,12 @@ describe('selectPendingPromptHead', () => {
 
 	it('returns null when no prompt is pending', () => {
 		expect(selectPendingPromptHead(null, null, null)).toBeNull();
+	});
+
+	it('hands the bar a confirmation\'s frame/value split, and none when the engine sent none', () => {
+		const segments = [{ kind: 'frame' as const, text: '**An:** ' }, { kind: 'value' as const, text: 'a@b.ch' }];
+		expect(selectPendingPromptHead({ question: '**An:** a@b.ch', segments, promptId: 'pp-1' }, null, null)?.segments).toEqual(segments);
+		expect(selectPendingPromptHead(permission('Want coffee?'), null, null)).not.toHaveProperty('segments');
 	});
 
 	it('returns the permission prompt when only one is set', () => {
@@ -195,40 +202,35 @@ describe('scrollBehaviorForMotion', () => {
 	});
 });
 
-// ---------------------------------------------------------------------------
-// isPipelineRunning — the "open a pre-1.18 workflow thread" crash guard.
-// A localStorage-restored old thread can carry a `pipeline` whose `steps` is
-// missing / not an array; `.some()` on that throws and downs the ChatView
-// render. The guard must read those as "not running", never throw.
-// ---------------------------------------------------------------------------
+describe('promptFormInView / promptAnchorShown', () => {
+	const card = (top: number, height = 300) => ({ top, bottom: top + height });
 
-describe('isPipelineRunning', () => {
-	it('is false for a null/undefined pipeline', () => {
-		expect(isPipelineRunning(null)).toBe(false);
-		expect(isPipelineRunning(undefined)).toBe(false);
+	it('counts the question as seen while its opening line is inside the visible part', () => {
+		expect(promptFormInView(card(100), 100, 400)).toBe(true);
+		expect(promptFormInView(card(353), 100, 400)).toBe(true); // a pixel of rounding either way
+		expect(promptFormInView(card(354), 100, 400)).toBe(false);
 	});
 
-	it('does NOT throw on a malformed pre-1.18 shape with a non-array steps', () => {
-		expect(isPipelineRunning({} as never)).toBe(false);
-		expect(isPipelineRunning({ steps: undefined })).toBe(false);
-		expect(isPipelineRunning({ steps: 'nope' as never })).toBe(false);
-		expect(isPipelineRunning({ steps: null as never })).toBe(false);
+	it('does not count a card whose top has scrolled away, even with its buttons showing', () => {
+		expect(promptFormInView(card(99), 100, 400)).toBe(true);
+		expect(promptFormInView(card(98), 100, 400)).toBe(false);
+		expect(promptFormInView(card(-200), 0, 400)).toBe(false);
 	});
 
-	it('is false for an empty or all-finished pipeline', () => {
-		expect(isPipelineRunning({ steps: [] })).toBe(false);
-		expect(
-			isPipelineRunning({ steps: [{ status: 'completed' }, { status: 'skipped' }] }),
-		).toBe(false);
+	it('counts a card shorter than a line when all of it shows', () => {
+		expect(promptFormInView(card(370, 30), 100, 400)).toBe(true);
+		expect(promptFormInView(card(371, 30), 100, 400)).toBe(true);
+		expect(promptFormInView(card(372, 30), 100, 400)).toBe(false);
 	});
 
-	it('is true when any step is pending or running', () => {
-		expect(isPipelineRunning({ steps: [{ status: 'completed' }, { status: 'running' }] })).toBe(true);
-		expect(isPipelineRunning({ steps: [{ status: 'pending' }] })).toBe(true);
+	it('counts nothing as seen in an area with no height', () => {
+		expect(promptFormInView(card(0, 0), 0, 0)).toBe(false);
 	});
 
-	it('tolerates a null/garbage step entry without throwing', () => {
-		expect(isPipelineRunning({ steps: [null, { status: 'running' }] })).toBe(true);
-		expect(isPipelineRunning({ steps: [null] })).toBe(false);
+	it('shows the bar only for a question off screen, or where it cannot know', () => {
+		expect(promptAnchorShown({ kind: 'seen', inView: true })).toBe(false);
+		expect(promptAnchorShown({ kind: 'seen', inView: false })).toBe(true);
+		expect(promptAnchorShown({ kind: 'absent' })).toBe(true);
+		expect(promptAnchorShown({ kind: 'unobservable' })).toBe(true);
 	});
 });

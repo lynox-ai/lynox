@@ -24,18 +24,36 @@ describe('hidden characters: the web UI marks exactly what the engine refuses', 
 
   // The chain from the copy to what the owner reads: one shared module renders through the copy,
   // and the bulk pages and the approval card render through that module (the two checked below).
+  // The bulk preview's marked segments read the copy directly and print through the module.
   // A page with a matcher of its own would mark a different set and still pass the byte comparison
   // above.
-  it('the shared renderer marks through the web UI copy (positive control)', () => {
+  // The printer is part of the copied file, so the byte comparison above covers it; the web UI's
+  // module only passes it on, and the engine's mail confirmation prints through the engine's copy.
+  it('the shared renderer marks through the copy (positive control)', () => {
+    const copy = readFileSync(resolve(repoRoot, WEB_UI), 'utf8');
+    expect(copy).toMatch(/export function visibleText\(text: string, opts: \{ inPlace\?: boolean \} = \{\}\): string \{\n  const hidden = new Set\(hiddenCharIndexes\(text, opts\)\);/);
     const shared = readFileSync(resolve(repoRoot, 'packages/web-ui/src/lib/visible-text.ts'), 'utf8');
-    expect(shared).toMatch(/import \{ hiddenCharIndexes \} from '\.\/hidden-chars\.js';/);
-    expect(shared).toMatch(/new Set\(hiddenCharIndexes\(text, opts\)\)/);
+    expect(shared).toMatch(/export \{ printCodePoint, visibleText \} from '\.\/hidden-chars\.js';/);
+    expect(shared).not.toMatch(/function /);
+  });
+
+  it('the mail confirmation marks through the engine copy, as the approval card does', () => {
+    const mail = readFileSync(resolve(repoRoot, 'src/integrations/mail/send-core.ts'), 'utf8');
+    expect(mail).toMatch(/import \{ hiddenCharIndexes, printCodePoint \} from '\.\.\/\.\.\/core\/hidden-chars\.js';/);
+    // The same table over the same text as the approval card (`visibleText(bodyText)`).
+    expect(mail).toMatch(/const text = reflowMailBody\(body\);[\s\S]{0,80}hiddenCharIndexes\(text\)/);
+    expect(mail).not.toMatch(/codePointAt\(0\)/);
   });
 
   it('the bulk pages and the approval card render through the shared module', () => {
     const bulk = readFileSync(resolve(repoRoot, 'packages/web-ui/src/lib/components/bulk-runs.ts'), 'utf8');
-    expect(bulk).toMatch(/import \{ visibleText \} from '\.\.\/visible-text\.js';/);
+    expect(bulk).toMatch(/import \{ printCodePoint, visibleText \} from '\.\.\/visible-text\.js';/);
     expect(bulk).toMatch(/export const bulkVisibleText: \(text: string\) => string = visibleText;/);
+    // The marked segments find hidden characters through the copy and print them through the same
+    // function as the plain value, neither through one of their own.
+    expect(bulk).toMatch(/import \{ hiddenCharIndexes, inPlaceReferences \} from '\.\.\/hidden-chars\.js';/);
+    expect(bulk).toMatch(/const shown = new Set\(hiddenCharIndexes\(text\)\);/);
+    expect(bulk).toMatch(/printCodePoint\(c, shown\.has\(at\)\)/);
     const card = readFileSync(resolve(repoRoot, 'packages/web-ui/src/lib/components/ApprovalCard.svelte'), 'utf8');
     expect(card).toMatch(/import \{ visibleText \} from '\.\.\/visible-text\.js';/);
   });

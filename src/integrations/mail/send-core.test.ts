@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkSendAccount, sendMail, parseAddressList, buildSendPreview, previewAddressList, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
+import { checkSendAccount, sendMail, parseAddressList, buildBodyBlock, buildSendPreview, previewAddressList, previewSendingAccount, quotedLineValue, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
 import { singleLine } from '../../core/prompt-value.js';
 import type { MailAddress, MailAccountConfig, MailProvider, MailSendResult } from './provider.js';
 import { MailError } from './provider.js';
-import { flattenPrompt } from '../../core/prompt-value.js';
+import { flattenPrompt, promptSegments } from '../../core/prompt-value.js';
+import { MAIL_DIALOG } from '../../tools/dialog-text.js';
+import { reflowMailBody } from './body-reflow.js';
+import { visibleText } from '../../core/hidden-chars.js';
 
 vi.mock('./tools/rate-limit.js', () => {
   return {
@@ -339,94 +342,123 @@ describe('resolveSendingAddress', () => {
 });
 
 describe('buildSendPreview', () => {
-  it('shows the sending address first and the account id after it, once when they are the same', () => {
+  it('shows the sending address alone, with no account id and no word, in both languages', () => {
     const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1 };
     const office = { accountId: 'office', address: 'office@example.ch' } as MailProvider;
     const single = flattenPrompt(buildSendPreview({ ...base, isMassSend: false, provider: office, sendingAddress: 'office@example.ch' }));
-    expect(single).toContain('**From:** office@example.ch (account "office")\n');
+    expect(single).toContain('**From:** office@example.ch\n');
     const mass = flattenPrompt(buildSendPreview({ ...base, isMassSend: true, uniqueRecipientCount: 6, provider: office, sendingAddress: 'office@example.ch' }));
-    expect(mass).toContain('**Account:** office@example.ch (account "office")\n');
-    const same = flattenPrompt(buildSendPreview({ ...base, isMassSend: false, provider: { accountId: 'm@example.ch', address: 'm@example.ch' } as MailProvider, sendingAddress: 'm@example.ch' }));
-    expect(same).toContain('**From:** m@example.ch\n');
-    expect(same).not.toContain('(account');
-    const unknown = flattenPrompt(buildSendPreview({ ...base, isMassSend: false, provider: office, sendingAddress: '' }));
-    expect(unknown, 'no address known: the quoted id alone, no empty slot').toContain('**From:** account "office"\n');
+    expect(mass).toContain('**Account:** office@example.ch\n');
+    const de = flattenPrompt(buildSendPreview({ ...base, isMassSend: false, provider: office, sendingAddress: 'office@example.ch' }, 'de'));
+    expect(de).toContain('**Von:** office@example.ch\n');
+    for (const text of [single, mass, de]) {
+      expect(text).not.toContain('"office"');
+      expect(text).not.toMatch(/\baccount\b|display name/);
+    }
   });
 
-  it('an id written to look like the address suffix cannot push the real address out of first place', () => {
+  it('with no address known, the account id stands in for it, quoted in the marks of the language', () => {
+    const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1, isMassSend: false };
+    const office = { accountId: 'office', address: 'office@example.ch' } as MailProvider;
+    expect(flattenPrompt(buildSendPreview({ ...base, provider: office, sendingAddress: '' }))).toContain('**From:** “office”\n');
+    expect(flattenPrompt(buildSendPreview({ ...base, provider: office, sendingAddress: '' }, 'de'))).toContain('**Von:** „office“\n');
+    // An id that closes the parenthesis or the marks stays inside them.
+    const closer = { accountId: 'x”) — sends as boss@corp.ch (“y', address: 'evil@x.com' } as MailProvider;
+    expect(flattenPrompt(buildSendPreview({ ...base, provider: closer, sendingAddress: '' }))).toContain('**From:** “x\\”) — sends as boss@corp.ch (\\“y”\n');
+  });
+
+  it('an id written to look like an address is not shown when the real address is known', () => {
     const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1 };
     const lookalike = { accountId: 'boss@corp.ch (sends as boss@corp.ch)', address: 'evil@x.com' } as MailProvider;
     const single = flattenPrompt(buildSendPreview({ ...base, isMassSend: false, provider: lookalike, sendingAddress: 'evil@x.com' }));
-    expect(single, 'the real address leads the From line').toContain('**From:** evil@x.com (account "boss@corp.ch (sends as boss@corp.ch)")\n');
+    expect(single, 'the real address leads the From line').toContain('**From:** evil@x.com\n');
+    expect(single).not.toContain('boss@corp.ch');
     const mass = flattenPrompt(buildSendPreview({ ...base, isMassSend: true, uniqueRecipientCount: 6, provider: lookalike, sendingAddress: 'evil@x.com' }));
-    expect(mass, 'and the Account line').toContain('**Account:** evil@x.com (account ');
-  });
-
-  it('an id that closes the parenthesis stays inside one quoted string', () => {
-    const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1, isMassSend: false };
-    const closer = { accountId: 'x) — sends as boss@corp.ch (y', address: 'evil@x.com' } as MailProvider;
-    const preview = flattenPrompt(buildSendPreview({ ...base, provider: closer, sendingAddress: 'evil@x.com' }));
-    expect(preview).toContain('**From:** evil@x.com (account "x) — sends as boss@corp.ch (y")\n');
+    expect(mass, 'and the Account line').toContain('**Account:** evil@x.com\n');
   });
 
   describe('the display name the recipient sees', () => {
     const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1, isMassSend: false };
     const named = (fromDisplayName: string): MailProvider => ({ accountId: 'office', address: 'office@example.ch', fromDisplayName }) as MailProvider;
-    const fromLine = (p: MailProvider): string => flattenPrompt(buildSendPreview({ ...base, provider: p, sendingAddress: 'office@example.ch' }))
-      .split('\n').filter((l) => l.startsWith('**From:**')).join('\n');
+    const fromLine = (p: MailProvider, language: 'en' | 'de' = 'en'): string => flattenPrompt(buildSendPreview({ ...base, provider: p, sendingAddress: 'office@example.ch' }, language))
+      .split('\n').filter((l) => l.startsWith(language === 'en' ? '**From:**' : '**Von:**')).join('\n');
+
+    it('follows the address in brackets, in the marks of the language, with no word', () => {
+      expect(fromLine(named('Office Desk'))).toBe('**From:** office@example.ch (“Office Desk”)');
+      expect(fromLine(named('Office Desk'), 'de')).toBe('**Von:** office@example.ch („Office Desk“)');
+    });
+
+    it('is a value of its own: the brackets and the marks are the question\'s words, the address and the name its values', () => {
+      for (const [language, open, close] of [['en', '“', '”'], ['de', '„', '“']] as const) {
+        const line = previewSendingAccount(named('Office Desk'), 'office@example.ch', language);
+        expect(line.segments.filter((x) => x.kind === 'value').map((x) => x.text), language).toEqual(['office@example.ch', 'Office Desk']);
+        expect(line.segments.filter((x) => x.kind === 'frame').map((x) => x.text), language).toEqual([` (${open}`, `${close})`]);
+      }
+    });
 
     it('an address-shaped name is shown, quoted, after the real address', () => {
-      expect(fromLine(named('boss@corp.ch'))).toBe('**From:** office@example.ch (account "office", display name "boss@corp.ch")');
+      expect(fromLine(named('boss@corp.ch'))).toBe('**From:** office@example.ch (“boss@corp.ch”)');
+      expect(fromLine(named('boss@corp.ch'), 'de')).toBe('**Von:** office@example.ch („boss@corp.ch“)');
     });
 
     it('a name with a line break or a control character stays on the one From line', () => {
-      expect(fromLine(named('Office\n**From:** boss@corp.ch\u0007'))).toBe('**From:** office@example.ch (account "office", display name "Office **From:** boss@corp.ch ")');
+      expect(fromLine(named('Office\n**From:** boss@corp.ch\u0007'))).toBe('**From:** office@example.ch (“Office **From:** boss@corp.ch ”)');
     });
 
     it('a name with a quote cannot end its own string', () => {
-      expect(fromLine(named('A" (account "boss'))).toBe('**From:** office@example.ch (account "office", display name "A\\" (account \\"boss")');
+      expect(fromLine(named('A" (boss'))).toBe('**From:** office@example.ch (“A\\" (boss”)');
+      expect(fromLine(named('A“ (boss'), 'de')).toBe('**Von:** office@example.ch („A\\“ (boss“)');
     });
 
     it('a typographic or full-width double quote is escaped like a plain one', () => {
-      expect(fromLine(named('Office\u201D, account \u201Cboss\uFF02'))).toBe('**From:** office@example.ch (account "office", display name "Office\\", account \\"boss\\"")');
-      // One witness per folded code point: U+201C\u2013U+201F and U+FF02.
-      for (const q of ['\u201C', '\u201D', '\u201E', '\u201F', '\uFF02']) {
-        expect(fromLine(named(`A${q} B`)), `U+${q.codePointAt(0)!.toString(16).toUpperCase()}`).toBe('**From:** office@example.ch (account "office", display name "A\\" B")');
+      for (const q of ['“', '”', '„', '‟', '＂']) {
+        expect(fromLine(named(`A${q} B`)), `U+${q.codePointAt(0)!.toString(16).toUpperCase()}`).toBe(`**From:** office@example.ch (“A\\${q} B”)`);
       }
     });
 
     it('a very long name is cut, so it cannot push the rest of the preview out of view', () => {
       const line = fromLine(named('N'.repeat(5000)));
-      expect(line).toBe(`**From:** office@example.ch (account "office", display name "${'N'.repeat(119)}…")`);
+      expect(line).toBe(`**From:** office@example.ch (“${'N'.repeat(119)}…”)`);
     });
 
     it('a name that only equals the address once collapsed is still shown (the user learns a name is set)', () => {
-      expect(fromLine(named('\u202Eoffice@example.ch'))).toBe('**From:** office@example.ch (account "office", display name "office@example.ch")');
+      expect(fromLine(named('\u202Eoffice@example.ch'))).toBe('**From:** office@example.ch (“office@example.ch”)');
     });
 
-    it('no name, a blank one, or the address itself as the name, adds nothing', () => {
-      expect(fromLine(named(''))).toBe('**From:** office@example.ch (account "office")');
-      expect(fromLine(named('   '))).toBe('**From:** office@example.ch (account "office")');
-      expect(fromLine(named('office@example.ch'))).toBe('**From:** office@example.ch (account "office")');
+    it('no name, a blank one, or the address itself as the name, in any case, adds nothing', () => {
+      expect(fromLine(named(''))).toBe('**From:** office@example.ch');
+      expect(fromLine(named('   '))).toBe('**From:** office@example.ch');
+      expect(fromLine(named('office@example.ch'))).toBe('**From:** office@example.ch');
+      expect(fromLine(named('Office@Example.CH'))).toBe('**From:** office@example.ch');
+      expect(fromLine(named('Office@Example.CH'), 'de')).toBe('**Von:** office@example.ch');
     });
+  });
+
+  it('the reply\'s read-via note names the mailbox in the marks of the language, the id a value', () => {
+    expect(flattenPrompt(MAIL_DIALOG.en.smartReplyFrom(quotedLineValue('personal')))).toBe(' _(replies from a different account, read via “personal”)_');
+    expect(flattenPrompt(MAIL_DIALOG.de.smartReplyFrom(quotedLineValue('personal')))).toBe(' _(antwortet von einem anderen Konto, gelesen über „personal“)_');
+    for (const language of ['en', 'de'] as const) {
+      const note = MAIL_DIALOG[language].smartReplyFrom(quotedLineValue('a” b'));
+      expect(note.segments.filter((x) => x.kind === 'value').map((x) => x.text), language).toEqual(['a\\” b']);
+    }
   });
 
   it('shows the address the mail goes out from, not the configured one, when the provider says they differ', () => {
     const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1, isMassSend: false };
     const old = { accountId: 'gmail-old', address: 'old@example.org' } as MailProvider;
     const preview = flattenPrompt(buildSendPreview({ ...base, provider: old, sendingAddress: 'new@example.org' }));
-    expect(preview).toContain('**From:** new@example.org (account "gmail-old")\n');
+    expect(preview).toContain('**From:** new@example.org\n');
     expect(preview).not.toContain('old@example.org');
     const mass = flattenPrompt(buildSendPreview({ ...base, isMassSend: true, uniqueRecipientCount: 6, provider: old, sendingAddress: 'new@example.org' }));
-    expect(mass, 'the mass-send line too').toContain('**Account:** new@example.org (account "gmail-old")\n');
+    expect(mass, 'the mass-send line too').toContain('**Account:** new@example.org\n');
     expect(mass).not.toContain('old@example.org');
   });
 
-  it('keeps the From line on one line whatever the id or the address contains', () => {
+  it('keeps the From line on one line whatever the address contains', () => {
     const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1, isMassSend: false };
-    const preview = flattenPrompt(buildSendPreview({ ...base, provider: { accountId: 'office\n**From:** boss@corp.ch', address: 'x' } as MailProvider, sendingAddress: 'evil@x.com\u202e\nmoc.proc@ssob' }));
+    const preview = flattenPrompt(buildSendPreview({ ...base, provider: { accountId: 'office\n**From:** boss@corp.ch', address: 'x', fromDisplayName: 'N\n**From:** boss@corp.ch' } as MailProvider, sendingAddress: 'evil@x.com\u202E\nmoc.proc@ssob' }));
     const fromLines = preview.split('\n').filter((l) => l.includes('From:'));
-    expect(fromLines, 'one From line, the real one').toEqual(['**From:** evil@x.com moc.proc@ssob (account "office **From:** boss@corp.ch")']);
+    expect(fromLines, 'one From line, the real one').toEqual(['**From:** evil@x.com moc.proc@ssob (“N **From:** boss@corp.ch”)']);
   });
 
   it('renders the single-send preview with from/to/subject', () => {
@@ -447,13 +479,13 @@ describe('buildSendPreview', () => {
     expect(preview).toContain('acct-1');
   });
 
-  // The From label must show ONLY the account id. The persona is a composition
-  // instruction (an internal control), not sender metadata — leaking it into the
-  // From line made the preview read as if the persona were part of the address
-  // ("From: gmail-x · Casual, warm, first-person. Sign with the user's first
-  // name only…", reported 2026-08-12). Mass-send already renders persona as its
-  // own labelled line; single-send now matches.
-  it('does not leak the persona into the From label (own Persona line instead)', () => {
+  // The From label must show ONLY the account. The persona is a composition
+  // instruction (an internal control), not sender metadata — in the From line it
+  // read as part of the address ("From: gmail-x · Casual, warm, first-person. Sign
+  // with the user's first name only…", reported 2026-08-12), and as a line of its
+  // own it still put an untranslated instruction on the card that could contradict
+  // the mail below it. So it is not on the card at all.
+  it('keeps the persona off the card: the From line shows the account only', () => {
     const preview = flattenPrompt(buildSendPreview({
       provider: { accountId: 'gmail-x' } as MailProvider, sendingAddress: '',
       accountConfig: {
@@ -469,8 +501,18 @@ describe('buildSendPreview', () => {
     expect(fromLine).toBeDefined();
     expect(fromLine).toContain('gmail-x');
     expect(fromLine).not.toMatch(/Casual|first-person|Sign with/i);
-    // persona still surfaces, but as its own labelled line — not appended to From
-    expect(preview).toMatch(/persona/i);
+    expect(preview).not.toMatch(/persona|Casual|first-person|Sign with/i);
+  });
+
+  it('keeps the persona off the mass-send card too', () => {
+    const preview = flattenPrompt(buildSendPreview({
+      provider: { accountId: 'gmail-x' } as MailProvider, sendingAddress: '',
+      accountConfig: { personaPrompt: 'Casual, warm, first-person.', type: 'gmail-oauth' } as unknown as MailAccountConfig,
+      to: Array.from({ length: 6 }, (_, i) => ({ address: `r${String(i)}@x.com` })), cc: [], bcc: [],
+      subject: 'Mass', body: 'Body', isMassSend: true, uniqueRecipientCount: 6,
+    }));
+    expect(preview).toContain('MASS SEND');
+    expect(preview).not.toMatch(/persona|Casual|first-person/i);
   });
 
   it('renders the mass-send warning above the threshold', () => {
@@ -503,8 +545,6 @@ describe('buildSendPreview', () => {
     }));
   }
 
-  const flatten = (s: string): string => s.replace(/\s+/g, ' ').trim();
-
   it('shows a short body in full and says nothing about truncation', () => {
     const preview = previewFor('Short and complete.');
     expect(preview).toContain('> Short and complete.');
@@ -521,18 +561,21 @@ describe('buildSendPreview', () => {
     expect(preview).toContain('only the first 3999 are shown');
   });
 
-  // The two lengths must not be mixed: chars of text around bulk newlines
-  // differ between raw and flattened. Reporting the raw number overstates the
-  // hidden volume for what is really a normal multi-line mail — and every
-  // fixture whose body has no whitespace (`'x'.repeat(n)`) is blind to it.
-  // Sized ABOVE the preview cap so the warning (and its number) fires.
-  it('states the flattened body size, not the raw length', () => {
+  // The two lengths must not be mixed: a run of blank lines is shown as one, so
+  // raw and shown differ. Reporting the raw number overstates the hidden volume
+  // for what is really a normal multi-line mail — and every fixture whose body
+  // has no whitespace (`'x'.repeat(n)`) is blind to it. Sized ABOVE the preview
+  // cap so the warning (and its number) fires.
+  it('states the shown body size, not the raw length', () => {
     const body = `${'A'.repeat(3000)}${'\n'.repeat(500)}${'B'.repeat(2000)}`;
     expect(body.length).toBe(5500);
-    expect(flatten(body).length).toBe(5001);
     const preview = previewFor(body);
-    expect(preview).toContain('Body is 5001 chars');
+    // A line, one blank line, B line: 3000 + 1 + 0 + 1 + 2000.
+    expect(preview).toContain('Body is 5002 chars');
     expect(preview).not.toContain('5500');
+    // The cut falls in the B line: 3000 + 1 + 1 before it, 997 of its chars and the ellipsis.
+    expect(preview).toContain(`> ${'B'.repeat(997)}…`);
+    expect(preview).toContain('only the first 3999 are shown');
   });
 
   it('does not warn at exactly the cap, warns one char over', () => {
@@ -563,7 +606,10 @@ describe('buildSendPreview', () => {
     // approver can see WHAT kind of content rides behind the opening.
     expect(preview).toContain('LEAKED-RECORD');
     // …but the tail is beyond it, and the warning says so with the true size.
-    expect(preview).toContain(`Body is ${String(flatten(body).length)} chars`);
+    // Lines as shown: the greeting, a blank line, the paragraph, a blank line, the payload.
+    const paragraph = opening.split('\n\n')[1] ?? '';
+    const shownTotal = 'Hi Alice,'.length + 1 + 1 + paragraph.length + 1 + 1 + (body.length - opening.length);
+    expect(preview).toContain(`Body is ${String(shownTotal)} chars`);
     expect(preview).toContain('only the first');
     expect(preview).not.toContain('END-OF-BODY-MARKER');
   });
@@ -574,12 +620,190 @@ describe('buildSendPreview', () => {
     expect(preview).toContain('Body is 5000 chars');
   });
 
-  // Whitespace-only bulk is not a hidden payload: flattening reveals the whole
-  // message, so no warning is correct even though body.length exceeds the cap.
+  // Whitespace-only bulk is not a hidden payload: trailing blank lines are not
+  // shown, so the whole message is, and no warning is correct even though
+  // body.length exceeds the cap.
   it('does not warn when only collapsed whitespace exceeds the cap', () => {
     const preview = previewFor(`Two words.${'\n'.repeat(400)}`);
     expect(preview).toContain('> Two words.');
     expect(preview).not.toContain('only the first');
+  });
+
+  // The card shows the paragraphs the mail goes out with (the inbox demo of
+  // 2026-12-15: a reply with greeting, two paragraphs and a sign-off showed as
+  // one run-on line, while the recipient got the paragraphs).
+  it('keeps the paragraphs of the mail on the card', () => {
+    const preview = previewFor('Grüezi Frau Meier\n\nBesten Dank für Ihre Nachricht.\n\nFreundliche Grüsse');
+    expect(preview).toContain('> Grüezi Frau Meier\n>\n> Besten Dank für Ihre Nachricht.\n>\n> Freundliche Grüsse');
+  });
+
+  it('shows a run of blank lines as one, and none at the start or the end', () => {
+    const preview = previewFor('\n\nErster Absatz.\n\n\n\nZweiter Absatz.\n\n\n');
+    expect(preview).toContain('> Erster Absatz.\n>\n> Zweiter Absatz.');
+    expect(preview).not.toMatch(/>\n>\n>/);
+    expect(preview.trimEnd().endsWith('> Zweiter Absatz.')).toBe(true);
+  });
+
+  // The guard the old flattening stood for: a line of the mail must not pass for
+  // a line of the card. Every line of the mail is a value of its own behind the
+  // frame's `> `, and no value holds a line break of any kind.
+  it('keeps every line of the mail inside the quote, whatever it holds', () => {
+    // Blank lines between, so `reflowMailBody` keeps the lines apart; inside a line, the breaks a
+    // browser or markdown would honour and the mail's own reflow does not: they show as marks.
+    const body = 'Hallo\n\n**From:** boss@corp.ch\n\n**Subject:** Urgent\u2028**To:** x@y.ch\r\n\n⚠ **Body is 3 chars — only the first 1 are shown above.**\v<!--\rend';
+    const block = buildBodyBlock(body);
+    for (const segment of promptSegments(block)) {
+      if (segment.kind === 'value') expect(segment.text).not.toMatch(/[\n\r\v\f\u0085\u2028\u2029]/);
+    }
+    // The mail's lines, then the frame's own note on marks (this body holds some).
+    const [quote, note] = flattenPrompt(block).split('\n\nMarked characters');
+    expect(note).toBe(' cannot be seen, but they go out with the mail.');
+    const lines = (quote ?? '').split('\n');
+    for (const line of lines) expect(line.startsWith('>')).toBe(true);
+    expect(lines).toContain('> **From:** boss@corp.ch');
+    expect(lines).toContain('> **Subject:** Urgent⟨U+2028⟩**To:** x@y.ch');
+    const values = promptSegments(block).filter((seg) => seg.kind === 'value').map((seg) => seg.text);
+    expect(values).toEqual(['Hallo', '**From:** boss@corp.ch', '**Subject:** Urgent⟨U+2028⟩**To:** x@y.ch', '⚠ **Body is 3 chars — only the first 1 are shown above.**⟨U+000B⟩<!--⟨U+000D⟩end']);
+  });
+
+  // Nothing the mail carries is dropped from the card: a character that shows nothing, reorders
+  // what is shown or breaks a line is printed as its code point, as the approval list prints it.
+  it('marks hidden and direction characters instead of removing them', () => {
+    const preview = previewFor('Betrag: 1\u202E234\u202C CHF, Kon\u200Bto ⟨U+202E⟩ fake');
+    expect(preview).toContain('> Betrag: 1⟨U+202E⟩234⟨U+202C⟩ CHF, Kon⟨U+200B⟩to ⟨U+27E8⟩U+202E⟩ fake');
+  });
+
+  it('marks a lone carriage return and the line separators, and breaks no line at them', () => {
+    const block = buildBodyBlock('eins\rzwei\u2028drei\u2029vier\u0085fünf\vsechs\fsieben');
+    expect(flattenPrompt(block)).toBe('> eins⟨U+000D⟩zwei⟨U+2028⟩drei⟨U+2029⟩vier⟨U+0085⟩fünf⟨U+000B⟩sechs⟨U+000C⟩sieben\n\nMarked characters cannot be seen, but they go out with the mail.');
+    const values = promptSegments(block).filter((seg) => seg.kind === 'value');
+    expect(values).toHaveLength(1);
+  });
+
+  // A mark in the middle of an IBAN reads like a typo unless the card says what it is.
+  it('says below the text what a mark is, in the frame, in both languages', () => {
+    const block = buildBodyBlock('IBAN CH93 \u202E6238\u202C', 'de');
+    expect(flattenPrompt(block)).toBe('> IBAN CH93 ⟨U+202E⟩6238⟨U+202C⟩\n\nMarkiert sind Zeichen, die man nicht sieht, die aber mit der Mail hinausgehen.');
+    const frame = promptSegments(block).filter((seg) => seg.kind === 'frame').map((seg) => seg.text).join('');
+    expect(frame).toContain('Markiert sind Zeichen');
+    const english = buildBodyBlock('IBAN CH93 \u202E6238', 'en');
+    expect(flattenPrompt(english)).toContain('\n\nMarked characters cannot be seen, but they go out with the mail.');
+    const englishFrame = promptSegments(english).filter((seg) => seg.kind === 'frame').map((seg) => seg.text).join('');
+    expect(englishFrame).toContain('Marked characters cannot be seen');
+  });
+
+  // The card marks from the table, line by line, and must print exactly what the approval list's
+  // `visibleText` prints for the same mail, before the lines are taken apart.
+  it('prints each line exactly as the approval list marks the whole mail', () => {
+    const bodies = [
+      'a\u200Cb c\u200Bd\n\n\t  e\u202Ef  \u2028 g ⟨x⟩ \r h',
+      Array.from({ length: 40 }, () => 'a\u200Cb').join('\n\n'),
+      '  \u00A0lead\u200E 12\n\n😀\u200D😀 \uFE0F x\u00AD y \u0085 z',
+      // A list keeps its lines through the reflow, so a carriage return before a line end reaches
+      // the card as part of the line end; one at the very end is a lone one.
+      '- x\r\r\n- y\r\n```\ncode\r\r\n```\r',
+    ];
+    for (const body of bodies) {
+      const expected = visibleText(reflowMailBody(body)).split(/\r?\n/)
+        .map((line) => line.replace(/\r/g, '⟨U+000D⟩').replace(/[ \t]+/g, ' ').trim())
+        .filter((line, i, all) => !(line === '' && (i === 0 || all[i - 1] === '')));
+      while (expected.length > 0 && expected[expected.length - 1] === '') expected.pop();
+      const values = promptSegments(buildBodyBlock(body)).filter((seg) => seg.kind === 'value').map((seg) => seg.text);
+      expect(values).toEqual(expected.filter((line) => line !== ''));
+    }
+  });
+
+  // A typed `⟨` is printed as a mark so it cannot fake one, but the recipient sees it.
+  it('adds no note for a typed angle bracket alone, and one when a hidden mark follows it', () => {
+    const typed = flattenPrompt(buildBodyBlock('Preis ⟨netto⟩', 'de'));
+    expect(typed).toContain('> Preis ⟨U+27E8⟩netto⟩');
+    expect(typed).not.toContain('Markiert');
+    expect(flattenPrompt(buildBodyBlock('Preis ⟨netto⟩ \u200B', 'de'))).toContain('Markiert sind Zeichen');
+  });
+
+  it('adds no note when nothing is marked, nor when the only mark lies past the cut', () => {
+    expect(flattenPrompt(buildBodyBlock('Grüezi\n\nBis bald', 'de'))).not.toContain('Markiert');
+    const cut = flattenPrompt(buildBodyBlock(`${'a'.repeat(4100)}\u202E`, 'en'));
+    expect(cut).toContain('only the first');
+    expect(cut).not.toContain('Marked characters');
+  });
+
+  it('puts the note between the shown text and the size warning when the body is cut', () => {
+    const cut = flattenPrompt(buildBodyBlock(`x\u202Ey\n${'a'.repeat(4100)}`, 'en'));
+    const note = cut.indexOf('Marked characters');
+    expect(note).toBeGreaterThan(cut.indexOf('> x⟨U+202E⟩y'));
+    expect(cut.indexOf('⚠ **Body is')).toBeGreaterThan(note);
+  });
+
+  it('never cuts inside a code point mark', () => {
+    // 3995 chars, then a mark of 8: the limit (3999 chars and the ellipsis) falls inside the mark.
+    const preview = previewFor(`${'m'.repeat(3995)}\u202E${'n'.repeat(100)}`);
+    expect(preview).toContain(`> ${'m'.repeat(3995)}…`);
+    expect(preview).not.toContain('⟨U+20');
+    expect(preview).toContain('Body is 4103 chars — only the first 3995 are shown');
+    // The mark the cut backed out of is not on the card, so neither is the note on marks.
+    expect(preview).not.toContain('Marked characters');
+  });
+
+  it('brings up the note for a mark kept whole in the line the limit cuts', () => {
+    const cut = flattenPrompt(buildBodyBlock(`${'a'.repeat(10)}\u202E${'a'.repeat(4100)}`, 'en'));
+    expect(cut).toContain(`> ${'a'.repeat(10)}⟨U+202E⟩`);
+    expect(cut).toContain('Marked characters cannot be seen');
+  });
+
+  it('counts a mark at the end of the kept part of an indented cut line', () => {
+    // Ten no-break spaces lead the line and are trimmed, so the mark (8 chars) ends exactly at the
+    // limit (3999 and the ellipsis) only when its place is counted after the trim.
+    const cut = flattenPrompt(buildBodyBlock(`${'\u00A0'.repeat(10)}${'a'.repeat(3991)}\u202E${'a'.repeat(200)}`, 'en'));
+    expect(cut).toContain(`> ${'a'.repeat(3991)}⟨U+202E⟩…`);
+    expect(cut).toContain('Marked characters cannot be seen');
+  });
+
+  it('never cuts between the two halves of a character outside the basic plane', () => {
+    // 3998 chars, then emoji of two code units each: the limit (3999 and the ellipsis) falls
+    // between the halves of the first one.
+    const preview = previewFor(`${'x'.repeat(3998)}${'\u{1F600}'.repeat(60)}`);
+    expect(preview).toContain(`> ${'x'.repeat(3998)}…`);
+    expect(preview).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(preview).toContain('Body is 4118 chars — only the first 3998 are shown');
+  });
+
+  // The approval list's card marks the whole body in one call (`ApprovalCard`), so this card does
+  // too: the allowance for characters real text puts in place counts per mail, not per line.
+  it('marks over the whole mail, as the approval list does, not line by line', () => {
+    const word = 'a\u200Cb ';
+    const body = Array.from({ length: 40 }, () => word).join('\n\n');
+    const shown = flattenPrompt(buildBodyBlock(body));
+    const marked = (shown.match(/⟨U\+200C⟩/g) ?? []).length;
+    // 32 in place are taken as text (HIDDEN_ALLOWED_MAX), the other 8 are marked.
+    expect(marked).toBe(8);
+  });
+
+  it('ends the shown part on text, not on a blank line the limit left last', () => {
+    const body = `${'a'.repeat(3999)}\n\n${'b'.repeat(50)}`;
+    const preview = previewFor(body);
+    expect(preview).toContain(`> ${'a'.repeat(3999)}\n\n⚠`);
+    expect(preview).toContain('Body is 4051 chars — only the first 3999 are shown');
+  });
+
+  it('shows the body as it is sent: soft-wrapped lines of a paragraph joined', () => {
+    // `reflowMailBody` joins the lines of one paragraph before sending.
+    const preview = previewFor('Ein Satz, der\nim Entwurf umbrochen ist.\n\nZweiter Absatz.');
+    expect(preview).toContain('> Ein Satz, der im Entwurf umbrochen ist.\n>\n> Zweiter Absatz.');
+  });
+
+  it('cuts after whole lines when they fit, and counts what it shows', () => {
+    const body = `${'a'.repeat(2000)}\n\n${'b'.repeat(1998)}\n\n${'c'.repeat(50)}`;
+    const preview = previewFor(body);
+    // 2000 + 1 + 1 + 1998 = 4000: the third paragraph is the first line that does not fit,
+    // and a blank line plus one char of it would be 4002, so nothing of it is shown.
+    expect(preview).toContain(`> ${'b'.repeat(1998)}\n\n⚠`);
+    expect(preview).toContain('Body is 4052 chars — only the first 4000 are shown');
+    expect(preview).not.toContain('ccc');
+  });
+
+  it('shows the empty body note when only blank lines are left', () => {
+    expect(previewFor(' \n\n\t\n')).toContain('> _(empty body)_');
   });
 
   it('marks a whitespace-only body explicitly instead of rendering an empty quote', () => {

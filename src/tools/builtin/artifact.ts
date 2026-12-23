@@ -1,8 +1,11 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
 import { containsEvictionMarker } from '../../core/artifact-eviction.js';
-import { ArtifactFileRefusedError, ArtifactPlaceholderError, ArtifactVersionRefusedError, isArtifactId } from '../../core/artifact-store.js';
+import { ArtifactFileRefusedError, ArtifactPlaceholderError, ArtifactVersionRefusedError, isArtifactId, type ArtifactStore } from '../../core/artifact-store.js';
 import { artifactRefusal } from './fs.js';
-import { chatThreadOf } from './private-thread.js';
+import { singleLine } from '../../core/prompt-value.js';
+import { chatThreadOf, stampWriterOf } from './private-thread.js';
+import { StampedReadRefused } from '../../core/stamp-read-rule.js';
+import { StampedWriteRefused } from '../../core/stamp-write-rule.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
 
 interface ArtifactSaveInput {
@@ -47,6 +50,42 @@ function restoreRefusal(err: ArtifactFileRefusedError, id: string, version: numb
     `In your reply, name the new artifact as the one that holds v${version}.`;
 }
 
+/** The longest title a refusal quotes back to the model. */
+const REFUSAL_TITLE_MAX = 120;
+
+/**
+ * The same refusal for a stamped report (U-717). Its file and versions lie where no file tool
+ * reads, so it names no path and offers no copy. It names the report by its title, which a later
+ * chat cannot look up: the title is the model's or the user's own text, so it is put on one line
+ * and cut before it goes back to the model.
+ */
+function stampedRestoreRefusal(err: ArtifactFileRefusedError, version: number, title: string | undefined): string {
+  const why = err.reason === 'link'
+    ? 'A link on the way to the report\'s file is not followed.'
+    : 'The report\'s file has more than one name (a hard link), and artifact_restore does not write such a file.';
+  // Cut by code point, so no half of a pair is left before the ellipsis; a quote in the title is
+  // escaped, and so is a backslash, so neither can end the quotation the sentence puts around it.
+  const points = [...(title === undefined ? '' : singleLine(title).trim())];
+  const cut = points.length > REFUSAL_TITLE_MAX ? `${points.slice(0, REFUSAL_TITLE_MAX).join('')}…` : points.join('');
+  const shown = cut.replace(/[\\"]/g, '\\$&');
+  const tell = shown === ''
+    ? `Tell the user that the report could not be restored to version ${version}.`
+    : `Tell the user that the report "${shown}" could not be restored to version ${version}.`;
+  return `${why} Nothing was restored, and the report is unchanged. ${tell}`;
+}
+
+/**
+ * A stamped report's title for {@link stampedRestoreRefusal}, from its index entry only (the file
+ * is what was just refused, and nothing is written on the way), or undefined when it cannot be read.
+ */
+function stampedTitle(store: ArtifactStore, id: string): string | undefined {
+  try {
+    return store.stampedTitleOf(id);
+  } catch {
+    return undefined;
+  }
+}
+
 export const artifactSaveTool: ToolEntry<ArtifactSaveInput> = {
   // An update replaces content (the version ring holds the before-image); a save
   // without `id` only creates.
@@ -59,7 +98,7 @@ export const artifactSaveTool: ToolEntry<ArtifactSaveInput> = {
       type: 'object' as const,
       properties: {
         title: { type: 'string', description: 'Short descriptive title for the artifact' },
-        content: { type: 'string', description: 'Markdown (for type markdown — preferred default), full HTML (for type html), Mermaid syntax (for type mermaid), SVG markup (for type svg), or the raw file body for a data type (csv/tsv/json/text)' },
+        content: { type: 'string', description: 'Markdown (for type markdown — preferred default), full HTML (for type html; images only as inline SVG or data: URLs, remote image URLs do not load), Mermaid syntax (for type mermaid), SVG markup (for type svg), or the raw file body for a data type (csv/tsv/json/text)' },
         type: { type: 'string', enum: ['markdown', 'html', 'mermaid', 'svg', 'csv', 'tsv', 'json', 'text'], description: 'Artifact type. Default: markdown. Use html only for interactive output (dashboards, prototypes, charts). Use csv/tsv/json/text for data the user will download as a file.' },
         description: { type: 'string', description: 'Optional one-line description' },
         id: { type: 'string', description: 'Existing artifact ID to update. Omit to create new.' },
@@ -68,7 +107,8 @@ export const artifactSaveTool: ToolEntry<ArtifactSaveInput> = {
     },
   },
   detailedGuidance:
-    'markdown renders fast and costs far fewer tokens than hand-written HTML, and the user already gets a polished, shareable view — prefer it for anything prose-shaped. Never wrap raw CSV/TSV/JSON in a markdown or html artifact; emit it as the matching data type so it downloads as a file. When you DO use html (incl. slide decks): make it mobile-ready — fluid %/max-width, never a fixed page-px width — and light unless the user asked for dark. Never embed Web Speech API, TTS, audio controls, or media players in html artifacts — the chat UI already provides audio output.',
+    'markdown renders fast and costs far fewer tokens than hand-written HTML, and the user already gets a polished, shareable view — prefer it for anything prose-shaped. Never wrap raw CSV/TSV/JSON in a markdown or html artifact; emit it as the matching data type so it downloads as a file. When you DO use html (incl. slide decks): make it mobile-ready — fluid %/max-width, never a fixed page-px width — and light unless the user asked for dark. Never embed Web Speech API, TTS, audio controls, or media players in html artifacts — the chat UI already provides audio output. ' +
+    'Images from other web addresses do not load in an html artifact — not in the chat, the gallery or a downloaded copy. Draw them as inline SVG, embed them as a data: URL, or leave them out; if the user asked for a specific image such as their logo, tell them in your reply that it cannot be shown from its web address.',
   handler: async (input: ArtifactSaveInput, agent: IAgent): Promise<string> => {
     const store = agent.toolContext.artifactStore;
     if (!store) return 'Artifact store not available.';
@@ -77,11 +117,11 @@ export const artifactSaveTool: ToolEntry<ArtifactSaveInput> = {
     // placeholder would overwrite the real document.
     if (containsEvictionMarker(input.content)) {
       throw new Error(
-        'artifact_save refused: `content` contains the engine\'s placeholder for a saved document ' +
+        'artifact_save refused: `content` contains the engine\'s placeholder ' +
         '("[evicted after successful save …]", "[The body of this document was removed …]" or ' +
-        '"[The content of this call was the engine\'s placeholder …]"). The ' +
-        'engine puts it in your context where a document it already saved used to be — it is ' +
-        'not a document. Nothing was saved, and any existing artifact is unchanged. To change an ' +
+        '"[The content of this call was the engine\'s placeholder …]"). The engine leaves it in ' +
+        'your context in place of text it took out of an earlier call; a copy of it is not a ' +
+        'document. Nothing was saved, and any existing artifact is unchanged. To change an ' +
         'artifact, read_file its path and apply edit_file. To create one, write the full document ' +
         'into `content`. If read_file returns this placeholder too, the file itself holds it: ' +
         'artifact_history lists earlier versions, or write the document anew.',
@@ -114,7 +154,14 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
         // or for a spawn_agent child or a workflow step the chat it runs for. The store keeps it on
         // later saves: an edit from another chat does not move where the artifact came from.
         ...(threadId ? { threadId } : {}),
-      }), ifReturned);
+      }, stampWriterOf(agent)), ifReturned);
+      // A run with no chat names its own set of link targets instead (`AllowedTargets.runId`). Which
+      // run saved this version is noted in run history; any other save clears the note for its
+      // version. Best-effort: the save already holds, and a version with no note shows every
+      // address as text.
+      try {
+        agent.toolContext.runHistory?.recordArtifactRun(artifact.id, artifact.version, !threadId ? agent.allowedTargets?.runId : undefined, input.content);
+      } catch { /* the version shows no run's links */ }
       // Only an id the store chose: one passed in is the model's.
       if (!input.id && !artifact.overwrite) w.created('save', artifact.id);
 
@@ -122,12 +169,15 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       // new artifact, and the model must not report it as an update (ux U-138). The first line
       // ends in "(id: …, vN)." and starts as isSuccessfulSaveResult expects: the chat reads the
       // id from that line end, and the eviction its start.
-      const path = store.pathFor(artifact.id);
+      // Unless a file already stood under that id: the store kept it as a version and replaced
+      // it, and that is reported as the update it is.
+      // A stamped report lies where no file tool reads: no path is named for it, nor for its versions.
+      const stamped = artifact.stamped === true;
       const lines = artifact.overwrite
         ? [`Updated artifact "${artifact.title}" (id: ${artifact.id}, v${artifact.version}).`]
         : [`Created a new artifact "${artifact.title}" (id: ${artifact.id}, v${artifact.version}).`];
       if (!artifact.overwrite && input.id) lines.push(`No artifact with id ${input.id} existed, so this is a new one.`);
-      lines.push(`File: ${path}`);
+      if (!stamped) lines.push(`File: ${store.pathFor(artifact.id)}`);
 
       // Make an overwrite VISIBLE (it replaced existing content) and recoverable,
       // instead of silently clobbering a good version (2026-06-04).
@@ -139,21 +189,23 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
           : '';
         lines.push(
           `Replaced v${ow.previousVersion}: ${kb(ow.previousBytes)} → ${kb(ow.newBytes)}${pct}.` +
-          (ow.backupPath ? ` Previous version backed up to ${ow.backupPath} — read_file it to recover.` : ''),
+          (ow.backupPath && !stamped ? ` Previous version backed up to ${ow.backupPath} — read_file it to recover.` : ''),
         );
         if (ow.significant) {
           lines.push(
             `⚠ Large rewrite — the new content is less than half the previous size. ` +
             `If you meant to make a targeted change rather than replace the whole document, ` +
-            `recover from the backup above and apply a find/replace edit instead.`,
+            (stamped
+              ? `go back with artifact_restore to v${ow.previousVersion} and save the change again.`
+              : `recover from the backup above and apply a find/replace edit instead.`),
           );
         }
       }
 
-      lines.push(
-        `To revise it, read_file this path and apply a targeted edit (find/replace) instead of ` +
-        `re-sending the whole document — the gallery picks up the change automatically.`,
-      );
+      lines.push(stamped
+        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document. It has no file path, because it holds data read through a store connection. The owner of this lynox can open it in the gallery like any other report. It is deleted when that store connection is removed.`
+        : `To revise it, read_file this path and apply a targeted edit (find/replace) instead of ` +
+          `re-sending the whole document — the gallery picks up the change automatically.`);
       return lines.join('\n');
     });
 }
@@ -171,15 +223,16 @@ export const artifactListTool: ToolEntry<ArtifactListInput> = {
     const store = agent.toolContext.artifactStore;
     if (!store) return 'Artifact store not available.';
 
-    const artifacts = store.list();
+    const artifacts = store.list(stampWriterOf(agent));
     if (artifacts.length === 0) return 'No saved artifacts.';
 
     // Include the on-disk path so a revise/read doesn't guess it wrong — the
     // agent burned two failed read_file calls + a `find` guessing the path in
-    // the lynox Marktanalyse thread (2026-06-04).
+    // the lynox Marktanalyse thread (2026-06-04). A stamped report has no path a file tool reads.
     return artifacts.map(a =>
       `[${a.type}] ${a.id} "${a.title}" (v${a.version}, updated ${a.updatedAt.slice(0, 10)})` +
-      `${a.description ? ` — ${a.description}` : ''}\n  path: ${store.pathFor(a.id)}`
+      `${a.description ? ` — ${a.description}` : ''}\n  ` +
+      (a.stamped === true ? 'holds data read through a store connection: no file path; revise it with artifact_save' : `path: ${store.pathFor(a.id)}`)
     ).join('\n');
   },
 };
@@ -202,10 +255,19 @@ export const artifactDeleteTool: ToolEntry<ArtifactDeleteInput> = {
     const store = agent.toolContext.artifactStore;
     if (!store) return 'Artifact store not available.';
 
-    return withInstanceWrite(agent, { site: 'artifact_delete#delete', kind: 'delete', store: 'artifacts', target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined]], main: ['delete'] }, (w) => {
-      const deleted = w.run('delete', () => store.delete(input.id), ifTrue);
-      return deleted ? `Deleted artifact ${input.id}.` : `Artifact ${input.id} not found.`;
-    });
+    let deleted: boolean;
+    try {
+      deleted = withInstanceWrite(agent, { site: 'artifact_delete#delete', kind: 'delete', store: 'artifacts', target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined]], main: ['delete'] }, (w) =>
+        w.run('delete', () => store.delete(input.id, stampWriterOf(agent)), ifTrue));
+    } catch (err) {
+      if (err instanceof StampedReadRefused || err instanceof StampedWriteRefused) return err.message;
+      throw err;
+    }
+    // The notes of which run saved which version go with the artifact.
+    if (deleted) {
+      try { agent.toolContext.runHistory?.forgetArtifactRuns(input.id); } catch { /* a leftover note binds only the text its run saved */ }
+    }
+    return deleted ? `Deleted artifact ${input.id}.` : `Artifact ${input.id} not found.`;
   },
 };
 
@@ -233,9 +295,17 @@ export const artifactHistoryTool: ToolEntry<ArtifactHistoryInput> = {
   handler: async (input: ArtifactHistoryInput, agent: IAgent): Promise<string> => {
     const store = agent.toolContext.artifactStore;
     if (!store) return 'Artifact store not available.';
-    const current = store.get(input.id);
-    if (!current) return `Artifact ${input.id} not found.`;
-    const hist = store.history(input.id);
+    const reader = stampWriterOf(agent);
+    let current: ReturnType<typeof store.get>;
+    let hist: ReturnType<typeof store.history>;
+    try {
+      current = store.get(input.id, reader);
+      if (!current) return `Artifact ${input.id} not found.`;
+      hist = store.history(input.id, reader);
+    } catch (err) {
+      if (err instanceof StampedReadRefused) return err.message;
+      throw err;
+    }
     if (hist.length === 0) {
       return `Artifact "${current.title}" is at v${current.version} with no earlier versions stored yet.`;
     }
@@ -272,20 +342,27 @@ export const artifactRestoreTool: ToolEntry<ArtifactRestoreInput> = {
         site: 'artifact_restore#change', kind: 'change', store: 'artifacts',
         target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined], ['version', Number.isInteger(input.version) ? input.version : undefined]],
         main: ['restore'],
-      }, (w) => w.run('restore', () => store.restore(input.id, input.version), ifNonNull));
+      }, (w) => w.run('restore', () => store.restore(input.id, input.version, stampWriterOf(agent)), ifNonNull));
     } catch (err) {
       if (err instanceof ArtifactFileRefusedError) {
-        throw new Error(restoreRefusal(err, input.id, input.version, store.versionPathFor(input.id, input.version)), { cause: err });
+        const message = store.stampOf(input.id) === null
+          ? restoreRefusal(err, input.id, input.version, store.versionPathFor(input.id, input.version))
+          : stampedRestoreRefusal(err, input.version, stampedTitle(store, input.id));
+        throw new Error(message, { cause: err });
       }
       if (err instanceof ArtifactVersionRefusedError) {
         return `v${String(input.version)} of artifact ${input.id} is a link or has more than one name, so it was not read; nothing was restored, and the artifact is unchanged. Use artifact_history to pick another version.`;
       }
       if (!(err instanceof ArtifactPlaceholderError)) throw err;
-      return `Could not restore — v${String(input.version)} of artifact ${input.id} holds only the engine's placeholder for a saved document, not a document. Nothing was restored, and the artifact is unchanged. Use artifact_history to pick another version.`;
+      return `Could not restore — v${String(input.version)} of artifact ${input.id} holds only the engine's placeholder, not a document. Nothing was restored, and the artifact is unchanged. Use artifact_history to pick another version.`;
     }
     if (!restored) {
       return `Could not restore — artifact ${input.id} or version ${String(input.version)} not found. Use artifact_history to see available versions.`;
     }
+    // The restored text is a new version no run saved: clear any note for that version number.
+    try {
+      agent.toolContext.runHistory?.recordArtifactRun(restored.id, restored.version, undefined, restored.content);
+    } catch { /* the hash still binds an old note to the text that run saved */ }
     return (
       `Restored "${restored.title}" to the content of v${input.version} ` +
       `(now saved as v${restored.version}, id: ${restored.id}). The previous content is kept in history, so this is reversible.`

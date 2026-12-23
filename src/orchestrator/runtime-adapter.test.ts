@@ -905,7 +905,7 @@ describe('spawnInline + parentPrompt propagation', () => {
     await spawnViaAgent({ id: 'a', agent: 'a', runtime: 'agent' }, named, {}, mockConfig, undefined, 'run-1', 'autonomous', { approvalFiling });
     expect(last()['approvalFiling']).toBe(approvalFiling);
 
-    const promptUser = vi.fn(async () => 'Allow');
+    const promptUser = vi.fn(async () => 'allow');
     await spawnInline({ id: 's', agent: 's', runtime: 'inline', task: 't' }, {}, mockConfig, mockParentTools, undefined, undefined, { parentPromptUser: promptUser });
     expect(last()['approvalFiling']).toBeUndefined();
     await spawnViaAgent({ id: 'a', agent: 'a', runtime: 'agent' }, named, {}, mockConfig, undefined, 'run-1', undefined, { parentPromptUser: promptUser });
@@ -2067,6 +2067,65 @@ describe('RunTaint — cross-step untrusted inheritance', () => {
     await runInline(taint);
     expect(lastInstance().restoreConversationTaint).toHaveBeenCalled();
     expect(lastInstance().noteUntrustedData).not.toHaveBeenCalled();
+  });
+
+  it('a step reads the calling conversation\'s owner-known targets and its record of outside reads, by reference', async () => {
+    const reader = { known: () => 'foreign' as const };
+    const latch = { isSet: () => false, set: () => {} };
+    const onOriginRefused = (): void => {};
+    const taint = newRunTaint({ ownerKnown: reader, conversationLatch: latch, noticeLanguage: 'de', runLanguage: 'en', onOriginRefused } as unknown as Parameters<typeof newRunTaint>[0]);
+    await runInline(taint);
+    const config = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    expect(config['ownerKnown']).toBe(reader);
+    expect(config['conversationLatch']).toBe(latch);
+    expect(config['noticeLanguage']).toBe('de');
+    // Its questions to a person follow the page language of the run that started the workflow.
+    expect(config['runLanguage']).toBe('en');
+    // A step's refusal is reported to the run that started the workflow.
+    expect(config['onOriginRefused']).toBe(onOriginRefused);
+  });
+
+  it('a step shares the calling conversation\'s record of what its searches listed', async () => {
+    const searches = { has: () => false };
+    await runInline(newRunTaint({ searchResultAddresses: searches } as unknown as Parameters<typeof newRunTaint>[0]));
+    const config = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    expect(config['searchResultAddresses']).toBe(searches);
+    await runInline(newRunTaint());
+    const bare = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    expect(bare['searchResultAddresses']).toBeUndefined();
+  });
+
+  it('a step shares the calling conversation\'s record of the files its create calls made', async () => {
+    const created = { has: () => false, note: () => {} };
+    const taint = newRunTaint({ createdDocuments: created } as unknown as Parameters<typeof newRunTaint>[0]);
+    expect(taint.createdDocuments).toBe(created);
+    await runInline(taint);
+    const config = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    expect(config['createdDocuments']).toBe(created);
+    await runInline(newRunTaint());
+    const bare = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    expect(bare['createdDocuments']).toBeUndefined();
+  });
+
+  it('a step shares both of the calling conversation\'s records at once: created files and allowed link targets', async () => {
+    const created = { has: () => false, note: () => {} };
+    const targets = { noteListed: () => {}, noteRead: () => {}, entries: () => [] };
+    const taint = newRunTaint({ createdDocuments: created, allowedTargets: targets } as unknown as Parameters<typeof newRunTaint>[0]);
+    expect(taint.createdDocuments).toBe(created);
+    expect(taint.allowedTargets).toBe(targets);
+    await runInline(taint);
+    const config = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    expect(config['createdDocuments']).toBe(created);
+    expect(config['allowedTargets']).toBe(targets);
+    await runInline(newRunTaint());
+    const bare = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    expect(bare['allowedTargets']).toBeUndefined();
+  });
+
+  it('CONTROL: a run with no calling conversation hands its steps no owner-known targets', async () => {
+    await runInline(newRunTaint());
+    const config = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    expect(config['ownerKnown']).toBeUndefined();
   });
 
   it('a clean accumulator leaves the step clean', async () => {

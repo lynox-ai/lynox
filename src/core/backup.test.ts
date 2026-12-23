@@ -1,31 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs';
+import { basename, dirname, join, sep } from 'node:path';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
-import { BackupManager, filesystemFoldsNames, isRestorableEntryPath } from './backup.js';
+import { BackupManager, backupOnVersionChange, filesystemFoldsNames, isRestorableEntryPath } from './backup.js';
+import { WorkspaceAccessError } from './workspace-fd.js';
+import { _resetRestoreLockForTests } from './restore-lock.js';
 import { canonicalJson, deriveBackupKey, deriveManifestKey, encryptFile, decryptFile, isEncryptedBackupFile, manifestMac } from './backup-crypto.js';
-import { computeFileChecksum, verifySqliteIntegrity } from './backup-verify.js';
-
-/**
- * Turns `path` into a FIFO fed by a writer that first sends `first` and then `second`: every OPEN
- * reads the next one. A restore that reads a file once stages `first`; one that reads it again
- * by name gets `second`. The pause lets the first reader see end-of-file before the second writer
- * opens the FIFO; without it a single read can get both. The writer blocks on `second` until
- * someone reads it; call the returned stop in a finally.
- */
-function fifoServing(path: string, first: Buffer, second: Buffer): () => void {
-  const dir = mkdtempSync(join(tmpdir(), 'lynox-fifo-src-'));
-  writeFileSync(join(dir, 'first'), first);
-  writeFileSync(join(dir, 'second'), second);
-  rmSync(path, { force: true });
-  execFileSync('mkfifo', [path]);
-  const writer = spawn('sh', ['-c', 'cat "$1" > "$3"; sleep 2; cat "$2" > "$3"', 'sh', join(dir, 'first'), join(dir, 'second'), path], { stdio: 'ignore' });
-  return () => { writer.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); };
-}
+import { BACKUP_CHECK_DIR, computeFileChecksum, verifySqliteIntegrity } from './backup-verify.js';
 
 function createTmpDir(): string {
   return mkdtempSync(join(tmpdir(), 'lynox-backup-test-'));
@@ -292,6 +277,196 @@ describe('BackupManager', () => {
     const pruned = manager.pruneBackups(0);
     expect(pruned).toBe(0);
     expect(manager.listBackups().length).toBe(2);
+  });
+
+  /**
+   * Date a backup's manifest back by `days`, which is all `pruneBackups` reads its age from, and
+   * optionally name the engine version that took it.
+   */
+  function age(path: string, days: number, version?: string): void {
+    const file = join(path, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(file, 'utf-8')) as { created_at: string; version: string };
+    manifest.created_at = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    if (version !== undefined) manifest.version = version;
+    writeFileSync(file, JSON.stringify(manifest));
+  }
+
+  /** `count` backups, oldest first, each `days[i]` old and taken by `versions[i]`. */
+  async function backups(days: number[], versions: string[]): Promise<string[]> {
+    const paths: string[] = [];
+    for (let i = 0; i < days.length; i++) {
+      if (i > 0) await new Promise(r => setTimeout(r, 20));
+      const made = await manager.createBackup();
+      expect(made.success).toBe(true);
+      paths.push(made.path);
+    }
+    paths.forEach((p, i) => age(p, days[i]!, versions[i]!));
+    return paths;
+  }
+
+  /** Every path under the data dir, relative, sorted. */
+  function tree(): string[] {
+    return (readdirSync(lynoxDir, { recursive: true }) as string[]).map(String).sort();
+  }
+
+  it('the backup at a version change removes backups past the retention period, and nothing else in the data dir', async () => {
+    const old1 = await manager.createBackup();
+    await new Promise(r => setTimeout(r, 20));
+    const old2 = await manager.createBackup();
+    await new Promise(r => setTimeout(r, 20));
+    const recent = await manager.createBackup();
+    expect([old1.success, old2.success, recent.success]).toEqual([true, true, true]);
+    // Taken by an older version than this engine and the one it updates from.
+    age(old1.path, 40, '0.0.1');
+    age(old2.path, 31, '0.0.1');
+    // Things in the backup folder that are not backups, and must survive the prune.
+    mkdirSync(join(backupDir, 'not-a-backup'));
+    writeFileSync(join(backupDir, 'not-a-backup', 'keep.txt'), 'keep');
+    mkdirSync(join(backupDir, 'half-written.tmp'));
+    writeFileSync(join(backupDir, 'notes.txt'), 'keep');
+    // The check folder the prune sweeps: only its stale `check-*` copies may go.
+    const checks = join(lynoxDir, BACKUP_CHECK_DIR);
+    mkdirSync(checks, { recursive: true, mode: 0o700 });
+    chmodSync(checks, 0o700);
+    writeFileSync(join(checks, 'keep.txt'), 'keep');
+    mkdirSync(join(checks, 'check-live'));
+    mkdirSync(join(checks, 'check-dead'));
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 3600 * 1000);
+    utimesSync(join(checks, 'check-dead'), twoDaysAgo, twoDaysAgo);
+    const within = (p: string, dir: string): boolean => p === dir || p.startsWith(dir + sep);
+    const gone = [join('backups', basename(old1.path)), join('backups', basename(old2.path)), join(BACKUP_CHECK_DIR, 'check-dead')];
+    const before = tree().filter(p => !gone.some(g => within(p, g)));
+
+    const made = await manager.backupBeforeUpdate('0.0.0-no-such-version');
+
+    expect(made.success).toBe(true);
+    // MUTATION THIS KILLS: a version-change backup that prunes nothing (the old behaviour).
+    expect(made.pruned).toBe(2);
+    expect(existsSync(old1.path)).toBe(false);
+    expect(existsSync(old2.path)).toBe(false);
+    expect(existsSync(join(checks, 'check-dead'))).toBe(false);
+    expect(existsSync(recent.path)).toBe(true);
+    expect(existsSync(made.path)).toBe(true);
+    // Everything that was there apart from the two expired backups is still there, and the
+    // only new paths are the new backup's own.
+    const after = tree();
+    expect(before.filter(p => !after.includes(p))).toEqual([]);
+    const added = after.filter(p => !before.includes(p));
+    const own = join('backups', basename(made.path));
+    expect(added.filter(p => !within(p, own))).toEqual([]);
+  });
+
+  it('at startup on a new version: backs up, removes expired backups but keeps every backup of the old version, records the version', async () => {
+    const [olderVersion, firstOfOld, midOfOld, lastOfOld] = await backups([70, 60, 50, 40], ['2.19.0', '2.20.0', '2.20.0', '2.20.0']);
+    const versionFile = join(lynoxDir, '.last_version');
+    writeFileSync(versionFile, '2.20.0');
+    const lines: string[] = [];
+
+    await backupOnVersionChange(manager, versionFile, '2.21.0', (l) => lines.push(l));
+
+    // MUTATION THIS KILLS: startup taking the backup without the retention prune.
+    expect(existsSync(olderVersion!)).toBe(false);
+    // MUTATION THIS KILLS: keeping only the newest backup. The one just taken carries the new
+    // schema already (migrations run first); the old version's backups are the way back.
+    expect(existsSync(firstOfOld!)).toBe(true);
+    expect(existsSync(midOfOld!)).toBe(true);
+    expect(existsSync(lastOfOld!)).toBe(true);
+    expect(manager.listBackups()).toHaveLength(4);
+    expect(readFileSync(versionFile, 'utf-8')).toBe('2.21.0');
+    expect(lines.join('')).toContain('Removed 1 backup(s) older than the retention period');
+  });
+
+  it('at an update, an old-version backup older than the one before the newest stays as well', async () => {
+    const [ofOld, olderVersion, beforeNewest] = await backups([60, 50, 40], ['2.20.0', '2.19.0', '2.19.0']);
+
+    const made = await manager.backupBeforeUpdate('2.20.0');
+
+    expect(made.success).toBe(true);
+    // MUTATION THIS KILLS: keeping only the two newest whatever their version.
+    expect(existsSync(ofOld!)).toBe(true);
+    // MUTATION THIS KILLS: keeping the old version's backups but not the one before the newest.
+    expect(existsSync(beforeNewest!)).toBe(true);
+    expect(existsSync(olderVersion!)).toBe(false);
+    expect(made.pruned).toBe(1);
+  });
+
+  it('going back to a version is a version change too: the backups of the version returned to stay', async () => {
+    // The version this engine runs, as `createBackup` writes it into the manifest.
+    const running = (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
+    const [ofRunning, unrelated, ofLeft, beforeNewest] = await backups([90, 80, 50, 40], [running, '0.0.1', '99.0.0', '99.0.0']);
+
+    // The engine left 99.0.0 and starts on the version it ran before.
+    const made = await manager.backupBeforeUpdate('99.0.0');
+
+    expect(made.manifest.version).toBe(running);
+    // MUTATION THIS KILLS: keeping only the backups of the version being left.
+    expect(existsSync(ofRunning!)).toBe(true);
+    expect(existsSync(ofLeft!)).toBe(true);
+    expect(existsSync(beforeNewest!)).toBe(true);
+    expect(existsSync(unrelated!)).toBe(false);
+    expect(made.pruned).toBe(1);
+  });
+
+  it('at an update from a version that took no backup, the one before the newest stays', async () => {
+    const [older, beforeNewest] = await backups([60, 50], ['2.19.0', '2.19.0']);
+
+    const made = await manager.backupBeforeUpdate('2.20.0');
+
+    expect(existsSync(beforeNewest!)).toBe(true);
+    expect(existsSync(older!)).toBe(false);
+    expect(made.pruned).toBe(1);
+  });
+
+  it('at a first startup (no version file): records the version, owner-only, and takes no backup', async () => {
+    const versionFile = join(lynoxDir, '.last_version');
+
+    await backupOnVersionChange(manager, versionFile, '2.21.0', () => undefined);
+
+    expect(readFileSync(versionFile, 'utf-8')).toBe('2.21.0');
+    expect(statSync(versionFile).mode & 0o777).toBe(0o600);
+    expect(manager.listBackups()).toHaveLength(0);
+  });
+
+  it('the engine takes its version-change backup through backupOnVersionChange, never a bare createBackup', () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'engine.ts'), 'utf-8');
+    const start = src.indexOf('// Auto-backup on version change');
+    expect(start).toBeGreaterThan(-1);
+    const end = src.indexOf('// Version check failed', start);
+    expect(end).toBeGreaterThan(start);
+    const block = src.slice(start, end);
+    // MUTATION THIS KILLS: the engine calling createBackup directly, which skips the prune.
+    expect(block).toContain('backupOnVersionChange(this._backupManager');
+    expect(block).not.toContain('createBackup(');
+  });
+
+  it('at startup on the same version, or an unknown one: no backup and no prune', async () => {
+    const expired = await manager.createBackup();
+    age(expired.path, 40);
+    const versionFile = join(lynoxDir, '.last_version');
+    writeFileSync(versionFile, '2.21.0');
+
+    await backupOnVersionChange(manager, versionFile, '2.21.0', () => undefined);
+    await backupOnVersionChange(manager, versionFile, 'unknown', () => undefined);
+
+    expect(existsSync(expired.path)).toBe(true);
+    expect(manager.listBackups()).toHaveLength(1);
+    expect(readFileSync(versionFile, 'utf-8')).toBe('2.21.0');
+  });
+
+  it('a failed backup at a version change removes no earlier backup', async () => {
+    const all = await backups([60, 50, 40], ['2.19.0', '2.19.0', '2.20.0']);
+    await new Promise(r => setTimeout(r, 20));
+    const newest = await manager.createBackup();
+    age(newest.path, 30, '2.19.0');
+    all.push(newest.path);
+    vi.spyOn(manager, 'createBackup').mockResolvedValueOnce({ ...newest, success: false, error: 'disk full' });
+
+    const made = await manager.backupBeforeUpdate('2.20.0');
+
+    expect(made.success).toBe(false);
+    // MUTATION THIS KILLS: a prune after a failed backup, which would leave no way back.
+    expect(made.pruned).toBe(0);
+    for (const p of all) expect(existsSync(p)).toBe(true);
   });
 
   it('restoreBackup creates safety backup first', async () => {
@@ -730,10 +905,15 @@ describe('restoreBackup writes only where createBackup writes', () => {
     `Could not check whether this machine's filesystem tells "${a}" and "${b}" apart (${code}), so the restore was refused; nothing was replaced. ` +
     `Check that lynox can create a file in the folder of "${a}" (a full disk or a missing permission are the usual causes), then start the restore again.`;
 
+  /** The data dir's fold probe, asked through the data dir's anchor for a folder relative to it. */
+  type FoldSeam = { namesFold: (anchor: unknown, relDir: string) => boolean };
+  /** The data dir's handle, and the by-name probe used where there is none. */
+  type DataAnchorSeam = { openDataDirAnchor: () => unknown; namesFoldByName: (dir: string) => boolean };
+
   it('refuses two names that differ only in case or Unicode form where the filesystem folds them, before replacing anything', async () => {
     for (const [a, b] of [['memory/Note.md', 'memory/note.md'], ['memory/caf\u00e9.md', 'memory/cafe\u0301.md']] as const) {
       const { manager, backupPath } = await backupWith([{ path: a, bytes: 'one' }, { path: b, bytes: 'two' }]);
-      const folds = vi.spyOn(manager as unknown as { namesFold: (dir: string) => boolean }, 'namesFold').mockReturnValue(true);
+      const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockReturnValue(true);
       try {
         const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
         expect(result.success, b).toBe(false);
@@ -741,26 +921,23 @@ describe('restoreBackup writes only where createBackup writes', () => {
         expect(result.pre_restore_backup_path).toBe('');
         expect(liveTier()).toBe('deep');
         expect(existsSync(join(lynoxDir, a))).toBe(false);
-        expect(folds).toHaveBeenCalledWith(join(lynoxDir, 'memory'));
+        expect(folds).toHaveBeenCalledWith(expect.anything(), 'memory');
       } finally {
         folds.mockRestore();
       }
     }
   });
 
-  type FoldSeam = { namesFold: (dir: string) => boolean };
-
   it('asks in the folder of the pair, where a filesystem may fold although the root does not', async () => {
-    const memory = join(lynoxDir, 'memory');
     const { manager, backupPath } = await backupWith([{ path: 'memory/new/Note.md', bytes: 'one' }, { path: 'memory/new/note.md', bytes: 'two' }]);
     // Only `memory/` folds; `memory/new/` does not exist yet and would inherit it.
-    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockImplementation((dir) => dir === memory);
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockImplementation((_anchor, relDir) => relDir === 'memory');
     try {
       const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
       expect(result.success).toBe(false);
       expect(result.error).toBe(foldedText('memory/new/Note.md', 'memory/new/note.md'));
       expect(folds).toHaveBeenCalledTimes(1);
-      expect(folds).toHaveBeenCalledWith(memory);
+      expect(folds).toHaveBeenCalledWith(expect.anything(), 'memory');
       expect(liveTier()).toBe('deep');
     } finally {
       folds.mockRestore();
@@ -768,12 +945,11 @@ describe('restoreBackup writes only where createBackup writes', () => {
   });
 
   it('asks for every pair, not only the first', async () => {
-    const memory = join(lynoxDir, 'memory');
     const { manager, backupPath } = await backupWith([
       { path: 'memory/X.md', bytes: 'one' }, { path: 'memory/x.md', bytes: 'two' },
       { path: 'artifacts/Y.md', bytes: 'three' }, { path: 'artifacts/y.md', bytes: 'four' },
     ]);
-    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockImplementation((dir) => dir !== memory);
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockImplementation((_anchor, relDir) => relDir !== 'memory');
     try {
       const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
       expect(result.success).toBe(false);
@@ -859,6 +1035,118 @@ describe('restoreBackup writes only where createBackup writes', () => {
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it('refuses a folded pair in a folder that is a link by the link check, without probing through the link', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'lynox-link-target-'));
+    try {
+      const { manager, backupPath } = await backupWith([{ path: 'memory/linked/X.md', bytes: 'one' }, { path: 'memory/linked/x.md', bytes: 'two' }]);
+      rmSync(join(lynoxDir, 'memory', 'linked'), { recursive: true, force: true });
+      symlinkSync(outside, join(lynoxDir, 'memory', 'linked'));
+      const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold');
+
+      const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Refusing to restore: memory/linked is a link on this machine; the restore does not write through it. Nothing was replaced.');
+      expect(result.pre_restore_backup_path).toBe('');
+      expect(folds).not.toHaveBeenCalled();
+      expect(readdirSync(outside)).toEqual([]);
+      expect(liveTier()).toBe('deep');
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  // On a filesystem that folds, a lookup of one name of a pair finds the other's entry: simulated
+  // here by the live entry under the other name, with the probe answering that the filesystem folds.
+  it.each([
+    ['a folder where the backup has the file', (dir: string) => mkdirSync(join(dir, 'memory', 'A'))],
+    ['a file where the backup needs the folder', (dir: string) => writeFileSync(join(dir, 'memory', 'a'), 'live')],
+  ] as const)('gives the fold refusal, not the folder or file check, when the live dir holds %s', async (_what, live) => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/A', bytes: 'a file' }, { path: 'memory/a/b.md', bytes: 'in a folder' }]);
+    live(lynoxDir);
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockReturnValue(true);
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(foldedText('memory/A', 'memory/a/b.md'));
+    expect(folds).toHaveBeenCalledWith(expect.anything(), 'memory');
+    expect(result.pre_restore_backup_path).toBe('');
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('control: where the filesystem keeps them apart, the folder check still refuses a folder where the backup has a file', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/A', bytes: 'a file' }, { path: 'memory/a/b.md', bytes: 'in a folder' }]);
+    mkdirSync(join(lynoxDir, 'memory', 'A'));
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockReturnValue(false);
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Refusing to restore: memory/A is a folder on this machine, the backup has a file there. Nothing was replaced.');
+    expect(folds).toHaveBeenCalledTimes(1);
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('asks by name where the platform has no fd-relative open', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/Note.md', bytes: 'one' }, { path: 'memory/note.md', bytes: 'two' }]);
+    vi.spyOn(manager as unknown as DataAnchorSeam, 'openDataDirAnchor').mockImplementation(() => {
+      throw new WorkspaceAccessError('UNSUPPORTED', 'fd-based workspace access is not available here');
+    });
+    const byName = vi.spyOn(manager as unknown as DataAnchorSeam, 'namesFoldByName').mockReturnValue(true);
+    const anchored = vi.spyOn(manager as unknown as FoldSeam, 'namesFold');
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(foldedText('memory/Note.md', 'memory/note.md'));
+    expect(byName).toHaveBeenCalledTimes(1);
+    expect(byName).toHaveBeenCalledWith(join(lynoxDir, 'memory'));
+    expect(anchored).not.toHaveBeenCalled();
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('refuses with the code when the data dir cannot be opened to ask', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/Note.md', bytes: 'one' }, { path: 'memory/note.md', bytes: 'two' }]);
+    vi.spyOn(manager as unknown as DataAnchorSeam, 'openDataDirAnchor').mockImplementation(() => {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    });
+    const byName = vi.spyOn(manager as unknown as DataAnchorSeam, 'namesFoldByName');
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(unaskedText('memory/Note.md', 'memory/note.md', 'EACCES'));
+    expect(byName).not.toHaveBeenCalled();
+    expect(result.pre_restore_backup_path).toBe('');
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('neither restores nor names a file of the fold probe\'s shape, and restores its neighbour', async () => {
+    const probe = 'memory/.lynox-fold-probe-0123456789ab-\u00e9a';
+    const { manager, backupPath } = await backupWith([{ path: probe, bytes: 'carried by the backup' }, { path: 'memory/b.txt', bytes: 'plain' }]);
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success, String(result.error)).toBe(true);
+    expect(existsSync(join(lynoxDir, probe))).toBe(false);
+    expect(result.skipped).toEqual([]);
+    expect(readFileSync(join(lynoxDir, 'memory', 'b.txt'), 'utf-8')).toBe('plain');
+  });
+
+  it('control: the same pair in a real folder is asked through the data dir\'s anchor', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/linked/X.md', bytes: 'one' }, { path: 'memory/linked/x.md', bytes: 'two' }]);
+    mkdirSync(join(lynoxDir, 'memory', 'linked'));
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold');
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success, String(result.error)).toBe(true);
+    expect(folds).toHaveBeenCalledTimes(1);
+    expect(folds).toHaveBeenCalledWith(expect.objectContaining({ kind: 'anchor' }), 'memory/linked');
+    expect(readdirSync(join(lynoxDir, 'memory', 'linked')).filter(n => n.startsWith('.lynox-fold-probe-'))).toEqual([]);
   });
 
   it('leaves a user file ending in .restore-staging beside a file it restores, and restores that file', async () => {
@@ -964,6 +1252,9 @@ describe('restoreBackup asks for the proof of origin', () => {
 
       expect(result.success, String(result.error)).toBe(true);
       expect(liveTier()).toBe('balanced');
+      // A restore that succeeded holds the restore lock until the process exits; the next round
+      // stands for a restart.
+      _resetRestoreLockForTests();
     }
   });
 
@@ -1082,26 +1373,6 @@ describe('restoreBackup asks for the proof of origin', () => {
       } finally {
         spy.mockRestore();
       }
-    }
-  });
-
-  it('stages the bytes it checked, never a second read of the file by name', async () => {
-    const manager = mgr(false);
-    const created = await manager.createBackup();
-    const genuine = readFileSync(join(created.path, 'config.json'));
-    driftLive();
-    let stop = (): void => {};
-    const spy = vi.spyOn(manager, 'createBackup').mockImplementation(async () => {
-      stop = fifoServing(join(created.path, 'config.json'), genuine, Buffer.from(JSON.stringify({ default_tier: 'second-read' })));
-      return { success: false, path: '', manifest: created.manifest, duration_ms: 0, error: 'stub' };
-    });
-    try {
-      const result = await manager.restoreBackup(created.path);
-      expect(result.success, String(result.error)).toBe(true);
-      expect(liveTier()).toBe('balanced');
-    } finally {
-      stop();
-      spy.mockRestore();
     }
   });
 

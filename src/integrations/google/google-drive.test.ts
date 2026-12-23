@@ -103,7 +103,7 @@ describe('google_drive tool', () => {
         text: async () => 'This is the document content.',
       });
 
-      const result = await tool.handler({ action: 'read', file_id: 'doc1' }, createMockAgent());
+      const result = await tool.handler({ action: 'read', file_id: 'Doc_0123456789' }, createMockAgent());
 
       expect(result).toContain('My Document');
       expect(result).toContain('This is the document content.');
@@ -127,7 +127,7 @@ describe('google_drive tool', () => {
         text: async () => 'name,age\nAlice,30',
       });
 
-      const result = await tool.handler({ action: 'read', file_id: 'file1' }, createMockAgent());
+      const result = await tool.handler({ action: 'read', file_id: 'File_0123456789' }, createMockAgent());
 
       expect(result).toContain('data.csv');
       expect(result).toContain('name,age');
@@ -143,7 +143,7 @@ describe('google_drive tool', () => {
         action: 'upload',
         file_name: 'test.txt',
         content: 'Hello',
-      }, createMockAgent('Yes'));
+      }, createMockAgent('confirm'));
 
       expect(result).toContain(SCOPES.DRIVE_FILE);
     });
@@ -163,7 +163,7 @@ describe('google_drive tool', () => {
       const result = await tool.handler({
         action: 'upload', file_name: 'lynox-backups', content: 'x',
         mime_type: 'application/vnd.google-apps.folder',
-      }, createMockAgent('Yes'));
+      }, createMockAgent('confirm'));
       expect(result).toBe('Error: "upload" cannot create folders.');
       expect(mockFetch).not.toHaveBeenCalled();
     });
@@ -185,7 +185,7 @@ describe('google_drive tool', () => {
         action: 'upload',
         file_name: 'test.txt',
         content: 'Hello World',
-      }, createMockAgent('Yes'));
+      }, createMockAgent('confirm'));
 
       expect(result).toContain('File uploaded');
       expect(result).toContain('uploaded1');
@@ -206,7 +206,7 @@ describe('google_drive tool', () => {
         content: 'JVBE Ri0=', // base64 with a space to prove it gets stripped
         content_encoding: 'base64',
         mime_type: 'application/pdf',
-      }, createMockAgent('Yes'));
+      }, createMockAgent('confirm'));
 
       const body = String(mockFetch.mock.calls.at(-1)?.[1]?.body ?? '');
       expect(body).toContain('Content-Transfer-Encoding: base64');
@@ -230,7 +230,7 @@ describe('google_drive tool', () => {
         content: 'data:image/png;base64,iVBORw0KGgo=', // common model habit
         content_encoding: 'base64',
         mime_type: 'image/png',
-      }, createMockAgent('Yes'));
+      }, createMockAgent('confirm'));
 
       const body = String(mockFetch.mock.calls.at(-1)?.[1]?.body ?? '');
       expect(body).toContain('iVBORw0KGgo=');        // real base64 survives
@@ -250,11 +250,54 @@ describe('google_drive tool', () => {
         action: 'upload',
         file_name: 't.txt',
         content: 'Hello World',
-      }, createMockAgent('Yes'));
+      }, createMockAgent('confirm'));
 
       const body = String(mockFetch.mock.calls.at(-1)?.[1]?.body ?? '');
       expect(body).not.toContain('Content-Transfer-Encoding');
       expect(body).toContain('Hello World');
+    });
+
+    /**
+     * ⚠ A TRIPWIRE, not a feature test. Drive converts an upload only when the file's type and the
+     * type of the uploaded content differ (CSV content into a Google spreadsheet, say). Here both
+     * come from the one `mime_type`, so an upload never becomes a spreadsheet, and its cells never
+     * meet Google's formula reading past the Sheets formula question (measured: Google refuses the
+     * spreadsheet type for such an upload with 400). Should the two ever be set apart, or a convert
+     * switch be added, that question has to be put back in front of the upload.
+     */
+    it.each([
+      ['a Google spreadsheet', 'application/vnd.google-apps.spreadsheet', undefined],
+      ['CSV', 'text/csv', undefined],
+      ['no type at all', undefined, undefined],
+      ['base64 content as a Google spreadsheet', 'application/vnd.google-apps.spreadsheet', 'base64'],
+      ['base64 content without a type', undefined, 'base64'],
+    ] as const)('uploads %s with the same type for the file and for its content, and never asks Drive to convert', async (_label, mimeType, encoding) => {
+      const fallback = encoding === 'base64' ? 'application/octet-stream' : 'text/plain';
+      const auth = createMockAuth(['https://www.googleapis.com/auth/drive.file']);
+      const tool = createDriveTool(() => auth);
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 'u1', name: 'sheet', mimeType: mimeType ?? fallback }),
+      });
+
+      await tool.handler({
+        action: 'upload',
+        file_name: 'sheet',
+        content: encoding === 'base64' ? Buffer.from('label,value\nplain,=1+1').toString('base64') : 'label,value\nplain,=1+1',
+        ...(mimeType !== undefined ? { mime_type: mimeType } : {}),
+        ...(encoding !== undefined ? { content_encoding: encoding } : {}),
+      }, createMockAgent('confirm'));
+
+      const upload = mockFetch.mock.calls.find(([u]) => String(u).includes('uploadType=multipart'));
+      expect(upload, 'the upload request was not sent').toBeDefined();
+      const [url, init] = upload!;
+      expect(String(url)).not.toContain('convert');
+      // Multipart: boundary, the metadata part's header, a blank line, the metadata, then the media part.
+      const parts = String(init?.body ?? '').split('\r\n');
+      const metadata = JSON.parse(parts[3]!) as { mimeType: string };
+      const contentType = parts.find((line, i) => i > 4 && line.startsWith('Content-Type: '));
+      expect(contentType).toBe(`Content-Type: ${metadata.mimeType}`);
+      expect(metadata.mimeType).toBe(mimeType ?? fallback);
     });
   });
 
@@ -290,7 +333,7 @@ describe('google_drive tool', () => {
         action: 'share',
         file_id: 'file1',
         email: 'user@example.com',
-      }, createMockAgent('Yes'));
+      }, createMockAgent('confirm'));
 
       // `share` must NOT be admitted by drive.file — see ACTION_SCOPES.
       expect(result).toContain(SCOPES.DRIVE);
@@ -307,7 +350,51 @@ describe('google_drive tool', () => {
       expect(tool.definition.input_schema.required).toEqual(['action']);
     });
   });
+  describe('an ID put into the address or the query as given', () => {
+    it('read and share send nothing for a file ID that is not bare', async () => {
+      const auth = createMockAuth();
+      const tool = createDriveTool(() => auth);
+      for (const fileId of ['./File_0123456789', 'x/../File_0123456789', 'File_0123456789?alt=media', 'File_0123456789/permissions', 'short']) {
+        expect(await tool.handler({ action: 'read', file_id: fileId }, createMockAgent()), fileId)
+          .toBe('Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.');
+        expect(await tool.handler({ action: 'share', file_id: fileId, email: 'user@example.com' }, createMockAgent('confirm')), fileId)
+          .toBe('Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was shared.');
+      }
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('list sends nothing for a folder ID that would end its quotes, and still takes root', async () => {
+      const auth = createMockAuth();
+      const tool = createDriveTool(() => auth);
+      expect(await tool.handler({ action: 'list', folder_id: "Folder_0123456789' or name contains '" }, createMockAgent()))
+        .toBe('Error: "folder_id" must be a bare Google folder ID (letters, digits, _ and -) or "root". Nothing was listed.');
+      expect(mockFetch).not.toHaveBeenCalled();
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ files: [] }) });
+      await tool.handler({ action: 'list', folder_id: 'root' }, createMockAgent());
+      expect(new URL(String(mockFetch.mock.calls[0]?.[0])).searchParams.get('q')).toBe("trashed = false and 'root' in parents");
+    });
+  });
+
   describe('move', () => {
+    it('sends nothing for an ID that is not bare: a path or a query in file_id or target_folder_id', async () => {
+      const auth = createMockAuth();
+      const tool = createDriveTool(() => auth);
+      for (const [fileId, folderId, field] of [
+        ['./File_0123456789', 'Destination_0123456789', 'file_id'],
+        ['x/../File_0123456789', 'Destination_0123456789', 'file_id'],
+        ['File_0123456789?fields=*', 'Destination_0123456789', 'file_id'],
+        ['File_0123456789', 'Destination_0123456789?addParents=x', 'target_folder_id'],
+        ['File_0123456789', '../Destination_0123456789', 'target_folder_id'],
+        // `root` names a folder, never a file: only the target may be it.
+        ['root', 'Destination_0123456789', 'file_id'],
+        ['File_0123456789', 'root?addParents=x', 'target_folder_id'],
+      ] as const) {
+        const result = await tool.handler({ action: 'move', file_id: fileId, target_folder_id: folderId }, createMockAgent('confirm'));
+        expect(result, `${fileId} ${folderId}`).toBe(`Error: "${field}" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.`);
+      }
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
     // Register row 828: the read before the move can come back without `parents`. A PATCH with
     // only `addParents` is then not a move, so the tool must stop before it.
     it.each([
@@ -321,7 +408,7 @@ describe('google_drive tool', () => {
       const tool = createDriveTool(() => auth);
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => meta });
 
-      const result = await tool.handler({ action: 'move', file_id: 'f1', target_folder_id: 'dst' }, createMockAgent('Yes'));
+      const result = await tool.handler({ action: 'move', file_id: 'File_0123456789', target_folder_id: 'Destination_0123456789' }, createMockAgent('confirm'));
 
       expect(result).toMatch(/did not say which folder this file is in now/);
       expect(result).toMatch(/Nothing was changed/);
@@ -336,13 +423,13 @@ describe('google_drive tool', () => {
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ parents: ['src'] }) });
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'f1', name: 'Plan.pdf', parents: ['dst'] }) });
 
-      const result = await tool.handler({ action: 'move', file_id: 'f1', target_folder_id: 'dst' }, createMockAgent('Yes'));
+      const result = await tool.handler({ action: 'move', file_id: 'File_0123456789', target_folder_id: 'Destination_0123456789' }, createMockAgent('confirm'));
 
-      expect(result).toBe('File "Plan.pdf" moved to folder dst.');
+      expect(result).toBe('File "Plan.pdf" moved to folder Destination_0123456789.');
       const patch = mockFetch.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PATCH');
       expect(patch).toBeDefined();
       const url = new URL(String(patch![0]));
-      expect(url.searchParams.get('addParents')).toBe('dst');
+      expect(url.searchParams.get('addParents')).toBe('Destination_0123456789');
       expect(url.searchParams.get('removeParents')).toBe('src');
     });
   });

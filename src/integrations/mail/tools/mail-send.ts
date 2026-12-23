@@ -14,17 +14,26 @@ import type { MailContext } from '../context.js';
 import {
   buildSendPreview,
   parseAddressList,
+  recipientFieldTargets,
   sendMail,
   type SendCoreInput,
   type SendCoreOptions,
 } from '../send-core.js';
 import type { MailRegistry } from './registry.js';
+import { consentMeta, consentOptions, consentRefusal, decideConsent, type ConsentOutcome } from '../../../core/consent-ask.js';
 import type { MailAddress } from '../provider.js';
 import { reflowMailBody } from '../body-reflow.js';
-import { mailTargets } from '../../../core/send-target.js';
-import { currentCallFiling } from '../../../core/call-connection.js';
+import { currentCallOwnerKnownFor, currentCallFiling } from '../../../core/call-connection.js';
 import { NOT_MARKED_MESSAGE } from '../../../core/approval-filing.js';
+import { wrapUntrustedData } from '../../../core/data-boundary.js';
 import { approvalFollowup, type StoredAddress } from '../../../core/approval-store.js';
+import { isOwnerPrincipal } from '../../../core/request-principal.js';
+
+/** Who a follow-up reminds as a push, as a mandate's session tells the person it works for. */
+const FOLLOWUP_TO_OWNER_ONLY: Readonly<Record<'de' | 'en', string>> = Object.freeze({
+  en: 'Only the owner of this instance gets this follow-up as a push.',
+  de: 'Dieses Follow-up bekommt nur der Inhaber dieser Instanz als Push.',
+});
 
 interface MailSendToolInput {
   account?: string | undefined;
@@ -52,9 +61,7 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
   return {
     outwardWrite: () => 'send',
     // Every recipient, parsed as the handler parses them for the send.
-    sendTargets: (input) => mailTargets(
-      [input.to, input.cc, input.bcc].flatMap((field) => parseAddressList(field).map((a) => a.address)),
-    ),
+    sendTargets: (input) => recipientFieldTargets([input.to, input.cc, input.bcc], undefined, true),
     definition: {
       name: 'mail_send',
       description:
@@ -109,12 +116,17 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
         return 'mail_send error: sending requires interactive user confirmation, which is not available in this mode.';
       }
       const promptUser = agent.promptUser;
+      // What the confirmation decided, so a refusal can say whether the answer was understood.
+      let consent: ConsentOutcome = 'dismissed';
 
       const to = parseAddressList(input.to);
       const cc = parseAddressList(input.cc);
       const bcc = parseAddressList(input.bcc);
 
       const coreInput: SendCoreInput = { to, cc, bcc, subject: input.subject, body: input.body };
+      // Whether the mail was filed with a follow-up the send will register: a queue's refusal files
+      // neither, and the queue stores no follow-up the send would skip (`approvalFollowup`).
+      let filed = false;
       if (input.account !== undefined) coreInput.account = input.account;
 
       const opts: SendCoreOptions = {
@@ -125,7 +137,8 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
             // show, the body as it will go out (`commitSend` reflows after this hook).
             const stored = (list: ReadonlyArray<MailAddress>): StoredAddress[] =>
               list.map(a => (a.name !== undefined ? { name: a.name, address: a.address } : { address: a.address }));
-            const filed = agent.fileApproval({
+            const followup = approvalFollowup(input.track_followup);
+            const outcome = agent.fileApproval({
               kind: 'mail_send',
               payload: {
                 accountId: sendCtx.provider.accountId,
@@ -135,19 +148,32 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
                 bcc: stored(sendCtx.bcc),
                 subject: sendCtx.subject,
                 bodyText: reflowMailBody(sendCtx.body),
-                trackFollowup: approvalFollowup(input.track_followup),
+                trackFollowup: followup,
               },
             });
-            return { queued: filed.message };
+            filed = outcome.ok && followup !== null;
+            return { queued: outcome.message };
           }
           if (!promptUser) return false;
-          const preview = buildSendPreview(sendCtx);
-          const answer = await promptUser(preview, ['Yes', 'No']);
-          return isApproval(answer);
+          const preview = buildSendPreview(sendCtx, agent.dialogLanguage ?? 'en');
+          // Only the `send` key sends; a label, a typed "ja" or any other text does not.
+          consent = decideConsent('send', await promptUser(preview, consentOptions('send'), consentMeta('send')));
+          return consent === 'send';
         },
       };
       if (input.track_followup) opts.trackFollowup = input.track_followup;
+      // Logged as sent to owner-named recipients only when the dispatcher found every one of them
+      // owner-known before any question (`currentCallOwnerKnownFor`); a yes to its question is not that.
+      opts.originOwnerKnown = currentCallOwnerKnownFor([...to, ...cc, ...bcc].map((a) => a.address));
 
+      // A follow-up a mandate's session asked for reminds the owner's devices alone: the session
+      // tells the person it works for, who would otherwise wait for it. The sentence is for that
+      // person, so it is in the language of the page they read (`dialogLanguage`: the run's page
+      // language, else the instance's), even though the model passes it on.
+      // Read before the send: nothing after it may throw.
+      const followupToOwnerOnly = input.track_followup && !isOwnerPrincipal(agent.principal)
+        ? `\nTell the person in this chat: ${FOLLOWUP_TO_OWNER_ONLY[agent.dialogLanguage ?? 'en']}`
+        : '';
       const result = await sendMail(registry, coreInput, opts, ctx);
 
       if (!result.ok) {
@@ -172,28 +198,24 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
           case 'queued':
             // Filed for the owner's approval, or refused by the queue: the text says which,
             // and that nothing was sent.
-            return result.message;
+            return `${result.message}${filed ? followupToOwnerOnly : ''}`;
           case 'cancelled':
             // beforeSend returned false — user clicked No (or the answer
             // wasn't a positive token). Mass-send vs single-send is implicit
             // in the preview already.
-            return 'mail_send cancelled by user.';
+            return consentRefusal(consent, 'mail_send cancelled by user.');
           case 'provider_error':
-            return `mail_send error (${result.message})`;
+            // The provider's or the mail server's own text: marked, since the server (or a relay)
+            // chose it. The sentence says only that sending failed: on one path nothing was sent yet.
+            return `mail_send error: the mail could not be sent. The error text:\n${wrapUntrustedData(result.message, 'mail_send')}`;
         }
       }
 
       const followupNote = result.followupId
-        ? `\nFollow-up registered: ${result.followupId}`
+        ? `\nFollow-up registered: ${result.followupId}${followupToOwnerOnly}`
         : (input.track_followup ? '\n(follow-up registration failed — send itself succeeded)' : '');
 
       return `Email sent.\nMessage-ID: ${result.result.messageId}\nAccepted: ${result.result.accepted.join(', ') || '(none)'}${result.result.rejected.length > 0 ? `\nRejected: ${result.result.rejected.join(', ')}` : ''}${followupNote}`;
     },
   };
-}
-
-/** Accept yes/ja/ok/1/y as approval — anything else is denial. */
-function isApproval(answer: string): boolean {
-  const a = answer.toLowerCase().trim();
-  return ['yes', 'ja', 'ok', 'y', 'j', '1', 'sure', 'send', 'senden'].includes(a);
 }

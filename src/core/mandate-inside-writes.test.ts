@@ -307,7 +307,7 @@ const planFor = (over: Partial<PlannedPipeline> = {}): PlannedPipeline => ({
 
 const workflowHistory = (over: Record<string, unknown> = {}): object => ({
   insertPlannedPipeline: vi.fn(), insertProcess: vi.fn(),
-  getPlannedPipeline: vi.fn(() => undefined), getTriggersByPipelineId: vi.fn(() => []),
+  workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: vi.fn(() => undefined), getTriggersByPipelineId: vi.fn(() => []),
   getAvgStepCostByModelTier: vi.fn(() => ({})), getRun: vi.fn(() => ({ id: 'run-1', session_id: 'thread-1' })),
   getSessionToolCalls: vi.fn(() => [
     { id: 'tc0', run_id: 'run-0', tool_name: 'http_request', input_json: '{}', output_json: '', duration_ms: 1, sequence_order: 0 },
@@ -360,7 +360,7 @@ function apiStoreOnDb(seed: ApiProfile | null): { store: InstanceType<typeof Api
   }
   return { store, engine };
 }
-const API_READS = ['get', 'storedProfile', 'knownProfiles', 'saveRefusal', 'deleteRefusal', 'engineLessRefusal', 'unreadableSourceOf', 'unreadableClearedByHand', 'trailIdOf', 'newTrailId',
+const API_READS = ['get', 'storedProfile', 'knownProfiles', 'saveRefusal', 'deleteRefusal', 'deleteBlock', 'engineLessRefusal', 'unreadableSourceOf', 'unreadableClearedByHand', 'trailIdOf', 'newTrailId',
   'getProfiles', 'getAll', 'list', 'heldBackProfiles', 'hostOwners', 'profileForHost', 'isHeldBack', 'waitingConnections', 'heldBack'] as const;
 
 // ── the fixtures: one per site and branch ───────────────────────────────────
@@ -370,11 +370,11 @@ const FIXTURES: Fixture[] = [
   { site: 'remember#create', branch: 'create', created: true, row: { verb: 'create', target: 'knowledge' }, tool: rememberTool as ToolEntry, input: { text: 'ACME renews in March', subject: 'ACME' },
     build: () => ({ ctx: { knowledgeStore: { obj: { write: vi.fn(() => ({ status: 'active', id: 'abcd1234-0000-4000-8000-000000000001' })) }, reads: [] } }, spy: 'ctx.knowledgeStore.write' }) },
   { site: 'memory_block_edit#change', branch: 'append', row: { verb: 'change', target: 'memory_block block=playbook' }, tool: memoryBlockEditTool as ToolEntry, input: { block: 'playbook', mode: 'append', new_text: 'Always cc finance.' },
-    build: () => ({ ctx: { knowledgeStore: { obj: { editBlock: vi.fn() }, reads: [] } }, promptUser: async () => 'Apply', spy: 'ctx.knowledgeStore.editBlock' }) },
+    build: () => ({ ctx: { knowledgeStore: { obj: { editBlock: vi.fn() }, reads: [] } }, promptUser: async () => 'apply', spy: 'ctx.knowledgeStore.editBlock' }) },
   { site: 'memory_retire#change', branch: 'retire', row: { verb: 'change', target: 'knowledge entry=abcd1234-0000' }, tool: memoryRetireTool as ToolEntry, input: { id: 'abcd1234' },
     build: () => ({
       ctx: { knowledgeStore: { obj: { findActiveByIdPrefix: vi.fn(() => ({ id: 'abcd1234-0000', sourceType: 'agent_inferred', text: 'old fact' })), retireEntry: vi.fn() }, reads: ['findActiveByIdPrefix'] } },
-      promptUser: async () => 'Retire', spy: 'ctx.knowledgeStore.retireEntry',
+      promptUser: async () => 'retire', spy: 'ctx.knowledgeStore.retireEntry',
     }) },
   { site: 'memory_store#create', branch: 'scoped', row: { verb: 'create', target: 'memory ns=knowledge scope=context' }, tool: memoryStoreTool as ToolEntry, input: { namespace: 'knowledge', content: 'x', scope: 'context:proj1' },
     build: () => ({ memory: { obj: memoryMock({}), reads: [] }, activeScopes: [{ type: 'context', id: 'proj1' }], spy: 'memory.appendScoped' }) },
@@ -483,7 +483,7 @@ const FIXTURES: Fixture[] = [
       const subjects = subjectStore();
       const dup = subjects.createSubject({ kind: 'person', name: 'Ada' });
       const canon = subjects.createSubject({ kind: 'person', name: 'Dr. Ada Lovelace' });
-      return { target: `subjects duplicate=${dup} canonical=${canon}`, ctx: { subjectStore: { obj: subjects, reads: ['findCanonical', 'findByAlias'] } }, promptUser: async () => 'Merge', spy: 'ctx.subjectStore.executeMerge', cleanup: () => setDataDir(null) };
+      return { target: `subjects duplicate=${dup} canonical=${canon}`, ctx: { subjectStore: { obj: subjects, reads: ['findCanonical', 'findByAlias'] } }, promptUser: async () => 'merge', spy: 'ctx.subjectStore.executeMerge', cleanup: () => setDataDir(null) };
     } },
 
   // data store, contacts, artifacts, files, threads
@@ -581,7 +581,8 @@ const FIXTURES: Fixture[] = [
       // The mandate's own workflow: it may schedule only those and the owner's.
       history.insertPlannedPipeline({ id: 'wf-own', name: 'Own', goal: 'g', steps: [], reasoning: '', estimatedCost: 0, createdAt: '2026-07-01T00:00:00.000Z', template: true }, MANDATE);
       history.setWorkflowConfirmedAt('wf-own', '2026-07-01T00:00:00.000Z');
-      return { ctx: { taskManager: { obj: tm, reads: [] }, runHistory: { obj: history, reads: ['getPlannedPipeline', 'getWorkflowAuthorship', 'workflowStampState'] } }, spy: 'ctx.taskManager.createPipelineTask' };
+      // `getWorkflowExact` and `getContentChats`: whether it was written in a chat the mandate may not read.
+      return { ctx: { taskManager: { obj: tm, reads: [] }, runHistory: { obj: history, reads: ['getPlannedPipeline', 'getWorkflowAuthorship', 'workflowStampState', 'getWorkflowExact', 'getContentChats'] } }, spy: 'ctx.taskManager.createPipelineTask' };
     } },
   { site: 'task_create#scheduled', branch: 'scheduled', created: true, row: { verb: 'create', target: 'tasks type=scheduled' }, tool: taskCreateTool as ToolEntry, input: { title: 'Bericht', schedule: '0 9 * * 1' },
     build: () => { const { tm } = taskManager(); return { ctx: { taskManager: { obj: tm, reads: [] } }, spy: 'ctx.taskManager.createScheduled' }; } },
@@ -594,16 +595,19 @@ const FIXTURES: Fixture[] = [
   ...((): Fixture[] => {
     let id = '';
     const seeded = (seed: (tm: InstanceType<typeof TaskManager>) => string, spy: string) => (): Built => {
-      const { tm } = taskManager();
+      const { tm, history } = taskManager();
       id = seed(tm);
-      // A trigger is named by its stored id; a to-do by nothing.
-      return { ctx: { taskManager: { obj: tm, reads: ['getTrigger'] } }, spy, ...(tm.getTrigger(id) ? { target: `tasks task=${id}` } : {}) };
+      // A trigger is named by its stored id; a to-do by nothing. For a trigger the history answers
+      // which chats wrote it: a plan from no chat is one the mandate may read, so its words may be
+      // edited. A to-do is no plan and reads no history.
+      const trigger = Boolean(tm.getTrigger(id));
+      return {
+        ctx: { taskManager: { obj: tm, reads: ['getTrigger'] }, ...(trigger ? { runHistory: { obj: history, reads: ['getContentChats'] } } : {}) },
+        spy, ...(trigger ? { target: `tasks task=${id}` } : {}),
+      };
     };
     return [
       { site: 'task_update#change', branch: 'trigger', row: { verb: 'change', target: 'set in build' }, tool: taskUpdateTool as ToolEntry, get input() { return { task_id: id, title: 'Wochenbericht' }; },
-        build: seeded((tm) => tm.createScheduled({ title: 'Bericht', scheduleCron: '0 9 * * 1' }).id, 'ctx.taskManager.markEditedBy') },
-      // Only a field a trigger does not carry: the mark is written, the update changes nothing.
-      { site: 'task_update#change', branch: 'trigger, only a field it does not take', wrote: 'part', row: { verb: 'change', target: 'set in build' }, tool: taskUpdateTool as ToolEntry, get input() { return { task_id: id, priority: 'high' }; },
         build: seeded((tm) => tm.createScheduled({ title: 'Bericht', scheduleCron: '0 9 * * 1' }).id, 'ctx.taskManager.markEditedBy') },
       { site: 'task_update#change', branch: 'to-do, complete', row: { verb: 'change', target: 'tasks' }, tool: taskUpdateTool as ToolEntry, get input() { return { task_id: id, status: 'completed' }; },
         build: seeded((tm) => tm.create({ title: 'Call', createdBy: TAG }).id, 'ctx.taskManager.complete') },
@@ -616,12 +620,13 @@ const FIXTURES: Fixture[] = [
     build: () => ({ ctx: { runHistory: { obj: workflowHistory(), reads: ['getAvgStepCostByModelTier', 'getPlannedPipeline'] } }, spy: 'ctx.runHistory.insertPlannedPipeline' }) },
   { site: 'plan_task#create', branch: 'Proceed', created: true, row: { verb: 'create', target: /^workflows workflow=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ }, tool: planTaskTool as ToolEntry,
     input: { summary: 'Authored plan', phases: [{ name: 'Step one', steps: ['Do the thing'], tools: [] }] },
-    build: () => ({ ctx: { runHistory: { obj: workflowHistory(), reads: ['getAvgStepCostByModelTier', 'getPlannedPipeline'] } }, promptUser: async () => 'Proceed', spy: 'ctx.runHistory.insertPlannedPipeline' }) },
+    build: () => ({ ctx: { runHistory: { obj: workflowHistory(), reads: ['getAvgStepCostByModelTier', 'getPlannedPipeline'] } }, promptUser: async () => 'proceed', spy: 'ctx.runHistory.insertPlannedPipeline' }) },
   { site: 'save_workflow#copy', branch: 'copy', created: true, row: { verb: 'create', target: /^workflows workflow=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} from=plan-789$/ }, tool: saveWorkflowTool as ToolEntry, input: { name: 'Saved Ad Report', workflow_id: 'plan-789' },
     build: () => {
       _resetPipelineStore();
       storePipeline('plan-789', planFor({ id: 'plan-789', template: false, executed: true }));
-      return { ctx: { runHistory: { obj: workflowHistory(), reads: ['getPlannedPipeline'] } }, spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore() };
+      // A workflow that ran from no chat: nothing it carries is hidden from the mandate, so its save is no refusal.
+      return { ctx: { runHistory: { obj: workflowHistory({ getWorkflowOriginChats: vi.fn(() => []), getContentChats: vi.fn(() => []) }), reads: ['getPlannedPipeline', 'getWorkflowOriginChats', 'getContentChats'] } }, spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore() };
     } },
   { site: 'save_workflow#session', branch: 'session', created: true, row: { verb: 'create', target: /^workflows workflow=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ }, tool: saveWorkflowTool as ToolEntry, input: { name: 'Test' },
     build: () => {
@@ -642,7 +647,8 @@ const FIXTURES: Fixture[] = [
       _resetPipelineStore();
       const row = { id: 'wf-1', manifest_json: JSON.stringify(planFor()) };
       return {
-        ctx: { runHistory: { obj: workflowHistory({ getPlannedPipeline: vi.fn(() => row) }), reads: ['getPlannedPipeline', 'getTriggersByPipelineId'] } },
+        // The rule asks whether a chat wrote the workflow (`workflowHiddenFromReader`): none here.
+        ctx: { runHistory: { obj: workflowHistory({ workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => row), getWorkflowExact: vi.fn(() => planFor()), getContentChats: vi.fn(() => []) }), reads: ['getPlannedPipeline', 'workflowReadsForeign', 'getTriggersByPipelineId', 'getWorkflowExact', 'getContentChats'] } },
         spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore(),
       };
     } },
@@ -666,7 +672,7 @@ const FIXTURES: Fixture[] = [
       return {
         ctx: { apiStore: { obj: apiStore(stored), reads: API_READS } },
         secretStore: { obj: vault({ TEST_API_ACCESS_TOKEN: 'a', TEST_API_REFRESH_TOKEN: 'r' }), reads: VAULT_READS },
-        promptUser: async () => 'Allow', spy: 'secretStore.deleteSecret', cleanup: () => setDataDir(null),
+        promptUser: async () => 'allow', spy: 'secretStore.deleteSecret', cleanup: () => setDataDir(null),
       };
     } },
   // The vault keeps the value through the delete: nothing emptied, nothing saved, no change proven.
@@ -678,7 +684,7 @@ const FIXTURES: Fixture[] = [
       return {
         ctx: { apiStore: { obj: apiStore(stored), reads: API_READS } },
         secretStore: { obj: keeps, reads: VAULT_READS },
-        promptUser: async () => 'Allow', spy: 'secretStore.deleteSecret', cleanup: () => setDataDir(null),
+        promptUser: async () => 'allow', spy: 'secretStore.deleteSecret', cleanup: () => setDataDir(null),
       };
     } },
   // A vault with no delete: nothing can be emptied, so nothing is proven, and the call refuses.
@@ -690,7 +696,7 @@ const FIXTURES: Fixture[] = [
       return {
         ctx: { apiStore: { obj: apiStore(stored), reads: API_READS } },
         secretStore: { obj: noDelete, reads: VAULT_READS },
-        promptUser: async () => 'Allow', spy: 'ctx.apiStore.saveRefusal', cleanup: () => setDataDir(null),
+        promptUser: async () => 'allow', spy: 'ctx.apiStore.saveRefusal', cleanup: () => setDataDir(null),
       };
     } },
   { site: 'api_setup#save', branch: 'empties token slots, then the save is refused', wrote: 'part', row: { verb: 'change', target: 'api_profiles' }, tool: apiSetupTool as ToolEntry, input: { action: 'update', profile: PROFILE },
@@ -702,13 +708,13 @@ const FIXTURES: Fixture[] = [
       return {
         ctx: { apiStore: { obj: store, reads: API_READS } },
         secretStore: { obj: vault({ TEST_API_ACCESS_TOKEN: 'a', TEST_API_REFRESH_TOKEN: 'r' }), reads: VAULT_READS },
-        promptUser: async () => 'Allow', spy: 'secretStore.deleteSecret', cleanup: () => setDataDir(null),
+        promptUser: async () => 'allow', spy: 'secretStore.deleteSecret', cleanup: () => setDataDir(null),
       };
     } },
   { site: 'api_setup#save', branch: 'create, nothing to empty', row: { verb: 'create', target: 'api_profiles' }, tool: apiSetupTool as ToolEntry, input: { action: 'create', profile: PROFILE },
     build: () => { setDataDir(tmp('lynox-iw-api-')); return { ctx: { apiStore: { obj: apiStore(null), reads: API_READS } }, secretStore: { obj: vault(), reads: VAULT_READS }, spy: 'ctx.apiStore.save', cleanup: () => setDataDir(null) }; } },
   { site: 'api_setup#delete', branch: 'delete', row: { verb: 'delete', target: 'api_profiles' }, tool: apiSetupTool as ToolEntry, input: { action: 'delete', id: 'test-api' },
-    build: () => { setDataDir(tmp('lynox-iw-api-')); return { ctx: { apiStore: { obj: apiStore(PROFILE), reads: API_READS } }, secretStore: { obj: vault(), reads: VAULT_READS }, promptUser: async () => 'Allow', spy: 'ctx.apiStore.remove', cleanup: () => setDataDir(null) }; } },
+    build: () => { setDataDir(tmp('lynox-iw-api-')); return { ctx: { apiStore: { obj: apiStore(PROFILE), reads: API_READS } }, secretStore: { obj: vault(), reads: VAULT_READS }, promptUser: async () => 'allow', spy: 'ctx.apiStore.remove', cleanup: () => setDataDir(null) }; } },
   // On engine.db, as in production: the row names the profile by its opaque id, never by the slug.
   { site: 'api_setup#refine', branch: 'refine on engine.db', row: { verb: 'change', target: APF_TARGET }, tool: apiSetupTool as ToolEntry, input: { action: 'refine', id: 'mueller-crm', refine: { addNotes: ['x'] } },
     build: () => {
@@ -728,7 +734,7 @@ const FIXTURES: Fixture[] = [
     build: () => {
       setDataDir(tmp('lynox-iw-api-'));
       const { store } = apiStoreOnDb(MUELLER);
-      return { ctx: { apiStore: { obj: store, reads: API_READS } }, secretStore: { obj: vault(), reads: VAULT_READS }, promptUser: async () => 'Allow', target: `api_profiles profile=${store.trailIdOf('mueller-crm')!}`, spy: 'ctx.apiStore.remove', cleanup: () => setDataDir(null) };
+      return { ctx: { apiStore: { obj: store, reads: API_READS } }, secretStore: { obj: vault(), reads: VAULT_READS }, promptUser: async () => 'allow', target: `api_profiles profile=${store.trailIdOf('mueller-crm')!}`, spy: 'ctx.apiStore.remove', cleanup: () => setDataDir(null) };
     } },
 ];
 
@@ -807,8 +813,10 @@ describe('a mandate\'s call to a pattern writer is refused by the lock', () => {
   });
 });
 
-describe('a block that throws after a proven change', () => {
-  it('save_workflow from the session: the workflow is saved, the lineage write throws: failed, wrote=part, created=', async () => {
+describe('a lineage write that fails after the workflow is saved', () => {
+  // The lineage record is internal: once the workflow is stored, its failure is noted and the save
+  // answers as saved. (A block that throws after a proven change: instance-trail-outcome.test.ts.)
+  it('save_workflow from the session: the answer is the saved workflow, and the trail row says wrote=all and lineage=lost', async () => {
     const base = FIXTURES.find(f => f.site === 'save_workflow#session')!;
     const f: Fixture = {
       ...base,
@@ -820,10 +828,15 @@ describe('a block that throws after a proven change', () => {
       },
     };
     const { result, trail } = await drive(f, false);
-    expect(JSON.stringify(result.content)).toContain('history.db is read-only');
+    expect(JSON.stringify(result.content)).not.toContain('No workflow was saved');
+    expect(JSON.stringify(result.content)).not.toContain('history.db is read-only');
+    expect(JSON.stringify(result.content)).toContain('It is saved and reusable.');
     const rows = trail.db.prepare('SELECT phase, target FROM audit_log WHERE action LIKE ? ORDER BY id').all('instance:save_workflow#session:%') as Array<{ phase: string; target: string }>;
-    expect(rows.map(r => r.phase)).toEqual(['attempt', 'failed']);
-    expect(rows[1]!.target).toMatch(/^workflows wrote=part created=[0-9a-f-]{36} workflow=[0-9a-f-]{36}$/);
+    expect(rows.map(r => r.phase)).toEqual(['attempt', 'returned']);
+    const target = /^workflows wrote=all created=([0-9a-f-]{36}) workflow=[0-9a-f-]{36} lineage=lost$/.exec(rows[1]!.target);
+    expect(target).not.toBeNull();
+    const answer = JSON.parse(typeof result.content === 'string' ? result.content : JSON.stringify(result.content)) as { workflow_id?: unknown };
+    expect(answer.workflow_id).toBe(target![1]);
   });
 });
 
@@ -1160,7 +1173,7 @@ describe('a mandate\'s row names a table by its opaque id', () => {
 
   it('a table whose id is NULL (created by an older build on a migrated file) is named by the kind only, never "null"', async () => {
     await open();
-    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never });
+    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never }, { kind: 'owner' });
     (store['db'] as Database.Database).prepare("UPDATE ds_collections SET collection_id = NULL WHERE name = 'leads'").run();
     const r = await run(dataStoreInsertTool as ToolEntry, { collection: 'leads', records: [{ email: 'a@b.c' }] });
     expect(targets(r.db)[0]).toBe('data_store');
@@ -1170,10 +1183,10 @@ describe('a mandate\'s row names a table by its opaque id', () => {
     await open(true);
     const c = await run(dataStoreCreateTool as ToolEntry, { name: 'leads', columns: COLS });
     expect(targets(c.db)[0]).toBe('data_store');
-    expect(store.listCollections().map(x => x.name)).toContain('leads');
+    expect(store.listCollections({ kind: 'owner' }).map(x => x.name)).toContain('leads');
     const i = await run(dataStoreInsertTool as ToolEntry, { collection: 'leads', records: [{ email: 'a@b.c' }] });
     expect(targets(i.db)[0]).toBe('data_store');
-    expect(store.queryRecords({ collection: 'leads' }).rows).toHaveLength(1);
+    expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'leads' }).rows).toHaveLength(1);
   });
 
   it('a failing column check before a create: the table is created, the row names the kind only', async () => {
@@ -1181,12 +1194,12 @@ describe('a mandate\'s row names a table by its opaque id', () => {
     vi.spyOn(store, 'hasCollectionIdColumn').mockImplementation(() => { throw new Error('disk I/O error'); });
     const c = await run(dataStoreCreateTool as ToolEntry, { name: 'leads', columns: COLS });
     expect(targets(c.db)[0]).toBe('data_store');
-    expect(store.listCollections().map(x => x.name)).toContain('leads');
+    expect(store.listCollections({ kind: 'owner' }).map(x => x.name)).toContain('leads');
   });
 
   it('a table id that cannot be read for another reason refuses the write instead of recording it without saying where', async () => {
     await open();
-    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never });
+    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never }, { kind: 'owner' });
     const db = store['db'] as Database.Database;
     const real = db.prepare.bind(db);
     vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
@@ -1197,7 +1210,7 @@ describe('a mandate\'s row names a table by its opaque id', () => {
     vi.restoreAllMocks();
     expect(String(r.out)).toContain(INSTANCE_WRITE_UNRECORDED);
     expect(targets(r.db)).toEqual([]);
-    expect(store.queryRecords({ collection: 'leads' }).rows).toHaveLength(0);
+    expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'leads' }).rows).toHaveLength(0);
   });
 
   it('control: the owner\'s create writes no row, and the table still gets its id', async () => {

@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { getApiBase } from '../config.svelte.js';
 	import { t, getLocale } from '../i18n.svelte.js';
+	import { loadFailedText } from '../load-failed.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import { recordRowSummary } from '../utils/footprint.js';
@@ -15,7 +16,7 @@
 	} from '../api/subject-footprint.js';
 	import PersonErasurePanel from './PersonErasurePanel.svelte';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { subjectsBody } from '../utils/subjects-view.js';
+	import { shownSubjectKind, subjectsBody } from '../utils/subjects-view.js';
 
 	// Record-on-spine R2b — the read-only subject-graph surface. A subjects list
 	// (left) → a footprint detail panel (right): records + threads as an occurrence
@@ -33,6 +34,8 @@
 	let selected = $state<SubjectListItem | null>(null);
 	let footprint = $state<SubjectFootprint | null>(null);
 	let footprintLoading = $state(false);
+	/** Why the footprint could not be read, for its sentence (a 429 says so). */
+	let footprintFailure = $state<unknown>(undefined);
 	let error = $state('');
 	let erasing = $state(false);
 	let erasedIds = $state<Set<string>>(new Set());
@@ -45,10 +48,15 @@
 		product: '#c026d3',
 		service: '#0891b2',
 		engagement: '#d97706',
+		other: 'var(--color-text-subtle)',
 	};
 
+	function kindLabel(kind: string): string {
+		return t(`subjects.kind.${shownSubjectKind(kind)}`);
+	}
+
 	function kindStyle(kind: string): string {
-		const hue = kindHues[kind];
+		const hue = kindHues[shownSubjectKind(kind)];
 		if (!hue) return '';
 		return `background: color-mix(in srgb, ${hue} 15%, transparent); color: ${hue};`;
 	}
@@ -77,14 +85,15 @@
 		if (append) { loadingMore = true; } else { loading = true; }
 		error = '';
 		const offset = append ? subjects.length : 0;
+		let failure: unknown;
 		const result = await listSubjects(getApiBase(), {
 			limit: PAGE_SIZE,
 			offset,
 			...(query ? { q: query } : {}),
-		});
+		}, (cause) => { failure = cause; });
 		if (result === null) {
 			if (!append) subjects = [];
-			error = t('common.load_failed');
+			error = loadFailedText(failure);
 		} else {
 			subjects = append ? [...subjects, ...result.subjects] : result.subjects;
 			hasMore = offset + result.subjects.length < result.total;
@@ -98,11 +107,13 @@
 		erasing = false;
 		footprint = null;
 		footprintLoading = true;
-		const fp = await fetchSubjectFootprint(getApiBase(), s.id);
+		let failure: unknown;
+		const fp = await fetchSubjectFootprint(getApiBase(), s.id, undefined, (cause) => { failure = cause; });
 		// Drop a stale result: if the user picked another subject while this fetch
 		// was in flight, the newer selection owns `footprint`/`footprintLoading`.
 		if (selected?.id !== s.id) return;
 		footprint = fp;
+		footprintFailure = failure;
 		footprintLoading = false;
 	}
 
@@ -160,7 +171,7 @@
 							<div class="flex-1 min-w-0">
 								<div class="flex items-center gap-2">
 									<span class="text-sm font-medium truncate">{subject.name}</span>
-									<span class="shrink-0 text-[10px] rounded-full px-2 py-0.5 font-mono" style={kindStyle(subject.kind)}>{subject.kind}</span>
+									<span class="shrink-0 text-[10px] rounded-full px-2 py-0.5" style={kindStyle(subject.kind)} data-testid="subject-kind">{kindLabel(subject.kind)}</span>
 								</div>
 							</div>
 						</button>
@@ -189,12 +200,12 @@
 
 {#snippet footprintPanel()}
 	<!-- Mobile: full-width overlay; Desktop: sticky sidebar -->
-	<div class="fixed inset-0 z-40 bg-bg/95 p-4 overflow-y-auto md:static md:inset-auto md:z-auto md:bg-bg-subtle md:w-96 md:shrink-0 md:rounded-[var(--radius-md)] md:border md:border-border md:p-4 md:self-start md:sticky md:top-4 md:max-h-[calc(100vh-8rem)] md:overflow-y-auto scrollbar-thin" style="padding-top: calc(1rem + env(safe-area-inset-top, 0px));">
+	<div class="fixed inset-0 z-40 bg-bg p-4 overflow-y-auto md:static md:inset-auto md:z-auto md:bg-bg-subtle md:w-96 md:shrink-0 md:rounded-[var(--radius-md)] md:border md:border-border md:p-4 md:self-start md:sticky md:top-4 md:max-h-[calc(100vh-8rem)] md:overflow-y-auto scrollbar-thin" style="padding-top: calc(1rem + env(safe-area-inset-top, 0px));">
 		<!-- Header -->
 		<div class="flex items-start justify-between gap-2">
 			<div>
 				<h2 class="text-lg font-medium mb-1">{selected!.name}</h2>
-				<span class="text-xs rounded-full px-2.5 py-0.5 font-mono" style={kindStyle(selected!.kind)}>{selected!.kind}</span>
+				<span class="text-xs rounded-full px-2.5 py-0.5" style={kindStyle(selected!.kind)} data-testid="subject-kind">{kindLabel(selected!.kind)}</span>
 			</div>
 			<button onclick={() => { selected = null; footprint = null; }} class="shrink-0 p-1.5 rounded text-text-subtle hover:text-text hover:bg-bg-muted transition-colors" aria-label="Close">
 				<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
@@ -228,7 +239,7 @@
 		{#if footprintLoading}
 			<p class="mt-4 text-text-subtle text-sm">{t('common.loading')}</p>
 		{:else if !footprint}
-			<p class="mt-4 text-text-subtle text-sm">{t('common.load_failed')}</p>
+			<p class="mt-4 text-text-subtle text-sm">{loadFailedText(footprintFailure)}</p>
 		{:else if footprint.timeline.length === 0 && footprint.memories.length === 0 && footprint.tasks.length === 0}
 			<p class="mt-4 text-text-subtle text-sm">{t('subjects.empty_footprint')}</p>
 		{:else}

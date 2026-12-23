@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { t } from '../i18n.svelte.js';
+	import { t, tf } from '../i18n.svelte.js';
 	import type { ChangesetFileInfo } from '../stores/chat.svelte.js';
 
 	const SENSITIVE_PATTERNS = [
@@ -38,10 +38,48 @@
 	let {
 		files,
 		onReview,
+		messagesWaiting = 0,
+		rollbackStopped = null,
 	}: {
 		files: ChangesetFileInfo[];
 		onReview: (action: 'accept' | 'rollback' | 'partial', rolledBackFiles?: string[]) => void;
+		/** How many messages of this chat wait for this review: the card says so, since the waiting
+		 *  bubbles can sit far above it. */
+		messagesWaiting?: number;
+		/** A rollback of this review stopped partway: the files it has not restored yet. The card
+		 *  says so, and why it is still open, until it is decided. */
+		rollbackStopped?: string[] | null;
 	} = $props();
+
+	/** The most file names the card lists before it counts the rest. */
+	const STOPPED_SHOWN = 5;
+	// The sentence around the file names, which are set as units of their own.
+	const stoppedParts = $derived(t('changeset.rollback_aborted').split('{files}'));
+	const stoppedMore = $derived(
+		rollbackStopped && rollbackStopped.length > STOPPED_SHOWN
+			? tf('changeset.not_restored_more', { files: '', n: String(rollbackStopped.length - STOPPED_SHOWN) })
+			: '',
+	);
+
+	// On a phone the card sits between the answer and the composer and takes most of the screen,
+	// so it starts folded to its head line there; the person opens it to decide. Wider screens
+	// always show it whole.
+	const NARROW = '(max-width: 639px)';
+	const narrowAtStart = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(NARROW).matches;
+	let narrow = $state(narrowAtStart);
+	// Folded only when the card opens on a narrow screen: turning a phone to portrait while the
+	// card is in use must not fold away what the person is deciding.
+	let folded = $state(narrowAtStart);
+	$effect(() => {
+		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+		const mq = window.matchMedia(NARROW);
+		const sync = (): void => { narrow = mq.matches; };
+		mq.addEventListener('change', sync);
+		return () => mq.removeEventListener('change', sync);
+	});
+	const showBody = $derived(!narrow || !folded);
+	const uid = $props.id();
+	const bodyId = `changeset-body-${uid}`;
 
 	let expandedFile = $state<string | null>(null);
 	let inPartialMode = $state(false);
@@ -90,9 +128,22 @@
 
 <div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/5 overflow-hidden">
 	<!-- Header -->
-	<div class="px-4 py-3 border-b border-warning/20">
+	<div class="px-4 py-3 {showBody ? 'border-b border-warning/20' : ''}">
 		<div class="flex items-center justify-between">
-			<h3 class="text-sm font-medium text-text">{t('changeset.title')}</h3>
+			{#if narrow}
+				<h3 class="text-sm font-medium text-text">
+					<button
+						type="button"
+						class="flex items-center gap-1.5 text-left"
+						aria-expanded={!folded}
+						aria-controls={bodyId}
+						onclick={() => { folded = !folded; }}
+						data-testid="changeset-fold"
+					><span aria-hidden="true" class="text-xs font-mono text-text-subtle transition-transform {folded ? '' : 'rotate-90'}">&#9654;</span>{t('changeset.title')}</button>
+				</h3>
+			{:else}
+				<h3 class="text-sm font-medium text-text">{t('changeset.title')}</h3>
+			{/if}
 			<div class="flex items-center gap-3 text-xs text-text-muted font-mono">
 				{#if modifiedCount > 0}
 					<span>{modifiedCount} {t('changeset.files_modified')}</span>
@@ -107,8 +158,16 @@
 				{/if}
 			</div>
 		</div>
+		{#if messagesWaiting > 0}
+			<p class="mt-1 text-xs text-text-muted" data-testid="changeset-message-waiting">{t(messagesWaiting === 1 ? 'changeset.message_waiting' : 'changeset.messages_waiting')}</p>
+		{/if}
+		{#if rollbackStopped && rollbackStopped.length > 0}
+			<p class="mt-1 text-xs text-warning" role="alert" data-testid="changeset-rollback-stopped">{stoppedParts[0] ?? ''}{#each rollbackStopped.slice(0, STOPPED_SHOWN) as name, i (i)}{i > 0 ? ', ' : ''}<span class="inline-block max-w-full break-all font-mono">{name}</span>{/each}{stoppedMore}{stoppedParts[1] ?? ''}</p>
+		{/if}
 	</div>
 
+	<!-- Kept on the page while folded, so the fold's aria-controls points at an element. -->
+	<div id={bodyId} data-testid="changeset-body" hidden={!showBody}>
 	<!-- File list -->
 	<div class="divide-y divide-border/50">
 		{#each files as f (f.file)}
@@ -191,5 +250,6 @@
 				class="rounded-[var(--radius-sm)] border border-success/30 bg-success/10 px-3 py-1.5 text-xs text-success hover:bg-success/20 transition-colors"
 			>{t('changeset.accept_all')}</button>
 		{/if}
+	</div>
 	</div>
 </div>

@@ -1,0 +1,185 @@
+// === Search term lists (keyword cards) as the chat shows them ===
+//
+// `GET /api/threads/:id/keyword-cards` answers `{cards: [view…]}`; the view never carries the stamp,
+// the checksum or the run that used a card. Each accepted term carries the form the model named
+// (`input`) and the catalog form built from the store's catalog (`term`): the card shows, the
+// checksum covers and the request carries the catalog form only, so `input` is read and never shown.
+
+export type KeywordCardState = 'proposed' | 'decided' | 'consumed';
+
+export interface KeywordCardView {
+	id: string;
+	state: KeywordCardState;
+	version: number;
+	/** The catalog forms the card accepted, in the server's canonical order. */
+	accepted: { term: string }[];
+	notInCatalog: string[];
+	truncatedProducts: number | null;
+	nothingPublic: boolean;
+	/** The approved catalog forms, once decided. */
+	decided: string[] | null;
+	createdAt: string;
+	decidedAt: string | null;
+	consumedAt: string | null;
+}
+
+/** The owner's location and language for keyword searches (`GET /api/keyword-settings`). */
+export interface KeywordSettingsView {
+	locationCode: number;
+	languageCode: string;
+}
+
+const STATES: ReadonlySet<string> = new Set(['proposed', 'decided', 'consumed']);
+const isString = (v: unknown): v is string => typeof v === 'string';
+const stringOrNull = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+
+/** One card from the answer, or null when it does not have the shape a card is shown from. */
+function readCard(v: unknown): KeywordCardView | null {
+	if (typeof v !== 'object' || v === null) return null;
+	const o = v as Record<string, unknown>;
+	if (!isString(o['id']) || !isString(o['state']) || !STATES.has(o['state'])) return null;
+	if (typeof o['version'] !== 'number' || !Number.isInteger(o['version'])) return null;
+	if (!Array.isArray(o['accepted'])) return null;
+	const accepted: { term: string }[] = [];
+	for (const a of o['accepted']) {
+		const term = typeof a === 'object' && a !== null ? (a as Record<string, unknown>)['term'] : undefined;
+		// A term without its catalog form is not shown: the card shows only what would be sent.
+		if (!isString(term) || term === '') return null;
+		accepted.push({ term });
+	}
+	const notInCatalog = Array.isArray(o['notInCatalog']) ? o['notInCatalog'].filter(isString) : [];
+	const decided = Array.isArray(o['decided']) && o['decided'].every(isString) ? (o['decided'] as string[]) : null;
+	const truncated = o['truncatedProducts'];
+	return {
+		id: o['id'],
+		state: o['state'] as KeywordCardState,
+		version: o['version'],
+		accepted,
+		notInCatalog,
+		truncatedProducts: typeof truncated === 'number' && Number.isInteger(truncated) && truncated >= 0 ? truncated : null,
+		nothingPublic: o['nothingPublic'] === true,
+		decided,
+		createdAt: isString(o['createdAt']) ? o['createdAt'] : '',
+		decidedAt: stringOrNull(o['decidedAt']),
+		consumedAt: stringOrNull(o['consumedAt']),
+	};
+}
+
+/** The cards of an answer; an answer without a list is none, and a card of another shape is left out. */
+export function readKeywordCards(body: unknown): KeywordCardView[] {
+	const list = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['cards'] : undefined;
+	if (!Array.isArray(list)) return [];
+	return list.map(readCard).filter((c): c is KeywordCardView => c !== null);
+}
+
+/** The location and language from `{settings: {...} | null}`, or null when they are not set. */
+export function readKeywordSettings(body: unknown): KeywordSettingsView | null {
+	const s = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['settings'] : undefined;
+	if (typeof s !== 'object' || s === null) return null;
+	const o = s as Record<string, unknown>;
+	const locationCode = o['locationCode'];
+	const languageCode = o['languageCode'];
+	if (typeof locationCode !== 'number' || !Number.isInteger(locationCode) || typeof languageCode !== 'string' || !/^[a-z]{2}$/.test(languageCode)) return null;
+	return { locationCode, languageCode };
+}
+
+/**
+ * What is known about the owner's country and language: not yet read, read and set, read and not
+ * set, or a read that failed before anything was known. Only `loaded` shows the line and only
+ * `absent` says they are not set; the other two say nothing.
+ */
+export type KeywordSettingsRead =
+	| { kind: 'unknown' }
+	| { kind: 'loaded'; settings: KeywordSettingsView }
+	| { kind: 'absent' }
+	| { kind: 'error' };
+
+/** One answer of `GET /api/keyword-settings`, or `null` when none came (a dropped connection). */
+export type KeywordSettingsAnswer = { status: number; body: unknown } | null;
+
+/**
+ * The state after an answer. `{ settings: null }` and a route that is not there yet (404) mean
+ * "not set"; settings of the expected shape mean "set". Anything else (another status, a body that
+ * cannot be read, no answer at all) is a failure, and a failure keeps what was known before: the
+ * line shown stays, and only a state that knew nothing becomes `error`.
+ */
+export function nextKeywordSettingsRead(prev: KeywordSettingsRead, answer: KeywordSettingsAnswer): KeywordSettingsRead {
+	if (answer !== null && answer.status === 404) return { kind: 'absent' };
+	if (answer !== null && answer.status >= 200 && answer.status < 300) {
+		const body = answer.body;
+		if (typeof body === 'object' && body !== null && Object.hasOwn(body, 'settings') && (body as Record<string, unknown>)['settings'] === null) return { kind: 'absent' };
+		const settings = readKeywordSettings(body);
+		if (settings !== null) return { kind: 'loaded', settings };
+	}
+	return prev.kind === 'loaded' || prev.kind === 'absent' ? prev : { kind: 'error' };
+}
+
+/** Whether a state came from an answer that said what the settings are. */
+export function keywordSettingsKnown(read: KeywordSettingsRead): boolean {
+	return read.kind === 'loaded' || read.kind === 'absent';
+}
+
+/** The refusal codes of `POST …/decide`, each with its own words. */
+const REFUSAL_KEYS: Readonly<Record<string, string>> = {
+	not_found: 'keyword_card.refusal.not_found',
+	stale: 'keyword_card.refusal.stale',
+	checksum: 'keyword_card.refusal.stale',
+	not_accepted: 'keyword_card.refusal.not_accepted',
+	settings_missing: 'keyword_card.refusal.settings_missing',
+	settings_changed: 'keyword_card.refusal.settings_changed',
+	owner_absent: 'keyword_card.refusal.other',
+	too_many: 'keyword_card.refusal.too_many',
+	bad_request: 'keyword_card.refusal.other',
+};
+
+/** The i18n key for a refused decision: by its code, a mandate's 403 as owner only, else a general line. */
+export function keywordCardRefusalKey(status: number, code: unknown): string {
+	if (typeof code === 'string' && Object.hasOwn(REFUSAL_KEYS, code)) return REFUSAL_KEYS[code]!;
+	if (status === 403) return 'keyword_card.owner_only';
+	return 'keyword_card.refusal.other';
+}
+
+/**
+ * The ISO 3166 numeric code of the countries a DataForSEO country location names (its location code
+ * is 2000 plus that number), mapped to the two-letter code the browser names a region by.
+ */
+const COUNTRY_BY_NUMERIC: Readonly<Record<number, string>> = {
+	40: 'AT', 56: 'BE', 250: 'FR', 276: 'DE', 380: 'IT', 438: 'LI', 442: 'LU', 528: 'NL', 724: 'ES',
+	756: 'CH', 826: 'GB', 840: 'US',
+};
+
+/** The location codes an owner may choose for keyword searches: the server's closed list. */
+export const KEYWORD_LOCATION_CODES: readonly number[] = Object.keys(COUNTRY_BY_NUMERIC).map((n) => 2000 + Number(n));
+/** The languages an owner may choose for keyword searches: the server's closed list. */
+export const KEYWORD_LANGUAGE_CODES: readonly string[] = ['de', 'en', 'es', 'fr', 'it', 'nl'];
+
+/** The choices of one picker, named in `locale` and sorted by that name. */
+export function keywordChoices<T extends number | string>(codes: readonly T[], name: (code: T) => string, locale: string): { value: T; label: string }[] {
+	return codes.map((value) => ({ value, label: name(value) })).sort((a, b) => a.label.localeCompare(b.label, locale));
+}
+
+/** The accessible name of a term's show-whole/show-less button: its text without the arrow a screen reader would read out, then the term. */
+export function keywordToggleLabel(text: string, term: string): string {
+	return `${text.replace(/\s*[\u2191\u2193]\s*$/u, '')}: ${term}`;
+}
+
+/** The name of a location in `locale`: a country by its name, any other location by its code. */
+export function keywordLocationName(code: number, locale: string): string {
+	const alpha2 = COUNTRY_BY_NUMERIC[code - 2000];
+	if (alpha2 !== undefined) {
+		try {
+			const name = new Intl.DisplayNames([locale], { type: 'region' }).of(alpha2);
+			if (name !== undefined && name !== alpha2) return name;
+		} catch { /* the browser has no region names: the code below */ }
+	}
+	return String(code);
+}
+
+/** The name of a language in `locale`, or its code when the browser has no name for it. */
+export function keywordLanguageName(code: string, locale: string): string {
+	try {
+		const name = new Intl.DisplayNames([locale], { type: 'language' }).of(code);
+		if (name !== undefined && name !== code) return name;
+	} catch { /* below */ }
+	return code;
+}

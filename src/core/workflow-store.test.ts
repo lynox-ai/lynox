@@ -123,7 +123,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
     expect(store.get('abc-2')!.name).toBe('Old');
     expect(store.rename('abc-2', 'New', null)).toBe(true);
     expect(store.rename('abc-', 'X', null)).toBe(false); // still a prefix of two
-    store.remove('abc-1');
+    store.remove('abc-1', { originChats: () => [], hasRuns: () => false });
     expect(store.rename('abc', 'Short', null)).toBe(true); // now a prefix of one
     expect(store.get('abc-2')!.name).toBe('Short');
   });
@@ -149,7 +149,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
   it('remove deletes by exact id and by an unambiguous prefix', () => {
     const { store } = make();
     store.upsert({ id: 'abcdef-1234', name: 'W', definitionJson: '{}', isTemplate: false }, null);
-    expect(store.remove('abcdef')).toBe(true); // prefix of one row
+    expect(store.remove('abcdef', { originChats: () => [], hasRuns: () => false })).toBe(true); // prefix of one row
     expect(store.get('abcdef-1234')).toBeUndefined();
   });
 
@@ -191,7 +191,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
 
     it('deleting', () => {
       const store = two();
-      expect(store.remove('wf-a')).toBe(true);
+      expect(store.remove('wf-a', { originChats: () => [], hasRuns: () => false })).toBe(true);
       expect(store.list().map((w) => w.id)).toEqual(['wf-ab']);
     });
   });
@@ -200,7 +200,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
     const { store } = make();
     for (const id of ['wf-ab', 'wf-ac']) store.upsert({ id, name: id, definitionJson: JSON.stringify({ id, name: id }), isTemplate: true }, null);
     expect(store.stampCurrent('wf-a', '2026-11-01T00:00:00Z')).toBe(false);
-    expect(store.remove('wf-a')).toBe(false);
+    expect(store.remove('wf-a', { originChats: () => [], hasRuns: () => false })).toBe(false);
     expect(store.list().map((w) => w.id).sort()).toEqual(['wf-ab', 'wf-ac']);
     for (const w of store.list()) expect((JSON.parse(w.definitionJson) as { confirmedAt?: string }).confirmedAt).toBeUndefined();
     expect(store.stampCurrent('wf-ab', '2026-11-01T00:00:00Z')).toBe(true);   // the exact id still writes
@@ -218,7 +218,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
     store.upsert({ id: 'wf1', name: 'A', definitionJson: '{}', isTemplate: false }, null);
     store.upsert({ id: 'wf2', name: 'B', definitionJson: '{}', isTemplate: false }, null);
     // Without ESCAPE, remove('%') → LIKE '%%' would delete every row.
-    expect(store.remove('%')).toBe(false);
+    expect(store.remove('%', { originChats: () => [], hasRuns: () => false })).toBe(false);
     expect(store.list()).toHaveLength(2);
   });
 
@@ -228,7 +228,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
     store.upsert({ id: 'wf2', name: 'B', definitionJson: '{}', isTemplate: false }, null);
     // likePrefix('') would be a bare '%' → match ALL rows; every prefix method
     // must short-circuit an empty id to a no-match instead of a table-wipe.
-    expect(store.remove('')).toBe(false);
+    expect(store.remove('', { originChats: () => [], hasRuns: () => false })).toBe(false);
     expect(store.rename('', 'X', null)).toBe(false);
     expect(store.stampCurrent('', '2026-07-01T00:00:00Z')).toBe(false);
     expect(store.get('')).toBeUndefined();
@@ -239,7 +239,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
     const { store } = make();
     store.upsert({ id: 'run-1', name: 'A', definitionJson: '{}', isTemplate: false }, null);
     store.upsert({ id: 'run-12', name: 'B', definitionJson: '{}', isTemplate: false }, null);
-    expect(store.dropExecuted('run-1')).toBe(true);
+    expect(store.dropExecuted('run-1', { originChats: () => [], hasRuns: () => false })).toBe(true);
     // Only the exact 'run-1' is gone; the prefix sibling 'run-12' survives.
     // (get() is prefix-matching like legacy getPlannedPipeline, so assert via list.)
     const remaining = store.list();
@@ -467,5 +467,87 @@ describe('WorkflowStore authorship (engine.db v45)', () => {
     save(store, 'wf', OWNER_PRINCIPAL);
     expect(() => store.rename('wf', 'X', noAuthor)).toThrow(/without an author/);
     expect(store.authorship('missing')).toBeUndefined();
+  });
+});
+
+describe('WorkflowStore: what the chat that wrote a workflow had read', () => {
+  const dirs: string[] = [];
+  const engines: EngineDb[] = [];
+  const open = (): WorkflowStore => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-wf-taken-'));
+    dirs.push(dir);
+    const engine = new EngineDb(join(dir, 'engine.db'), '');
+    engines.push(engine);
+    return new WorkflowStore(engine);
+  };
+  afterEach(() => {
+    for (const e of engines) { try { e.close(); } catch { /* already closed */ } }
+    engines.length = 0;
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    dirs.length = 0;
+  });
+  const row = (id: string) => ({ id, name: 'Report', definitionJson: JSON.stringify({ id, name: 'Report' }), isTemplate: true });
+
+  it('keeps the mark of a save from a chat that had read outside content, and a later clean save does not clear it', () => {
+    const store = open();
+    store.upsert(row('wf'), null, undefined, undefined, 'marker');
+    expect(store.takenIn('wf')).toBe('marker');
+    store.upsert(row('wf'), null, undefined, undefined, 'none');
+    expect(store.takenIn('wf')).toBe('marker');
+    store.upsert(row('wf'), null);
+    expect(store.takenIn('wf')).toBe('marker');
+  });
+
+  it('reads none for a workflow saved from a clean chat, for one saved before the mark existed, and for a missing one', () => {
+    const store = open();
+    store.upsert(row('clean'), null, undefined, undefined, 'none');
+    store.upsert(row('old'), null);
+    expect(store.takenIn('clean')).toBe('none');
+    expect(store.takenIn('old')).toBe('none');
+    expect(store.takenIn('missing')).toBe('none');
+  });
+
+  it('gives a copy the mark of the workflow it copies, even when the chat that copies it read nothing', () => {
+    const store = open();
+    store.upsert(row('src'), null, undefined, undefined, 'external-tool');
+    store.upsertCopy(row('copy'), null, 'src', undefined, 'none');
+    expect(store.takenIn('copy')).toBe('external-tool');
+    store.upsert(row('plain'), null);
+    store.upsertCopy(row('copy2'), null, 'plain', undefined, 'none');
+    expect(store.takenIn('copy2')).toBe('none');
+  });
+
+  const stored = (store: WorkflowStore, id: string): unknown =>
+    (store['db'].prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null }).created_untrusted;
+
+  it('stores a clean save as none, keeps a row saved before the mark existed as NULL until a save brings a mark, and reads only the clean row as the chat\'s own', () => {
+    const store = open();
+    store.upsert(row('clean'), null, undefined, undefined, 'none');
+    store.upsert(row('old'), null);
+    expect(stored(store, 'clean')).toBe('none');
+    expect(stored(store, 'old')).toBeNull();
+    // A clean save over a row saved before the mark existed does not vouch for its old text.
+    store.upsert(row('old'), null, undefined, undefined, 'none');
+    expect(stored(store, 'old')).toBeNull();
+    // A write that knows no chat leaves a clean row as it was.
+    store.upsert(row('clean'), null);
+    expect(stored(store, 'clean')).toBe('none');
+    expect([store.readsForeign('clean'), store.readsForeign('old'), store.readsForeign('missing')]).toEqual([false, true, false]);
+    store.upsert(row('old'), null, undefined, undefined, 'conversation');
+    expect(stored(store, 'old')).toBe('conversation');
+    expect(store.readsForeign('old')).toBe(true);
+  });
+
+  it('gives a copy of a workflow saved before the mark existed the same unknown origin, and a copy of a clean one none', () => {
+    const store = open();
+    store.upsert(row('old'), null);
+    store.upsertCopy(row('copy'), null, 'old', undefined, 'none');
+    expect(stored(store, 'copy')).toBeNull();
+    expect(store.readsForeign('copy')).toBe(true);
+    store.upsert(row('clean'), null, undefined, undefined, 'none');
+    store.upsertCopy(row('copy2'), null, 'clean', undefined, 'none');
+    expect(stored(store, 'copy2')).toBe('none');
+    store.upsertCopy(row('copy3'), null, 'gone', undefined, 'none');
+    expect(stored(store, 'copy3')).toBe('none');
   });
 });

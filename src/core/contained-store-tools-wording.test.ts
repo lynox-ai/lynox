@@ -1,0 +1,110 @@
+/**
+ * What the model is told in a chat that read a store, with tables, reports and keyword lists open to
+ * it (the contained-tools switch) and without. On, the refusals no longer tell the user that such a
+ * chat "only reads now", but that it changes nothing in the store or reaches no other service except
+ * DataForSEO for a search term list the owner approved (U-791), and the system prompt adds that it
+ * keeps what it finds in tables and reports (U-740); the prompt's opening sentence about the store
+ * stays. Off, every text is the one it was before the switch existed.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { LOCKED_WAY, PLAN_WAY_SOURCES, planWayFor } from './bulk-plan-model-lock.js';
+import {
+  CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS, CONTAINED_PLAN_REFUSAL, CONTAINED_WRITE_REFUSAL, containedCallRefusal,
+} from './containment.js';
+import { SHOPIFY_PRESET_PROMPT_SUFFIX, shopifyPresetSuffix } from './prompts.js';
+
+const FLAG = 'LYNOX_FEATURE_CONTAINED_TOOLS';
+const WRITE = { url: 'https://acme.myshopify.com/admin/api/2025-10/products/1.json', method: 'PUT', body: '{}' };
+const OTHER = { url: 'https://api.dataforseo.com/v3/keywords' };
+const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
+/** CONTAINED_OTHER_SERVICE_REFUSAL as it stood on the base this branch started from. */
+const OTHER_SERVICE_SHA = 'f871cc225a35559f3be7b2e194e13a4a25bd237435e6711d7996e0de7cf47d18';
+
+const WRITE_HEAD = 'Not sent: this chat has read data through a store connection, or this engine cannot read whether it has, so it only reads the store and changes nothing there. ';
+const PLAN_HEAD = 'Not planned: this chat has read data through a store connection, or this engine cannot read whether it has, so it plans no bulk run. ';
+
+beforeEach(() => { vi.stubEnv(FLAG, ''); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
+describe('with the contained-tools switch on', () => {
+  beforeEach(() => { vi.stubEnv(FLAG, '1'); });
+
+  it('a refused store write says the chat changes nothing in the store now', () => {
+    expect(containedCallRefusal('http_request', WRITE)!.text).toBe(WRITE_HEAD
+      + 'Tell the user in one sentence that this chat changes nothing in the store now, and that they plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); there it runs as a bulk run that reads the store itself and shows a preview before anything is written.');
+    expect(containedCallRefusal('http_request', WRITE, true)!.text).toBe(WRITE_HEAD
+      + `Tell the user in one sentence that this chat changes nothing in the store now, that ${LOCKED_WAY}, and that they then plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).`);
+  });
+
+  it('a refused plan says the chat changes nothing in the store now', () => {
+    expect(containedCallRefusal('bulk_plan', {})!.text).toBe(PLAN_HEAD
+      + 'Tell the user in one sentence that this chat changes nothing in the store now, and that they plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); there the run reads the store itself and shows a preview before anything is written.');
+    expect(containedCallRefusal('bulk_plan', {}, true)!.text).toBe(PLAN_HEAD
+      + `Tell the user in one sentence that this chat changes nothing in the store now, that ${LOCKED_WAY}, and that they then plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).`);
+  });
+
+  it('a refused request to another service says the chat reaches no other service but DataForSEO, for a list the owner approved', () => {
+    expect(containedCallRefusal('http_request', OTHER)).toEqual({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS });
+    expect(CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS).toBe('Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service except DataForSEO for an approved search term list. '
+      + 'Tell the user in one sentence that this chat now reaches no other service except DataForSEO, and that only for a search term list the owner of this instance approved on the card in this chat, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).');
+  });
+
+  it('the system prompt says what the chat keeps, and the sentence before the first read says what it does not do', () => {
+    const prompt = shopifyPresetSuffix(true);
+    expect(prompt).toContain('A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run. '
+      + 'It can keep what it finds in tables and reports. These are deleted when the store connection is removed. Tell the user so once, when you first save one in this chat.'
+      + ' A change is planned as a bulk run');
+    expect(prompt).toContain('say "For this I read your store first. After that this chat changes nothing in the store. You then plan the change in a new chat with one click."');
+    // The clause the planning steps keep for bulk runs off says the same, without the new chat.
+    expect(prompt).toContain('When bulk runs are off on this instance, say instead, before your first read of the store: "For this I read your store first. After that this chat changes nothing in the store."');
+    // With bulk runs off the step asks before the first read, in the same wording.
+    const off = shopifyPresetSuffix(true, false, false);
+    expect(off).toContain('"For this I read your store first. After that this chat changes nothing in the store. Shall I read it now?"');
+    expect(off).not.toContain('can only read');
+    expect(prompt).not.toContain('After that this chat can only read');
+    expect(prompt).not.toContain('only reads now');
+    // Locked, the planning steps are not there, the sentence about tables and reports is.
+    expect(shopifyPresetSuffix(true, true)).toContain('It can keep what it finds in tables and reports.');
+    expect(shopifyPresetSuffix(false)).toBe('');
+  });
+
+  it('differs from the text with the switch off only where U-740 changed it', () => {
+    const changed: string[] = [];
+    for (const source of PLAN_WAY_SOURCES) for (const locked of [false, true]) {
+      const on = planWayFor(source, locked);
+      vi.stubEnv(FLAG, '0');
+      const off = planWayFor(source, locked);
+      vi.stubEnv(FLAG, '1');
+      if (on !== off) changed.push(`${source}${locked ? ' locked' : ''}`);
+    }
+    expect(changed).toEqual(['shopify-plan-steps', 'write-refusal', 'write-refusal locked', 'plan-refusal', 'plan-refusal locked']);
+  });
+});
+
+describe('with the contained-tools switch unset or off, every text is the one before it', () => {
+  for (const value of ['', '0', 'false']) {
+    it(`(${JSON.stringify(value)})`, () => {
+      vi.stubEnv(FLAG, value);
+      expect(containedCallRefusal('http_request', WRITE)!.text).toBe(CONTAINED_WRITE_REFUSAL);
+      expect(containedCallRefusal('bulk_plan', {})!.text).toBe(CONTAINED_PLAN_REFUSAL);
+      expect(containedCallRefusal('http_request', OTHER)!.text).toBe(CONTAINED_OTHER_SERVICE_REFUSAL);
+      expect(shopifyPresetSuffix(true)).toBe(SHOPIFY_PRESET_PROMPT_SUFFIX);
+      // Frozen as hashes of the texts on the base this branch started from.
+      // The Shopify suffix's hash moves on purpose with the bullet for changing many products
+      // (plan first, ask back and read only by exception, a notice of its own with bulk runs
+      // off); prompts.test.ts says what the bullet reads.
+      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('a621189a5dc647b7c0a2267aa42b116bf8525f4d924c33067d45c71a4182fa43');
+      expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
+      expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
+      expect(sha(CONTAINED_OTHER_SERVICE_REFUSAL)).toBe(OTHER_SERVICE_SHA);
+      for (const locked of [false, true]) {
+        expect(planWayFor('write-refusal', locked)).toContain('this chat only reads now');
+        expect(planWayFor('plan-refusal', locked)).toContain('this chat only reads now');
+      }
+      expect(planWayFor('shopify-plan-steps', false)).toContain('After that this chat can only read; you then plan the change in a new chat with one click.');
+      expect(shopifyPresetSuffix(true)).not.toContain('tables and reports');
+      expect(shopifyPresetSuffix(true, true)).not.toContain('tables and reports');
+    });
+  }
+});

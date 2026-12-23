@@ -1,5 +1,9 @@
 import { channels } from './observability.js';
 import { blockCarriesInjectionMark, detectInjectionAttempt, injectionHitSpans } from './data-boundary.js';
+import { isErrorTextReducedForProcess } from './error-egress.js';
+
+/** The read-then-exfil event's detail without the path (`checkAnomaly`, and older rows in `SecurityAudit`). */
+export const EXFIL_DETAIL_REDUCED = 'read_file on a sensitive path followed by http_request';
 
 // === Write content scanning ===
 
@@ -326,7 +330,11 @@ export class ToolCallTracker {
           if (channels.securityFlagged.hasSubscribers) {
             channels.securityFlagged.publish({
               event_type: 'anomaly_read_then_exfil',
-              detail: `read_file on "${prev.inputPreview}" followed by http_request`,
+              // No run id, so no erasure reaches the row: on an instance that holds an exact
+              // connection the path, which can quote a store, is left out.
+              detail: isErrorTextReducedForProcess()
+                ? EXFIL_DETAIL_REDUCED
+                : `read_file on "${prev.inputPreview}" followed by http_request`,
               decision: 'flagged',
             });
           }
@@ -378,7 +386,10 @@ export class ToolCallTracker {
       if (entry.tool === 'read_file' && ToolCallTracker.SENSITIVE_READ_PATH.test(entry.inputPreview)) {
         for (let j = i - 1; j >= 0; j--) {
           if (ToolCallTracker.GOOGLE_READ_TOOLS.has(recent[j]!.tool)) {
-            const detail = `${recent[j]!.tool} followed by read_file on "${entry.inputPreview}"`;
+            // As above: the path stays out of the run-less row on an exact instance.
+            const detail = isErrorTextReducedForProcess()
+              ? `${recent[j]!.tool} followed by read_file on a sensitive path`
+              : `${recent[j]!.tool} followed by read_file on "${entry.inputPreview}"`;
             if (channels.securityFlagged.hasSubscribers) {
               channels.securityFlagged.publish({
                 event_type: 'anomaly_google_then_sensitive_read',

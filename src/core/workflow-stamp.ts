@@ -1,8 +1,11 @@
 import { webhookAwaitsStampReason } from './worker-notices.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
-import { inferPipelineMode } from '../orchestrator/human-in-the-loop.js';
+import { inferPipelineMode, isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { storedForm, type GrantHasher } from './workflow-grant.js';
 import { isMandateTag, type PlanAuthorship } from './request-principal.js';
+import { targetsInText } from './owner-known-targets.js';
+import { normalizeHostName } from './send-target.js';
+import { placeholders } from '../orchestrator/placeholders.js';
 
 /**
  * The owner's stamp on a workflow, bound to what it runs.
@@ -104,6 +107,31 @@ export function workflowStampState(hasher: GrantHasher | null, planned: PlannedP
 }
 
 /**
+ * Why a new plan on a workflow would be refused for what the workflow is, whoever asks:
+ * - `asks_more`: it may ask for something other than an answer from its owner (an ask_secret or
+ *   ask_human step), so no schedule may run it (`isSchedulableWorkflow`);
+ * - `not_saved`: it is not in the workflow library;
+ * - `awaits_stamp`: it waits for the owner to review its steps (`awaits_owner_stamp`). Only where
+ *   the caller refuses that (`stampRefused`): the chat refuses it to anyone, the page only to the
+ *   owner. `stampState` is read only then.
+ * In this order, the order `task_create` refuses in. `POST /api/tasks` finds a workflow that is not
+ * saved missing (404) before it asks this rule, so a reader for the page asks that first. The one rule
+ * `task_create`, `POST /api/tasks` and a completed, paused plan's way ask (U-522).
+ */
+export type NewPlanRefusalKind = 'asks_more' | 'not_saved' | 'awaits_stamp';
+
+export function newPlanRefusalKind(
+  planned: Pick<PlannedPipeline, 'mode' | 'steps' | 'template'>,
+  stampState: () => WorkflowStampState,
+  stampRefused: boolean,
+): NewPlanRefusalKind | null {
+  if (!isSchedulableWorkflow(planned)) return 'asks_more';
+  if (planned.template !== true) return 'not_saved';
+  if (stampRefused && stampState() === 'awaits_owner_stamp') return 'awaits_stamp';
+  return null;
+}
+
+/**
  * The stamp to write for `planned` at `at`, or null when the stamp it carries already holds: a
  * stamp over unchanged steps moves nothing, so the lists of the workflow's schedules, bound to
  * this digest, stay valid (`plan-stamp.ts`).
@@ -146,6 +174,83 @@ export function workflowStampRefusal(engine: WorkflowStampSource, planned: Plann
   return state === 'awaits_owner_stamp'
     ? workflowAwaitsStampResult(planned.id)
     : `Not run: workflow "${planned.id}" needs first-run confirmation by the owner.`;
+}
+
+/**
+ * The hosts a workflow's steps name, as its stamp preview shows the steps: the host of each web
+ * address (`http://` or `https://`) in a step's task and in the text values of its literal call
+ * (`input_template`), as the exact token a read is compared by, sorted. A bare name is not taken:
+ * in a step's text `report.pdf` is a file far more often than a site. An address a parameter fills
+ * in at run time (`{{params.url}}`, or one that holds a placeholder anywhere) is dropped whole, so
+ * no part of it is read as a host. Only steps the stamp digest covers are read, so a list taken
+ * from a definition holds as long as its stamp does.
+ */
+const WEB_ADDRESS = /\bhttps?:\/\/[^\s<>"'`]+/giu;
+
+export function workflowStepHosts(planned: Pick<PlannedPipeline, 'steps'>): string[] {
+  const texts: string[] = [];
+  const leaves = (v: unknown): void => {
+    if (typeof v === 'string') texts.push(v);
+    else if (Array.isArray(v)) for (const x of v) leaves(x);
+    else if (v !== null && typeof v === 'object') for (const x of Object.values(v)) leaves(x);
+  };
+  for (const s of Array.isArray(planned.steps) ? planned.steps : []) {
+    if (typeof s?.task === 'string') texts.push(s.task);
+    leaves(s?.input_template);
+  }
+  // Each placeholder goes with the whole run of text around it up to the next whitespace on either
+  // side: an address with a part filled in at run time names no host the owner saw, not even the
+  // rest of it, and a placeholder with spaces inside its braces (`{{ params.path }}`, which the
+  // runtime fills too) takes its address with it. Found by the runtime's own reader
+  // (`placeholders`) on the whole text, in time linear in it: step text has no length cap, and the
+  // library reads this on every load. Each character is scanned at most twice: the walks stop at
+  // the end of the last dropped run.
+  const joined = texts.join('\n');
+  const kept: string[] = [];
+  let at = 0;
+  for (const p of placeholders(joined)) {
+    if (p.end <= at) continue;
+    let from = p.start;
+    while (from > at && !/\s/u.test(joined[from - 1]!)) from--;
+    let to = p.end;
+    while (to < joined.length && !/\s/u.test(joined[to]!)) to++;
+    if (from > at) kept.push(joined.slice(at, from));
+    kept.push(' ');
+    at = to;
+  }
+  kept.push(joined.slice(at));
+  const text = kept.join('');
+  const addresses = text.match(WEB_ADDRESS) ?? [];
+  return [...targetsInText(addresses.join('\n')).host].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** The hosts the stamp a definition carries lists (only the owner's confirm from the preview
+ *  writes them), or none when it lists none or the list does not parse. Says nothing of whether
+ *  the stamp holds: {@link stampedReadHosts} asks that. */
+function stampListedHosts(planned: PlannedPipeline): string[] {
+  const s = (planned as { stamp?: unknown }).stamp;
+  if (s === null || typeof s !== 'object') return [];
+  const hosts = (s as { hosts?: unknown }).hosts;
+  if (!Array.isArray(hosts)) return [];
+  const out: string[] = [];
+  for (const h of hosts) {
+    const name = typeof h === 'string' ? normalizeHostName(h) : null;
+    if (name !== null) out.push(name);
+  }
+  return out;
+}
+
+/**
+ * The hosts a run of `planned` may read from without asking, because the owner was shown them when
+ * stamping its steps: those the stamp lists, while the stamp holds on exactly this object, and only
+ * those the steps still name (a list is never wider than the text it was taken from). Undefined
+ * when there are none.
+ */
+export function stampedReadHosts(hasher: GrantHasher | null, planned: PlannedPipeline): ReadonlySet<string> | undefined {
+  if (!workflowStampHolds(hasher, planned)) return undefined;
+  const named = new Set(workflowStepHosts(planned));
+  const hosts = new Set(stampListedHosts(planned).filter((h) => named.has(h)));
+  return hosts.size > 0 ? hosts : undefined;
 }
 
 /** A copy of `planned` carrying the owner's stamp over its steps as they are, at `at`. */

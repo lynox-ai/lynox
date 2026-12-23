@@ -1,5 +1,20 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { encodeStamp, planOfTrigger, stampEntriesFor, stampExpect, stampFromRow, stampListState, stampSubject } from './plan-stamp.js';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+// The hosts a schedule's words name, read as they stand unless a test sets other ones: the words
+// are digested themselves, so only a different reading of the same words isolates the hosts' part
+// of the digest.
+const hostReading = vi.hoisted(() => ({ hosts: null as string[] | null }));
+vi.mock('./owner-known-targets.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./owner-known-targets.js')>();
+  return {
+    ...real,
+    targetsInText: (text: string) => {
+      const found = real.targetsInText(text);
+      return hostReading.hosts === null ? found : { ...found, host: new Set(hostReading.hosts) };
+    },
+  };
+});
+import { authorshipMovedRefusal, encodeStamp, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampedWorkflowRefusal, stampEntriesFor, stampExpect, stampFromRow, stampListState, stampSubject } from './plan-stamp.js';
 import type { ApiProfile, OAuthGrantRecord } from './api-store.js';
 import { runAsPlanOf } from './plan-run-context.js';
 import { bindingOf, planConnectionState } from './profile-secret-view.js';
@@ -75,6 +90,21 @@ describe('stampExpect', () => {
   });
 });
 
+describe('stampExpect: the hosts the stamp lets the runs read from', () => {
+  const T = { id: 't1', effect: 'run_agent', title: 'Prices', description: 'Read the price page', created_untrusted: 'none' } as unknown as TriggerRecord;
+  it('differs when the same words read as another host, with nothing else changed', () => {
+    try {
+      hostReading.hosts = ['shop.example'];
+      const shop = stampExpect(T, null, ENTRIES);
+      expect(stampExpect({ ...T }, null, ENTRIES), 'positive control: the same reading gives the same digest').toBe(shop);
+      hostReading.hosts = ['other.example'];
+      expect(stampExpect(T, null, ENTRIES)).not.toBe(shop);
+    } finally {
+      hostReading.hosts = null;
+    }
+  });
+});
+
 describe('stampSubject', () => {
   const T = { id: 't1', effect: 'run_agent', title: 'Report', description: 'Weekly', created_mandate_id: 'M-EVA' } as unknown as TriggerRecord;
   it('is what the digest binds: a field changes the subject exactly when it changes the digest', () => {
@@ -101,7 +131,7 @@ describe('planOfTrigger', () => {
   beforeEach(() => { _resetPipelineStore(); });
 
   const history = (authorship: unknown): RunHistory => ({
-    getPlannedPipeline: () => undefined,
+    workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined,
     getWorkflowAuthorship: () => authorship,
   }) as unknown as RunHistory;
   const MANDATE_WF = { createdBy: 'mandate:eva@kanzlei.example', createdMandateId: 'M-EVA', mandateEditor: null, mandateEditorId: null, mandateEditedAt: null, createdAt: '2026-10-01 00:00:00' };
@@ -205,5 +235,44 @@ describe('stampListState: what the owner\'s list of a confirmed plan shows (B3)'
     const p = crm();
     const out = JSON.stringify(stampListState(stamped([p]), AT, null, EVA, store(p, crm({ id: 'x', oauth_grant: { ...G, grant_id: 'grant-x' } as OAuthGrantRecord })), live));
     for (const secret of ['grant-1', 'grant-x', bindingOf(p), 'M-1', 'crm-api']) expect(out).not.toContain(secret);
+  });
+});
+
+describe('stampedWorkflowRefusal: the copy a run executes carries the confirmation its list was checked against', () => {
+  const C1 = '2026-12-11T09:00:00.000Z';
+  const C2 = '2026-12-11T09:00:05.000Z';
+
+  it('refuses a copy confirmed since, and one whose confirmation was taken away', () => {
+    expect(stampedWorkflowRefusal({ confirmedAt: C2 }, C1)).toBe(STAMPED_WORKFLOW_MOVED);
+    expect(stampedWorkflowRefusal({ confirmedAt: null }, C1)).toBe(STAMPED_WORKFLOW_MOVED);
+    expect(stampedWorkflowRefusal({}, C1)).toBe(STAMPED_WORKFLOW_MOVED);
+  });
+
+  it('lets the copy run that carries the same confirmation, a missing one read as null on both sides', () => {
+    expect(stampedWorkflowRefusal({ confirmedAt: C1 }, C1)).toBeNull();
+    expect(stampedWorkflowRefusal({}, null)).toBeNull();
+  });
+
+  it('asks nothing of a run that carries no list', () => {
+    expect(stampedWorkflowRefusal({ confirmedAt: C2 }, undefined)).toBeNull();
+  });
+});
+
+describe('authorshipMovedRefusal: the copy a run executes acts for whom the plan read named', () => {
+  const TASK = { id: 't-1', effect: 'run_workflow', pipeline_id: 'wf-1', created_by: null } as unknown as TriggerRecord;
+  const OWNER_ROW = {
+    createdBy: null, createdMandateId: null, createdAt: null, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null,
+    coveredCreatedBy: null, coveredCreatedId: null, coveredCreatedAt: null, coveredEditedBy: null, coveredEditedId: null, coveredEditedAt: null,
+  };
+  const reading = (read: () => unknown): RunHistory => ({ getWorkflowAuthorship: read } as unknown as RunHistory);
+
+  it('lets the owner\'s copy run for the owner, and refuses one whose authorship is not there', () => {
+    expect(authorshipMovedRefusal(TASK, { id: 'wf-1' }, reading(() => OWNER_ROW), undefined)).toBeNull();
+    expect(authorshipMovedRefusal(TASK, { id: 'wf-1' }, reading(() => undefined), undefined)).toBe(STAMPED_WORKFLOW_MOVED);
+  });
+
+  it('refuses quietly when reading the authorship throws, as an unreadable one, instead of throwing on', () => {
+    const busy = reading(() => { throw new Error('database is locked'); });
+    expect(authorshipMovedRefusal(TASK, { id: 'wf-1' }, busy, undefined)).toBe(STAMPED_WORKFLOW_MOVED);
   });
 });

@@ -121,7 +121,8 @@ describe('api_setup answers the reader reads as done', () => {
   }
 
   const answers: string[] = [];
-  for (const m of source.slice(from, to).matchAll(/\breturn\s+(?=[`'"])/g)) {
+  // A refusal after a consent is the decline text handed to `consentRefusal`, which says it as it is.
+  for (const m of source.slice(from, to).matchAll(/\breturn\s+(?:consentRefusal\(\w+, )?(?=[`'"])/g)) {
     const at = from + m.index + m[0].length;
     answers.push(source[at] === '`' ? template(at)[0] : quoted(at));
   }
@@ -164,8 +165,9 @@ describe('api_setup answers the reader reads as done', () => {
       'x Do not call fetch_token again ',
       'x Leave output_secret_name out, ',
       'x x',
-      // A template's escapes stay as written: this is `x\\n\\nx` in the source.
-      'x\\n\\nx',
+      // A template's escapes stay as written: this is `xx\\n\\nx` in the source, the provider's
+      // refusal with the sentence of a scheduled erasure, which is empty on a closing record.
+      'xx\\n\\nx',
     ]);
   });
 });

@@ -6,6 +6,8 @@ import { NAME_DEDUPED_SUBJECT_KINDS } from '../../core/subject-store.js';
 import { compose, engineText, renderFence } from '../../core/data-boundary.js';
 import { newCollectionId, rowStampOf } from '../../core/data-store.js';
 import { ifCounts, ifRemovedIds, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
+import { stampWriterOf } from './private-thread.js';
+import { StampedReadRefused } from '../../core/stamp-read-rule.js';
 
 // DataStore accessed via agent.toolContext.dataStore
 
@@ -51,7 +53,7 @@ export const dataStoreCreateTool: ToolEntry<CreateInput> = {
         unique_key: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Composite unique key for upsert. E.g. ["campaign", "date"] — inserts with matching key update instead.',
+          description: 'Composite unique key for upsert. E.g. ["campaign", "date"] — inserts with matching key update instead. Bulk runs need a one-column key, not a subject column: rows with their own id get it, e.g. ["sku"].',
         },
         scope: { type: 'string', description: 'Scope as "type:id" (e.g. "client:acme"). Default: project scope.' },
         description: { type: 'string', description: 'Human-readable description of the table' },
@@ -105,7 +107,7 @@ export const dataStoreCreateTool: ToolEntry<CreateInput> = {
           columns,
           uniqueKey: input.unique_key,
           collectionId,
-        }), ifReturned);
+        }, stampWriterOf(agent)), ifReturned);
 
         // Publish for Knowledge Graph bridge (collection registration)
         channels.dataStoreInsert.publish({
@@ -118,7 +120,11 @@ export const dataStoreCreateTool: ToolEntry<CreateInput> = {
 
         const colDesc = info.columns.map(c => `${c.name} (${c.type}${c.unique ? ', unique' : ''})`).join(', ');
         const ukDesc = info.uniqueKey ? ` | Unique key: [${info.uniqueKey.join(', ')}]` : '';
-        return `Created collection "${info.name}" with columns: ${colDesc}${ukDesc}. Scope: ${info.scopeType}${info.scopeId ? ':' + info.scopeId : ''}. Entities will be automatically linked for cross-referencing.`;
+        const keyCol = info.uniqueKey?.length === 1 ? info.columns.find(c => c.name === info.uniqueKey![0]) : undefined;
+        const bulkNote = keyCol && keyCol.type !== 'subject'
+          ? ''
+          : ' This table has no single-column key that is not a subject column, so a bulk run cannot change its rows: say so before offering a preview or an approval of such a change.';
+        return `Created collection "${info.name}" with columns: ${colDesc}${ukDesc}. Scope: ${info.scopeType}${info.scopeId ? ':' + info.scopeId : ''}. Entities will be automatically linked for cross-referencing.${bulkNote}`;
       });
     } catch (err) {
       return `Error working with data table: ${getErrorMessage(err)}`;
@@ -162,7 +168,7 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
           collection: input.collection,
           records: input.records,
           stamp: rowStampOf(agent),
-        }), ifCounts);
+        }, stampWriterOf(agent)), ifCounts);
 
         // Publish for Knowledge Graph bridge (entity extraction from records)
         if (result.inserted > 0 || result.updated > 0) {
@@ -190,6 +196,34 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
     }
   },
 };
+
+/** The sentence `data_store_insert` carries while bulk runs are on. On a local engine one preset
+ *  model wrote a user's change of several existing rows itself, without preview or approval, in
+ *  5 of 7 runs; with this sentence it planned a bulk run in 6 of 6. */
+export const INSERT_BULK_ROUTING_NOTE = 'When the user asks you to change values in rows that already exist and more than one row changes, ' +
+  'plan it with bulk_plan instead, even if they did not ask for a preview: they see each row\'s before and after and approve it outside this chat.';
+
+/** `data_store_insert` for a run that also holds bulk_plan: same handler, the description names
+ *  bulk_plan. Its own object; the shared definition above is never changed. */
+export const dataStoreInsertBulkTool: ToolEntry<InsertInput> = {
+  ...dataStoreInsertTool,
+  definition: {
+    ...dataStoreInsertTool.definition,
+    description: `${dataStoreInsertTool.definition.description} ${INSERT_BULK_ROUTING_NOTE}`,
+  },
+};
+
+/**
+ * The definition of `data_store_insert` to send in a request: the one that names bulk_plan when the
+ * same request offers bulk_plan, the plain one when it does not. Decided where the request is built,
+ * after the tools the run keeps back (disabled tools, a mandate's lock) are removed, so the sentence
+ * reaches no request without bulk_plan. Matched by the definition object, which a wrapped entry
+ * (`wrapHandler`) keeps; any other definition under that name is returned as it is.
+ */
+export function insertDefinitionFor(d: ToolEntry['definition'], offersBulkPlan: boolean): ToolEntry['definition'] {
+  if (d !== dataStoreInsertTool.definition && d !== dataStoreInsertBulkTool.definition) return d;
+  return offersBulkPlan ? dataStoreInsertBulkTool.definition : dataStoreInsertTool.definition;
+}
 
 // === data_store_query ===
 
@@ -285,6 +319,7 @@ export const dataStoreQueryTool: ToolEntry<QueryInput> = {
         offset: input.offset,
         aggregate,
         subjectsByName: true,
+        reader: stampWriterOf(agent),
       });
 
       if (rows.length === 0) {
@@ -315,6 +350,7 @@ export const dataStoreQueryTool: ToolEntry<QueryInput> = {
         engineText(meta), engineText(table), renderFence('raw_json', rawJson),
       ], '\n\n');
     } catch (err) {
+      if (err instanceof StampedReadRefused) return err.message;
       return `Error working with data table: ${getErrorMessage(err)}`;
     }
   },
@@ -346,7 +382,7 @@ export const dataStoreListTool: ToolEntry<ListInput> = {
     if (!storeRef) return 'DataStore not available.';
 
     try {
-      let collections = storeRef.listCollections();
+      let collections = storeRef.listCollections(stampWriterOf(agent));
 
       if (input.scope) {
         const scopeRef = parseScopeString(input.scope);
@@ -418,7 +454,7 @@ export const dataStoreDeleteTool: ToolEntry<DeleteInput> = {
         const { deleted } = w.run('delete', () => storeRef.deleteRecordsReturningIds({
           collection: input.collection,
           filter: input.filter,
-        }), ifRemovedIds, (v) => ({ noun: 'records', ids: v.ids }));
+        }, stampWriterOf(agent)), ifRemovedIds, (v) => ({ noun: 'records', ids: v.ids }));
 
         if (deleted > 0) {
           channels.dataStoreInsert.publish({
@@ -465,7 +501,7 @@ export const dataStoreDropTool: ToolEntry<DropInput> = {
 
     try {
       return withInstanceWrite(agent, { site: 'data_store_drop#delete', kind: 'delete', store: 'data_store', target: () => [['collection', storeRef.collectionIdOf(input.collection)]], main: ['drop'] }, (w) => {
-        const dropped = w.run('drop', () => storeRef.dropCollection(input.collection), ifTrue);
+        const dropped = w.run('drop', () => storeRef.dropCollection(input.collection, stampWriterOf(agent)), ifTrue);
         if (dropped) {
           channels.dataStoreInsert.publish({
             event: 'collection_dropped',

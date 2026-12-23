@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+/** An Anthropic-form placeholder: a client refuses a key of another form for api.anthropic.com. */
+const ANTHROPIC_TEST_KEY = ['sk', 'ant', 'test', 't'.repeat(24)].join('-');
+
 /**
  * A model id written with a `[1m]` suffix reaches the provider as its base id, whichever way it
  * was configured. Driven from the resolver that a configured id passes through, into a real SDK
@@ -29,7 +32,7 @@ afterEach(() => {
 
 async function sendWith(model: string): Promise<string> {
   const { createLLMClient } = await import('./llm-client.js');
-  const client = createLLMClient({ provider: 'anthropic', apiKey: 'test-key' });
+  const client = createLLMClient({ provider: 'anthropic', apiKey: ANTHROPIC_TEST_KEY });
   await client.messages.create({ model, max_tokens: 1, messages: [{ role: 'user', content: 'ok' }] });
   expect(sent).toHaveLength(1);
   return String(sent[0]!.body['model']);

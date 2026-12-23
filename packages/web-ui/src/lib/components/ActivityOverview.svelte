@@ -6,7 +6,7 @@
 	read from the same SSoT (`/api/usage/summary`); per-run detail keeps
 	`/api/history/*` for the History tab.
 
-	Four tabs, query-param routed (`?tab=overview|history|workflows|bulk`):
+	Three tabs, query-param routed (`?tab=overview|history|workflows`):
 	  - overview  KPI Cards (today / 7d / 30d / MTD) + 14d bar chart + by-model +
 	              by-kind (LLM / voice_tts / voice_stt) + projection-ETA banner.
 	  - history   <HistoryView /> — Run list, filters, CSV, grouped by thread.
@@ -14,8 +14,9 @@
 	              status + "💬 Fixen" for failed runs). Moved here from Automation
 	              in the IA reorg: Activity & Cost owns *runs*, Automation owns the
 	              workflow *definitions* (Library).
-	  - bulk      <BulkRunsView /> — bulk runs (preview, approval, probe, undo) and
-	              merged contacts.
+	Bulk runs moved to Automation (`/app/hub?section=bulk`). Their former address here
+	(`?tab=bulk`, with or without `&run=<id>`) leads there from the route's load
+	(`routes/app/activity/+page.ts`), before this component renders.
 
 	Cost formatters come from `format.ts` (canonical SSoT — never re-implemented
 	locally). CostLimits-Page was deleted in P3-PR-X; AutomationHub Activity-Tab
@@ -27,18 +28,17 @@
 	import { getApiBase } from '../config.svelte.js';
 	import { formatCostCents, shortModel } from '../format.js';
 	import { t, getLocale } from '../i18n.svelte.js';
+	import { loadFailedText } from '../load-failed.js';
 	import HistoryView from './HistoryView.svelte';
 	import WorkflowsView from './WorkflowsView.svelte';
-	import BulkRunsView from './BulkRunsView.svelte';
 
-	type Tab = 'overview' | 'history' | 'workflows' | 'bulk';
+	type Tab = 'overview' | 'history' | 'workflows';
 	type Period = 'current' | 'prev' | '7d' | '30d';
 
 	const tabs: Array<{ id: Tab; labelKey: string }> = [
 		{ id: 'overview',  labelKey: 'activity.tab.overview' },
 		{ id: 'history',   labelKey: 'activity.tab.history' },
 		{ id: 'workflows', labelKey: 'activity.tab.workflows' },
-		{ id: 'bulk',      labelKey: 'activity.tab.bulk' },
 	];
 
 	// ── Tab routing via ?tab= ─────────────────────────────────────────────
@@ -46,7 +46,7 @@
 
 	$effect(() => {
 		const p = $page.url.searchParams.get('tab');
-		tab = p === 'history' || p === 'workflows' || p === 'bulk' ? p : 'overview';
+		tab = p === 'history' || p === 'workflows' ? p : 'overview';
 	});
 
 	function selectTab(next: Tab): void {
@@ -113,13 +113,15 @@
 		return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 	}
 
-	async function fetchSummary(period: Period): Promise<UsageSummary | null> {
+	// A summary, or why it did not load: the response's status, or the error a failed fetch threw.
+	type SummaryRead = { summary: UsageSummary } | { summary: null; cause: unknown };
+	async function fetchSummary(period: Period): Promise<SummaryRead> {
 		try {
 			const res = await fetch(`${getApiBase()}/usage/summary?period=${period}`);
-			if (!res.ok) return null;
-			return (await res.json()) as UsageSummary;
-		} catch {
-			return null;
+			if (!res.ok) return { summary: null, cause: res.status };
+			return { summary: (await res.json()) as UsageSummary };
+		} catch (e) {
+			return { summary: null, cause: e };
 		}
 	}
 
@@ -127,7 +129,7 @@
 		overviewLoading = true;
 		overviewError = '';
 		const tz = new Date().getTimezoneOffset();
-		const [mtd, sevenDay, thirtyDay, daily] = await Promise.all([
+		const [mtdRead, sevenDayRead, thirtyDayRead, daily] = await Promise.all([
 			fetchSummary('current'),
 			fetchSummary('7d'),
 			fetchSummary('30d'),
@@ -135,8 +137,12 @@
 				.then(r => r.ok ? r.json() as Promise<Array<{ day: string; cost_usd: number; run_count: number }>> : [])
 				.catch(() => []),
 		]);
+		const mtd = mtdRead.summary;
+		const sevenDay = sevenDayRead.summary;
+		const thirtyDay = thirtyDayRead.summary;
 		if (!mtd && !sevenDay && !thirtyDay) {
-			overviewError = t('common.load_failed');
+			// All three failed in this load; the first one's cause names the failure.
+			overviewError = loadFailedText('cause' in mtdRead ? mtdRead.cause : undefined);
 		}
 		summaryMTD = mtd;
 		summary7d = sevenDay;
@@ -421,10 +427,6 @@
 			<!-- Full workflow run-list (per-run cost + status + "💬 Fixen"). Owns its
 				 own load/empty/error states + p-6 padding — no extra wrapper here. -->
 			<WorkflowsView />
-		{:else if tab === 'bulk'}
-			<!-- Bulk runs and merged contacts (PRD bulk-changes-reversible §3.9); a run opens in
-				 place under `&run=<id>`. Owns its own states and padding. -->
-			<BulkRunsView />
 		{/if}
 	</div>
 </div>

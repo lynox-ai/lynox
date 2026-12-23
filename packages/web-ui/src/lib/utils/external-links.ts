@@ -56,8 +56,8 @@
  *
  * Two separate complaints, one cause. A user reported that research links "are
  * not shown as clickable" — they ARE clickable (marked's GFM autolinker turns
- * bare URLs into anchors), but the chat prose style sets `prose-a:no-underline`,
- * so a link is only distinguishable from body text by a colour shift. And every
+ * bare URLs into anchors), but the chat style gave a link no underline,
+ * so a link was only distinguishable from body text by a colour shift. And every
  * one of them navigated the whole app away, because the chat renderer — unlike
  * the prompt renderer one directory over — left the target unset.
  *

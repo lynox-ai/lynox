@@ -21,7 +21,10 @@ import { isExactHostname } from '../egress-proxy/policy.js';
 
 export const DEFAULT_EGRESS_PROXY_URL = 'http://proxy:3129';
 export const DEFAULT_EGRESS_SHELL_PROXY = 'proxy:3128';
-/** Each request to the proxy's admin listener; it is on the tenant's internal network. */
+/** Each request to the proxy's admin listener; it is on the tenant's internal network. The
+ *  limit is the socket's idle time, not a total. The requests take no stop signal on purpose,
+ *  above all `finish`'s: it revokes the credential after the command, and it has to do that for
+ *  a stopped run too, on its error path as on its success path. */
 export const ADMIN_TIMEOUT_MS = 2_000;
 /** The proxy takes at most this many names in a set (`MAX_SET_SIZE` in its policy). */
 export const MAX_SHELL_SET = 256;
@@ -42,6 +45,20 @@ export interface ShellPolicyInput {
   readonly allowedHosts: ReadonlySet<string> | undefined;
   readonly allowedWildcards: readonly string[] | undefined;
   readonly ackHosts: ReadonlySet<string> | undefined;
+  /**
+   * The hosts the owner typed in this thread, oldest first (`OwnerKnownTargets.typedHosts`). They
+   * join under `guarded` and, once the call's batch started tainted, under `allow-all` and no
+   * policy, after the policy's hosts and only into the room the proxy has left, newest first. Under `allow-list` the
+   * operator's list is the boundary, as it is for the engine's own requests.
+   */
+  readonly typedHosts?: readonly string[] | undefined;
+  /**
+   * Whether the call's batch started after the conversation had taken in foreign content
+   * (`Agent.batchStartedTainted`). The set is fixed then: a shell call reaches a host after taint
+   * only if the engine would pass a read of it without asking, and then for any method, since the
+   * proxy sees a host name and nothing else.
+   */
+  readonly tainted: boolean;
 }
 
 export type ShellSet =
@@ -57,6 +74,12 @@ export type ShellSet =
  * (`assertHostPolicy` compares a lower-case host to the entry as written, so it is dead there
  * too). The baseline's `localhost` and IP literals are dropped the same way; the proxy refuses
  * private addresses anyway.
+ *
+ * Once the call's batch started tainted, the set is what the engine counts for a read without
+ * asking, as far as a host name can say it: the baseline, the floor and the hosts the owner typed.
+ * A connected API's host is left out (the engine counts it for a read only, the shell would reach
+ * it for any method, and the shell carries no credential for it), and `allow-all` no longer means
+ * every host.
  */
 export function computeShellSet(input: ShellPolicyInput): ShellSet {
   const policy = input.networkPolicy;
@@ -65,7 +88,9 @@ export function computeShellSet(input: ShellPolicyInput): ShellSet {
     // As `assertHostPolicy`: no policy at all is `allow-all`.
     case undefined:
     case 'allow-all':
-      return { kind: 'all' };
+      if (!input.tainted) return { kind: 'all' };
+      candidates = [...guardedBaselineHostList().filter((h) => h !== 'localhost'), ...(input.allowedHosts ?? [])];
+      break;
     case 'deny-all':
       return { kind: 'none', why: 'the network policy is deny-all' };
     case 'allow-list':
@@ -74,7 +99,11 @@ export function computeShellSet(input: ShellPolicyInput): ShellSet {
     case 'guarded':
       // The baseline's loopback names are left out: a shell call has no business there, and the
       // proxy refuses a private address anyway.
-      candidates = [...guardedBaselineHostList().filter((h) => h !== 'localhost'), ...(input.allowedHosts ?? []), ...(input.ackHosts ?? [])];
+      candidates = [
+        ...guardedBaselineHostList().filter((h) => h !== 'localhost'),
+        ...(input.allowedHosts ?? []),
+        ...(input.tainted ? [] : (input.ackHosts ?? [])),
+      ];
       break;
     default: {
       const _exhaustive: never = policy;
@@ -91,6 +120,11 @@ export function computeShellSet(input: ShellPolicyInput): ShellSet {
   for (const w of input.allowedWildcards ?? []) dropped.push(`*.${w}`);
   if (hosts.size > MAX_SHELL_SET) {
     return { kind: 'none', why: `the network policy names more than ${String(MAX_SHELL_SET)} hosts, more than the egress proxy takes` };
+  }
+  const typed = policy === 'allow-list' ? [] : (input.typedHosts ?? []);
+  for (let i = typed.length - 1; i >= 0 && hosts.size < MAX_SHELL_SET; i--) {
+    const h = typed[i];
+    if (typeof h === 'string' && isExactHostname(h)) hosts.add(h);
   }
   return { kind: 'hosts', hosts: [...hosts].sort(), dropped };
 }
@@ -173,8 +207,7 @@ export function adminCaller(baseUrl: string, secret: string): AdminCall {
   });
 }
 
-const REASON_TEXT: Record<DenialReason, string> = {
-  'not-in-set': 'not reachable from shell commands under the current network policy. Ask the owner instead of trying other spellings',
+const REASON_TEXT: Record<Exclude<DenialReason, 'not-in-set'>, string> = {
   'plain-http': 'only HTTPS is allowed; use https://',
   'port': 'only HTTPS on port 443 is allowed',
   'bad-target': 'not a host the proxy can connect to',
@@ -185,6 +218,36 @@ const REASON_TEXT: Record<DenialReason, string> = {
   'hello-timeout': 'the TLS connection did not start in time',
 };
 
+/**
+ * Whether the owner writing `host` in this chat would put it in the set of a later shell call
+ * under `input`. Asked of `computeShellSet` itself, with the host where typing it would really put
+ * it: a host the owner already typed keeps its first place (`OwnerKnownTargets.typedHosts`), any
+ * other joins as the newest. So the line a refused host gets cannot promise what the set does not
+ * do: an IP literal, a set the policy's own hosts already fill and `allow-list` all come out false.
+ */
+export function typedHostAdmits(host: string, input: ShellPolicyInput): boolean {
+  const typed = input.typedHosts ?? [];
+  const set = computeShellSet({ ...input, typedHosts: typed.includes(host) ? typed : [...typed, host] });
+  return set.kind === 'all' || (set.kind === 'hosts' && set.hosts.includes(host));
+}
+
+/** The two lines a host outside the call's set gets: writing it in the chat admits it, or not (U-779). */
+const NOT_IN_SET_TEXT = {
+  admits: 'not reachable from shell commands under the current network policy. Do not try other spellings. '
+    + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands and, '
+    + 'as far as the network policy allows, other tools in this chat may then reach it, sending data to it included, '
+    + 'so the owner should write it only if they trust that host',
+  doesNotAdmit: 'not reachable from shell commands under the current network policy. Do not try other spellings. '
+    + 'Tell the user in one sentence that writing it in the chat would not make it reachable for shell commands in this chat, '
+    + 'and that only the operator of this instance decides that',
+} as const;
+
+/** The reason a line gives. A host outside the set says whether writing it in the chat would change that. */
+function reasonText(reason: DenialReason, host: string, input: ShellPolicyInput): string {
+  if (reason !== 'not-in-set') return REASON_TEXT[reason];
+  return typedHostAdmits(host, input) ? NOT_IN_SET_TEXT.admits : NOT_IN_SET_TEXT.doesNotAdmit;
+}
+
 function shownHost(raw: string): string {
   // For plain http and a bad target the proxy keeps the raw target; show only its host.
   let host = raw;
@@ -194,12 +257,14 @@ function shownHost(raw: string): string {
     } catch { /* keep the raw form, cleaned below */ }
   }
   host = host.replace(/[^\x21-\x7e]/g, '?');
-  return host.length > MAX_SHOWN_HOST ? `${host.slice(0, MAX_SHOWN_HOST)}…` : host;
+  // The right end is kept: the registrable domain, the part a reader judges a host by, is at the end.
+  return host.length > MAX_SHOWN_HOST ? `…${host.slice(-MAX_SHOWN_HOST)}` : host;
 }
 
-/** The lines the model reads about refused connections, from the proxy's `GET /denials` body.
- *  Anything that is not exactly the denial shape is left out, not passed through. */
-export function denialLines(body: string): string[] {
+/** The lines the model reads about refused connections, from the proxy's `GET /denials` body, for
+ *  the call's policy inputs (`input`, the ones its set was computed from). Anything that is not
+ *  exactly the denial shape is left out, not passed through. */
+export function denialLines(body: string, input: ShellPolicyInput): string[] {
   let raw: unknown;
   try {
     raw = JSON.parse(body);
@@ -217,7 +282,7 @@ export function denialLines(body: string): string[] {
     const key = `${shown}\0${String(port)}\0${reason}`;
     if (!seen.has(key)) {
       const target = port === 0 ? JSON.stringify(shown) : `${JSON.stringify(shown)} port ${String(port)}`;
-      seen.set(key, `- refused ${target}: ${REASON_TEXT[reason as DenialReason]}.`);
+      seen.set(key, `- refused ${target}: ${reasonText(reason as DenialReason, host, input)}.`);
     }
   }
   const lines = [...seen.values()];
@@ -331,7 +396,7 @@ export async function openShellEgress(opts: OpenEgressOptions): Promise<ShellEgr
     if (registered) {
       try {
         const res = await admin('GET', `/denials/${cred}`);
-        if (res.status === 200) lines.push(...denialLines(res.body));
+        if (res.status === 200) lines.push(...denialLines(res.body, opts.policy));
         else if (res.status === 404) lines.push('- the egress proxy lost this command\'s credential (restarted?); its connections were refused.');
         else lines.push(`- the egress proxy did not say which connections it refused (HTTP ${String(res.status)}).`);
       } catch {

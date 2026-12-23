@@ -8,16 +8,26 @@
 
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { contractGrants, isReviewedHeaderName } from '../tools/permission-guard.js';
-import { effectiveWriteMethod, isOutboundEffectWrite, isReadMethod, writeMethodsNamed } from './outbound-write.js';
+import { followsReviewedRules } from '../tools/contract-proof.js';
+import { bodyOverrideUnread, effectiveWriteMethod, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, writeMethodsNamed, writeMethodsShown } from './outbound-write.js';
 import { maskSecretPatterns } from './secret-store.js';
+import { currentCallMask } from './call-connection.js';
+import { repairStrayCloseTag } from '../tools/builtin/model-json-body.js';
 
 /** Start of the line that names a write an unattended run was not granted. */
 export const UNGRANTED_WRITE_PREFIX = 'Not granted for an unattended run:';
 /** Start of the message for a write that was sent and then redirected off its grant. */
 export const WRITE_POSSIBLY_LANDED_PREFIX = 'Write possibly landed:';
 
-/** Scheme, host (with port) and path — never the query, which may carry values. */
+/**
+ * Scheme, host (with port) and path — never the query, which may carry values. Inside a call,
+ * the host or the path is left out where it holds a stored value in any form the parser gives it
+ * (`urlWithHidden`): the URL a note names may carry values filled in, and the mask the result
+ * passes later finds a value only in its stored form.
+ */
 export function urlForNote(raw: string): string {
+  const mask = currentCallMask();
+  if (mask !== undefined) return mask(urlWithHidden(raw, false, mask));
   try {
     const u = new URL(raw);
     return `${u.protocol}//${u.host}${u.pathname}`;
@@ -34,7 +44,8 @@ export function urlForNote(raw: string): string {
  *  - a read sent with an override naming writes: the writes first, since a grant never needs the
  *    read (`DELETE (sent as GET)`).
  */
-export function writeForNote(sentMethod: string, gatedMethod: string, named: readonly string[]): string {
+export function writeForNote(sentMethod: string, gatedMethod: string, named: readonly string[], unread = false): string {
+  if (unread) return `${writeForNote(sentMethod, sentMethod, named)}${UNREAD_OVERRIDE_NOTE}`;
   const alsoNamed = named.filter((m) => m !== sentMethod);
   if (alsoNamed.length === 0) return gatedMethod;
   return named.includes(sentMethod)
@@ -46,13 +57,22 @@ export function writeForNote(sentMethod: string, gatedMethod: string, named: rea
 const NOTE_METHODS_LISTED = 3;
 
 /**
+ * What `writeForNote` adds when the request is gated as the strongest method because its body may
+ * carry a method override that cannot be read (`bodyOverrideUnread`): `named` is then the list the
+ * request names (`writeMethodsShown`), and the text says the method was not read, not that the
+ * request deletes.
+ */
+export const UNREAD_OVERRIDE_NOTE = ' (its body may name another method, which this check cannot read, so the request counts as the strongest write)';
+
+/**
  * `writeForNote` for the one line a run report collects (`collectWriteNotes` keeps 300
  * characters): a request can name up to 26 methods, and listing them all pushes the URL out of
  * the line. The method the call is gated as and the one it sends are always named, the gated
  * one first; only the others are counted, so the write the grant is missing is never in the
  * counted rest.
  */
-export function writeForShortNote(sentMethod: string, gatedMethod: string, named: readonly string[]): string {
+export function writeForShortNote(sentMethod: string, gatedMethod: string, named: readonly string[], unread = false): string {
+  if (unread) return `${writeForShortNote(sentMethod, sentMethod, named)}${UNREAD_OVERRIDE_NOTE}`;
   const sends = named.includes(sentMethod);
   const kept = [gatedMethod, ...named.filter((m) => m !== gatedMethod)].filter((m) => !(sends && m === sentMethod));
   // Counted only when something is left over: what fits is listed as the refusals list it.
@@ -91,6 +111,15 @@ export function headerListForNote(names: readonly string[]): string {
 }
 
 /**
+ * What the model is told when a write the field table holds is refused: the entry's fixed reason
+ * (`OUTBOUND_EFFECT_FIELDS`), the words the owner's question shows. Engine text, never the
+ * caller's words.
+ */
+export function effectHeldNote(says: string): string {
+  return `Why it is held: ${says}.`;
+}
+
+/**
  * The headers a reviewed grant refused this call for, or `undefined`. Only when the headers
  * are THE reason: the same call without them would be granted, and is no write the
  * outbound-effect table holds back from every grant. Otherwise naming a header would point
@@ -98,12 +127,20 @@ export function headerListForNote(names: readonly string[]): string {
  * method-override header is then named as the header it is. Names, never values.
  */
 export function refusedReviewedHeaders(input: unknown, contract: CapabilityContract | undefined): string[] | undefined {
-  if (contract?.origin !== 'reviewed' || input === null || typeof input !== 'object') return undefined;
+  if (!followsReviewedRules(contract) || input === null || typeof input !== 'object') return undefined;
   const { headers, ...rest } = input as { headers?: unknown; url?: unknown; method?: unknown };
   if (headers === null || typeof headers !== 'object') return undefined;
   const refused = Object.keys(headers).filter((name) => !isReviewedHeaderName(name));
   if (refused.length === 0 || !contractGrants('http_request', rest, contract)) return undefined;
-  if (typeof rest.url === 'string' && isOutboundEffectWrite(rest.url, typeof rest.method === 'string' ? rest.method : 'GET')) return undefined;
+  const { body } = rest as { body?: unknown };
+  if (typeof rest.url === 'string') {
+    const method = typeof rest.method === 'string' ? rest.method : 'GET';
+    if (isOutboundEffectWrite(rest.url, method)) return undefined;
+    // The body as given and as the tool sends it, as the gate reads it (`gateBodyReadings` in http.ts).
+    const repaired = typeof body === 'string' ? repairStrayCloseTag(body, headers as Readonly<Record<string, string>>) : null;
+    const readings = typeof body !== 'string' ? undefined : repaired === null ? body : [body, repaired.body];
+    if (isOutboundEffectFieldWrite(rest.url, method, readings, headers as Readonly<Record<string, string>>)) return undefined;
+  }
   return refused;
 }
 
@@ -358,6 +395,8 @@ export function headlessRefusalNote(toolName: string, input: unknown, afterUntru
   if (isReadMethod(gated)) return '';
   const shown = gated === null
     ? 'a write whose method or method override is not an HTTP method, to'
-    : writeForShortNote(sent, gated, writeMethodsNamed(sent, headers, req.url, body));
+    : bodyOverrideUnread(sent, headers, req.url, body)
+      ? writeForShortNote(sent, gated, writeMethodsShown(sent, headers, req.url, body), true)
+      : writeForShortNote(sent, gated, writeMethodsNamed(sent, headers, req.url, body));
   return `\n${ungrantedWriteNote(shown, req.url, afterUntrusted, refusedReviewedHeaders(input, contract))}`;
 }

@@ -77,7 +77,7 @@ const del = (store: ApiStore, id: string): Promise<string> =>
     principal: OWNER,
     sessionCounters: { httpRequests: 0 },
     secretStore: null,
-    promptUser: () => Promise.resolve('Allow'),
+    promptUser: () => Promise.resolve('allow'),
     getAvailableTools: () => [{ definition: { name: 'api_setup' } }],
     toolContext: { apiStore: store, secretReleases: null, mandateEnds: null, userConfig: {}, tools: [], allowedWildcards: [], hourlyRateLimit: Infinity, dailyRateLimit: Infinity },
   } as never) as Promise<string>;
@@ -222,7 +222,7 @@ describe('what holding every name blocks, and the ways out', () => {
     expect(store.get('shop')).toBeUndefined();
     expect(store.storedProfile('shop')).toBeDefined();
     const vault = { resolve: (n: string) => (n === 'SHOP_OUT' ? out : null) };
-    expect(store.deleteRefusal(store.storedProfile('shop')!, vault as never, 'owner')).toContain('First delete "old" with api_setup delete');
+    expect(store.deleteRefusal(store.storedProfile('shop')!, vault as never, 'owner')).toBe('API profile "shop" was not deleted. Its sign-in wrote SHOP_OUT, and the delete would have to remove that token with it, but a stored API profile that could not be read (file "old.json", id "old") names it too, so whose it is cannot be told. Nothing was changed. First delete "old" with api_setup delete (it takes an id that is not registered), then delete "shop" again.');
     expect(await del(store, 'old')).toBe('Deleted API profile "old".');
     expect(store.deleteRefusal(store.storedProfile('shop')!, vault as never, 'owner')).toBeNull();
   });

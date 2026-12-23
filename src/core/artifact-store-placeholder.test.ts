@@ -8,11 +8,11 @@ import { evictSavedArtifactBodies, EVICTION_MIN_CHARS } from './artifact-evictio
 import { artifactRestoreTool } from '../tools/builtin/artifact.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 
-// The store refuses content that holds only the engine's placeholder for an already saved
-// document, by the same test as the "lost on save" mark, whichever way the save comes:
-// artifact_save checked it before, the gallery route and a restore did not. A restore of a
-// version like that is refused the same way, and artifact_restore says so. A larger document
-// that quotes the placeholder is still a document, and is saved and restored.
+// The store refuses content that holds only the engine's placeholder, not a document, by the same
+// test as the "lost on save" mark, whichever way the save comes: artifact_save checked it before,
+// the gallery route and a restore did not. A restore of a version like that is refused the same
+// way, and artifact_restore says so. A larger document that quotes the placeholder is still a
+// document, and is saved and restored.
 
 // The two forms a model can copy: the note the real eviction appends, built rather than typed,
 // and the in-field form older threads still carry.
@@ -52,31 +52,33 @@ const restore = (id: string, version: number): Promise<string> =>
 describe('ArtifactStore.save refuses the placeholder', () => {
   it('as a new artifact: nothing is stored', () => {
     for (const [form, placeholder] of placeholders()) {
-      expect(() => store.save({ title: 'Pitch', content: placeholder }), form).toThrow(ArtifactPlaceholderError);
-      expect(store.list(), form).toEqual([]);
+      expect(() => store.save({ title: 'Pitch', content: placeholder }, { kind: 'owner' }), form).toThrow(ArtifactPlaceholderError);
+      expect(() => store.save({ title: 'Pitch', content: placeholder }, { kind: 'owner' }), form)
+        .toThrow("The content holds only the engine's placeholder, not a document. Nothing was saved.");
+      expect(store.list({ kind: 'owner' }), form).toEqual([]);
     }
   });
 
   it('as an update: the document keeps its content and its version', () => {
-    const doc = store.save({ title: 'Pitch', content: GOOD });
+    const doc = store.save({ title: 'Pitch', content: GOOD }, { kind: 'owner' });
     for (const [form, placeholder] of placeholders()) {
-      expect(() => store.save({ id: doc.id, title: 'Pitch', content: placeholder }), form).toThrow(ArtifactPlaceholderError);
-      expect(store.get(doc.id)?.content, form).toBe(GOOD);
-      expect(store.get(doc.id)?.version, form).toBe(1);
+      expect(() => store.save({ id: doc.id, title: 'Pitch', content: placeholder }, { kind: 'owner' }), form).toThrow(ArtifactPlaceholderError);
+      expect(store.get(doc.id, { kind: 'owner' })?.content, form).toBe(GOOD);
+      expect(store.get(doc.id, { kind: 'owner' })?.version, form).toBe(1);
     }
   });
 
   it('control: a document larger than the placeholder leaves that quotes it is saved', () => {
     const quoting = `<h1>About the save bug</h1><p>The chat showed: ${placeholders()[1]![1]}</p>${'<p>Details.</p>'.repeat(200)}`;
     expect(Buffer.byteLength(quoting)).toBeGreaterThan(2048);
-    const doc = store.save({ title: 'Bug report', content: quoting });
-    expect(store.get(doc.id)?.content).toBe(quoting);
+    const doc = store.save({ title: 'Bug report', content: quoting }, { kind: 'owner' });
+    expect(store.get(doc.id, { kind: 'owner' })?.content).toBe(quoting);
   });
 
   it('control: an artifact that already holds it can still be repaired with real content', () => {
-    const doc = store.save({ title: 'Pitch', content: GOOD });
+    const doc = store.save({ title: 'Pitch', content: GOOD }, { kind: 'owner' });
     writeFileSync(store.pathFor(doc.id), placeholders()[0]![1]);
-    const repaired = store.save({ id: doc.id, title: 'Pitch', content: GOOD });
+    const repaired = store.save({ id: doc.id, title: 'Pitch', content: GOOD }, { kind: 'owner' });
     expect(repaired.version).toBe(2);
     expect(readFileSync(store.pathFor(doc.id), 'utf-8')).toBe(GOOD);
   });
@@ -85,8 +87,8 @@ describe('ArtifactStore.save refuses the placeholder', () => {
 describe('a restore of a version that holds the placeholder', () => {
   /** An artifact whose stored v1 holds `content`, as an earlier unchecked save left it; current is v2. */
   function withStoredV1(content: string): string {
-    const doc = store.save({ title: 'Pitch', content: GOOD });
-    store.save({ id: doc.id, title: 'Pitch', content: `${GOOD}<p>v2</p>` });
+    const doc = store.save({ title: 'Pitch', content: GOOD }, { kind: 'owner' });
+    store.save({ id: doc.id, title: 'Pitch', content: `${GOOD}<p>v2</p>` }, { kind: 'owner' });
     mkdirSync(join(dir, 'versions'), { recursive: true });
     writeFileSync(join(dir, 'versions', `${doc.id}.v1.html`), content);
     return doc.id;
@@ -95,16 +97,16 @@ describe('a restore of a version that holds the placeholder', () => {
   it('is refused by the store, and the artifact stays as it was', () => {
     for (const [form, placeholder] of placeholders()) {
       const id = withStoredV1(placeholder);
-      expect(() => store.restore(id, 1), form).toThrow(ArtifactPlaceholderError);
-      expect(store.get(id)?.content, form).toBe(`${GOOD}<p>v2</p>`);
-      expect(store.get(id)?.version, form).toBe(2);
+      expect(() => store.restore(id, 1, { kind: 'owner' }), form).toThrow(ArtifactPlaceholderError);
+      expect(store.get(id, { kind: 'owner' })?.content, form).toBe(`${GOOD}<p>v2</p>`);
+      expect(store.get(id, { kind: 'owner' })?.version, form).toBe(2);
     }
   });
 
   it('is answered by artifact_restore with what happened and what to do', async () => {
     const id = withStoredV1(placeholders()[0]![1]);
-    expect(await restore(id, 1)).toBe(`Could not restore — v1 of artifact ${id} holds only the engine's placeholder for a saved document, not a document. Nothing was restored, and the artifact is unchanged. Use artifact_history to pick another version.`);
-    expect(store.get(id)?.version).toBe(2);
+    expect(await restore(id, 1)).toBe(`Could not restore — v1 of artifact ${id} holds only the engine's placeholder, not a document. Nothing was restored, and the artifact is unchanged. Use artifact_history to pick another version.`);
+    expect(store.get(id, { kind: 'owner' })?.version).toBe(2);
   });
 
   it('control: any other error of the restore still reaches the caller', async () => {
@@ -116,12 +118,12 @@ describe('a restore of a version that holds the placeholder', () => {
     const quoting = `<h1>About the save bug</h1><p>${placeholders()[1]![1]}</p>${'<p>Details.</p>'.repeat(200)}`;
     const id = withStoredV1(quoting);
     expect(await restore(id, 1)).toContain('Restored "Pitch" to the content of v1');
-    expect(store.get(id)?.content).toBe(quoting);
+    expect(store.get(id, { kind: 'owner' })?.content).toBe(quoting);
   });
 
   it('control: a version with a real document is restored', async () => {
     const id = withStoredV1(GOOD);
     expect(await restore(id, 1)).toContain('Restored "Pitch" to the content of v1');
-    expect(store.get(id)?.content).toBe(GOOD);
+    expect(store.get(id, { kind: 'owner' })?.content).toBe(GOOD);
   });
 });

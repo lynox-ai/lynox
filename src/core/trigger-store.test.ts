@@ -162,6 +162,19 @@ describe('TriggerStore (Foundation Rework v2 — S3b)', () => {
     const raw = engine.getDb().prepare("SELECT last_run_id FROM triggers WHERE id = 't1'").get() as { last_run_id: string | null };
     expect(raw.last_run_id).toBe('run-xyz'); // untouched by the mirror upsert
   });
+
+  it('a run end writes the run id it is given and clears the last one when given none', () => {
+    const { store, engine } = make();
+    store.upsert(baseRow());
+    const lastRunId = (): string | null => (engine.getDb().prepare("SELECT last_run_id FROM triggers WHERE id = 't1'").get() as { last_run_id: string | null }).last_run_id;
+    const end = { lastRunAt: '2026-12-15T10:00:00.000Z', lastRunResult: 'r', lastRunStatus: 'success', lastRunCause: null };
+    store.updateRunResult('t1', { ...end, lastRunId: 'wf-run-1' });
+    expect(lastRunId()).toBe('wf-run-1');
+    // A run with no workflow run of its own (an agent run, one refused before it started) holds no
+    // id, and the trigger must not keep pointing at an older run as if it were this one.
+    store.updateRunResult('t1', end);
+    expect(lastRunId()).toBeNull();
+  });
 });
 
 describe('triggerRecordToRow (record → engine.db row mapping)', () => {
@@ -264,6 +277,92 @@ describe('TriggerStore — what the creating session had taken in', () => {
     store.insert({ id: 'u', title: 'x', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'external-tool' });
     store.insert({ id: 'u', title: 'x again', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'none' });
     expect(store.getDue('2030-01-01T00:00:00.000Z')[0]!.created_untrusted).toBe('external-tool');
+  });
+});
+
+describe('TriggerStore — who wrote a trigger\'s text', () => {
+  const tmpDirs: string[] = [];
+  const engines: EngineDb[] = [];
+  afterEach(() => {
+    for (const e of engines) { try { e.close(); } catch { /* already closed */ } }
+    engines.length = 0;
+    for (const dir of tmpDirs) rmSync(dir, { recursive: true, force: true });
+    tmpDirs.length = 0;
+  });
+  function make(): { store: TriggerStore; textBy: (id: string) => string | null } {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-trgt-'));
+    tmpDirs.push(dir);
+    const engine = new EngineDb(join(dir, 'engine.db'), '');
+    engines.push(engine);
+    const textBy = (id: string): string | null => (engine.getDb().prepare('SELECT text_by FROM triggers WHERE id = ?').get(id) as { text_by: string | null }).text_by;
+    return { store: new TriggerStore(engine), textBy };
+  }
+  const plan = (store: TriggerStore): void => {
+    store.insert({ id: 't', title: 'Report', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', textBy: 'owner' });
+  };
+
+  it('a title change without a writer clears the recorded one', () => {
+    const { store, textBy } = make();
+    plan(store);
+    expect(textBy('t'), 'positive control: recorded at insert').toBe('owner');
+    expect(store.updateFields('t', { title: 'Report v2' })).toBe(true);
+    expect(store.getById('t')?.title).toBe('Report v2');
+    expect(textBy('t')).toBeNull();
+  });
+
+  it('a title or description change with a writer records that writer', () => {
+    const { store, textBy } = make();
+    plan(store);
+    store.updateFields('t', { title: 'Report v2', textBy: 'lynox' });
+    expect(textBy('t')).toBe('lynox');
+    store.updateFields('t', { description: 'every Monday', textBy: 'mandate:h@x.ch' });
+    expect(textBy('t')).toBe('mandate:h@x.ch');
+  });
+
+  it('a change that leaves the text alone keeps the writer, also when a writer is passed', () => {
+    const { store, textBy } = make();
+    plan(store);
+    expect(store.updateFields('t', { scheduleCron: '0 10 * * 1', status: 'in_progress', textBy: 'lynox' })).toBe(true);
+    expect(store.getById('t'), 'positive control: the change landed').toMatchObject({ schedule_cron: '0 10 * * 1', status: 'in_progress' });
+    expect(textBy('t')).toBe('owner');
+  });
+
+  it('a re-write of the same text without a writer (a re-armed bulk run) keeps the one recorded', () => {
+    // The same title again: a re-arm or a backfill that carries the row's text over, not a new text.
+    const { store, textBy } = make();
+    const id = store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk', nextRunAt: '2026-01-01T00:00:00.000Z' });
+    engines[0]!.getDb().prepare("UPDATE triggers SET text_by = 'owner' WHERE id = ?").run(id);
+    expect(store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk', nextRunAt: '2026-02-01T00:00:00.000Z' })).toBe(id);
+    expect(store.getById(id), 'positive control: the re-arm wrote the row').toMatchObject({ title: 'Bulk', next_run_at: '2026-02-01T00:00:00.000Z' });
+    expect(textBy(id)).toBe('owner');
+  });
+
+  it('the grant id goes with a mandate writer only: written with it, cleared with it, kept with it', () => {
+    const { store } = make();
+    const grant = (id: string): string | null => (engines[0]!.getDb().prepare('SELECT text_by_mandate_id AS g FROM triggers WHERE id = ?').get(id) as { g: string | null }).g;
+    store.insert({ id: 'm', title: 'A', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', textBy: 'mandate:h@x.ch', textMandateId: 'g1' });
+    store.insert({ id: 'l', title: 'B', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', textBy: 'lynox', textMandateId: 'g1' });
+    expect([grant('m'), grant('l')], 'an id beside no mandate names nobody').toEqual(['g1', null]);
+    store.updateFields('m', { scheduleCron: '0 10 * * 1' });
+    expect(grant('m'), 'a change that leaves the text alone keeps it').toBe('g1');
+    store.updateFields('m', { title: 'A2', textBy: 'mandate:o@x.ch', textMandateId: 'g9' });
+    expect(grant('m')).toBe('g9');
+    store.updateFields('m', { title: 'A3', textBy: 'owner', textMandateId: 'g9' });
+    expect(grant('m'), 'a new writer that is no mandate takes it away').toBeNull();
+    store.updateFields('m', { title: 'A4' });
+    expect(grant('m')).toBeNull();
+  });
+
+  it('a re-write without a writer keeps the grant beside the writer recorded, and one with a writer replaces both', () => {
+    const { store } = make();
+    const both = (id: string): unknown => engines[0]!.getDb().prepare('SELECT text_by, text_by_mandate_id FROM triggers WHERE id = ?').get(id);
+    const id = store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk', nextRunAt: '2026-01-01T00:00:00.000Z' });
+    engines[0]!.getDb().prepare("UPDATE triggers SET text_by = 'mandate:h@x.ch', text_by_mandate_id = 'g1' WHERE id = ?").run(id);
+    store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk', nextRunAt: '2026-02-01T00:00:00.000Z' });
+    expect(both(id)).toEqual({ text_by: 'mandate:h@x.ch', text_by_mandate_id: 'g1' });
+    store.insert({ id: 't2', title: 'X', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', textBy: 'mandate:h@x.ch', textMandateId: 'g1' });
+    store.insert({ id: 't2', title: 'X', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', textBy: 'owner' });
+    expect(both('t2')).toEqual({ text_by: 'owner', text_by_mandate_id: null });
   });
 });
 
@@ -695,5 +794,96 @@ describe('TriggerStore — getById prefers the exact row', () => {
       engine.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('the hosts an owner\'s stamp showed (confirmed_hosts)', () => {
+  const STAMPED = '2026-11-01T00:00:00.000Z';
+  function withStore(fn: (store: TriggerStore, engine: EngineDb) => void): void {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-trg-hosts-'));
+    const engine = new EngineDb(join(dir, 'engine.db'), '');
+    try {
+      const store = new TriggerStore(engine);
+      store.insert({ id: 'h', title: 'Prices', description: 'read https://shop.example/prices', source: 'cron', effect: 'run_agent', createdUntrusted: 'conversation' });
+      fn(store, engine);
+    } finally {
+      engine.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const stamped = (store: TriggerStore): void => {
+    store.setConfirmedAt('h', STAMPED, 'owner', undefined, ['shop.example']);
+    expect(store.getConfirmedHosts('h'), 'positive control: the stamp carries the hosts').toEqual({ confirmedAt: STAMPED, confirmedHosts: ['shop.example'] });
+  };
+
+  it('a stamp written without hosts clears the hosts an earlier stamp carried', () => {
+    withStore((store) => {
+      stamped(store);
+      store.setConfirmedAt('h', '2026-11-02T00:00:00.000Z', 'owner');
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: '2026-11-02T00:00:00.000Z', confirmedHosts: null });
+    });
+  });
+
+  it('taking the stamp away takes the hosts with it, even when hosts are passed', () => {
+    withStore((store) => {
+      stamped(store);
+      store.setConfirmedAt('h', null, undefined, undefined, ['shop.example']);
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: null, confirmedHosts: null });
+    });
+  });
+
+  it.each([
+    ['title', { title: 'Prices again' }],
+    ['description', { description: 'read https://other.example/prices' }],
+  ] as const)('an edit of the %s clears the hosts with the stamp', (_field, edit) => {
+    withStore((store) => {
+      stamped(store);
+      expect(store.updateFields('h', edit)).toBe(true);
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: null, confirmedHosts: null });
+    });
+  });
+
+  it('a schedule-only edit keeps the stamp and its hosts', () => {
+    withStore((store) => {
+      stamped(store);
+      store.updateFields('h', { scheduleCron: '0 10 * * *' });
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: STAMPED, confirmedHosts: ['shop.example'] });
+    });
+  });
+
+  it('a change by someone other than the owner clears the hosts with the stamp', () => {
+    withStore((store) => {
+      stamped(store);
+      store.markEditedBy('h', { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'grant-e' }, true);
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: null, confirmedHosts: null });
+    });
+  });
+
+  it('a re-write of the row clears the hosts, whatever stamp it writes', () => {
+    withStore((store) => {
+      stamped(store);
+      store.upsert(triggerRecordToRow({ ...store.getById('h')!, confirmed_at: STAMPED }));
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: STAMPED, confirmedHosts: null });
+    });
+  });
+
+  it('no trigger read hands out the hosts', () => {
+    withStore((store) => {
+      stamped(store);
+      expect(store.getById('h')).not.toHaveProperty('confirmed_hosts');
+      expect(JSON.stringify(store.getById('h'))).not.toContain('confirmed_hosts');
+    });
+  });
+
+  it('no trigger list hands out the hosts, by field or by value', () => {
+    withStore((store) => {
+      stamped(store);
+      const listed = store.listFiltered();
+      expect(listed.map((t) => t.id), 'positive control: the stamped plan is listed').toEqual(['h']);
+      expect(listed[0]!.confirmed_at, 'positive control: the stamp itself is read').toBe(STAMPED);
+      expect(listed[0]).not.toHaveProperty('confirmed_hosts');
+      // The hosts as stored: their value nowhere in the record, under any name.
+      expect(Object.values(listed[0]!).filter((v) => typeof v === 'string' && v.includes('["shop.example"]'))).toEqual([]);
+    });
   });
 });

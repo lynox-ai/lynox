@@ -30,9 +30,13 @@
  * the resolver in `http.ts`, fed by the profile store. No tool input reaches it,
  * so a value the model supplies cannot become the stamp.
  */
+import type { SendTarget } from './send-target.js';
+import { normalizeMailTarget } from './send-target.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerRunScope } from './detached-context.js';
 import type { AuditLog } from './audit-log.js';
 import type { RequestPrincipal } from './request-principal.js';
+import type { ContainedConnection, ContainedRefusal } from './containment.js';
 
 export interface CallConnection {
   /** `connections.id` of the resolved profile. */
@@ -109,6 +113,12 @@ export interface CallSlot {
    *  agent built for this call carries it: a call made from inside the handler runs in a slot
    *  of its own. */
   filing?: boolean | undefined;
+  /** What the agent's check on where the call's send targets come from found, set with the slot
+   *  (`Agent._checkSendOrigin`). Absent for a call whose tool declares no targets. */
+  targetOrigin?: CallTargetOrigin | undefined;
+  /** The fixed contract target the agent lifted this call's guard rule for (`ToolEntry.contractTargetOf`).
+   *  Only the slot the agent built for this call carries it. */
+  liftedTarget?: SendTarget | undefined;
   /** Set by {@link noteCallFiled} when this call's filing settled, either way. */
   filed?: CallFiled | undefined;
   /** Who makes this call, for the rows a write inside the instance leaves (`instance-trail.ts`):
@@ -123,6 +133,29 @@ export interface CallSlot {
   instanceRefused?: boolean | undefined;
   /** Set by {@link noteApiCost} when this call sent a request to an API whose profile has a cost. */
   apiCost?: CallApiCost | undefined;
+  /** Added by {@link onCallDelivered}: each is handed the result as the model reads it. */
+  delivered?: Array<(text: string) => void> | undefined;
+  /** The agent's mask of stored values, the one its results pass: a text a handler builds from
+   *  its input can hide a stored value in a form that mask does not see (`currentCallMask`). */
+  mask?: ((text: string) => string) | undefined;
+  /** Why the chat may no longer make this call, read from the record when asked; null while it
+   *  may. Set by the agent with the slot. Asked after each answer to a question the handler
+   *  raises ({@link heldIfContainedSince}), since the chat can become contained while it waits. */
+  containedNow?: (() => ContainedRefusal | null) | undefined;
+  /** Set when the chat became contained while the call ran and the call was held for it: an
+   *  answer to an open question turned into a no, or a handler that refused for it itself
+   *  ({@link noteHeldByContainment}). The agent then answers the call with this refusal. */
+  heldByContainment?: ContainedRefusal | undefined;
+  /** Set with {@link heldByContainment} when the call raised no question before it was held: the
+   *  agent then answers it with the refusal alone, as the dispatch does. */
+  heldWithoutQuestion?: true | undefined;
+  /** The store connections this call contained its own chat for ({@link noteOwnContainment}):
+   *  a containment the call caused itself does not hold it. */
+  ownContainment?: ContainedConnection[] | undefined;
+  /** Whether the chat is contained by something other than this call ({@link ownContainment})
+   *  and the connections `alsoOwn` names, which the caller counts as its own as well. Set by the
+   *  agent with the slot. */
+  containedBeyondOwn?: ((alsoOwn?: readonly ContainedConnection[]) => boolean) | undefined;
 }
 
 /**
@@ -153,7 +186,8 @@ export interface InstanceTrail {
  * `governing` when the contract applied, `withheld` when the run held it back after foreign
  * content, `none` when the run has no contract. `grantId` names the accepted grant the
  * contract carries (`workflow_grants.id`), also when it was withheld; absent for a contract
- * nobody accepted (one handed in through `AgentConfig`). It says nothing about whether any gate
+ * nobody accepted (one handed in through `AgentConfig`), which governs the run but grants no
+ * write. It says nothing about whether any gate
  * lifted the call: that is {@link GrantLift}.
  */
 export interface CallContract {
@@ -191,6 +225,7 @@ export interface GrantLift {
 }
 
 const slotStorage = new AsyncLocalStorage<CallSlot>();
+registerRunScope(slotStorage);
 
 /** Run `fn` — one tool handler invocation — inside `slot`. Synchronous wrapper:
  *  it adds no microtask between the caller and `fn`. */
@@ -236,9 +271,52 @@ export function currentCallTwins(): number {
   return slotStorage.getStore()?.twins ?? 1;
 }
 
+/** The contract target the agent lifted the current call's guard rule for; undefined outside a slot or without a lift. */
+export function currentCallLiftedTarget(): SendTarget | undefined {
+  return slotStorage.getStore()?.liftedTarget;
+}
+
 /** Whether the current call was let through to be filed for approval; false outside a slot. */
 export function currentCallFiling(): boolean {
   return slotStorage.getStore()?.filing === true;
+}
+
+/**
+ * What the check before a send found about one call's targets. `known` lists the normalized
+ * targets the check found the owner had named; `allKnown` is true only when the call named at
+ * least one target and every one of them was owner-known without a question. A yes to the
+ * question never sets it. `unnamed` is set when a target was not owner-known and the call went on
+ * anyway (a filing, or a yes): the targets, and where they come from.
+ */
+export interface CallTargetOrigin {
+  readonly known: readonly string[];
+  readonly allKnown: boolean;
+  readonly unnamed?: { readonly targets: readonly string[]; readonly origin: import('./origin-notices.js').SendOrigin } | undefined;
+}
+
+/** The current call's {@link CallTargetOrigin}; `undefined` outside a slot or without a check. */
+export function currentCallTargetOrigin(): CallTargetOrigin | undefined {
+  return slotStorage.getStore()?.targetOrigin;
+}
+
+/**
+ * Whether every one of `recipients` was checked as owner-known for the current call, with no
+ * question asked. False for an empty list, outside a slot, and for any recipient the check did not
+ * see (a reply's default recipients). Compared in the targets' normal form.
+ */
+export function currentCallOwnerKnownFor(recipients: readonly string[]): boolean {
+  const origin = slotStorage.getStore()?.targetOrigin;
+  if (origin === undefined || !origin.allKnown || recipients.length === 0) return false;
+  const known = new Set(origin.known);
+  return recipients.every((r) => {
+    const value = normalizeMailTarget(r)?.value;
+    return value !== undefined && known.has(value);
+  });
+}
+
+/** The current call's mask of stored values; `undefined` outside a slot or for a slot without one. */
+export function currentCallMask(): ((text: string) => string) | undefined {
+  return slotStorage.getStore()?.mask;
 }
 
 /** The current call's abort signal; `undefined` outside a slot or for a slot without one. */
@@ -252,6 +330,57 @@ export function currentCallSignal(): AbortSignal | undefined {
 export function joinCallSignal(signal: AbortSignal): AbortSignal {
   const call = currentCallSignal();
   return call === undefined ? signal : AbortSignal.any([signal, call]);
+}
+
+/**
+ * The answer to a question the current call raised, unless the chat became contained while it
+ * was open and may no longer make this call: then `no` instead, and the call is marked, so the
+ * agent answers it with the refusal and not with what the handler made of the no. The slot is
+ * read when the question is asked; outside a call, or for a call the chat may still make, the
+ * answer passes unchanged.
+ */
+export function heldIfContainedSince<T>(answer: Promise<T>, no: T): Promise<T> {
+  const slot = slotStorage.getStore();
+  const containedNow = slot?.containedNow;
+  if (slot === undefined || containedNow === undefined) return answer;
+  return answer.then((given) => {
+    const refusal = containedNow();
+    if (refusal === null) return given;
+    slot.heldByContainment ??= refusal;
+    return no;
+  });
+}
+
+/** Mark the current call as held because its chat became contained while it ran: the agent then
+ *  answers it with `refusal` and its reason. `asked: false` says the call raised no question, so
+ *  the answer does not speak of one. Outside a slot a no-op; the first mark wins. */
+export function noteHeldByContainment(refusal: ContainedRefusal, opts: { readonly asked?: boolean } = {}): void {
+  const slot = slotStorage.getStore();
+  if (slot === undefined || slot.heldByContainment !== undefined) return;
+  slot.heldByContainment = refusal;
+  if (opts.asked === false) slot.heldWithoutQuestion = true;
+}
+
+/** Record that the current call contained its own chat for `connection`. Outside a slot a no-op. */
+export function noteOwnContainment(connection: ContainedConnection): void {
+  const slot = slotStorage.getStore();
+  if (slot) (slot.ownContainment ??= []).push({ kind: connection.kind, connectionId: connection.connectionId });
+}
+
+/** Whether an answer to the current call was turned into a no for its chat's containment. */
+export function currentCallHeldByContainment(): boolean {
+  return slotStorage.getStore()?.heldByContainment !== undefined;
+}
+
+/** How long the agent waits for one tool call before it gives the call up (`Agent.TOOL_TIMEOUT_MS`).
+ *  A tool that sends in a loop stops well before it, so what it got back still reaches the model. */
+export const TOOL_CALL_TIMEOUT_MS = 900_000;
+
+/** Whether the current call's chat is contained by something other than the call itself and the
+ *  connections `alsoOwn` names; undefined outside a call the agent dispatched. Without `alsoOwn`
+ *  only what the call contained itself is left out. */
+export function currentCallContainedBeyondOwn(alsoOwn: readonly ContainedConnection[] = []): boolean | undefined {
+  return slotStorage.getStore()?.containedBeyondOwn?.(alsoOwn);
 }
 
 /** Count `answer` as a question the current call waits on until it settles; outside a slot it
@@ -325,6 +454,28 @@ export function noteCallConnection(connection: CallConnection): void {
  *  slot built without one. */
 export function currentInstanceTrail(): InstanceTrail | 'exempt' | 'unnamed' | undefined {
   return slotStorage.getStore()?.instanceTrail;
+}
+
+/**
+ * Hand `fn` this call's result as the agent returns it for the model: after the engine masked known
+ * secrets, scanned it, and cut it to the tool-result limit (`Agent`). For a handler that may only
+ * record what it showed once it is known to have left whole. `fn` runs at most once, and not at all
+ * outside a slot or for a call that ended as a failure. It runs when the call returns, not when a
+ * model has read the result: a batch the run then drops, a run that ends or is stopped before its next turn, or a
+ * later trim of an overfull context that cuts the result before the next turn, still had it
+ * delivered.
+ */
+export function onCallDelivered(fn: (text: string) => void): void {
+  const slot = slotStorage.getStore();
+  if (slot) (slot.delivered ??= []).push(fn);
+}
+
+/** Hand `text`, the result as delivered, to every reader {@link onCallDelivered} added to `slot`. */
+export function deliverCallResult(slot: CallSlot, text: string): void {
+  for (const fn of slot.delivered ?? []) {
+    // A reader that throws only loses its own record; the call has already answered.
+    try { fn(text); } catch { /* see above */ }
+  }
 }
 
 /** Whether there is a slot at all: a write outside one takes its actor from the writer. */

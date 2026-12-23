@@ -1,3 +1,4 @@
+import { planWayFor } from './bulk-plan-model-lock.js';
 import type { RunHistory } from './run-history.js';
 import type { InboxItem, PlannedPipeline } from '../types/index.js';
 import { detectInjectionAcross, wrapChannelMessage, wrapUntrustedData } from './data-boundary.js';
@@ -9,6 +10,9 @@ import { APPROVAL_REWRITABLE_OUTCOMES, approvalOutcome, plainAddresses, type App
 import { stripHidden, stripHiddenInName } from './hidden-text.js';
 import { isStepIdShape, shownRunStepId, shownStepId, stepRunNames, storedSteps } from '../orchestrator/step-id.js';
 import { detectSensitiveContent } from '../integrations/inbox/sensitive-content.js';
+import { followUpsOf } from '../integrations/inbox/follow-ups.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
+import { RUN_NOT_SHARED_REFUSAL, runUnreadableFor, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, workflowHiddenFromReader } from './plan-chat-words.js';
 
 const REWRITABLE: ReadonlySet<ApprovalOutcome> = new Set(APPROVAL_REWRITABLE_OUTCOMES);
 
@@ -23,6 +27,9 @@ export interface ChatContextReader {
   readonly threadStore: Pick<ThreadStore, 'getThread' | 'updateThread'> | null;
   /** What a chat opened from a contained one may promise (`kind: 'contained-origin'`). */
   readonly wayOut?: ContainedWayOutState | undefined;
+  /** Who reads the chat. A run loads for the owner, or for a person with access only where they
+   *  may read its chats (`runUnreadableFor`); without one, the owner. */
+  readonly principal?: RequestPrincipal | undefined;
 }
 
 /** The state assumed when the caller gives none: nothing on, and support as the way. */
@@ -184,25 +191,9 @@ export interface ChatThreadMessage {
  * mail, as before.
  */
 export function followUpToAnswer(reader: ChatInboxReader, item: InboxItem): ChatThreadMessage | null {
-  const messages = reader.listThreadMessages(item.accountId, item.threadKey, { tenantId: item.tenantId, limit: 50 });
-  const own = item.messageId !== undefined ? messages.find((m) => m.messageId === item.messageId) : undefined;
-  const since = own?.mailDate?.getTime();
-  const reopenedBy = new Set<string>();
-  for (const a of reader.listAuditForItem(item.id, item.tenantId)) {
-    if (a.action !== 'reopened_on_reply' && a.action !== 'raised_on_sensitive_follow_up') continue;
-    try {
-      const id = (JSON.parse(a.payloadJson) as { message_id?: unknown }).message_id;
-      if (typeof id === 'string') reopenedBy.add(id);
-    } catch {
-      // An unreadable payload names no message.
-    }
-  }
-  return messages.find((m) =>
-    m.messageId !== item.messageId
-    && m.direction === 'inbound'
-    && (m.autoReply === false || (m.autoReply === undefined && reopenedBy.has(m.messageId)))
-    && !(since !== undefined && m.mailDate !== undefined && m.mailDate.getTime() < since),
-  ) ?? null;
+  // The rule the inbox list and reading pane start from (`follow-ups.ts`); they also leave out
+  // mail the owner dealt with since, which the chat needs not: it answers the newest one.
+  return followUpsOf(reader, item)[0] ?? null;
 }
 
 /**
@@ -220,6 +211,9 @@ export interface ContainedWayOutState {
   readonly shopifyBulk: boolean;
   /** A managed instance: a billing tier is set, and what the owner cannot turn on goes to support. */
   readonly managed: boolean;
+  /** The chat's model may not plan a bulk run (`bulk-plan-model-lock.ts`): the context then does
+   *  not tell it to, and leaves the answer to the lock sentence in its system prompt. */
+  readonly bulkPlanLocked?: boolean;
 }
 
 /** Whether a store change can go to a bulk run here: both switches on. */
@@ -230,8 +224,6 @@ export function storeChangeByBulkRun(state: ContainedWayOutState): boolean {
 const ORIGIN_HEAD = '[Loaded context: opened from a read-only chat]\n'
   + 'Unlike the chat it was opened from, this chat is not limited to reading a store; keep it that way: '
   + 'do not read the store with http_request here. ';
-const ORIGIN_STORE_BY_BULK_RUN =
-  'If the user wants to change the store, plan it as a bulk run (bulk_plan), which reads the store itself and shows a preview. ';
 const ORIGIN_OTHER_SERVICE = 'If the user wants a request to another service, run it here; if it needs details from the store, such as product names or a product type, '
   + 'ask the user for them instead of reading the store.';
 
@@ -242,7 +234,7 @@ const ORIGIN_OTHER_SERVICE = 'If the user wants a request to another service, ru
  * a request to another service runs here, with store details asked of the user. Either way this
  * chat does not read the store first and become read-only in turn.
  */
-export const CONTAINED_ORIGIN_CONTEXT = ORIGIN_HEAD + ORIGIN_STORE_BY_BULK_RUN + ORIGIN_OTHER_SERVICE;
+export const CONTAINED_ORIGIN_CONTEXT = ORIGIN_HEAD + planWayFor('origin-context', false) + ORIGIN_OTHER_SERVICE;
 
 /** What is missing and who can turn it on, as clauses after „Tell the user … that“: the Shopify
  *  read first, then bulk runs, each with the one who can turn it on where there is a way, and
@@ -268,7 +260,7 @@ function enableClauses(state: ContainedWayOutState): string[] {
  * drafts the user copies into the store; the rest is {@link CONTAINED_ORIGIN_CONTEXT}'s.
  */
 export function containedOriginContext(state: ContainedWayOutState): string {
-  if (storeChangeByBulkRun(state)) return CONTAINED_ORIGIN_CONTEXT;
+  if (storeChangeByBulkRun(state)) return ORIGIN_HEAD + planWayFor('origin-context', state.bulkPlanLocked === true) + ORIGIN_OTHER_SERVICE;
   const store = 'If the user wants to change the store: bulk changes to Shopify stores are not enabled on this instance, '
     + 'so the store cannot be changed from here. Begin your answer with one sentence that says so and that '
     + enableClauses(state).join(', and that ')
@@ -569,15 +561,27 @@ export function resolveChatContext(
     for (const id of ref.ids.slice(0, MAX_BATCH_ITEMS)) {
       const item = inboxState.getItem(id);
       if (!item) continue;
-      const fromAddr = oneLine(item.fromAddress, MAX_NAME_CHARS);
-      const from = item.fromName
-        ? `${oneLine(item.fromName, MAX_NAME_CHARS)} <${fromAddr}>`
+      // As in the single 'mail' kind: a follow-up in the thread is what a reply answers, so its
+      // sender, subject, text and Message-ID take the place of the first mail's. It was not judged
+      // by the check the item's own mail passed, so it is checked here, on the snippet shown and on
+      // the body, which a writer may store masked differently.
+      const followUp = followUpToAnswer(inboxState, item);
+      const mail = followUp ?? item;
+      const followUpBody = followUp?.bodyMd ?? '';
+      const text = followUp ? (followUp.snippet || followUpBody) : (item.snippet ?? '');
+      const withheld = followUp
+        ? detectSensitiveContent({ subject: '', body: [followUp.subject, followUp.fromName ?? '', followUpBody, text].join('\n') }).categories
+        : [];
+      const hidden = withheld.length > 0;
+      const fromAddr = oneLine(mail.fromAddress, MAX_NAME_CHARS);
+      const from = mail.fromName && !hidden
+        ? `${oneLine(mail.fromName, MAX_NAME_CHARS)} <${fromAddr}>`
         : fromAddr;
       const acct = oneLine(item.accountId, MAX_NAME_CHARS);
-      const uidRow = item.messageId
-        ? inboxState.getUidByMessageId(item.accountId, item.messageId)
+      const uidRow = mail.messageId
+        ? inboxState.getUidByMessageId(item.accountId, mail.messageId)
         : null;
-      const msgId = item.messageId ? oneLine(item.messageId, MAX_NAME_CHARS) : '';
+      const msgId = mail.messageId ? oneLine(mail.messageId, MAX_NAME_CHARS) : '';
       // Operational header — engine-generated, NOT sender-controlled, so it stays
       // in the trusted framing above the wrapped block. Same split as
       // `envelope.ts:83`, which calls it "Operational header — agent framing, NOT
@@ -587,12 +591,18 @@ export function resolveChatContext(
           `${uidRow.folder && uidRow.folder !== 'INBOX' ? ` (folder "${oneLine(uidRow.folder, MAX_FOLDER_CHARS)}")` : ''}`
         : `account "${acct}" — locate via mail_search` +
           `${msgId ? ` (by the Message-ID below)` : ''}`;
-      const subject = oneLine(item.subject, MAX_NAME_CHARS);
-      const snippet = oneLine(item.snippet ?? '', MAX_MAIL_SNIPPET_CHARS);
+      const subject = hidden ? '' : oneLine(mail.subject, MAX_NAME_CHARS);
+      const snippet = hidden ? '' : oneLine(text, MAX_MAIL_SNIPPET_CHARS);
+      const which = followUp ? ' — a follow-up to the mail the inbox took in' : '';
+      const absent = hidden
+        ? ` — sender name, subject and snippet withheld: sensitive content (${[...new Set(withheld)].join(', ')})`
+        : followUp && text.length === 0
+          ? `${missingFieldNote({ from, subject })} — the inbox stored no text of it`
+          : missingFieldNote({ from, subject, snippet });
       lines.push(
         // Absence rides on the locator line — engine framing, same reason as the
         // single 'mail' kind: a placeholder inside the block is forgeable.
-        `${lines.length + 1}. ${locator}${missingFieldNote({ from, subject, snippet })}\n` +
+        `${lines.length + 1}. ${locator}${which}${absent}\n` +
         wrapChannelMessage({
           source: `mail:${acct}:inbox:${item.id}`,
           fields: {
@@ -629,6 +639,12 @@ export function resolveChatContext(
       return null;
     }
     if (wf.template !== true) return null; // only saved workflows are editable
+    // A person with access reads a saved workflow only where they may read the chats that wrote it
+    // (`workflowHiddenFromReader`, the rule the library lists it by), before its words load here.
+    const wfReader = reader?.principal ?? OWNER_PRINCIPAL;
+    if (workflowHiddenFromReader(wfReader, { history: runHistory, containment: reader?.containment ?? null, threads: reader?.threadStore ?? null }, row.id)) {
+      return `[Loaded saved workflow — id: ${row.id}]\n${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
+    }
     const runNames = stepRunNames(wf.steps ?? []);
     const steps = (wf.steps ?? [])
       .map((s, i) => `  ${i + 1}. [${storedStepId(s.id, i, runNames.get(s.id))}] ${storedLine(s.task ?? '', MAX_STEP_TASK_CHARS)}`)
@@ -645,8 +661,14 @@ export function resolveChatContext(
 
 
   // ref.kind === 'run' — a (failed) workflow run to diagnose + fix in chat.
-  const run = runHistory.getPipelineRun(ref.id);
+  const principal = reader?.principal ?? OWNER_PRINCIPAL;
+  const run = runHistory.getPipelineRun(ref.id, principal);
   if (!run) return null;
+  // A person with access reads a run only where they may read its chats, before this chat is
+  // contained for it (`runUnreadableFor`, the rule `GET /api/workflows/:id` refuses by).
+  if (runUnreadableFor(principal, { history: runHistory, containment: reader?.containment ?? null, threads: reader?.threadStore ?? null }, run.id)) {
+    return `[Loaded workflow run — id: ${run.id}]\n${RUN_NOT_SHARED_REFUSAL}`;
+  }
   // A run started from a contained chat: the reading chat is contained before anything of the
   // run is loaded, and without a reader (or when that fails) only the refusal is.
   const origin = runHistory.getPipelineRunOrigin(run.id);
@@ -818,7 +840,7 @@ function folderUidOf(v: string): { folder: string; uid: number } | null {
  */
 function replyRoute(
   r: { readAccountId?: string | undefined; originalFolderUid: string },
-  shown: { sender: boolean; subject: boolean; date: boolean; folder: boolean },
+  shown: { sender: boolean; subject: boolean; date: boolean; since: boolean; folder: boolean },
   acct: string,
   accountUidsStable: (id: string) => boolean,
 ): string {
@@ -831,14 +853,16 @@ function replyRoute(
     if (by.length === 0) return `Neither its sender nor its subject can be searched for: ask the user which mail this replies to. `;
     const also = [
       ...(shown.folder ? ['folder set to its folder'] : []),
-      ...(shown.date ? ['since set to the day before its date'] : []),
+      ...(shown.since ? ['since set to the day before its date'] : []),
     ];
     return `Find the original with mail_search, using what the first block shows under "In reply to": ${[...by, ...also].join(', ')} — ` +
       `first in account "${acct}", then with account omitted, which searches every account. ` +
       (shown.date
         ? `If it finds several, take the earliest dated on or after the original's date; if that does not single one out, ask the user. `
         : `If it finds several, ask the user which one. `) +
-      `If it finds none, ask the user. ` +
+      // A sender's clock can be ahead of when the mail arrived, which is what the server's since
+      // goes by: no hit with since is worth one more search without it.
+      (shown.since ? `If it finds none, search again without since; if that finds none, ask the user. ` : `If it finds none, ask the user. `) +
       // Without its folder the search looks in the inbox, where a later mail of the same thread
       // matches the same sender and subject.
       (at !== null && !shown.folder
@@ -884,6 +908,11 @@ function resolveApprovalContext(id: string, approvals: ChatApprovalReader | null
   const origSubjectWhole = original !== null && !origSubject.endsWith('…') && origSubject !== '';
   const origSender = original === null ? '' : oneLine(plainAddresses(original.from)[0] ?? '', MAX_NAME_CHARS);
   const origDate = original === null ? '' : isoDay(original.date);
+  // A sender can date a mail ahead, and a mail server's SINCE goes by when it arrived. A date after
+  // the day the entry was filed cannot be when it arrived: it bounds nothing, so the search does
+  // not start from it.
+  const filedDay = isoDay(entry.createdAt);
+  const origDateBounds = origDate !== '' && (filedDay === '' || origDate <= filedDay);
   const origAt = filing.kind === 'mail_reply' ? folderUidOf(filing.payload.originalFolderUid) : null;
   // A folder the block cannot show as it is — cut, or with its spacing collapsed — is treated like
   // a cut subject: not shown, not searched in, and no uid pointed at in it. IMAP uids hold per
@@ -929,9 +958,11 @@ function resolveApprovalContext(id: string, approvals: ChatApprovalReader | null
     // The date is the original's UTC day, a mail server's SINCE goes by its own: a day earlier
     // keeps a mail from near midnight in the search.
     send = replyRoute(filing.payload, {
-      sender: origSender !== '', subject: origSubjectWhole, date: origDate !== '', folder: origFolder !== '',
+      sender: origSender !== '', subject: origSubjectWhole, date: origDate !== '', since: origDateBounds, folder: origFolder !== '',
     }, acct, (a) => approvals.accountUidsStable(a)) +
-      `Pass to and cc as in the draft unless the user changes them. `;
+      `Pass to and cc as in the draft unless the user changes them. ` +
+      // mail_reply takes no subject: a reply goes out with the original's, "Re:" added unless it has one.
+      `A reply's subject is fixed, the one under Subject in the first block, and mail_reply cannot change it. If the user asks for another subject, say so and offer the two ways: send the reply under its subject, or send it as a new mail with the new subject: mail_send from account "${acct}" with to and cc as in the draft unless the user changed them; it reaches the recipient as a new mail, not as a reply in the thread of the mail it answers. Do the one the user picks. `;
   } else {
     send = `To send a changed version, call mail_send from account "${acct}" with to, cc and bcc as in the draft unless the user changes them. ` +
       (followup !== null

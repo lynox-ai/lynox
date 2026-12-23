@@ -229,6 +229,8 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
   'tools/builtin/update-workflow.ts|forgetPipeline': 'evicts the volatile module cache',
   'tools/builtin/plan-task.ts|debitInRunHelperCost': 'metering of the planner\'s own helper call, not an entry',
   'tools/builtin/api-setup.ts|debitInRunHelperCost': 'metering of the bootstrap extraction\'s helper call, not an entry',
+  'tools/builtin/api-setup.ts|storeRemovalSupportText': 'a text, not a write: the name only starts with `store`',
+  'tools/builtin/api-setup.ts|storeUnreadableText': 'a text, not a write: the name only starts with `store`',
   'tools/builtin/api-setup.ts|purgeRecordedTokens': 'through the passed apiStore and secretStore: inside api_setup#delete; and after a fetch_token exchange whose profile was deleted meanwhile (fetch_token has its own outward pair, no site)',
 };
 
@@ -374,8 +376,8 @@ describe('the steps of each write site against the source', () => {
 
   it('flags a set-removing step that names nothing, outside the legacy memory tools (planted)', () => {
     const planted = ts.createSourceFile('planted.ts', `
-      withInstanceWrite(a, { site: 'x#g', kind: 'delete', store: 'data_store', main: ['d'] }, (w) => { w.run('d', () => s.deleteRecordsReturningIds(p), ifRemovedIds); });
-      withInstanceWrite(a, { site: 'x#h', kind: 'delete', store: 'data_store', main: ['d'] }, (w) => { w.run('d', () => s.deleteRecordsReturningIds(p), ifRemovedIds, (v) => ({ noun: 'records', ids: v.ids })); });
+      withInstanceWrite(a, { site: 'x#g', kind: 'delete', store: 'data_store', main: ['d'] }, (w) => { w.run('d', () => s.deleteRecordsReturningIds(p, { kind: 'owner' }), ifRemovedIds); });
+      withInstanceWrite(a, { site: 'x#h', kind: 'delete', store: 'data_store', main: ['d'] }, (w) => { w.run('d', () => s.deleteRecordsReturningIds(p, { kind: 'owner' }), ifRemovedIds, (v) => ({ noun: 'records', ids: v.ids })); });
       withInstanceWrite(a, { site: 'memory_delete#delete', kind: 'delete', store: 'memory', main: ['d'] }, (w) => { w.run('d', () => m.deleteScoped(n, p, r), ifPositive); });
     `, ts.ScriptTarget.Latest, true);
     expect(unnamedSets(stepUsesOf(planted)).map(s => s.split(' ').slice(1).join(' '))).toEqual(['x#g step=d']);

@@ -10,6 +10,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Engine } from '../../src/core/engine.js';
+import { _resetVaultKeySource } from '../../src/core/vault-key-source.js';
+import type { MailFollowup } from '../../src/integrations/mail/state.js';
 
 // The options each real bootstrap was called with, so a test can read what the cold boot chose
 // for the classifier's key and meter. The bootstrap itself still runs.
@@ -45,6 +47,9 @@ const INBOX_ENV_VARS = [
   'LYNOX_MANAGED_CONTROL_PLANE_URL',
   'LYNOX_MANAGED_INSTANCE_ID',
   'LYNOX_HTTP_SECRET',
+  'LYNOX_VAULT_KEY',
+  'LYNOX_VAULT_KEY_SOURCE',
+  'LYNOX_DATA_DIR',
 ];
 
 beforeEach(() => {
@@ -112,6 +117,20 @@ describe('Engine boot — unified-inbox flag', () => {
     expect(mailContext!.hooks.inboxRuleProposer).toBe(runtime!.inboxRuleProposer);
   });
 
+  // A due follow-up names the owner's correspondent and note: its push goes to the owner's devices.
+  it('flag on: the cold boot sends a due follow-up\'s push addressed to the owner', async () => {
+    process.env['LYNOX_FEATURE_UNIFIED_INBOX'] = '1';
+    engine = new Engine({});
+    await engine.init();
+    const mailContext = engine.getMailContext();
+    expect(mailContext, 'the boot made a mail context, so the check below is not vacuous').not.toBeNull();
+    const sent: unknown[] = [];
+    engine.getNotificationRouter().register({ name: 'capture', send: async (msg) => { sent.push(msg); return 'delivered' as const; } });
+    const followup = { reason: 'Offerte nachfassen', recipient: 'anna@kunde.example' } as unknown as MailFollowup;
+    await mailContext!.hooks.onFollowupDue!(followup);
+    expect(sent).toEqual([expect.objectContaining({ audience: 'owner', body: expect.stringContaining('anna@kunde.example') })]);
+  });
+
   // 801 part 1b: a Graph envelope from the watch carries no headers, so the hook asks the mail
   // registry for the full message before a follow-up reopens a replied item.
   it('flag on: the cold boot gives the inbox a lookup that reads the message through the mail registry', async () => {
@@ -140,7 +159,7 @@ describe('Engine boot — unified-inbox flag', () => {
     const itemId = runtime.state.insertItem({
       accountId: 'acct-graph', channel: 'email', threadKey: 'graph:conv-1', bucket: 'requires_user', confidence: 0.9,
       reasonDe: 'r', classifiedAt: new Date('2026-11-03T08:00:00Z'), classifierVersion: 'v1', messageId: '<first@m365>',
-    });
+    }).id;
     runtime.state.updateUserAction(itemId, 'replied', new Date('2026-11-03T09:00:00Z'));
     const env = (messageId: string) => ({
       uid: 7, messageId, folder: 'INBOX', threadKey: 'graph:conv-1', inReplyTo: '<first@m365>',
@@ -208,6 +227,12 @@ describe('Engine boot — unified-inbox flag', () => {
     process.env['LYNOX_FEATURE_UNIFIED_INBOX'] = '1';
     process.env['LYNOX_INBOX_LLM_REGION'] = 'eu';
     process.env['LYNOX_BILLING_TIER'] = 'managed';
+    // A hosted instance starts only on the vault key the platform delivers in the environment,
+    // and only on a vault that key opens: a data directory of its own, not one an earlier boot
+    // wrote a vault into under a generated key.
+    process.env['LYNOX_VAULT_KEY'] = 'A'.repeat(64);
+    process.env['LYNOX_DATA_DIR'] = tmp;
+    _resetVaultKeySource();
     process.env['MISTRAL_API_KEY'] = 'pool-mistral-key';
     // A pool tier boots the managed hook, which needs these; nothing listens on the port, so its
     // status sync fails and leaves the boot alone.

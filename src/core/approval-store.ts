@@ -42,6 +42,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { EngineDb } from './engine-db.js';
 import { isFeatureEnabled } from './features.js';
+import { planIsErased } from './erased-plans.js';
+import { processErrorText } from './error-egress.js';
 
 /** Every kind of entry; the type is read from this list, so a new kind is listed wherever it is. */
 export const APPROVAL_KINDS = ['mail_reply', 'mail_send'] as const;
@@ -70,6 +72,10 @@ export interface ApprovalOrigin {
    *  run itself had read some. Absent on a record from before: it reads as the run's own. */
   instructionUntrusted?: boolean | undefined;
   runUntrusted?: boolean | undefined;
+  /** The recipients the owner had not named when the run filed, and where they come from: the
+   *  card says so. Approving the card does not make them owner-known. Absent when every recipient
+   *  was owner-known, and on a record from before. */
+  targetOrigin?: { unnamed: string[]; origin: import('./origin-notices.js').SendOrigin } | undefined;
 }
 
 export interface StoredAddress {
@@ -99,6 +105,8 @@ export interface MailReplyPayload {
   /** `replyTo`: the original's Reply-To addresses. Stored from this field's introduction on; an
    *  entry filed before has none. */
   original: { from: string; to: string[]; cc: string[]; replyTo?: string[] | undefined; subject: string; date: string };
+  /** The sending account's persona. No longer written and never shown: it is an instruction for
+   *  writing, not a detail of the sender. Kept readable for entries filed before. */
   persona?: string | undefined;
 }
 
@@ -112,7 +120,9 @@ export interface MailSendPayload {
   /** As it will go out (reflowed). */
   bodyText: string;
   /** The follow-up the model asked for with `track_followup`, in that input's shape, registered
-   *  after the send; null when it asked for none. */
+   *  after the send; a filing stores null when it asked for none the send registers or one
+   *  beyond the queue's day limit (`approvalFollowup`). An entry filed before that may hold one
+   *  the send skips. */
   trackFollowup: ApprovalFollowup | null;
 }
 
@@ -155,7 +165,9 @@ export type FileResult =
   | { ok: false; reason: 'flood'; pending: number }
   /** The body, or the payload as stored, is larger than an entry may hold
    *  ({@link APPROVAL_MAX_BODY_BYTES}, {@link APPROVAL_MAX_PAYLOAD_BYTES}). */
-  | { ok: false; reason: 'too_large' };
+  | { ok: false; reason: 'too_large' }
+  /** The trigger is a plan a store connection's erasure deletes (`erased-plans.ts`). */
+  | { ok: false; reason: 'plan_erased' };
 
 /**
  * An entry as read. `origin` is null and `executable` false when the stored origin is not one
@@ -332,6 +344,31 @@ function originIsComplete(o: ApprovalOrigin): boolean {
     && o.eventId !== '';
 }
 
+const ORIGIN_KINDS: ReadonlySet<unknown> = new Set(['helperThread', 'triggerRun', 'workflowRun', 'readMail', 'readPage', 'readContent', 'childAgent', 'eventGuests', 'unknown']);
+
+/** A stored `targetOrigin`: a list of recipients and an origin of a kind this engine knows. */
+function isTargetOrigin(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null) return false;
+  const t = v as Record<string, unknown>;
+  if (!isStringList(t['unnamed'])) return false;
+  const origin = t['origin'];
+  if (typeof origin !== 'object' || origin === null) return false;
+  const o = origin as Record<string, unknown>;
+  if (!ORIGIN_KINDS.has(o['kind'])) return false;
+  if (o['predatesRecord'] !== undefined && typeof o['predatesRecord'] !== 'boolean') return false;
+  if (o['setUpBy'] !== undefined && !isSetUpBy(o['setUpBy'])) return false;
+  if (o['kind'] === 'triggerRun' && o['setUpBy'] === undefined) return false;
+  return ['helper', 'name', 'sender', 'host'].every((k) => isOptionalString(o[k]));
+}
+
+/** A stored `setUpBy` of a trigger origin. */
+function isSetUpBy(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null) return false;
+  const s = v as Record<string, unknown>;
+  if (s['kind'] === 'owner' || s['kind'] === 'unknown') return true;
+  return s['kind'] === 'other' && typeof s['who'] === 'string';
+}
+
 /** The stored origin, or null when it is not one this engine knows. */
 function readOrigin(json: string): ApprovalOrigin | null {
   let v: unknown;
@@ -343,6 +380,7 @@ function readOrigin(json: string): ApprovalOrigin | null {
   for (const k of ['afterUntrusted', 'instructionUntrusted', 'runUntrusted']) {
     if (o[k] !== undefined && typeof o[k] !== 'boolean') return null;
   }
+  if (o['targetOrigin'] !== undefined && !isTargetOrigin(o['targetOrigin'])) return null;
   const origin = o as unknown as ApprovalOrigin;
   return originIsComplete(origin) ? origin : null;
 }
@@ -358,10 +396,17 @@ function isFollowup(v: unknown): v is ApprovalFollowup | null {
     && (f['type'] === undefined || FOLLOWUP_TYPES.has(f['type']));
 }
 
+/** The most days ahead a filed follow-up reminds: its reminder falls on a date whenever the owner approves. */
+const FOLLOWUP_MAX_DAYS = 36_500;
+
 /**
  * The follow-up a filing stores for a `track_followup` the model wrote: the fields the reader
  * accepts, or null. A value the reader would refuse is dropped here rather than stored, so it
- * cannot make the whole entry unsendable; the send would have skipped such a follow-up too.
+ * cannot make the whole entry unsendable (an endless number is stored as `null`, which the reader
+ * refuses). So is one the send registers nothing for (`sendMail`: no days ahead, or no reason),
+ * and one more than `FOLLOWUP_MAX_DAYS` ahead, the queue's own limit. What this returns is a
+ * follow-up the approved send registers; the reader (`isFollowup`) does not check that, so an
+ * entry filed before may hold one the send skips.
  */
 export function approvalFollowup(v: unknown): ApprovalFollowup | null {
   if (typeof v !== 'object' || v === null) return null;
@@ -369,6 +414,7 @@ export function approvalFollowup(v: unknown): ApprovalFollowup | null {
   const days = f['reminder_in_days'];
   const reason = f['reason'];
   if (typeof days !== 'number' || !isString(reason)) return null;
+  if (!(days > 0 && days <= FOLLOWUP_MAX_DAYS) || reason === '') return null;
   const type = f['type'];
   return FOLLOWUP_TYPES.has(type)
     ? { reminder_in_days: days, reason, type: type as NonNullable<ApprovalFollowup['type']> }
@@ -411,7 +457,7 @@ export type DecideAction =
 
 export type DecideResult =
   | { ok: true }
-  | { ok: false; reason: 'not_found' | 'not_pending' | 'not_unknown' | 'expired' | 'checksum' | 'not_executable' };
+  | { ok: false; reason: 'not_found' | 'not_pending' | 'not_unknown' | 'expired' | 'checksum' | 'not_executable' | 'plan_erased' };
 
 export type ClaimResult =
   | { ok: true; entry: ApprovalEntry }
@@ -510,6 +556,16 @@ export class ApprovalStore {
     this.onFiled = options.onFiled;
   }
 
+  /** {@link planIsErased}, with a record that does not read counted as naming the plan. */
+  #planErasedOrUnread(triggerId: unknown): boolean {
+    try {
+      return planIsErased(this.db, triggerId);
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:approvals] could not read whether a mail's plan is being deleted, so it is not sent now: ${processErrorText(err)}\n`);
+      return true;
+    }
+  }
+
   private checksumOf(kind: ApprovalKind, payloadJson: string, originJson: string): string {
     return this.engine.keyedHash(['approval-entry-v1', kind, payloadJson, originJson]);
   }
@@ -581,6 +637,10 @@ export class ApprovalStore {
     };
 
     return this.db.transaction((): FileResult => {
+      // A run of a plan an erasure deletes may still be going: what it queues names that plan
+      // alone. Read under the same write lock as the insert, so an erasure in another process
+      // cannot record the plan between this read and the insert.
+      if (planIsErased(this.db, origin.triggerId)) return { ok: false, reason: 'plan_erased' };
       const refused = duplicate();
       if (refused) return refused;
       if (input.maxPendingPerTrigger !== undefined) {
@@ -738,7 +798,9 @@ export class ApprovalStore {
         return res.changes === 1 ? { ok: true } : { ok: false, reason: 'not_pending' };
       }
       if (reached(r.expires_at, now)) return { ok: false, reason: 'expired' };
-      if (!this.toEntry(r).executable) return { ok: false, reason: 'not_executable' };
+      const entry = this.toEntry(r);
+      if (planIsErased(this.db, entry.origin?.triggerId)) return { ok: false, reason: 'plan_erased' };
+      if (!entry.executable) return { ok: false, reason: 'not_executable' };
       if (decision.checksum !== r.checksum || !this.checksumMatches(id)) return { ok: false, reason: 'checksum' };
       const res = this.db.prepare(
         `UPDATE approval_entries SET status = 'approved', decided_at = ?, decided_by = ?, decided_reason = NULL
@@ -791,13 +853,19 @@ export class ApprovalStore {
   }
 
   /** The executor's claim, `approved → executing`, before any side effect. Exactly one caller
-   *  wins it. An entry at or past its expiry, or one this engine cannot execute, is not claimed. */
+   *  wins it. An entry at or past its expiry, one this engine cannot execute, or one whose plan an
+   *  erasure recorded (`erased-plans.ts`) is not claimed. */
   claim(id: string, now: number = Date.now(), cap?: ClaimCap): ClaimResult {
     return this.db.transaction((): ClaimResult => {
       const r = this.db.prepare('SELECT * FROM approval_entries WHERE id = ?').get(id) as ApprovalDbRow | undefined;
       if (!r || r.status !== 'approved') return { ok: false, reason: 'not_claimable' };
       if (reached(r.expires_at, now)) return { ok: false, reason: 'expired' };
-      if (!this.toEntry(r).executable) return { ok: false, reason: 'not_executable' };
+      const entry = this.toEntry(r);
+      // Approved before an erasure recorded its plan: not sent now. The erasure removes it. A
+      // record that does not read refuses too, as an answer for this entry: thrown, it would end
+      // the executor's tick as a failure, at every tick, for as long as the record stays so.
+      if (this.#planErasedOrUnread(entry.origin?.triggerId)) return { ok: false, reason: 'not_claimable' };
+      if (!entry.executable) return { ok: false, reason: 'not_executable' };
       if (cap !== undefined) {
         const since = (ms: number): number => (this.db.prepare(
           `SELECT COUNT(*) AS n FROM approval_entries WHERE kind = ? AND status IN ('executing', 'done', 'unknown') AND claimed_at > ?`,

@@ -8,9 +8,12 @@ import {
   dataStoreInsertTool,
   dataStoreQueryTool,
   dataStoreListTool,
+  dataStoreInsertBulkTool,
+  INSERT_BULK_ROUTING_NOTE,
+  insertDefinitionFor,
 } from './data-store.js';
 import { createToolContext } from '../../core/tool-context.js';
-import type { IAgent } from '../../types/index.js';
+import type { IAgent, ToolEntry } from '../../types/index.js';
 import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 
 const mockAgent = {
@@ -70,6 +73,28 @@ describe('DataStore tools', () => {
       expect(result).toContain('Unique key: [date, campaign]');
     });
 
+    it('says that a bulk run cannot change a table without a single-column key or keyed on a subject, and is silent when it has one', async () => {
+      const note = 'a bulk run cannot change its rows';
+      const none = await dataStoreCreateTool.handler({
+        name: 'bulk_none', columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }],
+      }, mockAgent);
+      const composite = await dataStoreCreateTool.handler({
+        name: 'bulk_composite', columns: [{ name: 'date', type: 'date' }, { name: 'sku', type: 'string' }], unique_key: ['date', 'sku'],
+      }, mockAgent);
+      const single = await dataStoreCreateTool.handler({
+        name: 'bulk_single', columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }], unique_key: ['sku'],
+      }, mockAgent);
+      const onSubject = await dataStoreCreateTool.handler({
+        name: 'bulk_subject', columns: [{ name: 'client', type: 'subject', subjectKind: 'organization' }, { name: 'fee', type: 'number' }], unique_key: ['client'],
+      }, mockAgent);
+      expect(none).toContain(note);
+      expect(composite).toContain(note);
+      expect(onSubject).toContain('Created collection "bulk_subject"');
+      expect(onSubject).toContain(note);
+      expect(single).toContain('Created collection "bulk_single"');
+      expect(single).not.toContain(note);
+    });
+
     it('creates collection with scope', async () => {
       const result = await dataStoreCreateTool.handler({
         name: 'client_kpis',
@@ -99,8 +124,14 @@ describe('DataStore tools', () => {
         columns: [{ name: 'y', type: 'number' }],
       }, mockAgent);
 
+      // A run without a chat is not told that the name exists (a stamped table answers it alike),
+      // but it is pointed at the table it can list, so a second run writes there, not to a copy.
       expect(result).toContain('Error');
-      expect(result).toContain('already exists');
+      expect(result).toContain('If the list of tables shows a table with this name, write to that table.');
+      expect(await dataStoreListTool.handler({}, mockAgent)).toContain('dupe');
+      expect(await dataStoreInsertTool.handler({ collection: 'dupe', records: [{ x: 'second run' }] }, mockAgent)).not.toContain('Error');
+      expect(ds.listCollections({ kind: 'owner' }).map((c) => c.name)).toEqual(['dupe']);
+      expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'dupe' }).rows.map((r) => r['x'])).toEqual(['second run']);
     });
 
     it('returns unavailable when store is null', async () => {
@@ -125,7 +156,7 @@ describe('DataStore tools', () => {
 
       expect(result).toContain('subjectKind');
       // Nothing was created.
-      expect(ds.listCollections().find(c => c.name === 'appointments')).toBeUndefined();
+      expect(ds.listCollections({ kind: 'owner' }).find(c => c.name === 'appointments')).toBeUndefined();
     });
 
     it('rejects a subject column with an invalid subjectKind', async () => {
@@ -137,7 +168,7 @@ describe('DataStore tools', () => {
       }, mockAgent);
 
       expect(result).toContain('not valid');
-      expect(ds.listCollections().find(c => c.name === 'appointments')).toBeUndefined();
+      expect(ds.listCollections({ kind: 'owner' }).find(c => c.name === 'appointments')).toBeUndefined();
     });
 
     it('accepts a subject column with a valid subjectKind and resolves through insert', async () => {
@@ -162,7 +193,7 @@ describe('DataStore tools', () => {
         records: [{ note: 'first visit', patient: 'Anna Meier' }],
       }, mockAgent);
 
-      const { rows } = ds.queryRecords({ collection: 'appointments' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments' });
       expect(rows[0]!['patient']).toBe('subj:person:anna meier');
     });
 
@@ -176,7 +207,7 @@ describe('DataStore tools', () => {
           columns: [{ name: 'ref', type: 'subject', subjectKind: kind }],
         }, mockAgent);
         expect(result).toContain('not valid');
-        expect(ds.listCollections().find(c => c.name === `projects_${kind}`)).toBeUndefined();
+        expect(ds.listCollections({ kind: 'owner' }).find(c => c.name === `projects_${kind}`)).toBeUndefined();
       }
     });
 
@@ -191,7 +222,7 @@ describe('DataStore tools', () => {
         records: [{ buyer: 'Clara Vogt' }],
       }, mockAgent);
 
-      const { rows } = ds.queryRecords({ collection: 'orders' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'orders' });
       expect(rows[0]!['buyer']).toBe('Clara Vogt');
     });
 
@@ -207,7 +238,7 @@ describe('DataStore tools', () => {
         ],
       }, mockAgent);
       expect(created).toContain('Created collection "events"');
-      const info = ds.getCollectionInfo('events');
+      const info = ds.getCollectionInfo('events', { kind: 'owner' });
       expect(info?.columns.find(c => c.name === 'happened_on')?.role).toBe('occurred_at');
     });
 
@@ -217,7 +248,7 @@ describe('DataStore tools', () => {
         columns: [{ name: 'when', type: 'string', role: 'occurred_at' }],
       }, mockAgent);
       expect(result).toContain('Only a "date" column');
-      expect(ds.listCollections().find(c => c.name === 'bad_role')).toBeUndefined();
+      expect(ds.listCollections({ kind: 'owner' }).find(c => c.name === 'bad_role')).toBeUndefined();
     });
 
     it('drops an out-of-enum role rather than persisting it (R2a)', async () => {
@@ -228,7 +259,7 @@ describe('DataStore tools', () => {
         columns: [{ name: 'a', type: 'date', role: 'bogus' }],
       }, mockAgent);
       expect(created).toContain('Created collection "role_drop"');
-      expect(ds.getCollectionInfo('role_drop')?.columns.find(c => c.name === 'a')?.role).toBeUndefined();
+      expect(ds.getCollectionInfo('role_drop', { kind: 'owner' })?.columns.find(c => c.name === 'a')?.role).toBeUndefined();
     });
   });
 
@@ -350,12 +381,13 @@ describe('DataStore tools', () => {
       expect(result).toContain('No results found');
     });
 
-    it('returns error for non-existent collection', async () => {
+    it('answers a run without a chat for a non-existent collection as for a stamped one', async () => {
+      // mockAgent has no chat: it is told the name does not exist or is readable in a chat only.
       const result = await dataStoreQueryTool.handler({
         collection: 'nonexistent',
       }, mockAgent);
 
-      expect(result).toContain('Error');
+      expect(result).toMatch(/^No table with this name can be read here: it does not exist/);
     });
 
     it('returns unavailable when store is null', async () => {
@@ -495,5 +527,38 @@ describe('DataStore tools', () => {
       expect(dataStoreQueryTool.definition.eager_input_streaming).toBe(true);
       expect(dataStoreListTool.definition.eager_input_streaming).toBe(true);
     });
+  });
+});
+
+// A local engine run: asked to raise the prices of a category by 5 %, one model wrote the rows itself
+// in 5 of 7 runs, with no preview and no approval. A run that holds bulk_plan gets a data_store_insert
+// that sends a change of several existing rows there; a run without it keeps the plain one.
+describe('data_store_insert and bulk_plan', () => {
+  it('names bulk_plan only in the definition for a run that holds it', () => {
+    expect(dataStoreInsertTool.definition.description).not.toContain('bulk_plan');
+    expect(dataStoreInsertBulkTool.definition.description).toBe(`${dataStoreInsertTool.definition.description} ${INSERT_BULK_ROUTING_NOTE}`);
+    expect(INSERT_BULK_ROUTING_NOTE).toContain('values in rows that already exist and more than one row changes, plan it with bulk_plan instead');
+    expect(INSERT_BULK_ROUTING_NOTE).toContain('even if they did not ask for a preview');
+    expect(dataStoreInsertBulkTool.handler).toBe(dataStoreInsertTool.handler);
+    expect(dataStoreInsertBulkTool.undo).toBe(dataStoreInsertTool.undo);
+  });
+
+  it('picks the bulk definition when the request offers bulk_plan, the plain one when not', () => {
+    for (const d of [dataStoreInsertTool.definition, dataStoreInsertBulkTool.definition]) {
+      expect(insertDefinitionFor(d, true)).toBe(dataStoreInsertBulkTool.definition);
+      expect(insertDefinitionFor(d, false)).toBe(dataStoreInsertTool.definition);
+    }
+  });
+
+  it('returns any other definition as it is, also one named data_store_insert', () => {
+    const foreign = { ...dataStoreInsertTool.definition, description: 'x' };
+    expect(insertDefinitionFor(foreign, true)).toBe(foreign);
+    expect(insertDefinitionFor(dataStoreQueryTool.definition, true)).toBe(dataStoreQueryTool.definition);
+  });
+
+  it('never changes the shared definition', () => {
+    const before = dataStoreInsertTool.definition.description;
+    insertDefinitionFor(dataStoreInsertTool.definition, true);
+    expect(dataStoreInsertTool.definition.description).toBe(before);
   });
 });

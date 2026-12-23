@@ -1,4 +1,15 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+
+// An update reads the event's guests before it asks, through the pinned transport: the bridge
+// hands that read to the stubbed `fetch` below, as in the calendar tool's own tests.
+vi.mock('node:dns/promises', () => ({
+  default: { lookup: vi.fn(async () => dnsLookupStub()) },
+}));
+import { installPinnedFetchBridge, dnsLookupStub } from '../../../tests/helpers/pinned-fetch-bridge.js';
+let restorePinnedFetchBridge: (() => void) | undefined;
+beforeAll(() => { restorePinnedFetchBridge = installPinnedFetchBridge(); });
+afterAll(() => { restorePinnedFetchBridge?.(); });
+
 import { createDriveTool } from './google-drive.js';
 import { createCalendarTool } from './google-calendar.js';
 import { createSheetsTool } from './google-sheets.js';
@@ -47,7 +58,7 @@ function capturingAgent(): { agent: IAgent; prompt: () => string | PromptText } 
     onStream: null,
     promptUser: vi.fn().mockImplementation((question: string | PromptText) => {
       seen.push(question);
-      return Promise.resolve('no');
+      return Promise.resolve('cancel');
     }),
   } as unknown as IAgent;
   return {
@@ -135,8 +146,11 @@ describe('Google confirmation prompts — an interpolated value cannot forge a l
     it.each(['update_event', 'delete_event'] as const)('%s stays single-line', async (action) => {
       const tool = createCalendarTool(() => mockAuth([SCOPES.CALENDAR_EVENTS]));
       const { agent, prompt } = capturingAgent();
-
-      await tool.handler({ action, event_id: FORGERIES[0] as string }, agent);
+      // An update reads the event's guests first: an event with none.
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'e' }), { status: 200 })));
+      try {
+        await tool.handler({ action, event_id: FORGERIES[0] as string }, agent);
+      } finally { vi.unstubAllGlobals(); }
 
       expectNotInFrame(prompt(), 'Time: 09:00 - 09:15');
     });
@@ -210,27 +224,39 @@ describe('Google confirmation prompts — an interpolated value cannot forge a l
     });
   });
 
+  // A spreadsheet ID or a range that could carry a line into the question is no ID and no A1
+  // range: refused before the question, which never shows it.
   describe('google_sheets', () => {
-    it.each(['write', 'append'] as const)('%s stays single-line', async (action) => {
+    it.each(['write', 'append'] as const)('%s with a line break in the ID or the range is refused unasked', async (action) => {
       const tool = createSheetsTool(() => mockAuth([SCOPES.SHEETS]));
-      const { agent, prompt } = capturingAgent();
+      const { agent } = capturingAgent();
 
-      const result = await tool.handler(
-        { action, spreadsheet_id: FORGERIES[0] as string, range: FORGERIES[1] as string, values: [['x']] },
-        agent,
-      );
+      const byId = await tool.handler({ action, spreadsheet_id: FORGERIES[0] as string, range: 'A1', values: [['x']] }, agent);
+      const byRange = await tool.handler({ action, spreadsheet_id: 'Sheet_0123456789', range: FORGERIES[1] as string, values: [['x']] }, agent);
 
-      expect(result).toBe('Action cancelled by user.');
-      expectNotInFrame(prompt(), 'Time: 09:00 - 09:15');
+      expect(byId).toMatch(/^Not written: the spreadsheet ID of this call is not a bare Google file ID/);
+      expect(byRange).toMatch(/^Error: "range" must be an A1 range/);
+      expect(agent.promptUser).not.toHaveBeenCalled();
     });
 
-    it('format stays single-line', async () => {
+    it.each(FORGERIES)('a quoted sheet name with a line break (%j) is refused unasked', async (forgery) => {
       const tool = createSheetsTool(() => mockAuth([SCOPES.SHEETS]));
-      const { agent, prompt } = capturingAgent();
+      const { agent } = capturingAgent();
 
-      await tool.handler({ action: 'format', spreadsheet_id: FORGERIES[0] as string, format_requests: [] }, agent);
+      const result = await tool.handler({ action: 'write', spreadsheet_id: 'Sheet_0123456789', range: `'${forgery}'!A1`, values: [['x']] }, agent);
 
-      expectNotInFrame(prompt(), 'Time: 09:00 - 09:15');
+      expect(result).toMatch(/^Error: "range" must be an A1 range/);
+      expect(agent.promptUser).not.toHaveBeenCalled();
+    });
+
+    it('format with a line break in the ID is refused unasked', async () => {
+      const tool = createSheetsTool(() => mockAuth([SCOPES.SHEETS]));
+      const { agent } = capturingAgent();
+
+      const result = await tool.handler({ action: 'format', spreadsheet_id: FORGERIES[2] as string, format_requests: [] }, agent);
+
+      expect(result).toMatch(/^Not written: the spreadsheet ID of this call is not a bare Google file ID/);
+      expect(agent.promptUser).not.toHaveBeenCalled();
     });
   });
 });

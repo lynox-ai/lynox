@@ -95,11 +95,11 @@ describe('ConnectionStore (Foundation Rework v2 — S4b)', () => {
     expect(store.count('api')).toBe(3);
   });
 
-  it('remove(id, kind) is kind-scoped — never deletes a same-id row of another kind', () => {
+  it('the api delete is kind-scoped — never deletes a same-id row of another kind — and remove(id, kind) deletes its own kind', () => {
     const { store } = make();
     store.upsert(baseRow({ id: 'shared', kind: 'mail', name: 'Mailbox' }));
-    // A kind-scoped api delete must NOT touch the mail row that happens to share the id.
-    expect(store.remove('shared', 'api')).toBe(false);
+    // The api delete must NOT touch the mail row that happens to share the id.
+    expect(store.removeApiWithRecord('shared', 'closing', new Date())).toBe(false);
     expect(store.get('shared')?.kind).toBe('mail');
     // The correctly-scoped delete works.
     expect(store.remove('shared', 'mail')).toBe(true);
@@ -123,13 +123,13 @@ describe('ConnectionStore (Foundation Rework v2 — S4b)', () => {
     store.upsert(baseRow({ id: 'a' }));
     store.upsert(baseRow({ id: 'b' }));
     expect(store.count('api')).toBe(2);
-    store.remove('a');
+    store.removeApiWithRecord('a', 'closing', new Date());
     expect(store.count('api')).toBe(1);
   });
 
   it('remove returns true when a row existed, false otherwise', () => {
     const { store } = make();
-    store.upsert(baseRow());
+    store.upsert(baseRow({ kind: 'mail' }));
     expect(store.remove('cn1')).toBe(true);
     expect(store.get('cn1')).toBeUndefined();
     expect(store.remove('cn1')).toBe(false);
@@ -181,7 +181,7 @@ describe('ConnectionStore (Foundation Rework v2 — S4b)', () => {
       "INSERT INTO triggers (id, title, source_connection_id) VALUES ('tr1','Webhook','cn-src')",
     ).run();
     expect((engine.getDb().prepare("SELECT source_connection_id AS s FROM triggers WHERE id='tr1'").get() as { s: string | null }).s).toBe('cn-src');
-    store.remove('cn-src');
+    store.removeApiWithRecord('cn-src', 'closing', new Date());
     expect((engine.getDb().prepare("SELECT source_connection_id AS s FROM triggers WHERE id='tr1'").get() as { s: string | null }).s).toBeNull();
   });
 
@@ -252,7 +252,7 @@ describe('ConnectionStore (Foundation Rework v2 — S4b)', () => {
       conn.upsert(baseRow({ id: 'a2' }));
       conn.upsert(baseRow({ id: 'm1', kind: 'mail' }));
       // A database from before v63: the column, its index and its version taken back out.
-      before.getDb().exec('ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; DROP INDEX idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; DELETE FROM schema_version WHERE version >= 63;');
+      before.getDb().exec('ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json; DROP INDEX IF EXISTS idx_bulk_runs_planning_thread; ALTER TABLE bulk_runs DROP COLUMN planning_thread_id; DROP INDEX IF EXISTS idx_bulk_runs_created_by; DROP TABLE IF EXISTS planner_origin; ALTER TABLE bulk_runs DROP COLUMN target_collection_id; ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; ALTER TABLE bulk_targets DROP COLUMN target_handle; ALTER TABLE triggers DROP COLUMN confirmed_hosts; ALTER TABLE triggers DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; ALTER TABLE triggers DROP COLUMN text_by; ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; DROP INDEX idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; DELETE FROM schema_version WHERE version >= 63; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
       before.close();
       const after = new EngineDb(path, '');
       engines.push(after);

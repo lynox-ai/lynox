@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Engine } from './engine.js';
@@ -8,6 +8,7 @@ import type { GDriveBackupUploader, RootFolderPin, UploadResult } from './backup
 import type { LynoxConfig } from '../types/index.js';
 import { SubjectStore } from './subject-store.js';
 import { RunHistory } from './run-history.js';
+import { persistentBudgetHeadroom, budgetCapSetByEnv } from './session-budget.js';
 import { WIRE_CAPTURE_RETENTION_MS, type WireSnapshot } from './wire-capture.js';
 import type { ExtractionResult } from './entity-extractor.js';
 
@@ -185,14 +186,23 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     let engine: Engine;
     let hourly: Array<Parameters<typeof setInterval>>;
     let handle: unknown;
+    let auditHandle: unknown;
     try {
       engine = await boot();
       hourly = spy.mock.calls.filter(c => c[1] === 60 * 60_000);
-      handle = spy.mock.results[spy.mock.calls.findIndex(c => c[1] === 60 * 60_000)]?.value;
+      const at = spy.mock.calls.flatMap((c, i) => (c[1] === 60 * 60_000 ? [i] : []));
+      handle = spy.mock.results[at[0]!]?.value;
+      auditHandle = spy.mock.results[at[1]!]?.value;
     } finally {
       spy.mockRestore();
     }
-    expect(hourly).toHaveLength(1);
+    // Two hourly sweeps start at boot: the debug captures' first, then the instance log's.
+    expect(hourly).toHaveLength(2);
+    const db = engine.getEngineDb()!.getDb();
+    db.prepare("INSERT INTO audit_log (ts, actor_kind, actor_email, action, phase, correlation_id) VALUES (?, 'mandate', 'helper@example.invalid', 'GET /api/inbox/items', 'read', 'c-late')")
+      .run(new Date(Date.now() - 366 * 24 * 60 * 60_000).toISOString());
+    (hourly[1]![0] as () => void)();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE correlation_id = 'c-late'").get()).toEqual({ n: 0 });
     // A row that expires after boot — the boot sweep cannot have seen it.
     engine.getRunHistory()!.insertWireSnapshot(wireSnap('run-late', Date.now() - WIRE_CAPTURE_RETENTION_MS - 60_000));
     expect(wireRunIds(engine)).toEqual(['run-late']);
@@ -204,6 +214,7 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     try {
       await engine.shutdown();
       expect(clear.mock.calls.some(c => c[0] === handle)).toBe(true);
+      expect(clear.mock.calls.some(c => c[0] === auditHandle)).toBe(true);
     } finally {
       clear.mockRestore();
     }
@@ -303,6 +314,73 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     expect(engine.getBackupManager()!.getGDriveUploader()).toBeNull();
   });
 
+  /** A backup folder as `createBackup` names it, `daysAgo` old by its manifest. */
+  function seedBackup(backupDir: string, daysAgo: number): string {
+    const at = new Date(Date.now() - daysAgo * 24 * 3600 * 1000);
+    const name = `${at.toISOString().replace(/[:.]/g, '').slice(0, 19)}Z`;
+    mkdirSync(join(backupDir, name), { recursive: true });
+    writeFileSync(join(backupDir, name, 'manifest.json'), JSON.stringify({ version: '0.0.1', created_at: at.toISOString(), lynox_dir: '/x', encrypted: false, files: [], checksum: '' }));
+    return name;
+  }
+
+  it('a start prunes backups past the bound on a provisioned instance, whatever the retention setting', async () => {
+    // The version the engine starts as, recorded as the last one: no version-change backup and
+    // no prune of its own, so what goes here goes by the start's prune alone.
+    const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
+    for (const provisioned of [true, false]) {
+      const dir = freshDataDir(provisioned ? 'backup-bound' : 'backup-selfhost');
+      if (provisioned) setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0002');
+      writeFileSync(join(dir, '.last_version'), version);
+      // The owner asked to keep backups forever; the setting does not reach the bound.
+      writeUserConfig(dir, { backup_retention_days: 0 });
+      const backupDir = join(dir, 'backups');
+      const old = seedBackup(backupDir, 45);
+      const newest = seedBackup(backupDir, 40);
+      await boot();
+      expect(existsSync(join(backupDir, old)), provisioned ? 'past the bound' : 'self-host keeps its setting').toBe(!provisioned);
+      expect(existsSync(join(backupDir, newest)), 'the newest backup stays').toBe(true);
+    }
+  });
+
+  it('after a version change the start keeps the way back within the bound', async () => {
+    const dir = freshDataDir('backup-version-change');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0003');
+    // A version that is not the one the engine starts as: the start takes its pre-update backup.
+    writeFileSync(join(dir, '.last_version'), '0.0.1');
+    // A retention shorter than the bound; the way back is older than it and younger than the bound.
+    writeUserConfig(dir, { backup_retention_days: 7 });
+    const backupDir = join(dir, 'backups');
+    // Past the bound, of the version the update keeps the way back for: only the bound removes it.
+    const ancient = seedBackup(backupDir, 45);
+    const wayBack = seedBackup(backupDir, 10);
+    await boot();
+    const folders = readdirSync(backupDir).filter((n) => !n.endsWith('.tmp'));
+    expect(existsSync(join(backupDir, ancient)), 'nothing past the bound, way back or not').toBe(false);
+    expect(folders.length, 'the pre-update backup was taken').toBe(2);
+    expect(existsSync(join(backupDir, wayBack)), 'the copy from before the update stays').toBe(true);
+  });
+
+  it('a start prunes the default folder too when the backups went elsewhere, and only backups in it', async () => {
+    const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
+    const dir = freshDataDir('backup-moved');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0004');
+    writeFileSync(join(dir, '.last_version'), version);
+    writeUserConfig(dir, { backup_dir: join(dir, 'elsewhere') });
+    const inUse = seedBackup(join(dir, 'elsewhere'), 2);
+    const formerDir = join(dir, 'backups');
+    const old = seedBackup(formerDir, 45);
+    const lastThere = seedBackup(formerDir, 40);
+    // Not a backup's name: never touched in a folder that is not the one in use.
+    mkdirSync(join(formerDir, 'notes'));
+    writeFileSync(join(formerDir, 'notes', 'manifest.json'), JSON.stringify({ version: '0.0.1', created_at: new Date(0).toISOString() }));
+    await boot();
+    expect(existsSync(join(formerDir, old)), 'past the bound in the former folder').toBe(false);
+    // The folder in use holds a backup of its own: the former folder's newest is past the bound too.
+    expect(existsSync(join(formerDir, lastThere)), 'the newest there goes once the folder in use has one').toBe(false);
+    expect(existsSync(join(formerDir, 'notes')), 'a foreign folder stays').toBe(true);
+    expect(existsSync(join(dir, 'elsewhere', inUse)), 'the newest in use stays').toBe(true);
+  });
+
   it('the SHIPPED default — setting absent — uploads nothing, end to end', async () => {
     // The most common state a real instance is in, and until now no test drove it to an actual
     // backup: the tier test above only asserts that an uploader is attached, and the revocation
@@ -334,6 +412,41 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     expect(result.manifest.encrypted, 'the boot must have produced a vault key').toBe(true);
     expect(existsSync(join(result.path, 'manifest.json'))).toBe(true);   // witness 1
     expect(calls).toHaveLength(0);                                       // witness 2
+  });
+
+  it('a daily cap changed in the settings holds for the next run, without a restart', async () => {
+    // Before this, boot set the caps once and a reload left them alone: an owner who raised
+    // the daily cap under Settings → Limits saw it saved while the runs kept stopping at the
+    // old figure until the process restarted.
+    const dir = freshDataDir('budget-reload');
+    for (const k of ['LYNOX_MAX_DAILY_COST_USD', 'LYNOX_MAX_MONTHLY_COST_USD', 'LYNOX_MAX_SESSION_COST_USD']) setEnv(k, undefined);
+    writeUserConfig(dir, { max_daily_cost_usd: 5 });
+    await boot();
+    expect(persistentBudgetHeadroom(), 'FIXTURE GUARD: the boot applied the configured cap').toBe(5);
+
+    writeUserConfig(dir, { max_daily_cost_usd: 40 });
+    reloadConfig();
+    await engines[engines.length - 1]!.reloadUserConfig();
+    expect(persistentBudgetHeadroom(), 'the raised cap holds at once').toBe(40);
+    expect(budgetCapSetByEnv('daily'), 'and the settings set it').toBe(false);
+
+    // An environment variable still wins over the settings, at a reload as at boot.
+    setEnv('LYNOX_MAX_DAILY_COST_USD', '7');
+    reloadConfig();
+    await engines[engines.length - 1]!.reloadUserConfig();
+    expect(persistentBudgetHeadroom()).toBe(7);
+    expect(budgetCapSetByEnv('daily'), 'so the settings cannot raise it').toBe(true);
+    expect(budgetCapSetByEnv('monthly'), 'FIXTURE GUARD: the monthly cap still comes from the settings').toBe(false);
+
+    // The same for the monthly cap, and through the credentials reload, which installs a
+    // freshly loaded config as well.
+    setEnv('LYNOX_MAX_DAILY_COST_USD', undefined);
+    setEnv('LYNOX_MAX_MONTHLY_COST_USD', '3');
+    reloadConfig();
+    await engines[engines.length - 1]!.reloadCredentials();
+    expect(persistentBudgetHeadroom(), 'the env monthly cap, applied by the credentials reload').toBe(3);
+    expect(budgetCapSetByEnv('monthly')).toBe(true);
+    expect(budgetCapSetByEnv('daily'), 'and the daily cap is back with the settings').toBe(false);
   });
 
   it('REVOKING the opt-in stops uploads in the running process, without a restart', async () => {

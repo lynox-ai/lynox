@@ -1,5 +1,8 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, marksPair, pieceParts, promptValueShown, quotedValue, tailOf, valueBoxRuns } from './value-box.js';
+import { hiddenCharIndexes } from '../hidden-chars.js';
+import { hyphenGlued } from './value-breaks.js';
 
 /**
  * Markdown rendering for CONFIRMATION-PROMPT text — the prompts a human answers
@@ -52,9 +55,10 @@ const ESCAPE_CHARS: Readonly<Record<string, string>> = {
  * Mirrors marked's own `escapeReplaceNoEncode`: angle brackets and quotes always,
  * but `&` only when it does NOT already begin an entity.
  *
- * Escaping every `&` unconditionally is wrong and user-visible — `Tom &amp; Jerry`
- * in a subject came out as a literal `&amp;` on screen, and `a&nbsp;b` lost its
- * non-breaking space. Leaving existing entities alone is safe: the HTML parser
+ * For frame text and markdown tokens only: a frame is lynox's own words, and escaping
+ * every `&` there is wrong and user-visible — `a&nbsp;b` would lose its non-breaking
+ * space. A value is raw text and goes through `escapeLiteral` (or, as the model's
+ * prose, `escapeProse`). Leaving existing entities alone is safe: the HTML parser
  * resolves `&lt;` to a character AFTER tokenising, so an entity can never become
  * a tag.
  */
@@ -293,8 +297,9 @@ export interface RenderablePromptSegment {
  *
  * U+E000 is a Private Use Area code point: permanently unassigned by Unicode, no
  * meaning in markdown, and verified to survive `marked` and all three browser
- * parse paths. It keeps NUL's actual load-bearing property — it is REMOVED from
- * every value first, so a value cannot carry one however it was crafted.
+ * parse paths. It keeps NUL's actual load-bearing property — no value carries one
+ * however it was crafted: in every value it stands as its code point first
+ * (`promptValueShown`), so the value still says it carried one and the slot is ours alone.
  *
  * The choice is still an assumption about someone else's parser, so it is no
  * longer the only thing standing between a value and silence: the reconciliation
@@ -324,14 +329,92 @@ export const VALUE_SLOT = '\uE000';
  * and the link override already rejects a non-allowlisted target — but a future
  * frame that did would put escaped text somewhere escaping is not sufficient.
  */
+/**
+ * The box every value of a question stands in: the same shape as `MarkedLine`'s, an isolated
+ * element with a 1 px edge, so the value cannot pass for lynox's words nor turn the direction of
+ * the text around it. It means "this is a value, exactly so", in a tool's question and in any
+ * other. A value inside a quote (a mail's text, a plan's lines) is set apart by the quote already
+ * and stays as it is.
+ *
+ * The box is one unit, as `MarkedValue`'s: it moves to the next line whole while the value
+ * fits on one, and a longer value breaks between its pieces (`valueSegments`: after a dot or a
+ * slash, never at a hyphen) or at its own white space. It stays inside the card, whose count of the
+ * lines below its edge sees only what lies below, never what lies to the right:
+ * - the box is `inline-block` only with `max-w-full`, so it is never wider than the card;
+ * - every character of the value stands in a piece that is itself `max-w-full` and `break-all`, so
+ *   a piece longer than a line breaks inside rather than running out of the box; only white space
+ *   stands between pieces;
+ * - `[overflow-wrap:anywhere]` on the box holds even a character a future change left outside a
+ *   piece.
+ * `dir="ltr"`: the pieces are boxes of their own and carry no direction, so a value led by a
+ * right-to-left letter would otherwise show its pieces in reverse (`MarkedValue`, the same reason).
+ */
+const VALUE_BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS}">`;
+const VALUE_BOX_CLOSE = '</bdi>';
+const VALUE_PIECE_OPEN = `<span class="${VALUE_PIECE_CLASS}">`;
+const VALUE_PIECE_CLOSE = '</span>';
+/** A frame's mark in the box, as the markup carries it (`&quot;` or a mark of a language). */
+const unseenMark = (mark: string): string => `<span class="${VALUE_MARK_CLASS}">${mark}</span>`;
+
+/**
+ * A value's text for its box: escaped, every `&` included (`escapeLiteral`), in pieces. White space stays between the pieces as it is
+ * (it collapses, as in any text, so a value's line break cannot start a line of its own); each run
+ * without white space is cut where `valueSegments` lets a URL break, with a `<wbr>` between. A
+ * quoted value shows as written, its escapes kept as hidden text (`pieceParts`). Inside a piece a
+ * hyphen stays with the character after it (`gluedHtml`).
+ */
+function boxedPieces(value: string, quoted: boolean, escape: (text: string) => string = escapeLiteral): string {
+	return valueBoxRuns(value)
+		.map((run) => (run.kind === 'space' ? escape(run.text) : run.pieces
+			.map((piece) => VALUE_PIECE_OPEN + pieceParts(piece, quoted).map((p) => (p.hidden ? unseenMark(p.text) : gluedHtml(p.text, escape))).join('') + VALUE_PIECE_CLOSE)
+			.join('<wbr>')))
+		.join('');
+}
+
+/** `text` escaped, each hyphen with the character after it in one element that does not wrap, as
+ *  `HyphenGlue` draws it: no line of a value ends right after a hyphen. */
+function gluedHtml(text: string, escape: (text: string) => string): string {
+	return hyphenGlued(text).map((part) => (part.glued ? `<span data-hyphen-glued class="whitespace-nowrap">${escape(part.text)}</span>` : escape(part.text))).join('');
+}
+
+/** A value's box with the closing punctuation the frame puts right after it (`part`, markup): the
+ *  two in one row (`VALUE_TAIL_CLASS`), as `boxedTails` does in the field. */
+function withTail(box: string, part: string, valueFollows: boolean): string {
+	const tail = tailOf(part, valueFollows);
+	return tail === undefined ? box + part : `<span data-value-tail class="${VALUE_TAIL_CLASS}">${box}${tail}</span>${part.slice(tail.length)}`;
+}
+
+/** Whether `html` ends inside a quote: more blockquotes opened than closed. */
+function insideQuote(html: string): boolean {
+	return (html.match(/<blockquote[\s>]/g)?.length ?? 0) > (html.match(/<\/blockquote>/g)?.length ?? 0);
+}
+
+/** Whether `html` ends inside a code block a frame opened: there a value is shown verbatim, its own
+ *  line breaks the only ones, so it takes no box and no break points. */
+function insideCodeBlock(html: string): boolean {
+	return html.lastIndexOf('<pre') > html.lastIndexOf('</pre>');
+}
+
+/** Whether `html` ends inside a tag (a link's target or title a frame built around the value): the
+ *  box's markup there would break the tag open, so the value goes in as escaped text only. */
+function insideTag(html: string): boolean {
+	return html.lastIndexOf('<') > html.lastIndexOf('>');
+}
+
 export function renderPromptSegments(segments: readonly RenderablePromptSegment[]): string {
 	if (segments.length === 0) return renderPromptMarkdown('');
 
 	const values: string[] = [];
+	const quoted: boolean[] = [];
 	const withSlots = segments
-		.map((segment) => {
+		.map((segment, index) => {
 			if (segment.kind === 'frame') return segment.text;
-			values.push(segment.text.split(VALUE_SLOT).join(''));
+			// A slot character in a value stands as its code point, and so does every character of a
+			// value no reader would see (`promptValueShown`): never removed, so the card shows what the
+			// engine's card and the mail carry. A value that is the whole question is the model's prose:
+			// a character in it that draws nothing stands as its code point too.
+			values.push(promptValueShown(segment.text, segments.length === 1));
+			quoted.push(quotedValue(segments, index));
 			return VALUE_SLOT;
 		})
 		.join('');
@@ -354,8 +437,21 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 	let index = 0;
 	return parts.reduce((acc, part, i) => {
 		if (i === 0) return part;
-		const value = values[index++] ?? '';
-		return acc + escapeValueText(value, lone) + part;
+		const raw = values[index] ?? '';
+		const isQuoted = quoted[index] === true;
+		index++;
+		if (insideTag(acc)) return acc + escapeLiteral(raw) + part;
+		// A value that IS the whole question is the question's prose: there is no frame to set it
+		// apart from. In a quote or a code block the frame set it apart already.
+		if (lone || insideQuote(acc) || insideCodeBlock(acc)) return acc + escapeValueText(raw, lone) + part;
+		// In its box a quoted value is shown as written: the box is the boundary, not the escapes, which
+		// stay in it hidden (`pieceParts`). A pair of the frame's marks right around it moves into the
+		// box, seen by no one, read by a screen reader and in a copy (`FRAME_MARK_BEFORE`).
+		const open = FRAME_MARK_BEFORE.exec(acc)?.[0];
+		const close = FRAME_MARK_AFTER.exec(part)?.[0];
+		// A full stop or a question mark the frame puts right after the box stands with it (`withTail`).
+		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(VALUE_BOX_OPEN + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
+		return acc.slice(0, acc.length - open.length) + withTail(VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
 	}, '');
 }
 
@@ -383,8 +479,69 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
  * construct, close one, or introduce an element.
  */
 function escapeValueText(value: string, lone: boolean): string {
-	const escaped = escapeHtml(value);
-	return lone ? escaped.split('\n').join('<br>') : escaped;
+	return lone ? escapeProse(value).split('\n').join('<br>') : escapeLiteral(value);
+}
+
+/**
+ * Named entities the model's prose may use and that show as themselves, each a whole name a browser
+ * reads as exactly that character. Any other name stays as written: a browser also reads a few old
+ * names without their `;` and before more letters (`&shyx;` reads as a soft hyphen and `x;`), so a
+ * name is let through only when it is one of these.
+ */
+const PROSE_NAMED = new Set([
+	'amp', 'lt', 'gt', 'quot', 'apos', 'copy', 'reg', 'trade', 'euro', 'pound', 'yen', 'cent', 'sect', 'para',
+	'deg', 'plusmn', 'times', 'divide', 'middot', 'bull', 'hellip', 'ndash', 'mdash', 'laquo', 'raquo',
+	'lsquo', 'rsquo', 'sbquo', 'ldquo', 'rdquo', 'bdquo', 'szlig', 'AElig', 'aelig', 'OElig', 'oelig',
+]);
+const PROSE_LETTER = /^[A-Za-z](?:acute|grave|circ|uml|tilde|ring|cedil|slash)$/;
+
+/** Whether an entity's body (between `&` and `;`) shows a character a reader sees. */
+function visibleEntity(body: string): boolean {
+	if (!body.startsWith('#')) return PROSE_NAMED.has(body) || PROSE_LETTER.test(body);
+	const code = body[1] === 'x' || body[1] === 'X' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+	// A browser reads 0, a surrogate and anything past U+10FFFF as U+FFFD, and 128 to 159 as the
+	// characters of windows-1252: none of them is the character the number names.
+	if (!Number.isFinite(code) || code === 0 || (code >= 0x80 && code <= 0x9f) || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return false;
+	const c = String.fromCodePoint(code);
+	// White space and a private-use character are refused too: the engine saw the entity, not the
+	// character, and neither reads as itself once decoded. The opener of our own marks (`⟨`) is
+	// refused because this prose marks every raw one (`promptValueShown`): a decoded one would stand
+	// unmarked and could open a mark that is none.
+	return hiddenCharIndexes(c, { inPlace: false }).length === 0 && !/[\s\p{Co}\u27E8]/u.test(c);
+}
+
+/**
+ * The model's own prose, a value that is the whole question: an entity in it shows as the
+ * character it names, as in a frame (`Tom &amp; Jerry` reads "Tom & Jerry"), but only one that names
+ * a character a reader sees. The model copies text it read (a mail, a page), so an entity of a
+ * direction override, a control character, white space or no character at all is shown as written
+ * instead of turning the question around past the engine's filter.
+ */
+function escapeProse(value: string): string {
+	return value.replace(
+		/[<>"']|&(?:(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)?/g,
+		(match, body: string | undefined) => (body !== undefined && visibleEntity(body) ? match : (ESCAPE_CHARS[match[0]!] ?? match[0]!) + match.slice(1)),
+	);
+}
+
+/**
+ * The box of a value in the degraded rendering. It sets its own white space: the `<pre>` around it
+ * keeps line breaks and runs of spaces (`break-spaces`), and a box that inherited that would let a
+ * value put a forged line such as `**Host:** …` on a line of its own, laid out like the frame's.
+ * With `whitespace-normal` the browser collapses line feeds, tabs and runs of spaces itself.
+ */
+const FALLBACK_BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS} whitespace-normal">`;
+
+/** The breaks CSS does not collapse under `whitespace-normal`: form feed and vertical tab are not
+ *  white space to CSS, and the line and paragraph separators and NEL each end a line wherever they
+ *  stand. They become a space. */
+const UNCOLLAPSED_BREAKS = /[\f\v\u0085\u2028\u2029]/g;
+
+/** `text` with every `&` escaped too, entities included: the parser then yields exactly `text`, as a
+ *  text node would. `escapeHtml` keeps an existing entity, which a value could use to have the parser
+ *  make a line break (`&#10;`) where the raw text has none. */
+function escapeLiteral(text: string): string {
+	return text.replace(/[&<>"']/g, (char) => ESCAPE_CHARS[char] ?? char);
 }
 
 /**
@@ -398,20 +555,41 @@ function escapeValueText(value: string, lone: boolean): string {
  * api.stripe.com` — so the forged label reads MORE like a label than the real
  * one. And because this path fires for every prompt at once when a parser eats
  * the slot, that would disable the release's anti-spoofing property fleet-wide
- * rather than in one prompt. So values go in `<code>`: still text nodes, still
- * incapable of opening a construct, but visibly not frame.
+ * rather than in one prompt. So each value next to a frame goes in a box like the
+ * one the segments path draws (`FALLBACK_BOX_OPEN`, `boxedPieces`): still text
+ * nodes, still incapable of opening a construct, and visibly not frame. A bare `<code>` was
+ * not enough: the question box has no rule for `code`, and `pre` and `code`
+ * share one monospace font, so the value looked like frame. What the fallback
+ * does not take over from the segments path: a quoted value shows its escapes
+ * (`quoted` is false, so no escape can read as a closing mark), the frame's
+ * marks stay outside the box, and no closing punctuation joins it. Three things
+ * differ on purpose: the box sets its own white space (`whitespace-normal`)
+ * instead of the `<pre>`'s, the breaks CSS does not collapse become spaces
+ * (`UNCOLLAPSED_BREAKS`), and an entity in a value shows as written
+ * (`escapeLiteral`), so none of them can put part of a value on a line of its own.
  *
- * The slot is stripped here too. `plainTextPrompt` receives the ORIGINAL
- * segments, not the cleaned values from the caller, so without this a value
- * carrying U+E000 — an attacker-controlled mail subject, say — would emit a raw
- * private-use code point into the DOM.
+ * The slot is handled here too. `plainTextPrompt` receives the ORIGINAL
+ * segments, not the values from the caller, so without this a value carrying
+ * U+E000 — an attacker-controlled mail subject, say — would emit a raw
+ * private-use code point into the DOM: a frame is cleared of it, and a value
+ * shows it as its code point (`promptValueShown`), as on the segments path.
  */
 function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
+	// A value that IS the whole question is its prose, as on the segments path: no frame to set it
+	// apart from, so no box.
+	const lone = segments.length === 1 && segments[0]?.kind === 'value';
 	const body = segments
 		.map((s) => {
-			const text = escapeHtml(s.text.split(VALUE_SLOT).join(''));
-			return s.kind === 'value' ? `<code>${text}</code>` : text;
+			const text = s.kind === 'value' ? promptValueShown(s.text, lone) : s.text.split(VALUE_SLOT).join('');
+			// The boxes go in AFTER layer 2, as on the segments path: its allowlist carries neither `bdi`
+			// nor `span` nor `class`, so a box passed through it would be stripped in the browser and the
+			// value would stand bare in the `<pre>`. The box is built from our own literals around escaped
+			// text (`boxedPieces`). The barrier for frame text is `escapeHtml`: escaped text holds no `<`, so
+			// the layer-2 call gives back the same text and no markup.
+			// A boxed value stands on one line and as literal text (`FALLBACK_BOX_OPEN`, `escapeLiteral`).
+			if (s.kind === 'value' && !lone) return FALLBACK_BOX_OPEN + boxedPieces(text.replace(UNCOLLAPSED_BREAKS, ' '), false, escapeLiteral) + VALUE_BOX_CLOSE;
+			return sanitizePromptHtml(lone ? escapeProse(text) : escapeHtml(text));
 		})
 		.join('');
-	return sanitizePromptHtml(`<pre>${body}</pre>`);
+	return `<pre>${body}</pre>`;
 }

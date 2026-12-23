@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { t, getLocale } from '../i18n.svelte.js';
 	import { getApiBase } from '../config.svelte.js';
+	import WholeValue from './WholeValue.svelte';
 	import {
 		getItemContext,
 		type InboxContext,
@@ -80,9 +81,10 @@
 				<div class="text-[11px] text-text-muted break-words [overflow-wrap:anywhere]" title={context.sender.address}>
 					{#if context.sender.name}
 						<span class="text-text">{context.sender.name}</span>
-						<span class="text-text-subtle">&lt;{context.sender.address}&gt;</span>
+						<!-- The brackets ride on the first and last piece, so a line never ends on a lone "<". -->
+						<span class="text-text-subtle"><WholeValue value={`<${context.sender.address}>`} kind="account" testid="inbox-context-sender-address" /></span>
 					{:else}
-						{context.sender.address}
+						<WholeValue value={context.sender.address} kind="account" testid="inbox-context-sender-address" />
 					{/if}
 				</div>
 			{/if}

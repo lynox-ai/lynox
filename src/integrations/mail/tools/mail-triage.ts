@@ -35,6 +35,18 @@ interface MailTriageInput {
 /** Said when every account asked for is one a run nobody watches does not read. */
 export const UNWATCHED_LEFT_OUT = leftOutRefusal('mail_triage');
 
+/**
+ * What a result says when it looked at unread messages only (the default): a read message is
+ * still in the folder, and an answer about "the inbox" must not leave it out without saying so.
+ */
+export const UNREAD_ONLY_NOTE =
+  'Only UNREAD messages were considered: read messages in this folder are not part of this result. If the user asked about the whole inbox, call mail_triage again with unseen_only: false, or say in the answer that only unread messages were looked at.';
+
+/** What a result says when an account's list reached the per-call limit: older messages were not read. */
+export function limitNote(accounts: readonly string[], limit: number): string {
+  return `The limit of ${String(limit)} message(s) per account was reached for ${accounts.join(', ')}: older messages there were not considered. Narrow with since, or say in the answer that only the most recent messages were looked at.`;
+}
+
 const BUCKETS = new Set(['requires_user', 'draft_ready', 'auto_handled']);
 const USER_ACTIONS = new Set(['archived', 'replied', 'snoozed', 'unhandled']);
 
@@ -118,7 +130,7 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
     definition: {
       name: 'mail_triage',
       description:
-        'Get a quick inbox overview: lists recent (unseen) messages, drops obvious noise (newsletters, no-reply notifications, list-unsubscribe), groups remaining messages by thread, and returns a token-efficient summary. Use this BEFORE mail_search/mail_read when the user asks "what\'s new" or "anything important". Read-only.',
+        'Get a quick inbox overview: lists recent messages, drops obvious noise (newsletters, no-reply notifications), groups remaining messages by thread, and returns a token-efficient summary. By default it lists UNREAD messages only; when the user asks about everything in the inbox (not just what is new), set unseen_only: false. Use this BEFORE mail_search/mail_read when the user asks "what\'s new" or "anything important". Read-only.',
       input_schema: {
         type: 'object' as const,
         properties: {
@@ -126,7 +138,7 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
           folder: { type: 'string', description: 'Mailbox folder. Default: INBOX.' },
           since: { type: 'string', description: 'ISO date — only consider messages received on or after this date.' },
           limit: { type: 'number', description: 'Max envelopes to consider per tick. Default 50, hard cap 50.' },
-          unseen_only: { type: 'boolean', description: 'Only triage unread messages. Default true.' },
+          unseen_only: { type: 'boolean', description: 'Only triage unread messages. Default true. Set false to include messages already read.' },
           include_noise: { type: 'boolean', description: 'Disable the deterministic noise filter. Default false.' },
         },
         required: [],
@@ -166,7 +178,8 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
           threadCount: number;
         }
         const reports: AccountReport[] = [];
-        const perAccountErrors: string[] = [];
+        // The account and the error text apart: the text is the server's, and stays wrapped.
+        const perAccountErrors: Array<{ readonly accountId: string; readonly text: string }> = [];
 
         await Promise.all(providers.map(async (provider: MailProvider) => {
           try {
@@ -198,7 +211,7 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
             });
           } catch (err) {
             const msg = err instanceof MailError ? `${err.code}: ${err.message}` : getErrorMessage(err);
-            perAccountErrors.push(`${provider.accountId}: ${msg}`);
+            perAccountErrors.push({ accountId: provider.accountId, text: msg });
           }
         }));
 
@@ -207,7 +220,14 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
         const totalSurvivors = reports.reduce((n, r) => n + r.survivors.length, 0);
         const totalThreads = reports.reduce((n, r) => n + r.threadCount, 0);
 
+        const unreadOnly = opts.unseenOnly === true;
+        const scopeNote = unreadOnly ? `\n${UNREAD_ONLY_NOTE}` : '';
         if (totalConsidered === 0 && perAccountErrors.length === 0) {
+          if (unreadOnly) {
+            return (providers.length === 1
+              ? `No unread messages (${providers[0]!.accountId}).`
+              : `No unread messages in ${String(providers.length)} inbox(es).`) + scopeNote + leftOutNote;
+          }
           return (providers.length === 1
             ? `Inbox is empty (${providers[0]!.accountId}).`
             : `All ${String(providers.length)} inbox(es) empty.`) + leftOutNote;
@@ -236,8 +256,12 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
           lines.push(INBOX_LABEL_LEGEND);
           lines.push('');
         }
-        if (providers.length === 1) {
-          const r = reports[0]!;
+        const r0 = reports[0];
+        if (providers.length === 1 && r0 === undefined) {
+          // The one account's list failed: the error below says why.
+          lines.push(`Triage summary (${providers[0]!.accountId}): not read.`);
+        } else if (providers.length === 1 && r0 !== undefined) {
+          const r = r0;
           lines.push(`Triage summary (${r.accountId}):`);
           lines.push(`  Considered: ${String(r.considered)}`);
           lines.push(`  Noise filtered: ${String(r.noise)}`);
@@ -267,7 +291,7 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
             if (r.survivors.length > 0) {
               lines.push(rendered.get(r.accountId)!);
             } else {
-              lines.push('(nothing new)');
+              lines.push(unreadOnly ? '(nothing new)' : '(nothing)');
             }
             lines.push('');
           }
@@ -275,13 +299,18 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
 
         if (perAccountErrors.length > 0) {
           lines.push('Errors:');
-          for (const e of perAccountErrors) lines.push(`  - ${e}`);
+          for (const e of perAccountErrors) {
+            lines.push(`  - ${e.accountId}, the error text:`);
+            lines.push(wrapUntrustedData(oneBlockLine(e.text), `mail:${e.accountId}:error`));
+          }
         }
 
-        return lines.join('\n').trimEnd() + leftOutNote;
+        const capped = reports.filter((r) => r.considered >= perAccountLimit).map((r) => r.accountId);
+        const cappedNote = capped.length > 0 ? `\n${limitNote(capped, perAccountLimit)}` : '';
+        return lines.join('\n').trimEnd() + scopeNote + cappedNote + leftOutNote;
       } catch (err: unknown) {
-        if (err instanceof MailError) return `mail_triage error (${err.code}): ${err.message}`;
-        return `mail_triage error: ${getErrorMessage(err)}`;
+        const head = err instanceof MailError ? `mail_triage error (${err.code}).` : 'mail_triage error.';
+        return `${head} The error text:\n${wrapUntrustedData(oneBlockLine(getErrorMessage(err)), 'mail_triage')}`;
       }
     },
   };

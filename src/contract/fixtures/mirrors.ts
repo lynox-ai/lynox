@@ -21,11 +21,14 @@ import type {
   UsageStatusResponse,
   UsageStatusRequestHeaders,
   UsageSummaryResponse,
+  SetupPotFlushRequest,
+  SetupPotFlushResponse,
   HealthBody,
   MagicLinkVerifyRequest,
   MandateRenewRequest,
   AuthLoginSuccessBody,
   OAuthClaimResponse,
+  ChatRunConflictBody,
 } from '../http.js';
 import type { ModelProfile } from '../shapes.js';
 
@@ -42,7 +45,7 @@ const HEALTH_BASE = {
     disk_total_gb: 100,
     disk_used_gb: 50,
   },
-  engine: { active_sessions: 0, total_threads: 0, durable_memory: 'on' as const },
+  engine: { active_sessions: 0, total_threads: 0, durable_memory: 'on' as const, audit_retention: 'ok' as const, search: 'ok' as const },
   migration: { import_limit_mb: 1536, baseline_mb: 191, k: 7.1, rest_factor: 1.944 },
 };
 
@@ -61,6 +64,17 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
       { run_id: 'TEST-RUN-0003', model: 'deep', cost_cents: 12 },
     ],
   } satisfies UsageFlushRequest,
+  // Calls lynox pays for, on the setup pot's own route; a helper of the first run in its group.
+  'setup-pot-flush-request.json': {
+    runs: [
+      { run_id: 'TEST-RUN-0001', model: 'fast', cost_cents: 7 },
+      { run_id: 'TEST-RUN-0002', model: 'fast', cost_cents: 4, run_group_id: 'TEST-RUN-0001' },
+    ],
+  } satisfies SetupPotFlushRequest,
+  'setup-pot-flush-response.json': {
+    accepted: 2,
+    setup_pot_remaining_cents: 7639,
+  } satisfies SetupPotFlushResponse,
   'usage-flush-response.json': {
     accepted: 2,
     balance_cents: 2985,
@@ -80,6 +94,7 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     spend_gate: 'balance',
     tier: 'managed',
     exact_held: false,
+    setup_pot_remaining_cents: 7650,
   } satisfies UsageStatusResponse,
   // A comp account: metered (the balance is a real, here negative, number) but
   // never refused for money — `spend_gate: 'none'` is what tells the engine
@@ -91,6 +106,7 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     spend_gate: 'none',
     tier: 'managed',
     exact_held: false,
+    setup_pot_remaining_cents: 7650,
   } satisfies UsageStatusResponse,
   'usage-status-response.hosted.json': {
     balance_cents: null,
@@ -183,4 +199,29 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     context_window: 128000,
     max_tokens: 16000,
   } satisfies ModelProfile,
+  // `error` is copy, not contract: the generator passes a stand-in sentence through the real
+  // serializer, so the fixture pins the keys and the codes, never the wording.
+  'chat-run-conflict.turn-in-progress.json': {
+    runId: 'TEST-RUN-0001',
+    error: 'TEST-ERROR',
+    code: 'turn_in_progress',
+  } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-in-progress.reserved.json': {
+    retryAfterMs: 1000,
+    error: 'TEST-ERROR',
+    code: 'turn_in_progress',
+  } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-already-ran.json': {
+    error: 'TEST-ERROR',
+    code: 'turn_already_ran',
+  } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-unknown.json': {
+    retryAfterMs: 2000,
+    error: 'TEST-ERROR',
+    code: 'turn_unknown',
+  } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-stopped.json': {
+    error: 'TEST-ERROR',
+    code: 'turn_stopped',
+  } satisfies ChatRunConflictBody,
 };

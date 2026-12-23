@@ -248,7 +248,7 @@ export function getActiveOpenAIModelMap(): Record<ModelTier, string> | null {
 // === Config-aware balanced-model resolver (Sonnet variant selection) ===
 // The `balanced` tier resolves to `claude-sonnet-4-6` by default (MODEL_MAP),
 // but a per-instance config field (`balanced_model`) can opt-in to a different
-// served Sonnet — currently `claude-sonnet-5`. This mirrors the openai resolver
+// served Sonnet — currently `claude-sonnet-5` or `claude-sonnet-5-5`. This mirrors the openai resolver
 // pattern above: a pure `resolveBalancedModel(config)` computes the value, the
 // engine pushes it to the process-global at bootstrap + reload, and the
 // Anthropic/custom descriptors consult the global at CALL time. The raw
@@ -261,6 +261,7 @@ export function getActiveOpenAIModelMap(): Record<ModelTier, string> | null {
 export const SERVED_BALANCED_SONNET_IDS: ReadonlySet<string> = new Set([
   'claude-sonnet-4-6',
   'claude-sonnet-5',
+  'claude-sonnet-5-5',
 ]);
 
 /**
@@ -747,9 +748,9 @@ export function mistralEuPricing(list: ModelPricing): ModelPricing {
 }
 
 export const MODEL_CAPABILITIES: Record<string, ModelCapability> = {
-  // Claude Opus 5.5 — candidate for the deep slot (not wired to any preset or tier
-  // here; this is the entry the switch needs so it is priced and shaped, not the
-  // switch). Anthropic pricing page (read 2026-10-10): $4 input, $8 1h cache write,
+  // Claude Opus 5.5 — opt-in and selectable in the catalog (e.g. as a hybrid deep
+  // slot); no preset points here and MODEL_MAP.deep does not point here.
+  // Anthropic pricing page (read 2026-10-10): $4 input, $8 1h cache write,
   // "$0.20 / MTok" cache hits at "0.05x the base input price", $20 output — hence
   // cacheWrite = 4×2 = 8 under the 1h TTL and the 0.05 read multiplier.
   // Same tokenizer as Opus 5 (no charsPerToken override, as there).
@@ -882,7 +883,8 @@ export const MODEL_CAPABILITIES: Record<string, ModelCapability> = {
     pricing: { input: 3, output: 15, cacheWrite: 6, cacheRead: 0.30 },
     uiLabel: 'Claude Sonnet 4.6',
   },
-  // Claude Sonnet 5.5 — candidate for the balanced slot (entry only, not wired).
+  // Claude Sonnet 5.5 — opt-in for the balanced slot via `balanced_model`
+  // (SERVED_BALANCED_SONNET_IDS); MODEL_MAP.balanced does not point here.
   // Anthropic pricing page (read 2026-10-10): $2 input, $4 1h cache write, "$0.10 / MTok"
   // cache hits, $10 output, footnote 2: "Cache hits and refreshes on Claude Opus 5.5 and
   // Claude Sonnet 5.5 are priced at 0.05x the base input price." The migration guide's
@@ -1467,6 +1469,29 @@ export const MODEL_CAPABILITIES: Record<string, ModelCapability> = {
     // region and four of the six callers swallow the result. That is why the bound is
     // per-model and set here.
     thinkingOnly: { emptyAtOrBelow: 256 },
+  },
+  'accounts/fireworks/models/nemotron-3-ultra-nvfp4': {
+    id: 'accounts/fireworks/models/nemotron-3-ultra-nvfp4',
+    provider: 'openai',
+    tier: null,
+    contextWindow: 262_144,
+    defaultMaxOutput: 16_000,
+    maxContinuations: 10,
+    betaHeaders: [],
+    features: FIREWORKS_TEXT_FEATURES,
+    // Read off the provider's public pricing page 2026-12-10, row "NVIDIA Nemotron 3 Ultra
+    // (Preview)", standard serverless: $0.60/M input, $0.12/M cached, $2.40/M output. Context
+    // 262k from the model page. The provider marks it Preview: it can change or go away.
+    pricing: { input: 0.60, output: 2.40, cacheWrite: 0.60, cacheRead: 0.12 },
+    uiLabel: 'Nemotron 3 Ultra',
+    provenance: 'US',
+    // The judge on Fireworks (JUDGE_MODELS), not offered in the per-tier picker. It reasons
+    // before it answers unless told not to. Measured 2026-12-10 on a hard extraction prompt,
+    // three runs per budget: empty (all reasoning, `finish_reason: length`) at 64, 256 and 512,
+    // an answer at 1024; with `reasoning_effort: 'none'` it answers at 256 without reasoning.
+    // So small utility calls get `'none'` and are served; the judge, called above the
+    // suppression bound, keeps its reasoning and gets its room in bulk-judge.ts.
+    defaultReasoningEffort: 'none',
   },
   'accounts/fireworks/models/kimi-k2p6': {
     id: 'accounts/fireworks/models/kimi-k2p6',

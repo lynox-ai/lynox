@@ -32,15 +32,16 @@ import {
 import { createToolContext } from './tool-context.js';
 import { mintStorePass } from './store-pass.js';
 import { withShopifyApply, withShopifyRead, type ListQueryConstraints, type ShopifyReadPhase } from '../tools/permission-guard.js';
-import { bulkPlanTool } from '../tools/builtin/bulk.js';
+import { bulkPlanTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { BULK_MAX_TARGETS } from './bulk-plan.js';
 import type { IAgent } from '../types/index.js';
+import { approvedRunContract, engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 const HOST = 'acme.myshopify.com';
 // The store connection of HOST, granted the scope image alt texts need (`shopifyMediaAccess`), so a
 // plan in the image form gets past the scope check to what this file tests.
 const IMAGE_WRITING_STORE = {
-  getByHostname: (h: string) => h === HOST ? { base_url: `https://${HOST}`, auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: HOST.split('.')[0] }, scope: 'read_products write_products write_files' } }, oauth_grant: { granted_scope: ['read_products', 'write_products', 'write_files'], asked_scope: ['read_products', 'write_products', 'write_files'] } } : undefined,
+  getByHostname: (h: string) => h === HOST ? { base_url: `https://${HOST}`, auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: HOST.split('.')[0] }, scope: 'read_products write_products write_files' } }, oauth_grant: { granted_scope: ['read_products', 'write_products', 'write_files'], asked_scope: ['read_products', 'write_products', 'write_files'], store_binding: 'bound' } } : undefined,
 };
 const ENDPOINT = `https://${HOST}/admin/api/2026-10/graphql.json`;
 const product = (n: number): string => `gid://shopify/Product/${String(n)}`;
@@ -58,10 +59,13 @@ describe('the media documents and bodies', () => {
       variables: { n: SHOPIFY_MEDIA_LIST_PAGE_SIZE, q: 'id:>40', m: SHOPIFY_MEDIA_PER_PRODUCT },
     });
     expect(shopifyMediaListBody(-1)).toBeNull();
-    expect(JSON.parse(shopifyTargetReadBody(image(7))!)).toEqual({ query: SHOPIFY_READ_DOCUMENTS.shopify_media_read, variables: { id: image(7) } });
-    expect(JSON.parse(shopifyTargetReadBody(product(7))!).query).toBe(SHOPIFY_READ_DOCUMENTS.shopify_product_read);
-    expect(shopifyTargetReadBody(video(7))).toBeNull();
-    expect(shopifyTargetReadBody('gid://shopify/MediaImage/0')).toBeNull();
+    expect(JSON.parse(shopifyTargetReadBody('shopify_media_alt', image(7))!)).toEqual({ query: SHOPIFY_READ_DOCUMENTS.shopify_media_read, variables: { id: image(7) } });
+    expect(JSON.parse(shopifyTargetReadBody('shopify_product', product(7))!).query).toBe(SHOPIFY_READ_DOCUMENTS.shopify_product_read);
+    // By the run's form, never by the type the GID names: a GID of the other form reads nothing.
+    expect(shopifyTargetReadBody('shopify_product', image(7))).toBeNull();
+    expect(shopifyTargetReadBody('shopify_media_alt', product(7))).toBeNull();
+    expect(shopifyTargetReadBody('shopify_media_alt', video(7))).toBeNull();
+    expect(shopifyTargetReadBody('shopify_media_alt', 'gid://shopify/MediaImage/0')).toBeNull();
   });
 
   it('writes an image\'s alt, a cleared one as the empty string, and nothing else', () => {
@@ -205,16 +209,19 @@ describe('the grants for a media run', () => {
   const base = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET'], hostPatterns: [HOST], pathPatterns: [], paramConstraints: {} } as const;
 
   it('mints the media list page, an image\'s read and its write, each under its own body only', async () => {
-    const list = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, form: 'shopify_media_list' });
-    const products = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: {} });
+    const list = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, form: 'shopify_media_list' });
+    const products = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: {} });
     expect(await client(list).graphqlRead(ENDPOINT, { form: 'shopify_media_list', afterId: 0 })).not.toEqual({ kind: 'not_granted' });
     expect(await client(list).graphqlRead(ENDPOINT, { form: 'shopify_products_list', afterId: 0, filters: {} })).toEqual({ kind: 'not_granted' });
     expect(await client(products).graphqlRead(ENDPOINT, { form: 'shopify_media_list', afterId: 0 })).toEqual({ kind: 'not_granted' });
-    const read = withShopifyRead(base, HOST, { phase: 'read', targets: [image(1)] });
+    const read = withShopifyRead(engineReadContract(base), HOST, { phase: 'read', form: 'shopify_media_alt', targets: [image(1)] });
     expect(await client(read).graphqlRead(ENDPOINT, { form: 'shopify_media_read', gid: image(2) })).toEqual({ kind: 'not_granted' });
-    expect(() => withShopifyRead(base, HOST, { phase: 'read', targets: [video(1)] })).toThrow(/product or image GIDs/);
-    expect(() => withShopifyApply(base, HOST, { reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: image(1), after: { alt: 'a'.repeat(513) } }] })).toThrow(/after-states their form can write/);
-    expect(() => withShopifyApply(base, HOST, { reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: product(1), after: { alt: 'x' } }] })).toThrow(/after-states their form can write/);
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'read', form: 'shopify_media_alt', targets: [video(1)] })).toThrow(/GIDs of the form the run writes/);
+    // The whole refusal, word for word: it names the run's form, never a GID's type.
+    const refusal = new Error('a Shopify write is only granted for GIDs of the form the run writes, after-states that form can write and, for the metafield form only, metafields of custom');
+    expect(() => withShopifyApply(approvedRunContract(base), HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: image(1), after: { alt: 'a'.repeat(513) } }] }, 'run-approved')).toThrow(refusal);
+    // A valid GID of the other form is refused with the same words.
+    expect(() => withShopifyApply(approvedRunContract(base), HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: product(1), after: { alt: 'x' } }] }, 'run-approved')).toThrow(refusal);
   });
 });
 
@@ -290,6 +297,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
       return { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: () => null,
+    rateLimitFreesInMs: () => null,
     scan,
     connectedAccount: () => true,
     recordRead: null,
@@ -299,7 +307,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
 let minted: (ShopifyReadPhase | 'none')[];
 const workerClientFor = (run: BulkRunForPreview, _listQuery?: ListQueryConstraints, shopifyRead?: ShopifyReadPhase): ExternalClient | null => {
   minted.push(shopifyRead ?? 'none');
-  const stored = parseBulkContract(run.contractJson);
+  const stored = ledger.runReadContract(run.id);
   if (!stored) return null;
   return client(shopifyRead === undefined ? stored : withShopifyRead(stored, HOST, shopifyRead));
 };
@@ -350,6 +358,16 @@ afterEach(() => {
 });
 
 describe('reading a store\'s images', () => {
+  it('asks for the read of its targets by the run\'s image form, never as a product\'s', async () => {
+    fill(1);
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    const asked: (ShopifyReadPhase | 'none')[] = [];
+    await runBulkPreview(id, deps({ clientFor: (_run, _q, read) => { asked.push(read ?? 'none'); return null; } }));
+    expect(asked).toEqual([{ phase: 'read', form: 'shopify_media_alt', targets: [image(11), image(12)] }]);
+  });
+
   it('lists the images of each product, not its video, each page under a grant for the media list\'s one body', async () => {
     fill(2);
     const id = startedList();
@@ -375,7 +393,7 @@ describe('reading a store\'s images', () => {
     fill(1);
     s.products.get(10)![0]!.alt = 'New alt';
     const id = await previewed();
-    expect(minted.at(-1)).toEqual({ phase: 'read', targets: [image(11), image(12)] });
+    expect(minted.at(-1)).toEqual({ phase: 'read', form: 'shopify_media_alt', targets: [image(11), image(12)] });
     expect(targets(id).map((t) => t.change)).toEqual(['unchanged', 'update']);
     expect(ledger.loadTarget(id, targets(id)[1]!.seq)!.after).toEqual({ absent: false, value: { alt: 'New alt' } });
     const before = engineDb.getDb().prepare('SELECT before FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { before: string }[];
@@ -411,8 +429,8 @@ describe('applying a media run', () => {
     ledger, trailFor: () => null, shopifyGrantOf: () => grant,
     // The worker's own writer: the form it reads and writes with comes from the run's rows.
     writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-      const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+      const stored = ledger.approvedRunContract(rr.id);
+      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
       return granted === null ? null : client(granted);
     })),
   });
@@ -425,7 +443,7 @@ describe('applying a media run', () => {
     expect(ledger.shopifyApplyOf(id)).toEqual({ form: 'shopify_media_alt', reads: [image(11), image(12)], writes: [
       { form: 'shopify_media_alt', gid: image(11), after: { alt: 'New alt' } },
       { form: 'shopify_media_alt', gid: image(12), after: { alt: 'New alt' } },
-    ] });
+    ], markupRuleChanged: false });
     // An image's alt is not compared in the form a store saves a product in: nothing of it is measured.
     expect(ledger.comparedInSavedForm(id)).toBe(false);
   });
@@ -551,7 +569,7 @@ describe('applying a media run', () => {
 
 describe('bulk_plan with a Shopify media source', () => {
   const agent = (): IAgent => ({ toolContext: { bulkLedger: ledger, apiStore: IMAGE_WRITING_STORE }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL }) as unknown as IAgent;
-  const plan = (input: Record<string, unknown>): Promise<string> => bulkPlanTool.handler(
+  const plan = (input: Record<string, unknown>): Promise<string> => bulkPlanAnswer(
     { target_system: 'http', target_host: HOST, source_list: { form: 'shopify_media', after: { alt: 'x' } }, ...input } as Parameters<typeof bulkPlanTool.handler>[0], agent(),
   );
 
@@ -566,7 +584,7 @@ describe('bulk_plan with a Shopify media source', () => {
   it('refuses a judge and a write method, naming its form', async () => {
     vi.stubEnv(FLAG, '1');
     expect(await plan({ judge: { rule: 'r', fields: { alt: { type: 'string' } } } })).toMatch(/form shopify_media does not take judge/);
-    expect(await plan({ write_method: 'PATCH' })).toMatch(/form shopify_media does not take write_method/);
+    expect(await plan({ write_method: 'POST' })).toMatch(/form shopify_media does not take write_method/);
     expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
   });
 });

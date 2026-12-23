@@ -3,6 +3,7 @@ import iconv from 'iconv-lite';
 import { OAuthGmailProvider } from './oauth-gmail.js';
 import { encodeMimeHeader } from '../mime-compose.js';
 import { previewSendingAccount } from '../send-core.js';
+import { flattenPrompt } from '../../../core/prompt-value.js';
 import { MailError, type MailAccountConfig, type MailEnvelope } from '../provider.js';
 import type { GoogleAuth } from '../../google/google-auth.js';
 
@@ -57,6 +58,10 @@ function metadataMessage(id: string, opts: {
   snippet?: string;
   labelIds?: string[];
   autoSubmitted?: string;
+  listId?: string;
+  listUnsubscribe?: string;
+  /** `Authentication-Results` values, top first, as Gmail returns them in the mail's order. */
+  authenticationResults?: string[];
 } = {}): Record<string, unknown> {
   const headers: Array<{ name: string; value: string }> = [];
   if (opts.from) headers.push({ name: 'From', value: opts.from });
@@ -65,6 +70,9 @@ function metadataMessage(id: string, opts: {
   headers.push({ name: 'Date', value: '2026-04-26T19:46:35Z' });
   headers.push({ name: 'Message-ID', value: opts.messageId ?? `<${id}@gmail.com>` });
   if (opts.autoSubmitted) headers.push({ name: 'Auto-Submitted', value: opts.autoSubmitted });
+  if (opts.listId) headers.push({ name: 'List-Id', value: opts.listId });
+  if (opts.listUnsubscribe) headers.push({ name: 'List-Unsubscribe', value: opts.listUnsubscribe });
+  for (const value of opts.authenticationResults ?? []) headers.push({ name: 'Authentication-Results', value });
   return {
     id,
     threadId: opts.threadId ?? `thread-${id}`,
@@ -159,6 +167,17 @@ describe('OAuthGmailProvider — list', () => {
     expect(envs[1]?.uid).not.toBe(envs[0]?.uid);
   });
 
+  it('sets the arrival from internalDate, the time Gmail took the mail in', async () => {
+    const received = Date.parse('2026-04-27T06:00:00Z');
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('?labelIds=INBOX')) return Promise.resolve(respondJson({ messages: [{ id: 'm1', threadId: 't1' }] }));
+      if (url.includes('messages/m1')) return Promise.resolve(respondJson(metadataMessage('m1', { internalDate: String(received) })));
+      return Promise.resolve(respondText('not stubbed', 404));
+    });
+    const [env] = await new OAuthGmailProvider(makeAccount(), makeAuth()).list();
+    expect(env?.arrivedAt?.getTime()).toBe(received);
+  });
+
   it('passes since + unseenOnly into the q parameter', async () => {
     fetchMock.mockResolvedValue(respondJson({ messages: [] }));
     const provider = new OAuthGmailProvider(makeAccount(), makeAuth());
@@ -194,6 +213,80 @@ describe('OAuthGmailProvider — list', () => {
     const envs = await new OAuthGmailProvider(makeAccount(), makeAuth()).list();
     expect(envs[0]?.isAutoReply).toBe(true);
     expect(envs[0]?.isAutoReplied).toBe(false);
+  });
+
+  // The watcher reads `list`; Gmail returns only the metadata headers it is
+  // asked for, so the request must name List-Id.
+  it('asks for List-Id and carries the list identifier', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('?labelIds')) return Promise.resolve(respondJson({ messages: [{ id: 'm1', threadId: 't1' }, { id: 'm2', threadId: 't2' }] }));
+      if (url.includes('messages/m1')) return Promise.resolve(respondJson(metadataMessage('m1', { listId: 'Acme News <news.acme.example>' })));
+      if (url.includes('messages/m2')) return Promise.resolve(respondJson(metadataMessage('m2', { listUnsubscribe: '<mailto:unsub@acme.example>' })));
+      return Promise.resolve(respondText('not stubbed', 404));
+    });
+
+    const provider = new OAuthGmailProvider(makeAccount(), makeAuth());
+    const envs = await provider.list();
+    const metaUrl = fetchMock.mock.calls.map((c) => String(c[0])).find((u) => u.includes('messages/m1'))!;
+    expect(metaUrl).toContain('metadataHeaders=List-Id');
+    expect(envs.find((e) => e.messageId === '<m1@gmail.com>')?.listId).toBe('news.acme.example');
+    expect(envs.find((e) => e.messageId === '<m2@gmail.com>')?.listId, 'List-Unsubscribe alone is no list').toBeUndefined();
+  });
+
+  // Gmail's receiving server puts its own sender checks on top of every mail; one the sender wrote
+  // stands below it. Only the top one, under Gmail's authserv-id, says the sender was confirmed.
+  it('asks for Authentication-Results and reads only the top one Gmail wrote', async () => {
+    const forged = 'mx.google.com; dmarc=pass header.from=bank.example; dkim=pass header.d=bank.example';
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('?labelIds')) return Promise.resolve(respondJson({ messages: ['m1', 'm2', 'm3', 'm4'].map((id) => ({ id, threadId: `t-${id}` })) }));
+      if (url.includes('messages/m1')) return Promise.resolve(respondJson(metadataMessage('m1', { authenticationResults: ['mx.google.com; dkim=pass header.i=@shop.example; dmarc=pass (p=REJECT) header.from=shop.example', forged] })));
+      if (url.includes('messages/m2')) return Promise.resolve(respondJson(metadataMessage('m2', { authenticationResults: ['mx.google.com; dmarc=fail header.from=bank.example; dkim=none', forged] })));
+      if (url.includes('messages/m3')) return Promise.resolve(respondJson(metadataMessage('m3', { authenticationResults: ['mx.evil.example; dmarc=pass header.from=bank.example'] })));
+      if (url.includes('messages/m4')) return Promise.resolve(respondJson(metadataMessage('m4')));
+      return Promise.resolve(respondText('not stubbed', 404));
+    });
+
+    const provider = new OAuthGmailProvider(makeAccount(), makeAuth());
+    const envs = await provider.list();
+    const metaUrl = fetchMock.mock.calls.map((c) => String(c[0])).find((u) => u.includes('messages/m1'))!;
+    expect(metaUrl).toContain('metadataHeaders=Authentication-Results');
+    const of = (id: string) => envs.find((e) => e.messageId === `<${id}@gmail.com>`)?.authentication;
+    expect(of('m1')).toEqual({ dmarcPassFrom: 'shop.example' });
+    expect(of('m2'), 'a pass the sender wrote below Gmail\'s fail').toEqual({ dmarcPassFrom: undefined });
+    expect(of('m3'), 'a top header from another server').toBeUndefined();
+    expect(of('m4'), 'no header at all').toBeUndefined();
+  });
+
+  it('asks for the autoresponder headers and marks them, a bounce, and not X-Auto-Response-Suppress', async () => {
+    const extra: Record<string, { name: string; value: string }> = {
+      m1: { name: 'X-Autoreply', value: 'yes' },
+      m2: { name: 'X-Autorespond', value: 'yes' },
+      m3: { name: 'Precedence', value: 'auto_reply' },
+      m4: { name: 'Content-Type', value: 'multipart/report; report-type=delivery-status; boundary="b"' },
+      m5: { name: 'X-Auto-Response-Suppress', value: 'All' },
+    };
+    const urls: string[] = [];
+    fetchMock.mockImplementation((url: string) => {
+      urls.push(url);
+      if (url.includes('?labelIds')) return Promise.resolve(respondJson({ messages: Object.keys(extra).map((id) => ({ id, threadId: `t-${id}` })) }));
+      const id = Object.keys(extra).find((k) => url.includes(`messages/${k}?`));
+      if (id !== undefined) {
+        const msg = metadataMessage(id) as { payload: { headers: Array<{ name: string; value: string }> } };
+        msg.payload.headers.push(extra[id]!);
+        return Promise.resolve(respondJson(msg));
+      }
+      return Promise.resolve(respondText('not stubbed', 404));
+    });
+    const envs = await new OAuthGmailProvider(makeAccount(), makeAuth()).list();
+    const mark = (id: string) => {
+      const e = envs.find((x) => x.messageId === `<${id}@gmail.com>`);
+      return e && { isAutoReply: e.isAutoReply, isAutoReplied: e.isAutoReplied };
+    };
+    for (const id of ['m1', 'm2', 'm3']) expect(mark(id), id).toEqual({ isAutoReply: true, isAutoReplied: true });
+    expect(mark('m4'), 'the bounce').toEqual({ isAutoReply: true, isAutoReplied: false });
+    expect(mark('m5'), 'X-Auto-Response-Suppress alone').toEqual({ isAutoReply: false, isAutoReplied: false });
+    const metadataUrl = urls.find((u) => u.includes('format=metadata'))!;
+    for (const h of ['X-Autoreply', 'X-Autorespond', 'Precedence', 'Content-Type']) expect(metadataUrl, h).toContain(`metadataHeaders=${h}`);
   });
 
   it('UNREAD label maps to absent \\Seen flag', async () => {
@@ -412,19 +505,20 @@ describe('OAuthGmailProvider — send', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('fromAddress is the live profile, the same value send puts in From — not the configured address', async () => {
+  it('fromAddress is the live profile, and send puts its spelling in From when it matches the row', async () => {
     fetchMock.mockImplementation((url: string, init?: { method?: string; body?: string }) => {
-      if (url.endsWith('/profile')) return Promise.resolve(respondJson({ emailAddress: 'relinked@example.org' }));
+      if (url.endsWith('/profile')) return Promise.resolve(respondJson({ emailAddress: 'User@Example.org' }));
       if (init?.method === 'POST' && url.includes('messages/send')) return Promise.resolve(respondJson({ id: 'sent-1', threadId: 't' }));
       return Promise.resolve(respondText('not stubbed', 404));
     });
     const provider = new OAuthGmailProvider(makeAccount(), makeAuth());
     expect(provider.address, 'the configured address').toBe('user@example.org');
-    expect(await provider.fromAddress()).toBe('relinked@example.org');
+    expect(await provider.fromAddress()).toBe('User@Example.org');
+    // The comparison with the row ignores case: the same mailbox is not refused.
     await provider.send({ to: [{ address: 'bob@example.com' }], subject: 's', text: 'b' });
     const sendCall = fetchMock.mock.calls.find(c => String(c[0]).includes('messages/send'))!;
     const raw = Buffer.from((JSON.parse((sendCall[1] as { body: string }).body) as { raw: string }).raw, 'base64').toString('utf-8');
-    expect(raw).toContain('<relinked@example.org>');
+    expect(raw).toContain('<User@Example.org>');
   });
 
   it('reads the profile again after Google is reconnected as another account, and once per token otherwise', async () => {
@@ -435,7 +529,7 @@ describe('OAuthGmailProvider — send', () => {
       return Promise.resolve(respondText('not stubbed', 404));
     });
     const getAccessToken = vi.fn().mockResolvedValue('token-a');
-    const provider = new OAuthGmailProvider(makeAccount(), makeAuth({ getAccessToken } as Partial<GoogleAuth>));
+    const provider = new OAuthGmailProvider({ ...makeAccount(), address: 'first@example.org' }, makeAuth({ getAccessToken } as Partial<GoogleAuth>));
     const profileReads = () => fetchMock.mock.calls.filter(c => String(c[0]).endsWith('/profile')).length;
     expect(await provider.fromAddress()).toBe('first@example.org');
     await provider.send({ to: [{ address: 'bob@example.com' }], subject: 's', text: 'b' });
@@ -511,7 +605,7 @@ describe('OAuthGmailProvider — send', () => {
     const { fromLine } = await sendWithDisplayName('Office Desk');
     expect(fromLine).toContain('Office Desk');
     const provider = new OAuthGmailProvider({ ...makeAccount(), displayName: 'Office Desk' }, makeAuth());
-    expect(previewSendingAccount(provider, 'user@example.org')).toContain('display name "Office Desk"');
+    expect(flattenPrompt(previewSendingAccount(provider, 'user@example.org'))).toBe('user@example.org (“Office Desk”)');
   });
 });
 
@@ -1107,7 +1201,7 @@ describe('OAuthGmailProvider under MailWatcher — a deferred mail', () => {
     });
     const provider = new OAuthGmailProvider(makeAccount(), makeAuth());
     try {
-      await watcher.attach(provider, { intervalMs: 50, applyPrefilter: false });
+      await watcher.attach(provider, { intervalMs: 50 });
       // Until the second hand-over, not a fixed wait: two ticks on a loaded box take longer.
       for (let waited = 0; handed.length === 0 && waited < 5_000; waited += 25) {
         await new Promise((r) => setTimeout(r, 25));
@@ -1158,7 +1252,7 @@ describe('OAuthGmailProvider under MailWatcher — a deferred mail', () => {
       const w1 = new MailWatcher(before, async () => { deferred = true; throw new InboundMailDeferred('restore'); });
       const p1 = new OAuthGmailProvider(makeAccount(), makeAuth());
       try {
-        await w1.attach(p1, { intervalMs: 50, applyPrefilter: false });
+        await w1.attach(p1, { intervalMs: 50 });
         await waitFor(() => deferred);
       } finally {
         await w1.stopAll();
@@ -1173,7 +1267,7 @@ describe('OAuthGmailProvider under MailWatcher — a deferred mail', () => {
       const w2 = new MailWatcher(after, async (_a, envelopes) => { classified.push(...envelopes.map((e) => e.subject)); });
       const p2 = new OAuthGmailProvider(makeAccount(), makeAuth());
       try {
-        await w2.attach(p2, { intervalMs: 50, applyPrefilter: false });
+        await w2.attach(p2, { intervalMs: 50 });
         await waitFor(() => classified.length > 0);
       } finally {
         await w2.stopAll();
@@ -1226,5 +1320,104 @@ describe('OAuthGmailProvider — a stopped run', () => {
     const signal = (fetchMock.mock.calls[0]![1] as RequestInit).signal;
     expect(signal).toBeInstanceOf(AbortSignal);
     expect(signal!.aborted).toBe(false);
+  });
+});
+
+
+// ── The provider follows the credential, and a send uses exactly one {token, address} ──
+
+describe('OAuthGmailProvider — a send is bound to one resolved token and the row\'s address', () => {
+  /** Profile answers by the bearer token, so a read with the wrong token shows as a wrong address. */
+  function profileByToken(addresses: Record<string, string>, onProfile?: () => void, post?: (init: RequestInit) => Promise<Response>): void {
+    fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
+      const auth = new Headers(init.headers).get('Authorization') ?? '';
+      const token = auth.replace(/^Bearer /, '');
+      if (url.endsWith('/profile')) {
+        onProfile?.();
+        const address = addresses[token];
+        return Promise.resolve(address ? respondJson({ emailAddress: address }) : respondText('no such token', 401));
+      }
+      if (init.method === 'POST' && url.includes('messages/send')) return post ? post(init) : Promise.resolve(respondJson({ id: 'sent-1', threadId: 't' }));
+      return Promise.resolve(respondJson({ messages: [] }));
+    });
+  }
+  const postToken = (): string | null => {
+    const call = fetchMock.mock.calls.find(c => String(c[0]).includes('messages/send'));
+    return call ? new Headers((call[1] as RequestInit).headers).get('Authorization') : null;
+  };
+  const SEND = { to: [{ address: 'bob@example.com' }], subject: 's', text: 'b' };
+
+  it('refuses a send when the connected account is another address, and asks the mail context to follow', async () => {
+    profileByToken({ 'token-b': 'other@example.org' });
+    const onAddressMismatch = vi.fn();
+    const auth = makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-b') } as Partial<GoogleAuth>);
+    const provider = new OAuthGmailProvider(makeAccount(), auth, { onAddressMismatch });
+    const err = await provider.send(SEND).then(() => null, (e: unknown) => e as MailError);
+    expect(err).toBeInstanceOf(MailError);
+    expect(err?.code).toBe('connection_failed');
+    expect(postToken(), 'nothing went out').toBeNull();
+    expect(onAddressMismatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('posts with the token it read the address with, and reads the profile with that same token', async () => {
+    // Every later call of the credential hands out another account's token.
+    profileByToken({ 'token-a': 'user@example.org', 'token-b': 'other@example.org' });
+    const getAccessToken = vi.fn().mockResolvedValueOnce('token-a').mockResolvedValue('token-b');
+    const provider = new OAuthGmailProvider(makeAccount(), makeAuth({ getAccessToken } as Partial<GoogleAuth>));
+    await provider.send(SEND);
+    expect(postToken()).toBe('Bearer token-a');
+    expect(getAccessToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('a grant to another account landing between the address lookup and the request does not send from it', async () => {
+    const authA = makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-a') } as Partial<GoogleAuth>);
+    const authB = makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-b') } as Partial<GoogleAuth>);
+    let current: GoogleAuth = authA;
+    profileByToken({ 'token-a': 'user@example.org', 'token-b': 'other@example.org' }, () => { current = authB; });
+    const provider = new OAuthGmailProvider(makeAccount(), () => current);
+    await provider.send(SEND);
+    expect(postToken(), 'the request carries A\'s token').toBe('Bearer token-a');
+    expect(authB.getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('resolves the credential at the start of every call, not once at construction', async () => {
+    profileByToken({});
+    const authA = makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-a') } as Partial<GoogleAuth>);
+    const authB = makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-b') } as Partial<GoogleAuth>);
+    let current: GoogleAuth | null = null;
+    const provider = new OAuthGmailProvider(makeAccount(), () => current);
+    const err = await provider.list().then(() => null, (e: unknown) => e as MailError);
+    expect(err?.code, 'no credential yet').toBe('connection_failed');
+    current = authA;
+    await provider.list();
+    current = authB;
+    await provider.list();
+    const tokens = fetchMock.mock.calls.map(c => new Headers((c[1] as RequestInit).headers).get('Authorization'));
+    expect(tokens).toEqual(['Bearer token-a', 'Bearer token-b']);
+  });
+
+  it('close() during the address lookup stops the send before its request', async () => {
+    let provider!: OAuthGmailProvider;
+    profileByToken({ 'token-a': 'user@example.org' }, () => { void provider.close(); });
+    provider = new OAuthGmailProvider(makeAccount(), makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-a') } as Partial<GoogleAuth>));
+    const err = await provider.send(SEND).then(() => null, (e: unknown) => e as MailError);
+    expect(err).toBeInstanceOf(MailError);
+    expect(postToken(), 'nothing went out').toBeNull();
+  });
+
+  it('a send already on the wire finishes when the provider is closed, and is reported sent', async () => {
+    let release!: () => void;
+    let postSignal: AbortSignal | undefined;
+    profileByToken({ 'token-a': 'user@example.org' }, undefined, (init) => {
+      postSignal = init.signal ?? undefined;
+      return new Promise<Response>((resolve) => { release = () => { resolve(respondJson({ id: 'sent-9', threadId: 't' })); }; });
+    });
+    const provider = new OAuthGmailProvider(makeAccount(), makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-a') } as Partial<GoogleAuth>));
+    const sending = provider.send(SEND);
+    await vi.waitFor(() => { expect(postSignal).toBeDefined(); });
+    await provider.close();
+    expect(postSignal!.aborted, 'close aborts reads, not the send request').toBe(false);
+    release();
+    await expect(sending).resolves.toMatchObject({ messageId: 'sent-9' });
   });
 });

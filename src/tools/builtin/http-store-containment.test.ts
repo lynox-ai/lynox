@@ -22,13 +22,22 @@ vi.mock('../../core/store-pass.js', async (importOriginal) => {
   };
 });
 
+const renewal = vi.hoisted(() => ({ result: false as boolean | 'client-misnamed' | 'dead' | 'ineligible', urls: [] as string[] }));
+vi.mock('../../core/store-token-refresh.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../core/store-token-refresh.js')>();
+  return {
+    ...actual,
+    refreshStoreToken: async (id: string, trigger: string) => { renewal.urls.push(`${id}:${trigger}`); return renewal.result === 'client-misnamed' || renewal.result === 'dead' || renewal.result === 'ineligible' ? renewal.result : renewal.result ? 'renewed' : 'not-run'; },
+  };
+});
+
 import dns from 'node:dns/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHmac } from 'node:crypto';
 import { accessTokenKey, ApiStore, type ApiProfile } from '../../core/api-store.js';
-import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
 import { ExactClearance } from '../../core/exact-clearance.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
@@ -37,8 +46,10 @@ import type { ContainmentMirror } from '../../core/history-markers.js';
 import { createToolContext, type ToolContext } from '../../core/tool-context.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
-import { attachStoredCredential, httpRequestTool } from './http.js';
+import { attachStoredCredential, httpRequestTool, shopifyGraphqlRead, SHOPIFY_TRANSLATION_WRITE_REFUSAL, storeAttachRefusal } from './http.js';
+import { SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION } from '../../core/shopify-host.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
+import { shopifyAdminApiVersion } from '../../core/shopify-graphql.js';
 
 const ORIGIN = 'https://acme.myshopify.com';
 const URL_OK = `${ORIGIN}/admin/api/2025-10/shop.json`;
@@ -144,8 +155,115 @@ async function request(a: never, headers: Record<string, string> = {}): Promise<
   }
 }
 
+const hostRows = (): { container_kind: string; container_id: string; connection_id: string; host: string }[] =>
+  engineDb.getDb().prepare('SELECT container_kind, container_id, connection_id, host FROM contained_store_host ORDER BY container_kind, container_id, connection_id, host').all() as never;
 const containedRows = (): { container_kind: string; container_id: string; kind: string; connection_id: string }[] =>
   engineDb.getDb().prepare('SELECT container_kind, container_id, kind, connection_id FROM contained').all() as never;
+
+describe('a 401 from the store', () => {
+  const NOTE = 'The access token for this store had expired and the engine has renewed it. Send the same request once more';
+  beforeEach(() => {
+    renewal.result = false;
+    renewal.urls = [];
+    // A preset profile records its token URL for display, which is what the OAuth2 reminder reads.
+    const store = new ApiStore();
+    const p = shopProfile();
+    store.register({ ...p, auth: { ...p.auth, oauth: { ...p.auth!.oauth, token_url: `${ORIGIN}/admin/oauth/access_token`, grant_type: 'refresh_token' } } } as ApiProfile);
+    ctx.apiStore = store;
+    ctx.vaultNameBindings = bindingsAsMigrated(store);
+  });
+  const REMINDER = /fetch_token|re-authoriz|authorize/i;
+
+  it('asks the engine to renew the store\'s token, and tells the model to send once more when it did', async () => {
+    renewal.result = true;
+    storeAnswer = async () => new Response('{"errors":"[API] Invalid API key or access token"}', { status: 401, headers: { 'content-type': 'application/json' } });
+    const out = await request(agent({ current: 'thread-1' }));
+    expect(renewal.urls).toEqual(['shop-acme:unauthorized']);
+    expect(out).toContain(NOTE);
+    // And not the reminder that says the opposite (connect again, fetch a token).
+    expect(out.slice(out.indexOf(NOTE))).not.toMatch(REMINDER);
+    // The engine does not send it again itself: one request reached the store.
+    expect(atReceipt).toHaveLength(1);
+  });
+
+  const NOT_THIS_TIME = 'The engine did not renew the access token for this store this time. Send the same request once more; if the store answers 401 again, tell the user';
+
+  it('a renewal that did not run this time says to send once more, and gives no advice to connect again', async () => {
+    storeAnswer = async () => new Response('{}', { status: 401, headers: { 'content-type': 'application/json' } });
+    const out = await request(agent({ current: 'thread-1' }));
+    expect(renewal.urls).toEqual(['shop-acme:unauthorized']);
+    expect(out).not.toContain(NOTE);
+    expect(out).toContain(NOT_THIS_TIME);
+    expect(out.slice(out.indexOf(NOT_THIS_TIME))).not.toMatch(REMINDER);
+    expect(out).not.toContain('Agent reminder');
+  });
+
+  it('a connection the renewal ended keeps the reminder, and says nothing of sending once more', async () => {
+    renewal.result = 'dead';
+    storeAnswer = async () => new Response('{}', { status: 401, headers: { 'content-type': 'application/json' } });
+    const out = await request(agent({ current: 'thread-1' }));
+    expect(renewal.urls).toEqual(['shop-acme:unauthorized']);
+    expect(out).not.toContain(NOTE);
+    expect(out).not.toContain(NOT_THIS_TIME);
+    expect(out).toMatch(REMINDER);
+  });
+
+  it('names a client under other names instead of the reminder, which would say to connect again', async () => {
+    renewal.result = 'client-misnamed';
+    storeAnswer = async () => new Response('{}', { status: 401, headers: { 'content-type': 'application/json' } });
+    const out = await request(agent({ current: 'thread-1' }));
+    expect(out).toContain('the store\'s access could not be renewed');
+    expect(out).toContain('api_setup action "update"');
+    expect(out).not.toContain('nothing was sent to the store');
+    expect(out.slice(out.indexOf('could not be renewed'))).not.toMatch(REMINDER);
+  });
+
+  it('asks for no renewal on an answer that is not a 401', async () => {
+    renewal.result = true;
+    const out = await request(agent({ current: 'thread-1' }));
+    expect(renewal.urls).toEqual([]);
+    expect(out).not.toContain(NOTE);
+  });
+});
+
+describe('a 401 from the store, for a built-in provider\'s profile that records no token URL', () => {
+  const NOT_THIS_TIME = 'The engine did not renew the access token for this store this time. Send the same request once more; if the store answers 401 again, tell the user';
+  beforeEach(() => {
+    renewal.result = false;
+    renewal.urls = [];
+    const store = new ApiStore();
+    store.register(shopProfile());
+    ctx.apiStore = store;
+    ctx.vaultNameBindings = bindingsAsMigrated(store);
+  });
+
+  it('a renewal that did not run this time gives no advice to connect again', async () => {
+    storeAnswer = async () => new Response('{}', { status: 401, headers: { 'content-type': 'application/json' } });
+    const out = await request(agent({ current: 'thread-1' }));
+    expect(renewal.urls).toEqual(['shop-acme:unauthorized']);
+    expect(out).toContain(NOT_THIS_TIME);
+    expect(out).not.toContain('Agent reminder');
+    expect(out.slice(out.indexOf(NOT_THIS_TIME))).not.toMatch(/api_setup[^.]*connect/i);
+  });
+
+  it('a connection that cannot be renewed as it stands says to connect again, and nothing of sending once more', async () => {
+    renewal.result = 'ineligible';
+    storeAnswer = async () => new Response('{}', { status: 401, headers: { 'content-type': 'application/json' } });
+    const out = await request(agent({ current: 'thread-1' }));
+    expect(renewal.urls).toEqual(['shop-acme:unauthorized']);
+    expect(out).not.toContain(NOT_THIS_TIME);
+    expect(out).toContain('To connect it, call api_setup with action "connect" and id "shop-acme"');
+  });
+
+  it('a connection the renewal ended says nothing of sending once more, and says to connect again', async () => {
+    renewal.result = 'dead';
+    storeAnswer = async () => new Response('{}', { status: 401, headers: { 'content-type': 'application/json' } });
+    const out = await request(agent({ current: 'thread-1' }));
+    expect(out).not.toContain(NOT_THIS_TIME);
+    // The way that still works is named: connect again.
+    expect(out).toContain('To connect it, call api_setup with action "connect" and id "shop-acme"');
+  });
+});
 
 describe('a request to the store under a thread', () => {
   it('contains the thread before the pass is minted, and the store sees the record when the request arrives', async () => {
@@ -165,6 +283,29 @@ describe('a request to the store under a thread', () => {
     expect(containedRows()).toEqual([{ container_kind: 'thread', container_id: 'thread-parent', kind: 'api', connection_id: 'shop-acme' }]);
   });
 
+  it('a chat that holds the connection at another store host is refused, and nothing is sent', async () => {
+    containment.contain({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
+    engineDb.getDb().prepare("DELETE FROM contained_store_host").run();
+    engineDb.getDb().prepare("INSERT INTO contained_store_host VALUES ('thread', 'thread-1', 'api', 'shop-acme', 'other.myshopify.com', datetime('now'))").run();
+    const out = await request(agent({ current: 'thread-1' }));
+    expect(out).toContain(STORE_HOST_CHANGED);
+    expect(atReceipt).toEqual([]);
+    expect(cpAsked).toBe(0);
+  });
+
+  it('a chat that holds the connection at the unknown host alone reads on, and is bound to the host it read at', async () => {
+    // A chat of before hosts were recorded: its row and the unknown host alone.
+    engineDb.getDb().prepare("INSERT INTO contained VALUES ('thread', 'thread-1', 'api', 'shop-acme', datetime('now'))").run();
+    engineDb.getDb().prepare("INSERT INTO contained_store_host VALUES ('thread', 'thread-1', 'api', 'shop-acme', '?', datetime('now'))").run();
+    await request(agent({ current: 'thread-1' }));
+    expect(atReceipt).toHaveLength(1);
+    expect(hostRows()).toEqual([
+      { container_kind: 'thread', container_id: 'thread-1', connection_id: 'shop-acme', host: '?' },
+      { container_kind: 'thread', container_id: 'thread-1', connection_id: 'shop-acme', host: 'acme.myshopify.com' },
+    ]);
+    expect(containment.attachRefusal({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'other.myshopify.com')).toBe('other_host');
+  });
+
   it('a request that fails at the store leaves the thread contained', async () => {
     storeAnswer = async () => { throw new Error('connection reset'); };
     const out = await request(agent({ current: 'thread-1' }));
@@ -177,7 +318,9 @@ describe('a request to the store under a thread', () => {
 describe('a refused request contains nothing', () => {
   it('a refusal before the funnel\'s end (a credential header the model wrote)', async () => {
     const out = await request(agent({ current: 'thread-1' }), { 'X-Shopify-Access-Token': 'mine' });
-    expect(out).toMatch(/credential header of its own/);
+    // The refusal names the header to remove, as the fixed set spells it.
+    expect(out).toContain('may not carry a credential header of its own (x-shopify-access-token). Remove it;');
+    expect(out).not.toContain('<unprintable>');
     expect(containedRows()).toEqual([]);
     expect(skipSet).toEqual([]);
     expect(atReceipt).toEqual([]);
@@ -267,7 +410,7 @@ describe('no container, or no record, means no request', () => {
 describe('a bulk run\'s request (attachStoredCredential)', () => {
   const attach = async (runId: string, over: Partial<{ containment: Containment | null }> = {}): Promise<{ attached: Awaited<ReturnType<typeof attachStoredCredential>>; pass: unknown }> => {
     const out: { pass?: unknown } = {};
-    const attached = await attachStoredCredential(URL_OK, {}, false, {
+    const attached = await attachStoredCredential(URL_OK, {}, false, { hostPolicy: { networkPolicy: undefined, allowedHosts: undefined, allowedWildcards: [], enforceHttps: false }, 
       apiStore: ctx.apiStore!,
       secretStore: { resolve: (n: string) => (n === accessTokenKey('shop-acme') ? TOKEN : null) } as never,
       principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
@@ -313,6 +456,137 @@ describe('a bulk run\'s request (attachStoredCredential)', () => {
   });
 });
 
+describe('a bulk run\'s request a store refuses names the cause it halts on', () => {
+  // The run halts on the cause (`BULK_HALT_REASONS[cause]`), not on `credential`: the connection
+  // is there, and connecting it again would not help. No such refusal names a reconnect: the two
+  // are the attach's two answers, and it gives at most one.
+  const attach = async (runId = 'run-1', over: Partial<{ containment: Containment | null }> = {}): Promise<{ attached: Awaited<ReturnType<typeof attachStoredCredential>>; refusal: unknown; reconnect: unknown }> => {
+    const out: { pass?: unknown; refusal?: unknown; reconnect?: unknown } = {};
+    const attached = await attachStoredCredential(URL_OK, {}, false, { hostPolicy: { networkPolicy: undefined, allowedHosts: undefined, allowedWildcards: [], enforceHttps: false },
+      apiStore: ctx.apiStore!,
+      secretStore: { resolve: (n: string) => (n === accessTokenKey('shop-acme') ? TOKEN : null) } as never,
+      principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
+      exactClearance: ctx.exactClearance, storeBindingDigest: ctx.storeBindingDigest,
+      containment: over.containment === undefined ? containment : over.containment,
+      vaultNameBindings: ctx.vaultNameBindings,
+      shellIsolation: ctx.shellIsolation,
+    }, { bulkRunId: runId }, out as never);
+    return { attached, refusal: out.refusal, reconnect: out.reconnect ?? null };
+  };
+
+  it('a request it attaches names none', async () => {
+    expect(await attach()).toEqual({ attached: expect.objectContaining({ id: 'shop-acme' }), refusal: undefined, reconnect: null });
+  });
+
+  it('self-hosted: no control plane', async () => {
+    vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', '');
+    expect(await attach()).toEqual({ attached: null, refusal: 'shopifySelfHosted', reconnect: null });
+  });
+
+  it('not set up: no sidecar', async () => {
+    ctx.shellIsolation = { kind: 'local' } as never;
+    expect(await attach()).toEqual({ attached: null, refusal: 'shopifyNotSetUp', reconnect: null });
+    expect(cpAsked).toBe(0);
+  });
+
+  it('the control plane does not answer: unconfirmed, also while its backoff holds', async () => {
+    cpAnswer = () => new Response('', { status: 503 });
+    expect(await attach()).toEqual({ attached: null, refusal: 'shopifyUnconfirmed', reconnect: null });
+    expect(await attach()).toEqual({ attached: null, refusal: 'shopifyUnconfirmed', reconnect: null });
+    expect(cpAsked).toBe(1);
+  });
+
+  it('the control plane refuses: not cleared, also while its backoff holds', async () => {
+    cpAnswer = () => new Response('{"ok":false,"reason":"below_floor"}', { status: 200 });
+    expect(await attach()).toEqual({ attached: null, refusal: 'shopifyNotCleared', reconnect: null });
+    expect(await attach()).toEqual({ attached: null, refusal: 'shopifyNotCleared', reconnect: null });
+    expect(cpAsked).toBe(1);
+  });
+
+  it('the run cannot be recorded as one that reads the store', async () => {
+    expect(await attach('run-1', { containment: null })).toEqual({ attached: null, refusal: 'containmentUnwritable', reconnect: null });
+  });
+
+  it('a run that holds the connection at another store host: refused before anything is written or asked', async () => {
+    containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'other.myshopify.com');
+    const hostsBefore = hostRows();
+    expect(await attach()).toEqual({ attached: null, refusal: 'containedTarget', reconnect: null });
+    expect(hostRows()).toEqual(hostsBefore);
+    expect(cpAsked).toBe(0);
+  });
+
+  it('a run that holds another connection does not get a second one', async () => {
+    containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: 'shop-other' }, 'acme.myshopify.com');
+    expect(await attach()).toEqual({ attached: null, refusal: 'containedTarget', reconnect: null });
+    expect(containedRows()).toEqual([{ container_kind: 'bulk_run', container_id: 'run-1', kind: 'api', connection_id: 'shop-other' }]);
+    expect(cpAsked).toBe(0);
+  });
+
+  it('a run is contained at the host the binding was checked for, and attaches again there', async () => {
+    expect((await attach()).attached).not.toBeNull();
+    expect(hostRows()).toEqual([{ container_kind: 'bulk_run', container_id: 'run-1', connection_id: 'shop-acme', host: 'acme.myshopify.com' }]);
+    expect((await attach()).attached).not.toBeNull();
+    expect(hostRows()).toHaveLength(1);
+  });
+
+  it('the connection points at another store now: a contained run and a clean run both halt on credential, and the contained one reaches the other store through nothing', async () => {
+    const OTHER_ORIGIN = 'https://other.myshopify.com';
+    containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
+    // The same connection, connected again for the other store.
+    ctx.apiStore!.remove('shop-acme');
+    ctx.apiStore!.register({
+      ...shopProfile(), base_url: OTHER_ORIGIN,
+      auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'other' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
+      custom_endpoint_ack: { accepted: true, hosts: ['other.myshopify.com'], accepted_at: '2026-10-18T00:00:00.000Z' },
+      oauth_grant: { origin: 'callback', state: 'connected', store_binding: bind('shop-acme', OTHER_ORIGIN, TOKEN) },
+    } as ApiProfile);
+    // Its own store, under the run's lock: no connection reaches it, so reconnecting is the way on.
+    expect(await attach('run-1')).toEqual({ attached: null, refusal: undefined, reconnect: null });
+    expect(await attach('run-clean')).toEqual({ attached: null, refusal: undefined, reconnect: null });
+    // The other store: the contained run holds the connection at its first host and is refused by name;
+    // a clean run attaches there, as it would to any connected store.
+    const atOther = async (runId: string): Promise<{ attached: unknown; refusal: unknown }> => {
+      const out: { refusal?: unknown } = {};
+      const attached = await attachStoredCredential(`${OTHER_ORIGIN}/admin/api/2025-10/shop.json`, {}, false, { hostPolicy: { networkPolicy: undefined, allowedHosts: undefined, allowedWildcards: [], enforceHttps: false },
+        apiStore: ctx.apiStore!,
+        secretStore: { resolve: (n: string) => (n === accessTokenKey('shop-acme') ? TOKEN : null) } as never,
+        principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
+        exactClearance: ctx.exactClearance, storeBindingDigest: ctx.storeBindingDigest,
+        containment, vaultNameBindings: ctx.vaultNameBindings, shellIsolation: ctx.shellIsolation,
+      }, { bulkRunId: runId }, out as never);
+      return { attached, refusal: out.refusal };
+    };
+    expect(await atOther('run-1')).toEqual({ attached: null, refusal: 'containedTarget' });
+    expect((await atOther('run-clean')).attached).not.toBeNull();
+  });
+
+  it('no connection to the store, or no run to contain: no cause of the store\'s, so the halt stays credential', async () => {
+    expect(await attach('')).toEqual({ attached: null, refusal: undefined, reconnect: null });
+    ctx.apiStore!.remove('shop-acme');
+    expect(await attach()).toEqual({ attached: null, refusal: undefined, reconnect: null });
+  });
+});
+
+describe('storeAttachRefusal', () => {
+  it.each([
+    [SHOPIFY_SELF_HOSTED, 'shopifySelfHosted'],
+    [SHOPIFY_NOT_SET_UP, 'shopifyNotSetUp'],
+    [SHOPIFY_UNCONFIRMED, 'shopifyUnconfirmed'],
+    [SHOPIFY_NOT_CLEARED, 'shopifyNotCleared'],
+    [STORE_HOST_CHANGED, 'containedTarget'],
+    [STORE_SECOND_CONNECTION, 'containedTarget'],
+  ])('reads %s with and without its Error: prefix', (text, cause) => {
+    expect(storeAttachRefusal(text)).toBe(cause);
+    expect(storeAttachRefusal(`Error: ${text}`)).toBe(cause);
+  });
+
+  it('reads no other text, not even one that holds a cause\'s', () => {
+    expect(storeAttachRefusal(`${SHOPIFY_NOT_CLEARED} And more.`)).toBeNull();
+    expect(storeAttachRefusal('Error: no credential')).toBeNull();
+    expect(storeAttachRefusal('')).toBeNull();
+  });
+});
+
 describe('a contained chat reads the store and writes nowhere', () => {
   const ORIGIN_B = 'https://beta.myshopify.com';
   const TOKEN_B = 'shpat-other-value';
@@ -337,7 +611,7 @@ describe('a contained chat reads the store and writes nowhere', () => {
     const a = agent({ current: thread }) as unknown as Record<string, unknown>;
     return {
       ...a,
-      promptUser: async () => { asked++; return 'Allow'; },
+      promptUser: async () => { asked++; return 'allow'; },
       secretStore: {
         ...(a['secretStore'] as object),
         resolve: (n: string) => (n === accessTokenKey('shop-acme') ? TOKEN : n === accessTokenKey('shop-beta') ? TOKEN_B : null),
@@ -355,7 +629,7 @@ describe('a contained chat reads the store and writes nowhere', () => {
     }
   }
 
-  const containForA = (): void => containment.contain({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' });
+  const containForA = (): void => containment.contain({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
   const rowsOf = (thread: string): string[] => containedRows().filter((r) => r.container_id === thread).map((r) => r.connection_id).sort();
 
   it('a write to its own store is refused before anything is asked or sent, though the owner would allow it', async () => {
@@ -435,5 +709,129 @@ describe('a contained chat reads the store and writes nowhere', () => {
     const out = await send(owner('thread-1'), { url: `${PRODUCT}?_method=DELETE`, method: 'GET' });
     expect(out).toContain(CONTAINED_WRITE_REFUSAL);
     expect(atReceipt).toEqual([]);
+  });
+});
+
+describe('the owner\'s GraphQL read of a connected store asks nothing', () => {
+  // The endpoint at the API version the engine pins (`shopifyGraphqlEndpoint`).
+  const GRAPHQL = `${ORIGIN}/admin/api/${shopifyAdminApiVersion()!}/graphql.json`;
+  const json = { 'Content-Type': 'application/json' };
+  const READ = JSON.stringify({ query: '{ products(first: 5) { nodes { id title } } }' });
+  let asked: number;
+  beforeEach(() => { asked = 0; });
+
+  function caller(principal: RequestPrincipal = OWNER_PRINCIPAL, thread = 'thread-2'): never {
+    const a = agent({ current: thread }) as unknown as Record<string, unknown>;
+    return {
+      ...a, principal, promptUser: async () => { asked++; return 'allow'; },
+      secretStore: { ...(a['secretStore'] as object), containsSecretAsHost: () => false },
+    } as never;
+  }
+
+  async function send(a: never, input: { url: string; method: string; headers?: Record<string, string>; body?: string }): Promise<string> {
+    try {
+      return await httpRequestTool.handler(input, a);
+    } catch (err) {
+      if (err instanceof ToolSoftFailure) return err.agentVisibleResult;
+      return `thrown: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  it('a query is sent once, without a question, and contains the chat as any store read does', async () => {
+    const out = await send(caller(), { url: GRAPHQL, method: 'POST', headers: json, body: READ });
+    expect(asked, out).toBe(0);
+    expect(atReceipt.map((r) => r.url)).toEqual([GRAPHQL]);
+    expect(containedRows().filter((r) => r.container_id === 'thread-2').map((r) => r.connection_id)).toEqual(['shop-acme']);
+  });
+
+  it('the media type with charset=utf-8 is a read too', async () => {
+    const out = await send(caller(), { url: GRAPHQL, method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8', Accept: 'application/json' }, body: READ });
+    expect(asked, out).toBe(0);
+    expect(atReceipt).toHaveLength(1);
+  });
+
+  it('a helper\'s same query is asked, as before', async () => {
+    const helper = { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'm-1' } as RequestPrincipal;
+    const out = await send(caller(helper), { url: GRAPHQL, method: 'POST', headers: json, body: READ });
+    expect(asked, out).toBe(1);
+  });
+
+  // Each is no read: asked, or refused before it is sent. Never sent unasked.
+  it.each([
+    ['a mutation', { url: GRAPHQL, body: JSON.stringify({ query: 'mutation { productDelete(input: {id: "gid://shopify/Product/1"}) { deletedProductId } }' }) }],
+    ['a subscription', { url: GRAPHQL, body: JSON.stringify({ query: 'subscription { x }' }) }],
+    ['a mutation picked behind a query', { url: GRAPHQL, body: JSON.stringify({ query: 'query A { shop { name } } mutation B { x }', operationName: 'B' }) }],
+    ['the word as an alias', { url: GRAPHQL, body: JSON.stringify({ query: '{ mutation: shop { name } }' }) }],
+    ['the shorthand beside a named query', { url: GRAPHQL, body: JSON.stringify({ query: '{ shop { name } } query B { shop { id } }' }) }],
+    ['a line separator in the document', { url: GRAPHQL, body: JSON.stringify({ query: '{ shop\u2028 { name } }' }) }],
+    ['an empty query', { url: GRAPHQL, body: JSON.stringify({ query: ' ' }) }],
+    ['a query that is a number', { url: GRAPHQL, body: JSON.stringify({ query: 1 }) }],
+    ['a batch', { url: GRAPHQL, body: JSON.stringify([{ query: '{ shop { name } }' }]) }],
+    ['a persisted query', { url: GRAPHQL, body: JSON.stringify({ query: '{ shop { name } }', extensions: { persistedQuery: { sha256Hash: 'x' } } }) }],
+    ['a key named twice', { url: GRAPHQL, body: '{"query":"{ shop { name } }","query":"mutation { x }"}' }],
+    ['another API version', { url: `${ORIGIN}/admin/api/2024-01/graphql.json`, body: READ }],
+    ['a query string', { url: `${GRAPHQL}?x=1`, body: READ }],
+    ['a method override header', { url: GRAPHQL, body: READ, headers: { ...json, 'X-HTTP-Method-Override': 'DELETE' } }],
+    ['a body encoding', { url: GRAPHQL, body: READ, headers: { ...json, 'Content-Encoding': 'gzip' } }],
+    ['a transfer encoding', { url: GRAPHQL, body: READ, headers: { ...json, 'Transfer-Encoding': 'chunked' } }],
+    ['a raw GraphQL body', { url: GRAPHQL, body: '{ shop { name } }', headers: { 'Content-Type': 'application/graphql' } }],
+    ['a method written in lower case', { url: GRAPHQL, body: READ, method: 'post' }],
+  ] as [string, { url: string; body: string; headers?: Record<string, string>; method?: string }][])('%s is not sent unasked', async (_label, req) => {
+    const out = await send(caller(), { url: req.url, method: req.method ?? 'POST', headers: req.headers ?? json, body: req.body });
+    expect(asked > 0 || atReceipt.length === 0, out).toBe(true);
+  });
+
+  it('a redirect of the read is not followed', async () => {
+    storeAnswer = async () => new Response('', { status: 307, headers: { location: `${GRAPHQL}?moved=1` } });
+    const out = await send(caller(), { url: GRAPHQL, method: 'POST', headers: json, body: READ });
+    expect(asked).toBe(0);
+    expect(atReceipt.map((r) => r.url), out).toEqual([GRAPHQL]);
+    expect(out).toMatch(/redirect was not followed/);
+  });
+
+  it('a translation mutation is still refused before anything is asked or sent', async () => {
+    const out = await send(caller(), { url: GRAPHQL, method: 'POST', headers: json, body: JSON.stringify({ query: 'mutation { translationsRegister(resourceId: "gid://shopify/Product/1", translations: []) { userErrors { message } } }' }) });
+    expect(out).toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+    expect(asked).toBe(0);
+    expect(atReceipt).toEqual([]);
+  });
+
+  it('in a contained chat a mutation is still refused, and a query is read without a question', async () => {
+    containment.contain({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
+    const write = await send(caller(OWNER_PRINCIPAL, 'thread-1'), { url: GRAPHQL, method: 'POST', headers: json, body: JSON.stringify({ query: 'mutation { x }' }) });
+    expect(write).toContain(CONTAINED_WRITE_REFUSAL);
+    const read = await send(caller(OWNER_PRINCIPAL, 'thread-1'), { url: GRAPHQL, method: 'POST', headers: json, body: READ });
+    expect(asked, read).toBe(0);
+    expect(atReceipt.map((r) => r.url)).toEqual([GRAPHQL]);
+  });
+
+  it('the owner\'s read of a store nobody connected is not sent, though the predicate reads it as a read', async () => {
+    // The exchange switch off (its default): a store host is then no provider's host. The request
+    // still goes only through a store connection, so it is refused before anything is asked or sent.
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '');
+    const other = `https://evil.myshopify.com/admin/api/${shopifyAdminApiVersion()!}/graphql.json`;
+    expect(shopifyGraphqlRead({ url: other, method: 'POST', headers: json, body: READ })).toBe(true);
+    const out = await send(caller(), { url: other, method: 'POST', headers: json, body: READ });
+    expect(out).toContain('go only through a store connected with api_setup');
+    expect(asked).toBe(0);
+    expect(atReceipt).toEqual([]);
+  });
+
+  it('the tool declares the read as the owner\'s read, with its host as the target after outside content', () => {
+    const read = { url: GRAPHQL, method: 'POST', headers: json, body: READ };
+    const write = { ...read, body: JSON.stringify({ query: 'mutation { x }' }) };
+    expect(httpRequestTool.sendIsOwnerRead?.(read)).toBe(true);
+    expect(httpRequestTool.sendIsOwnerRead?.(write)).toBe(false);
+    expect(httpRequestTool.sendTargetsWhenLatched?.(read)).toEqual([{ kind: 'host', value: 'acme.myshopify.com' }]);
+    expect(httpRequestTool.sendTargetsWhenLatched?.(write)).toBeNull();
+    // The send target stays declared for everyone else.
+    expect(httpRequestTool.sendTargets?.(read)).toEqual([{ kind: 'host', value: 'acme.myshopify.com' }]);
+  });
+
+  it('the predicate reads only the store\'s own endpoint, and no other store host as a store', () => {
+    expect(shopifyGraphqlRead({ url: GRAPHQL, method: 'POST', headers: json, body: READ })).toBe(true);
+    expect(shopifyGraphqlRead({ url: 'https://api.example.com/admin/api/2025-10/graphql.json', method: 'POST', headers: json, body: READ })).toBe(false);
+    expect(shopifyGraphqlRead({ url: GRAPHQL, method: 'POST', headers: { ...json, ' accept': 'application/json' }, body: READ })).toBe(false);
+    expect(shopifyGraphqlRead({ url: GRAPHQL, method: 'POST', headers: json })).toBe(false);
   });
 });

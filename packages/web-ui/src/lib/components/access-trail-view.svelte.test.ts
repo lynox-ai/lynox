@@ -222,7 +222,8 @@ describe('a refused attempt and a revoke', () => {
 			{ kind: 'event', action: 'GET /api/vault/key', target: '/api/vault/key', phase: 'read', at: NOW, person: IDA },
 		]);
 		const [plain, vault, token, status] = items();
-		expect(text(plain)).toContain('Versuch (verweigert)');
+		// A refused read says what was tried, by the word of its route (U-306 N1).
+		expect(text(plain)).toContain('Versuch: Namen der gespeicherten Schlüssel (verweigert)');
 		expect(text(plain)).toContain('GET /api/secrets');
 		expect(text(vault)).toContain('Versuch, den Tresorschlüssel anzuzeigen (verweigert)');
 		expect(text(token)).toContain('Versuch, das Zugangstoken anzuzeigen (verweigert)');
@@ -241,7 +242,7 @@ describe('a refused attempt and a revoke', () => {
 				{ kind: 'event', action: 'mandate:revoke', target: null, phase: 'done', at: NOW, person: IDA },
 			]);
 			const [plain, vault, revoke] = items();
-			expect(text(plain)).toContain('Attempt (refused)');
+			expect(text(plain)).toContain('Attempt: Names of the stored keys (refused)');
 			expect(text(vault)).toContain('Attempt to reveal the vault key (refused)');
 			expect(text(revoke)).toContain('Access revoked');
 		} finally {
@@ -267,6 +268,29 @@ describe('statuses and notes come from the engine and are named', () => {
 		await render(Object.keys(WORDS).map((status) => ({ kind: 'step', action: `a-${status}`, target: null, at: NOW, person: IDA, status })));
 		const got = items().map((li) => text(li.querySelector('[data-status]')));
 		expect(got).toEqual(Object.values(WORDS));
+	});
+
+	it('the remember step says what was saved next to "saved for review", with its raw identifier beside it', async () => {
+		await render([{ kind: 'step', action: 'instance:remember#create:create', target: 'knowledge', at: NOW, person: IDA, status: 'review' }]);
+		const li = items()[0];
+		expect(text(li?.querySelector('[data-word]'))).toBe('Wissen gemerkt · Wissen');
+		expect(text(li?.querySelector('[data-status]'))).toBe('Zur Prüfung gespeichert');
+		expect(text(li?.querySelector('[data-route]'))).toContain('instance:remember#create:create');
+	});
+
+	it('an approved send says its recipients and who approved it, each once', async () => {
+		const send = (n: number, by: string): unknown => ({ kind: 'step', action: 'mail_send:send', target: `approval ap-${String(n)}: mail_send, ${String(n)} recipient${n === 1 ? '' : 's'}, approved by ${by}`, at: NOW, person: IDA, status: 'done' });
+		await render([send(1, 'owner'), send(3, 'mandate'), send(2, 'unknown')]);
+		expect(items().map((li) => text(li.querySelector('[data-word]')))).toEqual([
+			'Freigegebene Mail gesendet · 1 Empfänger · freigegeben von dir',
+			'Freigegebene Mail gesendet · 3 Empfänger · freigegeben von einer Person mit Zugang',
+			'Freigegebene Mail gesendet · 2 Empfänger · freigebende Person nicht erfasst',
+		]);
+	});
+
+	it('a step without a word of its own says its group, never the raw identifier alone', async () => {
+		await render([{ kind: 'step', action: 'POST /api/tasks/:id/confirm', target: '/api/tasks/t-1/confirm', at: NOW, person: IDA, status: 'done' }]);
+		expect(text(items()[0]?.querySelector('[data-word]'))).toBe('Aktion in der Oberfläche');
 	});
 
 	it('a step no source speaks for is "not recorded", not a guess', async () => {
@@ -424,5 +448,37 @@ describe('filters and older pages', () => {
 		[...target.querySelectorAll('button')].find((b) => text(b) === 'Ältere laden')?.click();
 		await settle();
 		expect(text(target.querySelector('[data-state="incomplete"]'))).toBe('Einige Einträge sind hier nicht ganz zu sehen.');
+	});
+});
+
+describe('a mandate\'s write to a Google file the owner had not named', () => {
+	const step = (over: Record<string, unknown>): unknown => ({
+		kind: 'step', action: 'google_docs:replace', target: 'google_docs replace document=doc-id-00000001', at: NOW, person: IDA, status: 'ended', ...over,
+	});
+
+	it('marks the step and keeps its target and status', async () => {
+		await render([step({ unnamed: true })]);
+		const [li] = items();
+		expect(text(li?.querySelector('[data-unnamed]'))).toBe('Ziel nicht von dir genannt');
+		expect(text(li?.querySelector('[data-route]'))).toContain('doc-id-00000001');
+		expect(text(li?.querySelector('[data-status]'))).toBe('Beendet');
+	});
+
+	it('shows no mark for a step whose target the owner named', async () => {
+		await render([step({})]);
+		const [li] = items();
+		expect(li?.querySelector('[data-unnamed]')).toBeNull();
+	});
+
+	it('says it in English', async () => {
+		const before = getLocale();
+		setLocale('en');
+		try {
+			await render([step({ unnamed: true })]);
+			const [li] = items();
+			expect(text(li?.querySelector('[data-unnamed]'))).toBe('Target not named by you');
+		} finally {
+			setLocale(before);
+		}
 	});
 });

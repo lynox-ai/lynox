@@ -29,6 +29,11 @@ export interface ExportTable {
   readonly strip?: readonly string[];
   readonly stripJson?: Readonly<Record<string, readonly string[]>>;
   readonly encrypted?: readonly string[];
+  /**
+   * Every row holds data read through a store connection: the archive's manifest names the table
+   * under "store_connection_data", as it names a stamped data-store table.
+   */
+  readonly fromStoreConnections?: true;
 }
 
 export interface ExportTableList {
@@ -88,14 +93,19 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       workflows: { about: 'your saved workflows', stripJson: { definition_json: ['$.reviewedGrant', '$.stamp'] } },
       workflow_grants: { about: 'what each saved workflow is allowed to do', strip: ['checksum'] },
       triggers: { about: 'your schedules and automatic triggers' },
+      content_chats: { about: 'which conversations wrote into each saved schedule or workflow' },
+      planner_origin: { about: 'which conversation each list-job planning conversation was opened from' },
       pending_prompts: { about: 'questions the assistant asked you and is waiting on' },
       approval_entries: { about: 'actions that waited for your approval, and your answers', strip: ['checksum', 'dedup_key', 'family_key'], encrypted: ['payload_json', 'result_json'] },
+      keyword_cards: { about: 'search terms a chat that read data through a store connection proposed and checked against your product catalog, which of them were chosen, whether they were used, and the terms a fan-out sent and brought back', fromStoreConnections: true },
       bulk_runs: { about: 'list jobs the assistant ran over many items', strip: ['rule_hash', 'judge_rule_hash', 'approval_checksum'], encrypted: ['list_source', 'judge_rule', 'start_domains'] },
-      bulk_targets: { about: 'each item of a list job and what was changed', encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context'] },
+      bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack', 'unwritten_fields'] },
       inbound_events: { about: 'events other services sent to this installation', encrypted: ['values_json'] },
       audit_log: { about: 'a log of what the assistant changed, and when' },
       connections: { about: 'the services you connected (without their passwords or keys)', stripJson: { config_json: GRANT_RECORD_PATHS } },
       connection_records: { about: 'records read from connected services' },
+      api_flat_import: { about: OPERATING },
+      api_removed_ids: { about: 'ids of API connections you removed, kept so that a profile file left from before the move to engine.db is recognised' },
       conflicts: { about: 'facts that contradicted each other, and how they were settled' },
       supersedes: { about: 'which fact replaced an older one' },
       profile_seeds: { about: 'the starting profile of your business' },
@@ -104,14 +114,28 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
     name: {
       connection_grants: ACCESS,
       connection_grant_hosts: ACCESS,
+      // Grant ids and times, no personal data: which grants of a connection belong together.
+      connection_epochs: ACCESS,
+      connection_epoch_grants: ACCESS,
       secret_releases: ACCESS,
       secret_release_requests: ACCESS,
       vault_name_bindings: ACCESS,
       mandate_ends: ACCESS,
+      owner_sessions: OPERATING,
       // Each row names an end in `mandate_ends`, which stays here too: on another instance no
       // warning was sent, and a pause there says so.
       plan_advance_warnings: OPERATING,
       contained: MARKER,
+      // The store host each `contained` row was attached at; ids and hosts, no content.
+      contained_store_host: MARKER,
+      // Ids, states and counts of an erasure of one store connection's data, and while one runs
+      // the mark that fences that connection on this instance; no content.
+      containment_erasures: OPERATING,
+      // Which plans and saved workflows such an erasure deletes, by id, and which erasure's plans are
+      // unknown; ids only, no content.
+      erased_plans: OPERATING,
+      erased_plans_unknown: OPERATING,
+      erased_workflows: OPERATING,
       exact_marker: MARKER,
       verb_backfill_marker: MARKER,
       workflow_stamp_marker: MARKER,
@@ -122,7 +146,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
   },
   'history.db': {
     include: {
-      runs: { about: 'every assistant run: your request, the answer, cost and time', encrypted: ['task_text', 'response_text', 'error_text'] },
+      runs: { about: 'every assistant run: your request, the answer, cost and time', strip: ['client_author'], encrypted: ['task_text', 'response_text', 'error_text'] },
       run_tool_calls: { about: 'each tool the assistant used in a run, with its input and output', encrypted: ['input_json', 'output_json'] },
       run_spawns: { about: 'helper assistants a run started' },
       wire_snapshots: { about: 'the message a run started from', encrypted: ['user_message'] },
@@ -137,10 +161,15 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       pre_approval_events: { about: 'when an approval given in advance was used' },
       conversation_grants: { about: 'permissions you gave within a conversation' },
       tenants: { about: 'separate budgets an older version of the software could set up; current versions no longer write here' },
-      deleted_threads: { about: 'which conversations were deleted, and when' },
+      deleted_threads: { about: 'which conversations were deleted, and when; while a cleanup after a delete is still owed, its steps and the ids of the runs and workflows it covers' },
+      deleted_chat_runs: { about: 'which runs and workflows belonged to a deleted conversation' },
       security_events: { about: 'security checks that stopped or flagged something' },
       threads: { about: 'older copy of your conversations, from before a software update' },
       thread_messages: { about: 'older copy of conversation messages, from before a software update' },
+      thread_typed_text: { about: 'the words you typed in each message, apart from what was loaded around them' },
+      allowed_link_targets: { about: 'addresses a search listed or a read opened, which answers may show as links' },
+      thread_read_files: { about: 'which Google files each conversation read, by their ID, so a write to one of them is asked about' },
+      artifact_run_refs: { about: 'which multi-step job saved each version of an artifact, so it may show that job\'s links' },
       tasks: { about: 'older copy of your tasks' },
       triggers: { about: 'older copy of your schedules' },
       scopes: { about: 'older copy of memory areas' },
@@ -154,6 +183,10 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       // history.db's copies of engine.db's `contained` and `exact_marker`, labelled like them.
       contained_threads: MARKER,
       exact_marker_mirror: MARKER,
+      thread_read_outside: 'a note per conversation that it read content from outside, and when; it holds none of that content',
+      // The key of `runs.client_author`: with it, a candidate author could be tested against the
+      // digests, so it stays on the instance, as the digests do.
+      chat_turn_author_secret: 'a random key the software keeps for itself; it holds none of your content',
       schema_version: MARKER,
     },
   },
@@ -165,9 +198,12 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       memories: { about: 'remembered facts in the knowledge graph' },
       cooccurrences: { about: 'which ones appear together' },
       supersedes: { about: 'which fact replaced an older one' },
+      // Fingerprints, not text: part of the person's memory data. A move carries this table with
+      // the whole file (the migration bundle), not through this list.
+      untrusted_lines: { about: 'which remembered notes came from a source that was not checked (as fingerprints, without their text)' },
+      metrics: { about: 'counters the software kept, for example how often reading people and companies from a remembered fact was refused' },
     },
     name: {
-      metrics: OPERATING,
       schema_version: MARKER,
     },
   },
@@ -177,10 +213,11 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       inbox_item_bodies: { about: 'the text of those mails' },
       inbox_thread_messages: { about: 'the mails of each mail thread' },
       inbox_rules: { about: 'your rules for sorting mail' },
-      inbox_settings: { about: 'your inbox settings' },
+      inbox_settings: { about: 'your inbox settings, and whether you removed the Google mailbox' },
       mail_followups: { about: 'mails you wanted a reminder about' },
       mail_scheduled: { about: 'mails scheduled to be sent later' },
       mail_sent_log: { about: 'mails that were sent' },
+      mail_sent_owner_known: { about: 'the recipients of sent mails that went only to addresses you had named' },
       inbox_audit_log: { about: 'a log of what happened to each mail' },
       inbox_user_action_log: { about: 'what you did with each mail' },
       // No credentials: an account's passwords and tokens live in the vault.
@@ -199,10 +236,25 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
 
 /**
  * `datastore.db` is included by RULE, not by list: its tables are created per collection.
- * Carried are the registry and every `ds_<name>` table whose `<name>` has a registry row; a
- * `ds_*` table without its row is an inconsistency the export refuses to guess at.
+ * The stamp is read first: a `ds_<name>` table with a row in `collection_stamps` (stamped, or a
+ * stamp that cannot be read) is carried, also without its registry row, and the manifest names it
+ * under `store_connection_data` (`STORE_CONNECTION_EXPORT_NOTE`), since the owner reads it in lynox;
+ * one of lynox's own CRM tables with a stamp row (`classifyStamp`) is not carried, and neither is
+ * its registry row: it is named, with `corrupt`. Of the rest, carried are the registry and every
+ * `ds_<name>` table whose `<name>` has a registry row; a `ds_*` table without its row is an
+ * inconsistency the export refuses to guess at. The tables in `name` are the store's own
+ * bookkeeping, named with why they are not carried.
  */
-export const DATASTORE_EXPORT = { registry: 'ds_collections', tablePrefix: 'ds_' } as const;
+export const DATASTORE_EXPORT = {
+  registry: 'ds_collections',
+  tablePrefix: 'ds_',
+  name: {
+    collection_stamps: 'lynox\'s own record of which store connections each table read data through; the tables themselves are in this archive, and manifest.json names them under "store_connection_data"',
+    stamp_scrub_owed: 'whether space freed by removing tables written from a chat that read data through a store connection still has to be wiped; it holds no data',
+  },
+  /** Why one of lynox's own CRM tables carrying a stamp row (`classifyStamp`) is not carried. */
+  corrupt: 'one of lynox\'s own tables whose records look damaged: the export leaves it out. It can still be opened in lynox, and lynox support can help check it',
+} as const;
 
 
 /** Every stored keyed digest, by where it is stored. */
@@ -213,7 +265,14 @@ export const KEYED_COLUMNS: ReadonlyArray<{ readonly store: ExportedStore; reado
   { store: 'engine.db', table: 'bulk_runs', column: 'rule_hash' },
   { store: 'engine.db', table: 'bulk_runs', column: 'judge_rule_hash' },
   { store: 'engine.db', table: 'bulk_runs', column: 'approval_checksum' },
+  // Digests of a target's key and of the values its store kept marked, under this instance's key,
+  // kept after the target was emptied (`BulkLedger.purgeIdleRuns`): they hold a later run off the
+  // same product, here only.
+  { store: 'engine.db', table: 'bulk_targets', column: 'markup_key_hmac' },
+  { store: 'engine.db', table: 'bulk_targets', column: 'markup_values' },
   { store: 'engine.db', table: 'workflow_grants', column: 'checksum' },
+  // An HMAC of a chat turn's author under this database's own key (`RunHistory.chatTurnAuthorDigest`).
+  { store: 'history.db', table: 'runs', column: 'client_author' },
   { store: 'engine.db', table: 'workflows', column: 'definition_json', jsonPath: '$.reviewedGrant' },
   { store: 'engine.db', table: 'workflows', column: 'definition_json', jsonPath: '$.stamp' },
   ...GRANT_RECORD_PATHS.map(jsonPath => ({ store: 'engine.db' as const, table: 'connections', column: 'config_json', jsonPath })),

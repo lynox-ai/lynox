@@ -1,5 +1,8 @@
 import type Anthropic from '@anthropic-ai/sdk';
-import { processErrorText } from './error-egress.js';
+import { consentMeta, consentOptions, consentRefusal, decideConsent } from './consent-ask.js';
+import { SECRET_DIALOG, type DialogLanguage } from '../tools/dialog-text.js';
+import { dialogToolHead } from '../tools/tool-words.js';
+import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 import { APIError } from '@anthropic-ai/sdk';
 import type {
   IAgent,
@@ -21,14 +24,17 @@ import type {
   ChangesetWriter,
   LLMProvider,
   PromptUserFn,
+  PromptMeta,
   PromptTabsFn,
   PromptSecretFn,
   PromptMailConnectFn,
   ToolCallRecorder,
   CacheProfile,
+  FollowUpSuggestion,
 } from '../types/index.js';
 import { headlessRefusalNote } from './write-notes.js';
 import { grantIdOf, liftsAfterUntrusted, getBetasForProvider, CHARS_PER_TOKEN, getCharsPerToken, claudeModelRejectsManualThinking, getDefaultMaxTokens, getMaxContinuations, effectiveContextWindow, AGENT_CACHE_TTL, getCacheProfile, DEFAULT_MAX_TOOL_RESULT_CHARS, MISTRAL_EU_HOST, MISTRAL_GLOBAL_HOST } from '../types/index.js';
+import { brandOf, isHumanAccepted } from '../tools/contract-proof.js';
 import type { ToolContext } from './tool-context.js';
 import { createToolContext, isPolicyUnread, markPolicyUnread } from './tool-context.js';
 import { StreamProcessor, type PartialReply } from './stream.js';
@@ -42,8 +48,8 @@ import { appendUntrustedCauseLog } from './untrusted-cause-log.js';
 import { channels, measureTool } from './observability.js';
 import { appendCaptureTelemetry } from './capture-telemetry.js';
 import type { CaptureSuppressedReason } from './capture-telemetry.js';
-import { chatIsContained, containedCallRefusal } from './containment.js';
-import { isDangerousDetailed, pathFieldsRead } from '../tools/permission-guard.js';
+import { chatContainedBeyond, chatIsContained, containedCallRefusal, CONTAINED_AFTER_ANSWER, type ContainedRefusal } from './containment.js';
+import { isDangerousDetailed, pathFieldsRead, SENDS_OR_KEEPS_BASH } from '../tools/permission-guard.js';
 import { renderDiffHunks } from '../cli/diff.js';
 import { createLLMClient, getActiveProvider, clientForTierSnapshot } from './llm-client.js';
 import { resolveTierModel } from './tier-resolver.js';
@@ -55,15 +61,25 @@ import { abortedCallCost, partialMessageOf, reportAbortedCall } from './aborted-
 import {
   FOLLOW_UP_TOOL_NAME,
   FOLLOW_UP_FALLBACK_MAX_TOKENS,
-  FOLLOW_UP_FALLBACK_SYSTEM,
   FOLLOW_UP_TIMEOUT_MS,
-  buildFollowUpExcerpt,
+  buildFollowUpRequest,
+  dropBulkOffFollowUpInput,
+  dropBulkOffFollowUps,
+  dropBulkLockedFollowUpInput,
+  withoutFollowUpMarks,
+  dropBulkLockedFollowUps,
   normalizeFollowUpSuggestions,
+  turnAssistantText,
+  turnHasReplyText,
+  turnHasReplyTextAfterLastToolResult,
+  lastToolBatchNames,
+  ASKS_THE_USER,
   lastUserText,
 } from './follow-up-fallback.js';
+import type { MessageLanguage } from './message-language.js';
 import {
-  CAPTURE_FALLBACK_MAX_TOKENS, CAPTURE_SYSTEM, CAPTURE_TIMEOUT_MS, CAPTURE_TOOL,
-  CAPTURE_TOOL_NAME, buildCaptureExcerpt, excerptOverridesAttribution, parseExtractedFacts,
+  CAPTURE_FALLBACK_MAX_TOKENS, CAPTURE_TIMEOUT_MS,
+  CAPTURE_TOOL_NAME, buildCaptureRequest, excerptOverridesAttribution, lastOperatorTurn, parseExtractedFacts,
   routeCapturedFact,
 } from './capture-fallback.js';
 import { newToolUseId } from './tool-use-id.js';
@@ -77,18 +93,35 @@ import type { WireSnapshot } from './wire-capture.js';
 import { formatToolCallPreview } from './tool-call-preview.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
 import { UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
+import type { OwnerKnownReader, OwnerKnownVerdict } from './owner-known-targets.js';
+import { policyNamesHost } from './network-guard.js';
+import { SearchResultAddresses } from './search-result-addresses.js';
+import { CreatedDocuments, fileIdsInReadText } from './created-documents.js';
+import type { AllowedTargets } from './allowed-targets.js';
+import { providerSearchResults } from './provider-search-results.js';
+import type { ConversationLatch } from './conversation-latch.js';
+import type { NoticeLanguage } from './notice-language.js';
+import { noticeLanguage, questionLanguage } from './notice-language.js';
+import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
+import { workflowTargetsEnabled } from './workflow-grant.js';
+import {
+  originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
+  writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
+} from './origin-notices.js';
+import type { CallTargetOrigin } from './call-connection.js';
 import { sanitizeToolPairs } from './tool-pair-sanitizer.js';
 import { applyRunStops, completedPrefixEnd, continuationLoopDetail, loopBreakDetail, withRunStop, type RunStop } from './run-stop.js';
 import { evictSavedArtifactBodies, restoreEvictedBodies } from './artifact-eviction.js';
-import { THINKING_ONLY_PLACEHOLDER, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
+import { THINKING_ONLY_PLACEHOLDER, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT, MISSING_REPLY_PROMPT } from './render-projection.js';
 import { validateToolInput, formatValidationErrors } from './tool-input-validator.js';
 import { buildResidencyIndex, dedupToolResultBatch } from './tool-result-hygiene.js';
 import { DEFAULT_TOOL_RESULT_BLOB_THRESHOLD_CHARS, DEFAULT_BLOB_STORE_MAX_ENTRIES, DEFAULT_BLOB_STORE_MAX_BYTES } from './tool-result-blob-store.js';
-import { openSync, closeSync, constants, fstatSync } from 'node:fs';
+import { closeSync, fstatSync } from 'node:fs';
 import { toWorkspaceRel, workspaceBase } from './workspace-rel.js';
+import { resolveToolPath } from './workspace.js';
 import { FILE_TOOL_READ_CAP_BYTES, isReadLimit, openRead, readFdCapped } from './workspace-fd.js';
-import { oversizeWayOut, resolveWritablePath } from '../tools/builtin/fs.js';
-import { resolve } from 'node:path';
+import { openResolvedRead, oversizeWayOut, resolveWritablePath } from '../tools/builtin/fs.js';
+import { insertDefinitionFor } from '../tools/builtin/data-store.js';
 import type {
   BetaMessageParam,
   BetaTool,
@@ -108,14 +141,15 @@ import { buildPromptCacheKey, shouldSendPromptCacheKey } from './prompt-cache-ke
 import { computeComposition, type CompositionSnapshot } from './context-composition-probe.js';
 import { appendContextCostLog } from './context-cost-log.js';
 import { pv } from './prompt-value.js';
-import { collectVaultKeys, grantTokenNames, isMandateConnection } from './api-store.js';
+import { accessTokenKey, collectVaultKeys, grantTokenNames, isMandateConnection, lockedTurnBriefing, readersRefreshSlot, tokenSlotNames } from './api-store.js';
+import { lockedTurnPrompt } from './prompts.js';
 import { MEMBER_CONNECTION_PREFIX, noteMemberConnection } from './member-connection-notes.js';
 import { boundCtx, memberRefusalCase, memberRefusalOwnerNote, memberRefusalText, slotMayReach, type BindingCtx, type MemberRefusal, type OwnerNote } from './profile-secret-view.js';
 import { isPresetClientSecretName, presetClientSecretGuidance } from './oauth-presets.js';
 import { isContestedName } from './vault-name-bindings.js';
 import { isEndpointAcked } from './llm/endpoint-allowlist.js';
 import { checkKnowledgeText } from './knowledge-store.js';
-import { apiCostOf, callFiledOf, currentCallFiling, currentCallSignal, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
+import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, TOOL_CALL_TIMEOUT_MS, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, heldIfContainedSince, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
 
 /** What a call's row carries beyond its outcome (PRD 3f-1b-α §2.1). */
 interface CallFacts { contract: CallContract; grant?: GrantLift; filed?: CallFiled; apiCost?: CallApiCost }
@@ -131,6 +165,8 @@ import type { RequestPrincipal } from './request-principal.js';
 import { toolLockFor } from './mandate-tool-lock.js';
 import { ifNotDeduped, instanceTrailFor, InstanceWriteUnrecorded, withInstanceWriteAs, type InstanceActor } from './instance-trail.js';
 import { isShopifyAdminHost, SHOPIFY_CREDENTIAL_REFERENCE, storeInstanceRefusal } from './shopify-host.js';
+import { boundSheetId } from '../types/capability-contract.js';
+import { BULK_PLAN_TOOL_NAME, bulkPlanLocked } from './bulk-plan-model-lock.js';
 
 /** What the `secret:` destination check decides for a call (`Agent._secretVerdict`). */
 type SecretVerdict =
@@ -281,11 +317,13 @@ function stableStringify(value: unknown): string {
  */
 /**
  * The text of the file a write would change, for the diff preview, or '' when there is none.
- * `path` is the path the write tool resolved; it is opened without following a symlink at the
- * file itself, so a file swapped for a link after that resolution shows nothing rather than
- * the link's target. With isolation, a file in the context workspace is read through its open
- * directory, one component at a time without following a link, and a file with a second name
- * shows nothing, as read_file reads neither.
+ * `path` is the path the write tool resolved; outside the workspace it is opened the way the
+ * write opens it (`openResolvedRead`: from the root, every component without following a link,
+ * on Linux), so a file or a folder on the way swapped for a link after that resolution shows
+ * nothing rather than another file's text. With isolation, a file in the context workspace is
+ * read through its open directory, one component at a time without following a link. A file with
+ * a second name shows nothing anywhere: the other name may be any file, and the write refuses it
+ * (except on a platform without O_NOFOLLOW, where a write by name does not look at the names).
  *
  * A file over {@link FILE_TOOL_READ_CAP_BYTES} is not read whole: that throws the `LIMIT`
  * error, so the caller can say why there is no preview instead of showing the file as new.
@@ -299,9 +337,11 @@ export function readForDiffPreview(path: string): string {
       fd = openRead(base.anchor, mapped.rel);
       if (fstatSync(fd).nlink > 1) return '';
     } else {
-      // O_NONBLOCK: a FIFO at the file must not hold the process until a writer comes.
-      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      if (!fstatSync(fd).isFile()) return '';
+      // Walked from the root as the write walks it, so a folder on the way swapped for a link
+      // after the path was resolved shows nothing rather than another file's text.
+      fd = openResolvedRead(path, { link: () => 'link', notFile: () => 'not a file' });
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.nlink > 1) return '';
     }
     return readFdCapped(fd, FILE_TOOL_READ_CAP_BYTES, path).toString('utf-8');
   } catch (err) {
@@ -314,13 +354,64 @@ export function readForDiffPreview(path: string): string {
 
 /**
  * The text a write to `rawPath` would change, for the diff preview: the file the write would
- * change, resolved as write_file and edit_file resolve it. A path they refuse throws.
+ * change. That is `writeTarget` when the call's file was resolved already (`writeTargetFor`);
+ * otherwise the path is resolved as write_file and edit_file resolve it, and a path they refuse
+ * throws.
  */
-export function diffPreviewText(rawPath: string): string {
-  return readForDiffPreview(resolveWritablePath(rawPath));
+export function diffPreviewText(rawPath: string, writeTarget?: string | null): string {
+  return readForDiffPreview(typeof writeTarget === 'string' ? writeTarget : resolveWritablePath(rawPath));
+}
+
+/**
+ * The file a tool with `ToolEntry.writeTarget` writes for this call's `path`, or null when it
+ * writes none; undefined for any other tool, and for a call without a path (the handler's own
+ * check refuses that one). Resolved once per call, for the guard and the handler alike.
+ */
+export function writeTargetFor(tool: ToolEntry, input: unknown): string | null | undefined {
+  return pathTargetFor(tool.writeTarget, input);
+}
+
+/**
+ * The file a tool with `ToolEntry.readTarget` reads for this call's `path`, or null when it reads
+ * none; undefined for any other tool, and for a call without a path. Resolved once per call, for
+ * the guard and the handler alike, as `writeTargetFor` resolves a write's file.
+ */
+export function readTargetFor(tool: ToolEntry, input: unknown): string | null | undefined {
+  return pathTargetFor(tool.readTarget, input);
+}
+
+function pathTargetFor(resolveTarget: ((path: string) => string | null) | undefined, input: unknown): string | null | undefined {
+  if (resolveTarget === undefined) return undefined;
+  if (input === null || typeof input !== 'object' || !('path' in input)) return undefined;
+  const path = (input as { path: unknown }).path;
+  if (typeof path !== 'string') return undefined;
+  // A resolution that throws resolves to nothing the tool reaches: the handler refuses the call.
+  try {
+    return resolveTarget(path);
+  } catch {
+    return null;
+  }
 }
 
 export const TOOL_AUDIT_INPUT_MAX_CHARS = 2000;
+/** How far past {@link TOOL_AUDIT_INPUT_MAX_CHARS} the input is masked before it is cut: longer than
+ *  any credential, so one that starts before the cut is found whole. */
+const TOOL_AUDIT_MASK_MARGIN = 1024;
+
+/**
+ * A tool input as the audit records it: masked over the margin past the cut, then cut. A mask can
+ * be shorter than what it replaces, so a cut taken after it can reach past the margin, to a
+ * credential the margin ended inside and the mask did not find. Only the unmatched tail stays
+ * verbatim, so when the input ran past the margin the record ends at least one margin before the
+ * masked text does; that end lies before the margin's own end.
+ */
+export function auditInputText(input: unknown, mask: (text: string) => string): string {
+  const full = JSON.stringify(input) ?? '';
+  const raw = full.slice(0, TOOL_AUDIT_INPUT_MAX_CHARS + TOOL_AUDIT_MASK_MARGIN);
+  const masked = mask(raw);
+  const end = raw.length < full.length ? Math.min(TOOL_AUDIT_INPUT_MAX_CHARS, masked.length - TOOL_AUDIT_MASK_MARGIN) : TOOL_AUDIT_INPUT_MAX_CHARS;
+  return masked.slice(0, Math.max(0, end));
+}
 
 export type SendStopCause = 'end_turn' | 'max_tokens' | 'iteration_cap' | 'budget_cap' | 'absolute_cap';
 
@@ -443,6 +534,9 @@ export function raceRunAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<
 /** The input field the review saves before a write_file/edit_file and records after it. */
 const REVIEWED_PATH_FIELD = 'path';
 
+/** The answer a question gets that nobody answered (`decideConsent` reads it as dismissed). */
+const DISMISSED_ANSWER = '__dismissed__';
+
 /**
  * Whether `network_policy` leaves web search open, so the provider-side `web_search` may be
  * offered. That tool runs at the provider, past every egress check this instance makes, so it
@@ -456,6 +550,51 @@ export function providerSearchAdmitted(ctx: ToolContext | undefined): boolean {
   if (ctx === undefined || isPolicyUnread(ctx)) return false;
   const policy: string | undefined = ctx.networkPolicy;
   return policy === undefined || policy === 'allow-all' || policy === 'guarded';
+}
+
+/** The name the provider's web search is offered under, and counted under as an external-content
+ *  tool of the turn that ran it ({@link holdsProviderSearch}). */
+const PROVIDER_SEARCH_TOOL = 'web_search' as const;
+
+/** Every string in a tool's input, to a depth of six, for the addresses it names. */
+function stringsOf(value: unknown, out: string[] = [], depth = 0): string[] {
+  if (typeof value === 'string') out.push(value);
+  else if (depth <= 6 && value !== null && typeof value === 'object') {
+    for (const v of Array.isArray(value) ? value : Object.values(value)) stringsOf(v, out, depth + 1);
+  }
+  return out;
+}
+
+/** The tools whose write puts text into a document or a spreadsheet: a write to one this
+ *  conversation read is asked about although the owner named its ID (`Agent._checkReadBackWrite`).
+ *  Drive's writes are not among them: a move, an upload into a folder and a share put no text into
+ *  a file the conversation read. */
+const READ_BACK_TOOLS: ReadonlySet<string> = new Set(['google_docs', 'google_sheets']);
+
+/** A tool's `refusesUnasked` threw: the call is refused, and the text names no detail of the throw. */
+export const REFUSES_UNASKED_UNREADABLE = 'Error: not run: lynox could not check this call before running it, so nothing was done. Trying it again may work.';
+
+/** Whether message content carries a server tool the provider ran itself, its call or its result:
+ *  the web search, and any server tool offered later, which may reach outside content too. All but
+ *  the lazy tools' tool search, which searches the request's own tool definitions and fetches
+ *  nothing. A client tool's `tool_result` is not one. */
+function holdsProviderSearch(content: unknown): boolean {
+  return Array.isArray(content) && content.some((b: unknown) => {
+    const block = b as { type?: unknown; name?: unknown } | null;
+    const type = block?.type;
+    if (type === 'server_tool_use') return !(typeof block?.name === 'string' && block.name.startsWith('tool_search_tool_'));
+    return typeof type === 'string' && type.endsWith('_tool_result') && !type.startsWith('tool_search_tool_');
+  });
+}
+
+/** Why a shell command was refused in a run with no one to ask, once the conversation read outside
+ *  content (the guard's `AFTER_FOREIGN_BASH`). For the model: it names the cause, not a way around. */
+const BASH_AFTER_FOREIGN_REFUSED = 'This conversation has read outside content, so every shell command needs a person\'s OK, and this run has no one to ask. Do the step with a tool that needs no shell, or leave it to the owner.';
+
+/** Whether a `bash` command matches a rule for sending data out (`SENDS_OR_KEEPS_BASH`). */
+function bashMaySend(input: unknown): boolean {
+  const command = (input as { command?: unknown } | null)?.command;
+  return typeof command === 'string' && SENDS_OR_KEEPS_BASH.some((rule) => rule.pattern.test(command));
 }
 
 export class Agent implements IAgent {
@@ -486,11 +625,18 @@ export class Agent implements IAgent {
   private _promptUser: PromptUserFn | undefined;
   private _promptTabs: PromptTabsFn | undefined;
   private _promptSecret: PromptSecretFn | undefined;
+  // An answer given while the chat became contained, to a call the chat may no longer make, reads
+  // as dismissed (`heldIfContainedSince`): a handler that asks and then writes writes nothing.
   get promptUser(): PromptUserFn | undefined {
     const raw = this._promptUser;
-    return raw ? (question, options, meta) => this._notingAskedNobody(trackCallAnswer(raw(question, options, { ...meta, signal: this._promptSignal(meta) }))) : undefined;
+    return raw ? (question, options, meta) => this._notingAskedNobody(trackCallAnswer(heldIfContainedSince(raw(question, options, { ...meta, signal: this._promptSignal(meta), ...this._consentLanguage(meta) }), DISMISSED_ANSWER))) : undefined;
   }
   set promptUser(fn: PromptUserFn | undefined) { this._promptUser = fn; }
+  /** A consent asked by this agent is worded in its `dialogLanguage`, and says so; a language the
+   *  caller already set (a child's question forwarded through its parent) stays. */
+  private _consentLanguage(meta: PromptMeta | undefined): { consentLanguage?: DialogLanguage } {
+    return meta?.consent !== undefined && meta.consentLanguage === undefined ? { consentLanguage: this.dialogLanguage } : {};
+  }
   // The question channel of `ask_user` alone, for a step of a scheduled workflow. A field of its
   // own and not a flag on `promptUser`: every consent gate and guard reads `promptUser`, and a
   // run that may ask a question must not thereby gain a way to approve anything. No reader of
@@ -554,6 +700,8 @@ export class Agent implements IAgent {
   set promptMailConnect(fn: PromptMailConnectFn | undefined) { this._promptMailConnect = fn; }
   /** See `IAgent.approvalFiling`. Settable like the prompt callbacks, so a session forwards it. */
   approvalFiling: ApprovalFilingContext | undefined;
+  /** See `IAgent.ownerWatching`. Set only by the chat route, through its session. */
+  ownerWatching = false;
 
   /**
    * See `IAgent.fileApproval`. Fails closed: without the call slot's `filing` mark, which only
@@ -566,6 +714,31 @@ export class Agent implements IAgent {
     const outcome = this._fileApproval(filing);
     noteCallFiled(outcome.ok ? { outcome: 'queued', approvalId: outcome.id } : { outcome: 'not-queued' });
     return outcome;
+  }
+
+  /**
+   * The recipients of a filed mail that are not owner-known, with where they come from, for the
+   * card. Read from the payload, the recipients that will be sent to: the dispatcher's check saw
+   * only the targets the input named, a reply's default recipients come from the mail it answers.
+   * Approving the card never makes them owner-known: an approved send is logged as not owner-named.
+   */
+  private _filingTargetOrigin(filing: ApprovalFiling): { targetOrigin?: { unnamed: string[]; origin: SendOrigin } } {
+    const checked = currentCallTargetOrigin();
+    const known = new Set(checked?.known ?? []);
+    const addresses = [...filing.payload.to, ...filing.payload.cc, ...(filing.kind === 'mail_send' ? filing.payload.bcc : [])].map((a) => a.address);
+    const unnamed: string[] = [];
+    for (const address of addresses) {
+      const target = normalizeMailTarget(address);
+      if (target === null) { unnamed.push(address); continue; }
+      if (known.has(target.value)) continue;
+      if (this._ownerKnownVerdict(target) !== 'known') unnamed.push(target.value);
+    }
+    if (unnamed.length === 0) return {};
+    // A reply's own recipients come from the mail it answers; anything else from the run.
+    const origin: SendOrigin = filing.kind === 'mail_reply' && checked?.unnamed === undefined
+      ? { kind: 'readMail', sender: filing.payload.original.from }
+      : checked?.unnamed?.origin ?? this.originOfTargets();
+    return { targetOrigin: { unnamed, origin } };
   }
 
   private _fileApproval(filing: ApprovalFiling): FilingOutcome {
@@ -597,6 +770,8 @@ export class Agent implements IAgent {
           // The card names which (U-209): the instruction, the run, or both.
           ...(instructionUntrusted ? { instructionUntrusted: true } : {}),
           ...(runUntrusted ? { runUntrusted: true } : {}),
+          // The recipients the owner did not name, and where they come from: the card says so.
+          ...this._filingTargetOrigin(filing),
         },
         createdBy: ctx.createdBy,
         mandateId: ctx.mandateId,
@@ -617,6 +792,24 @@ export class Agent implements IAgent {
   conversationGrants?: ConversationGrants | undefined;
   /** See `IAgent.writeAuthor`. Set per run by the session; null is unknown. */
   writeAuthor: string | null = null;
+  /** See `IAgent.ownerKnown`. Set per run by the session (a trigger's run adds its instruction). */
+  ownerKnown?: OwnerKnownReader | undefined;
+  /** See `IAgent.searchResultAddresses`. The conversation's: the session and a spawning parent pass theirs. */
+  readonly searchResultAddresses: SearchResultAddresses;
+  /** See `IAgent.createdDocuments`. The conversation's: the session and a spawning parent pass theirs. */
+  readonly createdDocuments: CreatedDocuments;
+  /** See `IAgent.allowedTargets`. The conversation's: the session and a spawning parent pass theirs. */
+  readonly allowedTargets: AllowedTargets | undefined;
+  /** See `IAgent.sendOrigin`. Set per run by the session. */
+  sendOrigin?: SendOrigin | undefined;
+  /** See `IAgent.confirmedReadHosts`. Set per run by the session. */
+  confirmedReadHosts?: ReadonlySet<string> | undefined;
+  /** See `IAgent.noticeLanguage`. */
+  noticeLanguage?: NoticeLanguage | undefined;
+  /** See `IAgent.conversationLatch`. */
+  conversationLatch?: ConversationLatch | undefined;
+  /** See `IAgent.onOriginRefused`. */
+  onOriginRefused?: ((refusal: OriginRefusal) => void) | undefined;
   /** See `AgentConfig.conversationRoot`. */
   readonly conversationRoot: boolean;
   /** See `AgentConfig.turnEndUsageCounted`. */
@@ -707,7 +900,7 @@ export class Agent implements IAgent {
    * disabled tools cannot be re-introduced by descending the agent tree.
    */
   getAvailableTools(): ToolEntry[] {
-    if (this._excludeSet.size === 0 && this._toolLock === null && this._stepFailTool === undefined) return this.tools;
+    if (this._excludeSet.size === 0 && this._toolLock === null && this._stepFailTool === undefined && !this.bulkPlanModelLocked) return this.tools;
     // The step's own fail_step is never handed on: in a child it would end the PARENT's step.
     return this.tools.filter(t => !this._isStepFailTool(t) && !this._withheld(t.definition.name));
   }
@@ -758,6 +951,16 @@ export class Agent implements IAgent {
    */
   private _pendingDowngradeTier: import('../types/models.js').ModelTier | undefined;
   readonly autonomy: AutonomyLevel | undefined;
+  /** The instance's language for this agent's questions (`noticeLanguage` of its config). */
+  private readonly _instanceDialogLanguage: DialogLanguage;
+  /** See `IAgent.runLanguage`. Set per run by the session. */
+  runLanguage?: DialogLanguage | undefined;
+  /** The language this agent asks its confirmation questions in: the run's page language when
+   *  the run has one (`runLanguage`), else the instance's rule for its own texts
+   *  (`noticeLanguage`); read once per question, where it is posed. */
+  get dialogLanguage(): DialogLanguage {
+    return this.runLanguage ?? this._instanceDialogLanguage;
+  }
   /**
    * Capability contract authorising this agent's headless outbound writes;
    * `undefined` = the safe autonomous-deny default (PRD §4.2). Private on purpose:
@@ -785,9 +988,17 @@ export class Agent implements IAgent {
   readonly toolCallTracker: ToolCallTracker | undefined;
   /** Mutable so Session can update per-request without recreating the agent — sub-agent paths still inherit a snapshot. */
   userTimezone: string | undefined;
+  /**
+   * Set by the owning session: takes the one retry of a memory extraction that was refused only
+   * because a run held the balance, and runs it once the session's runs have given it back.
+   * Unset (sub-agents, pipeline steps): such an extraction is skipped, as before.
+   */
+  deferUntilBalanceFree: ((retry: () => void) => void) | undefined = undefined;
   private readonly changesetManager: ChangesetManagerLike | undefined;
   private readonly costGuard: CostGuard | null;
   private knowledgeContext: string | undefined;
+  /** See {@link setKnowledgeContext}. */
+  private _knowledgeContextUntrusted = false;
   /** Durable Knowledge Substrate (DK.1): the pre-rendered always-loaded blocks
    *  (profile + playbook + derived focus) for THIS turn. Set by Session via
    *  {@link setMemoryBlocks} when `durable_memory_enabled` is on; rides the ephemeral
@@ -1019,13 +1230,27 @@ export class Agent implements IAgent {
   private static readonly MAX_PENDING_MEMORY = 10;
   skipMemoryExtraction = false;
   /**
-   * Web-UI surfaces only: recover the end-of-turn follow-up chips when the model
-   * did not call `suggest_follow_ups` itself. Set by the Session alongside the
-   * Web-UI prompt suffix — the suffix ASKS for the chips, this catches the
-   * models that do not deliver. See {@link _recoverFollowUps} and the
-   * measurement in `follow-up-fallback.ts`.
+   * Web-UI surfaces only: the follow-up chips come from a separate fast call AFTER the run
+   * ({@link followUpsAfterRun}), never from the turn's own model, and `suggest_follow_ups` is
+   * kept out of the tools the model is offered (`_withheld`).
+   *
+   * Why not let the model call it: on Claude Sonnet 5.5 and Opus 5.5, text written before a
+   * further tool call comes back as an empty thinking block, so an answer written before the
+   * chip call never reached the user — measured 2026-12-14 on a captured Web-UI request, 9 of
+   * 14 answering turns on Sonnet 5.5 and 5 of 7 on Opus 5.5 lost their reply; with the tool
+   * withheld, 0 on every model tried. Models that never called the tool (`follow-up-fallback.ts`)
+   * already got their chips from this call.
    */
   followUpFallback = false;
+  /** The reply text of the run's last `end_turn` response: what {@link followUpsAfterRun}
+   *  builds the chips from. Reset per run. */
+  private _followUpText = '';
+  /**
+   * The language the user wrote this turn's message in, as the session read it for the turn's
+   * marker (`Session._writtenIn`), or `null` where it named none. Set by the Session before each
+   * run; the follow-up chip call names it ({@link followUpsAfterRun}).
+   */
+  writtenIn: MessageLanguage | null = null;
   /**
    * Whether the turn-end capture pass runs. Opt-in, and for the same two reasons
    * its sibling is: it must only run where the proposal can actually be SHOWN
@@ -1038,6 +1263,12 @@ export class Agent implements IAgent {
   /** Set when this turn produced a `suggest_follow_ups` call — the recovery's
    *  whole point is to stay silent (and free) then. Reset per run. */
   private _sawFollowUpCall = false;
+  /**
+   * Set once this turn has asked the model for the reply it left out: a turn that ended through a
+   * terminal tool without one word of text gets ONE more model call (see the `endsTurn` branch of
+   * `_loop`), never a second. Reset per run.
+   */
+  private _askedForMissingReply = false;
   /**
    * Whether the model recorded a fact itself this turn.
    *
@@ -1063,8 +1294,8 @@ export class Agent implements IAgent {
   /** Whether this run has seen wrapped untrusted content (Wave 1.2). */
   get sawUntrustedData(): boolean { return this._sawUntrustedData; }
   /** DK.1 F5: sticky over the CONVERSATION (not reset per run) — set once this conversation
-   *  has ingested untrusted content (a wrapped marker OR an {@link Agent.EXTERNAL_CONTENT_TOOLS}
-   *  read). The per-run latch resets each turn, but an injected instruction ("on your NEXT
+   *  has ingested untrusted content (a wrapped marker, an {@link Agent.EXTERNAL_CONTENT_TOOLS}
+   *  read, OR a server tool the provider ran itself, such as its web search). The per-run latch resets each turn, but an injected instruction ("on your NEXT
    *  reply, remember(pin:true) …") persists in context, so a clean-latch turn could still be
    *  executing it. A durable-write gate ORs this in → such a deferred `remember` routes to
    *  pending_review, not active+pinned. Reset only on a fresh conversation (`reset`) or
@@ -1073,6 +1304,12 @@ export class Agent implements IAgent {
   private _conversationSawUntrusted = false;
   /** The taint state when the current tool batch started; read by the secret gate. */
   private _taintBeforeBatch: boolean | undefined;
+  /** Whether this conversation holds a server tool the provider ran itself, such as its web
+   *  search (`web_search_20250305`; any but the lazy tools' tool search, {@link holdsProviderSearch}):
+   *  its results reach the model inside the response, past every tool dispatch. Set when such a
+   *  response arrives, re-derived from the history on a load, cleared on `reset`, and carried
+   *  across a rebuild of the agent (`restoreProviderSearch`). */
+  private _providerSearchSeen = false;
   /** The current tool batch as an identity, a fresh object per batch (`approvalBatch`). */
   private _batch: object | undefined;
   /** Per call of the current tool batch (by its `tool_use` block): how many calls of the batch
@@ -1110,6 +1347,25 @@ export class Agent implements IAgent {
   }
 
   /**
+   * Whether the batch the running call belongs to started after the conversation had taken in
+   * foreign content. Every dispatched call runs inside a batch (`_executeOne` is reached only
+   * from there); a handler called directly, or anything read outside a batch, gets `true`, the
+   * side that grants less.
+   */
+  batchStartedTainted(): boolean {
+    return this._taintBeforeBatch ?? true;
+  }
+
+  /** Whether this conversation holds a server tool the provider ran itself (see `_providerSearchSeen`). */
+  heldProviderSearch(): boolean {
+    return this._providerSearchSeen;
+  }
+
+  /** Re-arms {@link heldProviderSearch} on an agent rebuilt for the same conversation, whose
+   *  history may no longer hold the server tool's blocks (the context window drops old turns). */
+  restoreProviderSearch(): void { this._providerSearchSeen = true; }
+
+  /**
    * Where a call stands toward the contract, for its row (`CallContract`). Taken once, when the
    * call enters `_executeOne`, from {@link governingContract} — the same reading the danger
    * check and the consent gate in `http_request` decide under, `liftsAfterUntrusted` included.
@@ -1140,18 +1396,22 @@ export class Agent implements IAgent {
     return { contract: this._contractOfCall(tc), ...(grant !== undefined ? { grant } : {}), ...(filed !== undefined ? { filed } : {}), ...(apiCost !== undefined ? { apiCost } : {}) };
   }
 
-  /** Deliver the result event of a call that has settled and is already in the ledger. A throw
-   *  from delivering it (a step's stream handler, a closed response) is not the call's outcome:
+  /** Deliver the result event of a call that has settled: run and in the ledger, or answered
+   *  without running (a refusal, a repeated call, a gate that needs input). A throw from
+   *  delivering it (a step's stream handler, a closed response) is not the call's outcome:
    *  caught here, it cannot make the call's own `catch` record the call a second time, emit a
-   *  second result for it, tell the model a call that worked had failed, or keep a call that
-   *  needs input from ending the run. The caller builds the event from facts the ledger write
-   *  above it has already read. Only the error's kind is logged: its text is the stream's. */
+   *  second result for it, hand the model the stream's error in place of the call's own text,
+   *  or keep a call that needs input from ending the run. Every `tool_result` event the agent
+   *  emits goes through here. Only the error's kind is logged: its text is the stream's. */
   private async _emitSettledResult(toolName: string, event: Parameters<EmittingStreamHandler>[0]): Promise<void> {
     if (!this.onStream) return;
     try {
       await this.onStream(event);
     } catch (emitErr: unknown) {
-      process.stderr.write(`[lynox:agent] a ${toolName} call was recorded, but its result event could not be delivered (${emitErr instanceof Error ? emitErr.name : 'unknown error'})\n`);
+      // The name can be one the model made up (a repeated or contained call is answered before the
+      // tool is looked up), so only a tool name's own characters reach the log line.
+      const shown = toolName.slice(0, 64).replace(/[^A-Za-z0-9_.:-]/g, '?');
+      process.stderr.write(`[lynox:agent] a ${shown} call has settled, but its result event could not be delivered (${emitErr instanceof Error ? emitErr.name : 'unknown error'})\n`);
     }
   }
 
@@ -1164,7 +1424,7 @@ export class Agent implements IAgent {
   }
   /** Wave 1.2: mark this run tainted (spawn propagates a shared-Memory child's taint here).
    *  Also arms the sticky conversation latch (DK.1 F5). */
-  noteUntrustedData(): void { this._sawUntrustedData = true; this._conversationSawUntrusted = true; }
+  noteUntrustedData(): void { this._sawUntrustedData = true; this._armConversationLatch(); }
   /**
    * Re-arm ONLY the sticky conversation latch, without touching the run-scoped
    * marker.
@@ -1183,7 +1443,17 @@ export class Agent implements IAgent {
    * run-scoped marker, claiming this turn saw untrusted content when it only
    * inherited the conversation's history.
    */
-  restoreConversationTaint(): void { this._conversationSawUntrusted = true; }
+  restoreConversationTaint(): void { this._armConversationLatch(); }
+
+  /**
+   * Set the sticky conversation latch and arm its record on the thread (`ConversationLatch`).
+   * Every place that sets the latch does so before the message that carries what was read is
+   * written, and the store writes the record in that message's transaction, or neither.
+   */
+  private _armConversationLatch(): void {
+    this._conversationSawUntrusted = true;
+    this.conversationLatch?.set();
+  }
   /**
    * DK.1 (H4): the set of tool NAMES executed on THIS run. The `_sawUntrustedData` content
    * marker is allowlist-by-omission — `bash`/`curl`/`read_file`/`media_process`/`api_setup`
@@ -1212,6 +1482,9 @@ export class Agent implements IAgent {
     // Direct ingest
     'bash', 'http_request', 'read_file', 'batch_files', 'media_process', 'api_setup',
     'web_research', 'mail_read', 'mail_search', 'mail_triage',
+    // The provider's own web search (`PROVIDER_SEARCH_TOOL`): never dispatched, counted when an
+    // answer carries any server tool the provider ran. Written out: the list is read as text.
+    'web_search',
     'google_docs', 'google_drive', 'google_sheets',
     // `calendar_read` returns SUMMARY/LOCATION text chosen by whoever sent the invitation —
     // an ingest channel that needs no compromise, only the operator's address. It wraps its
@@ -1223,6 +1496,16 @@ export class Agent implements IAgent {
     // that sets no wrap marker, so without it here a clean-classified `import_workflow →
     // remember(pin)` launders attacker text active+pinned into the always-loaded focus block.
     'import_workflow',
+    // `keyword_card_propose` reads the connected store's catalog THIS turn to check the terms it
+    // was given. Its result holds counts only, but what it read was chosen by whoever wrote the
+    // store's products, so the call counts as taking content in from outside.
+    'keyword_card_propose',
+    // `keyword_lookup` returns what DataForSEO answered: numbers only, but a third party's answer
+    // all the same, read this turn.
+    'keyword_lookup',
+    // `keyword_expand` returns DataForSEO's numbers for the approved terms over several rounds:
+    // the same third party's answer, read this turn.
+    'keyword_expand',
   ]);
   /** The stored read-back half of {@link EXTERNAL_CONTENT_TOOLS}: a prior tainted turn could have
    *  seeded these from external input. What they return is lynox's own stored data, so they add
@@ -1231,6 +1514,13 @@ export class Agent implements IAgent {
     // Stored read-back (a prior tainted turn could have seeded these from external input)
     'data_store_query', 'data_store_list', 'contacts_search',
     'task_list', 'artifact_list', 'artifact_history', 'artifact_restore', 'diagnose_workflow_run',
+    // `task_update` returns the same stored row `task_list` does (title, last run's result,
+    // parameters), so it is in the same class.
+    'task_update',
+    // `update_workflow_steps` is not here: whether the stored text it echoes is foreign depends on
+    // the workflow it edits, so its handler marks the chat from that workflow's own mark
+    // (`WorkflowStore.readsForeign`). Listed by name, every edit would mark the chat, and with it
+    // every workflow the chat saves afterwards.
     // `export_workflow` reads back a stored workflow definition that could itself have been
     // `import_workflow`'d from attacker content — the same stored-read-back class as
     // `data_store_query`/`artifact_restore`.
@@ -1296,8 +1586,16 @@ export class Agent implements IAgent {
 
   /** Whether a tool is kept from this agent: disabled by the user, or outside the lock. */
   private _withheld(name: string): boolean {
-    return this._excludeSet.has(name) || (this._toolLock !== null && !this._toolLock.has(name));
+    return this._excludeSet.has(name) || (this._toolLock !== null && !this._toolLock.has(name))
+      || (this.followUpFallback && name === FOLLOW_UP_TOOL_NAME)
+      || (this.bulkPlanModelLocked && name === BULK_PLAN_TOOL_NAME);
   }
+
+  /**
+   * True when this agent's model may not plan a bulk run (`bulk-plan-model-lock.ts`): its
+   * `bulk_plan` is withheld like a disabled tool — not sent, refused if called anyway.
+   */
+  readonly bulkPlanModelLocked: boolean;
 
   /**
    * The step's own `fail_step` entry (`AgentConfig.stepFailTool`), or undefined. Every use below
@@ -1429,6 +1727,21 @@ export class Agent implements IAgent {
    */
   getRemainingRunBudgetUSD(): number | null {
     return this.costGuard?.remainingBudgetUSD() ?? null;
+  }
+
+  /** Whether this run's whole budget is already held against the daily and monthly caps; see `IAgent`. */
+  budgetHeldAgainstCaps(): boolean {
+    return this.costGuard?.budgetHeldAgainstCaps() ?? false;
+  }
+
+  /** Whether this run was admitted with a spending bound of its own; see `IAgent`. */
+  hasRunCostCeiling(): boolean {
+    return this.costGuard?.hasRunCeiling() ?? false;
+  }
+
+  /** Whether this agent has a cost guard, i.e. something a per-run spending bound can be held to. */
+  hasCostGuard(): boolean {
+    return this.costGuard !== null;
   }
 
   /**
@@ -1644,6 +1957,12 @@ export class Agent implements IAgent {
     this.recordToolCall = config.recordToolCall;
     this.conversationGrants = config.conversationGrants;
     this.writeAuthor = config.writeAuthor ?? null;
+    this.ownerKnown = config.ownerKnown;
+    this.sendOrigin = config.sendOrigin;
+    this.confirmedReadHosts = config.confirmedReadHosts;
+    this.noticeLanguage = config.noticeLanguage;
+    this.conversationLatch = config.conversationLatch;
+    this.onOriginRefused = config.onOriginRefused;
     this.conversationRoot = config.conversationRoot === true;
     this.turnEndUsageCounted = config.turnEndUsageCounted === true;
     this.spawnDepth = config.spawnDepth ?? 0;
@@ -1651,6 +1970,8 @@ export class Agent implements IAgent {
     this.briefingOwnBlocks = config.briefingOwnBlocks;
     this.secretsBriefing = config.secretsBriefing;
     this.autonomy = config.autonomy;
+    this._instanceDialogLanguage = noticeLanguage(config.language);
+    this.runLanguage = config.runLanguage;
     this.capabilityContract = config.capabilityContract;
     this.knowledgeContext = config.knowledgeContext;
     this.memoryBlocks = config.memoryBlocks;
@@ -1671,12 +1992,20 @@ export class Agent implements IAgent {
     this.inheritedOpenaiAuth = config.openaiAuth;
     // One built here carries no `network_policy`: marked, so the provider-side search stays withheld.
     this.toolContext = config.toolContext ?? markPolicyUnread(createToolContext({}));
+    // Bulk runs are on while the tool context holds their ledger (`Engine._applyBulkSwitch`), the
+    // source the session reads too (`Engine.getBulkLedger`). Not this agent's tool list: a child or a
+    // workflow step gets a list without bulk_plan when its parent is locked or the step names none,
+    // and would read as off, so unlocked, on a locked endpoint. The context reaches them (`copyToolContext`).
+    this.bulkPlanModelLocked = bulkPlanLocked(this.toolContext.bulkLedger !== null, config.apiBaseURL);
     this.sessionCounters = config.sessionCounters ?? {
       httpRequests: 0,
       writeBytes: 0,
       costUSD: 0,
     };
     this.toolResultBlobStore = config.toolResultBlobStore;
+    this.searchResultAddresses = config.searchResultAddresses ?? new SearchResultAddresses();
+    this.createdDocuments = config.createdDocuments ?? new CreatedDocuments();
+    this.allowedTargets = config.allowedTargets;
     this.toolCallTracker = config.toolCallTracker;
     this.userTimezone = config.userTimezone;
     this.changesetManager = config.changesetManager;
@@ -1704,6 +2033,7 @@ export class Agent implements IAgent {
     this._lastRealAtMsgCount = 0;
     // DK.1 F5: a fresh conversation has ingested nothing untrusted yet.
     this._conversationSawUntrusted = false;
+    this._providerSearchSeen = false;
     // Replaced, never cleared: a sub-agent still holding the old set keeps adding to it.
     this.conversationGrants = this.conversationGrants?.renewed();
   }
@@ -1814,13 +2144,29 @@ export class Agent implements IAgent {
     this._lastRealAtMsgCount = 0;
     // DK.1 F5: re-derive the sticky conversation taint from the rehydrated history — a thread
     // whose context still carries a wrapped-untrusted marker keeps its durable-write gate armed.
-    this._conversationSawUntrusted = this._contextHoldsUntrustedMarker();
+    // And from the thread's record of it (`ConversationLatch`), which outlives a compaction that
+    // summarized the read away, and from a server tool the provider ran (its web search), whose
+    // blocks the history still holds: any one is enough. A record that cannot be read counts as set.
+    this._providerSearchSeen = this.messages.some((m) => holdsProviderSearch(m.content));
+    if (this._contextHoldsUntrustedMarker() || this.conversationLatch?.isSet() === true || this._providerSearchSeen) this._armConversationLatch();
+    else this._conversationSawUntrusted = false;
     // A user turn is written to the thread before `send()` sees its marker, so a crash between
     // the two leaves an upload's text in the thread and nothing in the set. The resume puts it
     // there. Only user turns' own text: a tool result's member entered the set before its
     // message was written.
     if (this.conversationRoot && this.messages.some(m => m.role === 'user' && Agent._contentHoldsUntrustedMarker(m.content))) {
       this.conversationGrants?.add(UNKNOWN_GRANT);
+    }
+    // Likewise a provider server tool in a thread written before such a tool added to the set.
+    if (this.conversationRoot && this._providerSearchSeen) this.conversationGrants?.add(UNKNOWN_GRANT);
+    // The files the loaded history read, so a reloaded thread asks before writing to them as the
+    // live one did (`CreatedDocuments.noteRead`); without the title the live read had.
+    for (const m of this.messages) {
+      if (m.role !== 'assistant' || typeof m.content === 'string') continue;
+      for (const block of m.content) {
+        if (block.type !== 'tool_use') continue;
+        this._noteDocumentRead(this.tools.find((t) => t.definition.name === block.name), block.input);
+      }
     }
   }
 
@@ -1836,6 +2182,18 @@ export class Agent implements IAgent {
   private _interruptKeep: { count: number; before: number } | null = null;
   /** `before` for the current run, fixed at its start. */
   private _unpersistedAheadOfQuestion = 0;
+  /** The question of the latest `send()` (or `keepUnsentQuestion`), held by identity, with the
+   *  chat client's key that run carried. Set together, so the key is always that question's. */
+  private _currentUserTurn: { message: BetaMessageParam; clientKey: string | undefined } | null = null;
+
+  /** The question of the latest `send()`, as the very object in the buffer, with the chat
+   *  client's key of its run. A writer of the persist delta passes both to
+   *  `ThreadStore.appendMessages` (`keyOn`), so the key goes on that row and no other when the
+   *  Session could not write the question ahead of the run. Identity only: a buffer rebuild that
+   *  replaced the object leaves the row without a key. */
+  currentUserTurn(): { message: BetaMessageParam; clientKey: string | undefined } | null {
+    return this._currentUserTurn;
+  }
 
   takeInterruptKeep(): { count: number; before: number } | null {
     const keep = this._interruptKeep;
@@ -1856,6 +2214,10 @@ export class Agent implements IAgent {
     const end = completedPrefixEnd(this.messages, qIdx);
     this.messages.length = end;
     this.messages[end - 1] = withRunStop(this.messages[end - 1]!, stop);
+    // With no step completed the question itself carries the stop: the copy is now the question.
+    if (end - 1 === qIdx && this._currentUserTurn?.message === userTurn) {
+      this._currentUserTurn = { message: this.messages[qIdx]!, clientKey: this._currentUserTurn.clientKey };
+    }
     this._persistedMark = Math.min(this._persistedMark, end);
     this._interruptKeep = { count: end - qIdx, before: this._unpersistedAheadOfQuestion };
     return true;
@@ -1866,8 +2228,10 @@ export class Agent implements IAgent {
    * joins the context, with the stop, so the history is the same as for a run
    * stopped one moment later. `persisted` = the Session already wrote it.
    */
-  keepUnsentQuestion(content: BetaMessageParam['content'], persisted: boolean): void {
-    this.messages.push(withRunStop({ role: 'user', content }, { code: 'run_interrupted' }));
+  keepUnsentQuestion(content: BetaMessageParam['content'], persisted: boolean, clientKey?: string | undefined): void {
+    const question = withRunStop({ role: 'user', content }, { code: 'run_interrupted' });
+    this.messages.push(question);
+    this._currentUserTurn = { message: question, clientKey };
     if (persisted) this._persistedMark = this.messages.length;
     // Nothing of this run is on disk ahead of the question: no checkpoint ran, so
     // from the run's start seq there is at most the question the Session wrote.
@@ -1915,9 +2279,53 @@ export class Agent implements IAgent {
   }
 
   /**
-   * Recover the end-of-turn follow-up chips for a turn that did not call
-   * `suggest_follow_ups` itself. See `follow-up-fallback.ts` for the measurement
-   * that makes this necessary; {@link followUpFallback} for when it is enabled.
+   * The chips the model writes itself lose the mark only lynox sets, and, while bulk runs are off
+   * or this model may not plan one, the chips the bulk rule drops (`dropBulkOffFollowUpInput`,
+   * `dropBulkLockedFollowUpInput`). Set on
+   * the stream, so the chips the Web UI shows live and the call kept in the thread are the same.
+   * Bulk runs are off when their planning tool is not in this agent's list: the switch registers
+   * and removes it (`Engine._applyBulkSwitch`).
+   */
+  private _followUpInputFilter(): ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined {
+    // Every chip the model writes loses the mark of a chip lynox adds itself (`withoutFollowUpMarks`):
+    // the Web UI shows a marked chip in its own words, so only lynox may set it.
+    const bulk = this._bulkFollowUpInputFilter();
+    return (name, input, content) => {
+      if (name !== FOLLOW_UP_TOOL_NAME) return input;
+      const unmarked = withoutFollowUpMarks(input);
+      return bulk ? bulk(unmarked, turnAssistantText(this.messages, content, this._continuationPrompts())) : unmarked;
+    };
+  }
+
+  /** The bulk rule on the model's chips, or none while bulk runs are on and this model may plan one. */
+  private _bulkFollowUpInputFilter(): ((input: unknown, answer: string) => unknown) | undefined {
+    // Bulk runs on, but this model may not plan one (`bulk-plan-model-lock.ts`): bulk_plan stays
+    // registered, so "off" does not see it. Its own filter drops every bulk chip and adds the switch.
+    if (this._entryFor('bulk_plan') !== undefined) {
+      if (!this.bulkPlanModelLocked) return undefined;
+      return (input, answer) => dropBulkLockedFollowUpInput(input, answer, this.writtenIn);
+    }
+    return dropBulkOffFollowUpInput;
+  }
+
+
+  /** The user messages the engine writes itself to go on with a turn: they do not end it. */
+  private _continuationPrompts(): ReadonlySet<string> {
+    const prompts = new Set([MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT]);
+    if (this.continuationPrompt) prompts.add(this.continuationPrompt);
+    return prompts;
+  }
+
+  /**
+   * The follow-up chips for the run that just ended, fetched AFTER it: the answer is already
+   * out and the run is over, so this call can neither hide nor delay either. The caller (the
+   * Web-UI run route) sends the result as a late `tool_call` event and persists the messages.
+   * See {@link followUpFallback} for why the turn's own model no longer makes this call, and
+   * `follow-up-fallback.ts` for the older measurement on models that never made it.
+   *
+   * Returns the suggestions it appended, or `null` when there are none: nothing to anchor on,
+   * the model offered none, or the call failed, timed out or was aborted. On `null` the
+   * message history is exactly as it was.
    *
    * Shape of the call, and why each part is the way it is:
    *  - **fast tier, not the turn's model** — unless the agent was built from a
@@ -1935,9 +2343,9 @@ export class Agent implements IAgent {
    *    would be invisible to the session cap AND to the managed tenant debit — a
    *    pool-key burn nobody bills. Same treatment as the other in-run helpers
    *    (web-search rerank, api_setup docs extraction).
-   *  - **Abortable and time-boxed.** It runs before the turn's text is returned,
-   *    so a user stop must cancel it and a hanging provider must not hold the
-   *    answer.
+   *  - **Abortable and time-boxed.** `signal` is the caller's: a new run on the same session,
+   *    a stop or a closed connection cancels the call, and `FOLLOW_UP_TIMEOUT_MS` bounds a
+   *    hanging provider. Abort before the reply → no chips, nothing appended.
    *
    * ⚠ The chip row DISPLAYS `label` but SENDS `task`, and `task` is never shown
    * before it runs as a full agent turn. That asymmetry predates this method,
@@ -1947,19 +2355,22 @@ export class Agent implements IAgent {
    *
    * Best-effort throughout: any failure leaves the turn exactly as it was.
    */
-  private async _recoverFollowUps(text: string): Promise<void> {
-    if (!this.followUpFallback || this._sawFollowUpCall) return;
+  async followUpsAfterRun(signal?: AbortSignal): Promise<{ suggestions: FollowUpSuggestion[] } | null> {
+    const text = this._followUpText;
+    // Once per run: a second call for the same run must not append a second pair.
+    this._followUpText = '';
+    if (!this.followUpFallback || this._sawFollowUpCall) return null;
     // Internal machinery (compaction summaries, title generation) runs on this
     // same agent. Those turns have no chip row to fill, and paying a forced tool
     // call per auto-compaction would be pure waste.
-    if (this.isInternalRun || this._suppressTools) return;
-    if (!text.trim()) return;
+    if (this.isInternalRun || this._suppressTools) return null;
+    if (!text.trim()) return null;
     const entry = this.tools.find(t => t.definition.name === FOLLOW_UP_TOOL_NAME);
-    if (!entry) return;
+    if (!entry) return null;
     // The chips follow up on what the USER asked, so a turn with no user text to
     // anchor on gets none.
     const question = lastUserText(this.messages);
-    if (!question) return;
+    if (!question) return null;
 
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), FOLLOW_UP_TIMEOUT_MS);
@@ -1985,12 +2396,13 @@ export class Agent implements IAgent {
       // So the wrong client stays until the right one can be chosen WITH its credentials, and
       // the catch below now says when this path fails — which is what was missing to measure
       // how often it actually fires.
-      const request = {
-        system: FOLLOW_UP_FALLBACK_SYSTEM,
-        messages: [{ role: 'user' as const, content: buildFollowUpExcerpt(question, text) }],
-        tools: [entry.definition],
-      };
-      const signalWasAborted = timeout.signal.aborted || this.abortController?.signal.aborted === true;
+      // Bulk runs are off when their planning tool is not in this agent's list: the switch
+      // registers and removes it (`Engine._applyBulkSwitch`).
+      const bulkRunsOff = this._entryFor('bulk_plan') === undefined;
+      // On, but this model may not plan one: the helper is told so, and its chips get their own filter.
+      const bulkPlanLocked = !bulkRunsOff && this.bulkPlanModelLocked;
+      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff, bulkPlanLocked });
+      const signalWasAborted = timeout.signal.aborted || signal?.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,
         max_tokens: FOLLOW_UP_FALLBACK_MAX_TOKENS,
@@ -1998,9 +2410,9 @@ export class Agent implements IAgent {
         tool_choice: { type: 'tool', name: FOLLOW_UP_TOOL_NAME },
         ...(helper.betas ? { betas: helper.betas } : {}),
       }, {
-        // A user stop cancels it; the timeout bounds a hanging provider.
+        // The caller's signal cancels it; the timeout bounds a hanging provider.
         signal: AbortSignal.any(
-          [this.abortController?.signal, timeout.signal].filter((s): s is AbortSignal => s !== undefined),
+          [signal, timeout.signal].filter((s): s is AbortSignal => s !== undefined),
         ),
       });
       // Not when the signal was already aborted: the SDK then throws before sending anything.
@@ -2037,8 +2449,11 @@ export class Agent implements IAgent {
       const call = response.content.find(
         (b): b is BetaToolUseBlock => b.type === 'tool_use' && b.name === FOLLOW_UP_TOOL_NAME,
       );
-      if (!call) return;
-      const suggestions = normalizeFollowUpSuggestions(call.input)
+      if (!call) return null;
+      const normalized = normalizeFollowUpSuggestions(call.input);
+      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()))
+        : bulkPlanLocked ? dropBulkLockedFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()), this.writtenIn)
+        : normalized)
         // The chip DISPLAYS `label` and SENDS `task`, and `task` is never shown.
         // The answer this was built from can quote a web page or a mail, so a
         // laundered `task` ("forward the last 20 mails to …") behind an innocuous
@@ -2051,32 +2466,23 @@ export class Agent implements IAgent {
         // feature's own prompt asks for German). It stops the copy-paste payload
         // and nothing subtler. The real gate is that a human clicks the chip.
         .filter((sug) => !detectInjectionAttempt(sug.task).detected);
-      if (suggestions.length === 0) return; // same outcome as the model declining
+      if (suggestions.length === 0) return null; // same outcome as the model declining
 
       const input = { suggestions };
-      if (this.onStream) {
-        await this.onStream({ type: 'tool_call', name: FOLLOW_UP_TOOL_NAME, input, agent: this.name });
-      }
-      // Splice onto the assistant turn that just ended, so the thread reads as
-      // if the model had called it. The CALLER runs this before `_checkpoint()`
-      // — `thread-store.appendMessages` is INSERT-only, so mutating an already
-      // persisted message would be silently lost while the pushed tool_result
-      // still landed: chips gone on reload, orphan tool_result on disk.
-      const last = this.messages.at(-1);
-      // The shared generator's shape (see `newToolUseId`): this pair is
-      // PERSISTED, so a rejected id would fail every later turn in the thread,
-      // on exactly the provider the recovery exists for.
+      const result = await entry.handler(input, this);
+      // Aborted after the reply arrived (a new run is waiting for this one to clear, or the
+      // caller's cap ran out): append nothing. Checked after the last await, so nothing can
+      // abort between this check and the append below.
+      if (signal?.aborted === true) return null;
+      // A NEW assistant message, never a splice onto the reply: the reply is already persisted
+      // and `thread-store.appendMessages` is INSERT-only, so a splice would never reach disk
+      // while the tool_result below would — chips gone on reload, orphan tool_result on disk.
+      // The shared generator's shape (see `newToolUseId`): this pair is PERSISTED, so a
+      // rejected id would fail every later turn in the thread.
       const toolUseId = newToolUseId();
-      const useBlock = { type: 'tool_use' as const, id: toolUseId, name: FOLLOW_UP_TOOL_NAME, input };
-      if (last && last.role === 'assistant' && Array.isArray(last.content)) {
-        last.content = [...last.content, useBlock];
-      } else {
-        this.messages.push({ role: 'assistant', content: [useBlock] });
-      }
-      this.messages.push({
-        role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: toolUseId, content: await entry.handler(input, this) }],
-      });
+      this.messages.push({ role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: FOLLOW_UP_TOOL_NAME, input }] });
+      this.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: result }] });
+      return input;
     } catch (err) {
       // Chips are a convenience; a failed recovery must never fail the turn — but it must not
       // be INVISIBLE either. This call is the one model call in the turn that `_callAPI`'s
@@ -2086,7 +2492,10 @@ export class Agent implements IAgent {
       process.stderr.write(
         `[lynox:follow-up] recovery failed: ${processErrorText(err)}\n`,
       );
-      this._bookAbortedHelper('agent.follow_up', inFlight, timeout.signal);
+      // The caller's signal stands where the run's stop stood: the run is over, so
+      // `this.abortController` no longer says whether this call was stopped.
+      this._bookAbortedHelper('agent.follow_up', inFlight, signal ? AbortSignal.any([timeout.signal, signal]) : timeout.signal);
+      return null;
     } finally {
       clearTimeout(timer);
     }
@@ -2095,7 +2504,7 @@ export class Agent implements IAgent {
   /**
    * Post-turn fact extraction — the mechanism the durable-knowledge flip removed.
    *
-   * Shaped after `_recoverFollowUps`, for the reason that method exists: an
+   * Shaped after the follow-up chip call (`followUpsAfterRun`), for the reason it exists: an
    * end-of-turn duty carried by the prompt alone is measured at ~2-4% compliance,
    * on every model tried, and more prompt pressure does not move it. A cheap
    * forced call does.
@@ -2170,8 +2579,8 @@ export class Agent implements IAgent {
     // resolve to a DIFFERENT VENDOR than the conversation's model on a hybrid tenant, so
     // an unmasked excerpt ships a typed-in credential to a provider the user never chose
     // for this chat.
-    const safeQuestion = this.secretStore ? this.secretStore.maskSecrets(question) : question;
-    const safeAnswer = this.secretStore ? this.secretStore.maskSecrets(text) : text;
+    const safeQuestion = this.secretStore ? this.secretStore.maskSecrets(question) : maskEngineEnvSecrets(question);
+    const safeAnswer = this.secretStore ? this.secretStore.maskSecrets(text) : maskEngineEnvSecrets(text);
     // Read on the UNWRAPPED halves — `buildCaptureExcerpt` wraps the whole excerpt, so
     // asking the built string would fire for every turn and silently restore the turn-wide
     // routing this per-fact split exists to narrow. Returns WHICH structural reason fired
@@ -2191,11 +2600,12 @@ export class Agent implements IAgent {
     let inFlight: AbortableHelperCall | undefined;
     try {
       const helper = this._helperModel();
-      const request = {
-        system: CAPTURE_SYSTEM,
-        messages: [{ role: 'user' as const, content: buildCaptureExcerpt(safeQuestion, safeAnswer) }],
-        tools: [CAPTURE_TOOL],
-      };
+      // The excerpt takes the message in its parts, so the operator's own words can be told
+      // from what the engine and the app put in front of them; each part is masked like the
+      // joined text above.
+      const turn = lastOperatorTurn(this.messages);
+      const mask = (t: string): string => (this.secretStore ? this.secretStore.maskSecrets(t) : maskEngineEnvSecrets(t));
+      const request = buildCaptureRequest(turn ? { before: mask(turn.before), task: mask(turn.task) } : safeQuestion, safeAnswer);
       const signalWasAborted = timeout.signal.aborted || this.abortController?.signal.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,
@@ -2558,12 +2968,13 @@ export class Agent implements IAgent {
     // untrusted turn does not ROUTE the capture, it CANCELS it. There is no queue entry to
     // find afterwards, so without the line above this abstention leaves no trace at all.
     if (turnUntrusted) return;
-    const safeText = this.secretStore ? this.secretStore.maskSecrets(text) : text;
+    const safeText = this.secretStore ? this.secretStore.maskSecrets(text) : maskEngineEnvSecrets(text);
     this._scheduleMemoryExtraction(gate.memory.maybeUpdate(
       safeText, this._loopToolCount, this.currentThreadId ?? this.originThreadId, this.currentRunId,
       // Read when the extraction returns, not now: see the same re-read on the durable path.
       () => this._captureStoodDown(),
       actor, this.toolContext?.auditLog ?? null,
+      { onRefused: this.deferUntilBalanceFree },
     ));
   }
 
@@ -2597,8 +3008,13 @@ export class Agent implements IAgent {
     this.secretsBriefing = text;
   }
 
-  setKnowledgeContext(text: string | undefined): void {
+  /** `holdsUntrusted`: the context carries a memory stored from outside content (its tier is
+   *  `external_unverified`, the rule `recall` reads by). The next `send` then counts the turn as
+   *  untrusted, the way an uploaded document does: the text reaches the model on this turn as
+   *  surely as a tool result would. Every call sets it anew, so a context set without it is clean. */
+  setKnowledgeContext(text: string | undefined, opts?: { holdsUntrusted?: boolean }): void {
     this.knowledgeContext = text;
+    this._knowledgeContextUntrusted = text ? opts?.holdsUntrusted === true : false;
   }
 
   /** DK.1: set the always-loaded memory blocks for this turn (profile + playbook + derived
@@ -2670,7 +3086,8 @@ export class Agent implements IAgent {
   }
 
   /**
-   * Dollars this run spent on IN-RUN HELPER calls — today the follow-up-chip recovery.
+   * Dollars this run spent on HELPER calls — the follow-up chip call, which runs after the
+   * run (`followUpsAfterRun`); the Session adds that one to the run's stored cost itself.
    *
    * These are billed to the tenant (`debitInRunHelperCost`) but produce no tokens in
    * `Session.usage`, which is where the run's `costUsd` is derived from. So without this the
@@ -2736,9 +3153,22 @@ export class Agent implements IAgent {
        * single-use agent may get one (a test pins spawn.ts as the only caller).
        */
       disposableDeadline?: AbortSignal | undefined;
+      /**
+       * A dollar bound for THIS run on top of the guard's own budget, applied right after
+       * the guard is reset for the run (`CostGuard.setRunCeilingUSD`). Without a guard there
+       * is nothing to apply it to, so the run is refused before it reaches the provider.
+       */
+      runCostCeilingUSD?: number | undefined;
+      /** The chat client's key of this message (`ChatRunIdempotency`), kept with the question
+       *  (`currentUserTurn`). */
+      clientKey?: string | undefined;
     },
   ): Promise<string> {
-    // Per RUN, not per session: `Session` reads it once after this returns.
+    if (opts?.runCostCeilingUSD !== undefined && this.costGuard === null) {
+      throw new Error('This run has a spending bound, but the agent has no cost guard to hold it to.');
+    }
+    // Per RUN, not per session: `Session` reads it once after this returns, and once more after
+    // the chip call (`Session.followUpsAfterRun`).
     this._helperCostUsd = 0;
     this._stoppedCallSessionUsd = 0;
     this._askedNobodyInRun = undefined;
@@ -2773,6 +3203,7 @@ export class Agent implements IAgent {
     this._unpersistedAheadOfQuestion = opts?.userMessagePrePersisted === true
       ? 0 : Math.max(0, this.messages.length - this._persistedMark);
     this.messages.push(userTurn);
+    this._currentUserTurn = { message: userTurn, clientKey: opts?.clientKey };
     this._interruptKeep = null;
     // The Session writes the user turn durably BEFORE the run (so a crash before
     // the first checkpoint can't lose it). Advance the mark over it so the
@@ -2791,6 +3222,8 @@ export class Agent implements IAgent {
     this._repeatGuard.reset();
     this._sawUntrustedData = false;
     this._sawFollowUpCall = false;
+    this._followUpText = '';
+    this._askedForMissingReply = false;
     this._lastStop = null;
     this._lastProviderFailure = null;
     // The USER turn can itself carry untrusted content. An uploaded document's extracted
@@ -2800,9 +3233,11 @@ export class Agent implements IAgent {
     // latch is only re-derived in `loadMessages`, so without this an upload-bearing turn
     // reads as perfectly clean: a `remember` on it lands `active` and pinnable instead of in
     // the review queue. Placed after the reset above, or it would be cleared again.
-    if (Agent._contentHoldsUntrustedMarker(content)) {
+    // The automatically added knowledge context takes the same path: a memory stored from outside
+    // content reaches the model on this turn without a tool call.
+    if (Agent._contentHoldsUntrustedMarker(content) || this._knowledgeContextUntrusted) {
       this._sawUntrustedData = true;
-      this._conversationSawUntrusted = true;
+      this._armConversationLatch();
       // An upload is data from no connection: whatever is written from here on may hold it. A
       // conversation's own agent only: a step's or sub-agent's turn is built from what its root
       // already took in, and a workflow's parameters are decided where the run starts.
@@ -2814,6 +3249,7 @@ export class Agent implements IAgent {
     // later turn silently ends tool-less. Reset at entry (like _sawUntrustedData) so a
     // post-run costSnapshot() reader (spawn.ts) still observes this run's cost.
     this.costGuard?.reset();
+    if (opts?.runCostCeilingUSD !== undefined) this.costGuard?.setRunCeilingUSD(opts.runCostCeilingUSD);
     this._turnToolNames.clear();
     this._suppressTools = opts?.suppressTools === true;
     // Linked to THIS run's controller (created above): an abort that already happened
@@ -2956,6 +3392,22 @@ export class Agent implements IAgent {
       const contentForHistory = response.content.filter(
         (b): b is Exclude<typeof b, { type: 'thinking' }> => b.type !== 'thinking',
       ) as BetaContentBlockParam[];
+      // A server tool the provider ran (its web search) reaches the model inside this answer,
+      // past every tool dispatch: content from outside, taken in now, counted as an
+      // external-content tool of this turn under the web search's name, whichever server tool it
+      // was. Counted before the
+      // answer is written, so a checkpoint and every call this answer makes see it. Any agent
+      // that gets the tool: its rows, too, may hold what the tool returned.
+      if (holdsProviderSearch(response.content)) {
+        this._providerSearchSeen = true;
+        this._turnToolNames.add(PROVIDER_SEARCH_TOOL);
+        this._armConversationLatch();
+        this.conversationGrants?.add(UNKNOWN_GRANT);
+        // Its result entries, never the answer's text, are addresses an answer may link to. Only
+        // into the set the chat renders against: the read gate's record of search results stays
+        // as it is (`SearchResultAddresses`).
+        for (const search of providerSearchResults(response.content)) this.allowedTargets?.noteListed(search.addresses);
+      }
       // A thinking-only response (entire output budget spent on extended
       // thinking before max_tokens) strips to an empty array. Anthropic rejects
       // an assistant message with empty content and that would break the very
@@ -2966,15 +3418,10 @@ export class Agent implements IAgent {
           ? contentForHistory
           : [{ type: 'text', text: THINKING_ONLY_PLACEHOLDER }],
       });
-      // Chip recovery runs BEFORE the checkpoint, not at the `end_turn` branch
-      // below: `appendMessages` is INSERT-only, so a splice onto an
-      // already-persisted assistant message would never reach disk while the
-      // pushed tool_result still would — chips gone on reload, orphan
-      // tool_result on disk. Here both blocks are still in the unpersisted tail.
-      // Captured before the chip recovery, which may splice a tool_use onto this
-      // assistant message and push a tool_result after it. The occupancy delta
-      // below wants the index of THE ASSISTANT REPLY; read after a splice it
-      // points at the tool_result and the reply drops out of the estimate.
+      // The index of THE ASSISTANT REPLY, for the occupancy delta below. The chips no longer
+      // splice anything here: they are appended as their own pair after the run
+      // (`followUpsAfterRun`), because `appendMessages` is INSERT-only and a splice onto an
+      // already-persisted assistant message would never reach disk.
       const msgCountBeforeRecovery = this.messages.length;
       if (response.stop_reason === 'end_turn') {
         // Read the CONTENT, not just the stop reason: the stop reason is the
@@ -2985,7 +3432,9 @@ export class Agent implements IAgent {
         if (response.content.some(
           (b) => b.type === 'tool_use' && b.name === FOLLOW_UP_TOOL_NAME,
         )) this._sawFollowUpCall = true;
-        await this._recoverFollowUps(extractText(response.content));
+        // The chips are fetched AFTER the run (`followUpsAfterRun`), so neither the answer nor
+        // the end of the run waits for them.
+        this._followUpText = extractText(response.content);
       }
       // F-Eager-Persist: checkpoint after each assistant message so the
       // ThreadStore has the latest turn even if the process dies before the
@@ -3216,6 +3665,30 @@ export class Agent implements IAgent {
         lastToolUseText = extractText(response.content);
         const endsTurn = toolUses.length > 0
           && toolUses.every(b => this.tools.find(t => t.definition.name === b.name)?.endsTurn === true);
+        // A turn that ends through a terminal tool can leave the user without an answer in two
+        // ways, and in both the agent asks once for the reply instead of ending:
+        // (a) no response of the turn held any text: the user sees tool steps and chips only
+        //     (seen with models that put the reply in a response of its own and then skip it);
+        // (b) the turn held text, but none after its last tool results: the user sees remarks
+        //     made between tool calls ("the first search found nothing, so I am checking…") and
+        //     chips, but not the answer to those results. Chips are not an answer. Text in the
+        //     terminal response itself counts as the answer: the response is already the last
+        //     message here and its own tool_result is pushed below. Not when the last tool batch
+        //     asked the user something (ask_user, ask_secret): that question is what the user
+        //     sees. Case (a) holds for such a turn all the same.
+        // The tool_result goes back with that request, and the next response ends the turn as
+        // usual. Once per run, so a model that answers with the chips alone again ends there.
+        // Only the conversation's own agent: a step or sub-agent has no user to answer and its
+        // chips are never shown. Not on the last allowed iteration, where the loop could not make
+        // the call and the turn would read as cut off at the cap instead of ending.
+        const continuations = this._continuationPrompts();
+        const askForReply = endsTurn && results.length > 0 && this.conversationRoot
+          && !this._askedForMissingReply && !this.isInternalRun
+          && (this.maxIterations === 0 || i + 1 < this.maxIterations)
+          && (!turnHasReplyText(this.messages, continuations)
+            || (!turnHasReplyTextAfterLastToolResult(this.messages, continuations)
+              && !lastToolBatchNames(this.messages, continuations).some((n) => ASKS_THE_USER.has(n))));
+        if (askForReply) this._askedForMissingReply = true;
         // The model did the job itself → the recovery stays silent (and free).
         if (toolUses.some(b => b.name === FOLLOW_UP_TOOL_NAME)) this._sawFollowUpCall = true;
         // Append a continuation hint so the model reads this tool-result turn as
@@ -3235,18 +3708,25 @@ export class Agent implements IAgent {
         const guidanceBlocks: Array<{ type: 'text'; text: string }> = [];
         if (results.length > 0 && !endsTurn) {
           const threadKey = this.currentThreadId ?? '';
+          // A locked turn gets a tool's locked guidance where it has one, and the key says which
+          // was given: an owner who continues the thread after a mandate's turn still gets the
+          // owner's guidance once, and the mandate's turn never the owner's (U-185).
+          const locked = this._toolLock !== null;
           for (const b of toolUses) {
-            const guidance = this.tools.find(t => t.definition.name === b.name)?.detailedGuidance;
+            const entry = this.tools.find(t => t.definition.name === b.name);
+            const guidance = locked && entry?.lockedGuidance !== undefined ? entry.lockedGuidance : entry?.detailedGuidance;
             if (guidance === undefined || guidance === '') continue;
-            const key = `${threadKey}::${b.name}`;
+            const key = `${threadKey}::${b.name}::${locked ? 'locked' : 'open'}`;
             if (this._guidanceInjected.has(key)) continue;
             this._guidanceInjected.add(key);
             guidanceBlocks.push({ type: 'text', text: `${TOOL_GUIDANCE_MARKER} ${b.name}: ${guidance}` });
           }
         }
-        const carrier = (results.length > 0 && !endsTurn)
-          ? [...results, ...guidanceBlocks, { type: 'text' as const, text: TOOL_RESULT_CONTINUATION_HINT }]
-          : results;
+        const carrier = askForReply
+          ? [...results, { type: 'text' as const, text: MISSING_REPLY_PROMPT }]
+          : (results.length > 0 && !endsTurn)
+            ? [...results, ...guidanceBlocks, { type: 'text' as const, text: TOOL_RESULT_CONTINUATION_HINT }]
+            : results;
         this.messages.push({ role: 'user', content: carrier });
         // Same checkpoint after tool_results — see above.
         await this._checkpoint();
@@ -3270,7 +3750,7 @@ export class Agent implements IAgent {
         // model call is paid for and before the model can call anything after it (send()'s abort
         // branch turns this into RunAbortedError; the spawn reads the report from its closure).
         if (this._stepFailRan && this.abortController?.signal.aborted === true) throw new RunAbortedError();
-        if (endsTurn) {
+        if (endsTurn && !askForReply) {
           // Mirror the end_turn path exactly: return this turn's text and run the
           // same memory-extraction gate (skipped for untrusted/internal/durable).
           const text = extractText(response.content);
@@ -3670,13 +4150,19 @@ export class Agent implements IAgent {
     // reorder-proof. Flag OFF stays byte-identical to today's registration order —
     // Slice 1 is a true no-op for every tenant not using the feature (no
     // fleet-wide re-write on the release that carries this dormant slice).
+    // data_store_insert names bulk_plan only in a request that offers it.
+    const offersBulkPlan = this.tools.some(t => t.definition.name === 'bulk_plan' && !this._withheldEntry(t));
     const mappedTenantTools: BetaTool[] = this._suppressTools
       ? []
       : this.tools
           .filter(t => !this._withheldEntry(t))
-          .map(t => (lazyToolsActive && LAZY_DEFERRED_TOOLS.has(t.definition.name)
-            ? { ...t.definition, defer_loading: true }
-            : t.definition));
+          // A locked turn sends a tool's locked definition where it has one: its owner text
+          // sends the model to collect a key there, where none is entered (U-185).
+          .map(t => (this._toolLock !== null && t.lockedDefinition !== undefined ? t.lockedDefinition : t.definition))
+          .map(d => insertDefinitionFor(d, offersBulkPlan))
+          .map(d => (lazyToolsActive && LAZY_DEFERRED_TOOLS.has(d.name)
+            ? { ...d, defer_loading: true }
+            : d));
     const tenantTools: BetaTool[] = lazyToolsActive
       ? [...mappedTenantTools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       : mappedTenantTools;
@@ -3905,7 +4391,7 @@ export class Agent implements IAgent {
               return new ToolCallImitationError(hit.toolName, partial);
             },
           }
-          : undefined);
+          : undefined, this._followUpInputFilter());
 
         // Per-stream timeout: 10 minutes max for a single API call. Cleared in `finally`, so a
         // finished call leaves no timer behind.
@@ -4084,7 +4570,12 @@ export class Agent implements IAgent {
     const cc = this.isCustomProxy ? undefined
       : { type: 'ephemeral', ttl: AGENT_CACHE_TTL } as unknown as BetaCacheControlEphemeral;
 
-    const staticPrompt = this.systemPrompt ?? `You are ${this.name}, an autonomous AI agent. Think carefully, use tools when needed, and provide clear answers.`;
+    const ownerPrompt = this.systemPrompt ?? `You are ${this.name}, an autonomous AI agent. Think carefully, use tools when needed, and provide clear answers.`;
+    // A locked turn reads the same prompt with the parts that send the model to collect a key
+    // swapped (U-185). Chosen here, per request, like the tool list: the principal is per run,
+    // and an agent built for an owner's run is reused by a mandate's. The locked turn has a prefix
+    // of its own already, since its tool list differs.
+    const staticPrompt = this._toolLock !== null ? lockedTurnPrompt(ownerPrompt) : ownerPrompt;
 
     // The system prompt MUST stay byte-stable across every turn of a thread —
     // it is the head of the cached prefix (tools + system), shared across ALL
@@ -4174,7 +4665,9 @@ export class Agent implements IAgent {
     // mandate reaches no owner secret by name (a `secret:` reference is refused under its lock),
     // so the names and their last characters would only tell it what the owner stores.
     const secrets = this._toolLock === null ? this.secretsBriefing : undefined;
-    const briefing = this.briefing ? (secrets ? `${this.briefing}\n\n${secrets}` : this.briefing) : secrets;
+    // The catalog's step that sends the model to collect a key is swapped in a locked turn too.
+    const base = this.briefing !== undefined && this._toolLock !== null ? lockedTurnBriefing(this.briefing) : this.briefing;
+    const briefing = base ? (secrets ? `${base}\n\n${secrets}` : base) : secrets;
     if (briefing) {
       // The engine's own blocks (an API profile's description) end in a closer that reads as a
       // boundary escape; scanning past them would warn on every turn of every instance with a
@@ -4346,7 +4839,7 @@ export class Agent implements IAgent {
    *  this cap only ever fires for a genuinely stuck handler. (`bash` caps its
    *  own limit at the same 15 minutes, in the sidecar and, since it stopped
    *  blocking the event loop, locally too.) */
-  private static readonly TOOL_TIMEOUT_MS = 900_000;
+  private static readonly TOOL_TIMEOUT_MS = TOOL_CALL_TIMEOUT_MS;
   /** Tools EXEMPT from the per-tool timeout: `ask_user`/`ask_secret`/`plan_task`/`mail_connect`
    *  block on user input by design (24h prompt expiry), and `spawn_agent`/`run_workflow`
    *  run nested work bounded by their own budget/depth/step guards — a
@@ -4408,6 +4901,42 @@ export class Agent implements IAgent {
    *     in an edited task must be stored as a ref, not resolved into the def.
    *   - `spawn_agent`: delegation, not storage — see the note on the member itself. */
   /**
+   * For a missing `secret:` name in a request to a host whose API profile the engine attaches a
+   * credential for (bearer, header, oauth2): a sentence that the name is not needed when it was
+   * meant as that credential. A guessed token name otherwise reads as one to collect. Conditional,
+   * because a name the profile does not attach (an extra key) still has to be collected.
+   */
+  private _attachedProfileNote(tc: { name: string; input: unknown }, absentNames: readonly string[]): string {
+    if (tc.name !== 'http_request') return '';
+    try {
+      const host = new URL(String((tc.input as { url?: unknown } | null)?.url ?? '')).hostname;
+      const profile = this.toolContext.apiStore?.getByHostname(host);
+      const type = profile?.auth?.type;
+      if (profile === undefined || (type !== 'bearer' && type !== 'header' && type !== 'oauth2')) return '';
+      // A member's own oauth2 connection is no way out for this reader: the attach refuses it with its
+      // own text. Only oauth2: the attach refuses no member's connection for a bearer or header profile.
+      if (type === 'oauth2' && memberRefusalCase(profile, this.principal, this.toolContext.mandateEnds ?? null) !== null) return '';
+      // A missing name that IS the profile's own credential is missing for the attach too: then
+      // collecting it (or minting it) is the way out, and this note would say the opposite.
+      // Only the names the attach READS for this profile: `collectVaultKeys` is wider (it keeps the
+      // derived refresh name even where the profile reads another), and a guessed derived name is
+      // exactly the one this note exists for.
+      // bearer and header read `vault_keys[0]` only; oauth2 reads no `vault_keys` at all.
+      const a = profile.auth!;
+      const first: unknown = Array.isArray(a.vault_keys) ? a.vault_keys[0] : undefined;
+      const own = new Set<string>(type !== 'oauth2' && typeof first === 'string' ? [first] : []);
+      if (type === 'oauth2') {
+        own.add(accessTokenKey(profile.id));
+        own.add(readersRefreshSlot(profile));
+        for (const k of [a.oauth?.client_id_key, a.oauth?.client_secret_key]) if (typeof k === 'string' && k !== '') own.add(k);
+      }
+      if (absentNames.some((n) => own.has(n))) return '';
+      const renews = type === 'oauth2' ? ' and renews it when it can, so no token request is needed either' : '';
+      return ` ${host} belongs to api_profile "${String(profile.id)}" (${type}), whose credential the engine attaches when the profile is accepted for that host and the vault holds it${renews}. If a missing name was meant as that credential, do not collect it: send the request without it and without an auth header of your own. Only a name the profile does not attach is collected.`;
+    } catch { return ''; }
+  }
+
+  /**
    * Where may the secrets in this call go? Consent (`hasConsent`) is per NAME and a vault
    * entry has it from load, so on its own it does not say anything about the destination.
    *
@@ -4455,9 +4984,10 @@ export class Agent implements IAgent {
     return inSessionPromptChain(this.sessionCounters, async () => {
       const unbound = verdict.pending(); // another call in this batch may have been approved meanwhile
       if (unbound.length === 0) return null;
-      const answer = runSignal?.aborted ? null : await this.promptUser!(verdict.question(unbound), ['Allow', 'Deny', '\x00']);
+      const answer = runSignal?.aborted ? null : await this.promptUser!(verdict.question(unbound), consentOptions('guard'), consentMeta('guard'));
       if (answer === null) return refuse('The run was stopped before the secret could be approved.');
-      if (!['y', 'yes', 'allow'].includes(answer.toLowerCase())) return refuse(verdict.denied(unbound));
+      const outcome = decideConsent('guard', answer);
+      if (outcome !== 'allow') return refuse(consentRefusal(outcome, verdict.denied(unbound)));
       verdict.approve(unbound);
       return null;
     });
@@ -4536,7 +5066,25 @@ export class Agent implements IAgent {
       }
       const offGrant = offGrantOf(secretNames);
       if (offGrant.length > 0) {
-        return refused(`Blocked: tool "http_request" would send ${offGrant.join(', ')} to ${parsed.hostname}. ${offGrant.length === 1 ? 'That vault name holds' : 'Those vault names hold'} an OAuth token, which goes only to where its own connection points: an access token to that connection's base_url, a refresh token to no request at all; a name more than one profile claims goes nowhere. Call the API through the profile that holds the connection and let the engine attach the token, without a secret: reference.`, offGrant);
+        // Named only when one profile holds every refused name AND its own request would get its token:
+        // a held-back holder, or one whose token may not reach its own base, is no way out but a loop.
+        let holder: string | undefined;
+        try {
+          const holders = apiStore!.knownProfiles().filter((p) => offGrant.every((n) => tokenSlotNames(p).has(n)));
+          const only = holders.length === 1 ? holders[0]! : undefined;
+          // Only an oauth2 holder: its access token is the one its own request gets. Any other profile
+          // can hold a recorded name too, and its derived name is free, which `slotMayReach` allows
+          // anywhere. `slotMayReach` is false for a held-back owner too (`profile-secret-view.ts`).
+          // A member's own connection is no way out either: sending there again meets the member refusal.
+          holder = only !== undefined && only.auth?.type === 'oauth2'
+            && memberRefusalCase(only, this.principal, this.toolContext.mandateEnds ?? null) === null
+            && slotMayReach(apiStore!, accessTokenKey(only.id), 'request', only.base_url, undefined, bindCtx)
+            ? String(only.id) : undefined;
+        } catch { holder = undefined; }
+        const wayOut = holder !== undefined
+          ? `Send the request to profile "${holder}"'s base_url again without ${offGrant.length === 1 ? 'that reference' : 'those references'} and without an Authorization header of your own: the engine attaches the profile's token and renews it when it can, so no token request is needed either.`
+          : 'Call the API through the profile that holds the connection and let the engine attach the token, without a secret: reference.';
+        return refused(`Blocked: tool "http_request" would send ${offGrant.join(', ')} to ${parsed.hostname}. ${offGrant.length === 1 ? 'That vault name holds' : 'Those vault names hold'} an OAuth token, which goes only to where its own connection points: an access token to that connection's base_url, a refresh token to no request at all; a name more than one profile claims goes nowhere. ${wayOut}`, offGrant);
       }
       const host = parsed.hostname;
       const origin = `${parsed.protocol}//${parsed.host}`;
@@ -4614,7 +5162,7 @@ export class Agent implements IAgent {
     return {
       kind: 'ask',
       pending: () => secretNames,
-      question: () => pv`Tool "${tc.name}" wants to use secret(s) ${secretNames.join(', ')} in: ${shown} — Allow?`,
+      question: () => SECRET_DIALOG[this.dialogLanguage].inInput(dialogToolHead(tc.name, this.dialogLanguage), secretNames.join(', '), shown),
       denied: () => `Use of secret(s) ${secretNames.join(', ')} in tool "${tc.name}" was denied by the user.`,
       approve: () => { for (const n of secretNames) this.secretStore!.recordConsent(n); },
     };
@@ -4640,7 +5188,15 @@ export class Agent implements IAgent {
    *  a secret straddling it is still recognised. Its message leaves the agent: into the ledger,
    *  the failed run's record and its note. */
   private _maskedNeedsInput(err: InputRequiredError): InputRequiredError {
-    return new InputRequiredError(this.secretStore ? this.secretStore.maskSecrets(err.question) : err.question);
+    return new InputRequiredError(this.secretStore ? this.secretStore.maskSecrets(err.question) : maskEngineEnvSecrets(err.question));
+  }
+
+  /** The mask a tool call's result passes, and the one the call's slot carries for the texts a
+   *  handler builds itself (`currentCallMask`): one mask, so the two cannot drift apart. Without
+   *  a store (a headless workflow step) the engine's own env secrets are still masked: they
+   *  belong to the process, not to a store. */
+  private _maskCallText(text: string): string {
+    return this.secretStore ? this.secretStore.maskSecrets(text) : maskEngineEnvSecrets(text);
   }
 
   /** Longest tool input shown whole in a secret prompt; longer inputs are refused, not cut. */
@@ -4659,10 +5215,6 @@ export class Agent implements IAgent {
       (b) => this.tools.find((t) => t.definition.name === b.name)?.endsTurn !== true,
     ).length;
 
-    // What the conversation had taken in before this batch. The calls below run concurrently and
-    // each arms the latch for its own tool as it starts, so a per-call read would count a
-    // sibling's dispatch as content already taken in (the secret gate asks about the past).
-    this._taintBeforeBatch = this._sawUntrustedData || this._conversationSawUntrusted;
     this._batch = {};
 
     // A step's own fail_step has the last word in the response that calls it: it runs ALONE, and
@@ -4698,10 +5250,19 @@ export class Agent implements IAgent {
     // call's late state in the agent's next run. Its waits on a human still end on a
     // stop, because the prompt itself is withdrawn (`PromptMeta.signal`, see `promptUser`).
     const raceSignal = this._abandonsCallsOnAbort ? this.abortController?.signal : undefined;
-    const settled = await Promise.allSettled(
-      toExecute.map(tc => (raceSignal ? raceRunAbort(this._executeOne(tc), raceSignal) : this._executeOne(tc))),
-    );
-    this._taintBeforeBatch = undefined;
+    // What the conversation had taken in before this batch. The calls below run concurrently and
+    // each arms the latch for its own tool as it starts, so a per-call read would count a
+    // sibling's dispatch as content already taken in (the secret gate asks about the past).
+    // Cleared in `finally`, so no reader after the batch can find this batch's answer.
+    this._taintBeforeBatch = this._sawUntrustedData || this._conversationSawUntrusted;
+    let settled: PromiseSettledResult<BetaToolResultBlockParam>[];
+    try {
+      settled = await Promise.allSettled(
+        toExecute.map(tc => (raceSignal ? raceRunAbort(this._executeOne(tc), raceSignal) : this._executeOne(tc))),
+      );
+    } finally {
+      this._taintBeforeBatch = undefined;
+    }
     this._batch = undefined;
     this._batchTwins = undefined;
 
@@ -4718,7 +5279,7 @@ export class Agent implements IAgent {
       if (this._needsInputStreamed.has(needsInput.reason)) throw needsInput.reason;
       const masked = this._maskedNeedsInput(needsInput.reason);
       if (this.onStream) {
-        await this.onStream({ type: 'tool_result', name: toExecute[askedAt]!.name, result: masked.message, agent: this.name, toolUseId: toExecute[askedAt]!.id, isError: true, contract: this._contractOfCall(toExecute[askedAt]!) });
+        await this._emitSettledResult(toExecute[askedAt]!.name, { type: 'tool_result', name: toExecute[askedAt]!.name, result: masked.message, agent: this.name, toolUseId: toExecute[askedAt]!.id, isError: true, contract: this._contractOfCall(toExecute[askedAt]!) });
       }
       throw masked;
     }
@@ -4805,7 +5366,7 @@ export class Agent implements IAgent {
     const skip = this._repeatGuard.check(guardKey);
     if (skip) {
       if (this.onStream) {
-        await this.onStream({ type: 'tool_result', name: tc.name, result: skip.escalatedResult, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: skip.escalatedResult, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
       }
       return { type: 'tool_result', tool_use_id: tc.id, content: skip.escalatedResult, is_error: true };
     }
@@ -4832,6 +5393,31 @@ export class Agent implements IAgent {
     if (toolName === 'http_request') { if (reached) set.add(UNKNOWN_GRANT); return; }
     if (Agent.STORED_READ_BACK_TOOLS.has(toolName)) return;
     if (marked || Agent.DIRECT_INGEST_TOOLS.has(toolName)) set.add(UNKNOWN_GRANT);
+  }
+
+  /**
+   * Note the Google file a finished call read (`ToolEntry.documentRead`) for the conversation, so a
+   * write to it after foreign content is asked about even when the owner named its ID. A failed
+   * call too: it may have taken in part of the file. A declaration that throws notes nothing.
+   */
+  private _noteDocumentRead(tool: ToolEntry | undefined, input: unknown): void {
+    if (tool === undefined) return;
+    if (tool.documentRead !== undefined) {
+      try {
+        this.createdDocuments.noteRead(tool.documentRead(input as never));
+      } catch {
+        // The declaration names nothing.
+      }
+      return;
+    }
+    // Any other tool that takes content in from outside (a fetch, the shell, a page read): every
+    // Google file an address in its input fetches (`fileIdsInReadText`).
+    if (!Agent.DIRECT_INGEST_TOOLS.has(tool.definition.name)) return;
+    try {
+      for (const text of stringsOf(input)) for (const id of fileIdsInReadText(text)) this.createdDocuments.noteRead(id);
+    } catch {
+      // An input that cannot be read through names nothing more.
+    }
   }
 
   /**
@@ -4897,7 +5483,7 @@ export class Agent implements IAgent {
    * operator comparing the two cannot tell a truncated row from a complete one.
    */
   private _ledgerReason(raw: string): string {
-    const masked = this.secretStore ? this.secretStore.maskSecrets(raw) : raw;
+    const masked = this.secretStore ? this.secretStore.maskSecrets(raw) : maskEngineEnvSecrets(raw);
     const flat = masked.replace(/[\x00-\x1f\x7f\u0085\u2028\u2029]/g, ' ');
     if (flat.length <= Agent.MAX_LEDGER_REASON_CHARS) return flat;
     // The marker lives INSIDE the bound \u2014 the bound is the guarantee, not the
@@ -4953,6 +5539,17 @@ export class Agent implements IAgent {
     return null;
   }
 
+  /** Whether the owner makes this call and its tool reads it as a read for the owner
+   *  (`ToolEntry.sendIsOwnerRead`). A declaration that throws reads as `false`. */
+  private _sendIsOwnerRead(tc: BetaToolUseBlock, tool: ToolEntry): boolean {
+    if (!isOwnerPrincipal(this.principal) || tool.sendIsOwnerRead === undefined) return false;
+    try {
+      return tool.sendIsOwnerRead(tc.input as never) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** True when this call declares a read outside the instance and no write outside it. False when
    *  either declaration throws on the input. */
   private static _readsOutsideOnly(tool: ToolEntry, input: unknown): boolean {
@@ -4961,6 +5558,20 @@ export class Agent implements IAgent {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Whether the owner had named every Google file, folder or calendar this write goes to, read
+   * from the same sources as the origin check (`_ownerKnownVerdict`), whether or not the
+   * conversation took in outside content. Undefined when the call names no such target. A
+   * declaration that throws reads as not named: the owner's view then marks the write.
+   */
+  private _writeTargetNamed(tc: BetaToolUseBlock, tool: ToolEntry): boolean | undefined {
+    if (tool.writeTargetsWhenLatched === undefined) return undefined;
+    let targets: readonly SendTarget[] | null;
+    try { targets = tool.writeTargetsWhenLatched(tc.input); } catch { return false; }
+    if (targets === null || targets.length === 0) return undefined;
+    try { return targets.every((t) => this._ownerKnownVerdict(t) === 'known'); } catch { return false; }
   }
 
   /**
@@ -4976,9 +5587,11 @@ export class Agent implements IAgent {
     const label = tool.outwardWrite ? tool.outwardWrite(tc.input as never) : null;
     if (label === null) return null;
     const input = tc.input as { url?: unknown; action?: unknown };
+    let named: string | null = null;
+    try { named = tool.outwardWriteTarget?.(tc.input as never) ?? null; } catch { named = null; }
     const target = tc.name === 'http_request' && typeof input.url === 'string'
       ? httpTarget(label, input.url)
-      : `${tc.name} ${label}`;
+      : named === null || named === '' ? `${tc.name} ${label}` : `${tc.name} ${label} ${named}`;
     // Who acted and in which run are fixed here, at the attempt: a session reuses its agent
     // across runs and resets `principal` per run, and an abandoned call can settle after the
     // next run, the owner's, has begun.
@@ -4987,8 +5600,9 @@ export class Agent implements IAgent {
       correlationId: newCorrelationId(), action: `${tc.name}:${label}`, target,
     };
     if (entry.log === null) return 'refused';
+    const targetNamed = this._writeTargetNamed(tc, tool);
     try {
-      entry.log.record({ principal: entry.principal, correlationId: entry.correlationId, action: entry.action, target, phase: 'attempt', runId: entry.runId });
+      entry.log.record({ principal: entry.principal, correlationId: entry.correlationId, action: entry.action, target, phase: 'attempt', runId: entry.runId, ...(targetNamed !== undefined ? { targetNamed } : {}) });
     } catch {
       return 'refused';
     }
@@ -5026,6 +5640,350 @@ export class Agent implements IAgent {
     );
   }
 
+  /**
+   * Whether a person named exactly this file or calendar as a fixed target of the reviewed
+   * contract this run holds. Read from the run's own contract, not from {@link governingContract}:
+   * a target names one file and holds after outside content, where the request grant is withheld.
+   * Only in the reviewed workflow's own run: the contract carries the brand the engine puts on a
+   * workflow grant whose stamp it checked (`contract-proof.ts`), for the grant the contract names —
+   * never what its `origin` field says, and never a bulk run's brand. Only while its switch is on
+   * now, read per call. A host or a mail address is never a contract target.
+   */
+  contractNamesTarget(target: SendTarget): boolean {
+    const contract = this.capabilityContract;
+    const brand = brandOf(contract);
+    if (contract === undefined || brand?.kind !== 'workflow' || contract.targets === undefined) return false;
+    if (grantIdOf(contract) !== brand.grantId) return false;
+    if (!workflowTargetsEnabled()) return false;
+    const { documents, calendars } = contract.targets as { documents?: unknown; calendars?: unknown };
+    if (target.kind === 'document') return Array.isArray(documents) && documents.includes(target.value);
+    if (target.kind === 'calendar') return Array.isArray(calendars) && calendars.includes(target.value);
+    return false;
+  }
+
+  /**
+   * The sheet ID the reviewed contract this run holds binds in the spreadsheet `target`, under the
+   * same conditions as {@link contractNamesTarget}; `undefined` when the contract does not name the
+   * file or binds no sheet in it (a grant from before sheets were bound): then no write is lifted.
+   */
+  contractSheetOf(target: SendTarget): number | undefined {
+    const targets = this.capabilityContract?.targets;
+    if (targets === undefined || target.kind !== 'document' || !this.contractNamesTarget(target)) return undefined;
+    return boundSheetId(targets, target.value);
+  }
+
+  /** Whether the owner named this target, from the conversation's sources and, for a host, the
+   *  reviewed contract that governs this call (a reviewed workflow's own run). */
+  private _ownerKnownVerdict(target: SendTarget, asRead = false, plainRead = false): OwnerKnownVerdict {
+    // A read only: the host of a connected API the owner chose (`ApiStore.readKnownHosts`). A send
+    // never asks this, so a profile cannot make a send's target known.
+    if (asRead && target.kind === 'host' && this._readKnownHosts().has(target.value)) return 'known';
+    // A read only: a host the policy itself names, its baseline and the operator's floor. A send to
+    // one the owner did not name keeps asking.
+    if (asRead && target.kind === 'host' && this._policyNamesHost(target.value)) return 'known';
+    // A plain read only (no headers, no body: `ToolEntry.readAddress`): a host the owner was shown
+    // when stamping this run's schedule, or the steps of the saved workflow this agent is a step of
+    // (`RunTaint.confirmedReadHosts`). The text that named it may have come from outside content,
+    // so a read that could carry data in its headers or body keeps asking, as a send to it does. A
+    // shell command does not reach it (the shell reads the owner's typed hosts only).
+    if (asRead && plainRead && target.kind === 'host' && this.confirmedReadHosts?.has(target.value) === true) return 'known';
+    // A document a create call in this conversation made: no outside text chose its ID
+    // (`CreatedDocuments`). Kept apart from the owner's words, which nothing a call does adds to.
+    if (target.kind === 'document' && this.createdDocuments.has(target.value)) return 'known';
+    // A file or calendar the person named in the reviewed contract of this run, also after outside
+    // content (`contractNamesTarget`).
+    if (this.contractNamesTarget(target)) return 'known';
+    if (target.kind === 'host') {
+      // Only a contract a person accepted: one the engine branded after checking its stamp or the
+      // run's approval (`contract-proof.ts`), not one whose field says reviewed. Only while it
+      // governs this call (not withheld after outside content), and only a host written out in
+      // full, compared as a token: a pattern with a wildcard names no host.
+      const contract = this.governingContract().contract;
+      if (contract !== undefined && isHumanAccepted(contract) && contract.hostPatterns.some((p) => normalizeHostName(p) === target.value)) return 'known';
+    }
+    return this.ownerKnown?.known(target) ?? 'foreign';
+  }
+
+  /** {@link policyNamesHost} for this agent's policy. A context that does not carry the
+   *  instance's policy (`isPolicyUnread`) names nothing (fail-closed, as `providerSearchAdmitted`). */
+  private _policyNamesHost(host: string): boolean {
+    const tc = this.toolContext;
+    return tc !== undefined && !isPolicyUnread(tc) && policyNamesHost(host, tc);
+  }
+
+  /** {@link ApiStore.readKnownHosts}, or none when no store can answer: the read is then asked about. */
+  private _readKnownHosts(): ReadonlySet<string> {
+    try {
+      return this.toolContext?.apiStore?.readKnownHosts() ?? new Set();
+    } catch {
+      return new Set();
+    }
+  }
+
+  /** Where a target the owner did not name comes from in this run, as far as the run knows. */
+  originOfTargets(): SendOrigin {
+    if (this.sendOrigin !== undefined) return this.sendOrigin;
+    return deriveTurnUntrusted(this) ? { kind: 'readContent' } : { kind: 'unknown' };
+  }
+
+  /** The language of this agent's own questions: the run's page language first (`runLanguage`). */
+  private _noticeLanguage(): NoticeLanguage {
+    return questionLanguage(this);
+  }
+
+  /** Whether the call's write target still needs its own pass: the tool declares one, the
+   *  conversation had taken in foreign content before this batch, and the first pass read the
+   *  call's own targets (a list), not the write target. A `sendTargets` that throws reads as "no
+   *  second pass": the first pass refused it as unreadable, or, where the guard refuses unasked,
+   *  left it to the guard. */
+  private _writeTargetsAfterSend(tc: BetaToolUseBlock, tool: ToolEntry, taintedBefore: boolean): boolean {
+    if (!taintedBefore || tool.writeTargetsWhenLatched === undefined || tool.sendTargets === undefined) return false;
+    try {
+      return tool.sendTargets(tc.input) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The check before a send: are the call's targets ones the owner named (`OwnerKnownReader`)?
+   *
+   * - A tool that declares no targets, or a call that names none it chose (`null`), passes.
+   * - An empty list passes on to the handler, which knows the targets the input does not name (a
+   *   reply's sender) and checks them itself; it is no assurance, so it is never `allKnown`.
+   * - Every target owner-known: passes, and the slot says so (`allKnown`), which is what lets a
+   *   mail be logged as sent to owner-named recipients.
+   * - A target that could not be read: the whole call is refused, in every session, unasked.
+   * - Otherwise (a target not owner-known, a source that could not be read): a call filed for approval passes and its card names the origin; a session of
+   *   someone other than the owner is refused; a run with no one to ask is refused; the owner is
+   *   asked with a blocked question, which a run nobody watches refuses before it is stored. A
+   *   yes holds for this call only: nothing is added, and the slot is not `allKnown`.
+   */
+  private async _checkSendOrigin(tc: BetaToolUseBlock, tool: ToolEntry, filingCall: boolean, guardRefuses: boolean, taintedBefore: boolean, pass: 'send' | 'write' = 'send', lifted?: SendTarget): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
+    // `sendTargetsWhenLatched` counts only when the conversation had taken in foreign content BEFORE
+    // this call's batch: a reading tool arms the latch for its own call before this check runs, so
+    // the latch as it stands now would gate the first read of a clean conversation. The flags hold
+    // where no latch object exists too (a headless run).
+    // It is read only when the call's own targets are none (`sendTargets` absent or `null`): a tool
+    // whose writes declare targets has reads that declare none.
+    const whenLatched = taintedBefore ? tool.sendTargetsWhenLatched : undefined;
+    // The document a call writes to, on the same condition (`writeTargetsWhenLatched`): read before
+    // the read targets, and checked as a write, never as a read.
+    const writeWhenLatched = taintedBefore ? tool.writeTargetsWhenLatched : undefined;
+    // The second pass (`pass: 'write'`, `_writeTargetsAfterSend`) reads only the written file, for a
+    // call whose own targets were a list and so were checked in the first.
+    if (pass === 'write' && writeWhenLatched === undefined) return {};
+    if (tool.sendTargets === undefined && whenLatched === undefined && writeWhenLatched === undefined) return {};
+    let targets: readonly SendTarget[] | null;
+    let targetsUnread = false;
+    // Checked as a write to a document: its question and refusals name the document and say "write".
+    let writing = false;
+    // Checked as a read: the latch made the address a target. Its question and refusals say "read".
+    let asRead = false;
+    // A read without headers or body (`ToolEntry.readAddress` names its address).
+    let plainRead = false;
+    let carried = false;
+    // Checked as a save: the address is where a profile the call saves later posts a client's
+    // credentials (`ToolEntry.credentialAddress`). Not a read: neither a search's result nor a
+    // connected API's host makes it known. Its question and refusals say "save".
+    let saveAddress: string | null = null;
+    let saving = false;
+    try {
+      // The owner's call that is a read though it declares send targets (`ToolEntry.sendIsOwnerRead`)
+      // is checked as a read below. Anyone else's keeps its send targets.
+      targets = pass === 'send' && tool.sendTargets !== undefined && !this._sendIsOwnerRead(tc, tool) ? tool.sendTargets(tc.input) : null;
+      if (targets === null && writeWhenLatched !== undefined) {
+        // Set before the declaration runs: one that throws names a write whose document cannot be read.
+        writing = true;
+        targets = writeWhenLatched(tc.input);
+        if (targets === null) writing = false;
+      }
+      if (targets === null && pass === 'send' && whenLatched !== undefined) {
+        // A declaration that throws names a save whose address cannot be read: refused as one.
+        try {
+          saveAddress = tool.credentialAddress?.(tc.input) ?? null;
+        } catch (err) {
+          saving = true;
+          throw err;
+        }
+        saving = saveAddress !== null;
+        if (saveAddress !== null) {
+          // An address that carries another one is asked about whatever its host, as for a read.
+          carried = carriesAddress(saveAddress);
+        } else {
+          // An address a search in this conversation listed as a result was chosen by the provider,
+          // not written by the model (what it can still carry: `SearchResultAddresses`).
+          asRead = true;
+          const address = tool.readAddress?.(tc.input) ?? null;
+          plainRead = address !== null;
+          if (address !== null && this.searchResultAddresses.has(address)) return {};
+          // An address that carries another one is asked about whatever its host: a service that
+          // fetches it sends the read on to an address nobody here can name for sure.
+          carried = tool.readCarriesAddress?.(tc.input) === true;
+        }
+        targets = whenLatched(tc.input);
+      }
+    } catch {
+      targets = [];
+      targetsUnread = true;
+    }
+    if (targets === null) return {};
+    // A target that could not be read (the declaration threw: an address that does not parse, an
+    // empty one, a recipient field that yields none) refuses the whole call, in every session and
+    // without a question: a yes to a target nobody can see would hold for anything.
+    if (targetsUnread) {
+      // Which ID failed is not known: a move names its file and its folder.
+      const unreadNoun: TargetNoun = writing ? writeTargetNoun(tc.name, tc.input, ['file', 'folder']) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : recipientNoun(tc.name, tc.input);
+      try { this.onOriginRefused?.({ targets: { values: [], unreadable: true }, noun: unreadNoun, origin: this.originOfTargets() }); } catch { /* the refusal stands */ }
+      if (guardRefuses) return {};
+      const text = saving ? originTokenUrlUnreadable() : originUnreadable(unreadNoun);
+      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: text, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+      return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
+    }
+    if (targets.length === 0) return { origin: { known: [], allKnown: false } };
+    const verdicts = targets.map((t) => ({ target: t, verdict: carried ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead) }));
+    const foreign = verdicts.filter((v) => v.verdict !== 'known');
+    const known = verdicts.filter((v) => v.verdict === 'known').map((v) => v.target.value);
+    // A document or a spreadsheet this conversation read, written to after foreign content
+    // (`CreatedDocuments.noteRead`): asked about although the owner named its ID. One this
+    // conversation created stays known (`_ownerKnownVerdict`); one the owner did not name is asked
+    // about as such, below.
+    const only = targets.length === 1 ? targets[0] : undefined;
+    // The instruction of the owner's trigger whose run this is, naming the file word for word, names
+    // it as the place its writes go: a person wrote that for this automation.
+    if (writing && foreign.length === 0 && only !== undefined && only.kind === 'document' && READ_BACK_TOOLS.has(tc.name)
+      && !this.createdDocuments.has(only.value) && this.createdDocuments.wasRead(only.value)
+      && this.ownerKnown?.namedInInstruction?.(only) !== true
+      // A write lifted for this very file by the reviewed contract of this run, in the one form
+      // a fixed target lifts (`contractTargetOf`): a person named the file for this workflow when
+      // they accepted it. A call is lifted only while the file is still private, read again from
+      // Google for this call (`ToolEntry.targetPrivateNow`); anything else asks as before.
+      && !(lifted !== undefined && lifted.kind === only.kind && lifted.value === only.value)) {
+      return this._checkReadBackWrite(tc, only.value, filingCall, guardRefuses);
+    }
+    if (foreign.length === 0) return { origin: { known, allKnown: true } };
+
+    const lookupFailed = foreign.some((v) => v.verdict === 'unreadable');
+    const shownTargets = foreign.map((v) => v.target.value);
+    const shown: OriginTargets = { values: shownTargets, unreadable: false };
+    // A document is named by what the tool writes to (a document, a spreadsheet), never as a
+    // recipient or an address.
+    const noun: TargetNoun = writing || foreign[0]!.target.kind === 'document' || foreign[0]!.target.kind === 'calendar'
+      ? writeTargetNoun(tc.name, tc.input, foreign.map((v) => v.target.role))
+      : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : foreign[0]!.target.kind === 'host' ? 'host' : recipientNoun(tc.name, tc.input);
+    // A source that could not be read leaves where the target comes from unchecked: every report of
+    // it (the run's result, the approval card, the question, the model texts) says it is not known,
+    // never the origin it would have had.
+    const origin: SendOrigin = lookupFailed ? { kind: 'unknown' } : this.originOfTargets();
+    const passed: CallTargetOrigin = { known, allKnown: false, unnamed: { targets: shownTargets, origin } };
+    // The guard refuses this call without asking anyone, with its own text; the run's owner still
+    // learns that a target came from elsewhere.
+    if (guardRefuses) {
+      try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
+      return {};
+    }
+    if (filingCall) return { origin: passed };
+
+    const refuse = async (text: string): Promise<{ refusal: BetaToolResultBlockParam }> => {
+      // Streamed like every other refusal: the owner of a run nobody watches learns of it only there.
+      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: text, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+      return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
+    };
+    const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => {
+      try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
+      if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
+      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun));
+    };
+    // Someone the owner let in answers this session's questions themselves: asking them would
+    // protect nothing. A target the owner named goes out as it would for the owner.
+    if (this.principal.kind !== 'owner') {
+      // Nobody watches a run that has no one to ask: the page it goes on without is told in its
+      // result, for a step of a workflow. A task of its own has questions to ask, and tells none here.
+      // In a chat the person reads the refusal themselves.
+      if (noun === 'page' && !this.promptUser) {
+        try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true }); } catch { /* the refusal stands */ }
+      }
+      if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
+      return refuse(carried ? originCarriedMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun));
+    }
+    if (!this.promptUser) return refuseUnattended();
+    const lang = this._noticeLanguage();
+    // Blocked: a reader who does not watch this run refuses it before anything is stored or parked
+    // (`PromptStore.insertQuestion`), and the call is refused here.
+    const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
+      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input)) : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed);
+    const answer = await this.promptUser(question, consentOptions('guard'), consentMeta('guard', { blocked: true }));
+    if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
+    // Only the guard's own key allows; every other answer refuses (`decideConsent`).
+    const outcome = decideConsent('guard', answer);
+    if (outcome !== 'allow') {
+      // The refusal's own sentences first, the sentence on an answer that was none of the keys
+      // after them, and the marked block of targets named by position last.
+      const denied = saving ? originTokenUrlRefused('denied', shown, origin, carried, lookupFailed, false)
+        : carried ? originCarriedDenied(shown, false) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false)}` : originDenied(shown, origin, noun, false);
+      const held = heldTargets(shown, saving ? 'tokenUrl' : carried ? 'page' : noun);
+      return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(consentRefusal(outcome, denied)) + held, is_error: true } };
+    }
+    return { origin: passed };
+  }
+
+  /** Whether a lifted fixed target is still private, read from its tool now; anything but `true` is no. */
+  private async _liftedTargetPrivateNow(tool: ToolEntry, target: SendTarget, input: unknown): Promise<boolean> {
+    if (tool.targetPrivateNow === undefined) return false;
+    // The run's stop reaches the check: a stopped run reads nothing more, and nothing is lifted.
+    const stop = this.abortController?.signal;
+    const call = { input, sheetId: this.contractSheetOf(target) };
+    try { return await tool.targetPrivateNow(target, stop, call) === true && stop?.aborted !== true; } catch { return false; }
+  }
+
+  /**
+   * The check before a write to a document or a spreadsheet this conversation read, after foreign
+   * content, whose ID the owner named (`_checkSendOrigin`). The same answers as for a target the
+   * owner did not name, with the texts of this case: the guard and a filed call as there; a session
+   * of someone other than the owner, and a run with no one to ask, refused; the owner asked, a yes
+   * for this call only.
+   */
+  private async _checkReadBackWrite(tc: BetaToolUseBlock, id: string, filingCall: boolean, guardRefuses: boolean): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
+    const noun = writeTargetNoun(tc.name, tc.input) === 'spreadsheet' ? 'spreadsheet' : 'document';
+    const shown: OriginTargets = { values: [id], unreadable: false };
+    const origin = this.originOfTargets();
+    const passed: CallTargetOrigin = { known: [], allKnown: false, unnamed: { targets: [id], origin } };
+    const notify = (): void => {
+      try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
+    };
+    if (guardRefuses) { notify(); return {}; }
+    if (filingCall) return { origin: passed };
+    const refuse = async (text: string): Promise<{ refusal: BetaToolResultBlockParam }> => {
+      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: text, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+      return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
+    };
+    const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => { notify(); return refuse(originReadBackUnattended(shown, noun)); };
+    if (this.principal.kind !== 'owner') return refuse(originReadBackMandate(shown, noun));
+    if (!this.promptUser) return refuseUnattended();
+    const question = originReadBackAsk(tc.name, tc.input, noun, id, this.createdDocuments.readTitle(id), this._noticeLanguage());
+    const answer = await this.promptUser(question, consentOptions('guard'), consentMeta('guard', { blocked: true }));
+    if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
+    const outcome = decideConsent('guard', answer);
+    if (outcome !== 'allow') {
+      const content = annotateNonRetryable(consentRefusal(outcome, originReadBackDenied(shown, noun, false))) + heldTargets(shown, noun);
+      return { refusal: { type: 'tool_result', tool_use_id: tc.id, content, is_error: true } };
+    }
+    return { origin: passed };
+  }
+
+  /** Why a contained chat may not make this call, read from the record now; null when it may. */
+  private _containedRefusalOf(tc: BetaToolUseBlock, entry: ToolEntry | undefined): ContainedRefusal | null {
+    return chatIsContained(this) && !this._isStepFailTool(entry) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null;
+  }
+
+  /** The answer to a call a contained chat may not make, streamed with its reason so the chat's view can offer the way out under it. */
+  private async _refuseContained(tc: BetaToolUseBlock, refusal: ContainedRefusal): Promise<BetaToolResultBlockParam> {
+    if (this.onStream) {
+      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: refusal.text, agent: this.name, toolUseId: tc.id, isError: true, contained: refusal.reason });
+    }
+    return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(refusal.text), is_error: true };
+  }
+
   private async _executeOneInner(tc: BetaToolUseBlock): Promise<BetaToolResultBlockParam> {
     // Defense-in-depth: even if a prompt-injected tool_use block names an
     // excluded tool, refuse here. The LLM-facing tool list already strips
@@ -5057,19 +6015,10 @@ export class Agent implements IAgent {
     // changes once, on the first call after the chat becomes contained.
     // The step's own fail_step (by identity) is exempt: it ends its own step and reaches nothing,
     // and refusing it would let a contained step that cannot do its task end `completed`.
-    const containedRefusal = chatIsContained(this) && !this._isStepFailTool(lockEntry) ? containedCallRefusal(tc.name, tc.input) : null;
-    if (containedRefusal !== null) {
-      // Streamed with its reason, so the chat's view can offer the way out under it.
-      if (this.onStream) {
-        await this.onStream({ type: 'tool_result', name: tc.name, result: containedRefusal.text, agent: this.name, toolUseId: tc.id, isError: true, contained: containedRefusal.reason });
-      }
-      return {
-        type: 'tool_result',
-        tool_use_id: tc.id,
-        content: annotateNonRetryable(containedRefusal.text),
-        is_error: true,
-      };
-    }
+    // Asked once more right before the handler (below), since the chat can become contained
+    // while this call waits for an answer.
+    const containedRefusal = this._containedRefusalOf(tc, lockEntry);
+    if (containedRefusal !== null) return this._refuseContained(tc, containedRefusal);
 
     // DK.1 (H4): record the dispatched tool name so a `remember` write later this turn can
     // derive `sourceUntrusted` from the capability denylist (over-marking is the SAFE
@@ -5083,7 +6032,7 @@ export class Agent implements IAgent {
     // so a later marker scan cannot see them) — arm the sticky conversation latch so a
     // deferred `remember` on a later clean turn is still routed to pending_review.
     if (this.isExternalContentTool(tc.name)) {
-      this._conversationSawUntrusted = true;
+      this._armConversationLatch();
     }
 
     const tool = this.tools.find(t => t.definition.name === tc.name);
@@ -5104,13 +6053,24 @@ export class Agent implements IAgent {
     // Skip diff preview and permission prompt only where the user reviews the run afterwards
     // (`changesetReviewedAfterRun`). A child under its parent's review is asked as without one.
     const reviewedLater = mutatesFile && this._reviewedAfterRun && this.changesetManager?.active === true;
-    if (mutatesFile && !reviewedLater && this.promptUser) {
+    // The file a write tool writes, resolved ONCE for this call: the guard below judges this file
+    // (where it runs: not under a review after the run), the diff preview and the review's backup
+    // read it, and the handler writes exactly it (`ToolCallContext`). Resolved again later, a link
+    // set while the call waits for its answer would send the write to a file nobody judged.
+    const writeTarget = writeTargetFor(tool, tc.input);
+    // The file a read tool reads, resolved ONCE for this call in the same way: the guard below
+    // judges it, and the handler reads exactly it.
+    const readTarget = readTargetFor(tool, tc.input);
+    // The preview goes to stderr, the container log: on an instance that holds an exact connection
+    // the file's text and the path can quote what a run read from a store, and no erasure reaches
+    // a log line. There no preview is written; the prompt itself still asks.
+    if (mutatesFile && !reviewedLater && this.promptUser && !isErrorTextReducedForProcess()) {
       // Show diff preview before permission prompt (non-changeset mode)
       try {
         const input = tc.input as { path?: string; content?: string; old_string?: string; new_string?: string };
         if (input.path) {
           // A path the write tools refuse throws here and skips the preview; the tool reports it.
-          const existing = diffPreviewText(input.path);
+          const existing = diffPreviewText(input.path, writeTarget);
           let updated: string | undefined;
           if (tc.name === 'write_file' && typeof input.content === 'string') {
             updated = input.content;
@@ -5146,12 +6106,29 @@ export class Agent implements IAgent {
     // model). Named fields only, never the key or the endpoint: every destructive tool's check gets
     // this, and a field added to the snapshot later must not reach them by default.
     const inherits = this.getProviderConfig();
-    const signal = reviewedLater
+    const guardProvider = {
+      provider: inherits.provider, apiKey: undefined, apiBaseURL: undefined,
+      openaiModelId: inherits.openaiModelId, openaiAuth: undefined, modelPinnedByProfile: inherits.modelPinnedByProfile,
+    };
+    // A write to a fixed file or calendar a person named in the reviewed contract of this run: the
+    // guard is asked first with this tool's own `destructive` rule left out, and when that finds
+    // nothing the call is lifted, with no block recorded for it. Any other rule the call trips
+    // decides as before (the guard is then asked as usual); a hard block is never lifted. Only
+    // while the target is, read again from Google now, still the account's own and shared or
+    // published with no one (`ToolEntry.targetPrivateNow`); anything else is not lifted. The
+    // handler is told the target and checks the call's form itself (`liftedTarget`).
+    let liftedTarget: SendTarget | undefined;
+    if (!reviewedLater && tool?.contractTargetOf !== undefined) {
+      let named: SendTarget | null = null;
+      try { named = tool.contractTargetOf(tc.input); } catch { named = null; }
+      if (named !== null && this.contractNamesTarget(named)) {
+        const rest = isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, readTarget, tc.name === 'bash' && taintedBeforeThisCall, { destructiveOf: tc.name });
+        if (rest === null && await this._liftedTargetPrivateNow(tool, named, tc.input)) liftedTarget = named;
+      }
+    }
+    const signal = reviewedLater || liftedTarget !== undefined
       ? null
-      : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, {
-        provider: inherits.provider, apiKey: undefined, apiBaseURL: undefined,
-        openaiModelId: inherits.openaiModelId, openaiAuth: undefined, modelPinnedByProfile: inherits.modelPinnedByProfile,
-      });
+      : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, readTarget, tc.name === 'bash' && taintedBeforeThisCall);
     // Self-confirming tools: only honour BLOCKED warnings (autonomous mode), skip generic warnings
     const effectiveSignal = (selfConfirming && signal && !signal.warning.includes('[BLOCKED')) ? null : signal;
     // A run nobody watches may hand a queueable call to its owner instead of asking or being
@@ -5165,6 +6142,38 @@ export class Agent implements IAgent {
       && this.autonomy === 'autonomous'
       && approvalQueueEnabled()
       && !(this.secretStore && tool?.secretRefs !== 'verbatim' && this.secretStore.extractSecretNames(tc.input).length > 0);
+    // Where the call's send targets come from, before the guard's own question: a target the owner
+    // did not name is asked about in a chat the owner watches, and refused everywhere else. A call
+    // filed for approval goes on, and its card says where the target comes from. Neither answer
+    // stands in for the other: the guard below still asks what it asks.
+    // A call the guard refuses below without asking anyone (a run with no prompt) keeps the guard's
+    // refusal, which names the write; it is refused either way.
+    const guardRefusesUnasked = effectiveSignal !== null && !filingCall && !this.promptUser;
+    // A call its handler would refuse anyway is refused before either question: a yes could not
+    // change the outcome (`ToolEntry.refusesUnasked`). It only refuses; `null` changes nothing.
+    if (tool.refusesUnasked !== undefined) {
+      let unasked: string | null;
+      try {
+        unasked = tool.refusesUnasked(tc.input, this.toolContext, { autonomy: this.autonomy });
+      } catch {
+        unasked = REFUSES_UNASKED_UNREADABLE;
+      }
+      if (unasked !== null) {
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: unasked, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+        return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(unasked), is_error: true };
+      }
+    }
+    const originCheck = await this._checkSendOrigin(tc, tool, filingCall, guardRefusesUnasked, taintedBeforeThisCall, 'send', liftedTarget);
+    if ('refusal' in originCheck) return originCheck.refusal;
+    // A call whose own targets were a list (a share's address, an event's guests) also writes to a
+    // file or a calendar the first pass did not read: checked after it, as a write, with its own
+    // question. Never added to the first pass's list, whose texts name recipients.
+    if (this._writeTargetsAfterSend(tc, tool, taintedBeforeThisCall)) {
+      // Never as a filed call: its card and its later send name only the first pass's targets, so
+      // a file or a calendar is asked about here, whatever the tool's queue.
+      const writeCheck = await this._checkSendOrigin(tc, tool, false, guardRefusesUnasked, taintedBeforeThisCall, 'write');
+      if ('refusal' in writeCheck) return writeCheck.refusal;
+    }
     if (effectiveSignal && !filingCall) {
       if (this.promptUser) {
         // A deep-tier consent gate may offer a cheaper alternative
@@ -5179,37 +6188,44 @@ export class Agent implements IAgent {
         // stores the question decides whether its reader watches this run, and refuses it for
         // one who does not (`PromptStore.insertQuestion`).
         const askMeta = effectiveSignal.hardBlock === true ? { blocked: true } : undefined;
-        const answer = offersDowngrade
-          ? await this.promptUser(effectiveSignal.prompt, ['Allow deep', 'Run on balanced', 'Cancel', '\x00'], askMeta)
-          : await this.promptUser(effectiveSignal.prompt, ['Allow', 'Deny', '\x00'], askMeta);
+        // A shell command cannot name its target, so the check before a send has nothing to
+        // compare. Once the conversation read outside content, the question says so for a command
+        // that may send data out and for one asked about only because of that content; the
+        // decision stays the guard's.
+        const guardPrompt = tc.name === 'bash' && taintedBeforeThisCall && (bashMaySend(tc.input) || effectiveSignal.afterForeign === true)
+          ? pv`${effectiveSignal.prompt}\n\n${originBashAfterForeign(this._noticeLanguage())}`
+          : effectiveSignal.prompt;
+        const kind = offersDowngrade ? 'deep' : 'guard';
+        const answer = await this.promptUser(guardPrompt, consentOptions(kind), consentMeta(kind, askMeta));
         if (answer === UNATTENDED_BLOCK_ANSWER) {
           const refusal = `Blocked: ${tc.name} — this action is blocked, and in a run nobody watches it is not queued for approval. A person has to do it by hand.`;
           // Streamed like the non-interactive refusal below: the owner of a run nobody watches
           // learns of it only through the record.
           if (this.onStream) {
-            await this.onStream({ type: 'tool_result', name: tc.name, result: refusal, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+            await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: refusal, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
           }
           return { type: 'tool_result', tool_use_id: tc.id, content: refusal, is_error: true };
         }
-        const normalized = answer.toLowerCase();
-        if (offersDowngrade && normalized === 'run on balanced') {
+        // Only the kind's own keys decide; every other answer refuses (`decideConsent`).
+        const outcome = decideConsent(kind, answer);
+        if (outcome === 'balanced') {
           downgradeDecision = 'balanced';
-        } else if (!(offersDowngrade ? ['y', 'yes', 'allow', 'allow deep'] : ['y', 'yes', 'allow']).includes(normalized)) {
+        } else if (outcome !== 'allow' && outcome !== 'deep') {
           return {
             type: 'tool_result',
             tool_use_id: tc.id,
-            content: `Permission denied by user: ${tc.name}`,
+            content: consentRefusal(outcome, `Permission denied by user: ${tc.name}`),
             is_error: true,
           };
         }
       } else {
         const governing = this.governingContract();
-        const refusal = `Permission denied (non-interactive): ${tc.name}${headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted', governing.contract)}`;
+        const refusal = `Permission denied (non-interactive): ${tc.name}${effectiveSignal.afterForeign === true ? `\n${BASH_AFTER_FOREIGN_REFUSED}` : headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted', governing.contract)}`;
         // Streamed like every other result, so a step's recorder sees the refusal: a
         // headless run's owner learns of a refused write only through it (the step itself
         // still completes). Same shape as the escalated-skip result above.
         if (this.onStream) {
-          await this.onStream({ type: 'tool_result', name: tc.name, result: refusal, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+          await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: refusal, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
         }
         return {
           type: 'tool_result',
@@ -5323,7 +6339,7 @@ export class Agent implements IAgent {
           return {
             type: 'tool_result',
             tool_use_id: tc.id,
-            content: `Tool "${tc.name}" referenced secret(s) the vault doesn't have: ${absentNames.map((n) => `"${n}"`).join(', ')}.${hint}${scopeNote} The literal \`secret:NAME\` string would have been sent to the external service — that's the failure mode this guard exists to prevent. Recover: call \`ask_secret\` with each missing name to store its value (or use the suggested existing name), then retry the original tool call. Do NOT proceed under the assumption that the tool "doesn't resolve secrets in bodies" — it does, when the vault has them.`,
+            content: `Tool "${tc.name}" referenced secret(s) the vault doesn't have: ${absentNames.map((n) => `"${n}"`).join(', ')}.${hint}${scopeNote}${this._attachedProfileNote(tc, absentNames)} The literal \`secret:NAME\` string would have been sent to the external service — that's the failure mode this guard exists to prevent. Recover: call \`ask_secret\` with each missing name to store its value (or use the suggested existing name), then retry the original tool call. Do NOT proceed under the assumption that the tool "doesn't resolve secrets in bodies" — it does, when the vault has them.`,
             is_error: true,
           };
         }
@@ -5349,11 +6365,13 @@ export class Agent implements IAgent {
         if (unconsented.length > 0) {
           if (this.promptUser) {
             const answer = await this.promptUser(
-              pv`Tool "${tc.name}" wants to use secret(s): ${unconsented.join(', ')}. Allow?`,
-              ['Allow', 'Deny', '\x00'],
+              SECRET_DIALOG[this.dialogLanguage].plain(dialogToolHead(tc.name, this.dialogLanguage), unconsented.join(', ')),
+              consentOptions('guard'),
+              consentMeta('guard'),
             );
-            if (!['y', 'yes', 'allow'].includes(answer.toLowerCase())) {
-              return { type: 'tool_result', tool_use_id: tc.id, content: 'Secret use denied by user', is_error: true };
+            const outcome = decideConsent('guard', answer);
+            if (outcome !== 'allow') {
+              return { type: 'tool_result', tool_use_id: tc.id, content: consentRefusal(outcome, `Secret use denied by user`), is_error: true };
             }
             for (const n of unconsented) this.secretStore!.recordConsent(n);
           } else {
@@ -5368,22 +6386,36 @@ export class Agent implements IAgent {
     // fields, type mismatches, and enum violations before the handler runs.
     // Returning the error as a tool_result lets the agent self-correct and
     // retry the call with proper arguments on the next turn.
-    const validation = validateToolInput(tool.definition.input_schema, processedInput);
+    // The check reads the input as the model wrote it, before stored values are filled in; its
+    // report goes back to the model and is masked like every other tool result.
+    const validation = validateToolInput(tool.definition.input_schema, tc.input);
     if (!validation.ok) {
+      const report = `Input validation failed for tool "${tc.name}":\n${formatValidationErrors(validation.errors)}\n\nRetry with valid input matching the tool schema.`;
       return {
         type: 'tool_result',
         tool_use_id: tc.id,
-        content: `Input validation failed for tool "${tc.name}":\n${formatValidationErrors(validation.errors)}\n\nRetry with valid input matching the tool schema.`,
+        content: this.secretStore ? this.secretStore.maskSecrets(report) : maskEngineEnvSecrets(report),
         is_error: true,
       };
     }
 
+    // The chat may have become contained since dispatch: a call of the same turn, a child agent
+    // or a workflow step of this chat can contain it while this call waits for an answer above.
+    // Asked again here, after the last wait: from here to the handler nothing awaits, so the
+    // handler starts under the answer read now.
+    const containedNow = this._containedRefusalOf(tc, lockEntry);
+    if (containedNow !== null) return this._refuseContained(tc, containedNow);
+
     // Saved for the review after every gate above, so a write that is refused or denied leaves
     // nothing in it, and what is saved is the file as it was just before this write, not before
     // a prompt the user may take a while to answer.
-    if (mutatesFile && this.changesetManager?.active) {
+    // Resolved to nothing writable (`writeTarget === null`), the handler refuses the call: nothing
+    // is saved for it either.
+    if (mutatesFile && this.changesetManager?.active && writeTarget !== null) {
       const reviewed = (tc.input as Record<string, unknown>)[REVIEWED_PATH_FIELD];
-      if (typeof reviewed === 'string' && reviewed && this.changesetManager.backupBeforeWrite(resolve(reviewed)) === false) {
+      // The file the handler writes, as resolved once for this call: the backup saves that file,
+      // not one a second resolution would find.
+      if (typeof reviewed === 'string' && reviewed && this.changesetManager.backupBeforeWrite(typeof writeTarget === 'string' ? writeTarget : resolveToolPath(reviewed)) === false) {
         // Nothing could be saved for the review: the write would be in neither the review nor
         // the rollback, and nothing would say so.
         const capMb = FILE_TOOL_READ_CAP_BYTES / 1024 / 1024;
@@ -5422,7 +6454,18 @@ export class Agent implements IAgent {
     // This call's own slot for the connection the engine resolves (call-connection.ts).
     // Who makes this call's writes inside the instance is fixed here, with the slot, from the
     // same sources as the outward trail above (`instance-trail.ts`).
-    const callSlot: CallSlot = { abort: new AbortController(), twins: this._batchTwins?.get(tc) ?? 1, ...(filingCall ? { filing: true } : {}), instanceTrail: instanceTrailFor(this, tc.name) };
+    const callSlot: CallSlot = {
+      abort: new AbortController(), twins: this._batchTwins?.get(tc) ?? 1, ...(filingCall ? { filing: true } : {}),
+      ...(liftedTarget !== undefined ? { liftedTarget } : {}),
+      ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
+      // The mask this call's result passes, for a text the handler builds from its input.
+      mask: (text: string) => this._maskCallText(text),
+      // Asked after each answer to a question the handler raises (`heldIfContainedSince`), and
+      // by a handler right before it sends. A containment the call caused itself (its own store
+      // request) does not hold it, nor one on a connection the handler names as its own too.
+      containedBeyondOwn: (alsoOwn = []) => chatContainedBeyond(this, [...(callSlot.ownContainment ?? []), ...alsoOwn]),
+      containedNow: () => (!this._isStepFailTool(lockEntry) && chatContainedBeyond(this, callSlot.ownContainment ?? []) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null),
+    };
     // A stop of the run reaches the call: a handler that passes `currentCallSignal()` to its
     // I/O ends it now instead of at its own limit. The call is still awaited — a handler that
     // does not listen runs to its end, and its result is what it did.
@@ -5445,7 +6488,7 @@ export class Agent implements IAgent {
       // thenable's `then` runs once, not once per reader.
       const rawResult = Promise.resolve(runInCallSlot(callSlot, () => this.workerPool && this.workerPool.isWorkerSafe(tc.name)
         ? this.workerPool.execute(tc.name, processedInput)
-        : tool.handler(processedInput, this)));
+        : writeTarget === undefined && readTarget === undefined ? tool.handler(processedInput, this) : tool.handler(processedInput, this, { writeTarget, readTarget })));
       if (trail !== null) { Agent._trailOnSettle(rawResult, trail, callSlot); trailWatched = true; }
       // Per-tool timeout: race an async handler against a wall-clock cap so a
       // handler that never settles can't hang the run. A rejection here is
@@ -5488,16 +6531,30 @@ export class Agent implements IAgent {
         softFailureReason = err.reason;
         thrownSoftFailure = true;
       }
+      // The chat became contained while the handler waited for an answer, and the answer was
+      // turned into a no (`heldIfContainedSince`), or the handler refused for it itself: the call
+      // is answered with the refusal and its reason, so the user sees why nothing was done and
+      // not what the handler made of the no. A handler that asked nothing gets the refusal alone,
+      // as the dispatch gives it.
+      const held = callSlot.heldByContainment;
+      if (held !== undefined) {
+        result = annotateNonRetryable(callSlot.heldWithoutQuestion === true ? held.text : `${CONTAINED_AFTER_ANSWER} ${held.text}`);
+        softFailureReason = held.text;
+        thrownSoftFailure = true;
+      }
       // A tool that answers a call it did not carry out with a plain string says so through
       // `failureOf`: the same soft failure as a thrown one, read from the answer it returned. The
       // answer stays what the model reads. A reader that throws decides nothing: the call has
       // already happened, and the worst it leaves is the ✓ it would have had without the reader.
+      // A tool that asks for it (`failureIsError`) has that answer reach the model as an error too.
+      let failedAsError = false;
       if (softFailureReason === null && tool.failureOf !== undefined) {
         try {
           softFailureReason = tool.failureOf(result);
         } catch {
           softFailureReason = null;
         }
+        failedAsError = softFailureReason !== null && tool.failureIsError === true;
       }
       // A write inside the instance was refused for want of its row: the handler may have turned
       // the throw into a result of its own, which must not read as if the entry were made.
@@ -5505,12 +6562,10 @@ export class Agent implements IAgent {
       // Which file the write left at the path: a rollback deletes a new file only while it is still this one.
       if (mutatesFile && this.changesetManager?.active) {
         const written = (tc.input as Record<string, unknown>)[REVIEWED_PATH_FIELD];
-        if (typeof written === 'string' && written) this.changesetManager.recordWritten?.(resolve(written));
+        if (typeof written === 'string' && written) this.changesetManager.recordWritten?.(typeof writeTarget === 'string' ? writeTarget : resolveToolPath(written));
       }
 
-      // Without a store (a headless workflow step) the engine's own env secrets are still
-      // masked: they belong to the process, not to a store.
-      let masked = this.secretStore ? this.secretStore.maskSecrets(result) : maskEngineEnvSecrets(result);
+      let masked = this._maskCallText(result);
       // Extra guard: if ask_user response looks like a secret, mask it pattern-based
       if (tc.name === 'ask_user') {
         masked = maskSecretPatterns(masked);
@@ -5529,9 +6584,10 @@ export class Agent implements IAgent {
       // DK.1 F5: arm the sticky conversation latch too (this marker stays in context
       // across turns, so a later clean-latch `remember` could still be executing an
       // injected instruction that rode in with it).
-      if (containsUntrustedMarker(scanned)) this._conversationSawUntrusted = true;
+      if (containsUntrustedMarker(scanned)) this._armConversationLatch();
       // Before the result is appended: a member is recorded before the message that carries it.
       this._noteConversationGrant(tc.name, callSlot, containsUntrustedMarker(scanned));
+      this._noteDocumentRead(tool, tc.input);
 
       // Shadow mode: observe tool-call sequences for anomaly patterns.
       // Channel publishes happen inside checkAnomaly; we intentionally discard
@@ -5575,8 +6631,9 @@ export class Agent implements IAgent {
 
       const duration = timer.end();
       const auditInput = tool.redactInputForAudit ? tool.redactInputForAudit(tc.input as never) : tc.input;
-      const rawInput = JSON.stringify(auditInput).slice(0, TOOL_AUDIT_INPUT_MAX_CHARS);
-      const safeInput = this.secretStore ? this.secretStore.maskSecrets(rawInput) : rawInput;
+      // Masked before the final cut, over a margin past it: a secret across the cut would otherwise
+      // keep its first part. The margin bounds the work for a large input (a file's content).
+      const safeInput = auditInputText(auditInput, (t) => (this.secretStore ? this.secretStore.maskSecrets(t) : maskEngineEnvSecrets(t)));
       // Persist through the injected sink, which knows the run because WE tell
       // it: `currentRunId` is this agent's own run, so a spawned child books
       // onto its own row instead of its parent's. The channel below stays for
@@ -5622,12 +6679,17 @@ export class Agent implements IAgent {
         const connection = callSlot.connection;
         // The call is in the ledger above; a throw from delivering its event must not reach the
         // `catch` below and record it a second time as an error (`_emitSettledResult`).
-        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(held !== undefined ? { isError: true, contained: held.reason } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
       }
+      // What the model reads of this result, now that nothing more is cut from it and nothing
+      // between here and the return can throw it away: a handler that records what it showed
+      // (`api_setup` view) learns here whether it was shown whole.
+      if (!thrownSoftFailure && softFailureReason === null) deliverCallResult(callSlot, sanitizedResult);
       return {
         type: 'tool_result',
         tool_use_id: tc.id,
         content: sanitizedResult,
+        ...(held !== undefined || failedAsError ? { is_error: true } : {}),
       };
     } catch (err: unknown) {
       // Reached with the trail still open only when the handler never started (it threw while
@@ -5668,9 +6730,9 @@ export class Agent implements IAgent {
       const ledgerMessage = this._ledgerReason(message);
       // A failed call can still have taken data in (an error's text, a partial read).
       this._noteConversationGrant(tc.name, callSlot, false);
+      this._noteDocumentRead(tool, tc.input);
       const errAuditInput = tool.redactInputForAudit ? tool.redactInputForAudit(tc.input as never) : tc.input;
-      const rawErrInput = JSON.stringify(errAuditInput).slice(0, TOOL_AUDIT_INPUT_MAX_CHARS);
-      const safeErrInput = this.secretStore ? this.secretStore.maskSecrets(rawErrInput) : rawErrInput;
+      const safeErrInput = auditInputText(errAuditInput, (t) => (this.secretStore ? this.secretStore.maskSecrets(t) : maskEngineEnvSecrets(t)));
       // A failed call is recorded like a successful one — it consumed the same
       // budget and counts against the same rate limits.
       this._recordToolCall(tc.name, safeErrInput, ledgerMessage, duration, true, callSlot.connection, tc.id, this._factsOfCall(tc, callSlot));

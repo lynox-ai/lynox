@@ -82,6 +82,13 @@ export const MIGRATED: readonly MigratedSymbol[] = [
   { name: 'ExactAttachResponse', contractFile: 'http.ts', twinPattern: typeTwin('ExactAttachResponse') },
   { name: 'isExactAttachCleared', contractFile: 'http.ts', twinPattern: valueTwin('isExactAttachCleared') },
   { name: 'readExactHeld', contractFile: 'http.ts', twinPattern: valueTwin('readExactHeld') },
+  // Born in the contract: the reader of `overrun_hold` (usage flush + status answers).
+  { name: 'readOverrunHold', contractFile: 'http.ts', twinPattern: valueTwin('readOverrunHold') },
+  // Born in the contract: the setup pot lynox pays from (its own route, the answers' remainder).
+  { name: 'SETUP_POT_PATH', contractFile: 'http.ts', twinPattern: valueTwin('SETUP_POT_PATH') },
+  { name: 'SetupPotFlushRequest', contractFile: 'http.ts', twinPattern: typeTwin('SetupPotFlushRequest') },
+  { name: 'SetupPotFlushResponse', contractFile: 'http.ts', twinPattern: typeTwin('SetupPotFlushResponse') },
+  { name: 'readSetupPotRemaining', contractFile: 'http.ts', twinPattern: valueTwin('readSetupPotRemaining') },
   { name: 'UsageSummaryPeriod', contractFile: 'http.ts', twinPattern: typeTwin('UsageSummaryPeriod') },
   { name: 'UsageSummaryResponse', contractFile: 'http.ts', twinPattern: typeTwin('UsageSummaryResponse') },
   { name: 'UsagePlanSwitchCredit', contractFile: 'http.ts', twinPattern: typeTwin('UsagePlanSwitchCredit') },
@@ -165,6 +172,13 @@ export const MIGRATED: readonly MigratedSymbol[] = [
   { name: 'AdminConsentStatusResponse', contractFile: 'http.ts', twinPattern: typeTwin('AdminConsentStatusResponse') },
   // Born in the contract: the scopes lynox's Google client asks for.
   { name: 'GOOGLE_BROKER_SCOPES', contractFile: 'http.ts', twinPattern: valueTwin('GOOGLE_BROKER_SCOPES') },
+  // Born in the contract: the key of a chat message, and the 409s of the chat run route.
+  { name: 'ChatRunIdempotency', contractFile: 'http.ts', twinPattern: typeTwin('ChatRunIdempotency') },
+  { name: 'isChatRunClientKey', contractFile: 'http.ts', twinPattern: valueTwin('isChatRunClientKey') },
+  { name: 'CHAT_RUN_CONFLICT_CODES', contractFile: 'http.ts', twinPattern: valueTwin('CHAT_RUN_CONFLICT_CODES') },
+  { name: 'ChatRunConflictCode', contractFile: 'http.ts', twinPattern: typeTwin('ChatRunConflictCode') },
+  { name: 'isChatRunConflictCode', contractFile: 'http.ts', twinPattern: valueTwin('isChatRunConflictCode') },
+  { name: 'ChatRunConflictBody', contractFile: 'http.ts', twinPattern: typeTwin('ChatRunConflictBody') },
   // K-W3 — the guarded-capable boot marker. The literal existed twice by hand
   // across the repo boundary; a local re-declaration is that failure returning.
   { name: 'GUARDED_CAPABLE_MARKER', contractFile: 'marker.ts', twinPattern: valueTwin('GUARDED_CAPABLE_MARKER') },

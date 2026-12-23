@@ -442,13 +442,11 @@ describe('ChatView re-anchors for a late knowledge chip (source guard)', () => {
 		// for that late height change and the review chip renders under the composer —
 		// the person approves a capture they never saw (founder-observed 2026-08-09,
 		// reproduced at the pixel: chip bottom 860px vs composer top 797px at 1440x900).
+		// The counting itself lives in streamSignalOf (utils/stream-signal.test.ts proves a late
+		// chip changes it); this guard pins that ChatView's signal IS that function.
 		const src = readFileSync(fileURLToPath(new URL('../components/ChatView.svelte', import.meta.url)), 'utf-8');
-		const signal = src.match(/const streamSignal = \$derived\.by\(\(\) => \{[\s\S]*?\n\t\}\);/)?.[0];
-		expect(signal, 'streamSignal derivation not found — update this guard').toBeTruthy();
-		// The CODE line, not a substring — a comment inside the block naming the
-		// identifier must never satisfy this guard.
-		expect(signal, 'streamSignal must count knowledgeWrites so a late chip re-anchors the view')
-			.toMatch(/if \(m\.knowledgeWrites\) s \+= m\.knowledgeWrites\.length;/);
+		expect(src, 'streamSignal must derive from streamSignalOf so a late chip re-anchors the view')
+			.toMatch(/^\tconst streamSignal = \$derived\.by\(\(\) => streamSignalOf\(messages\)\);$/m);
 	});
 });
 

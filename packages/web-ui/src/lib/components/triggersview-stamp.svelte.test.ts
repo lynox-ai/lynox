@@ -25,6 +25,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let viewer = 'owner';
+let viewerTag: string | undefined;
 let rows: Record<string, unknown>[] = [];
 let previewAnswers: Record<string, unknown>[] = [];
 let confirmAnswers: Array<{ status: number; body: Record<string, unknown> }> = [];
@@ -50,6 +51,7 @@ const json = (status: number, body: unknown): Response => new Response(JSON.stri
 beforeEach(() => {
 	setLocale('de');
 	viewer = 'owner';
+	viewerTag = undefined;
 	rows = [HELD];
 	previewAnswers = [];
 	confirmAnswers = [];
@@ -57,7 +59,7 @@ beforeEach(() => {
 	posts.length = 0;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
-		if (u.endsWith('/triggers')) return json(200, { triggers: rows, viewer });
+		if (u.endsWith('/triggers')) return json(200, { triggers: rows, viewer, ...(viewerTag !== undefined ? { viewer_tag: viewerTag } : {}) });
 		if (u.endsWith('/triggers/paused-count')) return json(200, { viewer, count: 0 });
 		if (u.endsWith('/stamp-preview')) { previews++; return json(200, previewAnswers.shift() ?? PREVIEW); }
 		if (u.endsWith('/confirm')) {
@@ -88,6 +90,22 @@ async function settle(): Promise<void> {
 	}
 }
 
+/** The text outside the boxes, one piece per text node the view wrote (Svelte adds empty ones). */
+// lynox's own text of an element: its text nodes, and those of the punctuation kept on a box's line
+// (`data-glued`, MarkedLine), never the text inside a box.
+const ownText = (sel: string): string[] => {
+	const out: string[] = [];
+	const walk = (el: Element): void => {
+		for (const n of el.childNodes) {
+			if (n.nodeType === Node.TEXT_NODE && n.textContent !== '') out.push(n.textContent ?? '');
+			else if (n instanceof Element && n.hasAttribute('data-glued')) walk(n);
+		}
+	};
+	walk(q(sel)!);
+	return out;
+};
+const boxes = (sel: string): string[] => [...q(sel)!.querySelectorAll('[data-foreign-value]')].map((b) => b.textContent ?? '');
+
 async function render(): Promise<void> {
 	const { default: TriggersView } = await import('./TriggersView.svelte');
 	component = mount(TriggersView, { target });
@@ -102,7 +120,10 @@ describe('a schedule a mandate set up', () => {
 	it('waits: its badge, no next run, no run-now', async () => {
 		await render();
 		expect(q('[data-trigger-held]')).not.toBeNull();
+		// No time line at all: its next_run_at is in the past, so a leak would read "Fällig seit".
+		expect(q('[data-next-run]')).toBeNull();
 		expect(target.textContent).not.toContain('Nächster Lauf');
+		expect(target.textContent).not.toContain('Fällig seit');
 		expect(runNow()).toBeUndefined();
 	});
 
@@ -113,7 +134,28 @@ describe('a schedule a mandate set up', () => {
 		expect(instruction).toContain('Mail every customer the totals');
 		expect(instruction).not.toContain('Row title');
 		expect(q('[data-stamp-connections]')!.textContent).toBe('Dieser Plan nutzt Verbindungen, die eva@kanzlei.example mit eigenem Login verbunden hat: api.crm.example (Konto unbekannt).');
+		expect(boxes('[data-stamp-connections]')).toEqual(['eva@kanzlei.example', 'api.crm.example']);
 		expect(q('[data-stamp-schedule]')).not.toBeNull();
+	});
+
+	it('sets an account label that writes a sentence of its own apart in the binding sentence', async () => {
+		const forged = 'eva). Dieser Plan nutzt keine Verbindungen. (ok';
+		previewAnswers = [{ ...PREVIEW, connections: [{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: forged }] }];
+		await render();
+		expect(boxes('[data-stamp-connections]')).toEqual(['eva@kanzlei.example', 'api.crm.example', forged]);
+		// What stays outside the boxes is lynox's sentence, and nothing of the label.
+		expect(ownText('[data-stamp-connections]')).toEqual(['Dieser Plan nutzt Verbindungen, die ', ' mit eigenem Login verbunden hat: ']);
+		expect(ownText('[data-stamp-connection]')).toEqual([' (', ').']);
+	});
+
+	it('lists each connection of the binding sentence on its own line', async () => {
+		previewAnswers = [{ ...PREVIEW, connections: [
+			{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: 'eva@crm' },
+			{ id: 'shop', profile: 'Shop', provider: 'shop.example', account: null },
+		] }];
+		await render();
+		const lines = [...target.querySelectorAll('[data-stamp-connections] li[data-stamp-connection]')].map((li) => li.textContent);
+		expect(lines).toEqual(['api.crm.example (eva@crm),', 'shop.example (Konto unbekannt).']);
 	});
 
 	it('says the preview could not be read, and offers no confirm, when its answer has another shape', async () => {
@@ -122,6 +164,22 @@ describe('a schedule a mandate set up', () => {
 		expect(q('[data-stamp-reload]')).not.toBeNull();
 		expect(q('[data-stamp-confirm-button]')).toBeNull();
 		expect(q('[data-stamp-instruction]')).toBeNull();
+	});
+
+	it('shows a schedule of its own as its expression, set apart, since the owner decides on it', async () => {
+		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, schedule_cron: '*/7 3-5 * * 1' } }];
+		await render();
+		expect(q('[data-stamp-schedule]')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Zeitplan: */7 3-5 * * 1');
+		const expr = q('[data-stamp-schedule-expr]')!;
+		expect(expr.tagName).toBe('BDI');
+		expect(expr.textContent).toBe('*/7 3-5 * * 1');
+	});
+
+	it('says a schedule it can word in words, with no expression set apart', async () => {
+		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, schedule_cron: '*/5 * * * *' } }];
+		await render();
+		expect(q('[data-stamp-schedule]')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Zeitplan: Alle 5 Minuten');
+		expect(q('[data-stamp-schedule-expr]')).toBeNull();
 	});
 
 	it('shows the schedule it stamps without what could forge it', async () => {
@@ -147,6 +205,54 @@ describe('a schedule a mandate set up', () => {
 		expect(q('[data-stamp-hidden-text]')!.textContent).toContain('auch seinen Workflow');
 		expect(q('[data-stamp-workflow]')!.textContent).toContain('Monthly⟨U+202E⟩ mail');
 		expect(q('[data-stamp-confirm-button]')).toBeNull();
+	});
+
+	// In the form of the stamp's other marks, which typed text cannot spell (`setApartMarked`).
+	it('prints a box mark in the workflow name as the stamp prints its marks', async () => {
+		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, effect: 'run_workflow', pipeline_id: 'wf-1' }, workflow: { name: 'Monthly\uE001 mail', confirmed: true } }];
+		await render();
+		expect(q('[data-stamp-workflow]')!.textContent).toContain('Monthly⟨U+E001⟩ mail');
+	});
+
+	// A value of Hangul fillers alone draws an empty-looking box; it is shown by its code points, and
+	// the block says it hides characters. Korean text, which spells decomposed syllables with the
+	// fillers, reads as written.
+	it('a connection named only by Hangul fillers shows them by their code points, and the block says it hides characters', async () => {
+		previewAnswers = [{ ...PREVIEW, connections: [{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: '\u115F\u1160 \uFFA0' }] }];
+		await render();
+		expect(boxes('[data-stamp-connection]')).toContain('⟨U+115F⟩⟨U+1160⟩ ⟨U+FFA0⟩');
+		expect(q('[data-stamp-hidden-text]')).not.toBeNull();
+		expect(q('[data-stamp-confirm-button]')).toBeNull();
+	});
+
+	it('fillers with a joiner, or a braille blank alone, are shown by their code points; an emoji with its joiner reads as written', async () => {
+		previewAnswers = [{ ...PREVIEW, connections: [
+			{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: '\uFFA0\u200D' },
+			{ id: 'erp', profile: 'ERP', provider: '\u2800', account: 'team 👩\u200D💻' },
+		] }];
+		await render();
+		const shown = [...document.querySelectorAll('[data-stamp-connection] [data-foreign-value]')].map((b) => b.textContent);
+		expect(shown).toContain('⟨U+FFA0⟩⟨U+200D⟩');
+		expect(shown).toContain('⟨U+2800⟩');
+		expect(shown).toContain('team 👩\u200D💻');
+		expect(q('[data-stamp-hidden-text]')).not.toBeNull();
+	});
+
+	it('an instruction whose description is only fillers shows them by their code points where it refuses over them', async () => {
+		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, title: 'Weekly report', description: '\u115F\u1160' } }];
+		await render();
+		expect(q('[data-stamp-instruction]')!.textContent).toContain('⟨U+115F⟩⟨U+1160⟩');
+		expect(q('[data-stamp-hidden-text]')).not.toBeNull();
+		expect(q('[data-stamp-confirm-button]')).toBeNull();
+	});
+
+	it('control: a Korean name with a filler in a decomposed syllable reads as written, and the block confirms', async () => {
+		const korean = '\u1100\u1160\u11A8 김';
+		previewAnswers = [{ ...PREVIEW, connections: [{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: korean }] }];
+		await render();
+		expect(boxes('[data-stamp-connection]')).toContain(korean);
+		expect(q('[data-stamp-hidden-text]')).toBeNull();
+		expect(q('[data-stamp-confirm-button]')).not.toBeNull();
 	});
 
 	it('a soft hyphen in pasted text is no reason to refuse', async () => {
@@ -227,11 +333,35 @@ describe('a workflow schedule', () => {
 		expect(confirmButton()).not.toBeNull();
 	});
 
+	it('shows a run of spaces in its workflow name as written, not folded into one', async () => {
+		rows = [WF_ROW];
+		previewAnswers = [{ ...WF_PREVIEW, workflow: { name: 'Monthly  mail', confirmed: true } }];
+		await render();
+		expect(q('[data-stamp-workflow]')!.textContent).toContain('Monthly ⟨U+0020⟩mail');
+	});
+
+	it('names an empty workflow name as empty, outside its box', async () => {
+		rows = [WF_ROW];
+		previewAnswers = [{ ...WF_PREVIEW, workflow: { name: '', confirmed: true } }];
+		await render();
+		const line = q('[data-stamp-workflow]')!;
+		expect(line.querySelector('[data-foreign-value]')!.textContent).toBe('');
+		expect(line.textContent).toMatch(/\((leer|empty)\)/);
+	});
+
 	it('on an unconfirmed workflow: says where to review its steps, and offers no confirm', async () => {
 		rows = [WF_ROW];
 		previewAnswers = [{ ...WF_PREVIEW, workflow: { name: 'Monthly mail', confirmed: false } }];
 		await render();
 		expect(q('[data-stamp-workflow-unconfirmed]')!.textContent).toBe('Prüf zuerst seine Schritte unter Automation → Workflows, mit „Schritte prüfen“.');
+		expect(confirmButton()).toBeNull();
+	});
+
+	it('on an unconfirmed workflow whose person\'s access ended: names its takeover as the way, and offers no confirm', async () => {
+		rows = [WF_ROW];
+		previewAnswers = [{ ...WF_PREVIEW, workflow: { name: 'Monthly mail', confirmed: false, ended: true } }];
+		await render();
+		expect(q('[data-stamp-workflow-unconfirmed]')!.textContent).toBe('Übernimm zuerst seinen Workflow unter Automation → Workflows, mit „Workflow übernehmen“.');
 		expect(confirmButton()).toBeNull();
 	});
 });
@@ -351,8 +481,16 @@ describe('the list of a confirmed plan (B3)', () => {
 		rows = [{ ...CONFIRMED, stamp_listed: LISTED }];
 		await render();
 		expect(q('[data-stamp-entry="changed"]')!.textContent).toBe('api.crm.example (eva@crm): geändert, nicht freigegeben');
+		expect(boxes('[data-stamp-entry="changed"]')).toEqual(['api.crm.example', 'eva@crm']);
 		expect(q('[data-stamp-note]')!.textContent).toContain('gilt nicht mehr');
 		expect(q('[data-trigger-check]')).not.toBeNull();
+	});
+	it('sets a label that says a state of its own apart in the list', async () => {
+		const forged = 'eva): freigegeben. (x';
+		rows = [{ ...CONFIRMED, stamp_listed: { ...LISTED, entries: [{ provider: 'api.crm.example', account: forged, state: 'changed' }] } }];
+		await render();
+		expect(boxes('[data-stamp-entry="changed"]')).toEqual(['api.crm.example', forged]);
+		expect(ownText('[data-stamp-entry="changed"]')).toEqual([' (', '):', ' geändert, nicht freigegeben']);
 	});
 	it('keeps "Check connections" in sight when its note asks for it, and hidden until hover when not', async () => {
 		// The row's other controls show on hover only; a note that names a button the owner cannot see leads nowhere.
@@ -411,5 +549,90 @@ describe('the list of a confirmed plan (B3)', () => {
 		rows = [{ ...HELD, stamp_listed: LISTED }];
 		await render();
 		expect(q('[data-stamp-listed]')).toBeNull();
+	});
+});
+
+describe('the heading over the instruction a person with access reads', () => {
+	const EVA = 'mandate:eva@kanzlei.example';
+	const heading = (): string | undefined => q('[data-consent-label="instruction"]')?.textContent ?? undefined;
+
+	it('reads "entered by you" over a text the reader entered, with no line naming them', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: EVA }];
+		await render();
+		expect(heading()).toBe('Auftrag (von dir eingegeben):');
+		expect(q('[data-consent-text-by]')).toBeNull();
+	});
+
+	it('reads "entered by the owner" over the owner\'s text', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: 'owner' }];
+		await render();
+		expect(heading()).toBe('Auftrag (vom Inhaber eingegeben):');
+	});
+
+	it('names another person with access on a line of its own, in a box', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: 'mandate:ole@kanzlei.example' }];
+		await render();
+		expect(heading()).toBe('Auftrag (von einer Person mit Zugang eingegeben):');
+		expect(q('[data-consent-text-by]')?.textContent).toBe('Eingegeben von ole@kanzlei.example');
+		expect(boxes('[data-consent-text-by]')).toEqual(['ole@kanzlei.example']);
+	});
+});
+
+describe('a confirmed plan whose words name hosts its stamp does not carry', () => {
+	const CONFIRMED = { ...HELD, confirmed_at: '2026-10-01T00:00:00.000Z', edited_by: 'owner' };
+	const hidden = '[@media(hover:hover)]:opacity-0';
+
+	it('says so, keeps "Check" in sight, and the check shows the hosts with their mark and confirms them', async () => {
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true }];
+		previewAnswers = [{ ...PREVIEW, connections: [], hosts: [{ host: 'shop.example', afterTaint: true }] }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')!.textContent).toBe('Dieser Plan nennt Seiten, von denen er lesen soll. Ohne Rückfrage liest er dort erst, wenn du sie bestätigst.');
+		expect(q('[data-trigger-check]')!.className).not.toContain(hidden);
+		expect(q('[data-trigger-check]')!.textContent).toBe('Seiten prüfen');
+		(q('[data-trigger-check]') as HTMLButtonElement).click();
+		await settle();
+		expect(q('[data-stamp-hosts]')!.textContent).toContain('Dieser Plan liest ohne Rückfrage von diesen Seiten:');
+		expect([...target.querySelectorAll('[data-stamp-host]')].map((li) => li.textContent?.trim())).toEqual(['shop.example']);
+		expect(q('[data-stamp-hosts-after-taint]')).not.toBeNull();
+		confirmButton()!.click();
+		await settle();
+		expect(posts).toEqual([{ expect: 'digest-1' }]);
+	});
+
+	it('control: without the flag, no line, and "Check" waits for hover under its own name', async () => {
+		rows = [CONFIRMED];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')).toBeNull();
+		expect(q('[data-trigger-check]')!.className).toContain(hidden);
+		expect(q('[data-trigger-check]')!.textContent).toBe('Verbindungen prüfen');
+	});
+
+	it('a plan whose stamp lists a connection keeps "Check connections", hosts or not', async () => {
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true, stamp_listed: { lapsed: false, ended: false, entries: [{ provider: 'api.crm.example', account: null, state: 'listed' }] } }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]'), 'positive control: the hosts line is shown').not.toBeNull();
+		expect(q('[data-trigger-check]')!.textContent).toBe('Verbindungen prüfen');
+	});
+
+	it('in English, a plan with sites only says "Check sites"', async () => {
+		setLocale('en');
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')!.textContent).toBe('This plan names sites it is to read from. It reads there without asking only once you confirm them.');
+		expect(q('[data-trigger-check]')!.textContent).toBe('Check sites');
+	});
+
+	it('not for a helper, flag or not', async () => {
+		viewer = 'mandate';
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')).toBeNull();
+		expect(q('[data-trigger-check]')).toBeNull();
 	});
 });

@@ -125,6 +125,45 @@ describe('batchFilesTool', () => {
     });
   });
 
+  // A directory of artifacts with store data is the artifact store's alone: a walk that meets it
+  // below the directory asked for leaves it out, by its name in any letter case.
+  describe('the directory of artifacts with store data kept apart', () => {
+    const lay = (d: string): void => {
+      for (const sub of ['artifacts-contained', 'Artifacts-Contained/versions', 'notes']) mkdirSync(join(d, sub), { recursive: true });
+      writeFileSync(join(d, 'artifacts-contained', 'kept.md'), 'host=a');
+      writeFileSync(join(d, 'Artifacts-Contained', 'versions', 'kept.md'), 'host=a');
+      writeFileSync(join(d, 'notes', 'open.md'), 'host=a');
+    };
+    const transform = async (d: string): Promise<string> => batchFilesTool.handler(
+      { pattern: '*.md', directory: d, operation: 'transform', find: 'host=a', replace: 'host=b' },
+      {} as never,
+    );
+    const unchanged = (d: string): void => {
+      expect(readFileSync(join(d, 'artifacts-contained', 'kept.md'), 'utf-8')).toBe('host=a');
+      expect(readFileSync(join(d, 'Artifacts-Contained', 'versions', 'kept.md'), 'utf-8')).toBe('host=a');
+      expect(readFileSync(join(d, 'notes', 'open.md'), 'utf-8')).toBe('host=b');
+    };
+
+    it('is left out of the walk without a workspace', async () => {
+      const d = await makeTempDir();
+      lay(d);
+      await transform(d);
+      unchanged(d);
+    });
+
+    it('is left out of the walk in the workspace', async () => {
+      const d = await makeTempDir();
+      lay(d);
+      setTenantWorkspace(realpathSync(d));
+      try {
+        await transform(d);
+        unchanged(d);
+      } finally {
+        clearTenantWorkspace();
+      }
+    });
+  });
+
   describe('transform', () => {
     it('replaces text in matching files', async () => {
       const d = await makeTempDir();

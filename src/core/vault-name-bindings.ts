@@ -14,8 +14,14 @@
  * - after that, only the owner's interactive save of a profile adds to it, after a question that
  *   names the vault name and the new destinations ({@link VaultNameBindings.extend}).
  *
- * Nothing shrinks a binding, and writing a new value under a name (`PUT /api/secrets/:name`,
- * `ask_secret`) leaves it as it is: a new value is not a new destination.
+ * Writing a new value under a name (`PUT /api/secrets/:name`, `ask_secret`) leaves a binding as it
+ * is: a new value is not a new destination. Only one thing shrinks a binding: the erasure of a store
+ * connection removes the erased shop's destinations, so its address does not outlive the shop's
+ * data (`store-host-remains.ts`). A name it leaves with no destination is not unbound: it keeps
+ * {@link ERASED_DESTINATION}, so it stays bound elsewhere. No profile sends it (`nameMayGo` finds
+ * no destination of a profile among its bindings), and a `secret:` reference to it is refused at
+ * every origin without a question, as before the erasure (`agent.ts`); an unbound name would be
+ * asked about instead.
  */
 import type Database from 'better-sqlite3';
 import type { ApiProfile, ApiStore } from './api-store.js';
@@ -23,9 +29,18 @@ import { isMandateAuthored } from './api-store.js';
 import { credentialEndpoints, secretBearingNames } from './profile-secret-view.js';
 import { OAUTH_PRESETS, isPresetClientSecretName, presetClientKeys, presetStoreHost } from './oauth-presets.js';
 import type { PromptText } from '../types/index.js';
-import { pv } from './prompt-value.js';
+import { BINDING_DIALOG, type DialogLanguage } from '../tools/dialog-text.js';
 import type { OwnerPrincipal } from './secret-releases.js';
 import { shapedForLog, VAULT_NAME_SHAPE } from './profile-value-shape.js';
+
+/**
+ * The one destination of a name the erasure of a store connection left with none
+ * (`store-host-remains.ts`). It parses as a URL on the reserved `.invalid` domain (RFC 6761), and
+ * it is spelled with the default port, which the URL standard never keeps: every destination a
+ * binding is compared with is spelled by the URL parser (`credentialEndpoints`, a request's
+ * origin), so none ever equals it, whatever a resolver would answer for the host.
+ */
+export const ERASED_DESTINATION = 'https://erased.invalid:443';
 
 /** How a binding came about: the one-time boot migration, or the owner's answer at a save. */
 export type BindingOrigin = 'migration' | 'confirmed';
@@ -66,7 +81,9 @@ export class VaultNameBindings {
    */
   extend(_owner: OwnerPrincipal, name: string, endpoints: readonly string[]): void {
     this.db.transaction(() => {
-      const merged = [...new Set([...this.boundOf(name), ...endpoints])].sort();
+      const all = [...new Set([...this.boundOf(name), ...endpoints])];
+      // A name the owner binds to a destination again needs no placeholder.
+      const merged = (all.some((e) => e !== ERASED_DESTINATION) ? all.filter((e) => e !== ERASED_DESTINATION) : all).sort();
       this.upsert.run(name, JSON.stringify(merged), 'confirmed' satisfies BindingOrigin, new Date().toISOString());
     })();
   }
@@ -115,7 +132,7 @@ export function namerDestinations(profiles: readonly ApiProfile[], name: string)
 
 /**
  * Why the boot migration must not bind `name`, or null. The migration binds silently, once, and
- * nothing shrinks a binding, so it binds only what it can attribute to the owner:
+ * only an erasure shrinks a binding, so it binds only what it can attribute to the owner:
  * - while the import of stored profile files waits on an unreadable file, the profiles it would
  *   import are not in the store yet, so who names a name cannot be counted: nothing is bound;
  * - a name a stored entry the boot could not read names ({@link ApiStore.unreadableHolds}): whose
@@ -175,7 +192,8 @@ export function isContestedName(apiStore: Pick<ApiStore, 'knownProfiles'>, name:
 /**
  * The one-time boot migration: every secret-bearing name whose namers agree on one set of
  * destinations is bound to it; a contested name is left unbound. Runs once per database, and
- * says per name what it counted and what it decided — names only, never a value.
+ * says per name what it counted and what it decided — names only, never a value. A start that could
+ * not look for profile files leaves it to a later one, with every name unbound until then.
  */
 export function migrateVaultNameBindings(
   bindings: VaultNameBindings,
@@ -183,6 +201,12 @@ export function migrateVaultNameBindings(
   log: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
 ): void {
   if (bindings.migrated()) return;
+  // This start could not look for profile files at all, so which profiles there are is not known. It
+  // runs once, and a run now would settle every name over an incomplete set: put off, not recorded.
+  if (apiStore.importWaitsOn().some((w) => w.reason === 'undetermined')) {
+    log('[lynox:vault-bindings] put off to the next start: lynox could not check at this one whether the API profile directory (apis/) still holds files to import');
+    return;
+  }
   const profiles = apiStore.knownProfiles();
   const names = new Set<string>();
   for (const p of profiles) if (!isMandateAuthored(p)) for (const n of secretBearingNames(p)) names.add(n);
@@ -220,11 +244,10 @@ export function hasInvisibleCharacters(value: string): boolean {
  * stored and validated state: the vault name from the profile being saved, `bound` from the
  * stored binding, `added` from {@link credentialEndpoints} of that profile.
  *
- * Customer-visible copy, approved by the business owner.
+ * Customer-visible copy (the English is the text the business owner approved), in the language of
+ * the session that asks
+ * (`language`, from the agent's `dialogLanguage`, never from the profile or the model).
  */
-export function bindingQuestion(name: string, bound: readonly string[], added: readonly string[]): PromptText {
-  if (bound.length === 0) {
-    return pv`${name} is stored in your vault and is not yet limited to any address.\n\nThis profile would send it to: ${added.join(', ')}.\n\nAllow ${name} to be sent there? From then on it goes only to the addresses you have allowed.`;
-  }
-  return pv`${name} is sent only to: ${bound.join(', ')}.\n\nThis profile would also send it to: ${added.join(', ')}.\n\nAllow ${name} to be sent there as well?`;
+export function bindingQuestion(name: string, bound: readonly string[], added: readonly string[], language: DialogLanguage): PromptText {
+  return BINDING_DIALOG[language].question(name, bound, added);
 }

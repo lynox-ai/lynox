@@ -30,6 +30,25 @@ function files(dir: string): string[] {
   return out;
 }
 
+// Which plan's run a write is part of decides which chats it records (`sourceChatsOf`): one place
+// starts that context, the worker loop around a trigger's run, and one reads it. A second starter
+// could name a plan the run is not, and a second reader would be a second answer to "whose chats".
+// What the run was given is noted in one place and read in one (`notePlanWordsRead`, `sourceChatsOf`),
+// and whether a chat made it is read in one (`madeFromChatOf`). A saved workflow run outside a plan
+// carries its own words through one starter of its own, which names no plan (`runCarryingWorkflowWords`).
+const RUN_OF_PLAN_SITES: readonly RegExp[] = [/\bcurrentRunOfPlan\(/, /\brunAsRunOfPlan\(/, /\brunCarryingWorkflowWords\(/, /\bnoteRunReadChats\(/, /\brunReadChats\(/, /\brunReadMadeFromChat\(/];
+
+const RUN_OF_PLAN_PINNED: Readonly<Record<string, string>> = {
+  'core/worker-loop.ts|await runAsRunOfPlan(task.id, () => workerTaskStorage.run(taskCtx, async () => {': 'the frame around a trigger\'s run: the one starter',
+  'tools/builtin/private-thread.ts|const plan = currentRunOfPlan();': 'sourceChatsOf: the one reader',
+  'tools/builtin/private-thread.ts|const running = currentRunOfPlan();': 'madeFromChatOf: a row a plan\'s run creates has the plan\'s maker',
+  'tools/builtin/private-thread.ts|const chats = [...(own !== undefined && own !== \'\' ? [own] : []), ...runReadChats()];': 'sourceChatsOf: the one reader of what the run was given',
+  'tools/builtin/private-thread.ts|const madeRead = runReadMadeFromChat();': 'madeFromChatOf: the one reader of whether a chat made what the run was given',
+  'tools/builtin/private-thread.ts|noteRunReadChats(() => {': 'notePlanWordsRead and noteRunWordsRead: the one place that notes what the run was given',
+  'core/session.ts|noteRunReadChats(this.briefingPlanWords);': 'Session._turnBriefing: the task overview, noted for the run it is delivered to',
+  'core/saved-workflow-runner.ts|return await runCarryingWorkflowWords(': 'runGuardedSavedWorkflow: a saved workflow run carries its own words; it names no plan, and within a plan\'s run it opens nothing',
+};
+
 describe('the plan context has one reader and one writer', () => {
   it('finds the plan context read or started only where it is pinned', () => {
     const found: string[] = [];
@@ -43,5 +62,18 @@ describe('the plan context has one reader and one writer', () => {
     expect(found.filter((k) => !(k in PINNED))).toEqual([]);
     // A pin whose line is gone is a pin that guards nothing.
     expect(Object.keys(PINNED).filter((k) => !found.includes(k))).toEqual([]);
+  });
+
+  it('finds the run of a plan started or read only where it is pinned', () => {
+    const found: string[] = [];
+    for (const f of files(SRC)) {
+      const rel = relative(SRC, f);
+      if (rel === join('core', 'plan-run-context.ts')) continue;
+      for (const line of readFileSync(f, 'utf8').split('\n')) {
+        if (RUN_OF_PLAN_SITES.some((r) => r.test(line))) found.push(`${rel}|${line.trim()}`);
+      }
+    }
+    expect(found.filter((k) => !(k in RUN_OF_PLAN_PINNED))).toEqual([]);
+    expect(Object.keys(RUN_OF_PLAN_PINNED).filter((k) => !found.includes(k))).toEqual([]);
   });
 });

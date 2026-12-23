@@ -8,7 +8,7 @@ import { parse as parseYaml } from 'yaml';
  *
  * Without one a job runs until the 6 h runner default. A docker-scan build that stalled held its
  * required check open for over an hour, and the pull request could not merge until it was
- * cancelled by hand. release.yml runs the same suite in its test job and holds the release run
+ * cancelled by hand. release.yml runs the same suite in its test-shard jobs and holds the release run
  * open the same way. The right value differs per job, so this test only asks that one is there
  * and that it is a real bound, not the default restated.
  *
@@ -18,11 +18,17 @@ import { parse as parseYaml } from 'yaml';
  */
 const WORKFLOWS = ['.github/workflows/ci.yml', '.github/workflows/release.yml'];
 const MAX_MINUTES = 60;
+/**
+ * Jobs allowed past MAX_MINUTES, by workflow file and job id. None since release.yml splits its
+ * suite into four parts like ci.yml; before that its `test` ran the whole suite in one
+ * job, 39.5 min for 2.20.0 and past 45 min for 2.21.0.
+ */
+const LONGER: Record<string, Record<string, number>> = {};
 type Step = { 'timeout-minutes'?: unknown };
 type Job = { 'timeout-minutes'?: unknown; uses?: string; environment?: unknown; steps?: Step[] };
 
-const isBound = (t: unknown): boolean =>
-  Number.isInteger(t) && (t as number) >= 1 && (t as number) <= MAX_MINUTES;
+const isBound = (t: unknown, max = MAX_MINUTES): boolean =>
+  Number.isInteger(t) && (t as number) >= 1 && (t as number) <= max;
 
 /** An environment-gated job whose every step carries a bound. */
 const hasEnvironment = (env: unknown): boolean =>
@@ -36,19 +42,31 @@ const stepsBounded = (job: Job): boolean =>
   (job.steps ?? []).every((step) => isBound(step['timeout-minutes']));
 type Workflow = { jobs?: Record<string, Job> };
 
-/** Jobs that run on a runner (not a reusable-workflow call) and lack a bound in 1..MAX_MINUTES. */
-function unbounded(wf: Workflow): string[] {
+/** Jobs that run on a runner (not a reusable-workflow call) and lack a bound in 1..MAX_MINUTES, or in 1..its own cap from `longer`. */
+function unbounded(wf: Workflow, longer: Record<string, number> = {}): string[] {
   return Object.entries(wf.jobs ?? {})
     .filter(([, job]) => job.uses === undefined)
-    .filter(([, job]) => !isBound(job['timeout-minutes']) && !stepsBounded(job))
+    .filter(([id, job]) => !isBound(job['timeout-minutes'], longer[id] ?? MAX_MINUTES) && !stepsBounded(job))
     .map(([id]) => id);
 }
 
 describe('workflow job timeouts', () => {
-  it.each(WORKFLOWS)('every runner job in %s has a timeout of 1 to 60 minutes', (file) => {
+  it.each(WORKFLOWS)('every runner job in %s has a timeout of 1 to 60 minutes, or its own listed cap', (file) => {
     const wf = parseYaml(readFileSync(file, 'utf8')) as Workflow;
     expect(Object.keys(wf.jobs ?? {}).length).toBeGreaterThan(0);
-    expect(unbounded(wf)).toEqual([]);
+    expect(unbounded(wf, LONGER[file])).toEqual([]);
+  });
+
+  it('a listed cap lets only its own job past 60 minutes, and only up to that cap', () => {
+    const wf: Workflow = {
+      jobs: {
+        test: { 'timeout-minutes': 75 },
+        other: { 'timeout-minutes': 75 },
+        over: { 'timeout-minutes': 91 },
+      },
+    };
+    expect(unbounded(wf, { test: 90, over: 90 })).toEqual(['other', 'over']);
+    expect(unbounded(wf)).toEqual(['test', 'other', 'over']);
   });
 
   it('the check flags a job without a timeout, a non-number, one past the cap, and step bounds outside a gated job or with a step left open', () => {

@@ -1,9 +1,11 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from '../core/engine-db.js';
 import { setDataDir } from '../core/config.js';
+import { MANAGED_VAULT_KEY_REFUSAL } from '../core/engine-init.js';
+import { _resetVaultKeySource } from '../core/vault-key-source.js';
 import { SubjectStore } from '../core/subject-store.js';
 import { DataStore } from '../core/data-store.js';
 import { MemoryGraphStore } from '../core/memory-graph-store.js';
@@ -232,14 +234,14 @@ describe('subject-sweep — slice 2 (person subset merge, CONFIRM class)', () =>
     const canon = subs.createSubject({ kind: 'person', name: 'Dr. Ada Lovelace' });
     // A datastore.db carrying a subject cell = dup (the Record-on-spine follow-through target).
     const ds = new DataStore(join(dir, 'datastore.db'));
-    ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [{ name: 'client', type: 'subject', subjectKind: 'person' }] });
-    ds.insertRecords({ collection: 'invoices', records: [{ client: dup }], stamp: TEST_STAMP });
+    ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [{ name: 'client', type: 'subject', subjectKind: 'person' }] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'invoices', records: [{ client: dup }], stamp: TEST_STAMP }, { kind: 'owner' });
     ds.close();
 
     const r = doMerge(engine, dir, dup, canon);
     expect(r.ok && r.dataStoreRows).toBe(1);
     const ds2 = new DataStore(join(dir, 'datastore.db'));
-    expect(ds2.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe(canon);
+    expect(ds2.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!['client']).toBe(canon);
     ds2.close();
 
     if (!r.ok) return;
@@ -247,7 +249,7 @@ describe('subject-sweep — slice 2 (person subset merge, CONFIRM class)', () =>
     expect(file.dataStore).toHaveLength(1);
     rollbackMergeFile(engine, dir, file);
     const ds3 = new DataStore(join(dir, 'datastore.db'));
-    expect(ds3.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe(dup);   // reversed
+    expect(ds3.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!['client']).toBe(dup);   // reversed
     ds3.close();
   });
 });
@@ -819,5 +821,50 @@ describe('subject-sweep — --orphans refuses without both live stores', () => {
     process.argv = ['node', 'subject-sweep', '--orphans', '--apply', `--data-dir=${dir}`];
     try { main(); } finally { process.argv = argv; }
     expect(process.exitCode, 'a not-yet-built apply must not exit 0').toBe(2);
+  });
+});
+
+// On an instance the platform hosts, the sweep opens engine.db only under the delivered vault key,
+// as the engine does: without it, it stops before it opens a store.
+describe('subject-sweep — main() and the vault key on a hosted instance', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    dirs.length = 0;
+    vi.unstubAllEnvs();
+    _resetVaultKeySource();
+    setDataDir(null);
+  });
+
+  it('stops without the delivered key, before engine.db is opened', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-sweep-hosted-')); dirs.push(dir);
+    vi.stubEnv('HOME', dir);
+    vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+    vi.stubEnv('LYNOX_VAULT_KEY', '');
+    vi.stubEnv('LYNOX_VAULT_KEY_SOURCE', undefined);
+    _resetVaultKeySource();
+    const argv = process.argv;
+    process.argv = ['node', 'subject-sweep', `--data-dir=${dir}`];
+    try {
+      expect(() => main()).toThrow(MANAGED_VAULT_KEY_REFUSAL);
+    } finally { process.argv = argv; }
+    expect(existsSync(join(dir, 'engine.db'))).toBe(false);
+  });
+
+  it('opens engine.db with the delivered key (the refusal above is not refusing everything)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-sweep-hosted-ok-')); dirs.push(dir);
+    vi.stubEnv('HOME', dir);
+    vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+    vi.stubEnv('LYNOX_VAULT_KEY', 'A'.repeat(64));
+    vi.stubEnv('LYNOX_VAULT_KEY_SOURCE', 'env');
+    _resetVaultKeySource();
+    const hdb = new Database(join(dir, 'history.db'));
+    hdb.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, primary_subject_id TEXT, updated_at TEXT)');
+    hdb.close();
+    const argv = process.argv;
+    process.argv = ['node', 'subject-sweep', `--data-dir=${dir}`];
+    try { main(); } finally { process.argv = argv; }
+    expect(existsSync(join(dir, 'engine.db'))).toBe(true);
+    expect(process.exitCode).toBeUndefined();
   });
 });

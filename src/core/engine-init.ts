@@ -3,7 +3,7 @@
  * Pure functions operating on explicit parameters — no class state.
  * Pattern: same as run-history-analytics.ts / run-history-persistence.ts.
  */
-import { VAULT_KEY_PATTERN, recordVaultKeySource, sourceOfEnvKey } from './vault-key-source.js';
+import { VAULT_KEY_PATTERN, keyDelivery, recordVaultKeySource, sourceOfEnvKey, vaultKeySource } from './vault-key-source.js';
 import { processErrorText } from './error-egress.js';
 import { existsSync, readFileSync, writeFileSync, lstatSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -24,10 +24,11 @@ import type {
 } from '../types/index.js';
 import type { RunHistory } from './run-history.js';
 import { Memory } from './memory.js';
-import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys } from './llm/provider-keys.js';
-import { SecretVault } from './secret-vault.js';
-import { SecretStore } from './secret-store.js';
+import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, configApiKeyIsAnthropicKey, storedAnthropicKeyMaySend } from './llm/provider-keys.js';
+import { SecretVault, VaultKeyMismatchError, getVaultDbPath } from './secret-vault.js';
+import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
+import { anthropicKeyFitsDestination } from './llm/anthropic-key-shape.js';
 import { channels, type MemoryStoreMessage } from './observability.js';
 import type { AuditLog } from './audit-log.js';
 import { runOutsideCallSlot } from './call-connection.js';
@@ -35,8 +36,10 @@ import { ifReturned, ifStored, InstanceWriteUnrecorded, withInstanceWriteAs, typ
 import { ALL_NAMESPACES } from '../types/index.js';
 import { INSTANCE_WRITE_SITES } from './mandate-tool-lock.js';
 import type { KnowledgeStoreResult } from '../types/index.js';
-import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps } from './session-budget.js';
+import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps, defaultCapUSD, type BudgetCapName, type PersistentCaps } from './session-budget.js';
 import { describeConnectionTokens } from './profile-secret-view.js';
+import { cpSuppliesLLMKey } from '../contract/vocab.js';
+import { readEnvAlias } from './env.js';
 import { applyHttpRateLimits, applyEnforceHttps, applyNetworkPolicy } from './tool-context.js';
 import type { ToolContext } from './tool-context.js';
 import { configureMailRateLimits } from '../integrations/mail/tools/rate-limit.js';
@@ -70,21 +73,17 @@ import type { Containment } from './containment.js';
  * refuse what they cannot count. The session cap and the egress settings
  * (`enforce_https`, `network_policy`, the operator host floor) do not, and are
  * applied whether or not RunHistory opened: an engine that boots without its
- * history must still enforce the limits it was configured with. Of these, only
- * the egress settings are applied again when the config is reloaded
- * (`applyEgressSettings`).
+ * history must still enforce the limits it was configured with. Of these, the
+ * session/daily/monthly caps (`budgetCapsFromConfig`) and the egress settings
+ * (`applyEgressSettings`) are applied again when the config is reloaded; the
+ * HTTP/mail rate limits are not.
  */
 export function configureBudgetAndRateLimits(
   runHistory: RunHistory | null,
   userConfig: LynoxUserConfig,
   toolContext: ToolContext,
 ): void {
-  configurePersistentBudget({
-    costProvider: runHistory,
-    sessionCapUSD: envFloat('LYNOX_MAX_SESSION_COST_USD') ?? userConfig.max_session_cost_usd,
-    dailyCapUSD: envFloat('LYNOX_MAX_DAILY_COST_USD') ?? userConfig.max_daily_cost_usd,
-    monthlyCapUSD: envFloat('LYNOX_MAX_MONTHLY_COST_USD') ?? userConfig.max_monthly_cost_usd,
-  });
+  configurePersistentBudget({ costProvider: runHistory, ...budgetCapsFromConfig(userConfig) });
   // Said at boot, not only at the first refused run: whoever reads the startup log sees
   // that nothing will run, next to the line that says why the history did not open.
   if (isPersistentBudgetUnverifiable()) {
@@ -94,10 +93,115 @@ export function configureBudgetAndRateLimits(
   configureEgressPolicy(userConfig, toolContext);
 }
 
-// Env vars override config (managed hosting sets tier-specific limits via env)
+/** A spending cap the owner can set, with the environment variable that sets its ceiling. */
+export type CostCapName = 'session' | BudgetCapName;
+
+export const COST_CAP_ENV: Readonly<Record<CostCapName, string>> = {
+  session: 'LYNOX_MAX_SESSION_COST_USD',
+  daily: 'LYNOX_MAX_DAILY_COST_USD',
+  monthly: 'LYNOX_MAX_MONTHLY_COST_USD',
+};
+
+const COST_CAP_FIELD = {
+  session: 'max_session_cost_usd',
+  daily: 'max_daily_cost_usd',
+  monthly: 'max_monthly_cost_usd',
+} as const satisfies Record<CostCapName, keyof LynoxUserConfig>;
+
+/**
+ * One cap as it applies: the ceiling the environment sets (on a control-plane instance its plan,
+ * on a self-hosted one its operator; on a managed plan without one, the fixed default), the
+ * owner's own value from the config, and which of the two holds. The lower one holds: an own value can only take the cap down, never above the ceiling.
+ * Without a ceiling the own value alone holds, as before ceilings existed.
+ */
+export interface CostCapState {
+  ceilingUSD: number | undefined;
+  ownUSD: number | undefined;
+  appliesUSD: number | undefined;
+  /** The own value is the one that holds (it is set, and no ceiling is lower). */
+  ownHolds: boolean;
+}
+
+/** An own value as the config holds it: a number, or nothing. */
+function ownValue(v: unknown): number | undefined {
+  return typeof v === 'number' && !Number.isNaN(v) ? v : undefined;
+}
+
+/** Each ceiling read where it is named, so the env contract finds its read site. */
+const COST_CAP_CEILING: Readonly<Record<CostCapName, () => number | undefined>> = {
+  session: () => envFloat('LYNOX_MAX_SESSION_COST_USD'),
+  daily: () => envFloat('LYNOX_MAX_DAILY_COST_USD'),
+  monthly: () => envFloat('LYNOX_MAX_MONTHLY_COST_USD'),
+};
+
+export function costCapState(userConfig: LynoxUserConfig, cap: CostCapName): CostCapState {
+  // On a managed plan the plan sets every cap: where the environment names none, the fixed default
+  // is its ceiling, so an own value can take a cap down there too but never lift it above what
+  // held without one. Elsewhere a cap without a ceiling is the owner's own value alone. Under a
+  // ceiling, an own value not above 0 is no own value: the settings refuse it, and one carried in
+  // must not stop every run. Without a ceiling it keeps its meaning.
+  const ceilingUSD = COST_CAP_CEILING[cap]() ?? (cpSuppliesLLMKey(readEnvAlias('LYNOX_BILLING_TIER')) ? defaultCapUSD(cap) : undefined);
+  const raw = ownValue(userConfig[COST_CAP_FIELD[cap]]);
+  const ownUSD = raw !== undefined && ceilingUSD !== undefined && !(raw > 0) ? undefined : raw;
+  if (ownUSD === undefined) return { ceilingUSD, ownUSD, appliesUSD: ceilingUSD, ownHolds: false };
+  if (ceilingUSD === undefined || ownUSD < ceilingUSD) return { ceilingUSD, ownUSD, appliesUSD: ownUSD, ownHolds: true };
+  return { ceilingUSD, ownUSD, appliesUSD: ceilingUSD, ownHolds: false };
+}
+
+/**
+ * The session/daily/monthly caps for this config: per cap the lower of the environment's ceiling
+ * and the owner's own value ({@link costCapState}). Recorded with it: which caps have a ceiling
+ * (`setByEnv`) and where the owner's own value holds (`ownCaps`), so a stop can name the cap that
+ * stopped it and whether the owner can change it.
+ */
+export function budgetCapsFromConfig(userConfig: LynoxUserConfig): PersistentCaps {
+  const session = costCapState(userConfig, 'session');
+  const daily = costCapState(userConfig, 'daily');
+  const monthly = costCapState(userConfig, 'monthly');
+  const setByEnv: BudgetCapName[] = [];
+  if (daily.ceilingUSD !== undefined) setByEnv.push('daily');
+  if (monthly.ceilingUSD !== undefined) setByEnv.push('monthly');
+  const ownCaps: BudgetCapName[] = [];
+  if (daily.ownHolds) ownCaps.push('daily');
+  if (monthly.ownHolds) ownCaps.push('monthly');
+  return {
+    sessionCapUSD: session.appliesUSD,
+    dailyCapUSD: daily.appliesUSD,
+    monthlyCapUSD: monthly.appliesUSD,
+    setByEnv,
+    ownCaps,
+  };
+}
+
+/** The unreadable ceilings already named in the server log, by variable and value. */
+const unreadableCeilingsLogged = new Set<string>();
+
+/**
+ * A plain decimal amount, as a person writes one (`25`, `2.5`, `.5`, `1e3`) or `String()` gives one
+ * (`1e-7`, `1e+21`). The digits before a dot can match only one way, so a long string of digits
+ * that is no amount is rejected in linear time.
+ */
+const DECIMAL_AMOUNT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+
+/**
+ * A spending ceiling as the environment sets it (managed hosting sets one per plan). Unset or
+ * empty: no ceiling, as before. A decimal amount above 0: that ceiling. Anything else that is set
+ * (0, a negative amount, text, a number with trailing text, a hex/binary/octal literal, Infinity)
+ * cannot be read as a ceiling, and it holds as $0 rather than as no ceiling: a value the
+ * environment meant to limit spend must not lift the limit. What $0 stops is what that cap
+ * already bounds; the server log names the variable once per value.
+ */
 function envFloat(key: string): number | undefined {
-  const v = parseFloat(process.env[key] ?? '');
-  return Number.isFinite(v) && v > 0 ? v : undefined;
+  const raw = (process.env[key] ?? '').trim();
+  if (raw === '') return undefined;
+  const v = DECIMAL_AMOUNT.test(raw) ? Number(raw) : NaN;
+  if (Number.isFinite(v) && v > 0) return v;
+  const seen = `${key}=${raw}`;
+  if (!unreadableCeilingsLogged.has(seen)) {
+    unreadableCeilingsLogged.add(seen);
+    process.stderr.write(`[lynox] ${key} is set to ${JSON.stringify(raw.slice(0, 40))}, which is not an amount above 0: this spending ceiling holds at $0 until it is set to an amount or removed, and what it bounds is refused.\n`);
+  }
+  return 0;
 }
 
 function envInt(key: string): number | undefined {
@@ -175,8 +279,12 @@ export function applyEgressSettings(userConfig: LynoxUserConfig, toolContext: To
   // control-plane calls. Still out of scope: the LLM provider call, push
   // notifications, error reporting, IMAP/SMTP mail, voice transcribe/TTS, and
   // a shell command outside sidecar mode (in sidecar mode with the egress
-  // proxy, a shell command reaches only the exact host names this policy lets
-  // http_request reach; src/shell-sidecar/egress.ts). The same list is stated in
+  // proxy, a shell command reaches only what src/shell-sidecar/egress.ts
+  // registers: under allow-all and no policy every host, until a tool round
+  // starts after the conversation took in foreign content; then, and under
+  // guarded, exact host names this policy names plus hosts the owner typed,
+  // and under guarded before that round a connected API's host;
+  // under allow-list the list; under deny-all none). The same list is stated in
   // network-guard.ts's deny-all case and in the `network_policy` doc comment.
   // The three move together: whoever edits one and not the others leaves two
   // statements behind that claim the opposite.
@@ -439,6 +547,10 @@ export function loadVaultKeyFromDotEnv(): void {
  * + idempotent so `Engine.init()` can hoist it ahead of persistence.
  */
 export function ensureVaultKey(): void {
+  if (readEnvAlias('LYNOX_BILLING_TIER')) {
+    requireDeliveredVaultKey();
+    return;
+  }
   if (process.env['LYNOX_VAULT_KEY']) {
     recordVaultKeySource(sourceOfEnvKey());
     return;
@@ -476,6 +588,55 @@ export function ensureVaultKey(): void {
   } catch {
     recordVaultKeySource('none');
     process.stderr.write('⚠ Could not write vault key file. Secrets will not be persisted.\n');
+  }
+}
+
+/** Why a managed instance does not start: the sentence the operator reads in its log. */
+export const MANAGED_VAULT_KEY_REFUSAL =
+  'This instance is hosted by the lynox platform, and the platform did not hand it a usable vault key ' +
+  '(LYNOX_VAULT_KEY in the container environment). lynox does not start: without that key, chats and ' +
+  'connections would be stored unencrypted or under a key the platform does not hold. The key comes ' +
+  'from the platform, not from this instance; redeliver it from the control plane and restart.';
+
+/**
+ * On an instance the control plane hosts, the vault key is the one it delivers in the environment,
+ * and nothing else: a key read from the volume's `.env` or `vault.key`, or one generated here, is
+ * not a key the platform holds, and no key at all leaves new rows unencrypted. Either way the start
+ * stops, before anything is read or written. The rule is the one the platform measures
+ * (`keyDelivery` = `env`), so delivery and acceptance agree. A self-hosted start never comes here.
+ */
+function requireDeliveredVaultKey(): void {
+  const key = process.env['LYNOX_VAULT_KEY'];
+  const source = vaultKeySource() ?? (key ? sourceOfEnvKey() : 'none');
+  if (keyDelivery(source, key) !== 'env') throw new Error(MANAGED_VAULT_KEY_REFUSAL);
+  recordVaultKeySource('env');
+}
+
+/**
+ * Stop the start when the loaded vault key does not open the vault on disk (`SecretVault`'s key
+ * check). Called right after the key is settled and before any store opens, so nothing on this
+ * boot writes under a key that is not the vault's. Only that refusal stops the start: no vault yet,
+ * no key, or a vault that cannot be opened for another reason leaves it to `initSecrets`, as before.
+ * `strict` is for a caller that has no `initSecrets` after it, such as an operator script: there,
+ * with a key loaded, a vault that is on disk but cannot be opened stops the run too, since nothing
+ * has checked the key. The refusal names the file and what to do. Without a key it returns as
+ * before; a caller that must not write unencrypted checks that itself.
+ */
+export function assertVaultKeyOpensVault(opts: { strict?: boolean } = {}): void {
+  if (!process.env['LYNOX_VAULT_KEY'] || !existsSync(getVaultDbPath())) return;
+  let vault: SecretVault | null = null;
+  try {
+    vault = new SecretVault();
+  } catch (err) {
+    if (err instanceof VaultKeyMismatchError) throw err;
+    if (opts.strict === true) {
+      throw new Error(
+        `The vault at ${getVaultDbPath()} could not be opened, so the vault key is not checked and no store ` +
+        `was opened. Stop the engine if it holds the file, or repair the file, then run again. ` +
+        `(${getErrorMessage(err)})`, { cause: err });
+    }
+  } finally {
+    vault?.close();
   }
 }
 
@@ -533,16 +694,77 @@ export function capSecretsListing(text: string, max: number): string {
   return `${kept}${SECRETS_CUT_NOTE}${SECRETS_CLOSER}`;
 }
 
+/**
+ * The `api_key` config.json holds on disk, read as plain JSON and without a word: also from a file
+ * the config schema rejects (the engine then runs without it, but the key is still on disk), and
+ * without repeating the warning `loadConfig` already wrote for such a file.
+ */
+function configFileApiKeyOnDisk(): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(getLynoxDir(), 'config.json'), 'utf-8'));
+    const value = typeof parsed === 'object' && parsed !== null ? (parsed as { api_key?: unknown }).api_key : undefined;
+    return typeof value === 'string' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Where the Brave key search runs on came from: the operator's environment, the owner's vault,
+ *  or lynox's managed key. */
+export type BraveKeySource = 'env' | 'vault' | 'managed';
+/** The owner's own key in the vault: read, not stored, or stored but not readable right now. */
+export type OwnerBraveKey = { state: 'ok'; key: string } | { state: 'missing' } | { state: 'unreadable' };
+
+/**
+ * Which Brave key search runs on, decided afresh at every start from what is there now. An
+ * operator's key wins, then the owner's own; lynox's key is the last choice and never stands in
+ * for an owner's key that exists but cannot be read.
+ */
+export function resolveBraveKey(i: { operatorEnv: string | undefined; owner: OwnerBraveKey; managed: string | undefined }): { key: string; source: BraveKeySource } | null {
+  if (i.operatorEnv) return { key: i.operatorEnv, source: 'env' };
+  if (i.owner.state === 'ok') return { key: i.owner.key, source: 'vault' };
+  if (i.owner.state === 'unreadable' || !i.managed) return null;
+  return { key: i.managed, source: 'managed' };
+}
+
+let braveResolved: { key: string; source: BraveKeySource } | null | undefined;
+// The owner's key this module copied into the environment, so a later start does not read it as an operator's.
+let braveVaultCopyInEnv: string | undefined;
+
+/** The Brave key the search boot uses. Before any start resolved one: the environment's. */
+export function braveSearchKey(): string | undefined {
+  return braveResolved === undefined ? process.env['BRAVE_SEARCH_API_KEY'] || undefined : braveResolved?.key;
+}
+export function braveKeySource(): BraveKeySource | null {
+  return braveResolved?.source ?? null;
+}
+/** True while web search runs on lynox's managed Brave key (the control plane's), not on a key of the instance's own. */
+export function runsOnManagedBraveKey(): boolean {
+  return braveResolved?.source === 'managed';
+}
+
 export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   const parts: Part[] = [];
   let secretsBriefing: string | undefined;
   let vault: SecretVault | null = null;
   let store: SecretStore | null = null;
+  // The key config.json holds on disk, read before the move into the vault and before the
+  // environment's or the vault's key replaces `userConfig.api_key`. Where the move skips it (the
+  // Anthropic name is already filled), it stays in the file, so the store masks it as well.
+  const configFileApiKey = configFileApiKeyOnDisk();
 
   // Auto-generate vault key for new users (idempotent — Engine.init() already
   // hoists this ahead of _initPersistence so the stores are encrypted; this
   // remains as the belt-and-suspenders call for any path that skips the hoist).
   ensureVaultKey();
+
+  // lynox's own Brave key, which the control plane emits on a managed instance. It is the last
+  // choice for search: an operator's BRAVE_SEARCH_API_KEY and the owner's own key in the vault
+  // both win over it.
+  const managedBraveKey = process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] || undefined;
+  const braveEnv = process.env['BRAVE_SEARCH_API_KEY'] || undefined;
+  const operatorBraveKey = braveEnv !== undefined && braveEnv === braveVaultCopyInEnv ? undefined : braveEnv;
+  let ownerBrave: OwnerBraveKey | undefined;
 
   try {
     try {
@@ -575,6 +797,12 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       // the environment is the only one, and without it nothing is sent.
       const pool = poolSuppliesLLMKeys();
       const vaultApiKey = vault.get('ANTHROPIC_API_KEY');
+      // A value under the Anthropic name that is not an Anthropic key (one an older boot
+      // moved there from another provider's config) is not sent to api.anthropic.com: it
+      // is neither mirrored nor counted as a key below. It stays in the vault untouched.
+      // Checked only where the answer decides something, so the notice is not noise.
+      const vaultKeyUsable = (): boolean =>
+        !vaultApiKey || storedAnthropicKeyMaySend(vaultApiKey, userConfig.api_base_url);
       if (vaultApiKey && !process.env['ANTHROPIC_API_KEY']) {
         // Mirror the Anthropic-wire vault key into the legacy `api_key` field —
         // but NEVER onto a `provider:'openai'` box, whose api_base_url points at
@@ -584,7 +812,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         // change closes — and the vault is the SECOND door to it: loadConfig only
         // scoped the ENV path, and never sees this vault value. Same guard, shared
         // from config.ts, so the two paths cannot drift again.
-        if (anthropicKeyMayHoldApiKey(userConfig.provider) && !pool) {
+        if (anthropicKeyMayHoldApiKey(userConfig.provider) && !pool && vaultKeyUsable()) {
           userConfig.api_key = vaultApiKey;
         }
       } else if (vaultApiKey && process.env['ANTHROPIC_API_KEY']) {
@@ -613,10 +841,27 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         }
       }
 
-      // Inform config module about vault api_key presence
-      setVaultApiKeyExists(vault.has('ANTHROPIC_API_KEY'));
-    } catch {
+      // The owner's own Brave key; which key search runs on is decided below.
+      const braveKey = vault.get('BRAVE_SEARCH_API_KEY');
+      ownerBrave = braveKey ? { state: 'ok', key: braveKey }
+        : vault.has('BRAVE_SEARCH_API_KEY') ? { state: 'unreadable' } : { state: 'missing' };
+
+      // Inform config module about vault api_key presence. On a pool tier the vault key is
+      // never used; otherwise only a value that may be sent to Anthropic counts as a key.
+      setVaultApiKeyExists(
+        vault.has('ANTHROPIC_API_KEY') && (pool || !vaultApiKey || anthropicKeyFitsDestination(
+          vaultApiKey,
+          // Off an Anthropic base the flag answers for a later switch to it: no proxy then.
+          configApiKeyIsAnthropicKey(userConfig.provider) ? userConfig.api_base_url : undefined,
+        )),
+      );
+    } catch (err) {
+      // A vault the loaded key does not open stops the start: going on without it would let the
+      // one-shot migration below run against an empty view and write its marker again.
+      if (err instanceof VaultKeyMismatchError) throw err;
       vault = null;
+      // A vault that did not open may hold an owner's key.
+      if (ownerBrave === undefined && existsSync(join(getLynoxDir(), 'vault.db'))) ownerBrave = { state: 'unreadable' };
       // Warn if vault.db exists but vault key is missing
       if (!process.env['LYNOX_VAULT_KEY']) {
         const vaultDbPath = join(getLynoxDir(), 'vault.db');
@@ -626,6 +871,22 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       }
     }
     store = new SecretStore(userConfig, vault ?? undefined);
+    store.maskAlso(configFileApiKey);
+    // Its registry row already masks lynox's key in tool output; this is a second hold on it.
+    store.maskAlso(managedBraveKey);
+    const owner = ownerBrave ?? { state: 'missing' };
+    braveResolved = resolveBraveKey({ operatorEnv: operatorBraveKey, owner, managed: managedBraveKey });
+    if (owner.state === 'unreadable' && !operatorBraveKey) {
+      process.stderr.write('[lynox] the stored search key could not be read; web search runs without Brave\n');
+    }
+    // The owner's key is kept in the environment for the code that reads it there; lynox's key never is.
+    if (braveResolved?.source === 'vault') {
+      process.env['BRAVE_SEARCH_API_KEY'] = braveResolved.key;
+      braveVaultCopyInEnv = braveResolved.key;
+    } else if (braveVaultCopyInEnv !== undefined && braveEnv === braveVaultCopyInEnv) {
+      delete process.env['BRAVE_SEARCH_API_KEY'];
+      braveVaultCopyInEnv = undefined;
+    }
 
     // One-shot: before endpoints had their own vault slots, every
     // OpenAI-compatible one shared MISTRAL_API_KEY. A user pointing the generic
@@ -653,7 +914,8 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
     // account / OAuth / SMTP/IMAP / engine-internal) are excluded so their
     // names never enter the model context (and cannot be referenced for exfil).
     secretsBriefing = renderSecretsBriefing(store);
-  } catch {
+  } catch (err) {
+    if (err instanceof VaultKeyMismatchError) throw err;
     store = null;
   }
 
@@ -670,8 +932,18 @@ function _migrateConfigSecretsToVault(vault: SecretVault, userConfig: LynoxUserC
     vaultName: string;
     configField: keyof LynoxUserConfig;
     envVar: string;
+    /** False when the field may not be stored under `vaultName`; then it stays in config.json. */
+    allowed: boolean;
   }> = [
-    { vaultName: 'ANTHROPIC_API_KEY', configField: 'api_key', envVar: 'ANTHROPIC_API_KEY' },
+    // `api_key` moves under the Anthropic name only where it is the Anthropic key: on an
+    // `anthropic` base or the legacy default, the same rule as the resolver's fallback
+    // (`configApiKeyIsAnthropicKey`). On `openai`, `custom` or `vertex` it belongs to that
+    // provider, and on a pool tier the pool key in the environment is the only LLM key; in
+    // those cases it stays in config.json.
+    {
+      vaultName: 'ANTHROPIC_API_KEY', configField: 'api_key', envVar: 'ANTHROPIC_API_KEY',
+      allowed: configApiKeyIsAnthropicKey(userConfig.provider) && !poolSuppliesLLMKeys(),
+    },
     // The Google pair is NOT in this list — see the paired migration below. The loop
     // is per-field and this value is a pair, and mixing those two shapes is exactly
     // the defect google-client-pair.ts exists to prevent.
@@ -682,6 +954,7 @@ function _migrateConfigSecretsToVault(vault: SecretVault, userConfig: LynoxUserC
   const fieldsToRemove: string[] = [];
 
   for (const m of migrations) {
+    if (!m.allowed) continue;
     if (vault.has(m.vaultName)) continue;
     const value = userConfig[m.configField];
     if (typeof value !== 'string' || !value) continue;
@@ -812,9 +1085,10 @@ export async function initMemoryInstance(
 ): Promise<Memory | null> {
   if (config.memory === false) return null;
 
+  // Without a store, the engine's own env secrets: the flat file and its recall mirror are kept.
   const maskFn = secretStore
     ? (text: string) => secretStore.maskSecrets(text)
-    : undefined;
+    : maskEngineEnvSecrets;
   const { isFeatureEnabled } = await import('./features.js');
   // Provider-aware key resolution — mirror Engine._recreateClient (engine.ts).
   // The pre-fix code passed userConfig.api_key unconditionally; that is the
@@ -954,6 +1228,17 @@ function namespaceLabel(ns: unknown): string {
   return typeof ns === 'string' && (ALL_NAMESPACES as readonly string[]).includes(ns) ? ns : 'other';
 }
 
+/**
+ * The mask the flat file uses, for the graph: the store's when there is one, the engine's env
+ * secrets otherwise. Read per call, so a store set later is the one used.
+ */
+export function knowledgeMask(storeOf: () => Pick<SecretStore, 'maskSecrets'> | null | undefined): (text: string) => string {
+  return (text) => {
+    const store = storeOf();
+    return store ? store.maskSecrets(text) : maskEngineEnvSecrets(text);
+  };
+}
+
 export function setupMemoryStoreSubscription(
   knowledgeLayer: KnowledgeLayer | null,
   _embeddingProvider: EmbeddingProvider | null,
@@ -971,6 +1256,11 @@ export function setupMemoryStoreSubscription(
    * runs as before.
    */
   auditLogOf?: (() => AuditLog | null | undefined) | undefined,
+  /**
+   * Masks a published text before the graph stores it, as the flat file is masked: a publisher
+   * hands its text as given (an agent's tool input among them). Absent, the engine's env secrets.
+   */
+  mask: (text: string) => string = maskEngineEnvSecrets,
 ): void {
   if (!knowledgeLayer) return;
 
@@ -1005,7 +1295,7 @@ export function setupMemoryStoreSubscription(
         ? { type: data.scopeType as MemoryScopeType, id: data.scopeId }
         : { type: 'context', id: contextId };
       const store = (): Promise<KnowledgeStoreResult> => knowledgeLayer.store(
-        data.content,
+        mask(data.content),
         data.namespace as MemoryNamespace,
         scope,
         {

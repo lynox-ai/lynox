@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
+import { containsUntrustedMarker } from './data-boundary.js';
 
 export interface ThreadRecord {
   id: string;
@@ -54,6 +55,11 @@ export interface ThreadMessageRecord {
    *  user content, so a context preamble (an opened mail, a run's result) and uploaded files
    *  stand in it too. A reader that needs the owner's own words separates them structurally. */
   author: string | null;
+  /** The key the chat client gave the message this row holds (v77, `ChatRunIdempotency`), on
+   *  user rows only, or null. It lets the client recognise its own message among the thread's
+   *  rows; the turn's status is read from `runs`, never from here. Absent on a store whose
+   *  table was built without the column. */
+  client_key?: string | null | undefined;
   created_at: string;
 }
 
@@ -67,6 +73,8 @@ export interface DisplayNoteInput {
    *  marker (`{ _lynox_note: { code, detail } }`) the render projection
    *  turns into a localized note. */
   content: unknown;
+  /** The chat client's key of the message (v77), on the user row of a turn that carried one. */
+  clientKey?: string | undefined;
 }
 
 /**
@@ -94,8 +102,30 @@ export class ThreadDeletedError extends Error {
   }
 }
 
+/**
+ * The record that a thread's conversation took in content from outside could not be written, so
+ * the message that carries the read was not stored either (`ThreadStore.appendMessages`). The turn
+ * ends with this error: a conversation whose record is behind its messages would read as clean on
+ * its next resume.
+ */
+/** The key of a set of allowed link targets: a conversation's, or a run's that has none. */
+export function allowedTargetsKey(of: { thread: string } | { run: string }): string {
+  return 'thread' in of ? `thread:${of.thread}` : `run:${of.run}`;
+}
+
+export class ReadOutsideUnrecordedError extends Error {
+  constructor(cause: unknown) {
+    super('This conversation could not be saved.', { cause });
+    this.name = 'ReadOutsideUnrecordedError';
+  }
+}
+
 export class ThreadStore {
   private readonly db: Database.Database;
+  /** Threads whose next message carries the record of outside reads (`armReadOutside`). */
+  private readonly _readOutsideArmed = new Set<string>();
+  /** Per thread, the files read whose record its next message carries (`armReadFile`). */
+  private readonly _readFilesArmed = new Map<string, Set<string>>();
 
   constructor(db: Database.Database) {
     this.db = db;
@@ -225,6 +255,7 @@ export class ThreadStore {
   deleteAllThreads(): number {
     return this.db.transaction(() => {
       this.db.prepare('DELETE FROM thread_messages').run();
+      this.db.prepare("DELETE FROM allowed_link_targets WHERE key LIKE 'thread:%'").run();
       return this.db.prepare('DELETE FROM threads').run().changes;
     })();
   }
@@ -331,6 +362,7 @@ export class ThreadStore {
     this.db.transaction(() => {
       this.db.prepare('INSERT OR IGNORE INTO deleted_threads (id) VALUES (?)').run(id);
       this.db.prepare('DELETE FROM threads WHERE id = ?').run(id);
+      this.db.prepare('DELETE FROM allowed_link_targets WHERE key = ?').run(allowedTargetsKey({ thread: id }));
     })();
   }
 
@@ -339,16 +371,41 @@ export class ThreadStore {
   /**
    * `author` is recorded on every message of this call (see `ThreadMessageRecord.author`). Only
    * the run's own typed turn passes one; every other writer leaves it out, and the rows are NULL.
+   * `clientKey` likewise (`ThreadMessageRecord.client_key`): only the typed turn of a run whose
+   * client sent a key passes it. Without one the statement is the one from before the column.
+   * With `keyOn`, the key goes only on the row of that very message (held by identity), and the
+   * other rows of the call stay without one: a run whose typed turn was not stored ahead of it
+   * writes that turn later together with the rows after it (`Agent.currentUserTurn`).
+   *
+   * A thread armed with {@link armReadOutside}, or a call whose messages carry outside content,
+   * writes the thread's record of outside reads (`thread_read_outside`) in the same transaction:
+   * if that write fails, no message is stored and this throws {@link ReadOutsideUnrecordedError}.
+   * The same holds for the files the thread is armed with by {@link armReadFile} (`thread_read_files`).
    */
   appendMessages(threadId: string, messages: BetaMessageParam[], startSeq: number, threadUpdates?: {
     message_count?: number | undefined;
     total_tokens?: number | undefined;
     total_cost_usd?: number | undefined;
-  }, author?: string | undefined): void {
-    const insert = this.db.prepare(`
+  }, author?: string | undefined, typedText?: string | undefined, clientKey?: string | undefined, keyOn?: BetaMessageParam | undefined): void {
+    const insert = clientKey !== undefined
+      ? this.db.prepare(`
+      INSERT INTO thread_messages (thread_id, seq, role, content_json, author, client_key)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+      : this.db.prepare(`
       INSERT INTO thread_messages (thread_id, seq, role, content_json, author)
       VALUES (?, ?, ?, ?, ?)
     `);
+    // The words the person typed into the first message of this call, apart from what the route
+    // put around them (v74). In the same transaction as the message, so neither is ever there
+    // without the other.
+    const insertTyped = typedText !== undefined
+      ? this.db.prepare('INSERT OR REPLACE INTO thread_typed_text (thread_id, seq, text, principal) VALUES (?, ?, ?, ?)')
+      : undefined;
+    const recordRead = this._readOutsideArmed.has(threadId)
+      || messages.some((m) => containsUntrustedMarker(typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
+    // A copy: a file armed while this call runs stays armed for the next message.
+    const readFiles = [...(this._readFilesArmed.get(threadId) ?? [])];
 
     // Share one transaction (and one fsync under WAL) between the insert
     // batch and the rollup updateThread — better-sqlite3 includes any
@@ -357,18 +414,94 @@ export class ThreadStore {
     const batch = this.db.transaction((msgs: BetaMessageParam[], start: number) => {
       for (let i = 0; i < msgs.length; i++) {
         const msg = msgs[i]!;
-        insert.run(
-          threadId,
-          start + i,
-          msg.role,
-          JSON.stringify(msg.content),
-          author ?? null,
-        );
+        const values: Array<string | number | null> = [threadId, start + i, msg.role, JSON.stringify(msg.content), author ?? null];
+        if (clientKey !== undefined) values.push(keyOn === undefined || msg === keyOn ? clientKey : null);
+        insert.run(...values);
+      }
+      if (insertTyped !== undefined && msgs.length > 0) insertTyped.run(threadId, start, typedText ?? '', author ?? null);
+      if (recordRead && msgs.length > 0) {
+        try {
+          this.db.prepare('INSERT OR IGNORE INTO thread_read_outside (thread_id) VALUES (?)').run(threadId);
+        } catch (err) {
+          throw new ReadOutsideUnrecordedError(err);
+        }
+      }
+      if (readFiles.length > 0 && msgs.length > 0) {
+        try {
+          const insertRead = this.db.prepare('INSERT OR IGNORE INTO thread_read_files (thread_id, file_id) VALUES (?, ?)');
+          for (const id of readFiles) insertRead.run(threadId, id);
+        } catch (err) {
+          throw new ReadOutsideUnrecordedError(err);
+        }
       }
       if (threadUpdates) this.updateThread(threadId, threadUpdates);
     });
 
     batch(messages, startSeq);
+    // Disarmed only once the record is stored. A failed write leaves the thread armed, so every
+    // later message of it tries the record again and is refused with it until one succeeds: the
+    // turns of a conversation whose read is not on record are not stored (fail-closed).
+    if (recordRead && messages.length > 0) this._readOutsideArmed.delete(threadId);
+    if (readFiles.length > 0 && messages.length > 0) {
+      const armed = this._readFilesArmed.get(threadId);
+      for (const id of readFiles) armed?.delete(id);
+      if (armed?.size === 0) this._readFilesArmed.delete(threadId);
+    }
+  }
+
+  /**
+   * What the owner typed in this thread: the typed words (v74) of every message whose author is
+   * the owner. A message with no typed words recorded, and every message of anyone else, gives
+   * nothing. Only the words: what the route loaded around them, and every upload, is not in here.
+   */
+  ownerTypedTexts(threadId: string): string[] {
+    const rows = this.db.prepare(
+      `SELECT text FROM thread_typed_text WHERE thread_id = ? AND principal = 'owner' ORDER BY seq`,
+    ).all(threadId) as Array<{ text: string }>;
+    return rows.map(r => r.text);
+  }
+
+  /** Records one link target an answer under `key` may show as a link (v78). Only ever inserted. */
+  addAllowedTarget(key: string, source: 'listed' | 'read', address: string): void {
+    // A run still going when its chat was deleted writes nothing back: the rows went with the chat.
+    if (key.startsWith('thread:') && this.isDeleted(key.slice('thread:'.length))) return;
+    this.db.prepare('INSERT OR IGNORE INTO allowed_link_targets (key, address, source) VALUES (?, ?, ?)').run(key, address, source);
+  }
+
+  /** Every link target recorded under `key` (v78), oldest first. None: the empty set. */
+  allowedTargets(key: string): Array<{ address: string; source: 'listed' | 'read' }> {
+    return this.db.prepare('SELECT address, source FROM allowed_link_targets WHERE key = ? ORDER BY at, address')
+      .all(key) as Array<{ address: string; source: 'listed' | 'read' }>;
+  }
+
+  /**
+   * Arm a thread whose conversation took in content from outside: its next message is written
+   * together with the record (`thread_read_outside`, v74), or not at all. Only ever set.
+   */
+  armReadOutside(threadId: string): void {
+    this._readOutsideArmed.add(threadId);
+  }
+
+  /** Whether the thread is armed or its record is written. */
+  readOutside(threadId: string): boolean {
+    if (this._readOutsideArmed.has(threadId)) return true;
+    return this.db.prepare('SELECT 1 FROM thread_read_outside WHERE thread_id = ?').get(threadId) !== undefined;
+  }
+
+  /**
+   * Arm a thread with a Google file its conversation read: its next message is written together
+   * with the record (`thread_read_files`, v82), or not at all. Only ever added.
+   */
+  armReadFile(threadId: string, fileId: string): void {
+    let armed = this._readFilesArmed.get(threadId);
+    if (armed === undefined) this._readFilesArmed.set(threadId, armed = new Set());
+    armed.add(fileId);
+  }
+
+  /** The files the thread is armed with or whose record is written. */
+  readFiles(threadId: string): Set<string> {
+    const rows = this.db.prepare('SELECT file_id FROM thread_read_files WHERE thread_id = ?').all(threadId) as Array<{ file_id: string }>;
+    return new Set([...rows.map((r) => r.file_id), ...(this._readFilesArmed.get(threadId) ?? [])]);
   }
 
   /**
@@ -383,10 +516,19 @@ export class ThreadStore {
       INSERT INTO thread_messages (thread_id, seq, role, content_json, display_only)
       VALUES (?, ?, ?, ?, 1)
     `);
+    // A key goes only on a user row (`DisplayNoteInput.clientKey`); a call without one keeps the
+    // statement from before the column.
+    const keyed = notes.some((n) => n.role === 'user' && n.clientKey !== undefined)
+      ? this.db.prepare(`
+      INSERT INTO thread_messages (thread_id, seq, role, content_json, display_only, client_key)
+      VALUES (?, ?, ?, ?, 1, ?)
+    `)
+      : null;
     const batch = this.db.transaction((items: DisplayNoteInput[], start: number) => {
       for (let i = 0; i < items.length; i++) {
         const n = items[i]!;
-        insert.run(threadId, start + i, n.role, JSON.stringify(n.content));
+        if (keyed !== null && n.role === 'user' && n.clientKey !== undefined) keyed.run(threadId, start + i, n.role, JSON.stringify(n.content), n.clientKey);
+        else insert.run(threadId, start + i, n.role, JSON.stringify(n.content));
       }
     });
     batch(notes, startSeq);

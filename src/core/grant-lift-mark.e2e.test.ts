@@ -11,6 +11,7 @@
  * What is pinned: the mark is present exactly when the write gate let a write through on a
  * grant, it names that acceptance, and it says nothing about the outcome.
  */
+import { ownerNamed } from '../../tests/helpers/owner-named.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -61,9 +62,14 @@ import { _resetTenantInvariantForTests } from './saved-workflow-runner.js';
 import { acceptWorkflowGrant, prepareWorkflowGrant } from './workflow-grant.js';
 import type { CapabilityContract, PlannedPipeline, StreamEvent, TriggerRecord } from '../types/index.js';
 import { Agent } from './agent.js';
-import { withGrantId } from '../types/capability-contract.js';
 import { ApiStore } from './api-store.js';
 import type { Engine } from './engine.js';
+import { acceptedWorkflowContract, approvedRunContract } from '../../tests/helpers/contract-brands.js';
+
+// A run hands on a request grant only while its switch is on, read at run time (`decideRunGrant`).
+beforeEach(() => { vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1'); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
 
 const endTurn = (text: string) => ({
   content: [{ type: 'text' as const, text }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 },
@@ -294,11 +300,15 @@ describe('a grant marks the call whose write it let through, and no other', () =
 
 describe('the mark at the write gate itself, with a contract handed to the agent directly', () => {
   // A contract can reach an Agent through `AgentConfig` without the saved-workflow path (an
-  // embedder, a test). The runner drops one that names no accepted grant; the agent does not,
-  // so the write gate decides what such a contract leaves on the record.
+  // embedder, a test). The runner drops one that names no accepted grant; the agent does not. A
+  // write is granted only on a contract the engine marked as accepted or approved, so one handed in
+  // without that proof lifts nothing.
   const contractFor = (host: string, path: string): CapabilityContract => ({
-    version: 1, grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: [host], pathPatterns: [path], paramConstraints: {},
+    version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: [host], pathPatterns: [path], paramConstraints: {},
   });
+  /** The same contract as a run of an accepted workflow holds it, naming its grant. */
+  const accepted = (host: string, path: string, grantId: string, afterUntrusted = false): CapabilityContract =>
+    acceptedWorkflowContract(contractFor(host, path), { grantId, afterUntrusted });
   let sent: PinnedTransportInput[];
   let restoreTransport: () => void;
 
@@ -311,28 +321,38 @@ describe('the mark at the write gate itself, with a contract handed to the agent
   });
   afterEach(() => restoreTransport());
 
-  async function run(contract: CapabilityContract, url: string, toolContext = createToolContext({}), extra: { headers?: Record<string, string>; promptUser?: (q: string) => Promise<string> } = {}): Promise<Array<Extract<StreamEvent, { type: 'tool_result' }>>> {
+  async function run(contract: CapabilityContract, url: string, toolContext = createToolContext({}), extra: { headers?: Record<string, string>; body?: string; promptUser?: (q: string) => Promise<string> } = {}): Promise<Array<Extract<StreamEvent, { type: 'tool_result' }>>> {
     const events: Array<Extract<StreamEvent, { type: 'tool_result' }>> = [];
-    mockProcess.mockResolvedValueOnce(toolUse('http_request', { url, method: 'POST', body: '{}', ...(extra.headers ? { headers: extra.headers } : {}) })).mockResolvedValueOnce(endTurn('done'));
+    mockProcess.mockResolvedValueOnce(toolUse('http_request', { url, method: 'POST', body: extra.body ?? '{}', ...(extra.headers ? { headers: extra.headers } : {}) })).mockResolvedValueOnce(endTurn('done'));
     const agent = new Agent({
       ...(extra.promptUser ? { promptUser: extra.promptUser } : {}),
       name: 'step', model: 'claude-sonnet-4-6', tools: [httpRequestTool], autonomy: 'autonomous', capabilityContract: contract,
       toolContext,
+      // The owner named these hosts: this test is about the grant, not about where a target comes from.
+      ownerKnown: ownerNamed(HOST, 'example.com', 'api.dataforseo.com'),
       onStream: async (e) => { if (e.type === 'tool_result') events.push(e); },
     });
     await agent.send('post it');
     return events;
   }
 
-  it('a contract that names no accepted grant lets the POST through and leaves no mark', async () => {
+  it('a contract nobody accepted lets no POST through, though it says reviewed, and leaves no mark', async () => {
     const [ev] = await run(contractFor(HOST, '/v1/reports'), TARGET);
+    expect(sent).toEqual([]);
+    expect(ev).toBeDefined();
+    expect(ev!.isError).toBe(true);
+    expect(ev!.grant).toBeUndefined();
+  });
+
+  it('an approved run\'s contract, which names no workflow grant, lets the POST through and leaves no mark', async () => {
+    const [ev] = await run(approvedRunContract(contractFor(HOST, '/v1/reports')), TARGET);
     expect(sent.map((s) => s.method)).toEqual(['POST']);
     expect(ev).toBeDefined();
     expect(ev!.grant).toBeUndefined();
   });
 
   it('CONTROL: the same contract naming a grant leaves that grant on the event', async () => {
-    const [ev] = await run(withGrantId(contractFor(HOST, '/v1/reports'), 'grant-direct'), TARGET);
+    const [ev] = await run(accepted(HOST, '/v1/reports', 'grant-direct'), TARGET);
     expect(sent.map((s) => s.method)).toEqual(['POST']);
     expect(ev!.grant).toEqual({ grantId: 'grant-direct', entry: 'v1' });
   });
@@ -348,18 +368,19 @@ describe('the mark at the write gate itself, with a contract handed to the agent
     });
     const ctx = createToolContext({});
     ctx.apiStore = store;
-    const [ev] = await run(withGrantId(contractFor('example.com', '/v1/report'), 'grant-shop'), 'https://example.com/v1/report', ctx);
+    const [ev] = await run(accepted('example.com', '/v1/report', 'grant-shop'), 'https://example.com/v1/report', ctx);
     expect(sent.filter((s) => s.method === 'POST')).toEqual([]);
     expect(ev).toBeDefined();
     expect(ev!.result).toContain('requires user consent but no interactive prompt is available');
     expect(ev!.grant).toBeUndefined();
   });
 
-  it('a POST whose override header names a method the grant lacks is lifted by the danger check, refused by the write gate, and carries no mark', async () => {
+  it('a POST whose body names a method the grant lacks is lifted by the danger check, refused by the write gate, and carries no mark', async () => {
     // The danger check lifts on the sent method (POST, granted). The write gate reads every
     // method the request names (`writeMethodsNamed`), and PATCH is not granted. (DELETE would
-    // not do: the danger check blocks it outright, so no contract lifts it there.)
-    const [ev] = await run(withGrantId(contractFor(HOST, '/v1/reports'), 'grant-override'), TARGET, createToolContext({}), { headers: { 'X-HTTP-Method-Override': 'PATCH' } });
+    // not do: the danger check blocks it outright, so no contract lifts it there. Nor would an
+    // override header: an accepted grant refuses it before the method is read.)
+    const [ev] = await run(accepted(HOST, '/v1/reports', 'grant-override'), TARGET, createToolContext({}), { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'note=x&_method=PATCH' });
     expect(sent.filter((s) => s.method === 'POST')).toEqual([]);
     expect(ev!.result).not.toMatch(/^Permission denied \(non-interactive\)/);
     expect(ev!.result).toContain('requires user consent but no interactive prompt is available');
@@ -376,15 +397,15 @@ describe('the mark at the write gate itself, with a contract handed to the agent
     });
     const ctx = createToolContext({});
     ctx.apiStore = store;
-    const promptUser = vi.fn(async () => 'Allow');
-    const [ev] = await run(withGrantId(contractFor('example.com', '/v1/report'), 'grant-shop'), 'https://example.com/v1/report', ctx, { promptUser });
+    const promptUser = vi.fn(async () => 'allow');
+    const [ev] = await run(accepted('example.com', '/v1/report', 'grant-shop'), 'https://example.com/v1/report', ctx, { promptUser });
     expect(promptUser).toHaveBeenCalled();
     expect(sent.map((s) => s.method)).toEqual(['POST']);
     expect(ev!.grant).toBeUndefined();
   });
 
   it('CONTROL: the same contract on the same host without the connected profile lets the POST through, marked', async () => {
-    const [ev] = await run(withGrantId(contractFor('example.com', '/v1/report'), 'grant-shop'), 'https://example.com/v1/report');
+    const [ev] = await run(accepted('example.com', '/v1/report', 'grant-shop'), 'https://example.com/v1/report');
     expect(sent.map((s) => s.method)).toEqual(['POST']);
     expect(ev!.grant).toEqual({ grantId: 'grant-shop', entry: 'v1' });
   });

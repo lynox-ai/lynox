@@ -28,6 +28,7 @@ import { closeWorkspaceBase } from './workspace-rel.js';
 import { FILE_TOOL_READ_CAP_BYTES, isReadLimit } from './workspace-fd.js';
 import { editFileTool, writeFileTool } from '../tools/builtin/fs.js';
 import { batchFilesTool } from '../tools/builtin/batch-files.js';
+import { _resetErrorEgress, reduceErrorTextForProcess } from './error-egress.js';
 
 type Exec = { _executeOneInner(tc: unknown): Promise<{ content: unknown; is_error?: boolean }> };
 type Branch = 'anchor' | 'name';
@@ -113,7 +114,7 @@ describe.each<Branch>(['anchor', 'name'])('the reads before a write, %s branch',
     const path = join(ws, 'data.csv');
     const shown = async (): Promise<string> => {
       const agent = agentWith();
-      agent.promptUser = vi.fn().mockResolvedValue('Allow');
+      agent.promptUser = vi.fn().mockResolvedValue('allow');
       const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
       try {
         await call(agent, 'write_file', { path, content: 'new text' });
@@ -271,7 +272,7 @@ describe.each<Branch>(['anchor', 'name'])('the reads before a write, %s branch',
     const path = join(ws, 'pipe.csv');
     fifoWithLateWriter(path);
     const agent = agentWith();
-    agent.promptUser = vi.fn().mockResolvedValue('Allow');
+    agent.promptUser = vi.fn().mockResolvedValue('allow');
     const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     try {
       const started = Date.now();
@@ -282,6 +283,38 @@ describe.each<Branch>(['anchor', 'name'])('the reads before a write, %s branch',
     }
     expect(statSync(path).isFIFO()).toBe(true);
   }, 15_000);
+});
+
+describe('the diff preview on an instance that holds an exact connection', () => {
+  beforeEach(() => setup('name'));
+  afterEach(() => _resetErrorEgress());
+
+  /** What a write_file under a prompting agent prints to stderr. */
+  const shown = async (): Promise<string> => {
+    const path = join(ws, 'kunden.csv');
+    writeFileSync(path, 'Kunde Musterladen 1\n');
+    const agent = agentWith();
+    agent.promptUser = vi.fn().mockResolvedValue('allow');
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      await call(agent, 'write_file', { path, content: 'Kunde Musterladen 2\n' });
+      return stderr.mock.calls.map((c) => String(c[0])).join('');
+    } finally {
+      stderr.mockRestore();
+    }
+  };
+
+  it('prints no diff of the file to the container log, and the write still runs', async () => {
+    reduceErrorTextForProcess();
+    const text = await shown();
+    expect(text).not.toContain('Musterladen');
+    expect(text).not.toContain('kunden.csv');
+    expect(readFileSync(join(ws, 'kunden.csv'), 'utf8')).toBe('Kunde Musterladen 2\n');
+  });
+
+  it('prints the diff where the instance holds no exact connection (control)', async () => {
+    expect(await shown()).toContain('Musterladen 2');
+  });
 });
 
 describe('write_file on a FIFO in the context workspace', () => {

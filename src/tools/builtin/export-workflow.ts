@@ -1,5 +1,8 @@
 import type { ToolEntry } from '../../types/index.js';
 import { getPipeline } from './pipeline.js';
+import { WORKFLOW_WORDS_NOT_SHARED_REFUSAL, workflowHiddenFromReader } from '../../core/plan-chat-words.js';
+import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
+import { noteWorkflowWordsRead, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
 import { toPortableWorkflow, buildFence, LYNOX_WORKFLOW_INFO_STRING } from '../../core/workflow-portable.js';
 import { getErrorMessage } from '../../core/utils.js';
 import { escapeHiddenInJson, stripHidden } from '../../core/hidden-text.js';
@@ -51,15 +54,25 @@ export const exportWorkflowTool: ToolEntry<ExportWorkflowInput> = {
     }
     if (!input.workflow_id) return 'Error: workflow_id is required.';
 
-    const planned = getPipeline(input.workflow_id, runHistory);
+    const planned = getPipeline(input.workflow_id, runHistory, agent.principal);
     if (!planned) {
       return `Error: Workflow "${input.workflow_id}" not found.`;
+    }
+    // A person with access does not export a workflow written in a chat they may not read: the
+    // export is its words (`workflowHiddenFromReader`). Before anything of it is returned.
+    if (workflowHiddenFromReader(agent.principal ?? OWNER_PRINCIPAL, { history: runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
+      return `Error: ${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
     }
     // Only SAVED workflows (templates) are shareable. A one-shot plan_task
     // pipeline is a transient run, not a reusable playbook worth porting.
     if (planned.template !== true) {
       return `Error: "${planned.id}" is a one-shot run, not a saved workflow, so it cannot be exported. Save it as a workflow first.`;
     }
+    // Within the run of a plan, what the run writes from this export carries the chats that hide it.
+    // Noted once nothing but the export can follow: the refusal above quotes the id and says it
+    // is not saved, never its words, so a refused call leaves what the run writes after it as
+    // readable as before.
+    try { noteWorkflowWordsRead(agent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
     let block: string;
     try {

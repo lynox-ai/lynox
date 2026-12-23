@@ -49,6 +49,7 @@ export function workspaceAccess(): WorkspaceAccess {
       throw new WorkspaceRootError(
         `The workspace root ${root.path} is no longer the directory this engine opened at start: it was moved, replaced or removed. ` +
         'Restart the engine to use the directory now at that path.',
+        { kind: 'moved', path: root.path },
       );
     }
     return held;
@@ -60,7 +61,7 @@ export function workspaceAccess(): WorkspaceAccess {
     anchor = openAnchor(realpathSync(root.path));
   } catch (err) {
     const cause = err instanceof Error ? err.message : String(err);
-    throw new WorkspaceRootError(`The workspace root ${root.path} cannot be opened (${cause}).`);
+    throw new WorkspaceRootError(`The workspace root ${root.path} cannot be opened (${cause}).`, { kind: 'open', path: root.path, errno: errnoOf(err) });
   }
   if (held !== null) closeAnchor(held.anchor);
   held = { root, anchor };
@@ -128,7 +129,7 @@ export function leaseWorkspaceFor(dataDir: string, opts: { readonly create?: boo
   // In shell sidecar mode the engine's own workspace is fd 3 (`workspaceAccess`); another data
   // directory's workspace would be opened by name, so it is refused (D3).
   if (!own && shellIsolation().kind === 'sidecar') {
-    throw new WorkspaceRootError(`In shell sidecar mode the workspace of ${dataDir} is not opened by name.`);
+    throw new WorkspaceRootError(`In shell sidecar mode the workspace of ${dataDir} is not opened by name.`, { kind: 'sidecar' });
   }
   if (own) {
     const root = resolveWorkspaceRoot();
@@ -148,9 +149,15 @@ export function leaseWorkspaceFor(dataDir: string, opts: { readonly create?: boo
     anchor = openAnchor(realpathSync(path));
   } catch (err) {
     const cause = err instanceof Error ? err.message : String(err);
-    throw new WorkspaceRootError(`The workspace ${path} cannot be opened (${cause}).`);
+    throw new WorkspaceRootError(`The workspace ${path} cannot be opened (${cause}).`, { kind: 'open', path, errno: errnoOf(err) });
   }
   return { access: { root: { path, mode: 'default' }, anchor }, release: () => closeAnchor(anchor) };
+}
+
+/** The errno an open failed with (`ENOENT`, `EACCES`, ...); null for any other error, a refusal of the fd module among them. */
+function errnoOf(err: unknown): string | null {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^E[A-Z0-9]+$/.test(code) ? code : null;
 }
 
 /** Test seam: drop the held anchor. */

@@ -7,6 +7,7 @@ import { contractGrants, isDangerous } from '../tools/permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { httpRequestTool } from '../tools/builtin/http.js';
 import { installPinnedFetchBridge, dnsLookupStub } from '../../tests/helpers/pinned-fetch-bridge.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 vi.mock('node:dns/promises', () => ({
   default: { lookup: vi.fn(async () => dnsLookupStub()) },
@@ -194,20 +195,24 @@ describe('graphFetch — Graph is a connector host, and http_request still may n
   });
 
   it('http_request to /me/sendMail stays refused — no contract grants a mail API', () => {
-    const grantsAll: CapabilityContract = {
+    // Both contracts are an approved run's, so a write on them is a person's acceptance and only
+    // the host is left to refuse it.
+    const mail: CapabilityContract = {
       version: 4,
+      origin: 'reviewed',
       grantedTools: ['http_request'],
       httpMethods: ['POST'],
       hostPatterns: ['graph.microsoft.com'],
       pathPatterns: ['/v1.0/me/*'],
       paramConstraints: {},
     };
+    const grantsAll = approvedRunContract(mail);
     expect(contractGrants('http_request', { url: SEND_MAIL, method: 'POST' }, grantsAll)).toBe(false);
     expect(isDangerous('http_request', { url: SEND_MAIL, method: 'POST' }, 'autonomous', undefined, undefined, grantsAll))
       .toContain('write operation');
     // The control: the same contract on a host that is not a mail API does grant
     // the same path, so the refusal above is the mail-API rule and not a typo.
-    const elsewhere: CapabilityContract = { ...grantsAll, hostPatterns: ['api.example.test'] };
+    const elsewhere = approvedRunContract({ ...mail, hostPatterns: ['api.example.test'] });
     expect(contractGrants('http_request', { url: 'https://api.example.test/v1.0/me/sendMail', method: 'POST' }, elsewhere)).toBe(true);
     // And under `guarded` the full-control surface does not reach Graph at all.
     expect(() => assertHostPolicy(SEND_MAIL, { surface: 'full-control' }, GUARDED)).toThrow(/not permitted under guarded/);
@@ -439,6 +444,10 @@ describe('the policy reaches every module that threads it', () => {
   }
   const DENY = policy('deny-all');
   const noAgent = {} as never;
+  async function resolveContractTargetsUnder(pol: HostPolicyContext, id: string) {
+    const { resolveContractTargets } = await import('../integrations/google/contract-targets.js');
+    return await resolveContractTargets(fakeAuth(pol), { documents: [id], calendars: [] });
+  }
 
   it('google-sheets.ts', async () => {
     const { createSheetsTool } = await import('../integrations/google/google-sheets.js');
@@ -457,7 +466,7 @@ describe('the policy reaches every module that threads it', () => {
   it('google-docs.ts — the shared helper', async () => {
     const { createDocsTool } = await import('../integrations/google/google-docs.js');
     const out = await createDocsTool(() => fakeAuth(DENY))
-      .handler({ action: 'read', document_id: 'doc-1' }, noAgent) as string;
+      .handler({ action: 'read', document_id: 'Doc_0123456789' }, noAgent) as string;
     expect(out).toMatch(/network_policy=deny-all/);
     expect(mockFetch).not.toHaveBeenCalled();
   });
@@ -534,6 +543,28 @@ describe('the policy reaches every module that threads it', () => {
     });
     await expect(auth.getAccessToken()).rejects.toThrow();
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('integrations/google/contract-targets.ts — the lookup of a grant\'s fixed targets', async () => {
+    // Its own request helper, `authorised`, is skipped by every test that hands the lookup a
+    // fetch of its own; this one hands it none, so the connection's policy is what decides.
+    await expect(resolveContractTargetsUnder(DENY, 'Sheet_0123456789abc'))
+      .rejects.toThrow(/network_policy=deny-all/);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('integrations/google/contract-targets.ts — under `guarded` the Google host passes', async () => {
+    // The control for the test above: a policy that refused every host would pass that one too.
+    const id = 'Sheet_0123456789abc';
+    const json = (body: unknown): Response => new Response(JSON.stringify(body), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+    mockFetch
+      .mockResolvedValueOnce(json({ id, name: 'Numbers', mimeType: 'application/vnd.google-apps.spreadsheet', ownedByMe: true, shared: false, owners: [{ emailAddress: 'owner@example.invalid' }] }))
+      .mockResolvedValueOnce(json({ revisions: [{ id: '1', published: false }] }));
+    const res = await resolveContractTargetsUnder(GUARDED, id);
+    expect(res.ok).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -635,7 +666,7 @@ describe('source: every authenticated Google call goes through the helper', () =
     expect(offenders).toEqual([]);
   });
 
-  it('all 16 Google sites and all 6 control-plane sites are accounted for', () => {
+  it('all 17 Google sites and all 6 control-plane sites are accounted for', () => {
     // The count is the PRD's, re-measured here rather than trusted: 12 in
     // `integrations/google/`, 3 Gmail-API fetches in `mail/`, 1 in
     // `core/backup-upload-gdrive.ts`. Plus the control-plane calls, which
@@ -653,9 +684,12 @@ describe('source: every authenticated Google call goes through the helper', () =
     // call like Google's, under the same policy.
     // 5 → 6 with the claim preview POST (`POST /api/google/claim-managed/preview`):
     // the dialog asks which account a parked claim belongs to before claiming it.
+    // Google 16 → 17 with the lookup of a reviewed grant's fixed targets
+    // (`integrations/google/contract-targets.ts`): it reads the files, the calendars and the
+    // revisions of a named spreadsheet from Google, under the same policy as every other site.
     const count = (re: RegExp): number => callers
       .reduce((n, f) => n + (f.code.match(re)?.length ?? 0), 0);
-    expect(count(/\bgoogleFetch\s*\(/g)).toBe(16);
+    expect(count(/\bgoogleFetch\s*\(/g)).toBe(17);
     expect(count(/\bcpFetch\s*\(/g)).toBe(6);
     // One Graph site: the mail provider's request helper (`oauth-graph.ts`).
     expect(count(/\bgraphFetch\s*\(/g)).toBe(1);
@@ -665,7 +699,7 @@ describe('source: every authenticated Google call goes through the helper', () =
     // The count above is satisfied by `googleFetch(url, init, undefined)` — it
     // counts occurrences of a name, which is a FORM, while the question is
     // whether the call carries the instance's policy. Both numbers stay at
-    // 16/2 while the surface silently stops being policed, and that is exactly
+    // 17/6 while the surface silently stops being policed, and that is exactly
     // the failure this whole PR is about, one level up.
     //
     // This reads the LAST argument of each call by matching parentheses, so it

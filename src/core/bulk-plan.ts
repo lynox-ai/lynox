@@ -16,7 +16,8 @@ import { getFileAreaDir, isPathWithin, resolveFileAreaPath } from './workspace.j
 import { toWorkspaceRel, workspaceBase } from './workspace-rel.js';
 import { namesSidecarLabel } from './workspace-root.js';
 import { openRead, statEntry, WorkspaceAccessError } from './workspace-fd.js';
-import type { BeforeImage, PlannedTarget } from './bulk-ledger.js';
+import type { BeforeImage, BulkRejectedValue, PlannedTarget } from './bulk-ledger.js';
+import type { StampReader } from './stamp-read-rule.js';
 
 /** Most targets one plan may carry. */
 export const BULK_MAX_TARGETS = 5000;
@@ -367,12 +368,12 @@ export function planWorkspace(source: readonly SourceRow[], access: WorkspaceAcc
 }
 
 /** A data-store collection a bulk run can address: one single-column unique key, not a subject. */
-export function dataStoreColumns(store: DataStore, collection: string): {
+export function dataStoreColumns(store: DataStore, collection: string, reader: StampReader): {
   info: NonNullable<ReturnType<DataStore['getCollectionInfo']>>;
   keyCol: string;
   colDefs: Map<string, NonNullable<ReturnType<DataStore['getCollectionInfo']>>['columns'][number]>;
 } {
-  const info = store.getCollectionInfo(collection);
+  const info = store.getCollectionInfo(collection, reader);
   if (!info) throw new BulkSourceError('The target collection does not exist.');
   if (!info.uniqueKey || info.uniqueKey.length !== 1) {
     throw new BulkSourceError('The target collection needs a single-column unique key to address its rows.');
@@ -385,6 +386,15 @@ export function dataStoreColumns(store: DataStore, collection: string): {
   return { info, keyCol, colDefs };
 }
 
+/** Why {@link mapToColumns} refuses an after-state, and the field and value it refused where
+ *  there is one: a value for a column the collection lacks, a subject column, or one the column's
+ *  type does not take. */
+export type ColumnRefusal = {
+  invalid: 'unknown_column' | 'subject_column' | 'bad_value' | 'bad_key';
+  field?: string | undefined;
+  value?: unknown;
+};
+
 /**
  * The named fields of an after-state as the collection stores them, or why they cannot be:
  * `unknown_column`, `subject_column`, `bad_value`, or `bad_key` for a key that would be nulled
@@ -396,13 +406,13 @@ export function mapToColumns(
   colDefs: ReturnType<typeof dataStoreColumns>['colDefs'],
   keyCol: string,
   key: string,
-): { planned: Record<string, unknown> } | { invalid: 'unknown_column' | 'subject_column' | 'bad_value' | 'bad_key' } {
+): { planned: Record<string, unknown> } | ColumnRefusal {
   if (after === null || typeof after !== 'object' || Array.isArray(after)) return { invalid: 'bad_value' };
   const planned: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(after as Record<string, unknown>)) {
     const col = colDefs.get(field);
-    if (!col) return { invalid: 'unknown_column' };
-    if (col.type === 'subject') return { invalid: 'subject_column' };
+    if (!col) return { invalid: 'unknown_column', field, value };
+    if (col.type === 'subject') return { invalid: 'subject_column', field, value };
     // An empty CSV cell means "no value" for a typed column; only text keeps ''.
     const absent = value === null || value === undefined || (value === '' && col.type !== 'string');
     if (absent) {
@@ -414,7 +424,7 @@ export function mapToColumns(
     try {
       planned[field] = coercePlainColumnValue(value, col);
     } catch {
-      return { invalid: 'bad_value' };
+      return { invalid: 'bad_value', field, value };
     }
     if (field === keyCol && String(planned[field]) !== key) return { invalid: 'bad_key' };
   }
@@ -428,9 +438,25 @@ export function mapToColumns(
  * writes every column — a partial after-state would plan a different row than the
  * one an apply writes.
  */
-export function planDataStore(source: readonly SourceRow[], store: DataStore, collection: string): PlannedTarget[] {
-  const { info, keyCol, colDefs } = dataStoreColumns(store, collection);
+export function planDataStore(
+  source: readonly SourceRow[], store: DataStore, collection: string,
+  /** The secret check a refused value passes before it is kept for the owner's page: the one a
+   *  judged plan's after-state passes (`detectSecretInContent`). */
+  scanSecret: (text: string) => string | null,
+  /** Who reads the target's rows (`stamp-read-rule.ts`): the planning chat, contained for a
+   *  stamped target here. */
+  reader: StampReader,
+): PlannedTarget[] {
+  const { info, keyCol, colDefs } = dataStoreColumns(store, collection, reader);
   const keyDef = colDefs.get(keyCol)!;
+  // What a row is known by on the owner's page: its first text column other than the key, in the
+  // schema's order. Read only from the row a target already has, which its before-image keeps and
+  // the page shows anyway; a row the run would create has no name yet.
+  const nameCol = info.columns.find((c) => c.type === 'string' && c.name !== keyCol)?.name;
+  const nameOf = (row: Record<string, unknown> | undefined): { title: string } | Record<string, never> => {
+    const value = row !== undefined && nameCol !== undefined ? row[nameCol] : undefined;
+    return typeof value === 'string' && value.trim() !== '' ? { title: value } : {};
+  };
 
   // The key as the column stores it, so "12" and "12.0" on a number key are one
   // target, not two plans for the same row.
@@ -446,24 +472,50 @@ export function planDataStore(source: readonly SourceRow[], store: DataStore, co
 
   // Before-images in batches of the query's own maximum page size.
   const beforeByKey = new Map<string, Record<string, unknown>>();
+  // And the stamp each row holds (`_source_grants`), which no query returns. A run only updates
+  // or creates a data-store row; an undo of an update, or an atomic rollback of one, writes this
+  // stamp back with the row's earlier values (beside the run's grants, which the store's union
+  // keeps).
+  const grantsByKey = new Map<string, string[] | null>();
   const lookups = keyed.filter((k) => k.key !== null);
   for (let i = 0; i < lookups.length; i += BULK_QUERY_PAGE) {
     const batch = lookups.slice(i, i + BULK_QUERY_PAGE).map((k) => k.stored);
-    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: { $in: batch } }, limit: BULK_QUERY_PAGE });
+    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: { $in: batch } }, limit: BULK_QUERY_PAGE, reader });
     for (const r of rows) {
       const clean: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(r)) if (!META_FIELDS.has(k)) clean[k] = v;
       beforeByKey.set(String(r[keyCol]), clean);
     }
+    for (const [k, g] of store.sourceGrantsByKey(collection, keyCol, batch, reader)) grantsByKey.set(k, g);
   }
 
   const budget = new ByteBudget();
   return chargeKeys(budget, keyed.map(({ row, stored, key }): PlannedTarget => {
     if (key === null) return { key: row.target, invalid: 'bad_key' };
     const mapped = mapToColumns(row.after, colDefs, keyCol, key);
-    if ('invalid' in mapped) return { key, invalid: mapped.invalid };
-    const planned = mapped.planned;
     const existing = beforeByKey.get(key);
+    if ('invalid' in mapped) {
+      // Kept for the owner's page: the row as it stands and the field the plan could not write,
+      // with the value it planned unless that value holds a secret.
+      // Stored like a valid target's images, so held to the same caps: each one to the per-target
+      // cap (a larger one is left out, the field alone stays), all of them to the plan's total.
+      // Measured as stored, field and value together: an unknown column's name comes from the source.
+      const value = mapped.value ?? null;
+      const fieldOnly = mapped.field === undefined || imageBytes({ field: mapped.field }) > BULK_MAX_TARGET_BYTES ? undefined : { field: mapped.field };
+      const rejected: BulkRejectedValue | undefined = fieldOnly === undefined ? undefined
+        : scanSecret(JSON.stringify(value)) !== null || imageBytes({ ...fieldOnly, value }) > BULK_MAX_TARGET_BYTES ? fieldOnly
+          : { ...fieldOnly, value };
+      const kept = existing !== undefined && imageBytes(existing) <= BULK_MAX_TARGET_BYTES ? existing : undefined;
+      if (kept) budget.charge(imageBytes(kept));
+      if (rejected !== undefined) budget.charge(imageBytes(rejected));
+      return {
+        key, invalid: mapped.invalid,
+        ...(kept ? { before: { absent: false, value: kept } as BeforeImage } : {}),
+        ...(rejected !== undefined ? { rejected } : {}),
+        ...nameOf(existing),
+      };
+    }
+    const planned = mapped.planned;
     const before: BeforeImage = existing ? { absent: false, value: existing } : { absent: true };
     const full: Record<string, unknown> = existing
       ? { ...existing, ...planned }
@@ -472,6 +524,7 @@ export function planDataStore(source: readonly SourceRow[], store: DataStore, co
     if (fullBytes > BULK_MAX_TARGET_BYTES) return { key, invalid: 'target_too_large' };
     budget.charge(fullBytes);
     if (existing) budget.charge(imageBytes(existing));
-    return { key, before, after: full };
+    // An absent row has no stamp to restore: its undo deletes it.
+    return existing ? { key, before, after: full, beforeGrants: grantsByKey.get(key) ?? null, ...nameOf(existing) } : { key, before, after: full };
   }));
 }

@@ -5,26 +5,75 @@ import type { Engine, LynoxHooks } from './engine.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
 import { withOwnerStamp, workflowStampState } from './workflow-stamp.js';
 
-const { mockCheckPersistentBudget, mockRunSavedWorkflow } = vi.hoisted(() => ({
+const { mockCheckPersistentBudget, mockRunSavedWorkflow, mockGetSessionCostCeiling } = vi.hoisted(() => ({
   mockCheckPersistentBudget: vi.fn(),
   mockRunSavedWorkflow: vi.fn(),
+  mockGetSessionCostCeiling: vi.fn(() => 5),
 }));
 
-vi.mock('./session-budget.js', () => ({ checkPersistentBudget: mockCheckPersistentBudget }));
+vi.mock('./session-budget.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./session-budget.js')>()),
+  checkPersistentBudget: mockCheckPersistentBudget,
+  getSessionCostCeiling: mockGetSessionCostCeiling,
+}));
 vi.mock('../tools/builtin/pipeline.js', () => ({ runSavedWorkflow: mockRunSavedWorkflow }));
+const mockLockedTierSlots = vi.hoisted(() => vi.fn((): Array<{ tier: string; model_id: string }> => []));
+vi.mock('./config.js', async (importActual) => ({
+  ...(await importActual<typeof import('./config.js')>()),
+  lockedTierSlots: mockLockedTierSlots,
+}));
 
-const { runGuardedSavedWorkflow, assertSingleTenantContext, _resetTenantInvariantForTests } = await import('./saved-workflow-runner.js');
+const { runGuardedSavedWorkflow, assertSingleTenantContext, _resetTenantInvariantForTests, workflowHoldRefusal } = await import('./saved-workflow-runner.js');
+const { RunAdmissionRefusedError } = await import('./run-admission.js');
 
-function makeEngine(hooks: LynoxHooks[]): Engine {
+/**
+ * A run history that holds no workflow: the runner notes the words of the workflow it runs before
+ * its first step (`runCarryingWorkflowWords`), and these reads give nothing to note. A history that
+ * cannot answer them refuses the run, which the tests below the lifecycle are not about.
+ */
+const EMPTY_HISTORY = {
+  getContentChats: (): string[] => [],
+  getWorkflowExact: (): undefined => undefined,
+  getWorkflowOriginChats: (): string[] => [],
+  workflowMadeFromChat: (): undefined => undefined,
+};
+
+function makeEngine(hooks: LynoxHooks[], language = 'en'): Engine {
   return {
+    config: { language },
     getHooks: () => hooks,
     getContext: () => null,
     getUserConfig: () => ({ default_tier: 'balanced' }),
-    getRunHistory: () => ({} as unknown),
+    getRunHistory: () => EMPTY_HISTORY,
     getToolContext: () => ({ tools: [] }),
     getMemory: () => null,
   } as unknown as Engine;
 }
+
+describe('runGuardedSavedWorkflow — a locked saved tier', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCheckPersistentBudget.mockReturnValue({ allowed: true });
+    mockRunSavedWorkflow.mockResolvedValue({ ok: true, runId: 'run-l', status: 'completed', costUsd: 0 });
+    _resetTenantInvariantForTests();
+  });
+
+  it.each([
+    ['locked: the run is refused before any step, naming the tier and the way out', true],
+    ['not locked: the run goes on', false],
+  ] as const)('%s', async (_what, locked) => {
+    mockLockedTierSlots.mockReturnValue(locked ? [{ tier: 'deep', model_id: 'my-local-model' }] : []);
+    const result = await runGuardedSavedWorkflow(makeEngine([]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
+    if (locked) {
+      expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/the Deep tier has a saved model, "my-local-model".*Settings → LLM Provider/);
+    } else {
+      expect(mockRunSavedWorkflow).toHaveBeenCalledTimes(1);
+    }
+    mockLockedTierSlots.mockReturnValue([]);
+  });
+});
 
 describe('runGuardedSavedWorkflow — the headless pool is the engine set, on purpose', () => {
   beforeEach(() => {
@@ -48,7 +97,7 @@ describe('runGuardedSavedWorkflow — the headless pool is the engine set, on pu
       getHooks: () => [],
       getContext: () => null,
       getUserConfig: () => ({ default_tier: 'balanced' }),
-      getRunHistory: () => ({} as unknown),
+      getRunHistory: () => EMPTY_HISTORY,
       getToolContext: () => ({ tools: engineTools }),
       getMemory: () => null,
     } as unknown as Engine;
@@ -93,7 +142,7 @@ describe('runGuardedSavedWorkflow — the stop seam', () => {
   // await of this path); the caller's check comes after it and only for a workflow that may run.
   it('asks the owner\'s stamp of the workflow as the runner reads it, then the caller\'s check', async () => {
     const hasher = { keyedHash: (parts: Iterable<string>) => [...parts].join('|'), hashIsKeyed: false };
-    const engine = { ...makeEngine([]), getRunHistory: () => ({ workflowStampState: (p: PlannedPipeline) => workflowStampState(hasher, p, undefined) }) } as unknown as Engine;
+    const engine = { ...makeEngine([]), getRunHistory: () => ({ ...EMPTY_HISTORY, workflowStampState: (p: PlannedPipeline) => workflowStampState(hasher, p, undefined) }) } as unknown as Engine;
     const callerSaw: PlannedPipeline[] = [];
     const checkWorkflow = (p: PlannedPipeline): string | null => { callerSaw.push(p); return 'caller says no'; };
     await runGuardedSavedWorkflow(engine, 'wf-check', undefined, { principal: OWNER_PRINCIPAL, checkWorkflow });
@@ -134,10 +183,20 @@ describe('runGuardedSavedWorkflow — budget + managed-credit lifecycle', () => 
     const onAfterRun = vi.fn();
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun, onAfterRun }]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
     expect(result.ok).toBe(false);
-    expect(result.error).toContain('Run blocked');
-    expect(result.error).toContain('Managed AI budget exhausted');
+    expect(result.error).toBe('Run blocked: Managed AI budget exhausted');
     expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
     expect(onAfterRun).not.toHaveBeenCalled();
+  });
+
+  it('a German instance says the refusal in German: the reached budget and the hook block\'s prefix', async () => {
+    mockCheckPersistentBudget.mockReturnValue({ allowed: false, todayCostUSD: 5.12, monthCostUSD: 9, dailyLimitUSD: 5, monthlyLimitUSD: null, cap: 'daily', reason: 'x' });
+    expect(await runGuardedSavedWorkflow(makeEngine([], 'de'), 'wf-1', undefined, { principal: OWNER_PRINCIPAL }))
+      .toEqual({ ok: false, error: 'Tagesbudget von $5.00 erreicht, heute $5.12.' });
+    mockCheckPersistentBudget.mockReturnValue({ allowed: true });
+    const onBeforeRun = vi.fn().mockRejectedValue(new Error('Das KI-Budget für diesen Zeitraum ist aufgebraucht.'));
+    const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun }], 'de'), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
+    expect(result.error).toBe('Lauf blockiert: Das KI-Budget für diesen Zeitraum ist aufgebraucht.');
+    expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
   });
 
   it('runs and reports the cost via onAfterRun on the happy path', async () => {
@@ -250,7 +309,7 @@ describe('S6 tenant-isolation invariant', () => {
       getHooks: () => [],
       getContext: () => ({ id }),
       getUserConfig: () => ({ default_tier: 'balanced' }),
-      getRunHistory: () => ({} as unknown),
+      getRunHistory: () => EMPTY_HISTORY,
       getToolContext: () => ({ tools: [] }),
       getMemory: () => null,
     } as unknown as Engine;
@@ -277,5 +336,79 @@ describe('S6 tenant-isolation invariant', () => {
     expect((await runGuardedSavedWorkflow(engineForTenant('tenant-a'), 'wf', undefined, { principal: OWNER_PRINCIPAL })).ok).toBe(true);
     expect((await runGuardedSavedWorkflow(engineForTenant('tenant-a'), 'wf', undefined, { principal: OWNER_PRINCIPAL })).ok).toBe(true);
     expect(mockRunSavedWorkflow).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('runGuardedSavedWorkflow — admission within the balance', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCheckPersistentBudget.mockReturnValue({ allowed: true });
+    mockGetSessionCostCeiling.mockReturnValue(5);
+    mockRunSavedWorkflow.mockResolvedValue({ ok: true, runId: 'run-b', status: 'completed', costUsd: 0 });
+    _resetTenantInvariantForTests();
+  });
+
+  /** A hook that admits only within `freeCents`, the way the managed hook does under a hold. */
+  function balanceHook(freeCents: number, release: () => void): LynoxHooks {
+    return {
+      onBeforeRun: (_id, ctx) => {
+        if (ctx.maxCostCents === undefined || ctx.maxCostCents > freeCents) {
+          throw new RunAdmissionRefusedError('AI budget for this period reached.');
+        }
+        return { maxCostCents: ctx.maxCostCents, release };
+      },
+    };
+  }
+
+  it('asks admission for the session ceiling, in cents', async () => {
+    // Kills: a workflow admitted without a stated worst case (it would take the whole balance).
+    const onBeforeRun = vi.fn();
+    await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun }]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
+    expect((onBeforeRun.mock.calls[0]![1] as { maxCostCents?: number }).maxCostCents).toBe(500);
+  });
+
+  it('refuses with the reason and the way out when less than the ceiling is free — the workflow never runs', async () => {
+    // Kills: passing the hook's generic text through instead of the workflow's own sentence.
+    const release = vi.fn();
+    const result = await runGuardedSavedWorkflow(makeEngine([balanceHook(499, release)]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
+    const refusal = { code: 'hold_exhausted', cap: '$5' };
+    expect(result).toEqual({ ok: false, error: `Run blocked: ${workflowHoldRefusal(5)}`, refusal });
+    expect(result).toEqual({ ok: false, error: 'Run blocked: This workflow was not started: what is left of your AI budget is less than the $5 a workflow run may spend at most. Start it again after buying a credit pack or in your next billing period, or once a running task has finished.', refusal });
+    expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('names in the refusal the same amount the run was admitted on, cents included', async () => {
+    // Kills: a sentence that reads the ceiling apart from the admission or not at all (a fixed
+    // amount), and a formatter that drops the cents.
+    mockGetSessionCostCeiling.mockReturnValueOnce(12.5);
+    const onBeforeRun = vi.fn((_id: string, ctx: { maxCostCents?: number }) => {
+      expect(ctx.maxCostCents).toBe(1250);
+      throw new RunAdmissionRefusedError('AI budget for this period reached.');
+    });
+    const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun }]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
+    expect(onBeforeRun).toHaveBeenCalledOnce();
+    expect(result).toEqual({ ok: false, error: expect.stringContaining('is less than the $12.50 a workflow run may spend at most.'), refusal: { code: 'hold_exhausted', cap: '$12.50' } });
+    expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('holds the admission while the workflow runs and gives it back when it ends', async () => {
+    // Kills: a release before the run (a second workflow could be admitted on the same balance).
+    const release = vi.fn();
+    mockRunSavedWorkflow.mockImplementationOnce(async () => {
+      expect(release).not.toHaveBeenCalled();
+      return { ok: true, runId: 'run-b', status: 'completed', costUsd: 0 };
+    });
+    const result = await runGuardedSavedWorkflow(makeEngine([balanceHook(500, release)]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
+    expect(result.ok).toBe(true);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('gives the admission back when the workflow throws', async () => {
+    // Kills: a release only on the success path.
+    const release = vi.fn();
+    mockRunSavedWorkflow.mockRejectedValueOnce(new Error('runner boom'));
+    await expect(runGuardedSavedWorkflow(makeEngine([balanceHook(500, release)]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL })).rejects.toThrow('runner boom');
+    expect(release).toHaveBeenCalledOnce();
   });
 });

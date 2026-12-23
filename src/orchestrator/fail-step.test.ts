@@ -155,14 +155,14 @@ describe('fail_step on the inline runtime, through the runner', () => {
   });
 
   it('the reason is sanitised and capped before it is stored', async () => {
-    const raw = `line one\nline two\u0007‮ hidden ${'x'.repeat(2_000)}`;
+    const raw = `line one\nline two\u0007\u202E hidden ${'x'.repeat(2_000)}`;
     mockProcess.mockResolvedValueOnce(callsFailStep(raw));
     const { rh, updates } = fakeHistory();
     const state = await runManifest(manifestOf(step), config, { source: { kind: 'adhoc' as const }, parentTools: [tool('http_request')], runHistory: rh });
     const stored = updates.find(u => u.status === 'failed')?.errorText ?? '';
     expect(stored).toBe(sanitizeFailStepReason(raw));
     expect(state.error).toBe(stored);
-    expect(stored).not.toMatch(/[\u0000-\u001f\u007f‮]/);
+    expect(stored).not.toMatch(/[\u0000-\u001f\u007f\u202E]/);
     expect(stored.startsWith('line one line two hidden x')).toBe(true);
     expect([...stored].length).toBe(FAIL_STEP_REASON_MAX + 1); // cut + ellipsis
   });
@@ -171,7 +171,7 @@ describe('fail_step on the inline runtime, through the runner', () => {
 describe('sanitizeFailStepReason', () => {
   it('collapses control characters, drops invisible ones, keeps short text, and fills an empty reason', () => {
     expect(sanitizeFailStepReason('  a\r\n\tb  ')).toBe('a b');
-    expect(sanitizeFailStepReason('a​b')).toBe('ab');
+    expect(sanitizeFailStepReason('a\u200Bb')).toBe('ab');
     // A control character separates words; it is not dropped so that two words run together.
     expect(sanitizeFailStepReason('host\u0007unreachable\u0085now')).toBe('host unreachable now');
     expect(sanitizeFailStepReason('short reason')).toBe('short reason');
@@ -340,7 +340,7 @@ const { EngineDb } = await import('../core/engine-db.js');
 const { Containment } = await import('../core/containment.js');
 const { createToolContext } = await import('../core/tool-context.js');
 const { formatResult } = await import('../tools/builtin/pipeline.js');
-const { WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_ENDED_MID_RUN } = await import('./run-source.js');
+const { WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_ENDED_MID_RUN, WORKFLOW_ERASED_MID_RUN_ERROR } = await import('./run-source.js');
 const { WORKFLOW_STOPPED_ERROR } = await import('./workflow-stop.js');
 
 describe('fix round 1 (refute-code-r1)', { timeout: 60_000 }, () => {
@@ -350,7 +350,7 @@ describe('fix round 1 (refute-code-r1)', { timeout: 60_000 }, () => {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-fail-step-contained-'));
     const db = new EngineDb(join(dir, 'engine.db'), '');
     const containment = new Containment(db.getDb(), null);
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     const tc = createToolContext({});
     tc.containment = containment;
     return { tc, close: () => { db.close(); rmSync(dir, { recursive: true, force: true }); } };
@@ -528,7 +528,7 @@ describe('fix round 1 (refute-code-r1)', { timeout: 60_000 }, () => {
   it('under stop, the run-level sentence names a step id outside the shape by the note alone where no order is known', () => {
     const stepId = 'ab\u200Ccd';
     const json = formatResult(stopState(STOP_REASON, { stepId, reason: STOP_REASON }), 'm');
-    expect(json).toContain('"reportedFailure": "Step \\"(id outside the allowed form)\\" reported that it could not complete its task.');
+    expect(json).toContain('"reportedFailure": "Step \\"(lynox does not show its id)\\" reported that it could not complete its task.');
     expect(json).not.toContain('\u200C');
     expect(json).not.toContain('__lynox_name_');
   });
@@ -557,7 +557,7 @@ describe('fix round 1 (refute-code-r1)', { timeout: 60_000 }, () => {
   });
 
   it('the notice names an old step id outside the shape by its position, as the stepId field does', () => {
-    const stepId = 'ab‌cd';
+    const stepId = 'ab\u200Ccd';
     const out = {
       stepId, result: '', startedAt: '', completedAt: '', durationMs: 0, tokensIn: 0, tokensOut: 0, costUsd: 0,
       skipped: false, error: 'reason', reportedFailure: true as const,
@@ -565,11 +565,11 @@ describe('fix round 1 (refute-code-r1)', { timeout: 60_000 }, () => {
     const state = { runId: 'r', manifestName: 'm', status: 'completed' as const, startedAt: '', globalContext: {}, outputs: new Map<string, AgentOutput>([[stepId, out]]) };
     // A hidden character puts the id outside the shape: its position in the workflow stands in.
     const json = formatResult(state, 'm', undefined, ['first', stepId]);
-    expect(json).toContain('"stepId": "#2 (id outside the allowed form)"');
-    expect(json).not.toContain('‌');
+    expect(json).toContain('"stepId": "#2 (lynox does not show its id)"');
+    expect(json).not.toContain('\u200C');
     expect(json).not.toContain('abcd');
     const steps = (JSON.parse(json) as { steps: Array<{ stepId: string; error?: string }> }).steps;
-    expect(steps[0]!.error).toBe('Step "#2 (id outside the allowed form)" reported that it could not complete its task. Its reason is not shown here; diagnose_workflow_run with this run\'s id shows it, quoted.');
+    expect(steps[0]!.error).toBe('Step "#2 (lynox does not show its id)" reported that it could not complete its task. Its reason is not shown here; diagnose_workflow_run with this run\'s id shows it, quoted.');
     expect(json).not.toContain('__lynox_name_');
   });
 
@@ -613,5 +613,145 @@ describe('fix round 1 (refute-code-r1)', { timeout: 60_000 }, () => {
     expect(state.status).toBe('failed');
     expect(state.error).toBe(WORKFLOW_STOPPED_ERROR);
     expect(state.errorReportedBy).toBeUndefined();
+  });
+});
+
+// The result the calling model reads lists the step that ended the run, from the run's record of it,
+// so the list, its sums and the run's own row agree.
+describe('the run result lists a failed step from its record', { timeout: 60_000 }, () => {
+  const read: ManifestStep = { id: 'read', agent: 'read', runtime: 'inline', task: 'read the rows' };
+  const fetch: ManifestStep = { id: 'fetch', agent: 'fetch', runtime: 'inline', task: 'GET https://shop.invalid/ and fail the workflow on error' };
+  interface RunRow { totalDurationMs?: number; totalCostUsd?: number; stepCount?: number }
+  function recordingHistory(): { rh: RunHistory; run: RunRow } {
+    const run: RunRow = {};
+    const { rh } = fakeHistory();
+    (rh as unknown as Record<string, unknown>)['updatePipelineRun'] = (_id: string, u: RunRow) => { Object.assign(run, u); };
+    return { rh, run };
+  }
+  interface Parsed { steps: Array<{ stepId: string; durationMs: number; costUsd: number; error?: string }>; totalDurationMs: number; totalCostUsd: number; reportedFailure?: string }
+  const SENTENCE = 'Step "fetch" reported that it could not complete its task. Its reason is not shown here; diagnose_workflow_run with this run\'s id shows it, quoted.';
+
+  it('under stop, a run whose second step reports a failure lists both steps, sums both, and names the listed step', async () => {
+    mockProcess.mockResolvedValueOnce(done).mockResolvedValueOnce(callsFailStep());
+    const { rh, run } = recordingHistory();
+    const manifest: Manifest = { ...manifestOf(read), agents: [read, fetch] };
+    const state = await runManifest(manifest, config, { source: { kind: 'adhoc' as const }, parentTools: [tool('http_request')], runHistory: rh });
+    expect(state.status).toBe('failed');
+    // Later steps still read only `outputs`, which holds no failed step.
+    expect(state.outputs.has('fetch')).toBe(false);
+    const json = formatResult(state, 'm');
+    const parsed = JSON.parse(json) as Parsed;
+    expect(parsed.steps.map(s => s.stepId)).toEqual(['read', 'fetch']);
+    const failed = parsed.steps[1]!;
+    expect(failed.costUsd).toBeGreaterThan(0);
+    expect(failed.error).toBe(SENTENCE);
+    expect(parsed.totalCostUsd).toBe(parsed.steps[0]!.costUsd + failed.costUsd);
+    expect(parsed.totalDurationMs).toBe(parsed.steps[0]!.durationMs + failed.durationMs);
+    // The run's own row holds the same sums and the same number of steps.
+    expect(run).toEqual(expect.objectContaining({ totalCostUsd: parsed.totalCostUsd, totalDurationMs: parsed.totalDurationMs, stepCount: 2 }));
+    // Named once, on its entry; the run does not name it again, and the reason stays out.
+    expect(parsed.reportedFailure).toBeUndefined();
+    expect(json.split('reported that it could not complete its task').length - 1).toBe(1);
+    expect(json).not.toContain('does not resolve');
+  });
+
+  it('under continue, the failed step\'s entry carries what it cost, and the next step still does not read it', async () => {
+    mockProcess.mockResolvedValueOnce(callsFailStep()).mockResolvedValueOnce(done);
+    const { rh, run } = recordingHistory();
+    const manifest: Manifest = {
+      ...manifestOf(fetch, 'continue'),
+      agents: [fetch, { id: 'next', agent: 'next', runtime: 'inline', task: 'summarise {{fetch.result}}', input_from: ['fetch'] }],
+    };
+    const state = await runManifest(manifest, config, { source: { kind: 'adhoc' as const }, parentTools: [tool('http_request')], runHistory: rh });
+    expect(state.status).toBe('completed');
+    // What later steps read is as before: no spend, no reason in the next request.
+    expect(state.outputs.get('fetch')?.costUsd).toBe(0);
+    expect(JSON.stringify(streamSpy.mock.calls[1]![0])).not.toContain('does not resolve');
+    const parsed = JSON.parse(formatResult(state, 'm')) as Parsed;
+    expect(parsed.steps.map(s => s.stepId)).toEqual(['fetch', 'next']);
+    expect(parsed.steps[0]!.costUsd).toBeGreaterThan(0);
+    expect(parsed.steps[0]!.error).toBe(SENTENCE);
+    expect(run).toEqual(expect.objectContaining({ totalCostUsd: parsed.totalCostUsd, totalDurationMs: parsed.totalDurationMs, stepCount: 2 }));
+  });
+
+  it('a run stopped for its workflow\'s erasure still shows none of the failed step\'s words', () => {
+    const failed: AgentOutput = {
+      stepId: 'fetch', result: '', startedAt: '', completedAt: '', durationMs: 7, tokensIn: 1, tokensOut: 1, costUsd: 0.002,
+      skipped: false, error: 'the words of the erased workflow', reportedFailure: true,
+    };
+    const state: RunState = {
+      runId: 'r', manifestName: 'm', status: 'failed', startedAt: '', globalContext: {},
+      // An earlier step that failed under continue is in `outputs` too, with its record.
+      outputs: new Map<string, AgentOutput>([['read', { ...failed, stepId: 'read', error: 'the words of the erased workflow, read', reportedFailure: undefined, costUsd: 0 }]]),
+      error: WORKFLOW_ERASED_MID_RUN_ERROR,
+      failedSteps: [{ ...failed, stepId: 'read', error: 'the words of the erased workflow, read', reportedFailure: undefined }, failed],
+    };
+    const json = formatResult(state, 'secret name');
+    const parsed = JSON.parse(json) as Parsed;
+    expect(parsed.steps.map(s => s.stepId)).toEqual(['read', 'fetch']);
+    expect(parsed.steps.map(s => s.error)).toEqual([undefined, undefined]);
+    expect(parsed.totalCostUsd).toBe(0.004);
+    expect(json).not.toContain('erased workflow');
+    expect(json).not.toContain('secret name');
+  });
+
+  it('a sub-run that stopped for its makers\' access reads the sentence for the model, though the run ended on another step\'s failure', () => {
+    // Two steps side by side under stop: `fetch` failed first and its error is the run's; the nested
+    // `outer` then stopped for a maker's access, with the stored text written for the person.
+    const failed = (stepId: string, error: string, extra: Partial<AgentOutput> = {}): AgentOutput => ({
+      stepId, result: '', startedAt: '', completedAt: '', durationMs: 1, tokensIn: 1, tokensOut: 1, costUsd: 0.001, skipped: false, error, ...extra,
+    });
+    const state: RunState = {
+      runId: 'r', manifestName: 'm', status: 'failed', startedAt: '', globalContext: {}, error: 'HTTP 500 from the shop',
+      outputs: new Map<string, AgentOutput>(),
+      failedSteps: [
+        failed('fetch', 'HTTP 500 from the shop'),
+        failed('outer', `Nested pipeline "outer" failed: ${WORKFLOW_ENDED_MID_RUN_ERROR}`, { endedForMakers: WORKFLOW_ENDED_MID_RUN_ERROR }),
+      ],
+    };
+    const json = formatResult(state, 'm');
+    const parsed = JSON.parse(json) as Parsed & { endedBecause?: string };
+    expect(parsed.steps.map(s => [s.stepId, s.error])).toEqual([['fetch', 'HTTP 500 from the shop'], ['outer', WORKFLOW_ENDED_MID_RUN]]);
+    expect(parsed.endedBecause).toBeUndefined();
+    expect(json).not.toContain(WORKFLOW_ENDED_MID_RUN_ERROR);
+  });
+
+  it('under a stop for its makers\' access, a sibling listed from its record carries no error text either', () => {
+    const state: RunState = {
+      runId: 'r', manifestName: 'm', status: 'failed', startedAt: '', globalContext: {}, error: WORKFLOW_ENDED_MID_RUN_ERROR,
+      outputs: new Map<string, AgentOutput>(),
+      failedSteps: [{ stepId: 'fetch', result: '', startedAt: '', completedAt: '', durationMs: 1, tokensIn: 1, tokensOut: 1, costUsd: 0.001, skipped: false, error: 'HTTP 500 from the shop' }],
+    };
+    const parsed = JSON.parse(formatResult(state, 'm')) as Parsed & { endedBecause?: string };
+    expect(parsed.steps.map(s => [s.stepId, s.error])).toEqual([['fetch', undefined]]);
+    expect(parsed.endedBecause).toBe(WORKFLOW_ENDED_MID_RUN);
+  });
+
+  it('a reported reason that copies a stored access-stop error word for word keeps the step\'s fixed sentence', async () => {
+    mockProcess.mockResolvedValueOnce(done).mockResolvedValueOnce(callsFailStep(WORKFLOW_ENDED_MID_RUN_ERROR));
+    const manifest: Manifest = { ...manifestOf(read), agents: [read, fetch] };
+    const state = await runManifest(manifest, config, { source: { kind: 'adhoc' as const }, parentTools: [tool('http_request')] });
+    expect(state.error).toBe(WORKFLOW_ENDED_MID_RUN_ERROR);
+    expect(state.errorReportedBy?.stepId).toBe('fetch');
+    const parsed = JSON.parse(formatResult(state, 'm')) as Parsed & { endedBecause?: string };
+    expect(parsed.steps.map(s => [s.stepId, s.error])).toEqual([['read', undefined], ['fetch', SENTENCE]]);
+    expect(parsed.endedBecause).toBeUndefined();
+  });
+
+  it('a step that ended the run is listed where its end puts it among the others', () => {
+    const at = (stepId: string, completedAt: string, error?: string): AgentOutput => ({
+      stepId, result: error === undefined ? 'ok' : '', startedAt: '', completedAt, durationMs: 1, tokensIn: 1, tokensOut: 1, costUsd: 0.001, skipped: false,
+      ...(error !== undefined ? { error } : {}),
+    });
+    // A parallel phase under stop: `b` fails at 2s, its sibling `c` finishes at 3s.
+    const state: RunState = {
+      runId: 'r', manifestName: 'm', status: 'failed', startedAt: '', globalContext: {}, error: 'HTTP 500 from the shop',
+      outputs: new Map<string, AgentOutput>([['a', at('a', '2026-12-22T10:00:01.000Z')], ['c', at('c', '2026-12-22T10:00:03.000Z')]]),
+      failedSteps: [at('b', '2026-12-22T10:00:02.000Z', 'HTTP 500 from the shop')],
+    };
+    const parsed = JSON.parse(formatResult(state, 'm')) as Parsed;
+    expect(parsed.steps.map(s => s.stepId)).toEqual(['a', 'b', 'c']);
+    expect(parsed.steps[1]!.error).toBe('HTTP 500 from the shop');
+    expect(parsed.totalCostUsd).toBeCloseTo(0.003, 10);
   });
 });

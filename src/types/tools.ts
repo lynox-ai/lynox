@@ -9,9 +9,26 @@ import type { UntrustedCause } from '../core/untrusted-signals.js';
 import type { CallApiCost, CallConnection, CallContract, CallFiled, GrantLift } from '../core/call-connection.js';
 import type { ContainedRefusalReason } from '../core/containment.js';
 import type { SendTarget } from '../core/send-target.js';
+import type { HostPolicyContext } from '../core/network-guard.js';
 
 export type ToolHandler<TInput = unknown> =
-  (input: TInput, agent: IAgent) => Promise<string>;
+  (input: TInput, agent: IAgent, call?: ToolCallContext) => Promise<string>;
+
+/**
+ * What the engine settled about one call before its handler runs. `writeTarget` is the file a
+ * tool with `ToolEntry.writeTarget` writes, resolved ONCE for the call: the Permission Guard
+ * judged this file, so the handler writes exactly it and does not resolve the path again (a link
+ * set between the two would otherwise redirect the write to a file nobody judged). `null`: the
+ * path resolved to nothing writable, and the handler refuses. Absent: nothing was resolved for
+ * this call (a direct call), and the handler resolves the path itself. `readTarget` is the same
+ * for the file a tool with `ToolEntry.readTarget` reads: the handler reads exactly the file the
+ * guard judged, so a link set in between cannot hand it a file the sensitive-path question never saw
+ * (on Linux; what other platforms still follow is said at `openResolvedRead` in the file tools).
+ */
+export interface ToolCallContext {
+  readonly writeTarget?: string | null | undefined;
+  readonly readTarget?: string | null | undefined;
+}
 
 /**
  * Structured payload a tool's `destructive.check` may return INSTEAD of a plain
@@ -45,6 +62,13 @@ export interface WarningPayload {
 
 export interface ToolEntry<TInput = unknown> {
   definition: BetaTool;
+  /**
+   * The definition a locked turn (a mandate's, `toolLockFor`) sends instead of `definition`,
+   * for a tool whose own text is written for the owner. The name and the input schema's
+   * properties stay those of `definition`: only descriptions differ, so a call the model makes
+   * reaches the same handler with the same input.
+   */
+  lockedDefinition?: BetaTool | undefined;
   handler:    ToolHandler<TInput>;
   /**
    * When true, the tool handles its own user confirmation via
@@ -95,14 +119,29 @@ export interface ToolEntry<TInput = unknown> {
    */
   failureOf?: ((answer: string) => string | null) | undefined;
   /**
+   * With `failureOf`: a call it reads as not carried out also reaches the model as an error
+   * result (`is_error`; the OpenAI wire marks the text instead), not only as a soft failure in
+   * the ledger. The text stays the same. For a tool whose refusal the model would otherwise
+   * read past and report as done (a schedule that was not created).
+   */
+  failureIsError?: true | undefined;
+  /**
    * For a tool that writes a file named by its `path` field: the file it would write for that
    * path, resolved as its handler resolves it (the workspace, a link in it, the artifacts
    * directory), or `null` when the handler would refuse the path. The Permission Guard reads its
    * sensitive-path rules against this as well as against the path as written, so a link or a
    * confinement cannot put the file written out of the rules' sight. Declared here, next to the
-   * handler that resolves the same way, so the guard needs no import of the tool.
+   * handler that resolves the same way, so the guard needs no import of the tool. The engine calls
+   * it once per call and hands the result to the guard and to the handler (`ToolCallContext`).
    */
   writeTarget?: ((path: string) => string | null) | undefined;
+  /**
+   * For a tool that reads a file named by its `path` field: the file it would read for that path,
+   * resolved as its handler resolves it, or `null` when the handler would refuse the path. As for
+   * `writeTarget`, the engine calls it once per call, the Permission Guard reads its sensitive-path
+   * rules against it, and the handler reads exactly it (`ToolCallContext.readTarget`).
+   */
+  readTarget?: ((path: string) => string | null) | undefined;
   /**
    * Declares this tool as destructive. The Permission Guard warns in
    * interactive mode and BLOCKS in autonomous mode based on this flag.
@@ -131,7 +170,12 @@ export interface ToolEntry<TInput = unknown> {
    */
   destructive?: {
     mode: 'data' | 'external';
-    check?: (input: TInput, ctx?: { autonomy?: AutonomyLevel | undefined; parentProvider?: ProviderConfigSnapshot | null | undefined }) => string | WarningPayload | null;
+    /**
+     * Whether a call is destructive, and how to word it. PURE and idempotent: the guard calls it
+     * more than once per call (the decision, a payload's re-read, and for a question in another
+     * language its wording), and every call must answer the same.
+     */
+    check?: (input: TInput, ctx?: { autonomy?: AutonomyLevel | undefined; parentProvider?: ProviderConfigSnapshot | null | undefined; /** The language a payload's message is written in. */ language?: 'de' | 'en' | undefined }) => string | WarningPayload | null;
   } | undefined;
   /**
    * What a call writes OUTSIDE the instance — sends, creates or changes something at a
@@ -147,6 +191,13 @@ export interface ToolEntry<TInput = unknown> {
    * that list, so add it there.
    */
   outwardWrite?: ((input: TInput) => string | null) | undefined;
+  /**
+   * What a mandate's outward write lands in, beside its label: the object and the place in it the
+   * person would name (a spreadsheet and a range), or `null` where the label says enough. Never
+   * content. Added to the trail row's target (`Agent._beginOutwardTrail`); a declaration that
+   * throws leaves the row with the label alone, since the row itself must still be written.
+   */
+  outwardWriteTarget?: ((input: TInput) => string | null) | undefined;
   /**
    * What a call reads from OUTSIDE the instance — a provider's API, a third party, the public
    * web — as the target it reads (host and path, an action), or `null` for a call that reads
@@ -178,6 +229,109 @@ export interface ToolEntry<TInput = unknown> {
    */
   sendTargets?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
   /**
+   * Like `sendTargets`, but read only while the conversation latch is set: once something from
+   * outside the owner's own words is in the conversation. For a call that is a plain read on a
+   * clean conversation and can carry data out only after foreign content arrived: its address
+   * can hold what the conversation holds, in the path, the host name or the query. Same contract
+   * as `sendTargets`. Read only when `sendTargets` is absent or returns `null` for the call (a
+   * tool whose writes declare targets and whose reads do not).
+   */
+  sendTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
+  /**
+   * True for a call that declares send targets (`sendTargets`) but is a read when the owner
+   * makes it: the origin check then reads it as a read, by `sendTargetsWhenLatched` only. Never
+   * read for anyone else, whose call keeps its send targets. A declaration that throws counts
+   * as `false`.
+   */
+  sendIsOwnerRead?: ((input: TInput) => boolean) | undefined;
+  /**
+   * The item a call WRITES to or acts on: a Google file or folder ID (`documentTargets`), or a
+   * calendar (`calendarTargets`). Read only while the conversation latch was set before this call's
+   * batch: where `sendTargets` is absent or returns `null` for the call, in place of it; where
+   * `sendTargets` returns a list (a share's address, an event's guests), in a pass of its own after
+   * that list passed, with its own question, and never as a filed call (`Agent._writeTargetsAfterSend`).
+   * `null` for a call that acts on no existing item (a read, a create); `[]` for one whose item is
+   * the account's own (My Drive, the main calendar). Unlike `sendTargetsWhenLatched`, these targets are checked as a WRITE: not as a read
+   * (no connected API's host and no search result makes one known), and the question and the
+   * refusals name the item and the call's act (`writeTargetNoun`). On a conversation without
+   * foreign content nothing is checked: no outside text can have chosen the ID. Known are the IDs
+   * the owner named (typed, or a docs.google.com or drive.google.com address that holds it; a
+   * calendar as the address it is written as) and the files this conversation created
+   * (`IAgent.createdDocuments`). Same contract as `sendTargets` otherwise: a declaration that
+   * throws makes the target unknown, and unknown counts as foreign.
+   */
+  writeTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
+  /**
+   * The one file or calendar this call writes to, when the call has the narrow form a fixed target
+   * of a reviewed contract may lift (`CapabilityContract.targets`), else `null`. Only that form: a
+   * call with any other action, field or recipient returns `null` and stays asked or refused. The
+   * agent skips this tool's own `destructive` rule for the call only when the run's contract names
+   * the target (`Agent.contractNamesTarget`), and tells the handler which target it lifted
+   * (`currentCallLiftedTarget`); the handler checks the same form again and refuses on any
+   * difference. Absent: the tool is never lifted. A declaration that throws lifts nothing.
+   */
+  contractTargetOf?: ((input: TInput) => SendTarget | null) | undefined;
+  /**
+   * The Google file a call reads, as the input names it; `null` for a call that reads none. The
+   * agent notes it for the conversation (`CreatedDocuments.noteRead`) when the call has run, whatever
+   * it returned, and again from the history when a thread is loaded. A write to that file after
+   * foreign content is asked about even when the owner named its ID (`writeTargetsWhenLatched`).
+   * Must not throw; one that does notes nothing.
+   */
+  documentRead?: ((input: TInput) => string | null) | undefined;
+  /**
+   * Whether a fixed contract target is, right now, a file or a calendar the connected account owns
+   * and shares (or publishes) with no one, read again from Google at the moment of the call. Asked
+   * for every call the agent would lift for that target (`contractTargetOf`), after the guard found
+   * nothing else: only `true` lifts it, and a lifted write to a file this conversation read is then
+   * not asked about as a read-back (`Agent._checkReadBackWrite`). Anything but `true`, a failed
+   * read or a throw included, leaves the call unlifted. Absent: never lifted. `stop` is the run's
+   * own stop: once it fires, nothing more is read and the answer is not `true`. `call` carries the
+   * call's input and the sheet the run's contract binds in the target (`Agent.contractSheetOf`,
+   * `undefined` when it binds none): a tool that writes to one sheet of a file answers `true` only
+   * when the call writes to that sheet; a tool without sheets ignores it.
+   */
+  targetPrivateNow?: ((target: SendTarget, stop?: AbortSignal, call?: { readonly input: unknown; readonly sheetId: number | undefined }) => Promise<boolean>) | undefined;
+  /**
+   * The address a read fetches, exactly as the input names it, when nothing else of the call can
+   * carry data (no body, no header the model set); otherwise `null`. While the latch is set, a
+   * call whose address a search in this conversation listed as a result
+   * (`IAgent.searchResultAddresses`) passes the origin check without a question: the provider
+   * wrote that address, not the model (which results come back still depends on the query; see
+   * `SearchResultAddresses`).
+   */
+  readAddress?: ((input: TInput) => string | null) | undefined;
+  /**
+   * Whether a read's address carries another address (`carriesAddress`). While the latch is set,
+   * such a read is asked about whatever its host, unless a search listed its exact address.
+   */
+  readCarriesAddress?: ((input: TInput) => boolean) | undefined;
+  /**
+   * A refusal the handler would give for this call anyway, read before anyone is asked about it:
+   * the call ends with this text as its error and nobody answers a question that cannot change
+   * the outcome. `null` means nothing: every check after it (where the targets come from, the
+   * guard's question) runs exactly as without this field. It can only refuse; no return value
+   * skips a question or lets a call through. A throw refuses the call with a fixed text, never
+   * the exception's message, and nothing runs. It reads the input as the model wrote it, before
+   * `secret:` references are resolved: where the handler would see another value, it returns
+   * `null`. The text is the tool's own wording, written by its code, never a value of the input
+   * taken as a whole. `run` is the calling run's autonomy, for a refusal that depends on whether
+   * anybody watches it.
+   */
+  refusesUnasked?: ((input: TInput, ctx: HostPolicyContext, run: { readonly autonomy: AutonomyLevel | undefined }) => string | null) | undefined;
+  /**
+   * The address a call SAVES for later credentialed sends, exactly as the input names it: the
+   * token endpoint a profile the call saves will post a client ID and client secret to (`api_setup`
+   * create/update). Otherwise `null`. Where it is not `null`, the target `sendTargetsWhenLatched`
+   * declares for the call is checked as that save, not as a read: no exception for an address a
+   * search listed or for the host of a connected API, an address that carries another address
+   * (`carriesAddress`) is asked about whatever its host, and the question and the refusals say
+   * "save". `sendTargetsWhenLatched` must declare this address's host for the same input.
+   * Throws for an address that is set but cannot be read (not text): the call is then refused as
+   * an unreadable save, never let through.
+   */
+  credentialAddress?: ((input: TInput) => string | null) | undefined;
+  /**
    * When true, calling this tool ENDS the agent's turn: after the tool_result
    * is appended and checkpointed, the loop returns the turn's text instead of
    * looping back to the model. Use for terminal tools whose whole job is a
@@ -203,6 +357,11 @@ export interface ToolEntry<TInput = unknown> {
    * stacks with a later tool-availability classifier.
    */
   detailedGuidance?: string | undefined;
+  /**
+   * The guidance a locked turn gets instead of `detailedGuidance`, for a tool whose guidance is
+   * written for the owner. `''` sends none. Left out, a locked turn gets `detailedGuidance`.
+   */
+  lockedGuidance?: string | undefined;
   /**
    * What reversing this tool's effect takes — the declaration half of the undo
    * contract (PRD bulk-changes-reversible §1.4). A SEPARATE axis from
@@ -311,7 +470,7 @@ export type StreamEvent =
   // `subAgent`/`subAgentId` are set when the error was raised inside a spawned
   // child and forwarded by `spawn` — same stamp as `tool_call`/`tool_result`.
   | { type: 'error';       message: string; fatal?: boolean | undefined; agent: string; subAgent?: string | undefined; subAgentId?: string | undefined }
-  | { type: 'warning';     code: string; detail?: string | undefined; agent: string }
+  | { type: 'warning';     code: string; detail?: string | undefined; agent: string; reason?: string | undefined }
   // `afterTurnEnd`: the failed attempt had already sent its `turn_end` (its reply reached
   // `message_delta`), so a consumer that marks call boundaries at `turn_end` knows the end it
   // saw was this attempt's own, not the previous call's.
@@ -319,9 +478,12 @@ export type StreamEvent =
   | { type: 'cost_warning';  snapshot: CostSnapshot;               agent: string }
   | { type: 'continuation';  iteration: number; max: number;       agent: string }
 
+  // `pipelineId` names one run of a workflow, not the workflow: two runs of a turn can name their
+  // steps alike. The cost estimate before a run carries none. `elapsed` is in seconds: how long the
+  // run (or the step) has been going, set where the event is not sent at its start.
   | { type: 'pipeline_start'; pipelineId: string; name: string;
-      steps: Array<{ id: string; task: string; inputFrom?: string[] | undefined }>; agent: string }
-  | { type: 'pipeline_progress'; stepId: string; status: 'started' | 'completed' | 'skipped' | 'failed';
+      steps: Array<{ id: string; task: string; inputFrom?: string[] | undefined }>; elapsed?: number | undefined; agent: string }
+  | { type: 'pipeline_progress'; pipelineId?: string | undefined; stepId: string; status: 'started' | 'completed' | 'skipped' | 'failed';
       detail?: string | undefined; durationMs?: number | undefined; elapsed?: number | undefined;
       summary?: string | undefined; agent: string }
   | { type: 'context_pressure'; droppedMessages: number; usagePercent: number; agent: string }
@@ -354,7 +516,14 @@ export type StreamEvent =
   // is worse than no gate because it looks like a control.
   | { type: 'knowledge_write'; id: string; subject?: string | undefined; kind?: string | undefined;
       status: 'active' | 'pending_review'; text: string; agent: string;
-      cause?: UntrustedCause | undefined };
+      cause?: UntrustedCause | undefined }
+  // bulk_plan recorded a run this turn. A CLIENT-ONLY signal for the button that opens the run's
+  // page: the id is the ledger's own (minted by the ledger, never taken from the model's text), and
+  // the event never enters model context.
+  | { type: 'bulk_run_planned'; runId: string }
+  // An address an answer of this conversation may now show as a link (`AllowedTargets`): a search
+  // listed it or a read opened it. Never enters model context.
+  | { type: 'allowed_target'; address: string; source: 'listed' | 'read' };
 
 export type StreamHandler = (event: StreamEvent) => void | Promise<void>;
 

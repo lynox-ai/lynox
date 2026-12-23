@@ -1,0 +1,5 @@
+{
+  "retryAfterMs": 2000,
+  "error": "TEST-ERROR",
+  "code": "turn_unknown"
+}

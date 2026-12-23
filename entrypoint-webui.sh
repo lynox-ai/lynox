@@ -43,6 +43,20 @@ else
   KEY_SOURCE=none
 fi
 
+# On an instance the lynox platform hosts, the vault key is the one the platform delivers in the
+# environment, and nothing else: a key from the volume's .env or one generated here is not a key
+# the platform holds. Stop before reading or writing either (the engine applies the same rule,
+# `ensureVaultKey`). A self-hosted start has neither variable set and goes on as before.
+if [ -n "${LYNOX_BILLING_TIER:-}${LYNOX_MANAGED_MODE:-}" ] && [ -z "${LYNOX_VAULT_KEY:-}" ]; then
+  echo "" >&2
+  echo "  ERROR: this instance is hosted by the lynox platform, and the platform did not hand it" >&2
+  echo "  a vault key (LYNOX_VAULT_KEY in the container environment). lynox does not start: without" >&2
+  echo "  it, data would be stored unencrypted or under a key the platform does not hold." >&2
+  echo "  Redeliver the key from the control plane and restart." >&2
+  echo "" >&2
+  exit 1
+fi
+
 # Load vault key from .env if it exists
 ENV_FILE="$HOME/.lynox/.env"
 if [ -z "${LYNOX_VAULT_KEY:-}" ] && [ -f "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ]; then
@@ -94,7 +108,7 @@ if [ -z "${LYNOX_HTTP_SECRET:-}" ]; then
     echo "           with the documented \${HOME}/.lynox volume mount" >&2
     echo "" >&2
   else
-    LYNOX_HTTP_SECRET=$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")
+    LYNOX_HTTP_SECRET=$(node --disable-sigusr1 -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")
     export LYNOX_HTTP_SECRET
     # Persist to volume so it survives container restarts
     mkdir -p "$HOME/.lynox"
@@ -175,7 +189,7 @@ elif [ -z "${LYNOX_VAULT_KEY:-}" ]; then
     echo "" >&2
     exit 1
   fi
-  LYNOX_VAULT_KEY=$(node -e "process.stdout.write(require('crypto').randomBytes(48).toString('base64'))")
+  LYNOX_VAULT_KEY=$(node --disable-sigusr1 -e "process.stdout.write(require('crypto').randomBytes(48).toString('base64'))")
   export LYNOX_VAULT_KEY
   KEY_SOURCE=minted
   mkdir -p "$HOME/.lynox"
@@ -267,6 +281,8 @@ fi
 export LYNOX_VAULT_KEY_SOURCE="$KEY_SOURCE"
 
 # Single process: Engine auto-loads Web UI handler from /app/web-ui/handler.js
+# Every node here starts with --disable-sigusr1 in its own argv: a signal from a process of the
+# same user must not open the debugger, and an operator's NODE_OPTIONS can replace the image's.
 echo "Starting lynox on port ${LYNOX_HTTP_PORT:-3000}..."
 echo "  Phone access: Settings → Mobile Access → scan QR code" >&2
-exec node /app/dist/index.js --http-api
+exec node --disable-sigusr1 /app/dist/index.js --http-api

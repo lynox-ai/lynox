@@ -123,6 +123,10 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
   },
   { name: 'memory', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: STEP },
   { name: 'artifacts', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },
+  {
+    name: 'artifacts-contained', kind: 'dir', secret: false, backup: false, migrate: false, export: INCLUDE, erase: REMOVE,
+    why: 'Reports a chat saved from data read through a store connection (`artifact-store.ts`): they are deleted in lynox together with that connection, so no copy lynox keeps may outlast it. A backup or a migration would be such a copy, so neither carries them; the owner\'s own export does, as the owner reads them in lynox anyway.',
+  },
   { name: 'apis', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },
   { name: 'workspace', kind: 'dir', secret: false, backup: 'unless-sidecar', migrate: true, export: INCLUDE, erase: REMOVE },
   { name: 'sweeps', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },
@@ -132,6 +136,15 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
   // `spawn_agent` with the list of configured ones). The guard's `.lynox/` prefix also covers a
   // project's own `<project>/.lynox/config.json`, deliberately.
   { name: 'config.json', kind: 'file', secret: true, backup: true, migrate: true, export: INCLUDE, erase: STEP },
+  {
+    // Today's count of searches on lynox's shared search key (`integrations/search/daily-quota.ts`).
+    // Secret, so a shell command that names it is refused; the shell sidecar does not reach the
+    // data dir at all.
+    name: 'search-quota.json', kind: 'file', secret: true, backup: false, migrate: false,
+    export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
+    erase: keep('a day\'s count of searches on a shared key; it holds no user content, and erasing it would reopen the bound'),
+    why: 'a day\'s count of searches on a shared key: it starts again on a new instance, and restoring an old count would only change today\'s bound',
+  },
 
   // ── Carried by backup, deliberately NOT by migration ───────────────────────
   {
@@ -161,6 +174,10 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
     why: 'the key an encrypted backup is derived FROM (`deriveBackupKey`); shipping it alongside the ciphertext would defeat the encryption entirely',
   },
   {
+    name: 'backup-check', kind: 'dir', secret: true, backup: false, migrate: false, export: named('temporary space used while a backup is checked'), erase: REMOVE,
+    why: 'a database copied for its integrity check while a backup is made, verified or restored (`backup-verify.ts`, `BACKUP_CHECK_DIR`), one folder per check, removed when the check ends. It holds a plaintext copy of a store for that time, so it is `secret` and never backed up; a process that died mid-check leaves one behind until the erasure removes it. Not a store: carrying it would only duplicate what the stores already carry',
+  },
+  {
     name: 'export-staging', kind: 'dir', secret: true, backup: false, migrate: false, export: named('temporary space used while this export is made'), erase: REMOVE,
     why: 'an export staged on its way out (`workspace-export.ts`, `export-archive.ts`), one directory per request, removed when the request ends and by the boot sweep after a crash. The full archive stages DECRYPTED copies of the stores here (snapshots and parts), so it is `secret` and never backed up; both erasures refuse while a staged archive exists (`export-slot.ts`). Not a store: carrying it would only duplicate what the stores already carry',
   },
@@ -170,12 +187,27 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
     why: 'who holds the one slot an export and an erasure share (`export-slot.ts`): across processes, since the export command runs beside the HTTP API. Bound to this container\'s running jobs, so it never travels',
   },
   {
+    name: '.restore-lock', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
+    erase: keep('the lock a restore or a migration import holds while it replaces the data dir; it names a process and a time, no content'),
+    why: 'who holds the restore lock (`restore-lock.ts`) for other processes on the same data dir: a restore or import running elsewhere refuses this one. Bound to a running process, so it never travels',
+  },
+  {
+    name: 'owner-sessions-generation', kind: 'file', secret: true, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
+    erase: keep('the live generation of the owner\'s sessions; it names a number, no content, and erasing it would let ended sessions back in'),
+    why: 'a copy of the live generation of the owner\'s sessions kept beside engine.db (`owner-sessions.ts`), so a restored, imported or missing engine.db cannot bring an older generation back and with it the sessions ended since. Carried by a backup it would go back with the backup, which is the one thing it is for not doing. `secret`, though it holds no secret: so the shell tool is refused it and a file tool asks first, as for every file the sessions rest on',
+  },
+  {
     name: 'secrets.json', kind: 'file', secret: true, backup: false, migrate: false, export: NEVER, erase: REMOVE,
     why: 'plaintext import/export staging for the vault, not a store — it is written on demand and is not expected to persist',
   },
   {
     name: 'http-secret', kind: 'file', secret: true, backup: false, migrate: false, export: NEVER, erase: keep('this deployment\'s API bearer; deleting it locks the operator out at the next start'),
     why: 'this deployment\'s API bearer; a restore or a migration must not silently re-point existing clients at a new instance holding the old secret',
+  },
+  {
+    // The line that the engine put the provider back on Anthropic (`exchange-provider-reset.ts`).
+    name: 'provider-reset.json', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'), erase: REMOVE,
+    why: 'a notice about this instance\'s own boot (it moved the provider pick off Mistral), shown until the owner dismisses it; on another installation it would be false',
   },
   {
     name: '.cache-salt', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'), erase: keep('a random partition salt for the provider cache key, regenerated on demand; no user content'),

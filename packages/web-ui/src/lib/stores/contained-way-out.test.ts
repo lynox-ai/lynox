@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { containedPrefill, containedReason, originLineKeys, refusalOffersNewChat, PREFILL_MAX_MESSAGES } from './contained-way-out.js';
+import { containedLineText, containedPrefill, containedReason, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget, PREFILL_MAX_MESSAGES } from './contained-way-out.js';
 import { recordToolResult, recordToolCall, type AttributionState } from './chat-attribution.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -63,8 +63,8 @@ describe('the prefill of a chat opened from one that only reads', () => {
 	});
 
 	it('takes out zero-width and bidi controls', () => {
-		expect(containedPrefill([typed('a​b')])).toEqual({ text: 'ab', removedHidden: true });
-		expect(containedPrefill([typed('price ‮01$')])).toEqual({ text: 'price 01$', removedHidden: true });
+		expect(containedPrefill([typed('a\u200Bb')])).toEqual({ text: 'ab', removedHidden: true });
+		expect(containedPrefill([typed('price \u202E01$')])).toEqual({ text: 'price 01$', removedHidden: true });
 	});
 
 	it('leaves emoji joiners and real scripts whole, and then says nothing', () => {
@@ -72,7 +72,7 @@ describe('the prefill of a chat opened from one that only reads', () => {
 			'Team 👨‍👩‍👧 und 👩🏽‍💻',
 			'مرحبا بالعالم',
 			'नमस्ते दुनिया',
-			'می‌خواهم',
+			'می\u200Cخواهم',
 			'Grüsse aus Zürich',
 		];
 		for (const text of texts) expect(containedPrefill([typed(text)]), text).toEqual({ text, removedHidden: false });
@@ -88,11 +88,13 @@ describe('the reason on a refusal', () => {
 		expect(containedReason(1)).toBeUndefined();
 	});
 
-	it('offers the new chat for a store write and a bulk plan, not for another refused call', () => {
+	it('offers the new chat for every refusal with a reason, and none without one', () => {
 		expect(refusalOffersNewChat({ contained: 'contained_write' })).toBe(true);
 		expect(refusalOffersNewChat({ contained: 'contained_plan' })).toBe(true);
-		expect(refusalOffersNewChat({ contained: 'contained_call' })).toBe(false);
+		expect(refusalOffersNewChat({ contained: 'contained_call' })).toBe(true);
 		expect(refusalOffersNewChat({})).toBe(false);
+		expect(refusalOffersNewChat({ contained: undefined })).toBe(false);
+		expect(refusalOffersNewChat({ contained: 'contained_other' as never })).toBe(false);
 	});
 
 	it('is kept on the call the result closes', () => {
@@ -183,5 +185,53 @@ describe('the sentences that name who turns bulk runs on (ux U-053 and its follo
 		const line = entry(key);
 		expect(line).toContain(`de: '${de}'`);
 		expect(line).toContain(`en: '${en}'`);
+	});
+});
+
+describe('the way back to the chat that only reads', () => {
+	const shop = { id: 't1', is_archived: 0, contained: true };
+	it('is the chat it came from while the list holds it as a chat that only reads', () => {
+		expect(wayBackTarget('t1', [{ id: 't2' }, shop])).toBe('t1');
+	});
+	it('is none for a chat that is gone, archived, no longer read-only, or on a record not read', () => {
+		expect(wayBackTarget(null, [shop])).toBeNull();
+		expect(wayBackTarget('t1', [])).toBeNull();
+		expect(wayBackTarget('t1', [{ id: 't9', contained: true }])).toBeNull();
+		expect(wayBackTarget('t1', [{ ...shop, is_archived: 1 }])).toBeNull();
+		expect(wayBackTarget('t1', [{ ...shop, contained: false }])).toBeNull();
+		expect(wayBackTarget('t1', [{ id: 't1' }])).toBeNull();
+		expect(wayBackTarget('t1', [{ ...shop, contained_unknown: 'thread_record_unreadable' }])).toBeNull();
+	});
+});
+
+describe('the lines while the chat model may not plan a bulk run', () => {
+	const cfg = (bulk: Record<string, unknown>) => ({ bulk_runs: bulk });
+	const LOCKED = { on: true, source: 'config', shopify: true, plan_locked: true };
+
+	it('a chat opened from a read-only one names the lock and the switch instead of promising a bulk run, then the draft line', () => {
+		expect(originLineKeys(true, cfg(LOCKED))).toEqual(['contained.origin_line_locked', 'contained.origin_line_draft']);
+		// Bulk runs off, or the Shopify read off: today's lines, the lock plays no part.
+		expect(originLineKeys(true, cfg({ ...LOCKED, on: false }))).toEqual(['contained.origin_line_off', 'contained.way_setting', 'contained.origin_line_draft']);
+		expect(originLineKeys(true, cfg({ ...LOCKED, shopify: false }))).toEqual(['contained.origin_line_off', 'contained.way_flag', 'contained.origin_line_draft']);
+	});
+
+	it('the bar adds its line only with bulk runs on and the model locked, and not when the config is unread', () => {
+		expect(planLockLineShown(true, cfg(LOCKED))).toBe(true);
+		expect(planLockLineShown(true, cfg({ ...LOCKED, on: false }))).toBe(false);
+		expect(planLockLineShown(true, cfg({ ...LOCKED, plan_locked: false }))).toBe(false);
+		// The Shopify read off: the opened chat names the flag, not the model, so the bar does too.
+		expect(planLockLineShown(true, cfg({ ...LOCKED, shopify: false }))).toBe(false);
+		expect(planLockLineShown(true, cfg({ on: true, source: 'config', shopify: true }))).toBe(false);
+		expect(planLockLineShown(false, cfg(LOCKED))).toBe(false);
+		expect(planLockLineShown(true, null)).toBe(false);
+	});
+
+	it('fills the path to the model switch into the two lock lines only', () => {
+		const t = (k: string): string => `<${k}>`;
+		const tf = (k: string, v: Record<string, string>): string => `<${k}|${v['path']}>`;
+		const path = '<settings.title> → <settings.config> → <llm.main_model.heading>';
+		expect(containedLineText('contained.plan_lock_line', t, tf)).toBe(`<contained.plan_lock_line|${path}>`);
+		expect(containedLineText('contained.origin_line_locked', t, tf)).toBe(`<contained.origin_line_locked|${path}>`);
+		expect(containedLineText('contained.origin_line_draft', t, tf)).toBe('<contained.origin_line_draft>');
 	});
 });

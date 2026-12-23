@@ -3,18 +3,23 @@
  *
  * Artifacts are interactive creations (dashboards, diagrams, reports) that
  * the user wants to keep beyond the chat session. Stored as JSON index +
- * individual content files in ~/.lynox/artifacts/.
+ * individual content files in ~/.lynox/artifacts/, and the reports a chat
+ * contained for store connections saved in ~/.lynox/artifacts-contained/.
  */
-import { dirname, join, resolve } from 'node:path';
-import { closeSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, unlinkSync, existsSync, statSync, readdirSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { closeSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, unlinkSync, existsSync, readdirSync, type Stats } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { getLynoxDir } from './config.js';
+import { stampedArtifactsDir } from './stamped-paths.js';
 import { containsEvictionMarker } from './artifact-eviction.js';
 import {
-  closeAnchor, listDir, openAnchor, openRead, openWrite, readFdCapped, readFileAt, statEntry, unlinkAt, writeFileAt,
-  WorkspaceAccessError, type WorkspaceAnchor,
+  closeAnchor, ensureSubAnchor, listDir, lstatAt, onAnchorMount, openAnchor, openRead, openSubAnchor, openWrite, readFdCapped, readFileAt, rmdirAt, statEntry, unlinkAt, walk, writeFileAt,
+  STAGE_PREFIX, WorkspaceAccessError, type WorkspaceAnchor,
 } from './workspace-fd.js';
 import { creatingUmask } from './workspace-rel.js';
+import { readStamp, type ContainedConnection, type Stamp, type StampAccess } from './containment.js';
+import { StampedWriteRefused, stampAfterWrite, type StampGate } from './stamp-write-rule.js';
+import { StampedReadRefused, admitRead, listShows, type StampReader } from './stamp-read-rule.js';
 
 const SAFE_ID = /^[a-f0-9-]{8}$/;
 
@@ -43,13 +48,14 @@ export interface ArtifactMeta {
   /** Bumped on every save AND on every external edit (file tools / bash)
    *  detected by reconcile(). Legacy entries without it normalize to 1. */
   version: number;
-  /** Set when the content file is the engine's placeholder for a saved body
-   *  rather than a document: a save that stored the placeholder lost the
-   *  document. `artifact_save` and the file tools refuse such content now;
-   *  this marks files written before they did, or by a path without that
-   *  check. Computed on read, never written to the index; absent when the file
-   *  is fine, larger than a placeholder can leave, or unreadable. */
+  /** Set when the content file is the engine's placeholder rather than a document: a save that
+   *  stored the placeholder lost the document. `artifact_save` and the file tools refuse such
+   *  content now; this marks files written before they did, or by a path without that check.
+   *  Computed on read, never written to the index; absent when the file is fine, larger than a
+   *  placeholder can leave, or unreadable. */
   lostOnSave?: true;
+  /** Set when the report is stamped: it lies in the stamped root, where no file tool reads. */
+  stamped?: true;
 }
 
 export interface Artifact extends ArtifactMeta {
@@ -88,11 +94,11 @@ function isLostOnSave(bytes: number, content: string): boolean {
   return bytes <= LOST_ON_SAVE_MAX_BYTES && containsEvictionMarker(content);
 }
 
-/** Thrown by {@link ArtifactStore.save} for content that holds only the engine's placeholder for
- *  an already saved document ({@link isLostOnSave}). Each caller words it for whoever reads it. */
+/** Thrown by {@link ArtifactStore.save} for content that holds only the engine's placeholder, not
+ *  a document ({@link isLostOnSave}). Each caller words it for whoever reads it. */
 export class ArtifactPlaceholderError extends Error {
   constructor() {
-    super('The content holds only the engine\'s placeholder for a saved document, not a document. Nothing was saved.');
+    super('The content holds only the engine\'s placeholder, not a document. Nothing was saved.');
     this.name = 'ArtifactPlaceholderError';
   }
 }
@@ -131,33 +137,66 @@ export class ArtifactVersionRefusedError extends Error {
  * component below it opened without following links: a link put into the directory (by bash, say)
  * is neither written through nor read through, and a folder above it swapped for a link later
  * does not move the store. The handle is opened again only when the directory was deleted (the
- * erasure removes it), and then by the path resolved when the store was made. On Linux this needs
+ * erasure removes it), and then from a second handle, held on the folder it was in, so a folder
+ * above swapped for a link meanwhile is not followed either. Sizes and times are read through the
+ * handle as well. On Linux this needs
  * /proc, as the workspace does. A platform without that kind of open (Windows) uses names, as
  * before.
  */
-export class ArtifactStore {
+/** An entry of a root's index: a report in the stamped root carries its stamp as stored. */
+type IndexEntry = ArtifactMeta & { stamp?: unknown };
+
+/** The types a stamped report may have: neither is a file export, and neither loads anything. */
+const STAMPED_TYPES: ReadonlySet<ArtifactType> = new Set<ArtifactType>(['markdown', 'mermaid']);
+
+class ArtifactRoot {
   private readonly dir: string;
   private readonly indexPath: string;
-  private index: ArtifactMeta[] = [];
+  private index: IndexEntry[] = [];
+  /** Whether a file dropped into the directory is taken in as an artifact (`reconcile`). */
+  private readonly adoptOrphans: boolean;
+  /** An id whose file is never taken in here: it belongs to the other root. */
+  private readonly notAdopted: (id: string) => boolean;
+  /** The index file is there and could not be read: nothing in it can be told. */
+  private unreadable = false;
   /** The directory as resolved when the store was made (an operator may have linked it). */
   private readonly anchorDir: string;
   /** The held handle; null where the platform has none. */
   private anchor: WorkspaceAnchor | null;
+  /** A handle on the folder the directory is in, held to make the directory again after a
+   *  deletion; null where the platform has none, or where that folder cannot be opened (off
+   *  Linux a folder opens only with read permission): a deleted directory is then refused. */
+  private readonly parent: WorkspaceAnchor | null;
 
-  constructor(dir?: string) {
-    this.dir = dir ?? join(getLynoxDir(), 'artifacts');
+  constructor(dir: string, opts: { readonly adoptOrphans: boolean; readonly notAdopted?: (id: string) => boolean }) {
+    this.dir = dir;
+    this.adoptOrphans = opts.adoptOrphans;
+    this.notAdopted = opts.notAdopted ?? (() => false);
     mkdirSync(this.dir, { recursive: true });
     this.anchorDir = realpathSync(this.dir);
-    this.anchor = this.openStoreAnchor();
+    ({ parent: this.parent, anchor: this.anchor } = this.openStoreAnchors());
     this.indexPath = join(this.dir, 'index.json');
     this.loadIndex();
   }
 
-  private openStoreAnchor(): WorkspaceAnchor | null {
+  /**
+   * The folder handle, and the directory opened below it, so the two are the same folder and its
+   * child: a folder on the way swapped between two opens by name would part them. Where the
+   * folder cannot be opened, the directory is opened by its resolved name, without a folder handle.
+   */
+  private openStoreAnchors(): { parent: WorkspaceAnchor | null; anchor: WorkspaceAnchor | null } {
+    let parent: WorkspaceAnchor;
     try {
-      return openAnchor(this.anchorDir);
+      parent = openAnchor(dirname(this.anchorDir));
     } catch (err) {
-      if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') return null;
+      if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') return { parent: null, anchor: null };
+      if ((err as NodeJS.ErrnoException).code !== 'EACCES') throw err;
+      return { parent: null, anchor: openAnchor(this.anchorDir) };
+    }
+    try {
+      return { parent, anchor: openSubAnchor(parent, basename(this.anchorDir)) };
+    } catch (err) {
+      closeAnchor(parent);
       throw err;
     }
   }
@@ -187,13 +226,23 @@ export class ArtifactStore {
   }
 
   /**
-   * Open the directory again, then let go of the old handle. If the open fails, the old handle
-   * stays held — its directory is still gone, so the next use tries again and fails the same
-   * way, never on a closed descriptor that may have been handed out again.
+   * Make and open the directory again below the held folder handle, its name opened without
+   * following a link, then let go of the old handle. A folder handle whose own folder is gone
+   * is refused, not made again by name. If the open fails, the old handle stays held — its
+   * directory is still gone, so the next use tries again and fails the same way, never on a
+   * closed descriptor that may have been handed out again.
    */
   private reopen(old: WorkspaceAnchor): void {
-    mkdirSync(this.anchorDir, { recursive: true });
-    const next = openAnchor(this.anchorDir);
+    if (this.parent === null) throw new Error(`${this.anchorDir} is gone, and there is no handle on its folder to make it again from`);
+    let next: WorkspaceAnchor;
+    try {
+      next = ensureSubAnchor(this.parent, basename(this.anchorDir), 0o777 & ~creatingUmask());
+    } catch (err) {
+      // A kernel error is said by the directory's path, not by the process handle path it went through.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (!(err instanceof WorkspaceAccessError) && typeof code === 'string') throw errnoError(code, this.anchorDir, err);
+      throw err;
+    }
     this.anchor = next;
     closeAnchor(old);
   }
@@ -205,8 +254,10 @@ export class ArtifactStore {
    */
   forgetAll(): void {
     this.index = [];
-    // The handle is opened again on its next use: its directory is gone (see liveAnchor).
-    mkdirSync(this.dir, { recursive: true });
+    this.unreadable = false;
+    // The handle is opened again on its next use: its directory is gone (see liveAnchor). Only
+    // a store without one makes it here, by name.
+    if (this.anchor === null) mkdirSync(this.dir, { recursive: true });
   }
 
   /**
@@ -230,6 +281,18 @@ export class ArtifactStore {
   /** Read a file below the directory; a link on the way is refused, not followed. */
   private readRel(rel: string): Buffer {
     return this.atDir(rel, anchor => readFileAt(anchor, rel), () => readFileSync(join(this.dir, rel)));
+  }
+
+  /**
+   * lstat of an entry below the directory, through the handle: a link at it is reported as one,
+   * and a link on the way, or an entry gone, gives null. Sizes and times read so are the store's.
+   */
+  private statRel(rel: string): Stats | null {
+    try {
+      return this.atDir(rel, anchor => lstatAt(anchor, rel), () => lstatSync(join(this.dir, rel)));
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -319,13 +382,178 @@ export class ArtifactStore {
 
   private loadIndex(): void {
     try {
-      if (existsSync(this.indexPath)) {
-        const raw = JSON.parse(this.readRel('index.json').toString('utf-8')) as ArtifactMeta[];
-        // Normalize legacy entries that predate the `version` field.
-        this.index = raw.map(m => ({ ...m, version: m.version ?? 1 }));
+      if (this.statRel('index.json') !== null) {
+        const raw = JSON.parse(this.readRel('index.json').toString('utf-8')) as Array<ArtifactMeta & { runId?: unknown }>;
+        // Normalize legacy entries that predate the `version` field. A `runId` an older version
+        // wrote here is dropped: which run saved a version is kept in run history.
+        this.index = raw.map(({ runId: _legacyRunId, ...m }) => ({ ...m, version: m.version ?? 1 }));
       }
     } catch {
       this.index = [];
+      this.unreadable = true;
+    }
+  }
+
+  /** The index file is there and could not be read. */
+  get indexUnreadable(): boolean {
+    return this.unreadable;
+  }
+
+  /** Whether the id is this root's: in its index, or a file under its name that reconcile would take in. */
+  has(id: string): boolean {
+    if (this.index.some(a => a.id === id)) return true;
+    if (!SAFE_ID.test(id)) return false;
+    return this.statRel(`${id}.html`) !== null;
+  }
+
+  /** Whether the index holds the id. */
+  indexes(id: string): boolean {
+    return this.index.some(a => a.id === id);
+  }
+
+  /**
+   * As {@link has}, and anything under a version name of the id counts too (a file, or a link or
+   * folder a store write would fail on): what a fresh id must not meet.
+   */
+  holds(id: string): boolean {
+    if (this.has(id)) return true;
+    if (!SAFE_ID.test(id)) return false;
+    const re = new RegExp(`^${id}\\.v\\d+\\.html$`);
+    try {
+      return this.atDir(
+        'versions',
+        anchor => listDir(anchor, 'versions').some(e => re.test(e.name)),
+        () => readdirSync(this.versionsDir()).some(n => re.test(n)),
+      );
+    } catch {
+      // As listVersionNumbers: a versions folder that cannot be listed holds no version here.
+      return false;
+    }
+  }
+
+  /** The index entry, as stored (with its stamp, in the stamped root). */
+  entry(id: string): IndexEntry | undefined {
+    return this.index.find(a => a.id === id);
+  }
+
+  /** Every entry, as stored. */
+  entries(): readonly IndexEntry[] {
+    return [...this.index];
+  }
+
+  /**
+   * The names in the directory (`''`) or in its versions folder, through the store's handle, for
+   * the erasure: a folder that is not there lists as empty, a link at it or any other error throws,
+   * so the erasure never reads a listing it could not make as "nothing left". Each entry with its
+   * type; a name that cannot be told exactly is the store's to report, never to guess at.
+   */
+  private listForErasure(rel: '' | 'versions'): Array<{ name: string; type: string; exact: boolean }> {
+    try {
+      return this.atDir<Array<{ name: string; type: string; exact: boolean }>>(
+        rel,
+        anchor => listDir(anchor, rel).map(e => ({ name: e.name, type: e.type, exact: e.exactName })),
+        () => readdirSync(rel === '' ? this.dir : this.versionsDir(), { withFileTypes: true })
+          .map(e => ({ name: e.name, type: e.isDirectory() ? 'dir' : e.isSymbolicLink() ? 'symlink' : e.isFile() ? 'file' : 'other', exact: true })),
+      );
+    } catch (err) {
+      if (rel === 'versions' && (err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+
+  /**
+   * Ids with a content file or a version in the directory and no entry in the index: left by a
+   * save that ended between its file and its index, or by an index that is gone. Listed as
+   * {@link listForErasure} lists, so a listing that fails fails the erasure.
+   */
+  strayIds(): string[] {
+    const ids = new Set<string>();
+    // A folder under such a name is not a report's file: removeLeftovers takes it.
+    for (const e of this.listForErasure('')) { const m = /^([a-f0-9-]{8})\.html$/.exec(e.name); if (e.exact && e.type !== 'dir' && m) ids.add(m[1]!); }
+    for (const e of this.listForErasure('versions')) { const m = /^([a-f0-9-]{8})\.v\d+\.html$/.exec(e.name); if (e.exact && e.type !== 'dir' && m) ids.add(m[1]!); }
+    return [...ids].filter(id => !this.index.some(a => a.id === id));
+  }
+
+  /**
+   * After {@link strayIds} went: every entry that is still not the store's own — a staged file a
+   * write left before its rename (it holds a version's content or a copy of the index), an entry
+   * of any type (a link, say) under a version name of an id the index does not hold, and a folder
+   * under a report's name of such an id. Each
+   * goes through the store's handle: a link is removed, not its target; a folder goes with what
+   * is in it ({@link removeFolder}). One that cannot go fails the erasure, which runs again, and
+   * a name that cannot be told exactly is named in the failure.
+   */
+  removeLeftovers(): void {
+    const gone = (rel: string, type: string): void => {
+      try {
+        if (type === 'dir') this.removeFolder(rel);
+        else this.atDir(rel, anchor => unlinkAt(anchor, rel), () => unlinkSync(join(this.dir, rel)));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    };
+    const inexact = (e: { name: string; exact: boolean }, rel: string): void => {
+      if (!e.exact) throw new Error(`an entry whose name cannot be read exactly is in ${rel === '' ? 'the folder' : rel}: ${JSON.stringify(e.name)}`);
+    };
+    for (const e of this.listForErasure('')) {
+      const m = /^([a-f0-9-]{8})\.html$/.exec(e.name);
+      if (!e.name.startsWith(STAGE_PREFIX) && !(m && e.type === 'dir' && !this.index.some(a => a.id === m[1]))) continue;
+      inexact(e, '');
+      gone(e.name, e.type);
+    }
+    for (const e of this.listForErasure('versions')) {
+      const m = /^([a-f0-9-]{8})\.v\d+\.html$/.exec(e.name);
+      if (!e.name.startsWith(STAGE_PREFIX) && !(m && !this.index.some(a => a.id === m[1]))) continue;
+      inexact(e, 'versions');
+      gone(`versions/${e.name}`, e.type);
+    }
+  }
+
+  /**
+   * Remove a folder below the directory with all it holds, through the store's handle: nothing
+   * below it is followed (a link goes as a link), the deepest entries first. A folder on another
+   * mount (the folder itself or one in it), or a name that cannot be told exactly, is not reached:
+   * the removal fails and names it, before anything is removed. An entry gone meanwhile is passed.
+   */
+  private removeFolder(rel: string): void {
+    const passGone = (fn: () => void): void => {
+      try { fn(); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+    };
+    this.atDir(rel, anchor => {
+      if (!onAnchorMount(anchor, rel)) throw new Error(`${rel} is on another mount`);
+      const tree = walk(anchor, rel);
+      if (tree.mountBoundaries.length > 0) throw new Error(`${rel} holds a folder on another mount: ${tree.mountBoundaries.join(', ')}`);
+      const odd = tree.entries.find(e => !e.exactName);
+      if (odd !== undefined) throw new Error(`an entry whose name cannot be read exactly is in ${rel}: ${JSON.stringify(odd.rel)}`);
+      // Pre-order: reversed, every entry comes before the folder it is in.
+      for (const e of [...tree.entries].reverse()) {
+        passGone(() => { if (e.type === 'dir') rmdirAt(anchor, `${rel}/${e.rel}`); else unlinkAt(anchor, `${rel}/${e.rel}`); });
+      }
+      rmdirAt(anchor, rel);
+    }, () => rmSync(join(this.dir, rel), { recursive: true }));
+  }
+
+  /**
+   * Remove an artifact for the erasure: its content file, every version, then its entry. Unlike
+   * {@link delete}, a file that cannot be removed fails it (a file already gone does not), and the
+   * entry stays until its files are gone, so running it again reaches them.
+   */
+  erase(id: string): void {
+    this.contentPath(id); // validates the id
+    const gone = (fn: () => void): void => {
+      try { fn(); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+    };
+    const rel = `${id}.html`;
+    gone(() => this.atDir(rel, anchor => unlinkAt(anchor, rel), () => unlinkSync(this.contentPath(id))));
+    // Listed strictly: a versions folder that cannot be listed fails the erasure, never reads as empty.
+    const versions = (): number[] => this.listForErasure('versions')
+      .flatMap(e => { const m = new RegExp(`^${id}\\.v(\\d+)\\.html$`).exec(e.name); return e.exact && e.type === 'file' && m ? [parseInt(m[1]!, 10)] : []; });
+    for (const n of versions()) gone(() => this.unlinkVersion(id, n));
+    if (versions().length > 0) throw new Error(`versions of artifact ${id} are still there`);
+    const idx = this.index.findIndex(a => a.id === id);
+    if (idx !== -1) {
+      this.index.splice(idx, 1);
+      this.saveIndex();
     }
   }
 
@@ -341,14 +569,16 @@ export class ArtifactStore {
     let changed = false;
 
     for (const meta of this.index) {
-      let p: string;
-      try { p = this.contentPath(meta.id); } catch { continue; }
-      if (!existsSync(p)) continue;
-      const mtimeMs = statSync(p).mtimeMs;
+      try { this.contentPath(meta.id); } catch { continue; }
+      const st = this.statRel(`${meta.id}.html`);
+      if (st === null || !st.isFile()) continue;
+      const mtimeMs = st.mtimeMs;
       const indexedMs = Date.parse(meta.updatedAt);
       // 1s tolerance: our own writeFileSync sets mtime ~= updatedAt.
       if (Number.isFinite(indexedMs) && mtimeMs > indexedMs + 1000) {
         meta.updatedAt = new Date(mtimeMs).toISOString();
+        // A new version: which run saved a version is noted per version (`RunHistory.recordArtifactRun`),
+        // so text edited outside a save reads no run's links.
         meta.version += 1;
         changed = true;
       }
@@ -356,16 +586,21 @@ export class ArtifactStore {
 
     // Adopt orphan content files (well-formed `<id>.html`) dropped in directly.
     let entries: string[];
-    try { entries = readdirSync(this.dir); } catch { entries = []; }
+    try {
+      entries = this.atDir(
+        '',
+        anchor => listDir(anchor, '').filter(e => e.exactName).map(e => e.name),
+        () => readdirSync(this.dir),
+      );
+    } catch { entries = []; }
     for (const f of entries) {
       if (!f.endsWith('.html')) continue;
       const id = f.slice(0, -'.html'.length);
-      if (!SAFE_ID.test(id) || this.index.some(a => a.id === id)) continue;
+      if (!this.adoptOrphans || !SAFE_ID.test(id) || this.index.some(a => a.id === id) || this.notAdopted(id)) continue;
       // A regular file with one name only: a link named like an artifact is not adopted as one,
       // nor a file whose other name may be outside (get() would not read it).
-      let st: ReturnType<typeof lstatSync>;
-      try { st = lstatSync(join(this.dir, f)); } catch { continue; }
-      if (!st.isFile() || st.nlink > 1) continue;
+      const st = this.statRel(f);
+      if (st === null || !st.isFile() || st.nlink > 1) continue;
       const iso = new Date(st.mtimeMs).toISOString();
       this.index.push({
         id, title: id, description: '', type: 'html',
@@ -448,9 +683,8 @@ export class ArtifactStore {
     const out: Array<{ version: number; bytes: number; savedAt: string }> = [];
     for (const n of this.listVersionNumbers(id).sort((a, b) => b - a)) {
       // Listed as a regular file through the handle; gone since, it is left out.
-      let st: ReturnType<typeof lstatSync>;
-      try { st = lstatSync(this.versionPath(id, n)); } catch { continue; }
-      if (!st.isFile()) continue;
+      const st = this.statRel(this.versionRel(id, n));
+      if (st === null || !st.isFile()) continue;
       out.push({ version: n, bytes: st.size, savedAt: new Date(st.mtimeMs).toISOString() });
     }
     return out;
@@ -467,7 +701,7 @@ export class ArtifactStore {
    *  artifact or that version is missing; a version that is a link or has a second name is
    *  refused ({@link ArtifactVersionRefusedError}), and one that holds only the placeholder
    *  is refused like any save ({@link ArtifactPlaceholderError}). */
-  restore(id: string, version: number): Artifact | null {
+  restore(id: string, version: number, stamp?: Stamp): Artifact | null {
     const meta = this.index.find(a => a.id === id);
     if (!meta) return null;
     let content: string;
@@ -479,7 +713,7 @@ export class ArtifactStore {
       }
       return null;
     }
-    return this.save({ id, title: meta.title, content, type: meta.type, description: meta.description });
+    return this.save({ id, title: meta.title, content, type: meta.type, description: meta.description, ...(stamp ? { stamp } : {}) });
   }
 
   private saveIndex(): void {
@@ -493,7 +727,7 @@ export class ArtifactStore {
     return p;
   }
 
-  save(opts: { title: string; content: string; type?: ArtifactType; description?: string; threadId?: string; id?: string }): Artifact {
+  save(opts: RootSaveOpts): Artifact {
     // In the store, so every way that saves (the gallery route, a restore, a later caller) is
     // held to it, before anything is written: an update cannot replace a real document with it.
     // The same test as the "lost on save" mark: content no larger than the placeholder leaves.
@@ -504,46 +738,10 @@ export class ArtifactStore {
     const now = new Date().toISOString();
 
     if (existing) {
-      // Update existing artifact. Snapshot the prior content to a one-level
-      // backup BEFORE overwriting so an accidental full-rewrite is recoverable
-      // (2026-06-04: a later session clobbered a good version with no
-      // trace). Best-effort — a missing/unreadable prior file never blocks.
-      const previousVersion = existing.version;
-      let previousBytes = 0;
-      let backupPath = '';
       // The content file is opened, and a link or a second name refused, before anything else:
       // a refused save leaves the entry and the version ring as they were.
       this.contentPath(existing.id); // validates the id
-      const { fd, created } = this.openContent(`${existing.id}.html`);
-      // A file made just now holds nothing to back up.
-      if (!created) {
-        try {
-          const prev = this.readArtifactRel(`${existing.id}.html`).toString('utf-8');
-          previousBytes = Buffer.byteLength(prev, 'utf-8');
-          // Snapshot the version being replaced into the history ring (supersedes
-          // the old single .bak — now up to MAX_VERSIONS recoverable steps).
-          backupPath = this.snapshotVersion(existing.id, previousVersion, prev);
-        } catch { /* no prior content to back up */ }
-      }
-
-      this.fillContent(fd, `${existing.id}.html`, opts.content);
-      existing.title = opts.title || existing.title;
-      existing.description = opts.description ?? existing.description;
-      existing.type = opts.type ?? existing.type;
-      existing.updatedAt = now;
-      existing.version += 1;
-      this.saveIndex();
-
-      const newBytes = Buffer.byteLength(opts.content, 'utf-8');
-      const overwrite: ArtifactOverwrite = {
-        previousVersion,
-        previousBytes,
-        newBytes,
-        backupPath,
-        // Shrank to under half the prior size → likely a destructive rewrite.
-        significant: previousBytes > 0 && newBytes < previousBytes * 0.5,
-      };
-      return { ...existing, content: opts.content, overwrite };
+      return this.update(existing, this.openContent(`${existing.id}.html`), opts, now, false);
     }
 
     // Create new artifact. If the caller supplied an `id` we couldn't find
@@ -561,12 +759,73 @@ export class ArtifactStore {
       updatedAt: now,
       threadId: opts.threadId ?? '',
       version: 1,
+      ...(opts.stamp ? { stamp: opts.stamp } : {}),
     };
     this.contentPath(id); // validates the id
-    this.fillContent(this.openContent(`${id}.html`).fd, `${id}.html`, opts.content);
+    const opened = this.openContent(`${id}.html`);
+    // A file already stood under this name, one the index does not hold (written by the file
+    // tools after the index was read, say): it is taken in as version 1 and replaced like any
+    // update, so its content is kept as a version and the save says it replaced something.
+    if (!opened.created) {
+      // Made when the file was last written, as reconcile() dates a file it adopts.
+      const st = opened.fd !== null ? fstatSync(opened.fd) : this.statRel(`${id}.html`);
+      if (st !== null) meta.createdAt = new Date(st.mtimeMs).toISOString();
+      return this.update(meta, opened, opts, now, true);
+    }
+    this.fillContent(opened.fd, `${id}.html`, opts.content);
     this.index.push(meta);
     this.saveIndex();
     return { ...meta, content: opts.content };
+  }
+
+  /**
+   * Replace the content of `existing` through the file {@link openContent} opened: its prior
+   * content snapshotted into the version ring first, then the new written, the entry bumped and
+   * the index saved. `adopt`: the entry is not in the index yet and is added with the save.
+   */
+  private update(
+    existing: ArtifactMeta,
+    { fd, created }: { fd: number | null; created: boolean },
+    opts: { title: string; content: string; type?: ArtifactType; description?: string; stamp?: Stamp },
+    now: string,
+    adopt: boolean,
+  ): Artifact {
+    // Snapshot the prior content to the version ring BEFORE overwriting so an
+    // accidental full-rewrite is recoverable (2026-06-04: a later session
+    // clobbered a good version with no trace). Best-effort — a missing or
+    // unreadable prior file never blocks.
+    const previousVersion = existing.version;
+    let previousBytes = 0;
+    let backupPath = '';
+    // A file made just now holds nothing to back up.
+    if (!created) {
+      try {
+        const prev = this.readArtifactRel(`${existing.id}.html`).toString('utf-8');
+        previousBytes = Buffer.byteLength(prev, 'utf-8');
+        backupPath = this.snapshotVersion(existing.id, previousVersion, prev);
+      } catch { /* no prior content to back up */ }
+    }
+
+    this.fillContent(fd, `${existing.id}.html`, opts.content);
+    existing.title = opts.title || existing.title;
+    existing.description = opts.description ?? existing.description;
+    existing.type = opts.type ?? existing.type;
+    if (opts.stamp) (existing as IndexEntry).stamp = opts.stamp;
+    existing.updatedAt = now;
+    existing.version += 1;
+    if (adopt) this.index.push(existing);
+    this.saveIndex();
+
+    const newBytes = Buffer.byteLength(opts.content, 'utf-8');
+    const overwrite: ArtifactOverwrite = {
+      previousVersion,
+      previousBytes,
+      newBytes,
+      backupPath,
+      // Shrank to under half the prior size → likely a destructive rewrite.
+      significant: previousBytes > 0 && newBytes < previousBytes * 0.5,
+    };
+    return { ...existing, content: opts.content, overwrite };
   }
 
   get(id: string): Artifact | null {
@@ -583,6 +842,19 @@ export class ArtifactStore {
     }
   }
 
+  /** An artifact's title, without reading its content: what the owner's access log names a read
+   *  of it by (`nameReads`). Undefined for an id that is not an artifact id, that the index has
+   *  not, or with nothing under its file's name. (A read also refuses a link, even one that leads
+   *  nowhere, or a file with a second name; this does not, and names such an artifact by its own
+   *  title.) No `reconcile()`: a page of the log
+   *  can ask this for hundreds of rows, and opening the log must not write the index. */
+  titleOf(id: string): string | undefined {
+    try { this.contentPath(id); } catch { return undefined; }
+    const meta = this.index.find(a => a.id === id);
+    if (meta === undefined || this.statRel(`${id}.html`) === null) return undefined;
+    return meta.title;
+  }
+
   list(): ArtifactMeta[] {
     this.reconcile();
     return this.index
@@ -594,8 +866,9 @@ export class ArtifactStore {
    *  than a placeholder can leave is not read at all. */
   private isLostOnSave(id: string): boolean {
     try {
-      const p = this.contentPath(id);
-      if (statSync(p).size > LOST_ON_SAVE_MAX_BYTES) return false;
+      this.contentPath(id); // validates the id
+      const st = this.statRel(`${id}.html`);
+      if (st === null || st.size > LOST_ON_SAVE_MAX_BYTES) return false;
       return containsEvictionMarker(this.readArtifactRel(`${id}.html`).toString('utf-8'));
     } catch {
       return false;
@@ -616,5 +889,304 @@ export class ArtifactStore {
     }
     this.saveIndex();
     return true;
+  }
+}
+
+/** What a root's save takes: a report's fields, and the stamp a stamped report carries. */
+interface RootSaveOpts {
+  title: string;
+  content: string;
+  type?: ArtifactType;
+  description?: string;
+  threadId?: string;
+  id?: string;
+  stamp?: Stamp;
+}
+
+/** What {@link ArtifactStore.save} takes. */
+export interface ArtifactSaveOpts {
+  title: string;
+  content: string;
+  type?: ArtifactType;
+  description?: string;
+  threadId?: string;
+  id?: string;
+}
+
+/** A stamped report as the stamped root holds it, with its stamp read back. */
+export type StampedArtifactMeta = ArtifactMeta & { readonly stamp: Stamp | 'unreadable' };
+
+/**
+ * The artifact store: two roots with one id space. Reports a chat contained for store connections
+ * saves live in their own directory (`<data>/artifacts-contained/`, beside `<data>/artifacts/`)
+ * with their own index, each entry carrying its stamp; the directory is outside every root the file
+ * tools may reach, the permission guard bars it to them also where no workspace confines them
+ * (`permission-guard.ts`, `STAMPED_DIRS`), and only the store writes there. Every other report lives where it always did.
+ * A report is stamped from its first save on or never, so nothing moves between the two.
+ *
+ * `get`, `list`, `titleOf`, `history` and `delete` take their reader and hold it to the read rule
+ * for stamped data (`stamp-read-rule.ts`); `pathFor` and `versionPathFor` name files of the first
+ * directory only, since no file tool reads the stamped one. Every save and restore goes through the
+ * rule for stamped data (`stamp-write-rule.ts`) with its writer.
+ */
+export class ArtifactStore {
+  private readonly clean: ArtifactRoot;
+  private readonly containedDir: string;
+  private contained: ArtifactRoot | null = null;
+  private gate: StampGate | null = null;
+
+  constructor(dir?: string, opts: { readonly containedDir?: string } = {}) {
+    const cleanDir = dir ?? join(getLynoxDir(), 'artifacts');
+    // A file put in the first directory under an id the stamped root holds is never taken in as a
+    // clean report: the id stays the stamped report's, and an erasure of it reaches no clean notes.
+    this.clean = new ArtifactRoot(cleanDir, { adoptOrphans: true, notAdopted: (id) => this.contained?.holds(id) ?? false });
+    // Beside the first directory; with no directory given, in the data dir by its own name.
+    this.containedDir = opts.containedDir ?? stampedArtifactsDir(dir);
+    // Made with the first stamped report, not before.
+    if (existsSync(this.containedDir)) this.contained = new ArtifactRoot(this.containedDir, { adoptOrphans: false });
+  }
+
+  /** Inject (or clear) what the rule for stamped data reads of the engine. */
+  setStampGate(gate: StampGate | null): void {
+    this.gate = gate;
+  }
+
+  private containedRoot(): ArtifactRoot {
+    if (this.contained === null) this.contained = new ArtifactRoot(this.containedDir, { adoptOrphans: false });
+    return this.contained;
+  }
+
+  /**
+   * Where an id lives: the first root, the stamped one, neither, or not known (the stamped index
+   * is unreadable, or both directories hold the id).
+   */
+  private whereIs(id: string): 'clean' | 'stamped' | 'new' | 'unreadable' {
+    const inClean = this.clean.has(id);
+    if (this.contained === null) return inClean ? 'clean' : 'new';
+    // An unreadable stamped index leaves a clean report clean when the stamped directory holds no
+    // report file under its id (its versions are not looked at): only an id the two roots cannot
+    // tell apart is unknown.
+    if (this.contained.indexUnreadable) return inClean && !this.contained.has(id) ? 'clean' : 'unreadable';
+    // A version left in the stamped directory without an entry counts as there: unknown, never new.
+    const inStamped = this.contained.holds(id);
+    // The first directory's file under an id the stamped index holds is not taken in there (see
+    // the constructor): the id is the stamped report's. Only an id both indexes hold is unknown.
+    if (inStamped && this.contained.indexes(id) && !this.clean.indexes(id)) return 'stamped';
+    if (inClean && inStamped) return 'unreadable';
+    return inClean ? 'clean' : inStamped ? 'stamped' : 'new';
+  }
+
+  /** A refusal at a file of the stamped directory names the file, not where it lies. */
+  private inStampedRoot<T>(fn: () => T): T {
+    try {
+      return fn();
+    } catch (err) {
+      if (err instanceof ArtifactFileRefusedError) throw new ArtifactFileRefusedError(err.reason, basename(err.path));
+      throw err;
+    }
+  }
+
+  /**
+   * The stamp a report carries: `null` for a report of the first root or an id the store does not
+   * hold, `unreadable` when the stamped index cannot be read, the stamp is broken, or the id has a
+   * file in the stamped root without an entry.
+   */
+  stampOf(id: string): Stamp | null | 'unreadable' {
+    const where = this.whereIs(id);
+    if (where === 'unreadable') return 'unreadable';
+    if (where !== 'stamped') return null;
+    const e = this.contained?.entry(id);
+    return e === undefined ? 'unreadable' : readStamp(e.stamp);
+  }
+
+  /** A fresh id that neither root holds: not in either index, no file or version under its name in either directory. */
+  private freshId(): string {
+    for (let i = 0; i < 64; i++) {
+      const id = randomUUID().slice(0, 8);
+      if (!this.clean.holds(id) && !(this.contained?.holds(id) ?? false)) return id;
+    }
+    throw new Error('no free artifact id was found');
+  }
+
+  /**
+   * Save a report as `writer`. Into the first root when it stays clean; into the stamped root when
+   * the rule stamps it, where its type after the save is markdown or mermaid. Throws
+   * {@link StampedWriteRefused} for what the rule refuses, before anything is written.
+   */
+  save(opts: ArtifactSaveOpts, writer: StampAccess): Artifact {
+    const where = opts.id !== undefined && opts.id !== '' ? this.whereIs(opts.id) : 'new';
+    if (where === 'unreadable') throw new StampedWriteRefused('unreadable', 'report');
+    const current = where === 'stamped' ? this.stampOf(opts.id!) : null;
+    const stamp = stampAfterWrite(this.gate, 'report', current, writer, where === 'new' ? 'create' : 'write');
+    if (stamp === null) {
+      if (where === 'stamped') throw new StampedWriteRefused('unreadable', 'report');
+      if (where === 'new' && (opts.id === undefined || !isArtifactId(opts.id))) return this.clean.save({ ...opts, id: this.freshId() });
+      return this.clean.save(opts);
+    }
+    // A stamped index that cannot be read is not written over: the stamps in it would be lost.
+    if (this.contained?.indexUnreadable === true) throw new StampedWriteRefused('unreadable', 'report');
+    const existing = where === 'stamped' ? this.contained?.entry(opts.id!) : undefined;
+    // A new stamped report without a type is markdown, as the tool says, not the first root's html,
+    // which this root does not take; an existing one keeps its own.
+    const type = opts.type ?? existing?.type ?? 'markdown';
+    if (!STAMPED_TYPES.has(type)) throw new StampedWriteRefused('type', 'report');
+    const id = where === 'stamped' || (opts.id !== undefined && isArtifactId(opts.id)) ? opts.id! : this.freshId();
+    const root = this.containedRoot();
+    return { ...this.inStampedRoot(() => root.save({ ...opts, type, id, stamp })), stamped: true };
+  }
+
+  /** Roll a report back to a prior version, as `writer`: a save, held to the same rule. */
+  restore(id: string, version: number, writer: StampAccess): Artifact | null {
+    const where = this.whereIs(id);
+    if (where === 'unreadable') throw new StampedWriteRefused('unreadable', 'report');
+    if (where === 'new') return null;
+    const stamp = stampAfterWrite(this.gate, 'report', where === 'stamped' ? this.stampOf(id) : null, writer, 'write');
+    if (where === 'clean') return this.clean.restore(id, version);
+    if (stamp === null) throw new StampedWriteRefused('unreadable', 'report');
+    const root = this.containedRoot();
+    const restored = this.inStampedRoot(() => root.restore(id, version, stamp));
+    return restored === null ? null : { ...restored, stamped: true };
+  }
+
+  /** A stamped report with its content, or null. For a reader the caller has checked. */
+  getStamped(id: string): (Artifact & { readonly stamp: Stamp | 'unreadable' }) | null {
+    if (this.whereIs(id) !== 'stamped') return null;
+    const a = this.contained?.get(id) ?? null;
+    return a === null ? null : { ...a, stamp: readStamp((a as IndexEntry).stamp) };
+  }
+
+  /**
+   * A stamped report's title as its index entry holds it, or undefined. Reads the entry only: it
+   * opens no file and does not reconcile, so a refusal can name the report without writing.
+   */
+  stampedTitleOf(id: string): string | undefined {
+    if (this.whereIs(id) !== 'stamped') return undefined;
+    return this.contained?.entry(id)?.title;
+  }
+
+  /** Every stamped report, with its stamp read back. For a reader the caller has checked. */
+  listStamped(): StampedArtifactMeta[] {
+    if (this.contained === null) return [];
+    return this.contained.list().map((m) => ({ ...m, stamp: readStamp((m as IndexEntry).stamp) }));
+  }
+
+  /**
+   * Remove every stamped report whose stamp names the connection (at any host), and every one
+   * whose stamp cannot be read, with its versions; then every file of the stamped directory with
+   * no entry, whose stamp cannot be told either, and what a write left there before its rename. `beforeEach` runs first for each, so the notes
+   * of which run saved it go before it does. Returns how many went. Throws when the stamped index
+   * cannot be read: what it holds cannot be told apart.
+   */
+  eraseStampedFor(connection: ContainedConnection, beforeEach: (id: string) => void): number {
+    if (this.contained === null) return 0;
+    if (this.contained.indexUnreadable) throw new Error('the index of stamped reports cannot be read');
+    let n = 0;
+    for (const e of this.contained.entries()) {
+      const stamp = readStamp(e.stamp);
+      if (stamp !== 'unreadable' && !stamp.some((c) => c.kind === connection.kind && c.connectionId === connection.connectionId)) continue;
+      beforeEach(e.id);
+      this.contained.erase(e.id);
+      n++;
+    }
+    for (const id of this.contained.strayIds()) {
+      beforeEach(id);
+      this.contained.erase(id);
+      n++;
+    }
+    this.contained.removeLeftovers();
+    return n;
+  }
+
+  forgetAll(): void {
+    this.clean.forgetAll();
+    this.contained?.forgetAll();
+  }
+
+  /** The file of a report of the first root. A stamped report has no path a file tool may read. */
+  pathFor(id: string): string { return this.clean.pathFor(id); }
+  /** The file of a prior version of a report of the first root; none for a stamped report. */
+  versionPathFor(id: string, n: number): string { return this.clean.versionPathFor(id, n); }
+
+  /**
+   * Admit `reader` to the stamped report `id` by the read rule (`stamp-read-rule.ts`): true when it
+   * may be read, false for a reader without a chat, which is answered as for an id that does not
+   * exist. A chat is contained for the stamp here; throws {@link StampedReadRefused} otherwise.
+   */
+  private admitStamped(id: string, reader: StampReader): boolean {
+    if (reader.kind === 'headless') return false;
+    admitRead(this.gate, 'report', this.stampOf(id), reader);
+    return true;
+  }
+
+  /**
+   * Where `id` lives, as `reader` may learn it: an id neither root can tell apart is the owner's
+   * to see in the first root, refused to a chat, and missing to a reader without a chat.
+   */
+  private placeFor(id: string, reader: StampReader): 'clean' | 'stamped' | 'new' {
+    const where = this.whereIs(id);
+    if (where !== 'unreadable') return where;
+    if (reader.kind === 'owner') return this.clean.has(id) ? 'clean' : 'new';
+    if (reader.kind === 'headless') return 'new';
+    throw new StampedReadRefused('unreadable', 'report');
+  }
+
+  /** Prior versions of a report, newest first, as `reader` may read them. */
+  history(id: string, reader: StampReader): Array<{ version: number; bytes: number; savedAt: string }> {
+    const where = this.placeFor(id, reader);
+    if (where === 'clean') return this.clean.history(id);
+    if (where === 'new' || !this.admitStamped(id, reader)) return [];
+    return this.contained?.history(id) ?? [];
+  }
+
+  /** A report with its content, as `reader` may read it; null for an id it may not learn of. */
+  get(id: string, reader: StampReader): Artifact | null {
+    const where = this.placeFor(id, reader);
+    if (where === 'clean') return this.clean.get(id);
+    if (where === 'new' || !this.admitStamped(id, reader)) return null;
+    const a = this.contained?.get(id) ?? null;
+    return a === null ? null : { ...a, stamped: true };
+  }
+
+  /**
+   * A report's title without its content, for a reader that names reads of it (the owner's
+   * access log): a stamped report's title is shown as a list shows it ({@link listShows}).
+   */
+  titleOf(id: string, reader: StampReader): string | undefined {
+    const where = this.whereIs(id);
+    if (where === 'clean') return this.clean.titleOf(id);
+    if (where !== 'stamped' || !listShows(this.gate, this.stampOf(id), reader)) return undefined;
+    return this.contained?.entry(id)?.title;
+  }
+
+  /**
+   * Every report `reader` may see listed: the first root's, and the stamped ones the read rule
+   * shows it ({@link listShows}), newest first. Lists contain nobody.
+   */
+  list(reader: StampReader): ArtifactMeta[] {
+    const clean = this.clean.list();
+    if (this.contained === null) return clean;
+    const stamped = this.listStamped()
+      .filter((m) => listShows(this.gate, m.stamp, reader))
+      .map(({ stamp: _stamp, ...m }): ArtifactMeta => ({ ...m, stamped: true }));
+    return [...clean, ...stamped].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /**
+   * Delete a report as `reader`. A stamped one is a write: the owner deletes it freely; a chat is
+   * admitted by the read rule and then held to the write rule (`stampAfterWrite`), so it holds the
+   * stamp before anything goes; a reader without a chat is answered as for an id that does not
+   * exist. Throws {@link StampedReadRefused} or {@link StampedWriteRefused} for what is refused.
+   */
+  delete(id: string, reader: StampReader): boolean {
+    const where = this.placeFor(id, reader);
+    if (where === 'clean') {
+      // A clean report is a write too: a contained chat only removes what it may write, so it is
+      // refused here as for a save (`clean_target`), and which clean reports go is no answer of it.
+      if (reader.kind !== 'owner') stampAfterWrite(this.gate, 'report', null, reader, 'write');
+      return this.clean.delete(id);
+    }
+    if (where === 'new' || !this.admitStamped(id, reader)) return false;
+    if (reader.kind !== 'owner') stampAfterWrite(this.gate, 'report', this.stampOf(id), reader, 'write');
+    return this.contained?.delete(id) ?? false;
   }
 }

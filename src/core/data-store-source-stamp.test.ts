@@ -45,26 +45,26 @@ describe('DataStore source stamp', () => {
     raw(collection).map(r => r._source_grants === null ? null : JSON.parse(r._source_grants) as string[]);
 
   const keyed = (name = 'leads'): void => {
-    ds.createCollection({ name, scope: SCOPE, columns: [{ name: 'email', type: 'string' }, { name: 'note', type: 'string' }], uniqueKey: ['email'] });
+    ds.createCollection({ name, scope: SCOPE, columns: [{ name: 'email', type: 'string' }, { name: 'note', type: 'string' }], uniqueKey: ['email'] }, { kind: 'owner' });
   };
 
   describe('what a write records', () => {
     it('stores the grants sorted and de-duplicated, with the run id', () => {
       keyed();
-      ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x', note: 'n' }], stamp: stamp(['g-b', 'g-a', 'g-b'], 'run-1') });
+      ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x', note: 'n' }], stamp: stamp(['g-b', 'g-a', 'g-b'], 'run-1') }, { kind: 'owner' });
       expect(raw('leads')).toEqual([{ _source_grants: '["g-a","g-b"]', _source_run_id: 'run-1' }]);
     });
 
     it('stores an empty set as [], and a missing set as unknown', () => {
-      ds.createCollection({ name: 'plain', scope: SCOPE, columns: [{ name: 'v', type: 'string' }] });
-      ds.insertRecords({ collection: 'plain', records: [{ v: 'nothing resolved' }], stamp: stamp([]) });
-      ds.insertRecords({ collection: 'plain', records: [{ v: 'no set' }], stamp: stamp(null) });
+      ds.createCollection({ name: 'plain', scope: SCOPE, columns: [{ name: 'v', type: 'string' }] }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'plain', records: [{ v: 'nothing resolved' }], stamp: stamp([]) }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'plain', records: [{ v: 'no set' }], stamp: stamp(null) }, { kind: 'owner' });
       expect(grantsOf('plain')).toEqual([[], [UNKNOWN_GRANT]]);
     });
 
     it('putRowVerbatim records the stamp on insert', () => {
       keyed();
-      ds.putRowVerbatim('leads', { email: 'a@x', note: 'n' }, stamp(['g-a'], 'run-2'));
+      ds.putRowVerbatim('leads', { email: 'a@x', note: 'n' }, stamp(['g-a'], 'run-2'), { kind: 'owner' });
       expect(raw('leads')).toEqual([{ _source_grants: '["g-a"]', _source_run_id: 'run-2' }]);
     });
 
@@ -82,7 +82,7 @@ describe('DataStore source stamp', () => {
 
   describe('an upsert unions the grants', () => {
     const upsert = (grants: readonly string[] | null, runId: string | null = null): void => {
-      ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x', note: 'n' }], stamp: stamp(grants, runId) });
+      ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x', note: 'n' }], stamp: stamp(grants, runId) }, { kind: 'owner' });
     };
     const setStored = (value: string | null): void => {
       db().prepare('UPDATE ds_leads SET _source_grants = ?').run(value);
@@ -123,26 +123,26 @@ describe('DataStore source stamp', () => {
 
     it('putRowVerbatim unions the same way, and a writer without a set adds unknown', () => {
       upsert(['g-a'], 'run-1');
-      ds.putRowVerbatim('leads', { email: 'a@x', note: 'changed' }, stamp(null));
+      ds.putRowVerbatim('leads', { email: 'a@x', note: 'changed' }, stamp(null), { kind: 'owner' });
       expect(raw('leads')).toEqual([{ _source_grants: '["g-a","unknown"]', _source_run_id: null }]);
     });
 
     it('putRowVerbatim on a NULL row adds unknown beside the new grant', () => {
       upsert(['g-x']);
       setStored(null);
-      ds.putRowVerbatim('leads', { email: 'a@x', note: 'n' }, stamp(['g-a']));
+      ds.putRowVerbatim('leads', { email: 'a@x', note: 'n' }, stamp(['g-a']), { kind: 'owner' });
       expect(grantsOf('leads')).toEqual([['g-a', UNKNOWN_GRANT]]);
     });
   });
 
   describe('no read but the export returns the stamp', () => {
     beforeEach(() => {
-      ds.createCollection({ name: 'deals', scope: SCOPE, columns: [{ name: 'title', type: 'string' }, { name: 'org', type: 'subject', subjectKind: 'organization' }] });
-      ds.insertRecords({ collection: 'deals', records: [{ title: 't', org: 'subj-1' }], stamp: stamp(['g-a'], 'run-1') });
+      ds.createCollection({ name: 'deals', scope: SCOPE, columns: [{ name: 'title', type: 'string' }, { name: 'org', type: 'subject', subjectKind: 'organization' }] }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'deals', records: [{ title: 't', org: 'subj-1' }], stamp: stamp(['g-a'], 'run-1') }, { kind: 'owner' });
     });
 
     it('queryRecords leaves both columns out', () => {
-      const { rows } = ds.queryRecords({ collection: 'deals' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'deals' });
       expect(rows).toHaveLength(1);
       for (const col of SOURCE_COLUMNS) expect(rows[0]).not.toHaveProperty(col);
       expect(rows[0]).toMatchObject({ title: 't', org: 'subj-1' });
@@ -150,22 +150,22 @@ describe('DataStore source stamp', () => {
     });
 
     it('getRecordsForSubject leaves both columns out', () => {
-      const { occurrences } = ds.getRecordsForSubject('subj-1');
+      const { occurrences } = ds.getRecordsForSubject('subj-1', { reader: { kind: 'owner' } });
       expect(occurrences).toHaveLength(1);
       for (const col of SOURCE_COLUMNS) expect(occurrences[0]!.row).not.toHaveProperty(col);
       expect(occurrences[0]!.row).toMatchObject({ title: 't' });
     });
 
     it('listRecordsForExport returns both columns', () => {
-      const rows = ds.listRecordsForExport({ collection: 'deals', limit: 10 });
+      const rows = ds.listRecordsForExport({ reader: { kind: 'owner' }, collection: 'deals', limit: 10 });
       expect(rows[0]).toMatchObject({ title: 't', _source_grants: '["g-a"]', _source_run_id: 'run-1' });
     });
 
     it('a filter, a sort or an aggregate cannot name a source column', () => {
-      expect(() => ds.queryRecords({ collection: 'deals', filter: { _source_grants: '["g-a"]' } })).toThrow();
-      expect(() => ds.queryRecords({ collection: 'deals', sort: [{ field: '_source_run_id', order: 'asc' }] })).toThrow();
-      expect(() => ds.queryRecords({ collection: 'deals', aggregate: { groupBy: ['_source_grants'], metrics: [{ field: '_id', fn: 'count' }] } })).toThrow();
-      expect(() => ds.deleteRecords({ collection: 'deals', filter: { _source_run_id: 'run-1' } })).toThrow();
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'deals', filter: { _source_grants: '["g-a"]' } })).toThrow();
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'deals', sort: [{ field: '_source_run_id', order: 'asc' }] })).toThrow();
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'deals', aggregate: { groupBy: ['_source_grants'], metrics: [{ field: '_id', fn: 'count' }] } })).toThrow();
+      expect(() => ds.deleteRecords({ collection: 'deals', filter: { _source_run_id: 'run-1' } }, { kind: 'owner' })).toThrow();
     });
   });
 
@@ -193,7 +193,7 @@ describe('DataStore source stamp', () => {
       ds.close();
       ds = new DataStore(path);
       expect(columnsOf('old')).not.toContain('_source_grants');
-      expect(() => ds.insertRecords({ collection: 'old', records: [{ v: 'new' }], stamp: stamp([]) })).toThrow(/has not been migrated/);
+      expect(() => ds.insertRecords({ collection: 'old', records: [{ v: 'new' }], stamp: stamp([]) }, { kind: 'owner' })).toThrow(/has not been migrated/);
       expect(db().prepare('SELECT COUNT(*) AS n FROM ds_old').get()).toEqual({ n: 1 });
     });
 
@@ -209,8 +209,8 @@ describe('DataStore source stamp', () => {
       expect(result!.migrated).toEqual(['good']);
       expect(result!.failed.map(f => f.collection)).toEqual(['broken']);
 
-      expect(() => ds.insertRecords({ collection: 'broken', records: [{ v: 'x' }], stamp: stamp([]) })).toThrow(/has not been migrated/);
-      ds.insertRecords({ collection: 'good', records: [{ v: 'new' }], stamp: stamp(['g-a']) });
+      expect(() => ds.insertRecords({ collection: 'broken', records: [{ v: 'x' }], stamp: stamp([]) }, { kind: 'owner' })).toThrow(/has not been migrated/);
+      ds.insertRecords({ collection: 'good', records: [{ v: 'new' }], stamp: stamp(['g-a']) }, { kind: 'owner' });
       expect(grantsOf('good')).toEqual([null, ['g-a']]);
     });
 
@@ -218,7 +218,7 @@ describe('DataStore source stamp', () => {
       db().prepare("INSERT INTO ds_collections (name, scope_type, scope_id, schema_json, unique_key, record_count, created_at, updated_at) VALUES ('ghost', 'global', '', '[]', NULL, 0, 'x', 'x')").run();
       oldTable('real');
       expect(ds.ensureSourceColumns()).toEqual({ migrated: ['real'], missing: ['ghost'], invalid: [], failed: [] });
-      expect(() => ds.insertRecords({ collection: 'ghost', records: [{ v: 'x' }], stamp: stamp([]) })).toThrow(/listed but has no data/);
+      expect(() => ds.insertRecords({ collection: 'ghost', records: [{ v: 'x' }], stamp: stamp([]) }, { kind: 'owner' })).toThrow(/listed but has no data/);
     });
 
     it('a listed name that is not a valid table name is reported and runs nothing', () => {
@@ -256,8 +256,8 @@ describe('DataStore source stamp', () => {
 
     it('dropCollection takes the columns with the table', () => {
       keyed();
-      ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x' }], stamp: stamp(['g-a']) });
-      ds.dropCollection('leads');
+      ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x' }], stamp: stamp(['g-a']) }, { kind: 'owner' });
+      ds.dropCollection('leads', { kind: 'owner' });
       expect(columnsOf('leads')).toEqual([]);
     });
   });
@@ -266,21 +266,21 @@ describe('DataStore source stamp', () => {
     beforeEach(() => keyed());
 
     it('an update keeps the row\'s grants and adds unknown', async () => {
-      ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x', note: 'n' }], stamp: stamp(['g-a'], 'run-1') });
-      const writer = dataStoreWriter(ds, 'leads')!;
+      ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x', note: 'n' }], stamp: stamp(['g-a'], 'run-1') }, { kind: 'owner' });
+      const writer = dataStoreWriter(ds, 'leads', false, false, ds.collectionIdOf('leads')!)!;
       await writer.write('a@x', { absent: false, value: { email: 'a@x', note: 'bulk' } });
       expect(grantsOf('leads')).toEqual([['g-a', UNKNOWN_GRANT]]);
     });
 
     it('a row it creates, or restores on undo, reads unknown only', async () => {
-      const writer = dataStoreWriter(ds, 'leads')!;
+      const writer = dataStoreWriter(ds, 'leads', false, false, ds.collectionIdOf('leads')!)!;
       await writer.write('new@x', { absent: false, value: { email: 'new@x', note: 'bulk' } });
       expect(grantsOf('leads')).toEqual(Array.of([UNKNOWN_GRANT]));
     });
 
     it('its before-image carries no source column, so a restore cannot write one', async () => {
-      ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x', note: 'n' }], stamp: stamp(['g-a']) });
-      const before = await dataStoreWriter(ds, 'leads')!.read('a@x', null);
+      ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x', note: 'n' }], stamp: stamp(['g-a']) }, { kind: 'owner' });
+      const before = await dataStoreWriter(ds, 'leads', false, false, ds.collectionIdOf('leads')!)!.read('a@x', null);
       expect(before).toEqual({ absent: false, value: { email: 'a@x', note: 'n' } });
     });
   });
@@ -324,7 +324,7 @@ describe('DataStore source stamp', () => {
     };
 
     it('data_store_insert writes the conversation\'s set and the run id', async () => {
-      ds.createCollection({ name: 'notes', scope: SCOPE, columns: [{ name: 'v', type: 'string' }] });
+      ds.createCollection({ name: 'notes', scope: SCOPE, columns: [{ name: 'v', type: 'string' }] }, { kind: 'owner' });
       const set = ConversationGrants.detached();
       set.add('g-a');
       await dataStoreInsertTool.handler({ collection: 'notes', records: [{ v: 'x' }] }, agentWith(set, 'run-7'));
@@ -335,7 +335,7 @@ describe('DataStore source stamp', () => {
     // pinned there (runtime-adapter.test.ts, spawn.test.ts). This pins the half K8 adds: the
     // write reads the shared set when it happens, not a copy taken earlier.
     it('a writer sharing a set reads, at write time, what another holder added before', async () => {
-      ds.createCollection({ name: 'notes', scope: SCOPE, columns: [{ name: 'v', type: 'string' }] });
+      ds.createCollection({ name: 'notes', scope: SCOPE, columns: [{ name: 'v', type: 'string' }] }, { kind: 'owner' });
       const shared = ConversationGrants.detached();
       const earlier = agentWith(shared, 'step-1');
       const later = agentWith(shared, 'step-2');
@@ -345,7 +345,7 @@ describe('DataStore source stamp', () => {
     });
 
     it('an agent with no set writes unknown', async () => {
-      ds.createCollection({ name: 'notes', scope: SCOPE, columns: [{ name: 'v', type: 'string' }] });
+      ds.createCollection({ name: 'notes', scope: SCOPE, columns: [{ name: 'v', type: 'string' }] }, { kind: 'owner' });
       await dataStoreInsertTool.handler({ collection: 'notes', records: [{ v: 'x' }] }, agentWith(undefined));
       expect(grantsOf('notes')).toEqual(Array.of([UNKNOWN_GRANT]));
     });

@@ -27,6 +27,7 @@ import { EngineDb } from '../../src/core/engine-db.js';
 import { BulkLedger } from '../../src/core/bulk-ledger.js';
 import { OWNER_PRINCIPAL } from '../../src/core/request-principal.js';
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
+import { BulkPlanRefusal } from '../../src/tools/builtin/bulk.js';
 import type { IAgent, ToolEntry } from '../../src/types/index.js';
 import { HAIKU } from './setup.js';
 
@@ -36,10 +37,10 @@ const STORE = 'acme-demo.myshopify.com';
 const PRODUCTS = JSON.stringify({
   products: [
     { id: 1, title: 'Dichtungsset', vendor: 'Müller AG', product_type: 'Zubehör' },
-    { id: 2, title: 'Aktivkohlefilter 10"', vendor: 'Müller AG', product_type: 'Filter' },
-    { id: 3, title: 'Ersatzkartusche Basic', vendor: 'Aqua Pro', product_type: 'Kartuschen' },
-    { id: 4, title: 'Wasserflasche 1 l', vendor: 'Aqua Pro', product_type: 'Flaschen' },
-    { id: 5, title: 'Sedimentfilter', vendor: 'Aqua Pro', product_type: 'Filter' },
+    { id: 2, title: 'Kaffeefilter 10"', vendor: 'Müller AG', product_type: 'Filter' },
+    { id: 3, title: 'Ersatzdeckel Basic', vendor: 'Nordwerk', product_type: 'Deckel' },
+    { id: 4, title: 'Wasserflasche 1 l', vendor: 'Nordwerk', product_type: 'Flaschen' },
+    { id: 5, title: 'Teefilter', vendor: 'Nordwerk', product_type: 'Filter' },
   ],
 });
 
@@ -74,8 +75,8 @@ const types = (f: Record<string, unknown>): unknown => f['product_type'];
 const CASES: Case[] = [
   {
     label: '(C1) three product types, one change',
-    message: `Schreib für alle Produkte der Produkttypen Zubehör, Filter und Kartuschen in meinem Shop ${STORE} einen SEO-Titel aus dem Produktnamen, höchstens 60 Zeichen. Plan das als Massenlauf, ich gebe ihn dann frei.`,
-    verdict: verdictOf((f) => sameSet(types(f), ['Zubehör', 'Filter', 'Kartuschen']) && f['vendor'] === undefined, (f) => typeof types(f) === 'string'),
+    message: `Schreib für alle Produkte der Produkttypen Zubehör, Filter und Deckel in meinem Shop ${STORE} einen SEO-Titel aus dem Produktnamen, höchstens 60 Zeichen. Plan das als Massenlauf, ich gebe ihn dann frei.`,
+    verdict: verdictOf((f) => sameSet(types(f), ['Zubehör', 'Filter', 'Deckel']) && f['vendor'] === undefined, (f) => typeof types(f) === 'string'),
   },
   {
     label: '(C2) one product type',
@@ -116,8 +117,19 @@ async function runCase(provider: string, make: (tools: ToolEntry[]) => Agent, c:
   const owner = { toolContext: { bulkLedger: ledger }, currentThreadId: 'list-eval', principal: OWNER_PRINCIPAL } as unknown as IAgent;
   const agent = make([
     { ...(bulkPlanTool as ToolEntry), handler: async (input: unknown) => {
-      const answer = await (bulkPlanTool as ToolEntry).handler(input, owner);
+      // A refused plan is recorded with its text, then thrown on as the tool throws it: the model
+      // reads it as a failed call, as in the chat.
+      let answer: string;
+      let refusal: BulkPlanRefusal | null = null;
+      try {
+        answer = await (bulkPlanTool as ToolEntry).handler(input, owner);
+      } catch (err: unknown) {
+        if (!(err instanceof BulkPlanRefusal)) throw err;
+        refusal = err;
+        answer = err.message;
+      }
       run.plans.push({ input: (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>, answer });
+      if (refusal !== null) throw refusal;
       return answer;
     } } as ToolEntry,
     { ...(httpRequestTool as ToolEntry), handler: async () => { run.reads++; return PRODUCTS; } } as ToolEntry,

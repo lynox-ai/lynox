@@ -23,8 +23,12 @@
 import { existsSync, readFileSync, unlinkSync, readdirSync, statSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { snapshotSqlite } from './sqlite-snapshot.js';
+import { MigrationStop } from './migration-stop.js';
 import { getLynoxDir } from './config.js';
 import { SecretVault } from './secret-vault.js';
+import Database from 'better-sqlite3';
+import { GOOGLE_OAUTH_TOKENS_KEY } from '../integrations/google/vault-keys.js';
+import { readGoogleMailboxRemoved } from '../integrations/mail/state.js';
 import { parsePortableMemoryKey } from './memory-file.js';
 import { isMergeLedgerFileName } from './subject-merge-runner.js';
 import { MIGRATE_SQLITE_DBS, GENERIC_PORTABLE_DIRS, isPortableDirEntryName, MAX_PORTABLE_DIR_BYTES, MAX_PORTABLE_DIR_ENTRIES } from './data-dir-inventory.js';
@@ -62,6 +66,12 @@ export interface ExportedSecret {
   ttlMs: number;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
+  /**
+   * On the Google token only: whether the owner removed the Google mailbox on the source. The mail
+   * state is not migrated, so the mark travels with the token it belongs to; the import sets the
+   * target's mark to it. Absent in a bundle from an older source.
+   */
+  googleMailboxRemoved?: boolean | undefined;
 }
 
 export interface ExportProgress {
@@ -237,7 +247,7 @@ export class MigrationExporter {
     this.lynoxDir = options?.lynoxDir ?? getLynoxDir();
     const key = options?.vaultKey ?? process.env['LYNOX_VAULT_KEY'];
     if (!key) {
-      throw new Error('Vault key required for migration export. Set LYNOX_VAULT_KEY or pass vaultKey option.');
+      throw new MigrationStop('vault_key_missing', 'Vault key required for migration export. Set LYNOX_VAULT_KEY or pass vaultKey option.');
     }
     this.vaultKey = key;
   }
@@ -330,7 +340,10 @@ export class MigrationExporter {
       }
       if (over.length > 0) {
         for (const pc of plaintextChunks) pc.data.fill(0);
-        throw new Error(`This instance's data does not fit one migration: ${over.join('; ')}. None of your data was sent, and the data on this instance is unchanged. A migration cannot move only part of it; write to support@lynox.ai with this message and we will look at it with you.`);
+        throw new MigrationStop('data_too_large', `This instance's data does not fit one migration: ${over.join('; ')}. None of your data was sent, and the data on this instance is unchanged. A migration cannot move only part of it; write to support@lynox.ai with this message and we will look at it with you.`, {
+          ...(chunkMetas.length > this.bounds.maxChunks ? { parts: chunkMetas.length, maxParts: this.bounds.maxChunks } : {}),
+          ...(totalBytes > this.bounds.maxTotalBytes ? { bytes: totalBytes, maxBytes: this.bounds.maxTotalBytes } : {}),
+        });
       }
 
       // Build manifest (without hash first, then compute)
@@ -609,6 +622,25 @@ export class MigrationExporter {
 
   // ── Private collectors ──
 
+  /**
+   * The owner's removal of the Google mailbox on this source, read without changing the mail state.
+   * Undefined when the mail state cannot be read: the bundle then carries no mark, and the import
+   * treats it as a bundle from before the mark (it leaves the target's own mark alone).
+   */
+  private googleMailboxRemoved(): boolean | undefined {
+    const path = join(this.lynoxDir, 'mail-state.db');
+    if (!existsSync(path)) return false;
+    let db: Database.Database | undefined;
+    try {
+      db = new Database(path, { readonly: true, fileMustExist: true });
+      return readGoogleMailboxRemoved(db);
+    } catch {
+      return undefined;
+    } finally {
+      db?.close();
+    }
+  }
+
   private collectSecrets(): PlaintextChunk | null {
     const vaultPath = join(this.lynoxDir, 'vault.db');
     if (!existsSync(vaultPath)) return null;
@@ -630,6 +662,7 @@ export class MigrationExporter {
           ttlMs: entry.ttlMs,
           createdAt: meta?.createdAt,
           updatedAt: meta?.updatedAt,
+          ...(name === GOOGLE_OAUTH_TOKENS_KEY ? googleMailboxRemovedField(this.googleMailboxRemoved()) : {}),
         });
       }
 
@@ -845,8 +878,10 @@ export class MigrationExporter {
     if (truncated) {
       // Loud, not silent. A bounded export that says nothing reads exactly like a complete
       // one — the shape this whole change exists to remove from the coverage lists.
-      throw new Error(
+      throw new MigrationStop(
+        'folder_too_large',
         `${dirName}/ exceeds the migration limits (${String(maxEntries)} entries / ${String(maxBytes)} bytes) — refusing to ship a partial copy of it`,
+        { dir: dirName, entries: maxEntries, bytes: maxBytes },
       );
     }
     return splitIntoChunks(
@@ -875,8 +910,10 @@ export class MigrationExporter {
     const files: Record<string, string> = {};
     let count = 0;
     let total = 0;
-    const tooBig = new Error(
+    const tooBig = new MigrationStop(
+      'folder_too_large',
       `workspace/ exceeds the migration limits (${String(maxEntries)} entries / ${String(maxBytes)} bytes) — refusing to ship a partial copy of it`,
+      { dir: 'workspace', entries: maxEntries, bytes: maxBytes },
     );
     try {
       const data = statSync(this.lynoxDir);
@@ -932,4 +969,9 @@ export class MigrationExporter {
       return null;
     }
   }
+}
+
+/** The bundle field of the removal mark: left out when the mark could not be read. */
+function googleMailboxRemovedField(removed: boolean | undefined): { googleMailboxRemoved?: boolean } {
+  return removed === undefined ? {} : { googleMailboxRemoved: removed };
 }

@@ -58,6 +58,8 @@ async function bootManaged(): Promise<{ engine: Engine; fetchSpy: ReturnType<typ
   const env: Record<string, string> = {
     LYNOX_DATA_DIR: dir, LYNOX_BILLING_TIER: 'hosted', LYNOX_MANAGED_INSTANCE_ID: 'inst-tq',
     LYNOX_MANAGED_CONTROL_PLANE_URL: 'https://cp.test', LYNOX_HTTP_SECRET: 'tq-secret',
+    // A hosted instance starts only on the vault key the platform delivers in the environment.
+    LYNOX_VAULT_KEY: 'A'.repeat(64),
   };
   for (const k of ENV_KEYS) {
     if (!saved.has(k)) saved.set(k, process.env[k]);
@@ -151,8 +153,9 @@ describe('a background task question on an instance the control plane runs', () 
     const posts = escalationPosts(fetchSpy);
     expect(posts).toHaveLength(1);
     expect(String(posts[0]![0])).toBe('https://cp.test/internal/usage/inst-tq/escalation');
-    // A class signal and nothing else: the question stays on the instance.
-    expect(JSON.parse(String((posts[0]![1] as { body: string }).body))).toEqual({ kind: 'escalation' });
+    // A class signal and nothing else: the question stays on the instance. The class is a
+    // question, so the control plane mails that a run is waiting, not that something failed.
+    expect(JSON.parse(String((posts[0]![1] as { body: string }).body))).toEqual({ kind: 'question' });
   });
 
   it('one whose push reached the owner is recorded and not reported', async () => {

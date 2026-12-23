@@ -143,7 +143,7 @@ describe('Engine boot — a fresh instance can create its first table', () => {
     // CRM collection behind, or boot 2 has nothing it could drop and passes for the wrong reason.
     freshDataDir();
     const first = await boot();
-    const before = first.getDataStore()?.getCollectionInfo('contacts');
+    const before = first.getDataStore()?.getCollectionInfo('contacts', { kind: 'owner' });
     expect(before?.recordCount, 'boot 1 must leave an empty CRM collection behind, or boot 2 drops nothing').toBe(0);
     await first.shutdown();
     engines.splice(engines.indexOf(first), 1);
@@ -154,7 +154,7 @@ describe('Engine boot — a fresh instance can create its first table', () => {
       expect(drop, 'boot 2 must run the drop').toHaveBeenCalledTimes(1);
       expect(drop.mock.results[0]?.value, 'boot 2 must keep the CRM\'s own empty collections').toEqual([]);
       // Kept, not dropped and recreated: the same row, created in boot 1.
-      expect(second.getDataStore()?.getCollectionInfo('contacts')?.createdAt).toBe(before?.createdAt);
+      expect(second.getDataStore()?.getCollectionInfo('contacts', { kind: 'owner' })?.createdAt).toBe(before?.createdAt);
       const names = second.getRegistry().getEntries().map(e => e.definition.name);
       for (const t of DATA_STORE_TOOLS) {
         expect(names, `${t} must be registered on a second boot`).toContain(t);
@@ -171,11 +171,11 @@ describe('Engine boot — a fresh instance can create its first table', () => {
     freshDataDir();
     const first = await boot();
     const ds = first.getDataStore()!;
-    ds.dropCollection('contacts');
+    ds.dropCollection('contacts', { kind: 'owner' });
     ds.createCollection({
       name: 'contacts', scope: { type: 'global', id: '' },
       columns: [{ name: 'name', type: 'string' }, { name: 'email', type: 'string' }], uniqueKey: ['name'],
-    });
+    }, { kind: 'owner' });
     await first.shutdown();
     engines.splice(engines.indexOf(first), 1);
 
@@ -184,7 +184,7 @@ describe('Engine boot — a fresh instance can create its first table', () => {
       const second = await boot();
       expect(drop.mock.results[0]?.value, 'the stale contacts collection must be dropped').toEqual(['contacts']);
       // Recreated in the same boot (`_initPipelineAndBackup` → `CRM.ensureSchema`).
-      expect(second.getDataStore()?.getCollectionInfo('contacts')?.uniqueKey).toEqual(['email']);
+      expect(second.getDataStore()?.getCollectionInfo('contacts', { kind: 'owner' })?.uniqueKey).toEqual(['email']);
       const names = second.getRegistry().getEntries().map(e => e.definition.name);
       for (const t of DATA_STORE_TOOLS) {
         expect(names, `${t} must survive the boot-time drop`).toContain(t);
@@ -213,7 +213,7 @@ describe('Engine boot — a fresh instance can create its first table', () => {
     engines.splice(engines.indexOf(first), 1);
 
     const second = await boot();
-    const own = second.getDataStore()?.listCollections().find(c => c.name === 'belege');
+    const own = second.getDataStore()?.listCollections({ kind: 'owner' }).find(c => c.name === 'belege');
     expect(own?.recordCount, 'the table from boot 1, with its record, must survive boot 2, or this is a fresh-store test again')
       .toBeGreaterThan(0);
     const names = second.getRegistry().getEntries().map(e => e.definition.name);
@@ -236,7 +236,7 @@ describe('Engine boot — a fresh instance can create its first table', () => {
     engines.splice(engines.indexOf(first), 1);
 
     const second = await boot();
-    const collections = second.getDataStore()?.listCollections() ?? [];
+    const collections = second.getDataStore()?.listCollections({ kind: 'owner' }) ?? [];
     expect(collections.find(c => c.name === 'contacts')?.recordCount,
       'the contact from boot 1 must survive boot 2, or this is a fresh-store test again').toBeGreaterThan(0);
     expect(collections.filter(c => !CRM_OVERLAP_NAMES.has(c.name)).map(c => c.name),

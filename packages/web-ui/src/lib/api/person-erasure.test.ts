@@ -45,6 +45,7 @@ describe('erasureOutcome', () => {
 		expect(erasureOutcome({ status: 409, body: { code: 'runs_active' } }).kind).toBe('busy');
 		expect(erasureOutcome({ status: 409, body: { code: 'erasure_in_progress' } }).kind).toBe('busy');
 		expect(erasureOutcome({ status: 503, body: { code: 'key_unavailable' } }).kind).toBe('unreadable');
+		expect(erasureOutcome({ status: 409, body: { code: 'access_live' } }).kind).toBe('access_live');
 		expect(erasureOutcome({ status: 403, body: { error: 'Only the owner' } }).kind).toBe('forbidden');
 		expect(erasureOutcome({ status: 503, body: { code: 'audit_unavailable' } }).kind).toBe('failed');
 		expect(erasureOutcome({ status: 0, body: null }).kind).toBe('failed');

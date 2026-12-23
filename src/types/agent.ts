@@ -8,6 +8,7 @@ import type { AutonomyLevel } from './modes.js';
 import type { AgentWarning } from './models.js';
 import type { ConversationGrants } from '../core/conversation-grants.js';
 import type { CallApiCost, CallContract, CallFiled, GrantLift } from '../core/call-connection.js';
+import type { ConsentKind, ConsentAction } from '../contract/prompt.js';
 
 export interface TabQuestion {
   question: string;
@@ -92,6 +93,24 @@ export interface PromptMeta extends PromptOrigin {
    * only, like `signal`.
    */
   blocked?: boolean | undefined;
+  /**
+   * The question is one of the engine's own confirmations (`src/contract/prompt.ts`): its
+   * options are that kind's fixed keys, the client draws its consent card from this marker
+   * alone, and the answer approves only as one of those keys. Set only by the engine's
+   * consent gates through `consentMeta`; a question the model writes (`ask_user`) never
+   * carries it, whatever its options say.
+   */
+  consent?: ConsentKind | undefined;
+  /** For a consent whose button names what it does (a Google write): that action. Words only. */
+  consentAction?: ConsentAction | undefined;
+  /**
+   * The language a consent's text is worded in. Set by the asking agent (`Agent.promptUser`) from
+   * its `dialogLanguage` (the run's page language, else the instance's), or by Session itself for
+   * the content-flag guard, which asks before the agent carries the run's language. It is stored
+   * with the consent marker, so the page draws the card's buttons and its other words in the same
+   * language, also after a reload. Words only.
+   */
+  consentLanguage?: 'de' | 'en' | undefined;
 }
 
 /**
@@ -168,18 +187,23 @@ export type ToolCallRecorder = (call: {
   toolUseId: string | undefined;
 }) => void;
 
-/** Four distinct outcomes for an ask_secret prompt:
- *  - 'saved'           : user submitted, vault accepted
- *  - 'canceled'        : user clicked cancel
- *  - 'managed_blocked' : managed-tier write-allowlist rejected the name (403)
- *  - 'vault_error'     : server-side vault write failed (NOT a user cancel)
+/** Five distinct outcomes for an ask_secret prompt:
+ *  - 'saved'                : user submitted, vault accepted
+ *  - 'canceled'             : user clicked cancel
+ *  - 'managed_blocked'      : managed-tier write-allowlist rejected the name (403)
+ *  - 'preset_client_secret' : the name is a built-in provider's client secret, which only the
+ *                             profile's connection form writes (403 on every tier; a retired
+ *                             provider's is not written at all). Its own outcome: the advice for
+ *                             'managed_blocked' is to ask again under another name, and for this
+ *                             name that would store the secret outside the connection form.
+ *  - 'vault_error'          : server-side vault write failed (NOT a user cancel)
  *
  * Distinguishing these lets the agent stop conflating server-side rejection
  * with user intent — previously 'managed_blocked' surfaced as 'canceled',
  * which trained the model to offer plaintext fallbacks. See PRD/feedback
  * 2026-05-18.
  */
-export type SecretOutcome = 'saved' | 'canceled' | 'managed_blocked' | 'vault_error';
+export type SecretOutcome = 'saved' | 'canceled' | 'managed_blocked' | 'preset_client_secret' | 'vault_error';
 export type PromptSecretFn = (name: string, prompt: string, keyType?: string, meta?: PromptMeta) => Promise<SecretOutcome>;
 
 /** One IMAP or SMTP endpoint, as shown in the connect-mail consent UI. */
@@ -285,6 +309,8 @@ export interface ProviderConfigSnapshot {
 
 export interface IAgent {
   readonly name:   string;
+  /** The turn's model may not plan a bulk run (`core/bulk-plan-model-lock.ts`); read by tools whose refusals name that way. */
+  readonly bulkPlanModelLocked?: boolean;
   /**
    * The agents this one's chain may abort — inherited by every sub-agent it builds, and
    * the only thing a session's abort reaches. REQUIRED rather than optional on purpose:
@@ -345,6 +371,18 @@ export interface IAgent {
    */
   getRemainingRunBudgetUSD(): number | null;
   /**
+   * Whether this run was admitted with a spending bound of its own (`RunAdmission`), on top
+   * of the configured budget. Required, so every agent says it; a caller that reads it must
+   * treat an agent that cannot answer as bounded.
+   */
+  hasRunCostCeiling(): boolean;
+  /**
+   * Whether this run's whole budget is already held against the instance's daily and monthly
+   * caps (a background run the admission reserved for). Work carved out of the run's budget
+   * then needs no hold of its own there. An agent that cannot answer counts as not held.
+   */
+  budgetHeldAgainstCaps?(): boolean;
+  /**
    * Hold `usd` against this run's ceiling for work about to start. `false` means it did
    * not fit and nothing was held, so a refused caller has nothing to give back.
    */
@@ -381,6 +419,11 @@ export interface IAgent {
   /** What this run files with when nobody watches it (`approval-filing.ts`). Set by its runner,
    *  inherited by its children; never set in an attended session. */
   readonly approvalFiling?: import('../core/approval-filing.js').ApprovalFilingContext | undefined;
+  /** Whether the owner's own chat started this run, signed in by cookie: set by the chat route
+   *  through its session at the start of every run, and kept until the next one, also when a run
+   *  goes on after its stream dropped. Never inherited by a child, a workflow step or a task. Absent
+   *  reads as not watched, so a run that forgets it stays on the narrower rule (`bulk_plan`). */
+  readonly ownerWatching?: boolean | undefined;
   /** File a mail for the owner's approval from a handler's consent step. Refuses unless the
    *  danger check marked the current call slot `filing`. */
   fileApproval?(filing: import('../core/approval-store.js').ApprovalFiling): import('../core/approval-filing.js').FilingOutcome;
@@ -402,6 +445,43 @@ export interface IAgent {
    *  (`runAuthorTag`), a workflow's (`workflowAuthorTag`), or a parent's for a sub-agent. Null or
    *  absent is unknown. Never `owner` in a trigger's or a workflow's run. */
   readonly writeAuthor?: string | null | undefined;
+  /** Which send targets the owner named, read-only: a check before a send asks it, nothing adds
+   *  to it. A sub-agent and a workflow step get their conversation's, by reference. Absent: every
+   *  target is foreign. */
+  readonly ownerKnown?: import('../core/owner-known-targets.js').OwnerKnownReader | undefined;
+  /** The page addresses searches in this agent's conversation listed as results, as the provider
+   *  gave them (`web_research` search adds to it, nothing else does). The origin check reads it for
+   *  a read after foreign content (`ToolEntry.readAddress`). A sub-agent and a workflow step share their
+   *  conversation's, by reference. Absent: none. */
+  readonly searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
+  /** The Google files create calls in this agent's conversation made, by ID (a create handler adds
+   *  to it, nothing else does). The origin check reads it for a write after foreign content
+   *  (`ToolEntry.writeTargetsWhenLatched`). A sub-agent and a workflow step share their
+   *  conversation's, by reference. Absent: none. */
+  readonly createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
+  /** The link targets an answer of this agent's conversation may show as links (`AllowedTargets`).
+   *  A sub-agent and a workflow step share their conversation's, by reference. Absent: none. */
+  readonly allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
+  /** See `Agent.batchStartedTainted`. */
+  batchStartedTainted?(): boolean;
+  /** See `Agent.heldProviderSearch`. */
+  heldProviderSearch?(): boolean;
+  /** Where a target the owner did not name comes from in this agent's run, as far as the run
+   *  knows it (a trigger's, a workflow's, a sub-agent, a helper's thread). Absent: read from the
+   *  agent's taint (`readContent`), else unknown. */
+  readonly sendOrigin?: import('../core/origin-notices.js').SendOrigin | undefined;
+  /** The hosts the owner was shown when stamping the schedule this run is a run of, or the steps of
+   *  the saved workflow this agent runs a step of (`RunTaint.confirmedReadHosts`): a read from one
+   *  of them is not asked about, a send to one is. Never part of the hosts a shell command may
+   *  reach. A sub-agent gets its parent's. Absent: none. */
+  readonly confirmedReadHosts?: ReadonlySet<string> | undefined;
+  /** The language of the questions the agent asks in its own words. */
+  readonly noticeLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
+  /** The thread's persisted record that the conversation read content from outside. */
+  readonly conversationLatch?: import('../core/conversation-latch.js').ConversationLatch | undefined;
+  /** Told of every send refused in a run nobody watches because the owner did not name the target,
+   *  so the run's result can say so. A sub-agent tells its parent's. */
+  readonly onOriginRefused?: ((refusal: import('../core/origin-notices.js').OriginRefusal) => void) | undefined;
   /** Wave 1.2: has this run seen wrapped untrusted content? Read by the memory tools
    *  (`sourceUntrusted` evidence) and by spawn to propagate a child's taint to a parent
    *  that shares its Memory. */
@@ -437,6 +517,28 @@ export interface IAgent {
   readonly activeScopes?: MemoryScopeRef[] | undefined;
   readonly isolation?: IsolationConfig | undefined;
   readonly autonomy?: AutonomyLevel | undefined;
+  /** The language this agent asks its confirmation questions in (`'de' | 'en'`): the run's
+   *  `runLanguage` when it has one, else the instance's. */
+  readonly dialogLanguage?: 'de' | 'en' | undefined;
+  /**
+   * The language of the page the person who started this run reads, when the run was started
+   * from one that said so (the Web UI's chat). The agent's questions to a person follow it;
+   * what the model reads and the engine's notices (pushes, mails) do not. Set per run by the
+   * session; a sub-agent and a workflow step get their caller's. Absent: the instance's language.
+   */
+  readonly runLanguage?: 'de' | 'en' | undefined;
+  /**
+   * Whether a person named exactly this file or calendar as a fixed target of the reviewed
+   * contract this run holds (`CapabilityContract.targets`). Optional: an agent without it names
+   * none, and a handler reads `=== true`.
+   */
+  contractNamesTarget?(target: import('../core/send-target.js').SendTarget): boolean;
+  /**
+   * The sheet ID the reviewed contract this run holds binds in the spreadsheet `target`
+   * (`ContractTargets.sheets`), under the same conditions as `contractNamesTarget`; `undefined`
+   * when it binds none. Optional: an agent without it binds no sheet, and no write is lifted.
+   */
+  contractSheetOf?(target: import('../core/send-target.js').SendTarget): number | undefined;
   /**
    * The capability contract that governs a tool call dispatched now, or why none does.
    * The one question both readers ask — the danger check in the agent loop and the

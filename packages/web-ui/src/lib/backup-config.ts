@@ -1,3 +1,6 @@
+import type { LoadFailureSink } from './load-failed.js';
+import type { WayOut } from './stores/integrations/managed.svelte.js';
+
 /**
  * The two backup keys this view actually controls, and the projection that
  * keeps a save from touching anything else.
@@ -51,7 +54,7 @@ export function pickBackupConfig(src: BackupConfigFields): BackupConfigFields {
  * number of days. So the view shows that setting as it is, with an empty field for days beside it.
  * `keep`: the field is empty, and the save re-sends the stored 0 unchanged (the engine accepts
  * that, so saving another setting still works). `confirm`: a valid number of days, which the user
- * must confirm, because older backups are deleted on the next run. `invalid`: anything else.
+ * must confirm, because older backups are then deleted. `invalid`: anything else.
  * `badInput` is the field's own verdict: a number field holding text it cannot read ("30 Tage")
  * reports its value as empty, and that must not read as "no days entered".
  */
@@ -66,16 +69,17 @@ export function retentionChangeFromNever(input: unknown, badInput = false): Rete
 }
 
 /**
- * Read the backup settings, or `null` when they could not be read. Never rejects. A view must not
- * fall back to defaults on `null`: an editable form showing defaults would let a save overwrite the
- * real settings with values the user never saw.
+ * Read the backup settings, or `null` when they could not be read, with why handed to `failed`.
+ * Never rejects. A view must not fall back to defaults on `null`: an editable form showing defaults
+ * would let a save overwrite the real settings with values the user never saw.
  */
-export async function fetchBackupConfig(apiBase: string): Promise<BackupConfigFields | null> {
+export async function fetchBackupConfig(apiBase: string, failed?: LoadFailureSink): Promise<BackupConfigFields | null> {
 	try {
 		const res = await fetch(`${apiBase}/config`);
-		if (!res.ok) return null;
+		if (!res.ok) { failed?.(res.status); return null; }
 		return pickBackupConfig((await res.json()) as BackupConfigFields);
-	} catch {
+	} catch (e) {
+		failed?.(e);
 		return null;
 	}
 }
@@ -91,6 +95,10 @@ export type RestoreOutcome =
 	| { kind: 'ask'; reason: string; mismatch: boolean }
 	/** Another restore is running on the engine (`restore_in_progress`): this one was not started. */
 	| { kind: 'running' }
+	/** A migration import is running on the engine (`import_in_progress`): this restore was not started. */
+	| { kind: 'import_running' }
+	/** The restore lock is held by a process the engine cannot check (`restore_lock_unchecked`): waiting does not end it. */
+	| { kind: 'lock_unchecked' }
 	| { kind: 'failed'; error: string | undefined };
 
 /**
@@ -110,6 +118,8 @@ export async function requestRestore(apiBase: string, backupId: string, allowUnv
 	}
 	if (data.code === 'unverified_backup' && !allowUnverified) return { kind: 'ask', reason: data.error ?? '', mismatch: data.provenance === 'mismatch' };
 	if (data.code === 'restore_in_progress') return { kind: 'running' };
+	if (data.code === 'import_in_progress') return { kind: 'import_running' };
+	if (data.code === 'restore_lock_unchecked') return { kind: 'lock_unchecked' };
 	return { kind: 'failed', error: data.error };
 }
 
@@ -138,4 +148,14 @@ export function restoreSkippedLines(
 	if (encrypted) lines.push(t(one ? 'backups.restore_skipped_self_encrypted_one' : 'backups.restore_skipped_self_encrypted'));
 	else if (backupPath !== null) lines.push(tf(one ? 'backups.restore_skipped_self_one' : 'backups.restore_skipped_self', { path: backupPath }));
 	return lines;
+}
+
+/** What the page says to a failed backup. Until the engine has said whether it is hosted, no way out is named. */
+export function backupFailedKey(way: WayOut): 'backups.create_failed' | 'backups.create_failed_managed' | 'backups.create_failed_unknown' {
+	return way === 'managed' ? 'backups.create_failed_managed' : way === 'self' ? 'backups.create_failed' : 'backups.create_failed_unknown';
+}
+
+/** What the page asks before a number of days replaces "never": when backups go differs by who runs the instance. */
+export function retentionConfirmKey(way: WayOut): 'backups.retention_confirm' | 'backups.retention_confirm_managed' | 'backups.retention_confirm_unknown' {
+	return way === 'managed' ? 'backups.retention_confirm_managed' : way === 'self' ? 'backups.retention_confirm' : 'backups.retention_confirm_unknown';
 }

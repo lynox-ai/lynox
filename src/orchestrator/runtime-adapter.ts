@@ -12,7 +12,8 @@ import type { AbortScope, ChangesetWriter } from '../types/config.js';
 import type { IMemory } from '../types/memory.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import type { ManifestStep, AgentDef, AgentTool, GateAdapter, Manifest } from '../types/orchestration.js';
-import { GateRejectedError, StepReportedFailureError, reportedFailureNotice, reportedErrorStep } from '../types/orchestration.js';
+import { isRefusedRead, type OriginRefusal } from '../core/origin-notices.js';
+import { GateRejectedError, StepReadRefusedError, failedOnlyOnRefusedReads, StepReportedFailureError, reportedFailureNotice, reportedErrorStep } from '../types/orchestration.js';
 import { getRole, getRoleNames, roleToolProfile, statedToolGrant } from '../core/roles.js';
 import { resolveRunModel, resolveCrossProviderSlotCreds } from '../core/tier-resolver.js';
 import { resolveProviderApiKey } from '../core/llm/provider-keys.js';
@@ -20,10 +21,12 @@ import { resolveTools } from '../tools/resolve-tools.js';
 import { isHumanInTheLoopTool } from './human-in-the-loop.js';
 import type { PromptBudget } from './prompt-budget.js';
 import { withCurrentTimePrefix, GROUNDING_PROMPT_BLOCK } from '../core/prompts.js';
+import { withNoWebSentence } from '../core/sub-agent-web.js';
 import { describeTurnUntrusted } from '../core/untrusted-signals.js';
 import type { UntrustedCause, UntrustedSignals } from '../core/untrusted-signals.js';
 import { ConversationGrants } from '../core/conversation-grants.js';
 import { escapeHiddenInJson, stripHidden } from '../core/hidden-text.js';
+import { wrapHandler } from '../tools/wrap-handler.js';
 
 const INLINE_EXCLUDED_TOOLS = new Set(['spawn_agent', 'run_workflow']);
 
@@ -110,6 +113,33 @@ export interface RunTaint {
    * Optional and filled lazily for the same reason as {@link live}. Read through {@link runGrantSet}.
    */
   grants?: ConversationGrants;
+  /** The calling conversation's owner-known targets, read-only and by reference: a step adds
+   *  nothing, and its task and what it reads never count. Absent for a run with no calling
+   *  conversation: then only a reviewed contract's hosts are owner-known, for its own run. */
+  ownerKnown?: import('../core/owner-known-targets.js').OwnerKnownReader | undefined;
+  /** The calling conversation's record of what its searches listed, by reference. */
+  searchResults?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
+  /** The calling conversation's record of the files its create calls made, by reference. */
+  createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
+  /** The calling conversation's allowed link targets, by reference. A run without a chat has its own, kept under its run id (`runTargetSink`). */
+  allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
+  /** The calling conversation's record that it read outside content, by reference. */
+  latch?: import('../core/conversation-latch.js').ConversationLatch | undefined;
+  /** The language of the steps' own questions: the calling conversation's. */
+  noticeLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
+  /** The page language of the calling run (`IAgent.runLanguage`): the steps' questions to a person follow it. */
+  runLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
+  /** Told of every send a step refused because the owner did not name its target: the calling
+   *  run's, so its result says so. */
+  onOriginRefused?: ((refusal: import('../core/origin-notices.js').OriginRefusal) => void) | undefined;
+  /** Set for a run nobody watches: a step that was refused a page fails (`watchRefusedReads`).
+   *  A nested run shares this object, so its steps fail the same way and with them the step above. */
+  failOnRefusedRead?: true | undefined;
+  /** The hosts the owner was shown when stamping this workflow's steps, which its steps may read
+   *  from without asking (`stampedReadHosts`): set only by the run of a saved workflow whose stamp
+   *  holds on the copy it runs, and only for the owner. Never taken from a calling agent, whose
+   *  hosts were stamped onto other words ({@link newRunTaint} leaves it out). */
+  confirmedReadHosts?: ReadonlySet<string> | undefined;
 }
 
 /** A live step agent the run can arm mid-flight — the one capability the
@@ -119,9 +149,27 @@ export interface TaintPeer {
 }
 
 /** Build a run's taint accumulator, seeded from the calling agent (or clean when headless). */
-export function newRunTaint(caller?: (UntrustedSignals & { readonly conversationGrants?: ConversationGrants | undefined }) | undefined): RunTaint {
+export function newRunTaint(caller?: (UntrustedSignals & {
+  readonly conversationGrants?: ConversationGrants | undefined;
+  readonly ownerKnown?: import('../core/owner-known-targets.js').OwnerKnownReader | undefined;
+  readonly searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
+  readonly createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
+  readonly allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
+  readonly conversationLatch?: import('../core/conversation-latch.js').ConversationLatch | undefined;
+  readonly noticeLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
+  readonly runLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
+  readonly onOriginRefused?: ((refusal: import('../core/origin-notices.js').OriginRefusal) => void) | undefined;
+}) | undefined): RunTaint {
   const taint: RunTaint = { seeded: caller ? describeTurnUntrusted(caller) : 'none', earned: 'none' };
   if (caller?.conversationGrants !== undefined) taint.grants = caller.conversationGrants;
+  if (caller?.ownerKnown !== undefined) taint.ownerKnown = caller.ownerKnown;
+  if (caller?.searchResultAddresses !== undefined) taint.searchResults = caller.searchResultAddresses;
+  if (caller?.createdDocuments !== undefined) taint.createdDocuments = caller.createdDocuments;
+  if (caller?.allowedTargets !== undefined) taint.allowedTargets = caller.allowedTargets;
+  if (caller?.conversationLatch !== undefined) taint.latch = caller.conversationLatch;
+  if (caller?.noticeLanguage !== undefined) taint.noticeLanguage = caller.noticeLanguage;
+  if (caller?.runLanguage !== undefined) taint.runLanguage = caller.runLanguage;
+  if (caller?.onOriginRefused !== undefined) taint.onOriginRefused = caller.onOriginRefused;
   return taint;
 }
 
@@ -129,6 +177,57 @@ export function newRunTaint(caller?: (UntrustedSignals & { readonly conversation
 export function runGrantSet(taint: RunTaint | undefined): ConversationGrants | undefined {
   if (taint === undefined) return undefined;
   return taint.grants ??= ConversationGrants.detached();
+}
+
+/** What a step agent gets for the check before a send: the calling conversation's sources, and
+ *  where a target it was not given comes from (the workflow, when its name is known). */
+function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgentPromptHandles | undefined): {
+  ownerKnown?: import('../core/owner-known-targets.js').OwnerKnownReader;
+  searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses;
+  createdDocuments?: import('../core/created-documents.js').CreatedDocuments;
+  allowedTargets?: import('../core/allowed-targets.js').AllowedTargets;
+  conversationLatch?: import('../core/conversation-latch.js').ConversationLatch;
+  noticeLanguage?: import('../core/notice-language.js').NoticeLanguage;
+  runLanguage?: import('../core/notice-language.js').NoticeLanguage;
+  sendOrigin?: import('../core/origin-notices.js').SendOrigin;
+  onOriginRefused?: (refusal: import('../core/origin-notices.js').OriginRefusal) => void;
+  confirmedReadHosts?: ReadonlySet<string>;
+} {
+  const name = parentPrompt?.workflowName;
+  return {
+    ...(runTaint?.ownerKnown !== undefined ? { ownerKnown: runTaint.ownerKnown } : {}),
+    ...(runTaint?.searchResults !== undefined ? { searchResultAddresses: runTaint.searchResults } : {}),
+    ...(runTaint?.createdDocuments !== undefined ? { createdDocuments: runTaint.createdDocuments } : {}),
+    ...(runTaint?.allowedTargets !== undefined ? { allowedTargets: runTaint.allowedTargets } : {}),
+    ...(runTaint?.latch !== undefined ? { conversationLatch: runTaint.latch } : {}),
+    ...(runTaint?.noticeLanguage !== undefined ? { noticeLanguage: runTaint.noticeLanguage } : {}),
+    ...(runTaint?.runLanguage !== undefined ? { runLanguage: runTaint.runLanguage } : {}),
+    ...(runTaint?.onOriginRefused !== undefined ? { onOriginRefused: runTaint.onOriginRefused } : {}),
+    ...(runTaint?.confirmedReadHosts !== undefined ? { confirmedReadHosts: runTaint.confirmedReadHosts } : {}),
+    ...(name !== undefined && name !== '' ? { sendOrigin: { kind: 'workflowRun' as const, name } } : {}),
+  };
+}
+
+/**
+ * Notes, for one step, whether it was refused a page. Per step and not per run: steps of a phase run
+ * at the same time, and only the one that was refused fails. What the step spawns reports through the
+ * step's agent (`spawn.ts`), so it counts for the step. Every refusal still reaches the run's result.
+ */
+function watchRefusedReads(runTaint: RunTaint | undefined): {
+  readonly config: { onOriginRefused?: (refusal: OriginRefusal) => void };
+  outcome(): { readRefused?: true };
+} {
+  if (runTaint?.failOnRefusedRead !== true) return { config: {}, outcome: () => ({}) };
+  let refused = false;
+  return {
+    config: {
+      onOriginRefused: (refusal) => {
+        if (isRefusedRead(refusal)) refused = true;
+        runTaint.onOriginRefused?.(refusal);
+      },
+    },
+    outcome: () => (refused ? { readRefused: true } : {}),
+  };
 }
 
 /** Whether any signal — seed or step-earned — puts this run on the untrusted side. */
@@ -648,9 +747,7 @@ interface GateMeta {
  * fields that exist today, and no test can cover a wrapper nobody has written yet.
  */
 export function wrapWithGate(tool: ToolEntry, gateAdapter: GateAdapter, meta: GateMeta): ToolEntry {
-  return {
-    ...tool,
-    handler: async (input: unknown, agent: IAgent): Promise<string> => {
+  return wrapHandler(tool, async (input, _agent, run): Promise<string> => {
       const approvalId = await gateAdapter.submit({
         ...meta,
         context: { tool: tool.definition.name, input },
@@ -663,9 +760,8 @@ export function wrapWithGate(tool: ToolEntry, gateAdapter: GateAdapter, meta: Ga
       if (decision.status === 'timeout') {
         throw new Error(`Tool "${tool.definition.name}" gate timed out`);
       }
-      return tool.handler(input, agent);
-    },
-  };
+      return run();
+  });
 }
 
 /**
@@ -831,6 +927,8 @@ export interface StepSpawnResult {
   tokensOut: number;
   durationMs: number;
   reportedFailure?: string | undefined;
+  /** The step was refused a page in a run nobody watches (`watchRefusedReads`). */
+  readRefused?: true | undefined;
 }
 
 /**
@@ -985,20 +1083,30 @@ export async function spawnViaAgent(
   const promptCallbacks = buildSubAgentPromptCallbacks(step, parentPrompt);
   const stepTimeout = new StepTimeout(step.timeout_ms ?? DEFAULT_STEP_TIMEOUT_MS);
   const taintWiring = wireStepTaint(runTaint);
+  const reads = watchRefusedReads(runTaint);
 
   const agent = new Agent({
     // By reference: what this step fetches is in the run's set before a later step writes.
     conversationGrants: runGrantSet(runTaint),
+    // The calling conversation's owner-known targets and its record of outside reads, by
+    // reference and read-only; a step's own task adds nothing.
+    ...stepOriginConfig(runTaint, parentPrompt),
+    ...reads.config,
     name: step.agent,
+    language: config.language,
     // The review of the chat that started the workflow: the step's writes are in it.
     changesetManager: parentChangeset,
     model: agentModel,
     modelPinnedByProfile: pinnedModel !== undefined,
     // A2: ground the named-agent pipeline path too. Prepend the block to the
     // agent definition's prompt (or use it standalone when none is defined).
-    systemPrompt: `${agentDef.systemPrompt
+    // A step the network settings keep off the web is told so, as a spawned child is
+    // (`withNoWebSentence`). Read from the step's tools without its own fail_step, which is the
+    // engine's and reaches nothing: counted among the definition's tools it would always read as one
+    // that runs its own code.
+    systemPrompt: withNoWebSentence(`${agentDef.systemPrompt
       ? `${GROUNDING_PROMPT_BLOCK}\n\n${agentDef.systemPrompt}`
-      : GROUNDING_PROMPT_BLOCK}\n\n${FAIL_STEP_PROMPT}`,
+      : GROUNDING_PROMPT_BLOCK}\n\n${FAIL_STEP_PROMPT}`, tools.filter(t => t !== failStep.entry), parentToolContext, { step: true, ownCodeTools: true }),
     tools,
     stepFailTool: failStep.entry,
     thinking,
@@ -1093,18 +1201,18 @@ export async function spawnViaAgent(
     const result = await agent.send(withCurrentTimePrefix(JSON.stringify(stepContext), userTimezone));
     const reportedFailure = failStep.reported();
     if (reportedFailure !== undefined) {
-      return { result: '', tokensIn, tokensOut, durationMs: Date.now() - startTime, reportedFailure };
+      return { result: '', tokensIn, tokensOut, durationMs: Date.now() - startTime, reportedFailure, ...reads.outcome() };
     }
     if (stepTimeout.fired) {
       throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
     }
-    return { result, tokensIn, tokensOut, durationMs: Date.now() - startTime };
+    return { result, tokensIn, tokensOut, durationMs: Date.now() - startTime, ...reads.outcome() };
   } catch (err) {
     // The step's fail_step aborted its agent: the abort is the report, not an error. Read before
     // the timeout, since a report that came first is what the step said.
     const reportedFailure = failStep.reported();
     if (reportedFailure !== undefined) {
-      return { result: '', tokensIn, tokensOut, durationMs: Date.now() - startTime, reportedFailure };
+      return { result: '', tokensIn, tokensOut, durationMs: Date.now() - startTime, reportedFailure, ...reads.outcome() };
     }
     // A timeout aborts the agent mid-send → send() now THROWS RunAbortedError
     // instead of returning ''; surface the clearer "timed out" message. Any
@@ -1498,16 +1606,23 @@ export async function spawnInline(
   const promptCallbacks = buildSubAgentPromptCallbacks(step, parentPrompt);
   const stepTimeout = new StepTimeout(step.timeout_ms ?? DEFAULT_STEP_TIMEOUT_MS);
   const taintWiring = wireStepTaint(runTaint);
+  const reads = watchRefusedReads(runTaint);
 
   const agent = new Agent({
     // By reference: what this step fetches is in the run's set before a later step writes.
     conversationGrants: runGrantSet(runTaint),
+    // The calling conversation's owner-known targets and its record of outside reads, by
+    // reference and read-only; a step's own task adds nothing.
+    ...stepOriginConfig(runTaint, parentPrompt),
+    ...reads.config,
     name: step.id,
+    language: config.language,
     // The review of the chat that started the workflow: the step's writes are in it.
     changesetManager: parentChangeset,
     model: agentModel,
     modelPinnedByProfile: pinnedModel !== undefined,
-    systemPrompt: failStep !== undefined ? `${systemPrompt}\n\n${FAIL_STEP_PROMPT}` : systemPrompt,
+    // The same sentence for an inline step, read from the tools it is left with.
+    systemPrompt: withNoWebSentence(failStep !== undefined ? `${systemPrompt}\n\n${FAIL_STEP_PROMPT}` : systemPrompt, tools, parentToolContext, { step: true }),
     tools,
     stepFailTool: failStep?.entry,
     thinking,
@@ -1605,17 +1720,17 @@ export async function spawnInline(
     const result = await agent.send(withCurrentTimePrefix(JSON.stringify({ task, context: stepContext }), userTimezone));
     const reportedFailure = failStep?.reported();
     if (reportedFailure !== undefined) {
-      return { result: '', tokensIn, tokensOut, durationMs: Date.now() - startTime, reportedFailure };
+      return { result: '', tokensIn, tokensOut, durationMs: Date.now() - startTime, reportedFailure, ...reads.outcome() };
     }
     if (stepTimeout.fired) {
       throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
     }
-    return { result, tokensIn, tokensOut, durationMs: Date.now() - startTime };
+    return { result, tokensIn, tokensOut, durationMs: Date.now() - startTime, ...reads.outcome() };
   } catch (err) {
     // The step's fail_step aborted its agent: the abort is the report — see spawnViaAgent.
     const reportedFailure = failStep?.reported();
     if (reportedFailure !== undefined) {
-      return { result: '', tokensIn, tokensOut, durationMs: Date.now() - startTime, reportedFailure };
+      return { result: '', tokensIn, tokensOut, durationMs: Date.now() - startTime, reportedFailure, ...reads.outcome() };
     }
     // A timeout aborts the agent mid-send → send() now THROWS RunAbortedError
     // instead of returning ''; surface the clearer "timed out" message. Any
@@ -1830,6 +1945,8 @@ export async function spawnPipeline(
   if (state.status === 'failed' && reportedErrorStep(state) !== undefined) {
     throw new StepReportedFailureError(step.id, state.error ?? '');
   }
+  // A run whose sub-steps failed on nothing but pages they were refused fails this step for that reason.
+  if (state.status === 'failed' && failedOnlyOnRefusedReads(state)) throw new StepReadRefusedError(step.id);
   // A sub-run stopped for its makers' access: the outer run ends with the same cause (1184).
   if (state.status === 'failed' && isAuthorStop(state.error)) {
     throw new NestedRunEndedError(state.error, `Nested pipeline "${step.id}" failed: ${state.error}`);

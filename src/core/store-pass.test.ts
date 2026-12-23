@@ -10,7 +10,7 @@ vi.mock('node:dns/promises', () => ({
   default: { lookup: vi.fn().mockResolvedValue([{ address: '23.227.38.65', family: 4 }]) },
 }));
 
-import { fetchPinned, fetchWithPublicRedirects, setPinnedTransportForTests } from './network-guard.js';
+import { fetchPinned, fetchWithPublicRedirects, setPinnedTransportForTests, StoreRequestRefusedError } from './network-guard.js';
 import { isStorePass, mintStoreExchangePass, mintStorePass, storePassRefusal, type StorePass } from './store-pass.js';
 import { SHOPIFY_HOST_HEADER, SHOPIFY_PAGES, SHOPIFY_REDIRECT } from './shopify-host.js';
 
@@ -159,7 +159,7 @@ describe('with a pass', () => {
   });
 
   it('refuses a header that re-targets the request, on a read as well', async () => {
-    for (const name of ['X-Original-URL', 'x-rewrite-url', 'X-Forwarded-Host', 'X-Forwarded-Prefix']) {
+    for (const name of ['X-Original-URL', 'x-rewrite-url', 'X-Forwarded-Host', 'X-Forwarded-Prefix', 'X.Forwarded.Host', 'XOriginalURL', 'x~rewrite~url']) {
       await expect(send(`${ORIGIN}/admin/x`, { [H]: TOKEN, [name]: '/apps/evil' }, pass()), name).rejects.toThrow(/re-targets/);
     }
     expect(sent).toHaveLength(0);
@@ -230,10 +230,37 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
       ['nested, braced escape', query('mutation { bulkOperationRunQuery(query: "{ shop { storefront\\u{41}ccessTokens { edges { node { id } } } } }") { bulkOperation { id } } }')],
       ['in the variables', JSON.stringify({ query: 'query($q: String!) { shop { name } }', variables: { q: 'access_token' } })],
       ['in a key', '{"query":"{ shop { name } }","variables":{"accessToken":1}}'],
+      // As sent: an escaped backslash, then `\u0075`. JSON makes that `\u0073`, the literal makes it an `s`.
+      ['nested, an escaped backslash before an escape that writes the u of the next one',
+        String.raw`{"query":"mutation{bulkOperationRunQuery(query:\"{shop{acce\\\u00750073sToken}}\"){bulkOperation{id}}}"}`],
+      // A found word wins over a block string this check cannot read: the refusal names it.
+      ['nested in a block string with an escape in the word', query(String.raw`mutation { bulkOperationRunQuery(query: """{ shop { acce\u0073sToken } }""") { bulkOperation { id } } }`)],
+      // The store may read a backslash before a letter that starts no escape by dropping it.
+      ['nested, a backslash a lenient decoder drops inside the word', '{"query":"mutation{bulkOperationRunQuery(query:\\"{shop{acce\\\\ssToken}}\\"){bulkOperation{id}}}"}'],
     ];
     for (const [label, body] of documents) {
       await expect(post(GRAPHQL, body), label).rejects.toThrow(/the body names an access token/);
     }
+    expect(sent).toHaveLength(0);
+  });
+
+  it('CONTROL: sends a body with a backslash path in its variables, read leniently or not', async () => {
+    await expect(post(GRAPHQL, JSON.stringify({ query: '{ shop { name } }', variables: { v: 'C:\\users\\x' } }))).resolves.toHaveProperty('status', 200);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('refuses a body or an address it cannot read to its end, says so instead of naming a token, and says how to send it again', async () => {
+    for (const body of [
+      query(String.raw`mutation { bulkOperationRunQuery(query: """{ shop { name(note: "x\\y") } }""") { bulkOperation { id } } }`),
+      query(`{ shop { name(note: "${'\\u005C' + 'u005C'.repeat(30) + 'u0041'}") } }`),
+    ]) {
+      const refused = post(GRAPHQL, body);
+      await expect(refused).rejects.toThrow(/the body holds escapes this check cannot read to their end .*\. Send it again with the text written out, without escapes nested in escapes and without block strings\.$/);
+      await expect(refused).rejects.not.toThrow(/access token/);
+    }
+    const address = send(`${GRAPHQL}?v=${encodeURIComponent('"""x\\y"""')}`, { [H]: TOKEN }, pass());
+    await expect(address).rejects.toThrow(/the address holds escapes this check cannot read to their end .*\. Send it again with the text written out, without escapes nested in escapes and without block strings\.$/);
+    await expect(address).rejects.not.toThrow(/access token/);
     expect(sent).toHaveLength(0);
   });
 
@@ -253,6 +280,9 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
     await expect(post(GRAPHQL, '{"extensions":{"persisted\\u0051uery":{"version":1,"sha256Hash":"ab"}}}')).rejects.toThrow(/persisted query/);
     await expect(post(GRAPHQL, '{/**/"query":"{ shop { storefrontAccessTokens { nodes { id } } } }"}')).rejects.toThrow(/sends its body as JSON/);
     await expect(post(GRAPHQL, query('{ shop { name } }'), { ...JSON_TYPE, 'Content-Encoding': 'gzip' })).rejects.toThrow(/sent encoded/);
+    for (const name of ['Content_Encoding', 'Content.Encoding', 'ContentEncoding']) {
+      await expect(post(GRAPHQL, query('{ shop { name } }'), { ...JSON_TYPE, [name]: 'gzip' }), name).rejects.toThrow(/sent encoded/);
+    }
     expect(sent).toHaveLength(0);
   });
 
@@ -269,6 +299,22 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
       { 'Content-Type': ' application/json' },
     ]) {
       await expect(post(GRAPHQL, document, headers), JSON.stringify(headers)).rejects.toThrow(ONE_JSON);
+    }
+    // Another spelling a proxy or a CGI bridge may map onto Content-Type is refused for its name,
+    // beside a plain one or alone (the store may then see no Content-Type at all), and the refusal
+    // names the spelling, so a model does not send the same request again.
+    const EXACT_NAME = /sends its Content-Type under that exact name, Content-Type, and no other spelling of it/;
+    for (const headers of [
+      { 'Content-Type': 'application/json', Content_Type: 'application/x-www-form-urlencoded' },
+      { 'Content-Type': 'application/json', 'Content.Type': 'application/x-www-form-urlencoded' },
+      { 'Content-Type': 'application/json', ContentType: 'application/json' },
+      { Content_Type: 'application/json' },
+      { 'Content.Type': 'application/json' },
+      { ContentType: 'application/json' },
+    ]) {
+      const refused = post(GRAPHQL, document, headers);
+      await expect(refused, JSON.stringify(headers)).rejects.toThrow(EXACT_NAME);
+      await expect(refused, JSON.stringify(headers)).rejects.not.toThrow(ONE_JSON);
     }
     // A JSON body that a form type would read as a query naming the token.
     await expect(post(GRAPHQL, '{"x":"&query=%7Bshop%7Bstorefront%41ccessTokens%7D%7D&y="}', { 'Content-Type': 'application/x-www-form-urlencoded' }))
@@ -305,6 +351,7 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
     await expect(send(`${GRAPHQL}?query=${encodeURIComponent('{ shop { storefrontAccessTokens { nodes { id } } } }')}`, { [H]: TOKEN }, pass())).rejects.toThrow(STOP);
     await expect(post(GRAPHQL, query('{ shop { name } }'), {})).rejects.toThrow(AGAIN);
     await expect(post(GRAPHQL, query('{ shop { name } }'), { ...JSON_TYPE, 'Content-Encoding': 'gzip' })).rejects.toThrow(AGAIN);
+    await expect(post(GRAPHQL, query('{ shop { name } }'), { ContentType: 'application/json' })).rejects.toThrow(AGAIN);
     await expect(post(GRAPHQL, '{ shop { name } }')).rejects.toThrow(AGAIN);
     await expect(post(GRAPHQL, '{"extensions":{"persistedQuery":{"version":1}}}')).rejects.toThrow(AGAIN);
     await expect(send(`${GRAPHQL}?extensions=%7B%22persistedQuery%22%3A1%7D`, { [H]: TOKEN }, pass())).rejects.toThrow(AGAIN);
@@ -388,6 +435,7 @@ describe('a bulk run\'s send (bulk-external) carries the pass its attach minted'
         return { id: 'fixture', grantId: 'grant-1' };
       },
       rateLimit: () => null,
+      rateLimitFreesInMs: () => null,
       scan: () => null,
       connectedAccount: () => false,
       recordRead: null,
@@ -512,5 +560,40 @@ describe('the token exchange\'s pass (kind exchange)', () => {
 
   it('storePassRefusal names nothing for the exchange, before its body is read', () => {
     expect(storePassRefusal(new URL(TOKEN_URL), FORM, xpass(), 'POST')).toBeNull();
+  });
+});
+
+describe('a refusal of the pass has its own class, the refusals without one do not', () => {
+  const GRAPHQL = `${ORIGIN}/admin/api/2025-10/graphql.json`;
+  const refusedBy = async (sending: Promise<Response>): Promise<unknown> => sending.then(() => null, (err: unknown) => err);
+
+  it('a path, a body, another store and an exchange body that is not a string: StoreRequestRefusedError, still a Blocked: message, nothing sent', async () => {
+    const cases: [string, Promise<Response>][] = [
+      ['path outside /admin/', send(`${ORIGIN}/apps/x`, { [H]: TOKEN }, pass())],
+      ['encoded path', send(`${ORIGIN}/admin/%2e%2e/apps`, { [H]: TOKEN }, pass())],
+      ['another store', send('https://other.myshopify.com/admin/x', { [H]: TOKEN }, pass())],
+      ['not a store', send('https://example.com/admin/x', { [H]: TOKEN }, pass())],
+      ['body names a token', fetchPinned(GRAPHQL, { method: 'POST', headers: { [H]: TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ query: '{ shop { name } }', variables: { q: 'access_token' } }) }, pass())],
+      ['exchange body not a string', fetchPinned(`${ORIGIN}/admin/oauth/access_token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ code: 'c' }) }, mintStoreExchangePass(ORIGIN, 'code=c'))],
+    ];
+    for (const [label, sending] of cases) {
+      const err = await refusedBy(sending);
+      expect(err, label).toBeInstanceOf(StoreRequestRefusedError);
+      expect((err as Error).message, label).toMatch(/^Blocked: request to a Shopify store refused: /);
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it('a store page without a pass and a Host header naming a store stay plain refusals', async () => {
+    for (const [label, sending] of [
+      ['store page', send(`${ORIGIN}/products.json`, {}, undefined)],
+      ['host header', send('https://other.example/x', { Host: 'acme.myshopify.com' }, undefined)],
+    ] as const) {
+      const err = await refusedBy(sending);
+      expect(err, label).toBeInstanceOf(Error);
+      expect(err, label).not.toBeInstanceOf(StoreRequestRefusedError);
+      expect((err as Error).message, label).toMatch(/^Blocked: /);
+    }
+    expect(sent).toEqual([]);
   });
 });
