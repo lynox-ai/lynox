@@ -3826,7 +3826,7 @@
 				<div data-prompt-question-row class="flex {shrinks ? 'min-h-0' : ''} items-stretch gap-2">
 					{#if isPermissionGuard || isDeepConsent}
 						{@const split = splitPromptHead(pendingPermission.question, pendingPermission.segments)}
-						<PromptQuestionField head={split.head} lines={split.lines} bind:tooLow={promptTooLow} locale={cardLang} />
+						<PromptQuestionField head={split.head} lines={split.lines} block={split.block} bind:tooLow={promptTooLow} locale={cardLang} />
 					{:else}
 						<!-- renderPromptMarkdown, NOT MarkdownRenderer: the chat renderer
 						     keeps DOMPurify's defaults, which permit `div`, `style` and

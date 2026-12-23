@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.25.3 — 2026-12-23
+
+### Changed
+
+- The HTML parser that bulk runs use to read and compare product texts is
+  updated to parse5 8.1.1, and the decoder for HTML character references to
+  entities 9.0.0.
+- The markup check of bulk runs is stricter for some product texts: such a
+  text no longer counts as the source of the markup a new value keeps, and a
+  translation of it is refused.
+- After a write of such a text to Shopify, markup that the store sends back
+  in other bytes than lynox sent now counts as markup the store added, and the
+  run stops. This also holds for undo runs.
+
+### Upgrade notes
+
+- A bulk run planned before 2.25.3 writes nothing more if a product text it
+  still has to write changes (WooCommerce), or, in a Shopify store, if such a
+  value does not pass the updated check or would now be sent in other bytes
+  than were checked. What the run already wrote stays; ask lynox in the chat to
+  plan the run again. This hold does not apply to undo runs.
+- A product that a run marked as holding markup the store added, where that
+  run's details were cleared before 2.25.3, now counts as marked whatever its
+  text holds: bulk runs and undo runs planned on 2.25.3 leave the product out,
+  and an undo run planned before 2.25.3 that would write it stops before it
+  does.
+- 2.25.3 changes no schema and no setting.
+
 ## 2.25.2 — 2026-12-22
 
 This release contains everything in 2.25.1 and 2.25.0. Both versions were tagged
