@@ -127,7 +127,7 @@ describe('under guarded, a read of a host the owner typed, after foreign content
     const result = await read(agent, 'https://docs.example.org/guide');
     expect(ask.asked).toHaveLength(1);
     expect(ask.asked[0]!.text).toMatch(/^Read the page on "docs\.example\.org"\? /);
-    expect(ask.asked[0]!.text).toContain('also from a host you named yourself');
+    expect(ask.asked[0]!.text).toContain('also asks before it reads a page from a host you named yourself');
     expect(ask.asked[0]!.text).not.toContain("you haven't named");
     expect(ask.asked[0]!.text).not.toContain('here in the chat');
     expect(tool.reads).toEqual([]);
@@ -157,7 +157,7 @@ describe('under guarded, a read of a host the owner typed, after foreign content
     const result = await read(agentOf(tool, {}), 'https://docs.example.org/guide');
     expect(tool.reads).toEqual([]);
     const text = String(result.content);
-    expect(text).toMatch(/^Not read: after content from outside, lynox asks before every read on this instance, also from a host the owner named/);
+    expect(text).toMatch(/^Not read: after content from outside, on this instance lynox also asks before it reads a page from a host the owner named/);
     expect(text).not.toContain('did not name');
   });
 });
@@ -271,7 +271,7 @@ describe('the yes for further reads of this host in this chat', () => {
     const result = await read(agentOf(tool, { history, principal: { kind: 'mandate', email: 'helper@example.org', mandateId: 'M-1' }, promptUser: asker('allow').fn }), 'https://docs.example.org/guide');
     expect(tool.reads).toEqual([]);
     // Refused by the origin check itself, without saying the owner did not name the host they typed.
-    expect(String(result.content)).toMatch(/^Not read: after content from outside, lynox asks the owner before every read on this instance, also from a host the owner named, and in this session lynox cannot ask the owner/);
+    expect(String(result.content)).toMatch(/^Not read: after content from outside, on this instance lynox also asks the owner before it reads a page from a host the owner named, and in this session lynox cannot ask the owner/);
     expect(String(result.content)).not.toContain('did not name');
   });
 
