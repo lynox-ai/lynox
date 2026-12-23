@@ -30,7 +30,7 @@ import type { ContainedSinkCtx, ContainedTxSink } from './contained-sinks.js';
 import { normalizeStamp, readStamp, type Stamp } from './containment.js';
 import { DATAFORSEO_ENDPOINTS, isDataForSeoEndpointId, maxDataForSeoTaskUsd, type DataForSeoEndpointId } from './dataforseo-endpoints.js';
 import {
-  buildCatalogForm, CATALOG_TERMS_MAX, compareCatalogForms, sendableCatalogForm,
+  buildCatalogForm, CATALOG_TERMS_MAX, compareCatalogForms, normalizeCatalogText, sendableCatalogForm,
   type AcceptedTerm, type CatalogMatch,
 } from './shop-catalog-terms.js';
 
@@ -136,6 +136,28 @@ export type KeywordCardRefusal =
 
 export type KeywordCardResult =
   | { readonly ok: true; readonly card: KeywordCard }
+  | { readonly ok: false; readonly refusal: KeywordCardRefusal };
+
+/**
+ * What one check of typed terms added. Each term counts once per call, by catalog form for a found
+ * term and by the catalog match's normal form for a miss.
+ */
+export interface TypedAdded {
+  /** Catalog forms new on the card. */
+  readonly found: number;
+  /** Terms new on the not-in-catalog list. */
+  readonly missing: number;
+  /** Found terms whose catalog form the card had already. */
+  readonly alreadyFound: number;
+  /** Misses the card listed already. */
+  readonly alreadyMissing: number;
+  /** New misses not listed, because the not-in-catalog list was full. */
+  readonly dropped: number;
+}
+
+/** What {@link KeywordCardStore.addTyped} answers: the card and what the call added to it. */
+export type TypedAddResult =
+  | { readonly ok: true; readonly card: KeywordCard; readonly added: TypedAdded }
   | { readonly ok: false; readonly refusal: KeywordCardRefusal };
 
 /** The owner's settings a decision binds; absent until they are set. */
@@ -279,6 +301,16 @@ function canonicalAccepted(terms: readonly AcceptedTerm[]): AcceptedTerm[] {
     if (!byForm.has(t.catalogForm)) byForm.set(t.catalogForm, { input: String(t.input), catalogForm: t.catalogForm });
   }
   return [...byForm.values()].sort((a, b) => compareCatalogForms(a.catalogForm, b.catalogForm));
+}
+
+/**
+ * What makes two terms not in the catalog the same: the catalog match's normal form of a term, so
+ * "Kerze", "kerze" and "KERZE " count once. A term with no letter or digit has an empty normal form
+ * and is kept apart by its own text, trimmed.
+ */
+function notInCatalogKey(term: string): string {
+  const norm = normalizeCatalogText(term, 'term');
+  return norm === '' ? `\u0000${term.trim()}` : norm;
 }
 
 function readParams(json: string | null): KeywordCardParams | null {
@@ -441,20 +473,45 @@ export class KeywordCardStore {
 
   /**
    * Adds what the owner typed, once matched against the catalog the same way: accepted forms join
-   * the card's (unique by form, canonical order), the rest joins what is not in the catalog. Only
-   * while the card is `proposed` and still at `version`.
+   * the card's (unique by form, canonical order); more than {@link CATALOG_TERMS_MAX} accepted forms
+   * is refused with `too_many`. A term not in the catalog is listed once: one the card already
+   * lists, in any spelling the catalog match reads as the same, is not listed again, and one that
+   * is accepted now leaves the list. The list keeps at most {@link CATALOG_TERMS_MAX} terms; further
+   * misses are not listed, and the found terms are added all the same. `added` counts what this call
+   * added, and what the card held already ({@link TypedAdded}). Only while the card is `proposed`
+   * and still at `version`.
    */
-  addTyped(id: string, version: number, match: CatalogMatch): KeywordCardResult {
+  addTyped(id: string, version: number, match: CatalogMatch): TypedAddResult {
     const card = this.get(id);
     if (card === null) return { ok: false, refusal: 'not_found' };
     if (card.state !== 'proposed' || card.version !== version) return { ok: false, refusal: 'stale' };
     const accepted = canonicalAccepted([...card.accepted, ...match.accepted]);
     if (accepted.length > CATALOG_TERMS_MAX) return { ok: false, refusal: 'too_many' };
-    const notInCatalog = [...card.notInCatalog, ...match.notInCatalog.map(String)];
+    // Every input and form found, before the dedup by form drops a second input of a form: a miss
+    // listed under that input's spelling leaves the list too.
+    const found = new Set([...card.accepted, ...match.accepted].flatMap((t) => [notInCatalogKey(String(t.input)), notInCatalogKey(t.catalogForm)]));
+    const hadForms = new Set(card.accepted.map((t) => t.catalogForm));
+    const hadMisses = new Set(card.notInCatalog.map(notInCatalogKey));
+    const alreadyFound = new Set(match.accepted.map((t) => t.catalogForm).filter((f) => hadForms.has(f))).size;
+    const alreadyMissing = new Set(match.notInCatalog.map((t) => notInCatalogKey(String(t))).filter((k) => hadMisses.has(k) && !found.has(k))).size;
+    const notInCatalog = card.notInCatalog.filter((t) => !found.has(notInCatalogKey(t)));
+    const listed = new Set(notInCatalog.map(notInCatalogKey));
+    let missing = 0;
+    const dropped = new Set<string>();
+    for (const raw of match.notInCatalog) {
+      const term = String(raw);
+      const key = notInCatalogKey(term);
+      if (listed.has(key) || found.has(key)) continue;
+      // The list is full: the miss is counted, not listed.
+      if (notInCatalog.length >= CATALOG_TERMS_MAX) { dropped.add(key); continue; }
+      listed.add(key);
+      notInCatalog.push(term);
+      missing += 1;
+    }
     const changes = this.db.prepare(`UPDATE keyword_cards SET accepted_json = ?, not_in_catalog_json = ?, version = version + 1
       WHERE id = ? AND state = 'proposed' AND version = ?`).run(JSON.stringify(accepted), JSON.stringify(notInCatalog), id, version).changes;
     if (changes !== 1) return { ok: false, refusal: 'stale' };
-    return { ok: true, card: this.get(id)! };
+    return { ok: true, card: this.get(id)!, added: { found: accepted.length - card.accepted.length, missing, alreadyFound, alreadyMissing, dropped: dropped.size } };
   }
 
   /**

@@ -4,8 +4,9 @@
  * owner decides on in the chat (`core/keyword-cards.ts`).
  *
  * The catalog is read through the same credential funnel as every request a chat sends to a
- * store (`attachChatReadCredential` in `http.ts`): its first page contains the chat for this one
- * connection, with all of the store pass's checks. Nothing here contains anything itself. A card
+ * store (`attachChatReadCredential` in `http.ts`), by the read the owner's typed terms use too
+ * (`catalog-read.ts`): its first page contains the chat for this one connection, with all of the
+ * store pass's checks. Nothing here contains anything itself. A card
  * is stored only once the chat reads as contained for exactly this connection, so the erasure of
  * the connection, which looks for the cards of its contained chats, finds it.
  *
@@ -17,41 +18,20 @@
  */
 import type { IAgent, ToolEntry } from '../../types/index.js';
 import type { ApiProfile } from '../../core/api-store.js';
-import type { ToolContext } from '../../core/tool-context.js';
-import { resolveGuardedAckHosts } from '../../core/tool-context.js';
-import { externalClient, type ExternalClient } from '../../core/bulk-external.js';
-import { httpTarget, outwardReadRecorder } from '../../core/audit-log.js';
 import { presetStoreHost } from '../../core/oauth-presets.js';
 import { joinCallSignal } from '../../core/call-connection.js';
 import {
-  chatIsContained, containedStoreToolsOpen, containerThreadOf, KEYWORD_LIST_CONTAINED_REFUSAL, STAMP_HOST_UNKNOWN,
-  type Containment, type Stamp, type StoreConnection,
+  chatIsContained, containedStoreToolsOpen, containerThreadOf, KEYWORD_LIST_CONTAINED_REFUSAL, type STAMP_HOST_UNKNOWN,
+  type Stamp, type StoreConnection,
 } from '../../core/containment.js';
-import {
-  CATALOG_READ_ACTION, CATALOG_TERMS_MAX, catalogPageReader, createCatalogMatcher, normalizeCatalogText,
-  type CatalogMatch, type CatalogRefusal,
-} from '../../core/shop-catalog-terms.js';
+import { CATALOG_TERMS_MAX, type CatalogMatch, type CatalogRefusal } from '../../core/shop-catalog-terms.js';
 import { KEYWORD_CARDS_PER_CHAT_MAX, type KeywordCardStore } from '../../core/keyword-cards.js';
-import { attachChatReadCredential, connectedAccountProfiles, detectSecretInContent } from './http.js';
+import { KEYWORD_TERM_MAX_LENGTH, readCatalogTerms, readsOnly, stampIsThisConnection, termsProblem, type TermsProblem } from './catalog-read.js';
 
 export interface KeywordCardProposeInput {
   profile_id: string;
   terms: string[];
 }
-
-/** Longest term taken, in UTF-16 code units. A search term is far shorter; this bounds what the model can make the engine store. */
-export const KEYWORD_TERM_MAX_LENGTH = 200;
-
-/**
- * Controls (`Cc`, U+0085 among them), the line and paragraph separators, every format character
- * (`Cf`: zero-width, bidi controls, tags), lone surrogates (`Cs`), every default-ignorable code
- * point (soft hyphen, combining grapheme joiner, Hangul fillers, variation selectors, and the
- * unassigned ones Unicode reserves to show as nothing) and the blank Braille pattern.
- */
-const CONTROL = /[\p{Cc}\u2028\u2029\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800]/u;
-
-/** A term made only of combining marks shows as nothing, or on whatever stands before it. */
-const ONLY_MARKS = /^\p{M}+$/u;
 
 const NOTHING_STORED = 'No keyword card was made.';
 
@@ -92,19 +72,24 @@ const READ_REFUSAL: Readonly<Record<CatalogRefusal, string>> = {
   aborted: `Not run: the run was stopped while the store's catalog was read. ${NOTHING_STORED}`,
 };
 
-/** Why the terms are not taken, or null when they are. */
-function termsRefusal(terms: unknown): string | null {
-  if (!Array.isArray(terms) || terms.length === 0) return 'Not run: give at least one search term in "terms".';
-  if (terms.length > CATALOG_TERMS_MAX) return `Not run: at most ${CATALOG_TERMS_MAX} search terms are checked in one call, and this call has ${terms.length}. Nothing was read.`;
-  for (const t of terms) {
-    if (typeof t !== 'string' || t.trim() === '') return 'Not run: every search term must be non-empty text. Nothing was read.';
-    if (t.length > KEYWORD_TERM_MAX_LENGTH) return `Not run: a search term is at most ${KEYWORD_TERM_MAX_LENGTH} characters long. Nothing was read.`;
-    if (CONTROL.test(t)) return 'Not run: a search term holds a control, format or invisible character or a line break. Nothing was read.';
-    if (ONLY_MARKS.test(t.trim())) return 'Not run: a search term holds only combining marks. Nothing was read.';
+/** The model's words for each {@link TermsProblem}. */
+function termsRefusalText(problem: TermsProblem, count: number): string {
+  switch (problem) {
+    case 'none': return 'Not run: give at least one search term in "terms".';
+    case 'too_many': return `Not run: at most ${CATALOG_TERMS_MAX} search terms are checked in one call, and this call has ${count}. Nothing was read.`;
+    case 'not_text': return 'Not run: every search term must be non-empty text. Nothing was read.';
+    case 'too_long': return `Not run: a search term is at most ${KEYWORD_TERM_MAX_LENGTH} characters long. Nothing was read.`;
+    case 'control': return 'Not run: a search term holds a control, format or invisible character or a line break. Nothing was read.';
+    case 'only_marks': return 'Not run: a search term holds only combining marks. Nothing was read.';
+    // The catalog is read for no term without a letter or digit; refused here, so the answer says why.
+    case 'no_letter': return 'Not run: no search term holds a letter or digit. Nothing was read.';
   }
-  // The catalog is read for no term without a letter or digit; refused here, so the answer says why.
-  if (terms.every((t: string) => normalizeCatalogText(t, 'term') === '')) return 'Not run: no search term holds a letter or digit. Nothing was read.';
-  return null;
+}
+
+/** Why the terms are not taken, or null when they are: the rule the owner's typed terms are held to as well. */
+function termsRefusal(terms: unknown): string | null {
+  const problem = termsProblem(terms);
+  return problem === null ? null : termsRefusalText(problem, Array.isArray(terms) ? terms.length : 0);
 }
 
 /** The store host of a store connected through the built-in Shopify provider, or null for any other profile. */
@@ -113,72 +98,12 @@ function shopifyStoreHost(profile: ApiProfile | undefined): string | null {
   return presetStoreHost(profile);
 }
 
-/**
- * The recorder of the catalog's page reads in the actor trail, as a bulk run's reads are recorded:
- * a `catalog:read` row before each page is requested, naming the host and the read's form. Null
- * for the owner, whose reads leave no row.
- */
-function catalogReadRecorder(agent: IAgent, toolContext: ToolContext): ((url: string, detail?: string) => boolean) | null {
-  const record = outwardReadRecorder({ principal: agent.principal, currentRunId: agent.currentRunId, toolContext }, CATALOG_READ_ACTION);
-  if (record === null) return null;
-  return (url, detail) => {
-    try {
-      record(detail === undefined ? httpTarget('GET', url) : `${httpTarget('POST', url)} ${detail}`);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-}
-
-/** The client a catalog page is read with: the chat's network policy, its credential attach and its trail. */
-function catalogClientFor(agent: IAgent, toolContext: ToolContext): (contract: Parameters<typeof externalClient>[0]['contract'], connection: StoreConnection) => ExternalClient | null {
-  const apiStore = toolContext.apiStore;
-  return (contract, connection) => {
-    if (apiStore === null) return null;
-    return externalClient({
-      contract,
-      hostPolicy: toolContext,
-      ackHosts: resolveGuardedAckHosts(toolContext),
-      attach: async (url, headers, method, out) => {
-        // A catalog page is a read; the contract grants no write, and the funnel attaches none.
-        const profile = await attachChatReadCredential(url, headers, method, toolContext, agent, out);
-        // The credential of another profile on the host is not this connection's.
-        if (profile === null || profile.id !== connection.connectionId) return null;
-        const grantId: unknown = profile.oauth_grant?.grant_id;
-        return { id: profile.id, grantId: typeof grantId === 'string' && grantId !== '' ? grantId : null };
-      },
-      rateLimit: (hostname) => apiStore.checkRateLimit(hostname),
-      rateLimitFreesInMs: (hostname) => apiStore.rateLimitFreesInMs(hostname),
-      scan: detectSecretInContent,
-      connectedAccount: (url) => connectedAccountProfiles(url, apiStore).length > 0,
-      recordRead: catalogReadRecorder(agent, toolContext),
-    });
-  };
-}
-
-/** Whether the chat is recorded as reading exactly this one connection; a record that cannot be read is not. */
-function readsOnly(containment: Containment, threadId: string, connection: StoreConnection): boolean {
-  try {
-    return stampIsThisConnection(containment.writerStamp(threadId), connection);
-  } catch {
-    return false;
-  }
-}
-
 /** With the contained-tools switch on, the refusal for a chat whose cards leave no place for another
  *  one: an open card first, then the limit. `null` when there is a place. */
 function noPlaceRefusal(cards: KeywordCardStore, threadId: string): string | null {
   if (cards.countForThread(threadId, 'proposed') > 0) return KEYWORD_LIST_OPEN_CARD_REFUSAL;
   if (cards.countForThread(threadId) >= KEYWORD_CARDS_PER_CHAT_MAX) return KEYWORD_LIST_FULL_REFUSAL;
   return null;
-}
-
-/** Whether `stamp` is exactly this one connection at this store host. */
-function stampIsThisConnection(stamp: Stamp | 'clean' | typeof STAMP_HOST_UNKNOWN, connection: StoreConnection): stamp is Stamp {
-  if (stamp === 'clean' || stamp === STAMP_HOST_UNKNOWN || stamp.length !== 1) return false;
-  const only = stamp[0]!;
-  return only.kind === connection.kind && only.connectionId === connection.connectionId && only.host === connection.host;
 }
 
 function resultText(cardId: string, acceptedStored: number, match: CatalogMatch, total: number): string {
@@ -246,11 +171,7 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
 
     // The chat is clean here, or with the switch on contained for exactly this connection, so the
     // matcher reads exactly this connection; the read itself contains the chat for it.
-    const matcher = createCatalogMatcher({
-      stampOf: () => [connection],
-      readPage: catalogPageReader(catalogClientFor(agent, toolContext)),
-    });
-    const outcome = await matcher({ threadId }, wanted, joinCallSignal(agent.runSignal ?? new AbortController().signal));
+    const outcome = await readCatalogTerms(agent, toolContext, connection, threadId, wanted, joinCallSignal(agent.runSignal ?? new AbortController().signal));
     if (!outcome.ok) return READ_REFUSAL[outcome.refusal];
 
     // The stamp as recorded now, not as assumed: a card is stored only for a chat contained for
