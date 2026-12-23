@@ -990,7 +990,8 @@ describe('going on from a run that halted', () => {
 		// Started before the model was kept: the page does not name one it does not know.
 		const unknown = bulkHaltText(at('judgeModelChanged', now), true, DE, true)!.cause;
 		expect(unknown).toContain('Jetzt ist es Fireworks · Nemotron 3 Ultra.');
-		expect(unknown).not.toMatch(/Beim Start war es|\{/);
+		expect(unknown).not.toMatch(/Beim Start war es|geändert|\{/);
+		expect(unknown.startsWith('lynox hat den Lauf angehalten, weil es nicht prüfen kann,')).toBe(true);
 		expect(bulkHaltText({ ...at('judgeModelChanged'), ...atStart }, true, DE, true)).toEqual({ cause: de['bulk.start.no_judge_model'], before: null });
 		// A mandate reads that the owner goes on, never that it can.
 		const forMandate = bulkHaltText({ ...at('judgeModelChanged', now), ...atStart }, true, bulkMandateI18n(DE), true)!.cause;
