@@ -6560,6 +6560,12 @@ export class LynoxHTTPApi {
             try {
               const extracted = await extractDocumentText(buf, safeName);
               if (extracted) {
+                // The read before the reservation may have failed where this one succeeded (a reader
+                // that ended early, a busy machine): a mandate's document gets its key check here too.
+                if (!isOwnerPrincipal(this._principalOf(req)) && mandateDocumentCredential(extracted.text) !== null) {
+                  errorResponse(res, 422, MANDATE_KEY_INPUT_REFUSAL, MANDATE_KEY_INPUT_CODE);
+                  return;
+                }
                 // The extracted body is untrusted third-party content (the doc
                 // may have been authored by someone other than the uploader).
                 // Strip the exotic separators (NEL/U+2028/U+2029/C1) that would

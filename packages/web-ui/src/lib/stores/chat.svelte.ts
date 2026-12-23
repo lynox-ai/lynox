@@ -1476,7 +1476,8 @@ function dropFromSavedThread(threadId: string, content: string, task: string): v
 function documentRefusalText(status: number, detail: string): string | null {
 	let body: { code?: unknown; name?: unknown } | null;
 	try { body = JSON.parse(detail) as { code?: unknown; name?: unknown } | null; } catch { return null; }
-	const name = typeof body?.name === 'string' ? body.name : '';
+	// The banner turns `[text](url)` into a link; a file name is shown as written, never as one.
+	const name = typeof body?.name === 'string' ? body.name.replace(/\]\(/g, '] (') : '';
 	if (status === 503 && body?.code === 'document_busy') return tf('chat.document_busy', { name });
 	if (status === 422 && body?.code === 'document_limit') return tf('chat.document_limit', { name });
 	return null;
@@ -2439,7 +2440,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// Nor the 503 that says the message's key could not be checked: it is sent again below, after
 	// the wait the server names.
 	const keyUnchecked = res.status === 503 && bodyCode(await errorBodyOf(res)) === 'turn_unknown';
-	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun && !keyUnchecked) {
+	// A document no reader took was already held for a place: sending it again at once only waits again.
+	const documentBusy = res.status === 503 && bodyCode(await errorBodyOf(res)) === 'document_busy';
+	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun && !keyUnchecked && !documentBusy) {
 		// As after a rate limit: a turn stopped before this answer shows no notice and clears none.
 		const notice = !stoppedByUserStamp(epoch);
 		if (notice) retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };

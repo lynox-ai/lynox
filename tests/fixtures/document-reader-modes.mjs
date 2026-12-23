@@ -6,6 +6,18 @@ process.once('message', (msg) => {
 	const mode = Buffer.from(msg.data).toString('latin1').slice('%PDF-'.length);
 	const send = (m) => process.send(m, () => process.exit(0));
 	switch (mode) {
+		case 'argv':
+			send({ ok: false, message: JSON.stringify(process.execArgv) });
+			return;
+		case 'heap': {
+			// The JS heap, which the heap limit bounds: past it V8 aborts the process.
+			const grow = () => { for (let i = 0; i < 100_000; i++) hold.push({ i, s: `x${i}` }); setImmediate(grow); };
+			grow();
+			return;
+		}
+		case 'long-valid':
+			send({ ok: true, result: { format: 'pdf', text: 'y'.repeat(199_000), truncated: false, omittedChars: 0 } });
+			return;
 		case 'hang':
 			setInterval(() => {}, 1000);
 			return;
@@ -32,6 +44,13 @@ process.once('message', (msg) => {
 			process.exit(3);
 			return;
 		default:
+			if (mode.startsWith('hang-pid:')) {
+				// Writes its pid where the test can read it, then never answers.
+				import('node:fs').then(({ writeFileSync }) => { writeFileSync(mode.slice('hang-pid:'.length), String(process.pid)); });
+				setInterval(() => {}, 1000);
+				return;
+			}
+
 			send({ ok: true, result: { format: 'pdf', text: mode, truncated: false, omittedChars: 0 } });
 	}
 });

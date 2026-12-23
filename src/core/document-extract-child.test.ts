@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileURLToPath } from 'node:url';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
 	DOCUMENT_READER,
 	DocumentBusyError,
@@ -38,6 +41,12 @@ describe('a document is read in a process of its own', () => {
 		expect(Number((err as Error).message)).not.toBe(process.pid);
 	});
 
+	it('starts the process with the signal debugger off, first', async () => {
+		DOCUMENT_READER.entry = MODES;
+		const err = await read('argv').catch((e: unknown) => e as Error);
+		expect(JSON.parse(err.message)).toEqual(['--disable-sigusr1', `--max-old-space-size=${String(DOCUMENT_READER.heapMb)}`]);
+	});
+
 	it('gives the process none of the engine\'s environment', async () => {
 		DOCUMENT_READER.entry = MODES;
 		process.env['LYNOX_DOCUMENT_READER_PROBE'] = 'secret';
@@ -49,6 +58,15 @@ describe('a document is read in a process of its own', () => {
 	});
 });
 
+const alive = (pid: number): boolean => {
+	try { process.kill(pid, 0); return true; } catch { return false; }
+};
+const until = async (cond: () => boolean, ms: number): Promise<boolean> => {
+	const end = Date.now() + ms;
+	while (Date.now() < end) { if (cond()) return true; await new Promise((r) => setTimeout(r, 20)); }
+	return cond();
+};
+
 describe('the limits of a document read', () => {
 	it('ends a read past the time limit, and the next read is answered', async () => {
 		DOCUMENT_READER.entry = MODES;
@@ -57,6 +75,39 @@ describe('the limits of a document read', () => {
 		await expect(read('hang')).rejects.toMatchObject({ name: 'DocumentExtractError', reason: 'limit' });
 		expect(Date.now() - started).toBeLessThan(5_000);
 		await expect(read('after')).resolves.toMatchObject({ text: 'after' });
+	});
+
+	it('ends the process itself at the time limit, not only the wait', async () => {
+		DOCUMENT_READER.entry = MODES;
+		DOCUMENT_READER.timeoutMs = 800;
+		const dir = mkdtempSync(join(tmpdir(), 'doc-reader-'));
+		try {
+			const pidFile = join(dir, 'pid');
+			const ended = read(`hang-pid:${pidFile}`).catch((e: unknown) => e);
+			expect(await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '', 5_000)).toBe(true);
+			const pid = Number(readFileSync(pidFile, 'utf8'));
+			expect(alive(pid)).toBe(true);
+			expect(await ended).toMatchObject({ reason: 'limit' });
+			expect(await until(() => !alive(pid), 2_000), 'the process is gone').toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('answers a heap past its limit as the limit', async () => {
+		DOCUMENT_READER.entry = MODES;
+		DOCUMENT_READER.heapMb = 32;
+		DOCUMENT_READER.rssMaxBytes = 4 * 1024 * 1024 * 1024;
+		DOCUMENT_READER.timeoutMs = 20_000;
+		await expect(read('heap')).rejects.toMatchObject({ name: 'DocumentExtractError', reason: 'limit' });
+	});
+
+	it('takes a long answer whole, however soon the process ends after sending it', async () => {
+		DOCUMENT_READER.entry = MODES;
+		for (let i = 0; i < 5; i++) {
+			const r = await read('long-valid');
+			expect(r?.text).toHaveLength(199_000);
+		}
 	});
 
 	it.runIf(process.platform === 'linux')('ends a read past the memory limit, buffers included', async () => {

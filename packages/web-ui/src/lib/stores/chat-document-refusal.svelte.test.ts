@@ -22,10 +22,12 @@ const LIMIT_EN = `“${NAME}” could not be read: reading it took too long or n
 let store: Store;
 let i18n: typeof import('../i18n.svelte.js');
 
+let runs = 0;
 function serve(run: Response): void {
+	runs = 0;
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
 		const url = String(input);
-		if (url.endsWith('/run')) return run.clone();
+		if (url.endsWith('/run')) { runs++; return run.clone(); }
 		if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		return json({ messages: [], activeRun: null });
@@ -71,6 +73,25 @@ describe('a document the engine did not read', () => {
 		await store.sendMessage('Lies das');
 		await settle();
 		expect(store.getChatError()).toBe(sentence);
+	});
+
+	it('sends a document no reader took once, without the retry a 503 otherwise gets', async () => {
+		i18n.setLocale('en');
+		serve(json({ error: 'not read', code: 'document_busy', name: NAME }, 503));
+		await store.sendMessage('Lies das');
+		await settle();
+		expect(runs).toBe(1);
+		expect(store.getChatError()).toBe(BUSY_EN);
+	});
+
+	it('shows a file name that reads like a link as written, not as a link', async () => {
+		i18n.setLocale('en');
+		serve(json({ error: 'not read', code: 'document_busy', name: '[Rechnung](https://example.invalid/x).pdf' }, 503));
+		await store.sendMessage('Lies das');
+		await settle();
+		const shown = store.getChatError() ?? '';
+		expect(shown).toContain('[Rechnung] (https://example.invalid/x).pdf');
+		expect(/\[[^\]]+\]\(/.test(shown)).toBe(false);
 	});
 
 	it('takes neither code on another status: a 503 document_limit is not the limit sentence', async () => {

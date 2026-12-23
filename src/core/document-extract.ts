@@ -13,12 +13,20 @@
  * `document-parse.ts`) with an empty environment, a heap limit, a time limit and,
  * on Linux, a limit on its resident memory. Past a limit the child is killed and
  * the engine answers the upload with an error.
+ *
+ * What this contains is resources and crashes: a document that hangs, exhausts memory or
+ * crashes its parser ends with the child, and the engine keeps answering. It is not a
+ * security boundary. The child runs as the engine's user, with its files, its network and
+ * the right to signal it; a parser that runs code of the document's choosing can reach all
+ * of that. The empty environment only keeps a parser from echoing the engine's settings by
+ * accident.
  */
 import { fork } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { SIGNAL_DEBUGGER_OFF } from './signal-debugger.js';
 
 export type ExtractableFormat = 'pdf' | 'docx';
 
@@ -284,13 +292,22 @@ function resultOf(raw: unknown, format: ExtractableFormat): DocumentExtractResul
 function readInChild(format: ExtractableFormat, buf: Buffer): Promise<DocumentExtractResult> {
 	const entry = DOCUMENT_READER.entry ?? defaultEntry();
 	return new Promise((resolve, reject) => {
-		const child = fork(entry.path, [], {
-			// Nothing of the engine's environment: no keys, no tokens, no settings.
-			env: { PATH: process.env['PATH'] ?? '' },
-			execArgv: [`--max-old-space-size=${String(DOCUMENT_READER.heapMb)}`, ...entry.execArgv],
-			serialization: 'advanced',
-			stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-		});
+		let child: ReturnType<typeof fork>;
+		try {
+			child = fork(entry.path, [], {
+				// None of the engine's environment, so a parser cannot echo it by accident (see the
+				// module comment: this is no boundary against a parser that runs code).
+				env: { PATH: process.env['PATH'] ?? '' },
+				// The signal debugger off first, as for every node in the image (signal-debugger.ts):
+				// the environment that carried it in NODE_OPTIONS is not passed on.
+				execArgv: [SIGNAL_DEBUGGER_OFF, `--max-old-space-size=${String(DOCUMENT_READER.heapMb)}`, ...entry.execArgv],
+				serialization: 'advanced',
+				stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+			});
+		} catch {
+			reject(new DocumentExtractError(format, 'the document reader could not start'));
+			return;
+		}
 		let settled = false;
 		const limit = (): DocumentExtractError =>
 			new DocumentExtractError(format, 'reading it took too long or needed too much memory', 'limit');
@@ -313,9 +330,11 @@ function readInChild(format: ExtractableFormat, buf: Buffer): Promise<DocumentEx
 			const result = resultOf(raw, format);
 			finish(() => { if (result instanceof DocumentExtractError) reject(result); else resolve(result); });
 		});
-		child.once('exit', (code, signal) => {
-			// A heap past its limit aborts the child (SIGABRT, or 134 from a shell); other early ends are unreadable files.
-			const overHeap = signal === 'SIGABRT' || code === 134;
+		// 'close', not 'exit': it comes after the IPC channel has delivered every message, where 'exit'
+		// can come while the end of a long answer is still in it.
+		child.once('close', (_code, signal) => {
+			// A heap past its limit aborts the child (V8 calls abort(): SIGABRT); other early ends are unreadable files.
+			const overHeap = signal === 'SIGABRT';
 			finish(() => { reject(overHeap ? limit() : new DocumentExtractError(format, 'the document reader ended without an answer')); });
 		});
 		child.once('error', () => {
