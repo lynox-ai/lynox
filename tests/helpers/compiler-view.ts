@@ -328,13 +328,16 @@ export function buildView(vh: ViewHost, watch: readonly Watched[]): View {
     return f === undefined ? null : real(f);
   };
 
-  /** A type position: inside a type node (the expression of a class's `extends` excepted), or a type-only import or export. */
+  /** A type position: inside a type node (the expression of a class's `extends` and of an
+   *  instantiation expression `X<T>` excepted), or a type-only import or export. */
   const inType = (n: ts.Node): boolean => {
     let c: ts.Node = n;
     for (let p = n.parent; p !== undefined; c = p, p = p.parent) {
       if (ts.isExpressionWithTypeArguments(p)) {
         const h = p.parent;
         if (ts.isHeritageClause(h) && h.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(h.parent) && p.expression === c) continue;
+        // Outside a heritage clause and JSDoc, `X<T>` is an instantiation expression: X is a value.
+        if (!ts.isHeritageClause(h) && !ts.isJSDocAugmentsTag(h) && !ts.isJSDocImplementsTag(h) && p.expression === c) continue;
         return true;
       }
       if (ts.isTypeNode(p) || ts.isTypeAliasDeclaration(p) || ts.isInterfaceDeclaration(p)) return true;

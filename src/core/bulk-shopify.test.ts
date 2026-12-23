@@ -1783,15 +1783,18 @@ describe('who mints a Shopify read grant', () => {
     "const pg = module.require('./permission-guard.js')", "const pg = module['require']('./permission-guard.js')",
   ];
 
+  /** The floor alone over the stand-in tree with `files` on top: each file's refusals, no view. */
+  const floorOnly = (files: Record<string, string>): Record<string, string[]> =>
+    byFile(Object.entries({ ...FIXTURE_BASE, ...files }).flatMap(([path, text]) => floor(path.slice('src/'.length), text)));
+
   it('still refuses every input today\'s scan refuses', () => {
     const files = Object.fromEntries(TODAY.map((text, i) => [`src/core/outside-${String(i)}.ts`, text]));
+    const today = floorOnly(files);
+    // Not vacuous: the floor by itself refuses each input's own file.
+    for (const [path, text] of Object.entries(files)) expect(today[path.slice('src/'.length)]?.length ?? 0, text).toBeGreaterThan(0);
+    // Monotone, per file of the tree: every reason the floor gives is among the guard's for that file.
     const found = guard(files);
-    for (const [path, text] of Object.entries(files)) {
-      const rel = path.slice('src/'.length);
-      const today = floor(rel, text).map((f) => f.reason);
-      expect(today.length, text).toBeGreaterThan(0);
-      expect(found[rel], text).toEqual(expect.arrayContaining(today));
-    }
+    for (const [file, reasons] of Object.entries(today)) expect(found[file], file).toEqual(expect.arrayContaining(reasons));
   });
 });
 

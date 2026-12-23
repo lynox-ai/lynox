@@ -416,6 +416,10 @@ describe('who may brand a contract', () => {
     ...v.configErrors.map((e) => ({ file: 'tsconfig.json', reason: `config: ${e}` })),
     ...v.findings,
     ...listDiff('takes', v.taking(CP, ISSUER_NAMES), TAKING),
+    // The decider's and the ledger's modules are counted by symbol, which a namespace, a whole dynamic
+    // import, `export *`, `import x = require` or a load hands out unnamed (`ns['BulkLedger']`):
+    // taken whole, they are refused everywhere (the design's symbol counts). None exists today.
+    ...[SWR, BL].flatMap((owner) => listDiff(`takes ${owner}`, v.taking(owner, []), {})),
     ...WATCH.flatMap((w) => pinDiff(`count ${w.name}`, v.counts[`${w.owner}#${w.name}`] ?? {}, pins.counts[`${w.owner}#${w.name}`] ?? {})),
     ...pinDiff('builds BulkLedger', v.builds[`${BL}#BulkLedger`] ?? {}, pins.builds),
     ...pinDiff('type query BulkLedger', v.typeQueries[`${BL}#BulkLedger`] ?? {}, {}),
@@ -473,6 +477,8 @@ describe('who may brand a contract', () => {
   it('refuses nothing on the real tree beyond today\'s tables, with the brands\' names counted by symbol', () => {
     expect(byFile(judge(real(), PINS))).toEqual({});
     expect(real().taking(CP, ISSUER_NAMES)).toEqual(TAKING);
+    expect(real().taking(SWR, [])).toEqual({});
+    expect(real().taking(BL, [])).toEqual({});
   }, VIEW_MS);
 
   it('takes its one named exception, the entry point\'s package.json, as a load the loader rule saw', () => {
@@ -532,7 +538,7 @@ describe('who may brand a contract', () => {
     ['M2: an issuer as the default export, and a third file importing it', {
       ...withLine('src/core/bulk-ledger.ts', 'export default issueApprovedRunBrand;'),
       'src/core/third.ts': "import run from './bulk-ledger.js';\nrun({}, 'x');",
-    }, { 'core/bulk-ledger.ts': ['count issueApprovedRunBrand: 3, pinned 2'], 'core/third.ts': ['count issueApprovedRunBrand: 2, pinned 0'] }],
+    }, { 'core/bulk-ledger.ts': ['count issueApprovedRunBrand: 3, pinned 2'], 'core/third.ts': ['count issueApprovedRunBrand: 2, pinned 0', `takes ${BL} ${WHOLE}: 1, pinned 0`] }],
     // the design: "an identifier counts when its symbol (aliases followed) is the declaration in the owning
     // module"; a shorthand binding's symbol is the local variable, and "a whole-module dynamic
     // import" leaves open whether a destructured one is whole. Read either way, this passes.
@@ -548,6 +554,30 @@ describe('who may brand a contract', () => {
       ...withLine('src/core/saved-workflow-runner.ts', 'export const kit = { grantDecider };'),
       'src/core/consumer.ts': "import { kit } from './saved-workflow-runner.js';\nkit.grantDecider(null, 'o');",
     }, { 'core/saved-workflow-runner.ts': ['count grantDecider: 3, pinned 2'], 'core/consumer.ts': ['count grantDecider: 1, pinned 0', 'floor: names grantDecider'] }],
+    // the design, symbol counts: "a namespace import, a whole-module dynamic import or a re-export of
+    // everything of an owning module counts as `<the whole module>`". A key read by element access
+    // names no symbol, so only the whole-module taking refuses these.
+    ['W: the ledger module as a namespace, built by element access', { 'src/core/w.ts': "import * as bl from './bulk-ledger.js';\nexport const second = new bl['BulkLedger'](null, null);" },
+      { 'core/w.ts': [`takes ${BL} ${WHOLE}: 1, pinned 0`] }],
+    ['W: the ledger module imported whole at run time, built by element access', { 'src/core/w.ts': "export async function f(): Promise<unknown> {\n  const m = await import('./bulk-ledger.js');\n  return new m['BulkLedger'](null, null);\n}" },
+      { 'core/w.ts': [`takes ${BL} ${WHOLE}: 1, pinned 0`] }],
+    ['W: the runner as a namespace, the decider called by a computed key', { 'src/core/w.ts': "import * as swr from './saved-workflow-runner.js';\nconst k = ['grant', 'Decider'].join('');\nconst f = (swr as unknown as Record<string, ((e: unknown, o: string) => object) | undefined>)[k];\nexport const x = f?.(null, 'o');" },
+      { 'core/w.ts': [`takes ${SWR} ${WHOLE}: 1, pinned 0`] }],
+    ['W: the runner\'s exports taken as values', { 'src/core/w.ts': "import * as swr from './saved-workflow-runner.js';\nexport const fns = Object.values(swr);" },
+      { 'core/w.ts': [`takes ${SWR} ${WHOLE}: 1, pinned 0`] }],
+    ['W: the ledger module re-exported whole', { 'src/core/w.ts': "export * from './bulk-ledger.js';" },
+      { 'core/w.ts': [`takes ${BL} ${WHOLE}: 1, pinned 0`] }],
+    ['W: the ledger module by import-equals', { 'src/core/w.ts': "import bl = require('./bulk-ledger.js');\nexport const L = bl['BulkLedger'];" },
+      { 'core/w.ts': [`takes ${BL} ${WHOLE}: 1, pinned 0`] }],
+    ['W: the runner loaded through createRequire', { 'src/core/w.ts': `${H}const load = createRequire(import.meta.url);\nexport const m = load('./saved-workflow-runner.js') as Record<string, unknown>;` },
+      { 'core/w.ts': [`takes ${SWR} ${WHOLE}: 1, pinned 0`] }],
+    // An instantiation expression `X<T>` is a value: it names the class as `X` does.
+    ['S1: an instantiation expression of the ledger is a value position', { 'src/core/s1.ts': "import { BulkLedger } from './bulk-ledger.js';\n// @ts-expect-error\nconst L = BulkLedger<never>;\nexport const second = new L(null, null);" },
+      { 'core/s1.ts': ['count BulkLedger: 2, pinned 0'] }],
+    ['S1: an instantiation expression handed out by the engine, and a third file building it', {
+      ...withLine('src/core/engine.ts', '// @ts-expect-error\nexport const L = BulkLedger<never>;'),
+      'src/core/third.ts': "import { L } from './engine.js';\nexport const second = new L(null, null);",
+    }, { 'core/engine.ts': ['count BulkLedger: 3, pinned 2'] }],
     ['S1: a type position counts nothing', {
       'src/core/s1.ts': "import type { BulkLedger } from './bulk-ledger.js';\nexport const t: BulkLedger | null = null;\nexport type L = import('./bulk-ledger.js').BulkLedger;\nexport function f(l: BulkLedger): BulkLedger { return l; }",
     }, {}],
@@ -639,10 +669,17 @@ describe('who may brand a contract', () => {
     ['src/server/http-api.ts', "const { runGuardedSavedWorkflow, grantDecider } = await import('../core/saved-workflow-runner.js');"],
   ];
 
+  /** The floor alone over the stand-in tree with `files` on top: each file's refusals, no view. */
+  const floorOnly = (files: Record<string, string>): Record<string, string[]> =>
+    byFile(Object.entries({ ...FIXTURE_BASE, ...files }).flatMap(([path, text]) => floor(path.slice('src/'.length), text)));
+
   it.each(TODAY)('still refuses what today\'s scan refuses: %s %s', (path, text) => {
     const rel = path.slice('src/'.length);
-    const today = floor(rel, text).map((f) => f.reason);
-    expect(today.length).toBeGreaterThan(0);
-    expect(guard({ [path]: text })[rel]).toEqual(expect.arrayContaining(today));
+    const today = floorOnly({ [path]: text });
+    // Not vacuous: the floor by itself refuses the input's own file.
+    expect(today[rel]?.length ?? 0).toBeGreaterThan(0);
+    // Monotone, per file of the tree: every reason the floor gives is among the guard's for that file.
+    const found = guard({ [path]: text });
+    for (const [file, reasons] of Object.entries(today)) expect(found[file], file).toEqual(expect.arrayContaining(reasons));
   });
 });
