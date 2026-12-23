@@ -5,7 +5,6 @@ import {
 	detectDocumentFormat,
 	DocumentExtractError,
 	MAX_EXTRACTED_CHARS,
-	withTimeout,
 	assertDocxWithinDecompressedBound,
 } from './document-extract.js';
 import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
@@ -190,18 +189,5 @@ describe('extractDocumentText — hostile-input bounds', () => {
 		const res = await extractDocumentText(buildDocx('A normal short memo'), 'memo.docx');
 		expect(res).not.toBeNull();
 		expect(res!.text).toContain('A normal short memo');
-	});
-});
-
-describe('withTimeout', () => {
-	it('rejects with the supplied error when the work does not settle in time', async () => {
-		const never = new Promise<string>(() => { /* never settles */ });
-		await expect(
-			withTimeout(never, 5, () => new DocumentExtractError('pdf', 'extraction timed out')),
-		).rejects.toBeInstanceOf(DocumentExtractError);
-	});
-
-	it('returns the value when the work settles in time', async () => {
-		await expect(withTimeout(Promise.resolve('ok'), 1000, () => new Error('x'))).resolves.toBe('ok');
 	});
 });

@@ -1470,6 +1470,19 @@ function dropFromSavedThread(threadId: string, content: string, task: string): v
 	writePersistedRoot(root);
 }
 
+/** The server's refusal of an attached document it did not read: every reader was busy (503,
+ *  code `document_busy`) or the reading passed its time or memory limit (422, `document_limit`).
+ *  The answer names the file. Null for any other answer. */
+function documentRefusalText(status: number, detail: string): string | null {
+	let body: { code?: unknown; name?: unknown } | null;
+	try { body = JSON.parse(detail) as { code?: unknown; name?: unknown } | null; } catch { return null; }
+	// The banner turns `[text](url)` into a link; a file name is shown as written, never as one.
+	const name = typeof body?.name === 'string' ? body.name.replace(/\]\(/g, '] (') : '';
+	if (status === 503 && body?.code === 'document_busy') return tf('chat.document_busy', { name });
+	if (status === 422 && body?.code === 'document_limit') return tf('chat.document_limit', { name });
+	return null;
+}
+
 function isKeyInputRefusal(status: number, detail: string | null): boolean {
 	if (status !== 422 || !detail) return false;
 	try { return (JSON.parse(detail) as { code?: unknown } | null)?.code === 'mandate_key_input'; } catch { return false; }
@@ -2427,7 +2440,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// Nor the 503 that says the message's key could not be checked: it is sent again below, after
 	// the wait the server names.
 	const keyUnchecked = res.status === 503 && bodyCode(await errorBodyOf(res)) === 'turn_unknown';
-	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun && !keyUnchecked) {
+	// A document no reader took was already held for a place: sending it again at once only waits again.
+	const documentBusy = res.status === 503 && bodyCode(await errorBodyOf(res)) === 'document_busy';
+	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun && !keyUnchecked && !documentBusy) {
 		// As after a rate limit: a turn stopped before this answer shows no notice and clears none.
 		const notice = !stoppedByUserStamp(epoch);
 		if (notice) retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
@@ -2837,7 +2852,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			chatErrorDetail = null;
 			return;
 		}
-		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', refusedUnrunCode(res.status, chatErrorDetail ?? ''), true);
+		chatError = documentRefusalText(res.status, chatErrorDetail ?? '') ?? noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', refusedUnrunCode(res.status, chatErrorDetail ?? ''), true);
 		// Remove empty assistant message and mark user message as failed
 		if (messages[assistantIdx] && !messages[assistantIdx]!.content) messages.splice(assistantIdx, 1);
 		if (messages[userMsgIdx]) {

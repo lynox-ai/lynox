@@ -56,7 +56,7 @@ import { promptSegments, flattenPrompt } from '../core/prompt-value.js';
 import { MemoryFacade } from '../core/memory-facade.js';
 import { stripUntrustedSeparators, attachmentDisposition, sanitizeUploadFilename } from '../core/sanitize.js';
 import { wrapUntrustedData } from '../core/data-boundary.js';
-import { extractDocumentText, DocumentExtractError, MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
+import { extractDocumentText, DocumentBusyError, DocumentExtractError, MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { ambientCrossSiteRefusal, crossSiteWriteRefusal, droppedAllowedOrigins, droppedAllowedOriginWarning, hostRefusal, isOwnOriginByAddress, normalizeAllowedOrigins } from './cross-site-write.js';
 import { ingestDocumentText, pickDocumentScope } from '../core/document-ingest.js';
 import { ensureHttpSecret } from '../core/engine-init.js';
@@ -1909,6 +1909,24 @@ function authorshipOrNone(read: () => WorkflowAuthorship | undefined): WorkflowA
 
 /** The code beside `MANDATE_KEY_INPUT_REFUSAL`, read by the web UI. */
 export const MANDATE_KEY_INPUT_CODE = 'mandate_key_input';
+
+/** A document the engine did not read because every reader was busy (503); it may be sent again. */
+export const DOCUMENT_BUSY_CODE = 'document_busy';
+/** A document whose reading passed the time or memory limit (422). */
+export const DOCUMENT_LIMIT_CODE = 'document_limit';
+
+/** Answer an upload whose document was not read for busy readers or a limit; false for any other error. */
+function refuseUnreadDocument(res: ServerResponse, err: unknown, name: string): boolean {
+  if (err instanceof DocumentBusyError) {
+    errorResponse(res, 503, `“${name}” was not read: other documents are being read right now. Upload it again in a moment.`, DOCUMENT_BUSY_CODE, { name });
+    return true;
+  }
+  if (err instanceof DocumentExtractError && err.reason === 'limit') {
+    errorResponse(res, 422, `“${name}” could not be read: reading it took too long or needed too much memory. Export the document as text and upload that.`, DOCUMENT_LIMIT_CODE, { name });
+    return true;
+  }
+  return false;
+}
 
 /** The code beside the key check's refusal while the provider list applies, read by the web UI. */
 export const PROVIDER_LIST_KEY_CODE = 'provider_list_own_key';
@@ -6054,10 +6072,9 @@ export class LynoxHTTPApi {
         }
       }
       // An attached file is no way around it: every file is read here, before a takeover could end a
-      // parked run and before the file loop below writes any of them to the file area, so a refused
-      // upload changes nothing. The name gets the check a typed message gets; the content only the
-      // credential forms (`mandateDocumentCredential`), read both as text and, for a PDF or Word
-      // file, as what the extraction below gives. An image block is stored and sent as the `data`
+      // parked run and before the file loop below writes any of them to the file area. The name gets
+      // the check a typed message gets; the content only the credential forms
+      // (`mandateDocumentCredential`), read both as text and, for a PDF or Word file, as what the extraction below gives. An image block is stored and sent as the `data`
       // string came, so for a file declared as an image that string is read, and its bytes as text
       // too (the type is the sender's word, and bytes after a valid header are still stored). The
       // string must be plain base64: a decoder stops at a `=` inside it, and what follows would be
@@ -6084,7 +6101,12 @@ export class LynoxHTTPApi {
             try {
               const extracted = await extractDocumentText(buf, sanitizeUploadFilename(rawName));
               if (extracted) readings.push(extracted.text);
-            } catch { /* the loop below answers an unreadable document */ }
+            } catch (err) {
+              // A document no reader took, or one stopped at a limit, was not read here: it is refused
+              // now, not let on to the loop below, whose own read could succeed and skip this check.
+              if (refuseUnreadDocument(res, err, sanitizeUploadFilename(rawName))) return;
+              /* the loop below answers an unreadable document */
+            }
           }
           if (readings.some((t) => mandateDocumentCredential(t) !== null)) {
             errorResponse(res, 422, MANDATE_KEY_INPUT_REFUSAL, MANDATE_KEY_INPUT_CODE); return;
@@ -6537,6 +6559,12 @@ export class LynoxHTTPApi {
             try {
               const extracted = await extractDocumentText(buf, safeName);
               if (extracted) {
+                // The read before the reservation may have failed where this one succeeded (a reader
+                // that ended early): a mandate's document gets its key check here too.
+                if (!isOwnerPrincipal(this._principalOf(req)) && mandateDocumentCredential(extracted.text) !== null) {
+                  errorResponse(res, 422, MANDATE_KEY_INPUT_REFUSAL, MANDATE_KEY_INPUT_CODE);
+                  return;
+                }
                 // The extracted body is untrusted third-party content (the doc
                 // may have been authored by someone other than the uploader).
                 // Strip the exotic separators (NEL/U+2028/U+2029/C1) that would
@@ -6626,6 +6654,7 @@ export class LynoxHTTPApi {
                 continue;
               }
             } catch (err) {
+              if (refuseUnreadDocument(res, err, safeName)) return;
               if (err instanceof DocumentExtractError) {
                 errorResponse(res, 422, `Couldn't read "${safeName}": ${err.message}. Export it to text and re-upload.`);
                 return;

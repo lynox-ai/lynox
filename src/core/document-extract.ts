@@ -8,11 +8,25 @@
  * fall through to the caller's existing handling.
  *
  * Libraries: `unpdf` (a serverless/Node build of Mozilla's pdf.js) for PDF,
- * `mammoth` for DOCX — both pure-JS, ESM-importable in the Node engine.
+ * `mammoth` for DOCX. Neither runs in the engine: each document is read in a
+ * short-lived child process (`document-extract-child.ts`, parse in
+ * `document-parse.ts`) with an empty environment, a heap limit, a time limit and,
+ * on Linux, a limit on its resident memory. Past a limit the child is killed and
+ * the engine answers the upload with an error.
+ *
+ * What this contains is resources and crashes: a document that hangs, exhausts memory or
+ * crashes its parser ends with the child, and the engine keeps answering. It is not a
+ * security boundary. The child runs as the engine's user, with its files, its network and
+ * the right to signal it; a parser that runs code of the document's choosing can reach all
+ * of that. The empty environment only keeps a parser from echoing the engine's settings by
+ * accident.
  */
+import { fork } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
-import { extractText, getDocumentProxy } from 'unpdf';
-import mammoth from 'mammoth';
+import { SIGNAL_DEBUGGER_OFF } from './signal-debugger.js';
 
 export type ExtractableFormat = 'pdf' | 'docx';
 
@@ -25,14 +39,26 @@ export interface DocumentExtractResult {
 	omittedChars: number;
 }
 
-/** Raised when a recognized format (PDF/DOCX) cannot be parsed (corrupt / encrypted / image-only). */
+/**
+ * Raised when a recognized format (PDF/DOCX) cannot be read: corrupt, encrypted or
+ * image-only (`unreadable`), or its reading passed the time or memory limit (`limit`).
+ */
 export class DocumentExtractError extends Error {
 	constructor(
 		readonly format: ExtractableFormat,
 		message: string,
+		readonly reason: 'unreadable' | 'limit' = 'unreadable',
 	) {
 		super(message);
 		this.name = 'DocumentExtractError';
+	}
+}
+
+/** Raised when every reader is busy and no place came free in time: the upload may be sent again. */
+export class DocumentBusyError extends Error {
+	constructor() {
+		super('other documents are being read right now');
+		this.name = 'DocumentBusyError';
 	}
 }
 
@@ -62,7 +88,8 @@ export function detectDocumentFormat(buf: Buffer, fileName: string): Extractable
 	return null;
 }
 
-function cap(text: string): { text: string; truncated: boolean; omittedChars: number } {
+/** Cap an extracted text at MAX_EXTRACTED_CHARS, with a note of what was dropped. */
+export function capExtractedText(text: string): { text: string; truncated: boolean; omittedChars: number } {
 	if (text.length <= MAX_EXTRACTED_CHARS) return { text, truncated: false, omittedChars: 0 };
 	const omitted = text.length - MAX_EXTRACTED_CHARS;
 	return {
@@ -83,9 +110,6 @@ function cap(text: string): { text: string; truncated: boolean; omittedChars: nu
  * text document (even image-heavy ones) yet far below the GB range a bomb needs.
  */
 export const MAX_DOCX_DECOMPRESSED_BYTES = 50 * 1024 * 1024;
-
-/** Wall-clock bound on a single extraction so a pathological file can't hang the request. */
-const EXTRACT_TIMEOUT_MS = 15_000;
 
 /**
  * Reject a DOCX that decompresses to more than `max` bytes, with peak memory
@@ -168,28 +192,174 @@ export function assertDocxWithinDecompressedBound(buf: Buffer, max: number): voi
 	}
 }
 
+/** Where the child process starts: the built `.js` beside this module, or under tsx its `.ts` source. */
+export interface DocumentReaderEntry {
+	path: string;
+	execArgv: readonly string[];
+}
+
+function defaultEntry(): DocumentReaderEntry {
+	const here = fileURLToPath(import.meta.url);
+	if (here.endsWith('.ts')) return { path: join(dirname(here), 'document-extract-child.ts'), execArgv: ['--import', 'tsx'] };
+	return { path: join(dirname(here), 'document-extract-child.js'), execArgv: [] };
+}
+
 /**
- * Reject a promise that doesn't settle within `ms`. The underlying work may keep
- * running, but the request is bounded; the size caps bound the actual CPU/memory.
- * Exported for unit testing.
+ * The limits of the document readers. Exported so tests can narrow them; the engine
+ * never changes them.
+ * - `timeoutMs`: the child is killed (SIGKILL) this long after it starts.
+ * - `rssMaxBytes`: on Linux, the child's resident memory is read every `rssPollMs`
+ *   from /proc and the child is killed above it. Elsewhere only the heap limit
+ *   (`heapMb`, which does not bound buffers) and the time limit hold.
+ * - `maxChildren` readers at once; a further document waits up to `slotWaitMs` for
+ *   a place, behind at most `maxWaiters` others, and is refused past either.
  */
-export async function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => Error): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const timeout = new Promise<never>((_resolve, reject) => {
-		timer = setTimeout(() => { reject(onTimeout()); }, ms);
-	});
-	try {
-		return await Promise.race([p, timeout]);
-	} finally {
-		if (timer) clearTimeout(timer);
+export const DOCUMENT_READER = {
+	timeoutMs: 15_000,
+	heapMb: 256,
+	rssMaxBytes: 512 * 1024 * 1024,
+	rssPollMs: 50,
+	maxChildren: 2,
+	slotWaitMs: 30_000,
+	maxWaiters: 8,
+	entry: null as DocumentReaderEntry | null,
+	/** Whether this Node accepts a flag (a test can make it a Node that does not). */
+	nodeAccepts: (flag: string): boolean => process.allowedNodeEnvironmentFlags.has(flag),
+};
+
+let readersRunning = 0;
+const slotWaiters: Array<() => void> = [];
+
+async function takeReaderSlot(): Promise<void> {
+	if (readersRunning < DOCUMENT_READER.maxChildren) {
+		readersRunning++;
+		return;
 	}
+	if (slotWaiters.length >= DOCUMENT_READER.maxWaiters) throw new DocumentBusyError();
+	await new Promise<void>((resolve, reject) => {
+		const take = (): void => { clearTimeout(timer); resolve(); };
+		const timer = setTimeout(() => {
+			const at = slotWaiters.indexOf(take);
+			if (at >= 0) slotWaiters.splice(at, 1);
+			reject(new DocumentBusyError());
+		}, DOCUMENT_READER.slotWaitMs);
+		slotWaiters.push(take);
+	});
+}
+
+/** Hand the place to the next waiter, or free it. */
+function giveReaderSlot(): void {
+	const next = slotWaiters.shift();
+	if (next) next();
+	else readersRunning--;
+}
+
+/** The child's resident memory in bytes, or null when it cannot be read. */
+function residentBytesOf(pid: number): number | null {
+	try {
+		const m = /^VmRSS:\s+(\d+)\s+kB/m.exec(readFileSync(`/proc/${String(pid)}/status`, 'utf8'));
+		return m ? Number(m[1]) * 1024 : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The longest error message a child may hand back; it is shown in the upload's refusal. */
+const CHILD_MESSAGE_MAX = 300;
+
+/**
+ * What the child may answer, and nothing else: the result of the format asked for,
+ * a text no longer than the cap and its note, or a short message. Anything else is
+ * read as an answer that could not be read.
+ */
+function resultOf(raw: unknown, format: ExtractableFormat): DocumentExtractResult | DocumentExtractError {
+	const bad = new DocumentExtractError(format, 'the document reader gave no usable answer');
+	if (typeof raw !== 'object' || raw === null) return bad;
+	const msg = raw as { ok?: unknown; result?: unknown; message?: unknown };
+	if (msg.ok === false) {
+		if (typeof msg.message !== 'string') return bad;
+		const message = msg.message.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').slice(0, CHILD_MESSAGE_MAX);
+		return new DocumentExtractError(format, message);
+	}
+	if (msg.ok !== true || typeof msg.result !== 'object' || msg.result === null) return bad;
+	const r = msg.result as { format?: unknown; text?: unknown; truncated?: unknown; omittedChars?: unknown };
+	if (r.format !== format || typeof r.text !== 'string' || typeof r.truncated !== 'boolean') return bad;
+	if (typeof r.omittedChars !== 'number' || !Number.isSafeInteger(r.omittedChars) || r.omittedChars < 0) return bad;
+	if (r.truncated !== (r.omittedChars > 0)) return bad;
+	if (r.text.length > MAX_EXTRACTED_CHARS + 64) return bad;
+	return { format, text: r.text, truncated: r.truncated, omittedChars: r.omittedChars };
+}
+
+/** `--disable-sigusr1` where this Node accepts it, else nothing. */
+function debuggerOff(): string[] {
+	return DOCUMENT_READER.nodeAccepts(SIGNAL_DEBUGGER_OFF) ? [SIGNAL_DEBUGGER_OFF] : [];
+}
+
+/** Read one document in a child process within the limits of DOCUMENT_READER. */
+function readInChild(format: ExtractableFormat, buf: Buffer): Promise<DocumentExtractResult> {
+	const entry = DOCUMENT_READER.entry ?? defaultEntry();
+	return new Promise((resolve, reject) => {
+		let child: ReturnType<typeof fork>;
+		try {
+			child = fork(entry.path, [], {
+				// None of the engine's environment, so a parser cannot echo it by accident (see the
+				// module comment: this is no boundary against a parser that runs code).
+				env: { PATH: process.env['PATH'] ?? '' },
+				// The signal debugger off first, as for every node in the image (signal-debugger.ts):
+				// the environment that carried it in NODE_OPTIONS is not passed on. Only where this
+				// Node knows the flag (from 22.14): an older one would refuse to start the reader.
+				execArgv: [...debuggerOff(), `--max-old-space-size=${String(DOCUMENT_READER.heapMb)}`, ...entry.execArgv],
+				serialization: 'advanced',
+				stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+			});
+		} catch {
+			reject(new DocumentExtractError(format, 'the document reader could not start'));
+			return;
+		}
+		let settled = false;
+		const limit = (): DocumentExtractError =>
+			new DocumentExtractError(format, 'reading it took too long or needed too much memory', 'limit');
+		const finish = (settle: () => void): void => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			if (poll !== undefined) clearInterval(poll);
+			if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+			settle();
+		};
+		const timer = setTimeout(() => { finish(() => { reject(limit()); }); }, DOCUMENT_READER.timeoutMs);
+		const poll = process.platform === 'linux'
+			? setInterval(() => {
+				const rss = child.pid === undefined ? null : residentBytesOf(child.pid);
+				if (rss !== null && rss > DOCUMENT_READER.rssMaxBytes) finish(() => { reject(limit()); });
+			}, DOCUMENT_READER.rssPollMs)
+			: undefined;
+		child.once('message', (raw: unknown) => {
+			const result = resultOf(raw, format);
+			finish(() => { if (result instanceof DocumentExtractError) reject(result); else resolve(result); });
+		});
+		// 'close', not 'exit': it comes after the IPC channel has delivered every message, where 'exit'
+		// can come while the end of a long answer is still in it.
+		child.once('close', (_code, signal) => {
+			// A heap past its limit aborts the child (V8 calls abort(): SIGABRT); other early ends are unreadable files.
+			const overHeap = signal === 'SIGABRT';
+			finish(() => { reject(overHeap ? limit() : new DocumentExtractError(format, 'the document reader ended without an answer')); });
+		});
+		child.once('error', () => {
+			finish(() => { reject(new DocumentExtractError(format, 'the document reader could not start')); });
+		});
+		child.send({ format, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) }, (err) => {
+			if (err) finish(() => { reject(new DocumentExtractError(format, 'the document reader could not start')); });
+		});
+	});
 }
 
 /**
  * Extract plain text from a supported document. Returns null when the format is
  * not one we extract (caller keeps existing handling); throws
- * `DocumentExtractError` when a recognized format fails to parse (corrupt,
- * encrypted, or scanned image-only — no embedded text).
+ * `DocumentExtractError` when a recognized format cannot be read (corrupt,
+ * encrypted, scanned image-only, or past the time or memory limit) and
+ * `DocumentBusyError` when no reader came free in time.
  */
 export async function extractDocumentText(
 	buf: Buffer,
@@ -197,47 +367,10 @@ export async function extractDocumentText(
 ): Promise<DocumentExtractResult | null> {
 	const format = detectDocumentFormat(buf, fileName);
 	if (format === null) return null;
-
-	if (format === 'pdf') {
-		let merged: string;
-		try {
-			merged = await withTimeout(
-				(async () => {
-					const doc = await getDocumentProxy(new Uint8Array(buf));
-					const { text } = await extractText(doc, { mergePages: true });
-					return Array.isArray(text) ? text.join('\n') : String(text);
-				})(),
-				EXTRACT_TIMEOUT_MS,
-				() => new DocumentExtractError('pdf', 'PDF extraction timed out'),
-			);
-		} catch (err) {
-			if (err instanceof DocumentExtractError) throw err;
-			throw new DocumentExtractError('pdf', err instanceof Error ? err.message : 'PDF parse failed');
-		}
-		const trimmed = merged.trim();
-		if (trimmed.length === 0) {
-			throw new DocumentExtractError('pdf', 'No extractable text (the PDF may be scanned/image-only)');
-		}
-		return { format, ...cap(trimmed) };
-	}
-
-	// docx — bound the decompressed size BEFORE mammoth inflates the zip (throws
-	// DocumentExtractError on a decompression bomb; its own inflation is hard-capped).
-	assertDocxWithinDecompressedBound(buf, MAX_DOCX_DECOMPRESSED_BYTES);
-	let value: string;
+	await takeReaderSlot();
 	try {
-		value = await withTimeout(
-			mammoth.extractRawText({ buffer: buf }).then((result) => result.value),
-			EXTRACT_TIMEOUT_MS,
-			() => new DocumentExtractError('docx', 'DOCX extraction timed out'),
-		);
-	} catch (err) {
-		if (err instanceof DocumentExtractError) throw err;
-		throw new DocumentExtractError('docx', err instanceof Error ? err.message : 'DOCX parse failed');
+		return await readInChild(format, buf);
+	} finally {
+		giveReaderSlot();
 	}
-	const trimmed = value.trim();
-	if (trimmed.length === 0) {
-		throw new DocumentExtractError('docx', 'No extractable text in the Word document');
-	}
-	return { format, ...cap(trimmed) };
 }
