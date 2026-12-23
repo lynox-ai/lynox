@@ -186,6 +186,37 @@ describe('api_setup stamps a save the owner made in a batch that began clean', (
     });
   }
 
+  // A connection the owner adopted keeps the token endpoint a mandate chose until the owner sets
+  // their own; `readKnownHosts` counts nothing on it, so a save neither stamps it nor says it counts.
+  for (const [language, sentence, noChat] of Array.of(['en', CHAT_ONLY_EN, NO_CHAT_EN] as const, ['de', CHAT_ONLY_DE, NO_CHAT_DE] as const)) {
+    it(`on an adopted connection whose token endpoint a mandate chose, the save question, in ${language}, says no chat reads without asking`, async () => {
+      const store = new ApiStore(); const asked: string[] = [];
+      store.register(profile('crm', 'https://api.crm.example/v1', { endpoint_from_mandate: true }));
+      await apiSetupTool.handler({ action: 'update', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(store, true, { writeAuthor: 'owner', currentThreadId: 'thread-a', dialogLanguage: language }, asked));
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain(noChat);
+      expect(asked[0]).not.toContain(sentence.split('.')[0]);
+      expect(store.get('crm')?.endpoint_from_mandate, 'positive control: the mark stays').toBe(true);
+      expect(store.readKnownHosts('thread-a').has('api.crm.example')).toBe(false);
+    });
+  }
+
+  it('a save in the owner\'s clean batch does not stamp an adopted connection whose token endpoint a mandate chose', async () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', { endpoint_from_mandate: true }));
+    await apiSetupTool.handler({ action: 'update', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(store, false));
+    expect(store.get('crm')?.endpoint_from_mandate, 'positive control: the mark stays').toBe(true);
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+  });
+
+  it('CONTROL: the same clean save stamps a connection that carries no such mark', async () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1'));
+    await apiSetupTool.handler({ action: 'update', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(store, false));
+    expect(store.get('crm')?.owner_clean_host).toBe('api.crm.example');
+    expect(store.readKnownHosts().has('api.crm.example')).toBe(true);
+  });
+
   it('an acceptance given after foreign content outside any conversation counts nowhere, and a mark in the input is not taken', async () => {
     const store = new ApiStore();
     const forgedMark = { custom_endpoint_ack: { accepted: true as const, hosts: ['api.crm.example'], accepted_at: '2026-12-19T00:00:00Z', after_foreign_thread: 'thread-a' } };

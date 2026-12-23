@@ -33548,6 +33548,17 @@ describe('POST /api/api-profiles/:id/release: the owner releases a saved connect
     expect(store.readKnownHosts().has(HOST)).toBe(false);
   });
 
+  it('when the store refuses the save it releases nothing and records the attempt as failed', async () => {
+    const { store, rows } = await harness(base('crm'));
+    const refuse = vi.spyOn(store, 'save').mockReturnValue({ ok: false, reason: 'refused for the test' } as ReturnType<typeof store.save>);
+    const res = await release(ownerSessionFetch, 'crm');
+    refuse.mockRestore();
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { code?: string }).code).toBe('save_refused');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(rows.map((r) => r['phase'])).toEqual(['attempt', 'failed']);
+  });
+
   it('for an address in brackets (IPv6) it releases the host as a read targets it', async () => {
     const v6 = '[2001:db8::1]';
     const { store } = await harness(base('crm', { base_url: `https://${v6}/v1`, custom_endpoint_ack: { accepted: true, hosts: [v6], accepted_at: '2026-12-01T00:00:00Z' } }));
