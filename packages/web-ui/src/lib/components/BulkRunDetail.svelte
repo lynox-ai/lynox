@@ -553,6 +553,7 @@
 		sample_unseen: 'bulk.approve.refused.sample_unseen',
 		unsourced_unseen: 'bulk.approve.refused.unsourced_unseen',
 		outliers_unknown: 'bulk.approve.refused.outliers_unknown',
+		judge_model_changed: 'bulk.start.judge_model_changed',
 	};
 	/** After the refusal of a run while Shopify bulk changes are off, the way to turn them on —
 	 *  unless the run halted on that switch, whose halt already says it above. A preview is
@@ -790,9 +791,10 @@
 			} else if (kind === 'judge') {
 				const cap = bulkCostCap(capInput);
 				if (cap === null) return t('bulk.start.cap_invalid');
-				if (!run.judgeRuleHash) return loadFailedText();
+				if (!run.judgeRuleHash || !run.judgeModel) return loadFailedText();
 				body = {
-					judgeRuleHash: run.judgeRuleHash, costCapUsd: cap,
+					// The model the page shows: the engine starts only while the judge would call it (U-826).
+					judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, costCapUsd: cap,
 					// Sent only when the owner gave some: without a list the run has none, as before.
 					...(bulkTakesStartDomains(run) && startDomains.length > 0 ? { startDomains } : {}),
 					...(supersedes !== undefined ? { supersedes } : {}),
@@ -839,8 +841,8 @@
 				if (!run.listStartChecksum) return loadFailedText();
 				body = { listChecksum: run.listStartChecksum };
 			} else if (kind === 'judge' || kind === 'judge_cap') {
-				if (!run.judgeRuleHash) return loadFailedText();
-				body = { judgeRuleHash: run.judgeRuleHash, ...(supersedes !== undefined ? { supersedes } : {}) };
+				if (!run.judgeRuleHash || !run.judgeModel) return loadFailedText();
+				body = { judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, ...(supersedes !== undefined ? { supersedes } : {}) };
 				if (kind === 'judge_cap') {
 					const cap = bulkRestartCap(capInput, run.costCapUsd);
 					if (cap === null) return tf('bulk.restart.cap_low', { cap: bulkUsd(run.costCapUsd ?? 0) });

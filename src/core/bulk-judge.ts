@@ -958,6 +958,9 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   const model = deps.resolveModel(run.rule.tier);
   if (model === null) return halt(BULK_HALT_REASONS.judgeModel);
   if (model === NO_JUDGE_FOR_PROVIDER) return halt(BULK_HALT_REASONS.judgeProvider);
+  // The owner started the run with the model the page showed: another one (the operator's
+  // configuration or the active provider changed since) is not called, and the owner sees why.
+  if (run.judgeModel !== null && model.modelId !== run.judgeModel) return halt(BULK_HALT_REASONS.judgeModelChanged);
   const fields = judgeFields(run.rule);
   const contextFields = run.rule.context ?? [];
   // The call under the names the model sees (`judgeModelView`); the verdict is read back into F's.

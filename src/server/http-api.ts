@@ -12558,11 +12558,18 @@ export class LynoxHTTPApi {
       // The judge as the owner reads it before the start: the provider that serves the call and
       // the model's name from the catalog, the same name the settings show.
       let judgeServedBy: { provider: string; label: string } | null = null;
+      // The judge the owner's latest start was shown, in the same form: a run that halted because
+      // the model changed since names both (U-826).
+      let judgeServedAtStart: { provider: string; label: string } | null = null;
       if (status.judge !== null) {
         const { judgeModelId, JUDGE_MODELS } = await import('../core/bulk-judge.js');
+        const servedBy = (id: string | null): { provider: string; label: string } | null => {
+          const axis = id === null ? undefined : Object.entries(JUDGE_MODELS).find(([, m]) => m === id)?.[0];
+          return axis !== undefined && id !== null ? { provider: axis, label: modelCapability(id)?.uiLabel ?? id } : null;
+        };
         judgeModel = judgeModelId(engine.getUserConfig(), status.judge.tier, getActiveProvider());
-        const axis = judgeModel === null ? undefined : Object.entries(JUDGE_MODELS).find(([, id]) => id === judgeModel)?.[0];
-        if (axis !== undefined && judgeModel !== null) judgeServedBy = { provider: axis, label: modelCapability(judgeModel)?.uiLabel ?? judgeModel };
+        judgeServedBy = servedBy(judgeModel);
+        judgeServedAtStart = servedBy(ledger.judgeModelAtStart(params['id']!));
       }
       // The checksum decrypts every target; it is only needed where it can be presented —
       // approving a preview or resuming an approved run.
@@ -12675,6 +12682,7 @@ export class LynoxHTTPApi {
         ruleFromArtifact: judgeRule?.source !== undefined ? (judgeRule.source.title !== undefined ? { title: judgeRule.source.title } : {}) : null,
         judgeModel,
         judgeServedBy,
+        judgeServedAtStart,
         // The start route refuses every judged start on such an instance (judge_unavailable); the
         // page says so before the click instead of after it.
         judgeOwnKey: status.judge !== null && bulkJudgeOwnKey(),
@@ -13129,13 +13137,32 @@ export class LynoxHTTPApi {
           return;
         }
         const fields = (body ?? {}) as Record<string, unknown>;
-        if ((ledger.getStatus(params['id']!)?.judge ?? null) !== null) {
+        const startJudge = ledger.getStatus(params['id']!)?.judge ?? null;
+        // The model a start that judges binds: the one the owner was shown, and only while the
+        // judge would call it now. A list's first start judges
+        // nothing and binds none.
+        let judgeModelBound: string | undefined;
+        if (startJudge !== null) {
           // A judged run reports one metered cost per model call. On a tenant whose model key the
           // control plane does not supply, those reports are not debited and pile up until the
           // hook drops them — so such a tenant does not start one yet (PRD bulk-loop §3.1).
           if (bulkJudgeOwnKey()) {
             errorResponse(res, 409, 'A bulk run with a judge cannot be started on an instance with its own model key yet.', 'judge_unavailable');
             return;
+          }
+          if (ledger.listStartChecksum(params['id']!) === null) {
+            const shown = fields['judgeModel'];
+            if (typeof shown !== 'string' || shown.length === 0) {
+              errorResponse(res, 400, 'Missing "judgeModel" — start the run with the model you were shown.');
+              return;
+            }
+            const { judgeModelId } = await import('../core/bulk-judge.js');
+            if (shown !== judgeModelId(engine.getUserConfig(), startJudge.tier, getActiveProvider())) {
+              // The page's own sentence (U-826).
+              errorResponse(res, 409, 'The model for this run has changed since you opened this page. Reload the page and check the model before you start.', 'judge_model_changed');
+              return;
+            }
+            judgeModelBound = shown;
           }
         }
         const rawCap = fields['costCapUsd'];
@@ -13153,6 +13180,7 @@ export class LynoxHTTPApi {
           // the run was planned with: the run judges by the planned text, never a newer one, and an
           // owner who edited the rule since meant the edit.
           ruleSourceChanged: (rule) => judgeRuleSourceChanged(rule, engine.getArtifactStore()),
+          judgeModel: judgeModelBound,
         });
         // The texts are ux's.
         if (!read.ok && read.reason === 'start_domains_invalid') {

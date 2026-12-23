@@ -976,6 +976,24 @@ describe('going on from a run that halted', () => {
 		expect(bulkHaltText(at('awaitingStart'), true, DE, true)).toBeNull();
 	});
 
+	// U-826: both models, as the start names them.
+	it('names the model at the start and the model now on a halt for a changed model, and the start\'s own sentence where none judges now', () => {
+		const now = { judgeServedBy: { provider: 'fireworks', label: 'Nemotron 3 Ultra' } };
+		const atStart = { judgeServedAtStart: { provider: 'anthropic', label: 'Claude Haiku 4.5' } };
+		expect(bulkHaltText({ ...at('judgeModelChanged', now), ...atStart }, true, DE, true)).toEqual({
+			cause: 'lynox hat den Lauf angehalten, weil sich das Modell für die Urteile geändert hat: Beim Start war es Anthropic · Claude Haiku 4.5, jetzt ist es Fireworks · Nemotron 3 Ultra. Die bisherigen Urteile bleiben. Setzt du fort, beurteilt Fireworks · Nemotron 3 Ultra die übrigen Ziele.',
+			before: null,
+		});
+		expect(bulkHaltText({ ...at('judgeModelChanged', now), ...atStart }, true, EN, true)?.cause).toBe(
+			'lynox stopped the run because the model for the verdicts has changed: at the start it was Anthropic · Claude Haiku 4.5, now it is Fireworks · Nemotron 3 Ultra. The verdicts so far are kept. If you go on, Fireworks · Nemotron 3 Ultra judges the remaining targets.',
+		);
+		// Started before the model was kept: the page does not name one it does not know.
+		const unknown = bulkHaltText(at('judgeModelChanged', now), true, DE, true)!.cause;
+		expect(unknown).toContain('Jetzt ist es Fireworks · Nemotron 3 Ultra.');
+		expect(unknown).not.toMatch(/Beim Start war es|\{/);
+		expect(bulkHaltText({ ...at('judgeModelChanged'), ...atStart }, true, DE, true)).toEqual({ cause: de['bulk.start.no_judge_model'], before: null });
+	});
+
 	it('shows a small spend, not nothing', () => {
 		expect(bulkUsd(0)).toBe('0.00');
 		expect(bulkUsd(0.0034)).toBe('0.0034');
@@ -1261,7 +1279,7 @@ describe('going on from a run that halted', () => {
 	});
 
 	it('places every halt the engine names for a write run', () => {
-		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider',
+		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider', 'judgeModelChanged',
 			// Neither clears by going on, so a write run halted on one is offered no resume: an
 			// instance that lost its control plane after approval is not set up again by resuming.
 			'shopifySelfHosted', 'shopifyNoApiVersion'];

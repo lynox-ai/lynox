@@ -2207,6 +2207,14 @@ const MIGRATIONS: string[] = [
      WHERE connection_kind = 'api' AND cause = 'owner_delete' AND kind IN ('erasure', 'closing')
        AND connection_id NOT IN (SELECT id FROM connections WHERE kind = 'api')
      GROUP BY connection_id;`,
+  // v110: the model a judged run's start was shown and judges with (`judge_model`, bulk-ledger.ts):
+  // the judge halts as `judgeModelChanged` instead of calling another one. A model id, no secret,
+  // plain like `judge_started_at`. NULL where no judge was started yet. A run still judging from
+  // before gets '' — no model — so it halts at its next judge call, and the owner's next start
+  // sets it: which model it was shown is not known.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (110);
+   ALTER TABLE bulk_runs ADD COLUMN judge_model TEXT;
+   UPDATE bulk_runs SET judge_model = '' WHERE judge_rule IS NOT NULL AND judge_started_at IS NOT NULL AND phase = 'planned';`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

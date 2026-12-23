@@ -17458,8 +17458,13 @@ describe('LynoxHTTPApi', () => {
         targets: [{ key: 'A', before: { absent: false, value: { sku: 'A', title: 'old' } }, after: judgeTemplate(RULE) }],
         judge: RULE,
       }).id;
-      const start = (id: string, body: Record<string, unknown>): Promise<Response> =>
-        jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: JSON.stringify(body) });
+      // A judged start sends the model the page shows: read from the
+      // run's own page here, unless the test sends one (or `judgeModel: undefined`) itself.
+      const start = async (id: string, body: Record<string, unknown>): Promise<Response> => {
+        const sent = Object.hasOwn(body, 'judgeModel') ? body
+          : { ...body, judgeModel: ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['judgeModel'] };
+        return jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: JSON.stringify(sent) });
+      };
       afterEach(() => { vi.unstubAllEnvs(); });
 
       it('names the verdicts that differ from the rest of the run only where the preview can be approved', async () => {
@@ -17692,6 +17697,25 @@ describe('LynoxHTTPApi', () => {
         const ok = await start(id, { judgeRuleHash: shown['judgeRuleHash'], costCapUsd: 1.5 });
         expect(ok.status).toBe(200);
         expect(new TriggerStore(bulkDb).getDue().map((d) => [d.id, d.effect])).toEqual([[`bulk-preview-${id}`, 'bulk_judge']]);
+      });
+
+      it('starts a judge only with the model the page shows, keeps it, and names it beside the one now', async () => {
+        const id = judgedRun();
+        const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+        expect(shown['judgeServedAtStart']).toBeNull();
+        const hash = shown['judgeRuleHash'];
+        // No model sent: refused, nothing kept, the run still waits for its start.
+        expect((await start(id, { judgeRuleHash: hash, costCapUsd: 1, judgeModel: undefined })).status).toBe(400);
+        // Another model than the judge would call now (the page was opened before a change): refused as such.
+        const other = await start(id, { judgeRuleHash: hash, costCapUsd: 1, judgeModel: 'claude-opus-4-1' });
+        expect(other.status).toBe(409);
+        expect(await other.json()).toMatchObject({ code: 'judge_model_changed' });
+        expect(bulkLedger.judgeModelAtStart(id)).toBeNull();
+        expect(bulkLedger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.awaitingStart);
+        expect((await start(id, { judgeRuleHash: hash, costCapUsd: 1 })).status).toBe(200);
+        expect(bulkLedger.judgeModelAtStart(id)).toBe(shown['judgeModel']);
+        const after = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+        expect(after['judgeServedAtStart']).toEqual(shown['judgeServedBy']);
       });
 
       it('starts a run whose rule came from an artifact only while the artifact holds the planned text', async () => {
