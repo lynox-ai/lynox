@@ -16786,7 +16786,7 @@ export class LynoxHTTPApi {
     // endpoint a mandate chose: such a profile's reads are never the owner's choice.
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/api-profiles/:id/release', async (req, res, params, body) => {
       if (this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
-        errorResponse(res, 403, 'A connection is released for all runs only in the owner\'s browser session, not with a token.', 'session_only');
+        errorResponse(res, 403, 'Reading without asking is allowed only in the owner\'s browser session, not with a token.', 'session_only');
         return;
       }
       const store = engine.getApiStore();
@@ -16796,7 +16796,7 @@ export class LynoxHTTPApi {
       const profile = store.get(params['id']!);
       if (!profile) { errorResponse(res, 404, 'Profile not found'); return; }
       if (endpointFromMandate(profile)) {
-        errorResponse(res, 403, 'A connection a member set up is not released for all runs.', 'mandate_profile');
+        errorResponse(res, 403, 'Reading without asking is not allowed for a connection a member set up.', 'mandate_profile');
         return;
       }
       const host = profileReadHost(profile);
@@ -16807,7 +16807,7 @@ export class LynoxHTTPApi {
         ? (body as { expect: string }).expect : undefined;
       if (expected === undefined) { errorResponse(res, 400, '"expect" is required: the address shown for this connection.', 'expect_required'); return; }
       // In the form a read's target carries, as the page reads it from the address (`URL.hostname`).
-      if (normalizeHostName(expected) !== host) { errorResponse(res, 409, 'This connection now reads from another address. Reload the page and look at it again. Nothing was released.', 'host_changed'); return; }
+      if (normalizeHostName(expected) !== host) { errorResponse(res, 409, 'This connection now reads from a different address. Nothing was changed. Reload the page and check it again.', 'host_changed'); return; }
       if (profile.owner_clean_host !== host) {
         const saved = store.save({ ...profile, owner_clean_host: host }, undefined, { actor: OWNER_PRINCIPAL });
         if (!saved.ok) { errorResponse(res, 409, saved.reason, 'save_refused'); return; }
@@ -16822,7 +16822,7 @@ export class LynoxHTTPApi {
         }
       }
       jsonResponse(res, 200, { released: host });
-    }, ownerOnly('release a connection for all runs')));
+    }, ownerOnly('allow reading from a connection without asking')));
 
     // The connection form of a profile on a built-in provider: the one place the owner enters the
     // provider app's client id and secret. Both live under the names the preset's id derives

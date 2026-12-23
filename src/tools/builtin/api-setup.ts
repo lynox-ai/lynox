@@ -2943,7 +2943,10 @@ ${draftJson}
       const ackReadHost = profileReadHost(profile);
       const ackBound = !ackFromCleanBatch && ackReadHost !== null
         && nonVetted.some((u) => { try { return normalizeHostName(new URL(u).hostname) === ackReadHost; } catch { return false; } })
-        ? { host: ackReadHost, inChat: ackThread !== '' } : undefined;
+        // `inChat` only for the owner: a profile a mandate saves never counts for a read after outside
+        // content (`ApiStore.readKnownHosts` skips it), so in a mandate's session the question says
+        // that no chat reads without asking, as for an acceptance outside any conversation (U-824).
+        ? { host: ackReadHost, inChat: ackThread !== '' && isOwnerPrincipal(agent.principal) } : undefined;
       // What this save changes in the fields that decide where a credential goes and what it may
       // do. Any such change is asked about, on any host and for any kind of profile, and named in
       // the question: a consent to "save this profile" is not a consent to the scope a text in a

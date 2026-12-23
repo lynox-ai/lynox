@@ -3957,6 +3957,19 @@ export class ApiStore {
     return false;
   }
 
+  /**
+   * Whether the owner can allow reads from `host` without asking in the settings
+   * (`POST /api/api-profiles/:id/release`): some connection reads from it whose token endpoint no
+   * mandate chose and that no mandate wrote. The refusal in a run nobody watches names that button
+   * only then.
+   */
+  ownerMayAllowReads(host: string): boolean {
+    for (const profile of this.profiles.values()) {
+      if (profileReadHost(profile) === host && !endpointFromMandate(profile)) return true;
+    }
+    return false;
+  }
+
   getAcceptedEgressHosts(): Set<string> {
     const hosts = new Set<string>();
     for (const profile of this.profiles.values()) {

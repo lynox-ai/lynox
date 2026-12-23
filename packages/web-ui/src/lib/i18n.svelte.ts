@@ -1922,12 +1922,12 @@ const translations: Record<string, Record<Locale, string>> = {
 	'apis.delete_confirm_unnamed': { de: 'Diese API-Verbindung wirklich löschen?', en: 'Really delete this API connection?' },
 	'apis.delete_confirm_host': { de: 'Die API-Verbindung für {host} wirklich löschen?', en: 'Really delete the API connection for {host}?' },
 	'apis.delete_failed': { de: 'Löschen fehlgeschlagen.', en: 'Delete failed.' },
-	// The release for all runs (`POST /api/api-profiles/:id/release`): wording provisional until it is reviewed on the real page.
-	'apis.release_for_runs': { de: 'Für alle Läufe freigeben', en: 'Release for all runs' },
-	'apis.release_confirm': { de: 'Geplante Läufe und Chats lesen danach von {host}, ohne dich zu fragen, auch nachdem sie Inhalte von ausserhalb gelesen haben. Freigeben?', en: 'Scheduled runs and chats then read from {host} without asking you, even after they have read content from outside. Release?' },
-	'apis.released_for_runs': { de: 'Für alle Läufe freigegeben', en: 'Released for all runs' },
-	'apis.release_failed': { de: 'Freigabe fehlgeschlagen.', en: 'Release failed.' },
-	'apis.release_host_changed': { de: 'Diese Verbindung liest inzwischen von einer anderen Adresse. Lade die Seite neu und sieh sie dir noch einmal an. Nichts wurde freigegeben.', en: 'This connection now reads from another address. Reload the page and look at it again. Nothing was released.' },
+	// Reading without asking (`POST /api/api-profiles/:id/release`), U-824. Not "release": on this page that word is the vault key a member's connection may use.
+	'apis.release_for_runs': { de: 'Lesen ohne Rückfrage erlauben', en: 'Allow reading without asking' },
+	'apis.release_confirm': { de: 'Danach liest lynox in geplanten Läufen und in Chats von {host}, ohne dich zu fragen, auch nachdem es Inhalt von aussen gelesen hat. Erlauben?', en: 'After this, lynox reads from {host} in scheduled runs and in chats without asking you, even after it has read content from outside. Allow?' },
+	'apis.released_for_runs': { de: 'Liest ohne Rückfrage', en: 'Reads without asking' },
+	'apis.release_failed': { de: 'Erlauben hat nicht geklappt. Nichts wurde geändert. Versuch es noch einmal.', en: 'Allowing did not work. Nothing was changed. Try again.' },
+	'apis.release_host_changed': { de: 'Diese Verbindung liest inzwischen von einer anderen Adresse. Nichts wurde geändert. Lade die Seite neu und prüf sie noch einmal.', en: 'This connection now reads from a different address. Nothing was changed. Reload the page and check it again.' },
 	// owner text: the settings page's delete of a store connection, which lynox support erases for now.
 	'apis.delete_store_support': { de: 'Beim Entfernen einer Shop-Verbindung wird gelöscht, was lynox aus dem Shop hat, und das geht hier noch nicht. Es wurde nichts geändert. Um sie zu entfernen, bitte den lynox-Support, die Daten des Shops zu löschen.', en: 'Removing a store connection erases what lynox holds from that store, and that is not possible here yet. Nothing was changed. To remove it, ask lynox support to erase the store\'s data.' },
 	// owner text: the same on a self-hosted instance, which has no support to name.

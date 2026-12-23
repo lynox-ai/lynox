@@ -105,7 +105,7 @@ import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget
 import { workflowTargetsEnabled } from './workflow-grant.js';
 import {
   originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
-  writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
+  writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SavedConnection, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import type { CallTargetOrigin } from './call-connection.js';
 import { sanitizeToolPairs } from './tool-pair-sanitizer.js';
@@ -5697,12 +5697,16 @@ export class Agent implements IAgent {
   }
 
   /** Whether every refused host of a read belongs to a connection the owner saved that does not count
-   *  after foreign content (`ApiStore.savedButNotKnown`): the refusal then says so. */
-  private _savedButNotKnown(asRead: boolean, hosts: readonly string[]): boolean {
+   *  after foreign content (`ApiStore.savedButNotKnown`): the refusal then says so. It names the
+   *  settings button only in the owner's run and only when the owner can allow every such host there
+   *  (`ApiStore.ownerMayAllowReads`); a mandate cannot, and a connection a person with access set up
+   *  has no button. */
+  private _savedButNotKnown(asRead: boolean, hosts: readonly string[]): SavedConnection {
     if (!asRead || hosts.length === 0) return false;
     try {
       const store = this.toolContext?.apiStore;
-      return !!store && hosts.every((h) => store.savedButNotKnown(h, this._acceptanceThreadId()));
+      if (!store || !hosts.every((h) => store.savedButNotKnown(h, this._acceptanceThreadId()))) return false;
+      return isOwnerPrincipal(this.principal) && hosts.every((h) => store.ownerMayAllowReads(h)) ? 'allowable' : 'saved';
     } catch {
       return false;
     }
@@ -5721,7 +5725,9 @@ export class Agent implements IAgent {
   /** The conversation an acceptance bound to a chat counts in (`after_foreign_thread`): this one's,
    *  but never in an autonomous run. A scheduled run that continues after an answered question runs
    *  in the earlier run's thread, which the owner can open as a chat; an acceptance given there
-   *  counts in that chat, not in the run nobody watches. */
+   *  counts in that chat, not in the run nobody watches. A sub-agent started from the chat has no
+   *  thread of its own (only `originThreadId`), so it does not count that acceptance either: it asks
+   *  the person through the chat it came from, whose question it inherits. */
   private _acceptanceThreadId(): string | undefined {
     return this.autonomy === 'autonomous' ? undefined : this.currentThreadId;
   }

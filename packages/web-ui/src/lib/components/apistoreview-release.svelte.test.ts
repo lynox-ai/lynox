@@ -118,7 +118,7 @@ describe('releasing a saved connection for all runs', () => {
 		await open();
 		button()!.click();
 		await settle();
-		expect(target.textContent).toContain('Diese Verbindung liest inzwischen von einer anderen Adresse.');
+		expect(target.textContent).toContain('Diese Verbindung liest inzwischen von einer anderen Adresse. Nichts wurde geändert. Lade die Seite neu und prüf sie noch einmal.');
 		expect(releasedLabel()).toBeNull();
 	});
 });

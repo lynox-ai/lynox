@@ -33560,7 +33560,7 @@ describe('POST /api/api-profiles/:id/release: the owner releases a saved connect
     api.setPrincipalResolverForTesting(() => MANDATE);
     const res = await release(ownerSessionFetch, 'crm');
     expect(res.status).toBe(403);
-    expect(((await res.json()) as { error?: string }).error).toBe('Only the owner of this instance can release a connection for all runs.');
+    expect(((await res.json()) as { error?: string }).error).toBe('Only the owner of this instance can allow reading from a connection without asking.');
     expect(store.get('crm')?.owner_clean_host).toBeUndefined();
   });
 

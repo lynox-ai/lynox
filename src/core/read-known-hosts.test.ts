@@ -89,7 +89,7 @@ describe('api_setup stamps a save the owner made in a batch that began clean', (
   beforeEach(() => { lynoxDir = mkdtempSync(join(tmpdir(), 'lynox-read-known-')); });
   afterEach(() => { rmSync(lynoxDir, { recursive: true, force: true }); });
 
-  function agentFor(store: ApiStore, tainted: boolean, run: { writeAuthor?: string; sendOrigin?: unknown; currentThreadId?: string; dialogLanguage?: 'en' | 'de' } = { writeAuthor: 'owner' }, asked: string[] = []) {
+  function agentFor(store: ApiStore, tainted: boolean, run: { writeAuthor?: string; sendOrigin?: unknown; currentThreadId?: string; dialogLanguage?: 'en' | 'de'; principal?: unknown } = { writeAuthor: 'owner' }, asked: string[] = []) {
     return {
       principal: OWNER_PRINCIPAL,
       batchStartedTainted: () => tainted,
@@ -157,6 +157,19 @@ describe('api_setup stamps a save the owner made in a batch that began clean', (
       expect(clean.get('crm')?.custom_endpoint_ack?.accepted).toBe(true);
       expect(clean.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBeUndefined();
       expect(clean.readKnownHosts('thread-b').has('api.crm.example')).toBe(true);
+    });
+
+    // A profile a mandate saves never counts for a read after outside content, in its own chat
+    // either (`readKnownHosts` skips it), so its question never says it counts in this chat (U-824).
+    it(`in a mandate's chat the save question, in ${language}, says no chat reads without asking`, async () => {
+      const store = new ApiStore(); const asked: string[] = [];
+      const mandate = { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'TEST-MANDATE-1' };
+      await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(store, true, { writeAuthor: 'owner', currentThreadId: 'thread-a', dialogLanguage: language, principal: mandate }, asked));
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain(noChat);
+      expect(asked[0]).not.toContain(sentence.split('.')[0]);
+      expect(store.get('crm')?.created_by, 'positive control: the mandate wrote it').toMatch(/^mandate:/);
+      expect(store.readKnownHosts('thread-a').has('api.crm.example')).toBe(false);
     });
   }
 
@@ -299,6 +312,15 @@ describe('a GET after foreign content to a host the owner accepted in another co
     expect(tool.sent).toEqual(['https://api.crm.example/v1/items']);
   });
 
+  it('a sub-agent started from that conversation does not count it: it asks the person, through the chat it came from', async () => {
+    const tool = http(); const asked: string[] = [];
+    const child = agentWith(tool, store, asked, 'en');
+    child.originThreadId = 'thread-a';
+    await call(child, { url: 'https://api.crm.example/v1/items' });
+    expect(asked).toHaveLength(1);
+    expect(tool.sent).toEqual([]);
+  });
+
   it('is asked about in any other conversation, and in a run without one', async () => {
     for (const thread of ['thread-b', undefined]) {
       const tool = http(); const asked: string[] = [];
@@ -419,19 +441,52 @@ describe('a read after foreign content from a connection whose acceptance does n
   const unmarkedAck = { custom_endpoint_ack: { accepted: true as const, hosts: ['api.crm.example'], accepted_at: '2026-11-20T00:00:00Z' } };
   const store = new ApiStore();
   store.register(profile('crm', 'https://api.crm.example/v1', unmarkedAck));
-  // U-810: the exact sentence, for a run nobody watches.
-  const SAVED = 'Add that the connection to "api.crm.example" is saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for this connection it could not. Do not suggest a way to change this, and do not name one, not even asking in the chat or changing the schedule.';
+  // U-810 and U-824: the exact sentences, for a run nobody watches. The owner's run names the
+  // settings button; where the owner cannot allow the connection there, no way is named.
+  const SAVED_HEAD = 'Add that the connection to "api.crm.example" is saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for this connection it could not.';
+  const ALLOWABLE = `${SAVED_HEAD} Add that the owner can allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on this connection, and that later runs then read from it without asking. Suggest no other way.`;
+  const SAVED = `${SAVED_HEAD} Do not suggest a way to change this, and do not name one, not even asking in the chat or changing the schedule.`;
 
-  it('in a run nobody watches, the refusal says the connection is saved and names no way out', async () => {
+  it('in the owner\'s run nobody watches, the refusal says the connection is saved and names the settings button as the only way', async () => {
     const tool = http(); const asked: string[] = [];
     const agent = freshAgent(tool, store, asked, true);
     agent.restoreConversationTaint();
     const r = await call(agent, { url: 'https://api.crm.example/v1/items' });
     const text = String(r.content);
     expect(tool.sent).toEqual([]);
-    expect(text).toContain(SAVED);
+    expect(text).toContain(ALLOWABLE);
     expect(text, 'the way out of a host nobody chose is not offered').not.toContain('the owner can ask lynox in the chat');
     expect(text, 'the read verb, as for every read').toContain('Not read');
+  });
+
+  it('in a mandate\'s run nobody watches, the refusal names no way: a mandate cannot allow it', async () => {
+    const tool = http(); const asked: string[] = [];
+    const agent = new Agent({
+      name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en',
+      principal: { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'TEST-MANDATE-1' },
+      tools: [tool], ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => ['nothing named'] }),
+      conversationLatch: ConversationLatch.detached(),
+      toolContext: { ...createToolContext({}), apiStore: store },
+    } as ConstructorParameters<typeof Agent>[0]);
+    agent.restoreConversationTaint();
+    const text = String((await call(agent, { url: 'https://api.crm.example/v1/items' })).content);
+    expect(tool.sent).toEqual([]);
+    // A mandate's session has a refusal of its own, which sends the user to the owner.
+    expect(text).toContain('Only the owner can read this, from their own chat.');
+    expect(text).not.toContain('Allow reading without asking');
+    expect(text).not.toContain('is saved, but after content from outside');
+  });
+
+  it('for a connection whose token endpoint a person with access chose, the owner\'s run names no way: it has no button', async () => {
+    const adopted = new ApiStore();
+    adopted.register(profile('crm', 'https://api.crm.example/v1', { ...unmarkedAck, endpoint_from_mandate: true }));
+    expect(adopted.savedButNotKnown('api.crm.example'), 'positive control: it is the saved case').toBe(true);
+    const tool = http(); const asked: string[] = [];
+    const agent = freshAgent(tool, adopted, asked, true);
+    agent.restoreConversationTaint();
+    const text = String((await call(agent, { url: 'https://api.crm.example/v1/items' })).content);
+    expect(tool.sent).toEqual([]);
+    expect(text).toContain(SAVED);
   });
 
   it('CONTROL: for a host no connection holds, the refusal keeps the way out through the chat', async () => {
