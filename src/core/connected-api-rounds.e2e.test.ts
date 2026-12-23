@@ -12,9 +12,10 @@ import type { PromptText } from '../types/index.js';
  * An ordinary report reads a connected API over several rounds: the orders, then the customers.
  * The connection was accepted at its save, but that acceptance carries no mark this version can
  * check, so after the first answer (outside content) a later round is held: refused in a scheduled
- * run, which says the connection is saved, and asked about in a chat. Through a real engine, API store, task manager,
- * worker loop, session and `http_request` with its gates, under the `guarded` policy; the model
- * stream and the network below the pinned transport are stubbed, so nothing leaves the test.
+ * run and asked about in a chat. Through a real engine, API store, task manager, worker loop,
+ * session and `http_request` with its gates, under the `guarded` policy; the model stream and the
+ * network below the pinned transport are stubbed, so nothing leaves the test. These tests check
+ * that the round is held, not the refusal's wording; read-known-hosts.test.ts checks that.
  */
 
 vi.mock('@anthropic-ai/sdk', () => {
