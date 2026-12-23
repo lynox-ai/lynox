@@ -49,7 +49,7 @@ vi.mock('../core/roles.js', async (importOriginal) => {
 
 import { Agent } from '../core/agent.js';
 import { ConversationGrants } from '../core/conversation-grants.js';
-import { spawnInline, spawnViaAgent, spawnPipeline, resolveModel, buildSubAgentPromptCallbacks, stripHumanInTheLoopToolsWithout, buildReplayInstruction, replayCallMatches, REPLAY_CALL_MOVED_REFUSAL, REPLAY_NO_CALL_REFUSAL, INLINE_CORE_TOOLS, undeclaredInlineStepTier, createStepStreamHandler, newRunTaint, noteStepTaint, noteStepTaintLive, runTaintArmed, wrapWithGate, StepTimeout, DEFAULT_STEP_TIMEOUT_MS, type RunTaint, type SubAgentPromptHandles, type StepToolRecorder } from './runtime-adapter.js';
+import { spawnInline, spawnViaAgent, spawnPipeline, resolveModel, buildSubAgentPromptCallbacks, stripHumanInTheLoopToolsWithout, buildReplayInstruction, replayCallMatches, REPLAY_CALL_MOVED_REFUSAL, INLINE_CORE_TOOLS, undeclaredInlineStepTier, createStepStreamHandler, newRunTaint, noteStepTaint, noteStepTaintLive, runTaintArmed, wrapWithGate, StepTimeout, DEFAULT_STEP_TIMEOUT_MS, type RunTaint, type SubAgentPromptHandles, type StepToolRecorder } from './runtime-adapter.js';
 import { applyPluginToolGate } from '../core/session.js';
 import type { AgentDef } from '../types/orchestration.js';
 import type { StreamEvent } from '../types/index.js';
@@ -1553,15 +1553,33 @@ describe('spawnInline literal replay (captured steps)', () => {
       expect(agentConfig()['excludeTools']).not.toContain('web_search');
     });
 
-    it('holds a recording with no input to its one tool and refuses every call, saying the recording carries no call', async () => {
+    it('a recording with no input fails the step before an agent is built: there is no call to repeat', async () => {
       // The captured shape: a tool and its input, no declared tool list.
       const step: ManifestStep = { id: 'e', agent: 'e', runtime: 'inline', task: 'Fetch the orders', tool: 'http_request', input_template: {} };
-      await spawnInline(step, {}, mockConfig, requestTools);
-      expect(stepTools().map(t => t.definition.name)).toEqual(['http_request']);
-      const tool = stepTools()[0]!;
-      expect(tool.admitCall?.({})).toBe(REPLAY_NO_CALL_REFUSAL);
-      expect(tool.admitCall?.({ url: 'https://a.test/x' })).toBe(REPLAY_NO_CALL_REFUSAL);
-      expect(agentConfig()['excludeTools']).toContain('web_search');
+      const built = vi.mocked(Agent).mock.calls.length;
+      const r = await spawnInline(step, {}, mockConfig, requestTools);
+      expect(r).toMatchObject({ result: '', tokensIn: 0, tokensOut: 0, replayRefused: 'no-call' });
+      expect(vi.mocked(Agent).mock.calls.length).toBe(built);
+    });
+
+    it('the held tool reports what it answered: only refused is moved, any admitted call clears it', async () => {
+      const step: ManifestStep = { id: 'm', agent: 'm', runtime: 'inline', task: 'Fetch the orders', tool: 'http_request', input_template: { url: 'https://shop.example.test/orders' } };
+      const tries = (...inputs: unknown[]): void => {
+        mockSend.mockImplementationOnce(async () => {
+          const tool = stepTools().find(t => t.definition.name === 'http_request')!;
+          for (const input of inputs) tool.admitCall?.(input);
+          return 'model answer';
+        });
+      };
+      tries({ url: 'https://elsewhere.example.test/' });
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBe('moved');
+      tries({ url: 'https://elsewhere.example.test/' }, { url: 'https://shop.example.test/orders' });
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBeUndefined();
+      tries();
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBeUndefined();
+      // A spawn after a refused one starts from nothing.
+      tries({ url: 'https://shop.example.test/orders' });
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBeUndefined();
     });
   });
 

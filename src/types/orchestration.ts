@@ -180,6 +180,35 @@ export class StepReadRefusedError extends Error {
   }
 }
 
+/** What a replaying step's error says to the owner when every call it tried was not the recorded
+ *  one. The run view shows a step's error as written, so it speaks to the owner, not to the model
+ *  (the model reads `REPLAY_CALL_MOVED_REFUSAL`, runtime-adapter.ts). */
+export const REPLAY_CALL_MOVED_STEP_ERROR =
+  'Not run: this step repeats one recorded call, and the call it was about to make was a different one. '
+  + 'lynox did not send that call. To change this step, open Workflows and use Edit on this workflow.';
+
+/** {@link REPLAY_CALL_MOVED_STEP_ERROR} for a recording that holds no call. */
+export const REPLAY_NO_CALL_STEP_ERROR =
+  'Not run: this step repeats a recorded call, and the recording holds no call. '
+  + 'To change this step, open Workflows and use Edit on this workflow.';
+
+/** Why a replaying step did not make its one call: every call it tried was another one
+ *  (`moved`), or its recording holds no call (`no-call`). */
+export type ReplayRefusal = 'moved' | 'no-call';
+
+/**
+ * A replaying step that did not make its recorded call (`StepSpawnResult.replayRefused`): it would
+ * otherwise stand as done, with the model's answer as its result. Thrown by the runner after the
+ * step's cost is stamped, like {@link StepReportedFailureError}. The message is fixed, written for
+ * the owner; nothing of the call or the model's text is in it.
+ */
+export class StepReplayRefusedError extends Error {
+  constructor(public readonly stepId: string, public readonly refusal: ReplayRefusal) {
+    super(refusal === 'no-call' ? REPLAY_NO_CALL_STEP_ERROR : REPLAY_CALL_MOVED_STEP_ERROR);
+    this.name = 'StepReplayRefusedError';
+  }
+}
+
 /** Whether pages its steps were refused are all a run failed on, as far as it can tell: no step failed
  *  for another reason or reported a failure as well, nor did the run itself fail (its budget, say). It
  *  chooses the words of the report, never whether there is one: what went wrong inside a step can stand
