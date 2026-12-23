@@ -20,6 +20,11 @@ import type { NotificationRouter } from './notification-router.js';
  */
 
 const budget = vi.hoisted(() => ({ check: (): unknown => ({ allowed: true }) }));
+const egress = vi.hoisted(() => ({ reduced: false }));
+vi.mock('./error-egress.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./error-egress.js')>()),
+  isErrorTextReducedForProcess: () => egress.reduced,
+}));
 vi.mock('./session-budget.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./session-budget.js')>()),
   checkPersistentBudget: () => budget.check(),
@@ -38,12 +43,13 @@ afterEach(async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   vi.restoreAllMocks();
   budget.check = () => ({ allowed: true });
+  egress.reduced = false;
   _resetTenantInvariantForTests();
   for (const c of closers.splice(0).reverse()) c();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function boot(hooks: LynoxHooks[]): { loop: WorkerLoop; db: ReturnType<EngineDb['getDb']>; notify: ReturnType<typeof vi.fn> } {
+function boot(hooks: LynoxHooks[], schedule: { scheduleCron?: string } = { scheduleCron: '0 9 * * 1' }, due = DUE): { loop: WorkerLoop; db: ReturnType<EngineDb['getDb']>; notify: ReturnType<typeof vi.fn> } {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-gate-w-'));
   dirs.push(dir);
   const history = new RunHistory(join(dir, 'history.db'));
@@ -78,7 +84,7 @@ function boot(hooks: LynoxHooks[]): { loop: WorkerLoop; db: ReturnType<EngineDb[
   engineDb.getDb().prepare("INSERT INTO workflows (id, name, definition_json, created_by, created_at) VALUES ('wf', 'Report', ?, 'owner', '2026-01-01 00:00:00')")
     .run(JSON.stringify({ id: 'wf', name: 'Report', steps: [] }));
   history.insertTrigger({
-    id: 'p', title: 'Weekly report', source: 'cron', effect: 'run_workflow', pipelineId: 'wf', scheduleCron: '0 9 * * 1', nextRunAt: DUE,
+    id: 'p', title: 'Weekly report', source: 'cron', effect: 'run_workflow', pipelineId: 'wf', ...schedule, nextRunAt: due,
     confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner', createdBy: 'owner',
   });
   vi.spyOn(history, 'workflowStampState').mockReturnValue('holds');
@@ -89,6 +95,12 @@ function row(p: ReturnType<typeof boot>): { last_run_status: string | null; last
   return p.db.prepare('SELECT last_run_status, last_run_result FROM triggers WHERE id = ?').get('p') as never;
 }
 
+function nextRunAt(p: ReturnType<typeof boot>): string | null {
+  return (p.db.prepare('SELECT next_run_at FROM triggers WHERE id = ?').get('p') as { next_run_at: string | null }).next_run_at;
+}
+
+const hookThrows = (): LynoxHooks => ({ onBeforeRun: () => { throw new Error('the control plane is unreachable'); } });
+
 async function runOnce(p: ReturnType<typeof boot>): Promise<void> {
   vi.spyOn(process.stderr, 'write').mockReturnValue(true);
   await p.loop.tick();
@@ -97,7 +109,7 @@ async function runOnce(p: ReturnType<typeof boot>): Promise<void> {
 
 describe('a scheduled workflow the runner\'s gates refused before its first step', () => {
   it('a check before the start: recorded and told as a run that did not start, not as a failure', async () => {
-    const p = boot([{ onBeforeRun: () => { throw new Error('the control plane is unreachable'); } }]);
+    const p = boot([hookThrows()]);
     await runOnce(p);
     const en = WORKER_NOTICES.en;
     const said = `${en.hookBlocked(false)} ${en.notRunSkipped}`;
@@ -115,6 +127,51 @@ describe('a scheduled workflow the runner\'s gates refused before its first step
     expect(row(p).last_run_result?.startsWith(en.capReached('daily', '$5.00', '$5.12'))).toBe(true);
     expect(row(p).last_run_result?.endsWith(en.notRunSkipped)).toBe(true);
     expect(p.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('a one-shot a check before the start refused is due again later, and says when', async () => {
+    const p = boot([hookThrows()], {});
+    const before = Date.now();
+    await runOnce(p);
+    const en = WORKER_NOTICES.en;
+    expect(row(p).last_run_status).toBe('not_run');
+    expect(row(p).last_run_result?.startsWith(`${en.hookBlocked(false)} ${en.notRunRetryAt('').slice(0, -1)}`)).toBe(true);
+    expect(Date.parse(nextRunAt(p) ?? '')).toBeGreaterThan(before);
+  });
+
+  it('a one-shot the daily budget refused is due again when the day starts anew', async () => {
+    const p = boot([], {});
+    budget.check = () => ({ allowed: false, todayCostUSD: 5.12, monthCostUSD: 9, dailyLimitUSD: 5, monthlyLimitUSD: null, cap: 'daily', reason: 'Daily budget exceeded.' });
+    const before = Date.now();
+    await runOnce(p);
+    expect(row(p).last_run_status).toBe('not_run');
+    const next = Date.parse(nextRunAt(p) ?? '');
+    expect(next).toBeGreaterThan(before);
+    expect(next - before).toBeLessThanOrEqual(26 * 60 * 60_000);
+  });
+
+  it('a run started by hand that a check before the start refused keeps its schedule, and says so', async () => {
+    const p = boot([hookThrows()], undefined, '2099-01-05T09:00:00.000Z');
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    expect((await p.loop.runTriggerNow('p')).ok).toBe(true);
+    await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+    const en = WORKER_NOTICES.en;
+    expect(row(p)).toEqual({ last_run_status: 'not_run', last_run_result: `${en.hookBlocked(false)} ${en.notRunByHand}` });
+  });
+
+  it.each([
+    [false, 'the control plane is unreachable'],
+    [true, 'stopped by hook'],
+  ])('logs the check\'s own words only where error text is not reduced (reduced: %s)', async (reduced, said) => {
+    egress.reduced = reduced;
+    const p = boot([hookThrows()]);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await p.loop.tick();
+    await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+    const lines = stderr.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('Did not run'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(said);
+    if (reduced) expect(lines[0]).not.toContain('control plane');
   });
 
   it('control: a refusal of the runner that is not one of its gates stays a failure', async () => {

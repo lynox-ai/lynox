@@ -960,6 +960,8 @@ describe('the webhook drain', () => {
   it.each([
     ['the daily budget', { kind: 'cap', ref: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } }, EVENT_CAP_NOT_STARTED, 'cap'],
     ['a check before the start', { kind: 'hook' }, EVENT_HOOK_NOT_STARTED, 'hook'],
+    // Spend that cannot be checked is no budget used up: the event says the check, not a new period.
+    ['a budget whose spend cannot be checked', { kind: 'cap', ref: { cap: 'unknown' } }, EVENT_HOOK_NOT_STARTED, 'unknown'],
   ] as const)('records an event whose workflow %s did not let start as not started, and tells every such event', async (_what, notStarted, reason, kind) => {
     runner.run.mockResolvedValue({ ok: false, error: 'Run blocked: the control plane is unreachable', notStarted } as never);
     const t = sharedTrigger();
@@ -978,7 +980,7 @@ describe('the webhook drain', () => {
     const trigger = tm.getTrigger(t)!;
     expect(trigger.last_run_status).toBe('not_run');
     expect(trigger.last_run_result?.endsWith(` ${en.notRunEventNotAgain}`)).toBe(true);
-    expect(trigger.last_run_result?.startsWith(kind === 'cap' ? en.capReached('daily', '$5.00', '$5.12') : en.hookBlocked(false))).toBe(true);
+    expect(trigger.last_run_result?.startsWith(kind === 'cap' ? en.capReached('daily', '$5.00', '$5.12') : kind === 'unknown' ? en.capUnverifiable : en.hookBlocked(false))).toBe(true);
     expect(notRunPushes()).toBe(0);
     expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([
       en.eventsNotRun(1, reason),

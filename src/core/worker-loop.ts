@@ -884,7 +884,7 @@ export class WorkerLoop {
    * after a restart it is told once more.
    */
   readonly #notRunTold = new Map<string, string>();
-  /** Per trigger, when a run that did not start was last said in the log (`#logDidNotRun`): an agent run stopped before the model, or a workflow run the hold refused. */
+  /** Per trigger, when a run that did not start was last said in the log (`#logDidNotRun`): an agent run stopped before the model, or a workflow run the runner's gates refused before its first step. */
   readonly #blockedSaidAt = new Map<string, number>();
   /**
    * Per trigger, since when only other runs in flight have held it back at admission, and when
@@ -1163,8 +1163,8 @@ export class WorkerLoop {
    * A run that never started, recorded `not_run` and told to the owner: the spending cap refused
    * it at admission (`at: 'admission'`), or the cap or a check before the run (`'hook'`) stopped
    * it inside `Session.run` before the model was called, or the content check refused its task
-   * there, or nothing of the AI budget was free for a workflow's run at the runner's admission
-   * (`at: 'run'`).
+   * there, or the runner refused a workflow's run before its first step: nothing of the AI budget
+   * free (the hold), the daily or monthly budget used up, or a check before the start (`at: 'run'`).
    *
    * Told at most once per trigger, cause and period — the cap's day or month, else the day —
    * because the admission refuses again at every tick. The admission's refusal is recorded only
@@ -1172,7 +1172,7 @@ export class WorkerLoop {
    * each time, since the run was started and its schedule moves on (`recordTaskRun`).
    *
    * A one-shot agent run stopped inside its run does not come here: `executeStandard` records it
-   * as a success that ends it ({@link #isOneShot}). A one-shot workflow the hold refused does, and
+   * as a success that ends it ({@link #isOneShot}). A one-shot workflow the runner refused does, and
    * is due again when the cap opens, or after {@link NOT_RUN_RETRY_MS}. A run started by hand
    * keeps its schedule as it was.
    *
@@ -4792,7 +4792,10 @@ export class WorkerLoop {
     if (!result.ok && result.notStarted !== undefined) {
       const notStarted = result.notStarted;
       const cause: NotRunCause = notStarted.kind === 'cap' ? { kind: 'cap', ref: notStarted.ref } : { kind: 'hook' };
-      endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: notStarted.kind === 'cap' ? EVENT_CAP_NOT_STARTED : EVENT_HOOK_NOT_STARTED, runId: result.runId });
+      // A budget whose spend could not be checked (`cap: 'unknown'`) was not used up: its event is
+      // told as the check before the start it is, not with the sentence about a new period.
+      const usedUp = notStarted.kind === 'cap' && notStarted.ref.cap !== 'unknown';
+      endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: usedUp ? EVENT_CAP_NOT_STARTED : EVENT_HOOK_NOT_STARTED, runId: result.runId });
       this.#logDidNotRun(task, isErrorTextReducedForProcess() || result.error === undefined ? `stopped by ${cause.kind}` : result.error);
       this.#recordNotRun(task, cause, 'run', runAs, false, task.source === 'webhook');
       return;
