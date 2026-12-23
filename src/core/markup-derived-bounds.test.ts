@@ -1,4 +1,22 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+/** Each text hashed as UTF-16 code units: how bulk-html.ts holds a long shortcode name. */
+const hashedNames = vi.hoisted((): string[] => []);
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  return {
+    ...actual,
+    createHash: (...args: Parameters<typeof actual.createHash>) => {
+      const hash = actual.createHash(...args);
+      const update = hash.update.bind(hash);
+      hash.update = ((data: string, encoding?: BufferEncoding) => {
+        if (encoding === 'utf16le' && typeof data === 'string') hashedNames.push(data);
+        return encoding === undefined ? update(data) : update(data, encoding);
+      }) as typeof hash.update;
+      return hash;
+    },
+  };
+});
 import { CANONICAL_MAX_BYTES, LINK_HOST_MAX, canonicalBeforeWithinBounds, canonicalWithinBounds, checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup } from './bulk-html.js';
 import { translatedBodyPasses, translatedBodyRefusal } from './bulk-translation-checks.js';
 import { MARKUP_MAX_BYTES, MARKUP_MAX_TAGS, canonicalHtml, withinReadingBounds } from './html-tree.js';
@@ -101,7 +119,7 @@ describe("a text field's before-image, read for the domains it links to", () => 
     expect(links('<div>', NEW)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
   });
 
-  it('names the domain as new, not as unread, where a before-image within the bounds holds for nothing', () => {
+  it('names the domain as new, not as unread, where a before-image holds for nothing, within the bounds or past them', () => {
     const select = `<select><option>x</option></select>${LINK}`;
     expect(withinReadingBounds(select)).toBe(true);
     expect(links(select, NEW)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
@@ -137,6 +155,18 @@ describe("a text field's before-image, read for the domains it links to", () => 
     const long = 'n'.repeat(100);
     expect(links(tag(long), tag(long))).toEqual({ ok: true });
     expect(links(tag(long), tag(`${long}m`))).toMatchObject({ ok: false, reason: 'new_link_domain' });
+  });
+
+  it('holds a shortcode name over 64 code units as a hash, and one of 64 as written', () => {
+    const tag = (name: string) => `[${name} url="partner.example/a"]`;
+    const hashed = (name: string): number => {
+      hashedNames.length = 0;
+      expect(links(tag(name), tag(name))).toEqual({ ok: true });
+      return hashedNames.filter((n) => n === name).length;
+    };
+    expect(hashed('n'.repeat(65))).toBeGreaterThan(0);
+    // CONTROL: a name at the bound is not hashed.
+    expect(hashed('n'.repeat(64))).toBe(0);
   });
 
   it('keeps the places of two long names apart that differ in half a character', () => {
