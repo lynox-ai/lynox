@@ -5720,9 +5720,9 @@ export class Agent implements IAgent {
 
   /** Whether a page read under `guarded` names a host the owner typed (`typedHostNamesRead`): the
    *  texts then do not say the owner did not name it. */
-  private _guardedNamed(noun: TargetNoun, saving: boolean, foreign: ReadonlyArray<{ target: SendTarget }>): boolean {
+  private _guardedNamed(noun: TargetNoun, saving: boolean, unnamed: ReadonlyArray<{ target: SendTarget }>): boolean {
     if (noun !== 'page' || saving || this._typedHostNamesRead()) return false;
-    return foreign.some((v) => v.target.kind === 'host' && this.ownerKnown?.known(v.target) === 'known');
+    return unnamed.some((v) => v.target.kind === 'host' && this.ownerKnown?.known(v.target) === 'known');
   }
 
   /** The chat the read question's host button binds to (`ReadHostYes`): the owner's own chat
