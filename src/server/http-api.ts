@@ -16783,7 +16783,7 @@ export class LynoxHTTPApi {
     // schedule is confirmed: a token, the owner's included, could be used by a run that has just
     // read outside content. A write with the session cookie from another site never reaches this
     // handler (`_refusedAsAmbientCrossSite`). Never for a profile a mandate wrote or whose token
-    // endpoint a mandate chose: such a profile's reads are never the owner's choice.
+    // endpoint a mandate chose: `readKnownHosts` counts no stamp on such a profile.
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/api-profiles/:id/release', async (req, res, params, body) => {
       if (this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
         errorResponse(res, 403, 'Reading without asking is allowed only in the owner\'s browser session, not with a token.', 'session_only');
@@ -16806,20 +16806,33 @@ export class LynoxHTTPApi {
       const expected = body !== null && typeof body === 'object' && typeof (body as { expect?: unknown }).expect === 'string'
         ? (body as { expect: string }).expect : undefined;
       if (expected === undefined) { errorResponse(res, 400, '"expect" is required: the address shown for this connection.', 'expect_required'); return; }
-      // In the form a read's target carries, as the page reads it from the address (`URL.hostname`).
-      if (normalizeHostName(expected) !== host) { errorResponse(res, 409, 'This connection now reads from a different address. Nothing was changed. Reload the page and check it again.', 'host_changed'); return; }
+      // In the form a read's target carries (`normalizeHostTarget`), as the page reads it from the
+      // address (`URL.hostname`): an IPv6 literal in brackets, lower case; any other host as a name.
+      const trimmed = expected.trim();
+      const expectedHost = trimmed.startsWith('[') ? trimmed.toLowerCase() : normalizeHostName(trimmed);
+      if (expectedHost !== host) { errorResponse(res, 409, 'This connection now reads from a different address. Nothing was changed. Reload the page and check it again.', 'host_changed'); return; }
       if (profile.owner_clean_host !== host) {
-        const saved = store.save({ ...profile, owner_clean_host: host }, undefined, { actor: OWNER_PRINCIPAL });
-        if (!saved.ok) { errorResponse(res, 409, saved.reason, 'save_refused'); return; }
         // The instance trail records no other change the owner makes to a connection; this one
-        // decides what scheduled runs read, so it is recorded.
+        // decides what scheduled runs read, so it is recorded, with the address released, before
+        // anything changes. Without a trail nothing is released.
+        const log = engine.getAuditLog();
+        const target = `${profile.id} ${host}`;
+        const correlationId = newCorrelationId();
         try {
-          const log = engine.getAuditLog();
           if (log === null) throw new Error('no audit log');
-          log.record({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target: profile.id, phase: 'done', correlationId: newCorrelationId() });
+          log.record({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target, phase: 'attempt', correlationId });
         } catch (err: unknown) {
-          process.stderr.write(`[lynox] the release of a connection for all runs could not be recorded: ${processErrorText(err)}\n`);
+          process.stderr.write(`[lynox] the release of a connection for all runs could not be recorded, so it was refused: ${processErrorText(err)}\n`);
+          errorResponse(res, 503, 'Not allowed: the change could not be recorded. Nothing was changed.', 'trail_unavailable');
+          return;
         }
+        const saved = store.save({ ...profile, owner_clean_host: host }, undefined, { actor: OWNER_PRINCIPAL });
+        try {
+          log.record({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target, phase: saved.ok ? 'done' : 'failed', correlationId });
+        } catch (err: unknown) {
+          process.stderr.write(`[lynox] the outcome of a release of a connection for all runs could not be recorded: ${processErrorText(err)}\n`);
+        }
+        if (!saved.ok) { errorResponse(res, 409, saved.reason, 'save_refused'); return; }
       }
       jsonResponse(res, 200, { released: host });
     }, ownerOnly('allow reading from a connection without asking')));

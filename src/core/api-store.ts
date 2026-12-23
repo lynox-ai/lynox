@@ -3921,14 +3921,16 @@ export class ApiStore {
    * from the owner's clean batch carries the clean stamp instead, and one from before the mark
    * existed cannot show which kind of batch it came from (measured: those that could be traced were
    * almost all given after foreign content). Saving the connection again records it anew. A profile
-   * a mandate wrote never counts, nor does a listed sub-processor host on its own. For
+   * a mandate wrote never counts, nor one whose token endpoint a mandate chose
+   * ({@link endpointFromMandate}) until the owner sets one of their own, nor does a listed
+   * sub-processor host on its own. For
    * reads only: a send's targets never consult this.
    */
   readKnownHosts(thread?: string): Set<string> {
     const hosts = new Set<string>();
     for (const profile of this.profiles.values()) {
       const host = profileReadHost(profile);
-      if (host === null || isMandateAuthored(profile)) continue;
+      if (host === null || endpointFromMandate(profile)) continue;
       const ack = profile.custom_endpoint_ack;
       const boundTo = ack?.after_foreign_thread;
       const ackHere = typeof boundTo === 'string' && boundTo !== '' && boundTo === thread;

@@ -236,13 +236,17 @@
 	// connection a person with access set up. The host shown is sent along, so the engine releases
 	// the address the owner saw.
 	function releasable(p: ApiProfile): boolean {
-		return isOwnerSession() && !setUpByMember(p) && p.endpoint_from_mandate !== true && hostOf(p.base_url) !== '';
+		return isOwnerSession() && !setUpByMember(p) && p.endpoint_from_mandate !== true && releaseHost(p) !== '';
+	}
+	// The host as the engine stamps it: without a dot at the end.
+	function releaseHost(p: ApiProfile): string {
+		return hostOf(p.base_url).replace(/\.+$/, '');
 	}
 	function released(p: ApiProfile): boolean {
-		return hostOf(p.base_url) !== '' && p.owner_clean_host === hostOf(p.base_url);
+		return releaseHost(p) !== '' && p.owner_clean_host === releaseHost(p);
 	}
 	async function releaseForRuns(profile: ApiProfile): Promise<void> {
-		const host = hostOf(profile.base_url);
+		const host = releaseHost(profile);
 		if (host === '' || !confirm(tf('apis.release_confirm', { host }))) return;
 		releasing = profile.id;
 		error = '';
@@ -252,7 +256,7 @@
 			});
 			if (!res.ok) {
 				const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
-				error = t(body?.code === 'host_changed' ? 'apis.release_host_changed' : body?.code === 'engine_less' ? 'apis.delete_engine_less' : 'apis.release_failed');
+				error = t(body?.code === 'host_changed' ? 'apis.release_host_changed' : 'apis.release_failed');
 			} else {
 				profiles = profiles.map((p) => p.id === profile.id ? { ...p, owner_clean_host: host } : p);
 			}

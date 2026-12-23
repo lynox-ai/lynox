@@ -107,13 +107,41 @@ describe('releasing a saved connection for all runs', () => {
 	])('no button when %s', async (_what, extra) => {
 		serve({ ...PROFILE, ...extra });
 		await open();
+		expect(target.textContent).toContain(`https://${HOST}`);
 		expect(button()).toBeNull();
 	});
 
 	it('no button for a person with access', async () => {
 		serve(PROFILE, 'mandate');
 		await open();
+		expect(target.textContent).toContain(`https://${HOST}`);
 		expect(button()).toBeNull();
+	});
+
+	it('an address with a dot at the end is released and shown as released in the form the engine stamps', async () => {
+		serve({ ...PROFILE, base_url: `https://${HOST}./v1` });
+		await open();
+		button()!.click();
+		await settle();
+		expect(posts).toEqual([{ path: expect.stringMatching(/\/api-profiles\/bexio\/release$/), body: { expect: HOST } }]);
+		expect(releasedLabel()).not.toBeNull();
+	});
+
+	it('after a reload, a connection whose address ends in a dot shows the release the engine stamped', async () => {
+		serve({ ...PROFILE, base_url: `https://${HOST}./v1`, owner_clean_host: HOST });
+		await open();
+		expect(button()).toBeNull();
+		expect(releasedLabel()).not.toBeNull();
+	});
+
+	it('any other refusal says allowing did not work, never a text about deleting', async () => {
+		serve(PROFILE, 'owner', 409, { code: 'engine_less' });
+		await open();
+		button()!.click();
+		await settle();
+		expect(target.textContent).toContain('Erlauben hat nicht geklappt. Nichts wurde geändert. Versuch es noch einmal.');
+		expect(target.textContent).not.toContain('löschen');
+		expect(releasedLabel()).toBeNull();
 	});
 
 	it('when the address changed since the page was read, it says so and shows no release', async () => {

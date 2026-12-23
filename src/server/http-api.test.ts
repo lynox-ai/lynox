@@ -33524,7 +33524,44 @@ describe('POST /api/api-profiles/:id/release: the owner releases a saved connect
     // A run nobody watches asks without a thread; a chat asks with its own.
     expect(store.readKnownHosts().has(HOST)).toBe(true);
     expect(store.readKnownHosts('thread-a').has(HOST)).toBe(true);
-    expect(rows).toEqual([expect.objectContaining({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target: 'crm', phase: 'done' })]);
+    // Recorded with the address released before anything changes, then its outcome.
+    expect(rows).toEqual([
+      expect.objectContaining({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target: `crm ${HOST}`, phase: 'attempt' }),
+      expect.objectContaining({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target: `crm ${HOST}`, phase: 'done' }),
+    ]);
+    expect(rows[0]!['correlationId']).toBe(rows[1]!['correlationId']);
+  });
+
+  it.each([
+    ['there is no audit log', () => null],
+    ['the audit log refuses the row', () => ({ record: (): void => { throw new Error('disk full'); } })],
+  ])('when %s it releases nothing (503)', async (_what, log) => {
+    const { store } = await harness(base('crm'));
+    const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+    engineRef['getAuditLog'] = log;
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const res = await release(ownerSessionFetch, 'crm');
+    stderr.mockRestore();
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { code?: string }).code).toBe('trail_unavailable');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(store.readKnownHosts().has(HOST)).toBe(false);
+  });
+
+  it('for an address in brackets (IPv6) it releases the host as a read targets it', async () => {
+    const v6 = '[2001:db8::1]';
+    const { store } = await harness(base('crm', { base_url: `https://${v6}/v1`, custom_endpoint_ack: { accepted: true, hosts: [v6], accepted_at: '2026-12-01T00:00:00Z' } }));
+    const res = await release(ownerSessionFetch, 'crm', { expect: '[2001:DB8::1]' });
+    expect(res.status).toBe(200);
+    expect(store.get('crm')?.owner_clean_host).toBe(v6);
+    expect(store.readKnownHosts().has(v6)).toBe(true);
+  });
+
+  it('an address shown with a dot at the end is the same host', async () => {
+    const { store } = await harness(base('crm', { base_url: `https://${HOST}./v1` }));
+    const res = await release(ownerSessionFetch, 'crm', { expect: `${HOST}.` });
+    expect(res.status).toBe(200);
+    expect(store.get('crm')?.owner_clean_host).toBe(HOST);
   });
 
   it('released already, it answers the same and records nothing new', async () => {

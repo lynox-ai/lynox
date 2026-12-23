@@ -58,6 +58,19 @@ describe('ApiStore.readKnownHosts', () => {
     expect([...store.readKnownHosts('thread-a')].sort()).toEqual(['api.clean.example']);
   });
 
+  it('counts no stamp nor chat acceptance on a connection whose token endpoint a person with access chose, until the owner sets their own', () => {
+    const marked = { owner_clean_host: 'api.adopted.example', custom_endpoint_ack: { accepted: true as const, hosts: ['api.adopted.example'], accepted_at: '2026-12-19T00:00:00Z', after_foreign_thread: 'thread-a' } };
+    const adopted = new ApiStore();
+    adopted.register(profile('adopted', 'https://api.adopted.example/v1', { ...marked, endpoint_from_mandate: true }));
+    expect(adopted.readKnownHosts().has('api.adopted.example')).toBe(false);
+    expect(adopted.readKnownHosts('thread-a').has('api.adopted.example')).toBe(false);
+    // Control: the same profile without the mark counts.
+    const own = new ApiStore();
+    own.register(profile('adopted', 'https://api.adopted.example/v1', marked));
+    expect(own.readKnownHosts().has('api.adopted.example')).toBe(true);
+    expect(own.readKnownHosts('thread-a').has('api.adopted.example')).toBe(true);
+  });
+
   it('counts an acceptance given after foreign content only in the conversation it was given in, and one from before that mark nowhere', () => {
     const ack = (extra: object) => ({ custom_endpoint_ack: { accepted: true as const, hosts: ['api.bound.example'], accepted_at: '2026-12-19T00:00:00Z', ...extra } });
     const bound = new ApiStore();
