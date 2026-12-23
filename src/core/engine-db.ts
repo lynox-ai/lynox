@@ -2207,9 +2207,9 @@ const MIGRATIONS: string[] = [
      WHERE connection_kind = 'api' AND cause = 'owner_delete' AND kind IN ('erasure', 'closing')
        AND connection_id NOT IN (SELECT id FROM connections WHERE kind = 'api')
      GROUP BY connection_id;`,
-  // v110: the model a judged run's start was shown and judges with (`judge_model`, bulk-ledger.ts):
-  // the judge halts as `judgeModelChanged` instead of calling another one. A model id, no secret,
-  // plain like `judge_started_at`. NULL where no judge was started yet. A run still judging from
+  // v110: the judge a judged run's start was shown and judges with (`judge_model`, bulk-ledger.ts):
+  // `<provider>:<model id>`; the judge halts as `judgeModelChanged` instead of calling another
+  // one. No secret, plain like `judge_started_at`. NULL where no judge was started yet. A run still judging from
   // before gets '' — no model — so it halts at its next judge call, and the owner's next start
   // sets it: which model it was shown is not known.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (110);

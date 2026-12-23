@@ -37,6 +37,8 @@ export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
 	'bulk.invalid.before_has_shop_markup', 'bulk.invalid.before_has_shop_markup_undated',
 	// Bulk runs on again after the lynox team turned them off: a mandate reads only that, the owner goes on.
 	'bulk.halt.bulkRunsOff_before', 'bulk.halt.atomicOff_step', 'bulk.halt.atomicOff_step_undo',
+	// Only the owner starts the judge again, with the model now: a mandate reads that the owner can.
+	'bulk.halt.judgeModelChanged', 'bulk.halt.judgeModelChanged_unknown',
 ]);
 
 /** `i18n` as a mandate's session reads it: the keys above in their `_mandate` form, a key's

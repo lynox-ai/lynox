@@ -1369,7 +1369,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', costCapUsd: 5, startDomains: ['mein-shop.ch', 'b.example'] }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5, startDomains: ['mein-shop.ch', 'b.example'] }]);
 	});
 
 	it('sends no list when the field is left empty', async () => {
@@ -1378,7 +1378,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 	});
 
 	it('holds the start while a line does not read as a domain', async () => {
@@ -1407,8 +1407,8 @@ describe('the allowed link domains of a judged list run', () => {
 		supersede().click();
 		await settle();
 		expect(resumes()).toEqual([
-			{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', costCapUsd: 5, startDomains: ['mein-shop.ch'] },
-			{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', costCapUsd: 5, startDomains: ['mein-shop.ch'], supersedes: 'r0' },
+			{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5, startDomains: ['mein-shop.ch'] },
+			{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5, startDomains: ['mein-shop.ch'], supersedes: 'r0' },
 		]);
 	});
 
@@ -1513,7 +1513,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 		expect(target.textContent).toContain(t('bulk.start.judge_model_changed'));
 		expect(target.textContent).not.toContain('engine English');
 	});
@@ -1558,7 +1558,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 		expect(resumeUrls()).toEqual([expect.stringContaining('/bulk/runs/r2/resume')]);
 	});
 
@@ -1607,7 +1607,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 		expect(resumeUrls()).toEqual([expect.stringContaining('/bulk/runs/r1/resume')]);
 	});
 
@@ -1804,7 +1804,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 		expect(resumeUrls()).toEqual([expect.stringContaining('/bulk/runs/r1/resume')]);
 	});
 
@@ -1827,7 +1827,7 @@ describe('the allowed link domains of a judged list run', () => {
 			.toBe(tf('bulk.start_domains.shown', { list: 'mein-shop.ch', store: 'demo.myshopify.com' }));
 		buttonByText(t('bulk.restart.judge'))!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5' }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic' }]);
 	});
 
 	it('shows the fixed list at a restart over the spend limit and sends none with the higher limit', async () => {
@@ -1839,7 +1839,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		buttonByText(t('bulk.restart.judge'))!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 	});
 
 	it('shows the list in the approval of a judged list run, and none on a run without a list', async () => {

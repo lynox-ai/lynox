@@ -1129,8 +1129,9 @@ export interface BulkJudgeRun {
   listForm: BulkListSourceForm | null;
   /** The link domains the owner gave at the start (`startDomainsOf`). */
   startDomains: string[];
-  /** The model the owner's latest start was shown and the judge may call, '' for a run started
-   *  before it was kept, null where no start bound one: the judge halts on any other. */
+  /** The judge the owner's latest start was shown and may be called, provider and model
+   *  (`judgeBindingOf`), '' for a run started before it was kept, null where no start bound one:
+   *  the judge halts on any other. */
   judgeModel: string | null;
 }
 
@@ -1298,7 +1299,8 @@ interface RunRow {
   list_last_id: number;
   cost_usd: number; cost_cap_usd: number | null;
   judge_rule: string | null; judge_rule_hash: string | null; judge_started_at: string | null;
-  /** The model the owner's latest judged start was shown (v110); '' for a run started before it. */
+  /** The judge the owner's latest judged start was shown, `<provider>:<model>` (v110); '' for a
+   *  run started before it. */
   judge_model: string | null;
   start_domains: string | null; planner_grants: string | null; planner_untrusted: number | null; planning_thread_id: string | null;
   /** When the run's contents were emptied (v91); NULL: never. */
@@ -5699,9 +5701,9 @@ export class BulkLedger {
      *  begins it is the one the owner approves the text with, and from then on the run judges by
      *  the stored text alone, a resume after a halt included. */
     ruleSourceChanged?: ((rule: JudgeRule) => JudgeRuleSourceRefusal | null) | undefined;
-    /** The model the owner was shown for the judge, checked by the route against the one the judge
-     *  would call now: a start that begins or resumes judging keeps it, and the judge halts as
-     *  `judgeModelChanged` rather than call another. */
+    /** The judge the owner was shown, provider and model (`judgeBindingOf`), checked by the route
+     *  against the one the judge would call now: a start that begins or resumes judging keeps it,
+     *  and the judge halts as `judgeModelChanged` rather than call another. */
     judgeModel?: string | undefined;
   } = {}):
     { ok: true; status: BulkRunStatus; triggerId: string }
@@ -5857,8 +5859,8 @@ export class BulkLedger {
     return { ...this.judgeRuleOf(r), hash: r.judge_rule_hash };
   }
 
-  /** The model the owner's latest judged start was shown, or null where none was kept: a run never
-   *  started, one started before it was kept (''), or one without a judge. Owner-facing only. */
+  /** The judge the owner's latest judged start was shown, as kept (`judgeBindingOf`), or null where
+   *  none was kept: a run never started, one started before it was kept (''), or one without a judge. */
   judgeModelAtStart(runId: string): string | null {
     const m = this.runRow(runId)?.judge_model ?? null;
     return m === null || m === '' ? null : m;

@@ -791,10 +791,10 @@
 			} else if (kind === 'judge') {
 				const cap = bulkCostCap(capInput);
 				if (cap === null) return t('bulk.start.cap_invalid');
-				if (!run.judgeRuleHash || !run.judgeModel) return loadFailedText();
+				if (!run.judgeRuleHash || !run.judgeModel || !run.judgeServedBy) return loadFailedText();
 				body = {
-					// The model the page shows: the engine starts only while the judge would call it (U-826).
-					judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, costCapUsd: cap,
+					// The judge the page shows: the engine starts only while it would call that one (U-826).
+					judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, judgeProvider: run.judgeServedBy.provider, costCapUsd: cap,
 					// Sent only when the owner gave some: without a list the run has none, as before.
 					...(bulkTakesStartDomains(run) && startDomains.length > 0 ? { startDomains } : {}),
 					...(supersedes !== undefined ? { supersedes } : {}),
@@ -841,8 +841,8 @@
 				if (!run.listStartChecksum) return loadFailedText();
 				body = { listChecksum: run.listStartChecksum };
 			} else if (kind === 'judge' || kind === 'judge_cap') {
-				if (!run.judgeRuleHash || !run.judgeModel) return loadFailedText();
-				body = { judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, ...(supersedes !== undefined ? { supersedes } : {}) };
+				if (!run.judgeRuleHash || !run.judgeModel || !run.judgeServedBy) return loadFailedText();
+				body = { judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, judgeProvider: run.judgeServedBy.provider, ...(supersedes !== undefined ? { supersedes } : {}) };
 				if (kind === 'judge_cap') {
 					const cap = bulkRestartCap(capInput, run.costCapUsd);
 					if (cap === null) return tf('bulk.restart.cap_low', { cap: bulkUsd(run.costCapUsd ?? 0) });
@@ -1928,7 +1928,7 @@
 					{:else if restartKind === 'judge_own_key'}
 						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">{t('bulk.start.judge_own_key')}</p>
 					{:else if restartKind === 'no_judge'}
-						{#if run.haltKey !== 'judgeModel' && run.haltKey !== 'judgeProvider'}
+						{#if run.haltKey !== 'judgeModel' && run.haltKey !== 'judgeProvider' && run.haltKey !== 'judgeModelChanged'}
 							<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">{t('bulk.start.no_judge_model')}</p>
 						{/if}
 					{:else}

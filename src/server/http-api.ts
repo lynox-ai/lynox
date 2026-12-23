@@ -12562,14 +12562,15 @@ export class LynoxHTTPApi {
       // the model changed since names both (U-826).
       let judgeServedAtStart: { provider: string; label: string } | null = null;
       if (status.judge !== null) {
-        const { judgeModelId, JUDGE_MODELS } = await import('../core/bulk-judge.js');
-        const servedBy = (id: string | null): { provider: string; label: string } | null => {
-          const axis = id === null ? undefined : Object.entries(JUDGE_MODELS).find(([, m]) => m === id)?.[0];
-          return axis !== undefined && id !== null ? { provider: axis, label: modelCapability(id)?.uiLabel ?? id } : null;
-        };
-        judgeModel = judgeModelId(engine.getUserConfig(), status.judge.tier, getActiveProvider());
-        judgeServedBy = servedBy(judgeModel);
-        judgeServedAtStart = servedBy(ledger.judgeModelAtStart(params['id']!));
+        const { judgeServedNow, judgeBindingParts } = await import('../core/bulk-judge.js');
+        // Named by the provider that serves the call, never looked up by the model id: Anthropic
+        // and Vertex judge on the same id. A kept model no longer a judge keeps its catalog name.
+        const servedBy = (served: { axis: string; modelId: string } | null): { provider: string; label: string } | null =>
+          served === null ? null : { provider: served.axis, label: modelCapability(served.modelId)?.uiLabel ?? served.modelId };
+        const now = judgeServedNow(engine.getUserConfig(), status.judge.tier, getActiveProvider());
+        judgeModel = now?.modelId ?? null;
+        judgeServedBy = servedBy(now);
+        judgeServedAtStart = servedBy(judgeBindingParts(ledger.judgeModelAtStart(params['id']!)));
       }
       // The checksum decrypts every target; it is only needed where it can be presented —
       // approving a preview or resuming an approved run.
@@ -13152,17 +13153,19 @@ export class LynoxHTTPApi {
           }
           if (ledger.listStartChecksum(params['id']!) === null) {
             const shown = fields['judgeModel'];
-            if (typeof shown !== 'string' || shown.length === 0) {
-              errorResponse(res, 400, 'Missing "judgeModel" — start the run with the model you were shown.');
+            const shownProvider = fields['judgeProvider'];
+            if (typeof shown !== 'string' || shown.length === 0 || typeof shownProvider !== 'string' || shownProvider.length === 0) {
+              errorResponse(res, 400, 'Missing "judgeModel" or "judgeProvider" — start the run with the model you were shown.');
               return;
             }
-            const { judgeModelId } = await import('../core/bulk-judge.js');
-            if (shown !== judgeModelId(engine.getUserConfig(), startJudge.tier, getActiveProvider())) {
+            const { judgeServedNow, judgeBindingOf } = await import('../core/bulk-judge.js');
+            const now = judgeServedNow(engine.getUserConfig(), startJudge.tier, getActiveProvider());
+            if (now === null || shown !== now.modelId || shownProvider !== now.axis) {
               // The page's own sentence (U-826).
               errorResponse(res, 409, 'The model for this run has changed since you opened this page. Reload the page and check the model before you start.', 'judge_model_changed');
               return;
             }
-            judgeModelBound = shown;
+            judgeModelBound = judgeBindingOf(now.axis, now.modelId);
           }
         }
         const rawCap = fields['costCapUsd'];
