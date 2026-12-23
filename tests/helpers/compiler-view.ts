@@ -466,6 +466,9 @@ export function buildView(vh: ViewHost, watch: readonly Watched[]): View {
     }
     if (spec.includes('%')) { refuse(file, 'specifier: percent escape'); return null; }
     if (!isRelative(spec)) {
+      // A `.` or `..` segment after the package name walks out of the package, back into the build's
+      // own files, for any package without an `exports` map; Node resolves it, the view would not.
+      if (spec.split('/').some((seg) => seg === '.' || seg === '..')) { refuse(file, `specifier: dot segment in a package path: ${spec}`); return null; }
       if (!isBuiltin(spec)) (packages[packageName(spec)] ??= []).push(file);
       return resolveSpec(spec, sf.fileName, mode, load);
     }
