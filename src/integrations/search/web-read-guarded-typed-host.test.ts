@@ -125,7 +125,8 @@ describe('under guarded, a read of a host the owner typed, after foreign content
     expect(tool.reads).toEqual([]);
     // The refusal names the question as the way back, not typing the host.
     const text = String(result.content);
-    expect(text).toContain('they can ask lynox for it again; lynox then asks again, and they can answer yes.');
+    // No button in this run (no record to keep it in), so the refusal names only the one yes.
+    expect(text).toContain('they can ask lynox for it again. lynox then asks again, and they can allow it. ');
     expect(text).not.toContain('write its host in the chat');
     expect(text).not.toContain('did not name');
   });
@@ -178,10 +179,11 @@ describe('CONTROL: outside guarded nothing changes', () => {
 describe('the yes for further reads of this host in this chat', () => {
   it('is offered as its own key, and the question says what it covers', async () => {
     const ask = asker('deny');
-    await read(agentOf(webResearch(), { promptUser: ask.fn, history: openHistory() }), 'https://docs.example.org/guide');
+    const result = await read(agentOf(webResearch(), { promptUser: ask.fn, history: openHistory() }), 'https://docs.example.org/guide');
+    expect(String(result.content)).toContain('lynox then asks again, and they can allow it once or for this chat.');
     expect(ask.asked[0]!.consent).toBe('guard-read');
     expect(ask.asked[0]!.options).toEqual(['allow', 'allow-host', 'deny']);
-    expect(ask.asked[0]!.text).toContain('"Allow in this chat" also allows further pages of "docs.example.org", in this conversation only');
+    expect(ask.asked[0]!.text).toContain('"Allow in this chat" also allows further pages of "docs.example.org", in this chat only');
   });
 
   it('lets further reads of exactly that host pass in this chat, a reload included, and nowhere else', async () => {

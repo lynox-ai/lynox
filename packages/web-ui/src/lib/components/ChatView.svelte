@@ -3754,7 +3754,7 @@
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-1">
 				{#each answeredPrompts as ap}
 					<div class="flex items-center gap-2 text-xs group" data-answered-row>
-						{#if ap.decided === 'allowed' || ap.decided === 'denied'}
+						{#if ap.decided === 'allowed' || ap.decided === 'allowed-in-chat' || ap.decided === 'denied'}
 						<AnsweredLine question={ap.question} segments={ap.segments} state={ap.decided} />
 						{:else}
 						<span class="text-text-subtle flex-1">{ap.question}</span>

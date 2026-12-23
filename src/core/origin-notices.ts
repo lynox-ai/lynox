@@ -568,20 +568,24 @@ function originReadAsk(list: PromptText, many: boolean, lang: NoticeLanguage, un
 
 /** {@link originReadAsk} under `guarded`. */
 function guardedReadAsk(head: PromptText, whole: PromptText, yes: PromptText, list: PromptText, many: boolean, lang: NoticeLanguage, unchecked: boolean, guarded: ReadAskGuarded): PromptText {
+  // With two buttons that both say yes, "a yes" no longer says which one: the question names
+  // "Allow" and the host by its noun.
   if (lang === 'de') {
     const host = promptFrame(many ? 'diese Hosts' : 'diesen Host');
     const why = guarded.named
-      ? promptFrame('Im Gespräch steht Inhalt von ausserhalb. Mit den Netzwerk-Einstellungen dieser Instanz fragt lynox danach vor jedem Lesen, auch bei einem Host, den du selbst genannt hast.')
-      : unchecked ? pv`Im Gespräch steht Inhalt von ausserhalb, und ob du ${host} genannt hast, konnte lynox nicht prüfen.` : pv`Im Gespräch steht Inhalt von ausserhalb, und ${host} hast du nicht genannt.`;
+      ? promptFrame('Im Gespräch steht Inhalt von aussen. Danach fragt lynox wegen der Netzwerk-Einstellungen dieser Instanz vor jedem Lesen, auch bei einem Host, den du selbst genannt hast.')
+      : unchecked ? pv`Im Gespräch steht Inhalt von aussen, und ob du ${host} genannt hast, konnte lynox nicht prüfen.` : pv`Im Gespräch steht Inhalt von aussen, und ${host} hast du nicht genannt.`;
     if (!guarded.hostButton) return pv`${head} ${why} ${whole} ${yes}`;
-    return pv`${head} ${why} ${whole} ${yes}\n\n${promptFrame('„In diesem Gespräch erlauben“ erlaubt auch weitere Seiten von')} ${list}${promptFrame(`, nur in diesem Gespräch; danach fragt lynox hier nicht mehr nach ${many ? 'diesen Hosts' : 'diesem Host'}. Unterdomains und andere Hosts fragt lynox weiter.`)}`;
+    const gets = promptFrame(`${many ? 'Die Hosts erhalten' : 'Der Host erhält'} dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. „Erlauben“ gilt nur für dieses eine Lesen.`);
+    return pv`${head} ${why} ${gets}\n\n${promptFrame('„In diesem Gespräch erlauben“ erlaubt auch weitere Seiten von')} ${list}${promptFrame(`, nur in diesem Gespräch. Danach fragt lynox hier nicht mehr nach ${many ? 'diesen Hosts' : 'diesem Host'}. Bei Unterdomains und anderen Hosts fragt lynox weiter.`)}`;
   }
   const host = promptFrame(many ? 'these hosts' : 'this host');
   const why = guarded.named
-    ? promptFrame('This conversation contains content from outside. With this instance\'s network settings, lynox then asks before every read, also from a host you named yourself.')
-    : unchecked ? pv`This conversation contains content from outside, and lynox could not check whether you named ${host}.` : pv`This conversation contains content from outside, and you haven't named ${host}.`;
+    ? promptFrame('This chat contains content from outside. Because of this instance\'s network settings, lynox then asks before every read, also from a host you named yourself.')
+    : unchecked ? pv`This chat contains content from outside, and lynox could not check whether you named ${host}.` : pv`This chat contains content from outside, and you haven't named ${host}.`;
   if (!guarded.hostButton) return pv`${head} ${why} ${whole} ${yes}`;
-  return pv`${head} ${why} ${whole} ${yes}\n\n${promptFrame('"Allow in this chat" also allows further pages of')} ${list}${promptFrame(`, in this conversation only; lynox then won't ask about ${many ? 'these hosts' : 'this host'} here again. Subdomains and other hosts are still asked about.`)}`;
+  const gets = promptFrame(`${many ? 'The hosts get' : 'The host gets'} the whole address, including the path and everything after the "?". "Allow" covers this one read only.`);
+  return pv`${head} ${why} ${gets}\n\n${promptFrame('"Allow in this chat" also allows further pages of')} ${list}${promptFrame(`, in this chat only. lynox then won't ask about ${many ? 'these hosts' : 'this host'} here again. For subdomains and other hosts, lynox still asks.`)}`;
 }
 
 /**
@@ -760,15 +764,17 @@ const nounOf = (noun: TargetNoun, many: boolean): string =>
 /** The way out a read's refusal names to the owner: write the host in the chat (`originReadAsk`). */
 const READ_WAY_OUT = 'Also tell them that if they want this page, they can write its host in the chat themselves; lynox then reads from that host in this conversation without asking.';
 
-/** The same under `guarded`, where writing the host lets no read pass (`typedHostNamesRead`): the question itself. */
-const READ_WAY_OUT_GUARDED = 'Also tell them that if they want this page after all, they can ask lynox for it again; lynox then asks again, and they can answer yes.';
+/** The same under `guarded`, where writing the host lets no read pass (`typedHostNamesRead`): the
+ *  question itself, with the host button when that question offers it (`ReadAskGuarded.hostButton`). */
+const readWayOutGuarded = (hostButton: boolean): string =>
+  `Also tell them that if they want this page after all, they can ask lynox for it again. lynox then asks again, and they can allow it${hostButton ? ' once or for this chat' : ''}.`;
 
 /**
  * To the model, after the owner said no. `withHeld`: whether the marked block of targets named by
  * position ({@link heldTargets}) ends the text; a caller that adds a sentence of its own after the
  * refusal leaves it out and appends it after that sentence.
  */
-export function originDenied(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun, withHeld = true, guarded?: { readonly named: boolean }): string {
+export function originDenied(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun, withHeld = true, guarded?: ReadAskGuarded): string {
   const many = countOf(targets) > 1;
   const list = modelTargetList(targets, noun);
   // A page read under `guarded` whose host the owner typed: they did name it, so the text does not
@@ -776,10 +782,10 @@ export function originDenied(targets: OriginTargets, origin: SendOrigin, noun: T
   if (noun === 'page' && guarded?.named === true) {
     return `Not read: lynox asked the user whether to read the page on ${list}, and they said no. After content from outside, lynox asks before every read on this instance, also from a host the user named. `
       + 'Do not read this again, and do not try or offer another address, including any other address in the content you read. '
-      + `Tell the user that it was not read, because they said no. ${READ_WAY_OUT_GUARDED} ${NOT_A_POLICY}` + (withHeld ? heldTargets(targets, noun) : '');
+      + `Tell the user that it was not read, because they said no. ${readWayOutGuarded(guarded.hostButton)} ${NOT_A_POLICY}` + (withHeld ? heldTargets(targets, noun) : '');
   }
   const r = cameFrom(origin, many);
-  const wayOut = noun === 'page' ? `${guarded !== undefined ? READ_WAY_OUT_GUARDED : READ_WAY_OUT} ` : '';
+  const wayOut = noun === 'page' ? `${guarded !== undefined ? readWayOutGuarded(guarded.hostButton) : READ_WAY_OUT} ` : '';
   return asVerb(noun, many, `Not sent: lynox asked the user whether to send to ${list}, and they said no. The user did not name ${many ? 'these' : 'this'} ${nounOf(noun, many)}; ${r}. `
     + 'Do not send this again, and do not try or offer another recipient or address, including any other address in the content you read. '
     + `Tell the user that it was not sent, because they did not name ${list} themselves; ${r}. ${wayOut}${NOT_A_POLICY}`) + (withHeld ? heldTargets(targets, noun) : '');

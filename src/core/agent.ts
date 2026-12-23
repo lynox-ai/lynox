@@ -5995,7 +5995,7 @@ export class Agent implements IAgent {
     if (outcome !== 'allow' && outcome !== 'allow-host') {
       // The refusal's own sentences first, the sentence on an answer that was none of the keys
       // after them, and the marked block of targets named by position last.
-      const guarded = guardedRead ? { named } : undefined;
+      const guarded = guardedRead ? { named, hostButton: kind === 'guard-read' } : undefined;
       const denied = saving ? originTokenUrlRefused('denied', shown, origin, carried, lookupFailed, false)
         : carried ? originCarriedDenied(shown, false) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false, guarded)}` : originDenied(shown, origin, noun, false, guarded);
       const held = heldTargets(shown, saving ? 'tokenUrl' : carried ? 'page' : noun);

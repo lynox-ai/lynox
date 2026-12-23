@@ -919,3 +919,42 @@ describe('a refused read from a saved connection in a run nobody watches', () =>
     expect(text).not.toContain('is saved, but after content from outside');
   });
 });
+
+describe('a page read under guarded: the texts per case and language', () => {
+  const read = { action: 'read', url: 'https://docs.example.org/' };
+  const ask = (lang: 'de' | 'en', named: boolean, hostButton: boolean): string =>
+    flattenPrompt(originAsk('web_research', read, 'page', one('docs.example.org'), { kind: 'readContent' }, lang, false, { named, hostButton }));
+  const DE_BUTTON = '\n\n„In diesem Gespräch erlauben“ erlaubt auch weitere Seiten von „docs.example.org“, nur in diesem Gespräch. Danach fragt lynox hier nicht mehr nach diesem Host. Bei Unterdomains und anderen Hosts fragt lynox weiter.';
+  const EN_BUTTON = '\n\n"Allow in this chat" also allows further pages of "docs.example.org", in this chat only. lynox then won\'t ask about this host here again. For subdomains and other hosts, lynox still asks.';
+
+  it('the question, a host the owner typed, with the button', () => {
+    expect(ask('de', true, true)).toBe('Seite auf „docs.example.org“ lesen? Im Gespräch steht Inhalt von aussen. Danach fragt lynox wegen der Netzwerk-Einstellungen dieser Instanz vor jedem Lesen, auch bei einem Host, den du selbst genannt hast. Der Host erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. „Erlauben“ gilt nur für dieses eine Lesen.' + DE_BUTTON);
+    expect(ask('en', true, true)).toBe('Read the page on "docs.example.org"? This chat contains content from outside. Because of this instance\'s network settings, lynox then asks before every read, also from a host you named yourself. The host gets the whole address, including the path and everything after the "?". "Allow" covers this one read only.' + EN_BUTTON);
+  });
+
+  it('the question, a host nobody named, with the button: no line about typing it', () => {
+    expect(ask('de', false, true)).toBe('Seite auf „docs.example.org“ lesen? Im Gespräch steht Inhalt von aussen, und diesen Host hast du nicht genannt. Der Host erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. „Erlauben“ gilt nur für dieses eine Lesen.' + DE_BUTTON);
+    expect(ask('en', false, true)).toBe('Read the page on "docs.example.org"? This chat contains content from outside, and you haven\'t named this host. The host gets the whole address, including the path and everything after the "?". "Allow" covers this one read only.' + EN_BUTTON);
+  });
+
+  it('the question without the button keeps the one yes', () => {
+    expect(ask('de', true, false)).toBe('Seite auf „docs.example.org“ lesen? Im Gespräch steht Inhalt von aussen. Danach fragt lynox wegen der Netzwerk-Einstellungen dieser Instanz vor jedem Lesen, auch bei einem Host, den du selbst genannt hast. Er erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Ein Ja gilt nur für dieses eine Lesen.');
+    expect(ask('en', false, false)).toBe('Read the page on "docs.example.org"? This chat contains content from outside, and you haven\'t named this host. The host then gets the whole address, including the path and everything after the "?". A yes applies to this one read only.');
+  });
+
+  const DENIED_NAMED = 'Not read: lynox asked the user whether to read the page on "docs.example.org", and they said no. After content from outside, lynox asks before every read on this instance, also from a host the user named. Do not read this again, and do not try or offer another address, including any other address in the content you read. Tell the user that it was not read, because they said no. Also tell them that if they want this page after all, they can ask lynox for it again. lynox then asks again, and they can allow it';
+  const NOT_A_POLICY = ' Do not call this a security policy, an allowlist or a missing permission.';
+
+  it('the refusal after a no names asking again, and the button only where the question had it', () => {
+    expect(originDenied(one('docs.example.org'), { kind: 'readContent' }, 'page', false, { named: true, hostButton: true })).toBe(`${DENIED_NAMED} once or for this chat.${NOT_A_POLICY}`);
+    expect(originDenied(one('docs.example.org'), { kind: 'readContent' }, 'page', false, { named: true, hostButton: false })).toBe(`${DENIED_NAMED}.${NOT_A_POLICY}`);
+    const unnamed = originDenied(one('docs.example.org'), { kind: 'readContent' }, 'page', false, { named: false, hostButton: true });
+    expect(unnamed).toContain('Also tell them that if they want this page after all, they can ask lynox for it again. lynox then asks again, and they can allow it once or for this chat.');
+    expect(unnamed).not.toContain('write its host in the chat');
+  });
+
+  it('a run with no reader, a host the owner typed', () => {
+    expect(originRefusedUnattended(one('docs.example.org'), { kind: 'readContent' }, 'page', false, true)).toBe(
+      'Not read: after content from outside, lynox asks before every read on this instance, also from a host the owner named, and this run has no reader, so lynox cannot ask the owner and does not read the page on "docs.example.org". Do not read this again, and do not try or offer another address. Do not ask anyone to allow it; no one can answer in this run. In your result, state that it was not read because lynox could not ask the owner. Add: if it should be read, the owner can ask lynox in the chat, and lynox will ask them there.' + NOT_A_POLICY);
+  });
+});
