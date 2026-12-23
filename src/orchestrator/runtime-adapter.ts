@@ -1393,13 +1393,13 @@ export function replayCallMatches(recorded: Record<string, unknown>, input: unkn
  */
 export const REPLAY_CALL_MOVED_REFUSAL =
   'Not run: this workflow step repeats one recorded call, and this call is not that call. '
-  + 'Make exactly the recorded call. If it no longer fits, end the step and say why: '
-  + 'the owner can change this step in the workflow, or record the workflow again.';
+  + 'Make exactly the recorded call. If it no longer fits, end the step and say why. '
+  + 'The owner can change this step under Workflows, with Edit on this workflow.';
 
 /** What a replaying step's tool answers when its recording holds no call to repeat (an empty input). */
 export const REPLAY_NO_CALL_REFUSAL =
   'Not run: this workflow step repeats a recorded call, and the recording carries no call. '
-  + 'End the step and say so: the owner can change this step in the workflow, or record the workflow again.';
+  + 'End the step and say so. The owner can change this step under Workflows, with Edit on this workflow.';
 
 /**
  * `entry` for a replaying step: a call that is not the recorded one is refused before anything of
