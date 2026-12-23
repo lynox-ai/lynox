@@ -634,6 +634,21 @@ describe('the engine\'s code block in the field (onBoxBlock)', () => {
 		expect(host.querySelector('b')).toBeNull();
 	});
 
+	it('never shows a short block value in the head: a one-line query before a long body stands on the block\'s ground', async () => {
+		await showSplit([
+			...asked,
+			{ kind: 'frame' as const, text: '\n\n```\n', onBoxOnly: true as const },
+			{ kind: 'value' as const, text: 'limit=10', onBoxOnly: true as const },
+			{ kind: 'frame' as const, text: '\n```\n\n```\n', onBoxOnly: true as const },
+			{ kind: 'value' as const, text: '{\n  "a": 1\n}', onBoxOnly: true as const },
+			{ kind: 'frame' as const, text: '\n```', onBoxOnly: true as const },
+		]);
+		expect(host.querySelector('[data-prompt-head] [data-prompt-code]')).toBeNull();
+		expect(blockLines().map((l) => l.textContent?.replace(/\n$/u, ''))).toContain('limit=10');
+		// The head's own short values keep their boxes.
+		expect(host.querySelectorAll(`[data-prompt-head] [class="${VALUE_BOX_CLASS}"]`)).toHaveLength(2);
+	});
+
 	it('control: a body line that is not in a block keeps its box', async () => {
 		await showSplit([...asked, { kind: 'frame' as const, text: '\n' }, { kind: 'value' as const, text: 'one\ntwo' }] as never);
 		expect(blockLines()).toHaveLength(0);

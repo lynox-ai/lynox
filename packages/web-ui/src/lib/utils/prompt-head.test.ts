@@ -84,12 +84,9 @@ describe('splitPromptHead: the engine\'s code block (onBoxBlock)', () => {
 	it('shows a short body as one line of the block, the fence unseen and the body without a box', () => {
 		const segs = [...asked, open, body('{"note":"x"}'), close];
 		const split = splitPromptHead(question(segs), segs);
-		expect(split.head).toEqual([]);
-		expect(split.lines).toEqual([
-			[frame('⚠ API request: '), { ...value('POST') }, frame(' to '), { ...value('httpbin.org') }, frame(' — Allow outbound data?')],
-			[{ ...value('{"note":"x"}'), block: true }],
-		]);
-		expect(split.block).toEqual([false, true]);
+		expect(split.head).toEqual([frame('⚠ API request: '), { ...value('POST') }, frame(' to '), { ...value('httpbin.org') }, frame(' — Allow outbound data?')]);
+		expect(split.lines).toEqual([[{ ...value('{"note":"x"}'), block: true }]]);
+		expect(split.block).toEqual([true]);
 		expect(shownText(split)).not.toContain('```');
 	});
 
@@ -125,15 +122,16 @@ describe('splitPromptHead: the engine\'s code block (onBoxBlock)', () => {
 	it('shows an empty block as one empty line of the block', () => {
 		const segs = [...asked, { kind: 'frame' as const, text: '\n\n```\n\n```', onBoxOnly: true as const }];
 		const split = splitPromptHead(question(segs), segs);
-		expect(split.lines).toEqual([[...asked.map((s) => (s.kind === 'value' ? { ...value(s.text) } : frame(s.text)))], []]);
-		expect(split.block).toEqual([false, true]);
+		expect(split.head.map((s) => s.text).join('')).toBe(question(asked));
+		expect(split.lines).toEqual([[]]);
+		expect(split.block).toEqual([true]);
 	});
 
 	it('keeps two blocks in a row apart, with a line between them that is no part of either', () => {
 		const segs = [...asked, open, body('one'), { kind: 'frame' as const, text: '\n```\n\n```\n', onBoxOnly: true as const }, body('two'), close];
 		const split = splitPromptHead(question(segs), segs);
-		expect(split.lines.slice(1)).toEqual([[{ ...value('one'), block: true }], [], [{ ...value('two'), block: true }]]);
-		expect(split.block.slice(1)).toEqual([true, false, true]);
+		expect(split.lines).toEqual([[{ ...value('one'), block: true }], [], [{ ...value('two'), block: true }]]);
+		expect(split.block).toEqual([true, false, true]);
 	});
 
 	it('leaves a frame as written when it is not marked for the instance, or holds more than the fence', () => {
@@ -141,7 +139,27 @@ describe('splitPromptHead: the engine\'s code block (onBoxBlock)', () => {
 		expect(shownText(splitPromptHead(question(unmarked), unmarked))).toContain('```');
 		expect(splitPromptHead(question(unmarked), unmarked).block.every((b) => !b)).toBe(true);
 		const more = [...asked, { kind: 'frame' as const, text: '\n\n```\nnote', onBoxOnly: true as const }];
-		expect(shownText(splitPromptHead(question(more), more))).toContain('```\nnote'.replace('\n', ''));
+		const split = splitPromptHead(question(more), more);
+		expect(split.lines.slice(1)).toEqual([[], [frame('```')], [frame('note')]]);
+		expect(split.block.every((b) => !b)).toBe(true);
+		// A marked frame that is only a line break is no fence either, and stays, at the end too.
+		const lone = [...asked, { kind: 'frame' as const, text: '\n', onBoxOnly: true as const }];
+		expect(splitPromptHead(question(lone), lone).lines).toHaveLength(2);
+	});
+
+	it('ends the head before a block, however short: a one-line query before a long body stands in the field, on the block\'s ground', () => {
+		const segs = [...asked, open, body('limit=10'), { kind: 'frame' as const, text: '\n```\n\n```\n', onBoxOnly: true as const }, body('{\n  "a": 1\n}'), close];
+		const split = splitPromptHead(question(segs), segs);
+		expect(split.head.some((s) => s.block === true)).toBe(false);
+		expect(split.head.map((s) => s.text).join('')).toBe('⚠ API request: POST to httpbin.org — Allow outbound data?');
+		const at = split.lines.findIndex((l) => l.some((s) => s.text === 'limit=10'));
+		expect(split.block[at]).toBe(true);
+	});
+
+	it('control: a short value that is not in a block, before a long block, stays in the head in its box', () => {
+		const segs = [...asked, open, body('{\n  "a": 1\n}'), close];
+		const split = splitPromptHead(question(segs), segs);
+		expect(split.head.filter((s) => s.kind === 'value').map((s) => [s.text, s.block])).toEqual([['POST', undefined], ['httpbin.org', undefined]]);
 	});
 });
 

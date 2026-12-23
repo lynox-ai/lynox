@@ -6,7 +6,8 @@ import { boxedSegments, type BoxedSegment } from './value-box.js';
  * which can run to many lines. With little height only the value scrolls: the head stays above
  * it, so a person always sees what kind of action they are deciding, however far they scrolled.
  *
- * The head runs up to the first LONG value: one with a line break, or longer than a line. Short
+ * The head runs up to the first LONG value: one with a line break, or longer than a line, or the
+ * first value of the engine's code block, however short (`blockSegments`). Short
  * values before it stay in the head, so an external tool's name (a short value between frames)
  * does not cut the head off before the action it names. Without segments (an older engine), or
  * without a long value (a question that is short, or all system text), there is no head to keep
@@ -55,7 +56,10 @@ const BLOCK_OPEN = '\n\n```\n';
  */
 function blockSegments(segments: readonly Segment[]): (Segment & { block?: true })[] {
 	const out: (Segment & { block?: true })[] = [];
+	/** Whether the last segment out is the line break a closing fence became. */
+	let closed = false;
 	for (const s of segments) {
+		closed = false;
 		if (s.onBoxOnly !== true) { out.push({ kind: s.kind, text: s.text }); continue; }
 		if (s.kind === 'value') { out.push({ kind: 'value', text: s.text, block: true }); continue; }
 		const fences = s.text.match(BLOCK_FENCE) ?? [];
@@ -66,11 +70,12 @@ function blockSegments(segments: readonly Segment[]): (Segment & { block?: true 
 			// shows, as one empty line of the block.
 			if (fence !== BLOCK_OPEN && opened) out.push({ kind: 'value', text: '', block: true });
 			opened = fence === BLOCK_OPEN;
+			closed = !opened;
 			out.push({ kind: 'frame', text: '\n' });
 		}
 	}
 	// The line break that closed the last block ends nothing.
-	if (out.length > 0 && out[out.length - 1]!.kind === 'frame' && out[out.length - 1]!.text === '\n' && segments[segments.length - 1]?.onBoxOnly === true) out.pop();
+	if (closed) out.pop();
 	return out;
 }
 
@@ -82,13 +87,17 @@ export function splitPromptHead(question: string, segments: readonly Segment[] |
 	const shown = blockSegments(segments);
 	const boxed = boxedSegments(shown);
 	shown.forEach((s, i) => { if (s.block === true) boxed[i]!.block = true; });
-	const firstLong = shown.findIndex((s) => s.kind === 'value' && (s.text.includes('\n') || s.text.length > LONG_VALUE));
+	// A block value never stands in the head, however short: only the field shows a block's ground,
+	// and in the head it would read as the system's words. The head ends before the first one.
+	const firstLong = shown.findIndex((s) => s.kind === 'value' && (s.block === true || s.text.includes('\n') || s.text.length > LONG_VALUE));
 	if (firstLong <= 0) return { head: [], ...segmentLines(boxed) };
 	const head = boxed.slice(0, firstLong);
 	// The head is a block of its own: a line break that ends it (the field's first line follows on
 	// one of its own anyway) would only add an empty line under it.
 	const last = head[head.length - 1];
 	if (last?.kind === 'frame') last.text = last.text.replace(/\n$/u, '');
+	// The line break a block's fence became is then nothing: it goes.
+	if (last?.kind === 'frame' && last.text === '') head.pop();
 	return { head, ...segmentLines(boxed.slice(firstLong)) };
 }
 
