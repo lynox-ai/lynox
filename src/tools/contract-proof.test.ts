@@ -523,8 +523,7 @@ describe('who may brand a contract', () => {
     // a `let` can be re-assigned, so only a `const` holds the factory's result.
     ['M1: a loader bound by let, not const', { 'src/tools/m1.ts': `${H}let load = createRequire(import.meta.url);\nload('./contract-proof.js');\nload = createRequire(import.meta.url);` },
       { 'tools/m1.ts': ['floor: takes <the whole module>', 'loader escape: createRequire', 'loader escape: createRequire'] }],
-    // The specifier resolves to a real file under tests/ (the fixture host reads tests/ from disk), so
-    // this row also holds that a resolved file outside the program is not taken as a build file. If
+    // The specifier resolves to a real file under tests/ (the fixture host reads tests/ from disk). If
     // the helper it names moves, the row still passes on the lexical path: rename the specifier with it.
     ['a build file reaching into the tests', { 'src/tools/r1.ts': "import * as kit from '../../tests/helpers/contract-brands.js';\nvoid kit;" },
       { 'tools/r1.ts': ['floor: reaches into the tests', 'reaches into tests: ../../tests/helpers/contract-brands.js'] }],
