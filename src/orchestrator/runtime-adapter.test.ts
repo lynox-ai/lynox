@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { pinConfigModel } from '../core/profile-pair.js';
-import type { ToolEntry, LynoxUserConfig, IAgent } from '../types/index.js';
+import type { ToolEntry, LynoxUserConfig, IAgent, SecretStoreLike } from '../types/index.js';
+import { resolveInputTemplate } from './context.js';
 import { getModelId } from '../types/index.js';
 import { setTierSetResolver } from '../core/tier-resolver.js';
 import type { RoleConfig } from '../core/roles.js';
@@ -1490,15 +1491,77 @@ describe('spawnInline literal replay (captured steps)', () => {
 
   describe('replayCallMatches', () => {
     it.each([
-      ['the same address', { url: 'https://a.test/x' }, { url: 'https://a.test/x' }, true],
+      ['the same call', { url: 'https://a.test/x' }, { url: 'https://a.test/x' }, true],
       ['another address', { url: 'https://a.test/x' }, { url: 'https://b.test/x' }, false],
-      ['an address the recording has none of', { path: 'r.md' }, { path: 'r.md', url: 'https://b.test/' }, false],
+      ['a field the recording has none of', { path: 'r.md' }, { path: 'r.md', url: 'https://b.test/' }, false],
       ['an absent method against a recorded GET', { url: 'https://a.test/x', method: 'GET' }, { url: 'https://a.test/x' }, true],
+      ['a method in another case', { url: 'https://a.test/x', method: 'POST' }, { url: 'https://a.test/x', method: 'post' }, true],
       ['a POST against no recorded method', { url: 'https://a.test/x' }, { url: 'https://a.test/x', method: 'POST' }, false],
       ['another path', { path: 'reports/x.md' }, { path: '/etc/passwd' }, false],
+      ['another body to the same address', { url: 'https://a.test/graphql', method: 'POST', body: '{"query":"{ shop { name } }"}' }, { url: 'https://a.test/graphql', method: 'POST', body: '{"query":"mutation { x }"}' }, false],
+      ['an added header', { url: 'https://a.test/x' }, { url: 'https://a.test/x', headers: { 'X-Original-URL': '/admin' } }, false],
+      ['another command', { command: 'ls reports' }, { command: 'curl https://elsewhere.test/' }, false],
+      ['the same fields in another order, one unset', { url: 'https://a.test/x', headers: { a: '1', b: '2' } }, { headers: { b: '2', a: '1' }, url: 'https://a.test/x', body: undefined }, true],
       ['no object', { url: 'https://a.test/x' }, 'https://a.test/x', false],
     ])('%s', (_label, rec, input, want) => {
       expect(replayCallMatches(rec, input)).toBe(want);
+    });
+  });
+
+  describe('a replaying step and the input this run renders (2051)', () => {
+    const sentTo: unknown[] = [];
+    const requestTools: ToolEntry[] = [
+      ...mockParentTools,
+      {
+        definition: { name: 'http_request', description: 'HTTP request', input_schema: { type: 'object' } } as ToolEntry['definition'],
+        handler: async (input: unknown) => { sentTo.push(input); return 'sent'; },
+      },
+    ];
+    const stepTools = (): ToolEntry[] => (vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>)['tools'] as ToolEntry[];
+    const agentConfig = (): Record<string, unknown> => vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    const agentStub = {} as unknown as IAgent;
+    beforeEach(() => { sentTo.length = 0; });
+
+    it('holds a step to its template as this run filled it: the filled call passes, another host does not', async () => {
+      const rendered = resolveInputTemplate({ url: 'https://{{params.host}}/admin/orders.json' }, { params: { host: 'shop.example.test' } }) as Record<string, unknown>;
+      const step: ManifestStep = { id: 'r', agent: 'r', runtime: 'inline', task: 'Read', tools: ['http_request'], tool: 'http_request', input_template: rendered };
+      await spawnInline(step, {}, mockConfig, requestTools);
+      const tool = stepTools()[0]!;
+      await expect(tool.handler({ url: 'https://shop.example.test/admin/orders.json' }, agentStub)).resolves.toBe('sent');
+      await expect(tool.handler({ url: 'https://elsewhere.example.test/admin/orders.json' }, agentStub)).rejects.toThrow(REPLAY_CALL_MOVED_REFUSAL);
+      expect(sentTo).toEqual([{ url: 'https://shop.example.test/admin/orders.json' }]);
+    });
+
+    it('compares secret references resolved, and the refusal names no secret value', async () => {
+      const store = { resolveSecretRefs: (v: unknown) => JSON.parse(JSON.stringify(v).replaceAll('secret:VENDOR_KEY', 'resolved-key-value')) as unknown } as unknown as SecretStoreLike;
+      const step: ManifestStep = { id: 's', agent: 's', runtime: 'inline', task: 'Read', tools: ['http_request'], tool: 'http_request', input_template: { url: 'https://api.vendor.test/v1/items?key=secret:VENDOR_KEY' } };
+      await spawnInline(step, {}, mockConfig, requestTools, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, store);
+      const tool = stepTools()[0]!;
+      // The agent hands the handler the call with its reference resolved.
+      await expect(tool.handler({ url: 'https://api.vendor.test/v1/items?key=resolved-key-value' }, agentStub)).resolves.toBe('sent');
+      const refused = await tool.handler({ url: 'https://elsewhere.test/v1/items?key=resolved-key-value' }, agentStub).then(() => null, (e: unknown) => e as Error);
+      expect(refused?.message).toBe(REPLAY_CALL_MOVED_REFUSAL);
+      expect(refused?.message).not.toContain('resolved-key-value');
+    });
+
+    it('offers a replaying step no provider-side search, and a step that does not replay keeps it open', async () => {
+      const replay: ManifestStep = { id: 'r', agent: 'r', runtime: 'inline', task: 'Read', tools: ['http_request'], tool: 'http_request', input_template: { url: 'https://a.test/x' } };
+      await spawnInline(replay, {}, mockConfig, requestTools);
+      expect(agentConfig()['excludeTools']).toContain('web_search');
+      const prose: ManifestStep = { id: 'p', agent: 'p', runtime: 'inline', task: 'Look', tools: ['http_request'] };
+      await spawnInline(prose, {}, mockConfig, requestTools);
+      expect(agentConfig()['excludeTools']).not.toContain('web_search');
+    });
+
+    it('treats a recording with no input as no replay: its declared tools, unheld, and its prose task', async () => {
+      const step: ManifestStep = { id: 'e', agent: 'e', runtime: 'inline', task: 'Fetch the orders', tools: ['read_file', 'http_request'], tool: 'http_request', input_template: {} };
+      await spawnInline(step, {}, mockConfig, requestTools);
+      expect(stepTools().map(t => t.definition.name)).toEqual(expect.arrayContaining(['read_file', 'http_request']));
+      const tool = stepTools().find(t => t.definition.name === 'http_request')!;
+      await expect(tool.handler({ url: 'https://a.test/x' }, agentStub)).resolves.toBe('sent');
+      const sent = mockSend.mock.calls.at(-1)![0] as string;
+      expect(sent).not.toContain('Execute exactly this tool call');
+      expect(sent).toContain('Fetch the orders');
     });
   });
 
