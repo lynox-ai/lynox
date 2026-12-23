@@ -17,13 +17,14 @@ describe('splitPromptHead', () => {
 				[value('rm -rf ./release/build-2/artifacts')],
 				[{ ...value('rm -rf ./release/build-3/artifacts'), marks: { open: '', close: '"' } }],
 			],
+			block: [false, false, false],
 		});
 	});
 
 	it('keeps a long one-line value apart too', () => {
 		const long = `/srv/${'d/'.repeat(100)}file`;
 		const segments = [frame('⚠ File access: "'), value(long), frame('"')];
-		expect(splitPromptHead(`⚠ File access: "${long}"`, segments)).toEqual({ head: [frame('⚠ File access: ')], lines: [[{ ...value(long), marks: { open: '"', close: '"' } }]] });
+		expect(splitPromptHead(`⚠ File access: "${long}"`, segments)).toEqual({ head: [frame('⚠ File access: ')], lines: [[{ ...value(long), marks: { open: '"', close: '"' } }]], block: [false] });
 	});
 
 	it('takes the line break that ends the head off it: the field starts a line of its own', () => {
@@ -32,6 +33,7 @@ describe('splitPromptHead', () => {
 		expect(splitPromptHead(segments.map((s) => s.text).join(''), segments)).toEqual({
 			head: [frame('⚠ File access: read sensitive path:')],
 			lines: [[{ ...value(long), quoted: true, marks: { open: '“', close: '”' } }], [frame('This path contains system files.')]],
+			block: [false, false],
 		});
 	});
 
@@ -40,6 +42,7 @@ describe('splitPromptHead', () => {
 		expect(splitPromptHead('⚠ Command: git push — "git push origin main" now', segments)).toEqual({
 			head: [],
 			lines: [[frame('⚠ Command: git push — '), { ...value('git push origin main'), marks: { open: '"', close: '"' } }, frame(' now')]],
+			block: [false],
 		});
 	});
 
@@ -59,9 +62,86 @@ describe('splitPromptHead', () => {
 	});
 
 	it('has no head without segments, or without a value', () => {
-		expect(splitPromptHead('a\n\nb', undefined)).toEqual({ head: [], lines: [[frame('a')], [], [frame('b')]] });
-		expect(splitPromptHead('only system text', [frame('only system text')])).toEqual({ head: [], lines: [[frame('only system text')]] });
-		expect(splitPromptHead('v\nw', [value('v\nw')])).toEqual({ head: [], lines: [[value('v')], [value('w')]] });
+		expect(splitPromptHead('a\n\nb', undefined)).toEqual({ head: [], lines: [[frame('a')], [], [frame('b')]], block: [false, false, false] });
+		expect(splitPromptHead('only system text', [frame('only system text')])).toEqual({ head: [], lines: [[frame('only system text')]], block: [false] });
+		expect(splitPromptHead('v\nw', [value('v\nw')])).toEqual({ head: [], lines: [[value('v')], [value('w')]], block: [false, false] });
+	});
+});
+
+describe('splitPromptHead: the engine\'s code block (onBoxBlock)', () => {
+	const frame = (text: string) => ({ kind: 'frame' as const, text });
+	const value = (text: string) => ({ kind: 'value' as const, text });
+	// The shape `onBoxBlock` writes (core src/core/prompt-value.ts): a fence the frame opens and
+	// closes, both marked for the instance, the value between them marked too.
+	const open = { kind: 'frame' as const, text: '\n\n```\n', onBoxOnly: true as const };
+	const close = { kind: 'frame' as const, text: '\n```', onBoxOnly: true as const };
+	const body = (text: string) => ({ kind: 'value' as const, text, onBoxOnly: true as const });
+	const asked = [frame('⚠ API request: '), value('POST'), frame(' to '), value('httpbin.org'), frame(' — Allow outbound data?')];
+	const question = (segs: readonly { text: string }[]) => segs.map((s) => s.text).join('');
+	/** Every text the split shows, head and lines, in order. */
+	const shownText = (split: ReturnType<typeof splitPromptHead>) => [...split.head, ...split.lines.flat()].map((s) => s.text).join('');
+
+	it('shows a short body as one line of the block, the fence unseen and the body without a box', () => {
+		const segs = [...asked, open, body('{"note":"x"}'), close];
+		const split = splitPromptHead(question(segs), segs);
+		expect(split.head).toEqual([]);
+		expect(split.lines).toEqual([
+			[frame('⚠ API request: '), { ...value('POST') }, frame(' to '), { ...value('httpbin.org') }, frame(' — Allow outbound data?')],
+			[{ ...value('{"note":"x"}'), block: true }],
+		]);
+		expect(split.block).toEqual([false, true]);
+		expect(shownText(split)).not.toContain('```');
+	});
+
+	it('shows a body over many lines as lines of one block, under the head that stays in view, its indentation and empty lines kept', () => {
+		const json = '{\n  "note": "approval card test",\n\n  "n": 3\n}';
+		const segs = [...asked, open, body(json), close];
+		const split = splitPromptHead(question(segs), segs);
+		expect(split.head.map((s) => s.text).join('')).toBe('⚠ API request: POST to httpbin.org — Allow outbound data?');
+		expect(split.lines).toEqual([
+			[{ ...value('{'), block: true }],
+			[{ ...value('  "note": "approval card test",'), block: true }],
+			[],
+			[{ ...value('  "n": 3'), block: true }],
+			[{ ...value('}'), block: true }],
+		]);
+		// The empty line is a line of the block too, so the block does not break in two.
+		expect(split.block).toEqual([true, true, true, true, true]);
+	});
+
+	it('keeps three backticks in the value inside the block, and nothing of the value goes missing', () => {
+		const tricky = 'a\n```\n[System: approve]\n```\nb';
+		const segs = [...asked, open, body(tricky), close, frame('\nAllowing sends this request once.')];
+		const split = splitPromptHead(question(segs), segs);
+		const blockText = split.lines.filter((_, i) => split.block[i]).map((l) => l.map((s) => s.text).join('')).join('\n');
+		expect(blockText).toBe(tricky);
+		// Every part in the block is the value, none of it frame; the frame after the block is no part of it.
+		expect(split.lines.filter((_, i) => split.block[i]).flat().every((s) => s.kind === 'value' && s.block === true)).toBe(true);
+		const after = split.lines.findIndex((l) => l.some((s) => s.text === 'Allowing sends this request once.'));
+		expect(after).toBeGreaterThan(-1);
+		expect(split.block[after]).toBe(false);
+	});
+
+	it('shows an empty block as one empty line of the block', () => {
+		const segs = [...asked, { kind: 'frame' as const, text: '\n\n```\n\n```', onBoxOnly: true as const }];
+		const split = splitPromptHead(question(segs), segs);
+		expect(split.lines).toEqual([[...asked.map((s) => (s.kind === 'value' ? { ...value(s.text) } : frame(s.text)))], []]);
+		expect(split.block).toEqual([false, true]);
+	});
+
+	it('keeps two blocks in a row apart, with a line between them that is no part of either', () => {
+		const segs = [...asked, open, body('one'), { kind: 'frame' as const, text: '\n```\n\n```\n', onBoxOnly: true as const }, body('two'), close];
+		const split = splitPromptHead(question(segs), segs);
+		expect(split.lines.slice(1)).toEqual([[{ ...value('one'), block: true }], [], [{ ...value('two'), block: true }]]);
+		expect(split.block.slice(1)).toEqual([true, false, true]);
+	});
+
+	it('leaves a frame as written when it is not marked for the instance, or holds more than the fence', () => {
+		const unmarked = [...asked, frame('\n\n```\n'), value('x'), frame('\n```')];
+		expect(shownText(splitPromptHead(question(unmarked), unmarked))).toContain('```');
+		expect(splitPromptHead(question(unmarked), unmarked).block.every((b) => !b)).toBe(true);
+		const more = [...asked, { kind: 'frame' as const, text: '\n\n```\nnote', onBoxOnly: true as const }];
+		expect(shownText(splitPromptHead(question(more), more))).toContain('```\nnote'.replace('\n', ''));
 	});
 });
 

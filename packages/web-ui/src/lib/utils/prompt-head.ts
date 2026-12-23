@@ -25,43 +25,93 @@ export interface PromptSplit {
 	 *  lines the field shows and counts, each as its segments: a value in a line stays a value. An
 	 *  empty line has none. */
 	lines: BoxedSegment[][];
+	/** For each of `lines`: whether it is a line of the engine's code block, shown with the block's
+	 *  other lines as one block (`blockSegments`). */
+	block: boolean[];
 }
 
 export interface Segment {
 	kind: 'frame' | 'value';
 	text: string;
+	/** A block the engine set in a code fence for the instance only (`onBoxBlock`). */
+	onBoxOnly?: true | undefined;
+}
+
+/** The two pieces of the fence `onBoxBlock` writes into its frames: the one that opens the block
+ *  and the one that closes it. Two blocks in a row merge into one frame, so a frame may hold both. */
+const BLOCK_FENCE = /\n\n```\n|\n```/gu;
+const BLOCK_OPEN = '\n\n```\n';
+
+/**
+ * The engine's code block (`onBoxBlock`) as the field shows it: the fence is markup for the cards
+ * that render markdown, and in this field, which renders no markup, it stood as text, with each line
+ * of the block in a box of its own. Here a fence piece becomes a line break and the value in it a
+ * block value (`block`), its lines shown together as one code block (`PromptSplit.block`).
+ *
+ * Only a frame marked for the instance and made of nothing but fence pieces is read so: the engine
+ * writes no other such frame, and a frame of any other shape stays as written. A value never ends
+ * up in the frame or the frame in the value, so nothing of either is lost: the value's own text,
+ * three backticks included, stays the value.
+ */
+function blockSegments(segments: readonly Segment[]): (Segment & { block?: true })[] {
+	const out: (Segment & { block?: true })[] = [];
+	for (const s of segments) {
+		if (s.onBoxOnly !== true) { out.push({ kind: s.kind, text: s.text }); continue; }
+		if (s.kind === 'value') { out.push({ kind: 'value', text: s.text, block: true }); continue; }
+		const fences = s.text.match(BLOCK_FENCE) ?? [];
+		if (fences.length === 0 || s.text.replace(BLOCK_FENCE, '') !== '') { out.push({ kind: 'frame', text: s.text }); continue; }
+		let opened = false;
+		for (const fence of fences) {
+			// A block with nothing in it (an empty value: the engine sends no value segment) still
+			// shows, as one empty line of the block.
+			if (fence !== BLOCK_OPEN && opened) out.push({ kind: 'value', text: '', block: true });
+			opened = fence === BLOCK_OPEN;
+			out.push({ kind: 'frame', text: '\n' });
+		}
+	}
+	// The line break that closed the last block ends nothing.
+	if (out.length > 0 && out[out.length - 1]!.kind === 'frame' && out[out.length - 1]!.text === '\n' && segments[segments.length - 1]?.onBoxOnly === true) out.pop();
+	return out;
 }
 
 export function splitPromptHead(question: string, segments: readonly Segment[] | undefined): PromptSplit {
-	if (!segments || segments.length === 0) return { head: [], lines: question.split('\n').map((text) => (text === '' ? [] : [{ kind: 'frame', text }])) };
-	const boxed = boxedSegments(segments);
-	const firstLong = segments.findIndex((s) => s.kind === 'value' && (s.text.includes('\n') || s.text.length > LONG_VALUE));
-	if (firstLong <= 0) return { head: [], lines: segmentLines(boxed) };
+	if (!segments || segments.length === 0) {
+		const lines: BoxedSegment[][] = question.split('\n').map((text) => (text === '' ? [] : [{ kind: 'frame', text }]));
+		return { head: [], lines, block: lines.map(() => false) };
+	}
+	const shown = blockSegments(segments);
+	const boxed = boxedSegments(shown);
+	shown.forEach((s, i) => { if (s.block === true) boxed[i]!.block = true; });
+	const firstLong = shown.findIndex((s) => s.kind === 'value' && (s.text.includes('\n') || s.text.length > LONG_VALUE));
+	if (firstLong <= 0) return { head: [], ...segmentLines(boxed) };
 	const head = boxed.slice(0, firstLong);
 	// The head is a block of its own: a line break that ends it (the field's first line follows on
 	// one of its own anyway) would only add an empty line under it.
 	const last = head[head.length - 1];
 	if (last?.kind === 'frame') last.text = last.text.replace(/\n$/u, '');
-	return { head, lines: segmentLines(boxed.slice(firstLong)) };
+	return { head, ...segmentLines(boxed.slice(firstLong)) };
 }
 
 /** Segments as lines: a line break, in a frame or a value, starts a new line, and each part keeps
  *  its kind. A value broken over lines stands in a box on each line it has text on, and holds its
  *  marks on the first and the last of them, so a line break at its start or end loses neither; a
- *  value with no text at all (empty, or only line breaks) still stands, as one empty box. */
-function segmentLines(segments: readonly BoxedSegment[]): BoxedSegment[][] {
+ *  value with no text at all (empty, or only line breaks) still stands, as one empty box. A block
+ *  value has no box: its lines, empty ones included, are lines of the code block (`block`). */
+function segmentLines(segments: readonly BoxedSegment[]): { lines: BoxedSegment[][]; block: boolean[] } {
 	const lines: BoxedSegment[][] = [[]];
+	const block: boolean[] = [false];
 	for (const s of segments) {
 		const parts: BoxedSegment[] = [];
 		s.text.split('\n').forEach((text, j) => {
-			if (j > 0) lines.push([]);
+			if (j > 0) { lines.push([]); block.push(false); }
+			if (s.block === true) block[block.length - 1] = true;
 			// A value with no text at all gets its one empty box below.
 			if (text === '') return;
-			const part: BoxedSegment = { kind: s.kind, text, ...(s.quoted === true ? { quoted: true } : {}) };
+			const part: BoxedSegment = { kind: s.kind, text, ...(s.quoted === true ? { quoted: true } : {}), ...(s.block === true ? { block: true } : {}) };
 			lines[lines.length - 1]!.push(part);
 			parts.push(part);
 		});
-		if (s.kind !== 'value') continue;
+		if (s.kind !== 'value' || s.block === true) continue;
 		if (parts.length === 0) {
 			// Empty, or only line breaks: one empty box, on the line the value began on.
 			const empty: BoxedSegment = { kind: 'value', text: '', ...(s.quoted === true ? { quoted: true } : {}) };
@@ -75,7 +125,7 @@ function segmentLines(segments: readonly BoxedSegment[]): BoxedSegment[][] {
 		if (first === last) first.marks = s.marks;
 		else { first.marks = { open: s.marks.open, close: '' }; last.marks = { open: '', close: s.marks.close }; }
 	}
-	return lines;
+	return { lines, block };
 }
 
 /**
