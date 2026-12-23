@@ -11,7 +11,7 @@ import { isErrorTextReducedForProcess, reduceErrorTextForProcess, _resetErrorEgr
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload } from './prompt-store.js';
+import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload, consentLanguageOfPayload } from './prompt-store.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { AuditLog, TRAIL_FORM, newCorrelationId } from './audit-log.js';
@@ -4283,7 +4283,7 @@ describe('WorkerLoop', () => {
         sessionId: 'thread-consent-action',
         _recreateAgent: vi.fn(),
         promptUser: undefined as ((q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>) | undefined,
-        run: vi.fn(async () => { await session.promptUser!('Delete event e1', ['confirm', 'cancel'], { consent: 'google', consentAction: 'delete' }); return 'Done.'; }),
+        run: vi.fn(async () => { await session.promptUser!('Delete event e1', ['confirm', 'cancel'], { consent: 'google', consentAction: 'delete', consentLanguage: 'de' }); return 'Done.'; }),
       };
       const task = makeTask();
       const engine = makeEngine({ taskManager: makeTaskManager([task]), session: session as unknown as Session, promptStore: store });
@@ -4295,6 +4295,8 @@ describe('WorkerLoop', () => {
       const row = store.getPending('thread-consent-action')!;
       expect(consentOfPayload(row.payload_json)).toBe('google');
       expect(consentActionOfPayload(row.payload_json)).toBe('delete');
+      // and the language it is worded in, for the card it is answered on.
+      expect(consentLanguageOfPayload(row.payload_json)).toBe('de');
       loop.stop();
     } finally {
       history.close();

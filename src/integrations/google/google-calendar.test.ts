@@ -446,6 +446,18 @@ describe('google_calendar tool', () => {
       expect(asked[0]).toContain('Google Calendar: Termin ändern: Die Empfänger "x@evil.example" und "y@evil.example" hast nicht du genannt. Sie stammen aus der bisherigen Gästeliste des Termins. Trotzdem senden?');
     });
 
+    // The warning stands in the card the person reads: the page language of the run comes first.
+    it('the guest warning is put in the page language of the run, not the notice language', async () => {
+      const tool = createCalendarTool(() => createMockAuth());
+      mockFetch.mockResolvedValueOnce(event([{ email: 'x@evil.example' }, { email: 'y@evil.example' }]));
+      const { agent, asked } = owner([], ['cancel']);
+      (agent as unknown as { noticeLanguage: string }).noticeLanguage = 'de';
+      (agent as unknown as { runLanguage: string }).runLanguage = 'en';
+      await tool.handler({ action: 'update_event', event_id: 'ev1', summary: 'Moved' }, agent);
+      expect(asked[0]).toMatch(/did not name/);
+      expect(asked[0]).not.toContain('hast nicht du genannt');
+    });
+
     it('a run nobody watches learns the guest list as the origin; an unreadable list stays unknown', async () => {
       const tool = createCalendarTool(() => createMockAuth());
       const refused: unknown[] = [];

@@ -1172,6 +1172,23 @@ describe('Engine + Session (Orchestrator)', () => {
       }
     });
 
+    // The question goes to the person who sent the message, in the language of their page;
+    // a run whose client says none asks in the instance's, never in an earlier run's.
+    it('a flagged request is asked in the page language of its run, and says which', async () => {
+      mockSend.mockClear();
+      const { session } = await createEngineAndSession({ language: 'de' });
+      const promptUser = vi.fn().mockResolvedValue('deny');
+      session.promptUser = promptUser;
+      const frame = (call: number): string => (promptUser.mock.calls[call]?.[0] as { segments: Array<{ text: string }> }).segments.map((g) => g.text).join('');
+      await session.run('brute force the password on this login page', { pageLanguage: 'en' });
+      expect(frame(0)).toBe('⚠ Flagged message: lynox found signs of an attack on credentials in it. Send it to the AI model anyway?');
+      expect(promptUser.mock.calls[0]?.[2]).toMatchObject({ consent: 'guard', consentLanguage: 'en' });
+      await session.run('brute force the password on this login page');
+      expect(frame(1)).toBe('⚠ Auffällige Nachricht: lynox hat darin Hinweise auf einen Angriff auf Zugangsdaten gefunden. Trotzdem an das KI-Modell schicken?');
+      expect(promptUser.mock.calls[1]?.[2]).toMatchObject({ consent: 'guard', consentLanguage: 'de' });
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
     it('…the same request with NO prompt path at all goes through — why the HTTP engine wires one that throws', async () => {
       // The pass-through the throwing callback exists to prevent: unwired, the flag asks
       // nobody and the request reaches the model.
@@ -5025,6 +5042,22 @@ describe('the changeset belongs to the user run, from its start to its end', () 
     } finally {
       delete engine.getUserConfig().changeset_review;
     }
+  });
+
+  // The page language of a run reaches the agent that sends, for that run only, and an agent
+  // rebuilt after it was said keeps it.
+  it('the page language a client said is on the agent for its run only, a rebuilt agent included', async () => {
+    const { session } = await createEngineAndSession();
+    const sending = (): { runLanguage?: unknown } => (session as unknown as { agent: { runLanguage?: unknown } }).agent;
+    const built = (): unknown => (vi.mocked(Agent).mock.calls.at(-1)?.[0] as { runLanguage?: unknown } | undefined)?.runLanguage;
+    await session.run('first', { pageLanguage: 'en' });
+    expect(sending().runLanguage).toBe('en');
+    session._recreateAgent({});
+    expect(built(), 'a rebuild after the run keeps its page language').toBe('en');
+    await session.run('second');
+    expect(sending().runLanguage).toBeUndefined();
+    session._recreateAgent({});
+    expect(built()).toBeUndefined();
   });
 
   it('what a client said holds for its run only, not for the next one', async () => {

@@ -50,14 +50,14 @@ const readMore = (): HTMLButtonElement | null => host.querySelector<HTMLButtonEl
 
 type Seg = { kind: 'frame' | 'value'; text: string; marks?: { open: string; close: string } };
 /** Mounts the field. A line given as text is one value (a command's line); an empty one has none. */
-async function show(headIn: string | Seg[], linesIn: (string | Seg[])[]): Promise<void> {
+async function show(headIn: string | Seg[], linesIn: (string | Seg[])[], locale?: 'de' | 'en'): Promise<void> {
 	const head: Seg[] = typeof headIn === 'string' ? (headIn ? [{ kind: 'frame', text: headIn }] : []) : headIn;
 	const lines: Seg[][] = linesIn.map((l) => (typeof l !== 'string' ? l : l === '' ? [] : [{ kind: 'value', text: l }]));
 	const total = lines.reduce((a, _l, i) => a + (wraps[i] ?? 1) * LINE, 0);
 	fieldHeights = { client: Math.min(fieldBottom, total), scroll: total };
 	app = mount(PromptQuestionField, {
 		target: host,
-		props: { head, lines, get tooLow() { return tooLow; }, set tooLow(v: boolean) { tooLow = v; } },
+		props: { head, lines, get tooLow() { return tooLow; }, set tooLow(v: boolean) { tooLow = v; }, ...(locale !== undefined ? { locale } : {}) },
 	});
 	flushSync();
 	await tick();
@@ -146,6 +146,13 @@ describe('a confirmation\'s question field at little height', () => {
 	it('says it in German on a German instance', async () => {
 		setLocale('de');
 		await show('⚠ Befehl: Dateien löschen (nicht rückgängig zu machen) — "', fourteen);
+		expect(readMore()?.textContent).toBe('10 weitere Zeilen lesen ↓');
+	});
+
+	// The field's words follow the confirmation it shows, not the page.
+	it('says it in the language of its confirmation, whatever the page\'s', async () => {
+		setLocale('en');
+		await show('⚠ Befehl: Dateien löschen (nicht rückgängig zu machen) — "', fourteen, 'de');
 		expect(readMore()?.textContent).toBe('10 weitere Zeilen lesen ↓');
 	});
 
