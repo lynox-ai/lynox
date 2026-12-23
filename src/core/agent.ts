@@ -6056,7 +6056,11 @@ export class Agent implements IAgent {
       notAdmitted = 'Not run: this call could not be checked.';
     }
     if (notAdmitted !== null) {
-      return { type: 'tool_result', tool_use_id: tc.id, content: notAdmitted, is_error: true };
+      // Streamed like every gate's refusal, so the run records the refused call with its answer.
+      if (this.onStream) {
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: notAdmitted, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+      }
+      return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(notAdmitted), is_error: true };
     }
 
     // Changeset mode: the file is saved for the review right before the write (below, after

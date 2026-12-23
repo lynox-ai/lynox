@@ -2727,6 +2727,21 @@ describe('Agent', () => {
       expect(tool.handler).toHaveBeenCalledWith({ url: 'https://api.example.org/?k=actual-secret-val' }, agent);
     });
 
+    it('a call its admitCall refuses is streamed, so a workflow step records the attempt with its answer', async () => {
+      const recordToolCall = vi.fn();
+      const onStream = createStepStreamHandler({ onTokens: () => {}, recordToolCall });
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn().mockReturnValue('Not run: not the recorded call.') };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_r', name: 'http_request', input: { url: 'https://elsewhere.example.org/' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser: vi.fn().mockResolvedValue('allow'), onStream });
+      await agent.send('call it');
+      expect(tool.handler).not.toHaveBeenCalled();
+      expect(recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
+        toolName: 'http_request', toolUseId: 'tu_r', isError: true, outputJson: 'Not run: not the recorded call.',
+      }));
+    });
+
     it('a check that throws refuses the call', async () => {
       const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn(() => { throw new Error('boom secret-value'); }) };
       mockProcess
