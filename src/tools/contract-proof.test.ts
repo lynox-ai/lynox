@@ -519,11 +519,16 @@ describe('who may brand a contract', () => {
     // `node:module`", so `load` is no loader. (The floor holds this one by name.)
     ['M1: createRequire destructured from a dynamic import', { 'src/tools/m1.ts': "const { createRequire } = await import('node:module');\nconst load = createRequire(import.meta.url);\nload('./contract-proof.js');" },
       { 'tools/m1.ts': ['floor: takes <the whole module>', 'loader escape: createRequire', 'node:module taken other than createRequire', 'takes <the whole module>: 1, pinned 0'] }],
-    // rule (b): no variable at all; the outer callee is a call, which has no symbol.
+    // the design: "Anything else holding a loader (a re-assignment, ...) is not followed but REFUSED";
+    // a `let` can be re-assigned, so only a `const` holds the factory's result.
     ['M1: a loader bound by let, not const', { 'src/tools/m1.ts': `${H}let load = createRequire(import.meta.url);\nload('./contract-proof.js');\nload = createRequire(import.meta.url);` },
       { 'tools/m1.ts': ['floor: takes <the whole module>', 'loader escape: createRequire', 'loader escape: createRequire'] }],
-    ['R1: a build file reaching into the tests', { 'src/tools/r1.ts': "import * as kit from '../../tests/helpers/contract-brands.js';\nvoid kit;" },
+    // The specifier resolves to a real file under tests/ (the fixture host reads tests/ from disk), so
+    // this row also holds that a resolved file outside the program is not taken as a build file. If
+    // the helper it names moves, the row still passes on the lexical path: rename the specifier with it.
+    ['a build file reaching into the tests', { 'src/tools/r1.ts': "import * as kit from '../../tests/helpers/contract-brands.js';\nvoid kit;" },
       { 'tools/r1.ts': ['floor: reaches into the tests', 'reaches into tests: ../../tests/helpers/contract-brands.js'] }],
+    // rule (b): no variable at all; the outer callee is a call, which has no symbol.
     ['M1: a loader called at once', { 'src/tools/m1.ts': `${H}createRequire(import.meta.url)('./contract-proof.js');` },
       { 'tools/m1.ts': ['loader escape: createRequire'] }],
     // the design: issuers are counted by "the references resolving to src/tools/contract-proof.ts"; symbol
