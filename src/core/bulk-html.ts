@@ -1316,7 +1316,7 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
       const link = checkLink(form, input, linked);
       // A before-image past the bounds was not read: whether it links to this domain is not known,
       // and the owner is told so, not that the product never pointed there. One that holds for nothing
-      // was read and lends nothing by design, so its refusal names the domain as new.
+      // lends nothing by design, read or not, so its refusal names the domain as new.
       if (!link.ok) return unread && link.reason === 'new_link_domain' ? { ...link, reason: 'new_link_domain_unread' } : link;
     }
   }

@@ -105,6 +105,9 @@ describe("a text field's before-image, read for the domains it links to", () => 
     const select = `<select><option>x</option></select>${LINK}`;
     expect(withinReadingBounds(select)).toBe(true);
     expect(links(select, NEW)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
+    // Past the bounds too: holding for nothing decides before the bound does.
+    expect(withinReadingBounds(`${DEEP}<select>${LINK}`)).toBe(false);
+    expect(links(`${DEEP}<select>${LINK}`, NEW)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
   });
 
   it('past the bounds, still lends the domain a shortcode of it names and passes a value it holds', () => {
