@@ -4034,6 +4034,51 @@ export class LynoxHTTPApi {
     return out;
   }
 
+  /**
+   * The history list's entries for `principal`: each sub-agent of a workflow step with the workflow
+   * run it ran in, as `workflow_run` (the outermost run's id and name, as
+   * `workflowRunOfSpawnChild` finds it from the run history). A step's own entry is not listed, so
+   * without it the list cannot show a sub-agent with its run, and its parent run points at nothing.
+   * A run the reader may not read (`_unreadableChats` on its id) is not named, nor one with no row;
+   * a history that fails while it is read names none. Every other entry is sent as it is.
+   */
+  private _withWorkflowRuns(principal: RequestPrincipal, history: RunHistory, runs: RunRecord[]): Array<RunRecord & { workflow_run?: { id: string; name: string } }> {
+    const runOf = new Map<string, string | undefined>();
+    // Sub-agents of one run share their chain: each row and parent is read once per answer.
+    const links = new Map<string, ReturnType<RunHistory['getSpawnLink']>>();
+    const parents = new Map<string, ReturnType<RunHistory['getPipelineRunParent']>>();
+    const linkOf = (id: string): ReturnType<RunHistory['getSpawnLink']> => {
+      if (!links.has(id)) links.set(id, history.getSpawnLink(id));
+      return links.get(id);
+    };
+    const parentOf = (id: string): ReturnType<RunHistory['getPipelineRunParent']> => {
+      if (!parents.has(id)) parents.set(id, history.getPipelineRunParent(id));
+      return parents.get(id);
+    };
+    try {
+      for (const run of runs) {
+        if (run.run_type !== 'single' || !run.spawn_parent_id) continue;
+        runOf.set(run.id, workflowRunOfSpawnChild(run, linkOf, parentOf));
+      }
+      const ids = [...new Set([...runOf.values()].filter((id): id is string => id !== undefined))];
+      if (ids.length === 0) return runs;
+      const unreadable = this._unreadableChats(principal, ids);
+      const names = new Map<string, string>();
+      for (const id of ids) {
+        if (unreadable.has(id)) continue;
+        const name = history.getPipelineRun(id, principal)?.manifest_name;
+        if (name !== undefined) names.set(id, name);
+      }
+      return runs.map((run) => {
+        const id = runOf.get(run.id);
+        const name = id === undefined ? undefined : names.get(id);
+        return id === undefined || name === undefined ? run : { ...run, workflow_run: { id, name } };
+      });
+    } catch {
+      return runs;
+    }
+  }
+
   /** {@link _unreadableChats} by the chats alone: contained and not the reader's. */
   private _unreadableChatsOnly(principal: RequestPrincipal, threadIds: readonly string[]): Set<string> {
     if (isOwnerPrincipal(principal) || threadIds.length === 0) return new Set();
@@ -10465,8 +10510,9 @@ export class LynoxHTTPApi {
       if (q) {
         const runs = history.searchRuns(q, limit, offset);
         // A search reads run texts: another person's contained chat is left out (register 1112).
-        const unreadable = this._unreadableChats(this._principalOf(req), runs.map((r) => r.session_id));
-        jsonResponse(res, 200, { runs: runs.filter((r) => !unreadable.has(r.session_id)) });
+        const principal = this._principalOf(req);
+        const unreadable = this._unreadableChats(principal, runs.map((r) => r.session_id));
+        jsonResponse(res, 200, { runs: this._withWorkflowRuns(principal, history, runs.filter((r) => !unreadable.has(r.session_id))) });
       } else {
         const filters: { status?: string; model?: string; dateFrom?: string; dateTo?: string; sessionId?: string } = {};
         const status = url.searchParams.get('status');
@@ -10490,8 +10536,9 @@ export class LynoxHTTPApi {
         const runs = history.getRecentRuns(limit, offset, Object.keys(filters).length > 0 ? filters : undefined);
         // Unfiltered, the list holds every chat's runs: another person's contained chat is left
         // out (register 1112). Filtered by one chat, the dispatcher has checked that chat already.
-        const unreadable = this._unreadableChats(this._principalOf(req), runs.map((r) => r.session_id));
-        jsonResponse(res, 200, { runs: runs.filter((r) => !unreadable.has(r.session_id)) });
+        const principal = this._principalOf(req);
+        const unreadable = this._unreadableChats(principal, runs.map((r) => r.session_id));
+        jsonResponse(res, 200, { runs: this._withWorkflowRuns(principal, history, runs.filter((r) => !unreadable.has(r.session_id))) });
       }
     }, readsThread((_p, q) => { const id = q.get('q') ? null : (q.get('sessionId') ?? q.get('thread_id')); return id ? { thread: id } : null; }));
 
