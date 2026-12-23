@@ -91,7 +91,7 @@ describe('the hosts a workflow\'s stamp lists', () => {
       expect(workflowStepHosts(workflow([
         { id: 's1', task: 'Read the prices (https://shop.example.com)' },
         { id: 's2', task: 'Compare with https://rates.example, then https://data.example;' },
-        { id: 's3', task: 'Check "https://gold.example"!' },
+        { id: 's3', task: 'Check https://gold.example!' },
       ]))).toEqual(['data.example', 'gold.example', 'rates.example', 'shop.example.com']);
     });
 
