@@ -991,10 +991,10 @@ describe('the webhook drain', () => {
   });
 
   it.each([
-    ['en', EVENT_CAP_NOT_STARTED, '2 events were not run: the daily or monthly AI budget was used up. lynox does not make up for it. Make any change by hand or in a chat. Later events run again the next day or the next month, or once you raise the budget under Settings → Limits.'],
-    ['de', EVENT_CAP_NOT_STARTED, '2 Ereignisse wurden nicht ausgeführt: Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat, oder sobald du das Budget unter Einstellungen → Limits anhebst.'],
-    ['en', EVENT_HOOK_NOT_STARTED, '2 events were not run: a check before the start did not let the run begin. lynox does not make up for it. Make any change by hand or in a chat. If it stays, write to support@lynox.ai.'],
-    ['de', EVENT_HOOK_NOT_STARTED, '2 Ereignisse wurden nicht ausgeführt: Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Bleibt das, schreib an support@lynox.ai.'],
+    ['en', EVENT_CAP_NOT_STARTED, '2 events were not run: the daily or monthly AI budget was used up. lynox does not make up for it. Make any change by hand or in a chat. Later events run again the next day or the next month.'],
+    ['de', EVENT_CAP_NOT_STARTED, '2 Ereignisse wurden nicht ausgeführt: Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.'],
+    ['en', EVENT_HOOK_NOT_STARTED, '2 events were not run: a check before the start did not let the run begin. lynox does not make up for it. Make any change by hand or in a chat.'],
+    ['de', EVENT_HOOK_NOT_STARTED, '2 Ereignisse wurden nicht ausgeführt: Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.'],
   ] as const)('tells events in %s that did not start, together in one push', async (language, reason, body) => {
     (engine as unknown as { config: { language: string } }).config = { language };
     const t = sharedTrigger();
