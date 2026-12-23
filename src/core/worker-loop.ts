@@ -1164,7 +1164,8 @@ export class WorkerLoop {
    * it at admission (`at: 'admission'`), or the cap or a check before the run (`'hook'`) stopped
    * it inside `Session.run` before the model was called, or the content check refused its task
    * there, or the runner refused a workflow's run before its first step: nothing of the AI budget
-   * free (the hold), the daily or monthly budget used up, or a check before the start (`at: 'run'`).
+   * free (the hold), the daily or monthly budget used up, spend that could not be checked, or a
+   * check before the start (`at: 'run'`).
    *
    * Told at most once per trigger, cause and period — the cap's day or month, else the day —
    * because the admission refuses again at every tick. The admission's refusal is recorded only
@@ -4786,9 +4787,10 @@ export class WorkerLoop {
       return;
     }
 
-    // The daily or monthly budget, used up, or a check before the start did not let the run begin
-    // (the runner's own gates, read again after the worker's admission): no step ran either, so the
-    // run is not started, not failed, as the hold's refusal above and an agent run's are.
+    // The daily or monthly budget, used up or with spend that could not be checked, or a check before
+    // the start did not let the run begin (the runner's own gates, read again after the worker's
+    // admission): no step ran either, so the run is not started, not failed, as the hold's refusal
+    // above and an agent run's are.
     if (!result.ok && result.notStarted !== undefined) {
       const notStarted = result.notStarted;
       const cause: NotRunCause = notStarted.kind === 'cap' ? { kind: 'cap', ref: notStarted.ref } : { kind: 'hook' };

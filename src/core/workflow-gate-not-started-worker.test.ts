@@ -6,7 +6,7 @@ import { WorkerLoop } from './worker-loop.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager } from './task-manager.js';
-import { WORKER_NOTICES } from './worker-notices.js';
+import { WORKER_NOTICES, capResetAt } from './worker-notices.js';
 import { _resetTenantInvariantForTests } from './saved-workflow-runner.js';
 import type { Engine, LynoxHooks } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
@@ -99,6 +99,14 @@ function nextRunAt(p: ReturnType<typeof boot>): string | null {
   return (p.db.prepare('SELECT next_run_at FROM triggers WHERE id = ?').get('p') as { next_run_at: string | null }).next_run_at;
 }
 
+/** The cron's next time after `at`: the first Monday at nine (UTC) after it. */
+const mondayNineAfter = (at: number): string => {
+  const next = new Date(at);
+  next.setUTCHours(9, 0, 0, 0);
+  while (next.getUTCDay() !== 1 || next.getTime() <= at) next.setUTCDate(next.getUTCDate() + 1);
+  return next.toISOString();
+};
+
 const hookThrows = (): LynoxHooks => ({ onBeforeRun: () => { throw new Error('the control plane is unreachable'); } });
 
 async function runOnce(p: ReturnType<typeof boot>): Promise<void> {
@@ -142,21 +150,25 @@ describe('a scheduled workflow the runner\'s gates refused before its first step
   it('a one-shot the daily budget refused is due again when the day starts anew', async () => {
     const p = boot([], {});
     budget.check = () => ({ allowed: false, todayCostUSD: 5.12, monthCostUSD: 9, dailyLimitUSD: 5, monthlyLimitUSD: null, cap: 'daily', reason: 'Daily budget exceeded.' });
-    const before = Date.now();
+    const before = new Date();
     await runOnce(p);
+    const after = new Date();
     expect(row(p).last_run_status).toBe('not_run');
-    const next = Date.parse(nextRunAt(p) ?? '');
-    expect(next).toBeGreaterThan(before);
-    expect(next - before).toBeLessThanOrEqual(26 * 60 * 60_000);
+    // The day's reset, read from either side of the run, not the hour a check's refusal waits.
+    expect([capResetAt('daily', before).toISOString(), capResetAt('daily', after).toISOString()]).toContain(nextRunAt(p));
   });
 
   it('a run started by hand that a check before the start refused keeps its schedule, and says so', async () => {
     const p = boot([hookThrows()], undefined, '2099-01-05T09:00:00.000Z');
     vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const before = Date.now();
     expect((await p.loop.runTriggerNow('p')).ok).toBe(true);
     await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+    const after = Date.now();
     const en = WORKER_NOTICES.en;
     expect(row(p)).toEqual({ last_run_status: 'not_run', last_run_result: `${en.hookBlocked(false)} ${en.notRunByHand}` });
+    // The record of a run by hand takes the next time from the cron, as for the hold: no retry time.
+    expect([mondayNineAfter(before), mondayNineAfter(after)]).toContain(nextRunAt(p));
   });
 
   it.each([
