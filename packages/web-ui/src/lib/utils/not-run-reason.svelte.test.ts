@@ -52,7 +52,7 @@ describe('the card says why a run never started as the engine\'s notice does', (
           const view = JSON.parse(JSON.stringify(stored)) as Extract<BlockedReason, { kind: 'not_run' }>;
           const clock = { now: NOW, lang, timeZone: ZONE };
           expect(notRunReason(view, tr, clock)).toBe(engine);
-          expect(blockedReasonParts(view, tr, clock)).toEqual({ before: engine, host: null, after: '' });
+          expect(blockedReasonParts(view, tr, clock)).toEqual({ before: engine, hosts: [], after: '' });
         });
       }
     }
@@ -148,12 +148,12 @@ describe('a stored cause on the card', () => {
       { kind: 'waiting' },
     ]) {
       const reason = { kind: 'not_run', cause, managed: false, selfHosted: false } as unknown as BlockedReason;
-      expect(blockedReasonParts(reason, tr, { now: NOW, lang: 'en' })).toEqual({ before: '', host: null, after: '' });
+      expect(blockedReasonParts(reason, tr, { now: NOW, lang: 'en' })).toEqual({ before: '', hosts: [], after: '' });
     }
   });
 
   it('of a kind this view does not know says nothing', () => {
     const unknown = { kind: 'not_run', cause: { kind: 'later' }, managed: false, selfHosted: false } as unknown as BlockedReason;
-    expect(blockedReasonParts(unknown, tr, { now: NOW, lang: 'en' })).toEqual({ before: '', host: null, after: '' });
+    expect(blockedReasonParts(unknown, tr, { now: NOW, lang: 'en' })).toEqual({ before: '', hosts: [], after: '' });
   });
 });

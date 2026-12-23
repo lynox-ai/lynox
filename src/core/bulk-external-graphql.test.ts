@@ -17,6 +17,7 @@ import { withShopifyApply, withShopifyRead } from '../tools/permission-guard.js'
 import { shopifyProductReadBody, type ShopifyRead } from './shopify-graphql.js';
 import { TARGET_MAX, httpTarget } from './audit-log.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { approvedRunContract, engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 const HOST = 'acme.myshopify.com';
 const ENDPOINT = `https://${HOST}/admin/api/2026-10/graphql.json`;
@@ -46,7 +47,7 @@ afterEach(() => restore());
 
 function client(opts: { contract?: CapabilityContract; methods?: string[]; recordRead?: ((url: string, detail?: string) => boolean) | null } = {}): ExternalClient {
   return externalClient({
-    contract: opts.contract ?? withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_product', targets: [P1] }),
+    contract: opts.contract ?? withShopifyRead(engineReadContract(base), HOST, { phase: 'read', form: 'shopify_product', targets: [P1] }),
     hostPolicy: createToolContext({}),
     ackHosts: undefined,
     attach: async (_u, headers, method, out) => {
@@ -77,14 +78,14 @@ describe('graphqlRead — the request', () => {
 
   it('sends nothing for a body the contract did not mint, or under a contract without the grant', async () => {
     expect((await client().graphqlRead(ENDPOINT, { form: 'shopify_product_read', gid: 'gid://shopify/Product/202' })).kind).toBe('not_granted');
-    const plain: CapabilityContract = { ...base, httpMethods: ['POST'], pathPatterns: ['/admin/api/2026-10/graphql.json'] };
+    const plain = approvedRunContract({ ...base, httpMethods: ['POST'], pathPatterns: ['/admin/api/2026-10/graphql.json'] });
     expect((await client({ contract: plain }).graphqlRead(ENDPOINT, R1)).kind).toBe('not_granted');
     expect(sent).toHaveLength(0);
   });
 
   it('goes to a GraphQL endpoint only: an ordinary contract that grants POST elsewhere lets no read by', async () => {
     const other = `https://${HOST}/admin/api/2026-10/products/1.json`;
-    const plain: CapabilityContract = { ...base, httpMethods: ['GET', 'POST'], pathPatterns: ['/admin/api/2026-10/products/1.json'] };
+    const plain = approvedRunContract({ ...base, httpMethods: ['GET', 'POST'], pathPatterns: ['/admin/api/2026-10/products/1.json'] });
     expect((await client({ contract: plain }).graphqlRead(other, R1)).kind).toBe('not_granted');
     expect(sent).toHaveLength(0);
   });
@@ -97,10 +98,10 @@ describe('graphqlRead — the request', () => {
 
   it('records the read with its form and bound value before it is sent, and sends nothing unrecorded', async () => {
     const rows: [string, string | undefined][] = [];
-    const listing = withShopifyRead(base, HOST, { phase: 'list', afterId: 7, filters: {} });
+    const listing = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 7, filters: {} });
     await client({ recordRead: (url, detail) => { rows.push([url, detail]); return true; } }).graphqlRead(ENDPOINT, R1);
     await client({ contract: listing, recordRead: (url, detail) => { rows.push([url, detail]); return true; } }).graphqlRead(ENDPOINT, { form: 'shopify_products_list', afterId: 7, filters: {} });
-    const filtered = withShopifyRead(base, HOST, { phase: 'list', afterId: 7, filters: { product_type: 'Tee', vendor: 'Acme' } });
+    const filtered = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 7, filters: { product_type: 'Tee', vendor: 'Acme' } });
     await client({ contract: filtered, recordRead: (url, detail) => { rows.push([url, detail]); return true; } })
       .graphqlRead(ENDPOINT, { form: 'shopify_products_list', afterId: 7, filters: { product_type: 'Tee', vendor: 'Acme' } });
     expect(rows).toEqual([
@@ -117,7 +118,7 @@ describe('graphqlRead — the request', () => {
       const values = Array.from({ length: 50 }, (_, i) => `G${String(i).padStart(2, '0')}${'x'.repeat(L - 3)}`);
       const filters = { product_type: values, vendor: 'Acme' };
       const rows: string[] = [];
-      const listing = withShopifyRead(base, HOST, { phase: 'list', afterId: 7, filters });
+      const listing = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 7, filters });
       await client({ contract: listing, recordRead: (url, detail) => { rows.push(`${httpTarget('POST', url)} ${detail!}`); return true; } })
         .graphqlRead(ENDPOINT, { form: 'shopify_products_list', afterId: 7, filters });
       const row = rows[0]!;
@@ -144,7 +145,7 @@ describe('graphqlRead — the request', () => {
 
 describe('graphqlWrite on a connected account', () => {
   const AFTER = { title: 'Neu' };
-  const apply = withShopifyApply(base, HOST, { form: 'shopify_product', reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after: AFTER }] });
+  const apply = withShopifyApply(approvedRunContract(base), HOST, { form: 'shopify_product', reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after: AFTER }] }, 'run-approved');
 
   it('sends the write the apply grant minted, though its form is not a measured one', async () => {
     answer = { status: 200, body: JSON.stringify({ data: { productUpdate: { product: { id: P1 }, userErrors: [] } } }) };

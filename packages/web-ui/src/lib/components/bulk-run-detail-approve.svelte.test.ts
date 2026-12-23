@@ -428,6 +428,28 @@ describe('approving a preview', () => {
 		expect(text).not.toContain('ackslash \\\\');
 	});
 
+	it('advises no new plan where every text is left out for a reason a new plan meets again, and does where one is not', async () => {
+		const left = (errors: string[]): BulkTarget[] => errors.map((error, seq) => ({ ...TARGETS[0]!, seq, change: 'invalid', error, diff: { kind: 'none' }, before: null, after: null }) as BulkTarget);
+		const show = async (errors: string[]): Promise<string> => {
+			targets = left(errors);
+			run = makeRun({ total: errors.length, changes: { ...run.changes, update: 0, create: 0, delete: 0, unchanged: 0, invalid: errors.length }, judge: { tier: 'standard', unjudged: 0 } as BulkRunDetailData['judge'] });
+			await render();
+			const text = target.textContent ?? '';
+			unmountNow();
+			return text;
+		};
+		const replan = t('bulk.nothing.replan');
+		const one = await show(['translation_price']);
+		expect(one).not.toContain(replan);
+		expect(one).not.toContain(t('bulk.skipped.judged'));
+		expect(await show(['translation_price', 'translation_source_too_long'])).not.toContain(replan);
+		// Every target with this one reason: said once for all of them, and no advice either.
+		const shared = await show(['translation_price', 'translation_price']);
+		expect(shared).toContain(tf('bulk.invalid_all.translation_price', { n: '2' }));
+		expect(shared).not.toContain(replan);
+		expect(await show(['translation_price', 'translation_new_number'])).toContain(replan);
+	});
+
 	it('approves a run of one target whole, takes the product out against the checksum it showed, and then keeps only why nothing is left', async () => {
 		await render();
 		// One target to write: no probe first, the approval covers the whole run.

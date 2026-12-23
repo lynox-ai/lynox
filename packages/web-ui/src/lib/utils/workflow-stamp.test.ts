@@ -57,6 +57,35 @@ describe('parseStampPreview — what the view may show, or nothing', () => {
   });
 });
 
+describe('parseStampPreview — the sites a stamp lets its runs read from without asking', () => {
+  it('reads each site whole, with the Unicode form beside the compared name when there is one', () => {
+    const p = parseStampPreview(preview({ hosts: [
+      { host: 'shop.example.com', afterTaint: false },
+      { host: 'xn--bcher-kva.example', unicode: 'bücher.example', afterTaint: true },
+    ] }))!;
+    expect(p.hosts).toEqual([
+      { host: 'shop.example.com', unicode: null, afterTaint: false },
+      { host: 'xn--bcher-kva.example', unicode: 'bücher.example', afterTaint: true },
+    ]);
+  });
+
+  it('reads none from an engine that sends none, and refuses a list it cannot read whole', () => {
+    expect(parseStampPreview(preview())!.hosts).toEqual([]);
+    expect(parseStampPreview(preview({ hosts: null }))!.hosts).toEqual([]);
+    for (const hosts of ['shop.example.com', [{ host: 'a.example' }], [{ host: '', afterTaint: false }], [{ host: 'a.example', afterTaint: 'no' }], [{ host: 'a.example', afterTaint: false, unicode: 7 }], [null]]) {
+      expect(parseStampPreview(preview({ hosts })), JSON.stringify(hosts)).toBeNull();
+    }
+  });
+
+  it('a site that came, went or changed its mark is a change to what is stamped', () => {
+    const before = parseStampPreview(preview({ hosts: [{ host: 'a.example', afterTaint: false }] }))!;
+    const marked = parseStampPreview(preview({ hosts: [{ host: 'a.example', afterTaint: true }] }))!;
+    expect(stampChanges(before, marked).settings).toBe(true);
+    expect(stampChanges(before, parseStampPreview(preview())!).settings).toBe(true);
+    expect(stampChanges(before, before).settings).toBe(false);
+  });
+});
+
 describe('parseStampPreview — what a contract allows for a parameter (U-451)', () => {
   const withAllowed = (allowed: unknown): Record<string, unknown> => preview({ parameters: [{ name: 'month', required: true, default: null, allowed }] });
 
@@ -400,10 +429,11 @@ describe('confirmOutcome — what an answer of the confirm route means', () => {
   it('reads 409 steps_changed and asks_changed as "load the new version and ask again", each with its line', () => {
     expect(confirmOutcome(409, 'steps_changed')).toEqual({ kind: 'changed', line: 'steps_changed' });
     expect(confirmOutcome(409, 'asks_changed')).toEqual({ kind: 'changed', line: 'asks_changed' });
+    expect(confirmOutcome(409, 'hosts_changed')).toEqual({ kind: 'changed', line: 'hosts_changed' });
   });
 
   it('reads every other answer as a failure, never as stamped', () => {
-    for (const [status, code] of [[409, undefined], [409, 'changed'], [409, 'workflow_awaits_stamp'], [400, 'expect_required'], [403, undefined], [500, 'steps_changed'], [500, 'asks_changed']] as const) {
+    for (const [status, code] of [[409, undefined], [409, 'changed'], [409, 'workflow_awaits_stamp'], [400, 'expect_required'], [403, undefined], [500, 'steps_changed'], [500, 'asks_changed'], [500, 'hosts_changed']] as const) {
       expect(confirmOutcome(status, code).kind, `${status} ${String(code)}`).toBe('failed');
     }
   });

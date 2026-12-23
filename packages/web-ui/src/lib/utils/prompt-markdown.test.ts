@@ -529,7 +529,7 @@ describe('ChatView wiring', () => {
 			.map((n) => n.type === 'Component' ? `${String(n['name'])}:${(n['attributes'] as SvelteNode[]).map((a) => code(source, a)).sort().join(',')}` : code(source, n));
 		expect(shown).toEqual([
 			'{@constsplit=splitPromptHead(pendingPermission.question,pendingPermission.segments)}',
-			'PromptQuestionField:bind:tooLow={promptTooLow},head={split.head},lines={split.lines}',
+			'PromptQuestionField:bind:tooLow={promptTooLow},head={split.head},lines={split.lines},locale={cardLang}',
 		]);
 		// The card renders markup once, inside the other branch: the model's own question, inserted
 		// by `insertChecked` as nodes whose links are checked (no `{@html}` in the card).
@@ -540,7 +540,7 @@ describe('ChatView wiring', () => {
 		expect(otherBranch).toContain(html[0]);
 		// Nor any other way to markup in the card: no further component, snippet, action or binding.
 		expect(inCard.filter((n) => n.type === 'Component').map((n) => n['name'])).toEqual(['PromptQuestionField']);
-		expect(inCard.filter((n) => n.type === 'RenderTag').map((n) => code(source, n))).toEqual(['{@renderpromptOrigin(pendingPermission.origin)}']);
+		expect(inCard.filter((n) => n.type === 'RenderTag').map((n) => code(source, n))).toEqual(['{@renderpromptOrigin(pendingPermission.origin,cardLang)}']);
 		expect(inCard.filter((n) => /^(Svelte|AttachTag)/.test(n.type))).toEqual([]);
 		expect(inCard.filter((n) => n.type === 'BindDirective').map((n) => n['name'])).toEqual(['tooLow']);
 		const origin = svelteNodes(ast).filter((n) => n.type === 'SnippetBlock' && code(source, n['expression']) === 'promptOrigin');
@@ -593,8 +593,9 @@ describe('ChatView wiring', () => {
 			'text-nowrap *:text-wrap *:max-w-[calc(100%-1.5em)]!',
 		]);
 		// What it shows are the props as given: nothing in the script derives or reassigns them.
+		// `locale` only picks the language of the field's own words, never the value's.
 		expect(inField.filter((n) => n.type === 'VariableDeclarator' && code(fieldSource, n).includes('$props(')).map((n) => code(fieldSource, n)))
-			.toEqual(['{head,lines,tooLow=$bindable(false)}:Props=$props()']);
+			.toEqual(['{head,lines,tooLow=$bindable(false),locale}:Props=$props()']);
 		const names = (n: SvelteNode): string[] => svelteNodes(n).filter((x) => x.type === 'Identifier').map((x) => String(x['name']));
 		expect(inField.filter((n) => (n.type === 'VariableDeclarator' && !code(fieldSource, n).includes('$props(') && names(n['id'] as SvelteNode).some((x) => x === 'head' || x === 'lines'))
 			|| (n.type === 'AssignmentExpression' && names(n['left'] as SvelteNode).some((x) => x === 'head' || x === 'lines')))).toEqual([]);

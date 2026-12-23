@@ -866,8 +866,8 @@
 							     apart as a value, as the plan views set apart what someone else wrote. -->
 							{#if trigger.blocked_reason}
 								{@const parts = blockedReasonParts(trigger.blocked_reason, t, { now: new Date(), lang: getLocale() })}
-								{#if parts.before !== '' || parts.host !== null}
-								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/if}{parts.after}</p>
+								{#if parts.before !== '' || parts.hosts.length > 0}
+								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#each parts.hosts as host, h (h)}{h > 0 ? ' ' : ''}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/each}{parts.after}</p>
 								{/if}
 							{/if}
 							<!-- A failed workflow run: its error is the run's own text, which this list never shows; the

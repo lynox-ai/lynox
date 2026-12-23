@@ -2073,12 +2073,14 @@ describe('RunTaint — cross-step untrusted inheritance', () => {
     const reader = { known: () => 'foreign' as const };
     const latch = { isSet: () => false, set: () => {} };
     const onOriginRefused = (): void => {};
-    const taint = newRunTaint({ ownerKnown: reader, conversationLatch: latch, noticeLanguage: 'de', onOriginRefused } as unknown as Parameters<typeof newRunTaint>[0]);
+    const taint = newRunTaint({ ownerKnown: reader, conversationLatch: latch, noticeLanguage: 'de', runLanguage: 'en', onOriginRefused } as unknown as Parameters<typeof newRunTaint>[0]);
     await runInline(taint);
     const config = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
     expect(config['ownerKnown']).toBe(reader);
     expect(config['conversationLatch']).toBe(latch);
     expect(config['noticeLanguage']).toBe('de');
+    // Its questions to a person follow the page language of the run that started the workflow.
+    expect(config['runLanguage']).toBe('en');
     // A step's refusal is reported to the run that started the workflow.
     expect(config['onOriginRefused']).toBe(onOriginRefused);
   });
