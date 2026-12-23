@@ -11510,8 +11510,8 @@ export class LynoxHTTPApi {
         const workflowIds = rows.flatMap((t) => (t.effect === 'run_workflow' && t.pipeline_id ? [t.pipeline_id] : []));
         try { originChats = workflowIds.length > 0 ? history?.getWorkflowsOriginChats(workflowIds) : undefined; } catch { originChats = undefined; }
       }
-      // The question each trigger's run is parked on, read once for the list. The pending question
-      // itself, not `status === 'waiting'`: that status is only a correlate of it (see
+      // The question each trigger's run is parked on, read once for the list: the pending question
+      // itself, since `status === 'waiting'` alone is only a correlate of it (see
       // `getPendingForTrigger`). A read that fails shows no question on any row, as before.
       let openQuestions: ReadonlyMap<string, PendingPromptRow> | null = null;
       try { openQuestions = engine.getPromptStore()?.listPendingByTrigger() ?? null; } catch { openQuestions = null; }
@@ -11528,7 +11528,9 @@ export class LynoxHTTPApi {
       };
       // A pending question marks a plan only while its run waits on it: the plan is parked
       // (`waiting`) or a run of it is in flight here. On any other plan the worker reads it as a
-      // leftover and expires it at the next start (`plan_ended`), so it is not shown as a wait.
+      // leftover and expires it at the next start by hand (`plan_ended`), so it is not shown as a
+      // wait. A scheduled run of such a plan does not expire it, so while that run is in flight
+      // the leftover still marks the row.
       const openQuestionOf = (trigger: TriggerRecord, inFlight: boolean): { open_question: { thread_id?: string; hand_test?: { who: string | null } } } | null => {
         const q = openQuestions?.get(trigger.id);
         if (q === undefined || (trigger.status !== 'waiting' && !inFlight)) return null;
