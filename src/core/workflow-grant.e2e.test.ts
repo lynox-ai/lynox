@@ -420,6 +420,15 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       expect(said).not.toContain('comes from content lynox read');
     });
 
+    it('the run report says it in the instance\'s language', async () => {
+      const trigger = accept(saveWorkflow('wf-legacy', undefined, null), false);
+      post();
+      const loop = new WorkerLoop({ ...engine(), config: { language: 'de' } } as unknown as Engine, { hasChannels: () => false, notify } as never, 60_000);
+      await (loop as unknown as { executePipeline: (t: TriggerRecord, starter: undefined, ownerStop: AbortSignal) => Promise<void> }).executePipeline(tm.getTrigger(trigger.id)!, undefined, new AbortController().signal);
+      expect(posts()).toEqual([]);
+      expect(lastRun(trigger.id)).toContain(unrecordedGrantNotice('de'));
+    });
+
     it('a grant that also covers writes after external content lets it through', async () => {
       const trigger = accept(saveWorkflow('wf-legacy', undefined, null), true);
       post();
