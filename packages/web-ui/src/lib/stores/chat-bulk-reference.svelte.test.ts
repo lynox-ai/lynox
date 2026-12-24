@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // A chat opened on a bulk target shows the target's name over the first message (U-843). The name is
 // on screen only: no request carries it, the copy of the chat saved on the device and the JSON export
-// leave it out, and a first message that fails or is sent again keeps it.
+// leave it out, and a first message that fails keeps it.
 
 type Store = typeof import('./chat.svelte.js');
 
@@ -114,6 +114,20 @@ describe('the name of a bulk target over its chat', () => {
 		const saved = localStorage.getItem('lynox-chat') ?? '';
 		expect(saved).toContain('Lass uns einen Wert finden.');
 		expect(saved).not.toContain('Kanne');
+	});
+
+	it('a saved thread with an entry that is not a message does not stop the save; the entry stays as it was', async () => {
+		localStorage.setItem('lynox-chat', JSON.stringify({ sessionId: null, threads: { old: [null, { role: 'user', content: 'alt' }] } }));
+		vi.resetModules();
+		store = await import('./chat.svelte.js');
+		serve();
+		await store.sendMessage('Lass uns einen Wert finden.', undefined, undefined, { context: CTX, reference: 'Kanne Gusseisen' });
+		await settle();
+		await wait(600);
+		const saved = localStorage.getItem('lynox-chat') ?? '';
+		expect(saved).toContain('Lass uns einen Wert finden.');
+		expect(saved).not.toContain('Kanne');
+		expect((JSON.parse(saved) as { threads: Record<string, unknown> }).threads['old']).toEqual([null, { role: 'user', content: 'alt' }]);
 	});
 
 	it('a message sent without one carries none', async () => {

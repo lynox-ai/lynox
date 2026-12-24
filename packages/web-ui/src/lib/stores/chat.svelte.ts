@@ -412,7 +412,7 @@ function writePersistedRoot(root: PersistedChat): void {
 	if (typeof localStorage === 'undefined') return;
 	try {
 		// A bulk target's name stays on screen: it is store text, and the server keeps the thread.
-		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map(({ reference: _shown, ...m }) => m) : list]));
+		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map((m) => (m !== null && typeof m === 'object' ? (({ reference: _shown, ...rest }) => rest)(m) : m)) : list]));
 		localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads }));
 	}
 	catch { /* quota exceeded */ }
