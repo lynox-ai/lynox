@@ -629,6 +629,31 @@ describe('a run the cap or a hook stopped inside the session', () => {
     expect(router.sent).toHaveLength(1);
     expect(router.sent[0]!.body).not.toContain('content policy');
   });
+
+  it('a one-shot a person with access set going by an answer is not retried as the plan\'s run: it ends', async () => {
+    // The answer comes from a chat that person does not own, so the run goes on without it, but
+    // still as that person's run.
+    const answered = { id: 'p-1', session_id: 'thread-owner', question: 'Which customer?', answer: 'Acme', created_by: 'mandate:eva@kanzlei.example', mandate_id: 'TEST-GRANT-EVA' };
+    const store = { getAnsweredForTrigger: vi.fn(() => answered), releaseTrigger: vi.fn(() => true), getPendingForTrigger: vi.fn(() => undefined) };
+    const tm = makeTaskManager([makeTask({ schedule_cron: undefined, source: 'task' })]);
+    const session = blockedSession('Run blocked: x', undefined);
+    const engine = Object.assign(makeEngine(tm, session), { getPromptStore: vi.fn(() => store), getThreadStore: vi.fn(() => ({ isDeleted: () => false, getThread: () => undefined })) });
+    const loop = new WorkerLoop(engine, makeRouter(), 60_000);
+    const { restore } = quietStderr();
+    try {
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      restore();
+    }
+    expect(store.releaseTrigger, 'the answer was not taken').toHaveBeenCalledWith('p-1');
+    expect(String(vi.mocked(session.run).mock.calls[0]?.[0] ?? '')).not.toContain('Acme');
+    const ends = notRunCalls(tm);
+    expect(ends).toHaveLength(1);
+    expect(String(ends[0]![1]).endsWith(EN.notRunEndsAnswer)).toBe(true);
+    expect(ends[0]![3]).toMatchObject({ endOneShot: true });
+    expect(ends[0]![3]).not.toHaveProperty('retryAt');
+  });
 });
 
 describe('the sentences of a one-shot that ends without having run', () => {
@@ -722,11 +747,15 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
     expect(lines.filter((l) => l.includes('Did not run')).length).toBeGreaterThan(0);
   });
 
-  it('with an answer it picked up: not_run, ended, and no tick starts it again', async () => {
+  it.each([
+    ['a hook', () => blockedSession('Run blocked: x', undefined)],
+    ['the daily cap', () => blockedSession('Daily spending cap ($5) reached.', { cap: 'daily', limitUSD: 5, spentUSD: 5 })],
+    ['the content check', () => contentRefusedSession('⚠ Request blocked by content policy: x.')],
+  ])('with an answer it picked up, stopped by %s: not_run, ended with the answer\'s sentence, and no tick starts it again', async (_label, make) => {
     const t = once();
     const promptId = prompts.insertAskUser('thread-asked', 'Which customer?', undefined, undefined, undefined, undefined, t.id);
     expect(prompts.answerUser(promptId, 'Acme', OWNER_PRINCIPAL)).toBe(true);
-    const session = blockedSession('Run blocked: x', undefined);
+    const session = make();
     const loop = loopOf(session);
     const { restore } = quietStderr();
     try {
@@ -793,6 +822,26 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
     expect(after.next_run_at).toBe(due);
     expect(after.status).toBe('open');
     expect(after.last_run_result?.endsWith(EN.notRunByHand)).toBe(true);
+  });
+
+  it.each([
+    ['waiting for an answer', 'waiting'],
+    ['stopped by the owner', 'stopped'],
+  ] as const)('an end is not written over a one-shot %s', (_label, status) => {
+    const t = once();
+    history.updateTrigger(t.id, { status });
+    tm.recordTaskRun(t.id, 'x', 'not_run', { endOneShot: true, retryAt: at(60).toISOString() });
+    const after = tm.getTrigger(t.id)!;
+    expect(after.status).toBe(status);
+    expect(after.last_run_status).toBe('not_run');
+  });
+
+  it('an end beside a kept schedule keeps the schedule', () => {
+    const t = once();
+    tm.recordTaskRun(t.id, 'x', 'not_run', { endOneShot: true, keepSchedule: true });
+    const after = tm.getTrigger(t.id)!;
+    expect(after.status).toBe('open');
+    expect(after.next_run_at).toBe('2020-01-01T00:00:00.000Z');
   });
 });
 

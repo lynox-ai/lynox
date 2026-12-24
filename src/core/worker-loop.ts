@@ -1206,7 +1206,13 @@ export class WorkerLoop {
     // A webhook trigger's run is for one event, which has ended: it is not given a one-shot's retry time.
     const oneShot = at === 'run' && WorkerLoop.#isOneShot(task) && !byHand;
     // An answer would not reach a new start, and the content check refuses the same text again.
-    const ends = oneShot && (answered || cause.kind === 'content');
+    // A run a person other than the owner started is that person's and is not retried: a retry
+    // would run as the plan's own. Outside a run by hand that is the person whose answer was picked
+    // up, so it ends as with that answer.
+    const pickedUp = answered || (oneShot && startedByOther(this.#runSlotOf(task.id)));
+    const ends = oneShot && (pickedUp || cause.kind === 'content');
+    // An end is told even after the same cause was told today: the owner last heard of a new try.
+    const tellKey = ends ? `${key}:end` : key;
     const retryAt = oneShot && !ends
       ? (cap === 'daily' || cap === 'monthly' ? capResetAt(cap, now) : new Date(now.getTime() + NOT_RUN_RETRY_MS))
       : undefined;
@@ -1222,7 +1228,7 @@ export class WorkerLoop {
       : at === 'admission' ? waits
       // Stopped inside its run, a webhook event has ended: it does not stay due.
       : task.source === 'webhook' ? n.notRunEventNotAgain
-      : ends ? (answered ? n.notRunEndsAnswer : n.notRunEndsContent)
+      : ends ? (pickedUp ? n.notRunEndsAnswer : n.notRunEndsContent)
       : retryAt !== undefined ? n.notRunRetryAt(resetWhen(retryAt, now, lang))
       : task.watch_config ? (firstCheck ? n.notRunWatchFirst : n.notRunWatchNext)
       : task.schedule_cron ? n.notRunSkipped : waits;
@@ -1238,12 +1244,12 @@ export class WorkerLoop {
         process.stderr.write(`[lynox:worker] recording the refused run of ${task.id} failed: ${processErrorText(err)}\n`);
       }
     }
-    if (told || byDrain) return;
+    if (this.#notRunTold.get(task.id) === tellKey || byDrain) return;
     // Bounded, and only a new trigger can grow it: a trigger told again replaces its own key.
     if (!this.#notRunTold.has(task.id) && this.#notRunTold.size >= NOT_RUN_KEYS_MAX) this.#notRunTold.clear();
     // Not marked told from inside a test run by hand: its push to the owner is dropped there
     // (`#notify`), and the owner who stamps the proposal must still hear of the same refusal.
-    if (!inAnyTestRun()) this.#notRunTold.set(task.id, key);
+    if (!inAnyTestRun()) this.#notRunTold.set(task.id, tellKey);
     if (!this.notificationRouter.hasChannels()) return;
     const say: SayNotice = (plan) => ({ title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(plan.title)}`, body: result });
     const notice = {

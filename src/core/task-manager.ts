@@ -1244,8 +1244,9 @@ export class TaskManager {
    * @param opts.retryAt For a one-shot recorded `not_run`: when it is due again. Ignored for any
    *   other status, a schedule kept for another reason, a cron and a watch.
    * @param opts.endOneShot For a one-shot recorded `not_run` that is not to run again by itself:
-   *   it is set `completed` and leaves the due list, as a run of it would. Ignored where `retryAt`
-   *   is, and with a schedule kept for another reason.
+   *   it is set `completed` and leaves the due list, as a run of it would; `retryAt` is then
+   *   ignored. Ignored itself with a schedule kept for another reason, for a trigger still waiting
+   *   for an answer, and for one the owner stopped while its run was going.
    * @returns Whether this scheduled a retry of the run. The caller reports a failure only
    *   when it did not, so this is the one place that decides — a second copy of the retry
    *   conditions drifted from it (a cron or watch with retries set was never retried here,
@@ -1328,7 +1329,8 @@ export class TaskManager {
     const scheduleKept = isHandRunOf(task.id) || task.source === 'webhook' || opts?.keepSchedule === true;
     // A one-shot that did not start and is not to start again by itself (`opts.endOneShot`): done,
     // and out of the due list. Not a trigger still waiting for an answer: its wait is not ended here.
-    const ends = !scheduleKept && oneShotNotRun && opts?.endOneShot === true && task.status !== 'waiting';
+    // Nor one the owner stopped while its run was going: it stays as the owner left it.
+    const ends = !scheduleKept && oneShotNotRun && opts?.endOneShot === true && task.status !== 'waiting' && task.status !== 'stopped';
     if (scheduleKept || oneShotNotRun) {
       this.history.updateTriggerRunResult(id, {
         lastRunAt: new Date().toISOString(),
