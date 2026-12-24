@@ -24,7 +24,7 @@
  * name every address.
  */
 import type { NoticeLanguage } from './notice-language.js';
-import type { AddressData, ShownHeaders } from './url-data.js';
+import type { AddressData, HeadersCap, ShownHeaders } from './url-data.js';
 import type { PromptText } from '../types/index.js';
 import { flattenPrompt, promptFrame, pv, singleLine } from './prompt-value.js';
 import { wrapUntrustedData } from './data-boundary.js';
@@ -665,15 +665,28 @@ export interface SentHeaders {
 /**
  * {@link SentHeaders} as a sentence after the address, ending with a space; nothing without headers.
  * Each header is its own value, listed as targets are (`targetListText`): a header's value can hold
- * a `;` itself. The mark for headers the cap left out follows the list.
+ * a `;` itself. What the cap left out is lynox's own sentence after the list.
  */
 function headersLine(headers: SentHeaders | undefined, lang: NoticeLanguage): PromptText {
   if (headers === undefined || headers.shown.entries.length === 0) return promptFrame('');
   const list = targetListText({ values: headers.shown.entries, unreadable: false }, lang, true);
-  const all = headers.shown.mark === null ? list : pv`${list} ${promptFrame(headers.shown.mark)}`;
+  const cap = headers.shown.cap === null ? '' : ` ${headersCapText(headers.shown.cap, lang)}`;
   return lang === 'de'
-    ? pv`${promptFrame(headers.one ? 'Der Header' : 'Die Header')}, Zugangsdaten verdeckt und lange Werte gekürzt: ${all}. `
-    : pv`${promptFrame(headers.one ? 'The header' : 'The headers')}, with credentials masked and long values shortened: ${all}. `;
+    ? pv`${promptFrame(headers.one ? 'Der Header' : 'Die Header')}, Zugangsdaten verdeckt und lange Werte gekürzt: ${list}.${promptFrame(cap)} `
+    : pv`${promptFrame(headers.one ? 'The header' : 'The headers')}, with credentials masked and long values shortened: ${list}.${promptFrame(cap)} `;
+}
+
+/** The sentence for what the cap did to the headers a question shows ({@link HeadersCap}). */
+function headersCapText(cap: HeadersCap, lang: NoticeLanguage): string {
+  const n = String(cap.sent);
+  if (lang === 'de') {
+    if (cap.kind === 'cut') return `Der Header ist hier gekürzt. Er hat ${n} Zeichen.`;
+    const what = cap.kind === 'omitted' ? 'Weitere Header sind hier ausgelassen.' : 'Der erste Header ist hier gekürzt, weitere sind ausgelassen.';
+    return `${what} Alle Header zusammen haben ${n} Zeichen.`;
+  }
+  if (cap.kind === 'cut') return `The header is shortened here. It has ${n} characters.`;
+  const what = cap.kind === 'omitted' ? 'Further headers are left out here.' : 'The first header is shortened here, and further headers are left out.';
+  return `${what} All headers together have ${n} characters.`;
 }
 
 /** The question for a reply that goes only to the sender of the mail it answers. */

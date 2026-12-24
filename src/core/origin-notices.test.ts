@@ -7,11 +7,23 @@ import { originCarriedAsk, originCarriedDenied, originDataAsk, originCarriedMand
 } from './origin-notices.js';
 import { flattenPrompt, promptSegments } from './prompt-value.js';
 import type { PromptText } from '../types/index.js';
+import type { ShownHeaders } from './url-data.js';
 
 /** The sentences of the check before a send: one origin fragment everywhere, and no other target offered. */
 
 const one = (v: string): OriginTargets => ({ values: [v], unreadable: false });
 const helperTrigger: SendOrigin = { kind: 'triggerRun', name: 'Bericht', setUpBy: { kind: 'other', who: 'h@x.ch' } };
+
+/** The header-data question up to its header line, for a long header ({@link headerAsk}). */
+const HEADER_ASK = {
+  de: 'Seite auf „api.example.ch“ lesen? Ein Header dieser Anfrage ist auffällig lang. Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Anfragen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „api.example.ch/v1/items“. ',
+  en: 'Read the page on "api.example.ch"? A header of this request is unusually long. Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. The address, with credentials masked and long values shortened: "api.example.ch/v1/items". ',
+};
+
+/** The whole header-data question for a long header, with these headers shown. */
+function headerAsk(t: OriginTargets, lang: 'de' | 'en', shown: ShownHeaders, single: boolean): string {
+  return flattenPrompt(originDataAsk(t, 'long', 'api.example.ch/v1/items', lang, null, { shown, one: single }, true));
+}
 
 describe('the run result a trigger\'s owner reads', () => {
   it('names the target, where it comes from and the way through the chat, in each language', () => {
@@ -50,7 +62,7 @@ describe('the run result a trigger\'s owner reads', () => {
   it('asks about a read whose headers carry data, in each language, for each kind and for one or more headers', () => {
     const t = one('api.example.ch');
     const ask = (lang: 'de' | 'en', data: 'long' | 'encoded', single: boolean): string =>
-      flattenPrompt(originDataAsk(t, data, 'api.example.ch/v1/items', lang, null, { shown: { entries: single ? ['X-Note: abc'] : ['Accept: application/json', 'X-Note: abc'], mark: null }, one: single }, true));
+      flattenPrompt(originDataAsk(t, data, 'api.example.ch/v1/items', lang, null, { shown: { entries: single ? ['X-Note: abc'] : ['Accept: application/json', 'X-Note: abc'], cap: null }, one: single }, true));
     const de = (what: string, which: string): string => `Seite auf „api.example.ch“ lesen? ${what} Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Anfragen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „api.example.ch/v1/items“. ${which} Ein Ja gilt nur für dieses eine Lesen.`;
     const en = (what: string, which: string): string => `Read the page on "api.example.ch"? ${what} Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. The address, with credentials masked and long values shortened: "api.example.ch/v1/items". ${which} A yes applies to this one read only.`;
     const deOne = 'Der Header, Zugangsdaten verdeckt und lange Werte gekürzt: „X-Note: abc“.';
@@ -67,23 +79,44 @@ describe('the run result a trigger\'s owner reads', () => {
     expect(ask('en', 'encoded', false)).toBe(en('A header of this request holds a long run of encoded characters.', enMany));
   });
 
-  it('lists three or more headers as targets are listed, a value with a semicolon as one entry, and the cap mark after them', () => {
+  it('lists three or more headers as targets are listed, a value with a semicolon as one entry', () => {
     const t = one('api.example.ch');
-    const three = { entries: ['Content-Type: text/plain; charset=utf-8', 'Accept: application/json', 'X-Note: abc'], mark: null };
-    const capped = { entries: ['Accept: application/json', 'X-Note: abc'], mark: '…(612 Zeichen)' };
-    const pre = {
-      de: 'Seite auf „api.example.ch“ lesen? Ein Header dieser Anfrage ist auffällig lang. Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Anfragen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „api.example.ch/v1/items“. ',
-      en: 'Read the page on "api.example.ch"? A header of this request is unusually long. Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. The address, with credentials masked and long values shortened: "api.example.ch/v1/items". ',
-    };
-    const full = (lang: 'de' | 'en', headers: { entries: string[]; mark: string | null }): string =>
-      flattenPrompt(originDataAsk(t, 'long', 'api.example.ch/v1/items', lang, null, { shown: headers, one: false }, true));
-    expect(full('de', three)).toBe(`${pre.de}Die Header, Zugangsdaten verdeckt und lange Werte gekürzt: „Content-Type: text/plain; charset=utf-8“, „Accept: application/json“ und „X-Note: abc“. Ein Ja gilt nur für dieses eine Lesen.`);
-    expect(full('en', three)).toBe(`${pre.en}The headers, with credentials masked and long values shortened: "Content-Type: text/plain; charset=utf-8", "Accept: application/json" and "X-Note: abc". A yes applies to this one read only.`);
-    expect(full('de', capped)).toBe(`${pre.de}Die Header, Zugangsdaten verdeckt und lange Werte gekürzt: „Accept: application/json“ und „X-Note: abc“ …(612 Zeichen). Ein Ja gilt nur für dieses eine Lesen.`);
-    const de = flattenPrompt(originDataAsk(t, 'long', 'api.example.ch/v1/items', 'de', null, { shown: three, one: false }, false));
-    expect(de).toContain('Die Header, Zugangsdaten verdeckt und lange Werte gekürzt: „Content-Type: text/plain; charset=utf-8“, „Accept: application/json“ und „X-Note: abc“. ');
-    const carried = flattenPrompt(originCarriedAsk(t, 'en', null, 'api.example.ch/v1/items', { shown: three, one: false }));
-    expect(carried).toContain('The headers, with credentials masked and long values shortened: "Content-Type: text/plain; charset=utf-8", "Accept: application/json" and "X-Note: abc". ');
+    const three = { entries: ['Content-Type: text/plain; charset=utf-8', 'Accept: application/json', 'X-Note: abc'], cap: null };
+    expect(headerAsk(t, 'de', three, false)).toBe(`${HEADER_ASK.de}Die Header, Zugangsdaten verdeckt und lange Werte gekürzt: „Content-Type: text/plain; charset=utf-8“, „Accept: application/json“ und „X-Note: abc“. Ein Ja gilt nur für dieses eine Lesen.`);
+    expect(headerAsk(t, 'en', three, false)).toBe(`${HEADER_ASK.en}The headers, with credentials masked and long values shortened: "Content-Type: text/plain; charset=utf-8", "Accept: application/json" and "X-Note: abc". A yes applies to this one read only.`);
+  });
+
+  it('says in its own sentence what the cap left out of the headers, for each kind and language', () => {
+    const t = one('api.example.ch');
+    const two = ['Accept: application/json', 'X-Note: abc'];
+    const omitted = { entries: two, cap: { kind: 'omitted', sent: 612 } } as const;
+    const cut = { entries: ['X-Note: a b c'], cap: { kind: 'cut', sent: 405 } } as const;
+    const cutOmitted = { entries: ['X-Note: a b c'], cap: { kind: 'cutOmitted', sent: 612 } } as const;
+    expect(headerAsk(t, 'de', omitted, false)).toBe(`${HEADER_ASK.de}Die Header, Zugangsdaten verdeckt und lange Werte gekürzt: „Accept: application/json“ und „X-Note: abc“. Weitere Header sind hier ausgelassen. Alle Header zusammen haben 612 Zeichen. Ein Ja gilt nur für dieses eine Lesen.`);
+    expect(headerAsk(t, 'en', omitted, false)).toBe(`${HEADER_ASK.en}The headers, with credentials masked and long values shortened: "Accept: application/json" and "X-Note: abc". Further headers are left out here. All headers together have 612 characters. A yes applies to this one read only.`);
+    expect(headerAsk(t, 'de', cut, true)).toBe(`${HEADER_ASK.de}Der Header, Zugangsdaten verdeckt und lange Werte gekürzt: „X-Note: a b c“. Der Header ist hier gekürzt. Er hat 405 Zeichen. Ein Ja gilt nur für dieses eine Lesen.`);
+    expect(headerAsk(t, 'en', cut, true)).toBe(`${HEADER_ASK.en}The header, with credentials masked and long values shortened: "X-Note: a b c". The header is shortened here. It has 405 characters. A yes applies to this one read only.`);
+    expect(headerAsk(t, 'de', cutOmitted, false)).toBe(`${HEADER_ASK.de}Die Header, Zugangsdaten verdeckt und lange Werte gekürzt: „X-Note: a b c“. Der erste Header ist hier gekürzt, weitere sind ausgelassen. Alle Header zusammen haben 612 Zeichen. Ein Ja gilt nur für dieses eine Lesen.`);
+    expect(headerAsk(t, 'en', cutOmitted, false)).toBe(`${HEADER_ASK.en}The headers, with credentials masked and long values shortened: "X-Note: a b c". The first header is shortened here, and further headers are left out. All headers together have 612 characters. A yes applies to this one read only.`);
+  });
+
+  it('shows one masked header with the length of its value', () => {
+    const shown = { entries: ['Authorization: ***…(71 Zeichen)'], cap: null };
+    expect(headerAsk(one('api.example.ch'), 'de', shown, true)).toBe(`${HEADER_ASK.de}Der Header, Zugangsdaten verdeckt und lange Werte gekürzt: „Authorization: ***…(71 Zeichen)“. Ein Ja gilt nur für dieses eine Lesen.`);
+  });
+
+  it('shows the headers in the question about data in the address, in each language', () => {
+    const headers = { shown: { entries: ['Accept: application/json', 'X-Note: abc'], cap: null }, one: false };
+    const ask = (lang: 'de' | 'en'): string => flattenPrompt(originDataAsk(one('api.example.ch'), 'long', 'api.example.ch/v1/items', lang, null, headers, false));
+    expect(ask('de')).toBe('Seite auf „api.example.ch“ lesen? Der Pfad oder der Teil nach dem „?“ dieser Adresse ist auffällig lang. Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „api.example.ch/v1/items“. Die Header, Zugangsdaten verdeckt und lange Werte gekürzt: „Accept: application/json“ und „X-Note: abc“. Ein Ja gilt nur für dieses eine Lesen.');
+    expect(ask('en')).toBe('Read the page on "api.example.ch"? The path or the part after the “?” of this address is unusually long. Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such addresses every time, even for a host you named or allowed for this chat. The address, with credentials masked and long values shortened: "api.example.ch/v1/items". The headers, with credentials masked and long values shortened: "Accept: application/json" and "X-Note: abc". A yes applies to this one read only.');
+  });
+
+  it('shows the header in the question about a carried address, in each language', () => {
+    const headers = { shown: { entries: ['X-Note: abc'], cap: null }, one: true };
+    const ask = (lang: 'de' | 'en'): string => flattenPrompt(originCarriedAsk(one('api.example.ch'), lang, null, 'api.example.ch/v1/items', headers));
+    expect(ask('de')).toBe('Seite auf „api.example.ch“ lesen? In dieser Adresse steckt eine weitere Adresse (ein „http:“ oder „https:“ im Pfad oder nach dem „?“). Der Dienst kann die Anfrage mit allem, was die Adresse enthält, dorthin weiterschicken. Weil im Gespräch Inhalt von ausserhalb steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt hast. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „api.example.ch/v1/items“. Der Header, Zugangsdaten verdeckt und lange Werte gekürzt: „X-Note: abc“. Ein Ja gilt nur für dieses eine Lesen.');
+    expect(ask('en')).toBe('Read the page on "api.example.ch"? This address carries another address (an "http:" or "https:" in the path or after the "?"). The service can pass the request on, with everything the address holds, to that other address. Because this conversation contains content from outside, lynox asks about such addresses every time, even for a host you named. The address, with credentials masked and long values shortened: "api.example.ch/v1/items". The header, with credentials masked and long values shortened: "X-Note: abc". A yes applies to this one read only.');
   });
 
   it('says a page was not read for the data its headers may carry, in each language and variant', () => {

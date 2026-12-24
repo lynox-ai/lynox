@@ -117,15 +117,15 @@ describe('shownHeaders', () => {
   it('shows each header as name and value, a credential masked and a long value cut', () => {
     expect(shownHeaders({ Accept: 'application/json', 'X-Key': 'sk-test-abc123', 'X-Note': RUN }, mask, 'en')).toEqual({
       entries: ['Accept: application/json', 'X-Key: ***…(14 characters)', `X-Note: ${RUN.slice(0, 12)}…(${String(RUN.length)} characters)`],
-      mark: null,
+      cap: null,
     });
-    expect(shownHeaders({ 'X-Note': RUN }, mask, 'de')).toEqual({ entries: [`X-Note: ${RUN.slice(0, 12)}…(${String(RUN.length)} Zeichen)`], mark: null });
+    expect(shownHeaders({ 'X-Note': RUN }, mask, 'de')).toEqual({ entries: [`X-Note: ${RUN.slice(0, 12)}…(${String(RUN.length)} Zeichen)`], cap: null });
   });
 
   it('keeps a header whose value holds a semicolon as one entry', () => {
     expect(shownHeaders({ 'Content-Type': 'text/plain; charset=utf-8', Accept: 'application/json' }, mask, 'en')).toEqual({
       entries: ['Content-Type: text/plain; charset=utf-8', 'Accept: application/json'],
-      mark: null,
+      cap: null,
     });
   });
 
@@ -138,7 +138,7 @@ describe('shownHeaders', () => {
   });
 
   it('shows the same entries the check reads, a value that is not text included', () => {
-    expect(shownHeaders({ 'X-Count': 3 as unknown as string }, mask, 'en')).toEqual({ entries: ['X-Count: 3'], mark: null });
+    expect(shownHeaders({ 'X-Count': 3 as unknown as string }, mask, 'en')).toEqual({ entries: ['X-Count: 3'], cap: null });
   });
 
   it('cuts a long name as it cuts a long value', () => {
@@ -149,7 +149,7 @@ describe('shownHeaders', () => {
     const headers = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`X-${String(i)}`, 'value']));
     const sent = Object.entries(headers).reduce((sum, [n, v]) => sum + `${n}: ${v}`.length, 0);
     const shown = shownHeaders(headers, mask, 'en')!;
-    expect(shown.mark).toBe(`…(${String(sent)} characters)`);
+    expect(shown.cap).toEqual({ kind: 'omitted', sent });
     expect(shown.entries.length).toBeGreaterThan(0);
     expect(shown.entries.length).toBeLessThan(40);
     expect(shown.entries).toEqual(shown.entries.map((_, i) => `X-${String(i)}: value`));
@@ -160,18 +160,24 @@ describe('shownHeaders', () => {
     const lead = 'a '.repeat(110);
     const sent = `X-A: ${lead}`.length + `X-B: ${RUN}`.length;
     expect(`X-A: ${lead}`.length).toBeLessThan(240);
-    expect(shownHeaders({ 'X-A': lead, 'X-B': RUN }, mask, 'en')).toEqual({ entries: [`X-A: ${lead}`], mark: `…(${String(sent)} characters)` });
+    expect(shownHeaders({ 'X-A': lead, 'X-B': RUN }, mask, 'en')).toEqual({ entries: [`X-A: ${lead}`], cap: { kind: 'omitted', sent } });
   });
 
   it('a first header past the cap alone keeps its plain text up to the cap', () => {
     const value = 'b '.repeat(200);
-    expect(shownHeaders({ 'X-A': value }, mask, 'de')).toEqual({ entries: [`X-A: ${value}`.slice(0, 240)], mark: `…(${String(`X-A: ${value}`.length)} Zeichen)` });
+    expect(shownHeaders({ 'X-A': value }, mask, 'de')).toEqual({ entries: [`X-A: ${value}`.slice(0, 240)], cap: { kind: 'cut', sent: `X-A: ${value}`.length } });
   });
 
   it('a first header past the cap alone never shows a shortened value cut', () => {
     const lead = 'a '.repeat(115);
     const sent = `X-A: ${lead}${RUN}`.length;
-    expect(shownHeaders({ 'X-A': `${lead}${RUN}` }, mask, 'en')).toEqual({ entries: [`X-A: ${lead}`], mark: `…(${String(sent)} characters)` });
+    expect(shownHeaders({ 'X-A': `${lead}${RUN}` }, mask, 'en')).toEqual({ entries: [`X-A: ${lead}`], cap: { kind: 'cut', sent } });
+  });
+
+  it('a first header past the cap with more after it is shortened and the rest left out', () => {
+    const value = 'b '.repeat(200);
+    const sent = `X-A: ${value}`.length + 'X-B: v'.length;
+    expect(shownHeaders({ 'X-A': value, 'X-B': 'v' }, mask, 'en')).toEqual({ entries: [`X-A: ${value}`.slice(0, 240)], cap: { kind: 'cutOmitted', sent } });
   });
 
   it('no headers show nothing', () => {

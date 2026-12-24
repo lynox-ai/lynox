@@ -108,11 +108,19 @@ export function shownAddress(url: string, mask: (text: string) => string, lang: 
   return `${parsed.host}${shown}`;
 }
 
-/** The headers a read sends, as a question shows them: one entry per header, and the mark that gives
- *  their whole length when the cap left some out (`null` when all are shown whole). */
+/** The headers a read sends, as a question shows them: one entry per header, and what the cap did
+ *  (`null` when all are shown whole). */
 export interface ShownHeaders {
   readonly entries: readonly string[];
-  readonly mark: string | null;
+  readonly cap: HeadersCap | null;
+}
+
+/** What the cap did to the headers a question shows: left whole headers out, shortened the only
+ *  header there is, or shortened the first and left the others out; and the length of all headers
+ *  as sent (with one header, its own length). */
+export interface HeadersCap {
+  readonly kind: 'omitted' | 'cut' | 'cutOmitted';
+  readonly sent: number;
 }
 
 /**
@@ -122,8 +130,8 @@ export interface ShownHeaders {
  * A header the mask changed keeps its value hidden and gives the length of the value as sent, so a
  * masked value still shows how much goes out. At most {@link SHOWN_MAX_CHARS} characters of entries
  * are shown: an entry only whole, except a first entry that alone runs past the cap, which keeps its
- * plain text up to it and never a cut mark. When the cap leaves anything out, `mark` gives the length
- * of all entries as sent. `null` for no headers.
+ * plain text up to it and never a cut mark. When the cap leaves anything out, `cap` says what and gives
+ * the length of all entries as sent. `null` for no headers.
  */
 export function shownHeaders(headers: Readonly<Record<string, unknown>>, mask: (text: string) => string, lang: 'de' | 'en'): ShownHeaders | null {
   const all = headerEntries(headers);
@@ -156,11 +164,12 @@ export function shownHeaders(headers: Readonly<Record<string, unknown>>, mask: (
           cut += unit.text;
         }
         entries.push(cut);
+        return { entries, cap: { kind: all.length > 1 ? 'cutOmitted' : 'cut', sent } };
       }
-      return { entries, mark: chars(sent) };
+      return { entries, cap: { kind: 'omitted', sent } };
     }
     entries.push(text);
     used += text.length;
   }
-  return { entries, mark: null };
+  return { entries, cap: null };
 }
