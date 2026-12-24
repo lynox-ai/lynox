@@ -108,38 +108,59 @@ export function shownAddress(url: string, mask: (text: string) => string, lang: 
   return `${parsed.host}${shown}`;
 }
 
+/** The headers a read sends, as a question shows them: one entry per header, and the mark that gives
+ *  their whole length when the cap left some out (`null` when all are shown whole). */
+export interface ShownHeaders {
+  readonly entries: readonly string[];
+  readonly mark: string | null;
+}
+
 /**
- * The headers a read sends, as a question shows them to the owner: `Name: value` for each, joined by
- * `; `, with every credential the pattern pass knows masked (`mask`) and every long name or value cut
- * to its start and its length, as in {@link shownAddress}. A header the mask changed keeps its value
- * hidden and gives the length of the value as sent, so a masked value still shows how much goes out.
- * At most {@link SHOWN_MAX_CHARS} characters are shown, never cutting a mark, and the last mark then
- * gives the length as sent. `null` for no headers.
+ * The headers a read sends, as a question shows them to the owner: `Name: value` for each, one entry
+ * per header (a value can hold a `;` itself), with every credential the pattern pass knows masked
+ * (`mask`) and every long name or value cut to its start and its length, as in {@link shownAddress}.
+ * A header the mask changed keeps its value hidden and gives the length of the value as sent, so a
+ * masked value still shows how much goes out. At most {@link SHOWN_MAX_CHARS} characters of entries
+ * are shown: an entry only whole, except a first entry that alone runs past the cap, which keeps its
+ * plain text up to it and never a cut mark. When the cap leaves anything out, `mark` gives the length
+ * of all entries as sent. `null` for no headers.
  */
-export function shownHeaders(headers: Readonly<Record<string, unknown>>, mask: (text: string) => string, lang: 'de' | 'en'): string | null {
-  const entries = headerEntries(headers);
-  if (entries.length === 0) return null;
+export function shownHeaders(headers: Readonly<Record<string, unknown>>, mask: (text: string) => string, lang: 'de' | 'en'): ShownHeaders | null {
+  const all = headerEntries(headers);
+  if (all.length === 0) return null;
   const chars = (n: number): string => (lang === 'de' ? `…(${String(n)} Zeichen)` : `…(${String(n)} characters)`);
-  const sent = entries.map(([name, value]) => `${name}: ${value}`).join('; ');
-  // Plain text and whole units (a shortened run, or a masked value's length), in order.
-  const units: { text: string; whole: boolean }[] = [];
-  for (const [at, [name, value]] of entries.entries()) {
-    if (at > 0) units.push({ text: '; ', whole: false });
+  const sent = all.reduce((sum, [name, value]) => sum + `${name}: ${value}`.length, 0);
+  // Each entry as plain text and whole units (a shortened run, or a masked value's length), in order.
+  const unitsOf = (name: string, value: string): { text: string; whole: boolean }[] => {
     const entry = `${name}: ${value}`;
     const masked = mask(entry);
-    for (const [i, piece] of masked.split(new RegExp(`([^\\s;:,=]{${SHOWN_RUN_MIN},})`)).entries()) {
-      units.push(i % 2 === 1 ? { text: `${piece.slice(0, SHOWN_RUN_KEEP)}${chars(piece.length)}`, whole: true } : { text: piece, whole: false });
-    }
+    const units = masked.split(new RegExp(`([^\\s;:,=]{${SHOWN_RUN_MIN},})`)).map((piece, i) =>
+      (i % 2 === 1 ? { text: `${piece.slice(0, SHOWN_RUN_KEEP)}${chars(piece.length)}`, whole: true } : { text: piece, whole: false }));
     if (masked !== entry) units.push({ text: chars(value.length), whole: true });
-  }
-  let shown = '';
-  for (const unit of units) {
-    if (shown.length + unit.text.length > SHOWN_MAX_CHARS) {
-      // The cap: plain text up to it, a whole unit only whole; the mark counts the length as sent.
-      if (!unit.whole) shown += unit.text.slice(0, SHOWN_MAX_CHARS - shown.length);
-      return `${shown}${chars(sent.length)}`;
+    return units;
+  };
+  const entries: string[] = [];
+  let used = 0;
+  for (const [name, value] of all) {
+    const units = unitsOf(name, value);
+    const text = units.map((unit) => unit.text).join('');
+    if (used + text.length > SHOWN_MAX_CHARS) {
+      if (entries.length === 0) {
+        // A first entry past the cap alone: plain text up to it, a whole unit only whole.
+        let cut = '';
+        for (const unit of units) {
+          if (cut.length + unit.text.length > SHOWN_MAX_CHARS) {
+            if (!unit.whole) cut += unit.text.slice(0, SHOWN_MAX_CHARS - cut.length);
+            break;
+          }
+          cut += unit.text;
+        }
+        entries.push(cut);
+      }
+      return { entries, mark: chars(sent) };
     }
-    shown += unit.text;
+    entries.push(text);
+    used += text.length;
   }
-  return shown;
+  return { entries, mark: null };
 }

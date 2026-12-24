@@ -104,7 +104,7 @@ import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage, questionLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
-import { addressCarriesData, headerEntries, headersCarryData, shownAddress, shownHeaders, type AddressData } from './url-data.js';
+import { addressCarriesData, headerEntries, headersCarryData, shownAddress, shownHeaders, type AddressData, type ShownHeaders } from './url-data.js';
 import { workflowTargetsEnabled } from './workflow-grant.js';
 import {
   originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originDataAsk, originDataDenied, originDataMandate, originDataUnattended, originHeaderDataDenied, originHeaderDataMandate, originHeaderDataUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
@@ -5859,7 +5859,7 @@ export class Agent implements IAgent {
     // The data sits in the read's headers, not its address (`ToolEntry.readHeaders`). `readShownHeaders`:
     // the read's headers as the data and carried-address questions show them; `oneHeader`: it has one.
     let dataInHeaders = false;
-    let readShownHeaders: string | null = null;
+    let readShownHeaders: ShownHeaders | null = null;
     let oneHeader = false;
     // Checked as a save: the address is where a profile the call saves later posts a client's
     // credentials (`ToolEntry.credentialAddress`). Not a read: neither a search's result nor a

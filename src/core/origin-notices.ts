@@ -24,7 +24,7 @@
  * name every address.
  */
 import type { NoticeLanguage } from './notice-language.js';
-import type { AddressData } from './url-data.js';
+import type { AddressData, ShownHeaders } from './url-data.js';
 import type { PromptText } from '../types/index.js';
 import { flattenPrompt, promptFrame, pv, singleLine } from './prompt-value.js';
 import { wrapUntrustedData } from './data-boundary.js';
@@ -658,16 +658,22 @@ function headerDataAsk(head: PromptText, data: AddressData, shown: PromptText, y
 
 /** The headers a read sends, as its question shows them (`shownHeaders`), and whether it is one. */
 export interface SentHeaders {
-  readonly shown: string;
+  readonly shown: ShownHeaders;
   readonly one: boolean;
 }
 
-/** {@link SentHeaders} as a sentence after the address, ending with a space; nothing without headers. */
+/**
+ * {@link SentHeaders} as a sentence after the address, ending with a space; nothing without headers.
+ * Each header is its own value, listed as targets are (`targetListText`): a header's value can hold
+ * a `;` itself. The mark for headers the cap left out follows the list.
+ */
 function headersLine(headers: SentHeaders | undefined, lang: NoticeLanguage): PromptText {
-  if (headers === undefined) return promptFrame('');
+  if (headers === undefined || headers.shown.entries.length === 0) return promptFrame('');
+  const list = targetListText({ values: headers.shown.entries, unreadable: false }, lang, true);
+  const all = headers.shown.mark === null ? list : pv`${list} ${promptFrame(headers.shown.mark)}`;
   return lang === 'de'
-    ? pv`${promptFrame(headers.one ? 'Der Header' : 'Die Header')}, Zugangsdaten verdeckt und lange Werte gekürzt: „${q(headers.shown)}“. `
-    : pv`${promptFrame(headers.one ? 'The header' : 'The headers')}, with credentials masked and long values shortened: "${q(headers.shown)}". `;
+    ? pv`${promptFrame(headers.one ? 'Der Header' : 'Die Header')}, Zugangsdaten verdeckt und lange Werte gekürzt: ${all}. `
+    : pv`${promptFrame(headers.one ? 'The header' : 'The headers')}, with credentials masked and long values shortened: ${all}. `;
 }
 
 /** The question for a reply that goes only to the sender of the mail it answers. */
