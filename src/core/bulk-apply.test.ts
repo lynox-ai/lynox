@@ -532,6 +532,7 @@ describe('a target found already holding its value', () => {
   it.each([
     ['taken out', 'deselected_at', "'2026-12-24T08:00:00.000Z'"],
     ['left unchanged by the plan', 'change', "'unchanged'"],
+    ['left out by the plan', 'change', "'invalid'"],
     ['undone', 'undone_at', "'2026-12-24T08:00:00.000Z'"],
   ])('does not mark a found target found once it is %s, as the head no longer counts it found', async (_what, column, value) => {
     const { runId, initial } = recordMemoryRun(3);
@@ -542,7 +543,7 @@ describe('a target found already holding its value', () => {
     const marked = () => ledger.getPreview(runId).filter((t) => t.found === true).map((t) => t.seq);
     expect(marked()).toEqual([1]);
     expect(ledger.getStatus(runId)!.foundAsPlanned).toBe(1);
-    // The found target's row put in a state the head ranks before `unchanged`: it is no longer found.
+    // The found target's row put in a state the head ranks before its found branch: it is no longer found.
     engineDb.getDb().prepare(`UPDATE bulk_targets SET ${column} = ${value} WHERE run_id = ? AND seq = 1`).run(runId);
     expect(marked()).toEqual([]);
   });
