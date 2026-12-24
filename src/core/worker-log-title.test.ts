@@ -35,10 +35,13 @@ describe('the worker\'s log lines (source guard)', () => {
   // schedule row that hold what a run produced or was set up with. It reads a field by its name in
   // a template: a value copied into a local of another name first, or joined with `+`, is not read.
   const RUN_TEXT = /\$\{[^}]*(\b(titles?|descriptions?|instructions?|goals?|summary|summaries|names?|labels?|last_run_result|last_run_member_notes|last_run_cause|created_untrusted|watch_config|pipeline_params)\b|\.task\b)/;
+  // The helpers that name a schedule in a log line: `scheduleInLog`, and the worker's `#planInLog`,
+  // which names a plan an erasure recorded by its id alone and any other through `scheduleInLog`.
+  const LOG_NAME = /(scheduleInLog|this\.#planInLog)\([^)]*\)/g;
   const offendingOf = (lines: { file: string; line: string }[]): { file: string; line: string }[] =>
-    lines.filter(({ line }) => RUN_TEXT.test(line.replaceAll(/scheduleInLog\([^)]*\)/g, '')));
+    lines.filter(({ line }) => RUN_TEXT.test(line.replaceAll(LOG_NAME, '')));
 
-  it('names a schedule in a log line only through scheduleInLog, and prints none of the run text fields it lists', () => {
+  it('names a schedule in a log line only through scheduleInLog or #planInLog, and prints none of the run text fields it lists', () => {
     expect(offendingOf(logLines)).toEqual([]);
   });
 
@@ -52,14 +55,17 @@ describe('the worker\'s log lines (source guard)', () => {
       '${task.watch_config}', '${task.pipeline_params}', '${step.task}',
     ].map((v) => ({ file: 'x.ts', line: `[lynox:worker] ${v}` }));
     expect(offendingOf(caught)).toEqual(caught);
-    const clean = [{ file: 'x.ts', line: '[lynox:worker] ${scheduleInLog(task.title, task.id)} ${task.id} ${processErrorText(err)}' }];
+    const clean = [
+      { file: 'x.ts', line: '[lynox:worker] ${scheduleInLog(task.title, task.id)} ${task.id} ${processErrorText(err)}' },
+      { file: 'x.ts', line: '[lynox:worker] ${this.#planInLog(task.title, task.id)} ${task.id} ${processErrorText(err)}' },
+    ];
     expect(offendingOf(clean)).toEqual([]);
   });
 
-  it('reads the lines it guards: the worker\'s calls of the helper, 16 on a line with the prefix, are among them', () => {
+  it('reads the lines it guards: the worker\'s calls of the helpers, 16 on a line with the prefix, are among them', () => {
     // The positive control: the guard reads the files it means to, not an empty list. A new line
     // that uses the helper raises the count, which is no defect.
-    expect(logLines.filter(({ line }) => line.includes('scheduleInLog(')).length).toBeGreaterThanOrEqual(16);
+    expect(logLines.filter(({ line }) => line.includes('scheduleInLog(') || line.includes('this.#planInLog(')).length).toBeGreaterThanOrEqual(16);
     expect(logLines.some(({ file }) => file === 'workflow-questions.ts')).toBe(true);
   });
 });

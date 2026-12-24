@@ -529,7 +529,11 @@ function measureStaticPrefixTokens(): number {
 // decides on the card. Its description was cut to two sentences before the bump.
 // 2026-12-17: −140 (24114 → 23974, measured) — `keyword_card_propose` moved behind
 // `keyword_cards_enabled` (ships OFF), so a default tenant's prefix no longer carries it.
-const STATIC_PREFIX_BUDGET = 23974;
+// 2026-12-22: +108 (23974 → 24082, measured on the full suite at this change, task.ts the only
+// prefix file that differs) — the `schedule` field of task_create and task_update says that cron
+// is read in UTC and how to convert the user's local hour. It used to give '0 8 * * *' as "daily
+// at 8am", and the model wrote the user's local hour as UTC.
+const STATIC_PREFIX_BUDGET = 24082;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a

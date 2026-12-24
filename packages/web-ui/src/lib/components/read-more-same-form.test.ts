@@ -69,8 +69,9 @@ describe('the two stepping boxes keep one form', () => {
 
 	it('the label is the same pair of words', () => {
 		const label = "const label = $derived(below === 1 ? t('common.read_more_lines_one') : tf('common.read_more_lines', { n: String(below) }));";
-		expect(FIELD).toContain(label);
 		expect(RULE).toContain(label);
+		// The field speaks the language of the confirmation it shows: the same words, by the same keys.
+		expect(FIELD).toContain("const label = $derived(below === 1 ? tIn(lang, 'common.read_more_lines_one') : tfIn(lang, 'common.read_more_lines', { n: String(below) }));");
 	});
 
 	it('the rule counts and steps with the shared helpers', () => {

@@ -18,6 +18,7 @@ import { setPinnedTransportForTests, type PinnedTransportInput } from './network
 import { createToolContext } from './tool-context.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
 import { normalizeWritePath } from './outbound-write.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 /**
  * A bulk run never writes to a mail provider's API: the predicate on its own, and each
@@ -290,7 +291,7 @@ describe('planning, approving and writing a bulk run to a mail API', () => {
   });
 
   const client = (host: string, keys: string[], method: 'PATCH' | 'PUT' | 'POST' = 'PATCH') => externalClient({
-    contract: mintBulkContract(host, keys, method),
+    contract: approvedRunContract(mintBulkContract(host, keys, method)),
     hostPolicy: createToolContext({}),
     ackHosts: undefined,
     attach: async (_u, headers) => { headers['authorization'] = 'Bearer fixture'; return { id: 'fixture', grantId: 'grant-1' }; },

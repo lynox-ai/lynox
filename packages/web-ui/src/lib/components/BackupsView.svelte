@@ -4,7 +4,7 @@
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, type BackupConfigFields } from '../backup-config.js';
+	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
 	import { backupCoverageNotice, type BackupCoverageFields } from '../backup-coverage.js';
 	import { isManaged, managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
@@ -131,9 +131,20 @@
 		creating = true;
 		try {
 			const res = await fetch(`${getApiBase()}/backups`, { method: 'POST' });
-			ensureOk(res);
-			addToast(t('backups.create'), 'success');
-			await loadBackups();
+			const answer = (await res.json().catch(() => null)) as { success?: unknown; code?: unknown } | null;
+			if (res.status === 409 && answer?.code === 'erasure_in_progress') {
+				addToast(t('backups.create_erasing'), 'error', 12000);
+			} else if (res.status === 500 || answer?.success === false) {
+				// Not every 5xx: a 502 or 504 is a proxy's, and the backup may still finish. The engine's
+				// reason is not shown: it can name files.
+				addToast(t(backupFailedKey(managedWayOut())), 'error', 12000);
+				// A backup that failed its check is on disk and listed.
+				await loadBackups();
+			} else {
+				ensureOk(res);
+				addToast(t('backups.created'), 'success');
+				await loadBackups();
+			}
 		} catch { addToast(t('common.error'), 'error'); }
 		creating = false;
 	}
@@ -343,7 +354,7 @@
 						bind:this={retentionInput} bind:value={newDays} oninput={() => (confirmDays = null)} class="{inputClass} font-mono" />
 					<!-- Present for as long as the field is, so the confirmation is announced when its text
 					     appears: a live region inserted together with its text often is not. -->
-					<span role="status" class="block text-xs text-warning">{#if confirmDays !== null}<span class="block mt-2">{tf('backups.retention_confirm', { days: String(confirmDays) })}</span>{/if}</span>
+					<span role="status" class="block text-xs text-warning">{#if confirmDays !== null}<span class="block mt-2">{tf(retentionConfirmKey(managedWayOut()), { days: String(confirmDays) })}</span>{/if}</span>
 					{#if confirmDays !== null}
 						<div class="mt-2 flex flex-col gap-2">
 							<div class="flex items-center gap-2">

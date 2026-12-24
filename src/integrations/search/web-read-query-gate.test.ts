@@ -47,7 +47,9 @@ function asker(answer: string): { fn: (q: string | PromptText, o?: string[], m?:
 }
 
 function agentOf(over: Record<string, unknown>): Agent {
-  return new Agent({ name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', ...over } as ConstructorParameters<typeof Agent>[0]);
+  // A context that carries the instance's policy, not `guarded`: a host the owner typed names a
+  // read (`typedHostNamesRead`); `guarded` has its own tests (`web-read-guarded-typed-host.test.ts`).
+  return new Agent({ name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', toolContext: createToolContext({}), ...over } as ConstructorParameters<typeof Agent>[0]);
 }
 
 /** An agent whose conversation already took in foreign content, as a resumed thread with the record set does. */
@@ -445,7 +447,7 @@ describe('a read where the sources of named targets could not be read', () => {
     const agent = taintedAgentOf({ tools: [tool], promptUser: ask.fn, ownerKnown: { known: () => 'unreadable' } });
     await read(agent, 'https://docs.example.ch/guide');
     expect(ask.asked).toHaveLength(1);
-    expect(ask.asked[0]).toContain('lynox could not check whether you named "docs.example.ch"');
+    expect(ask.asked[0]).toContain('lynox could not check whether you named this host');
     expect(ask.asked[0]).not.toContain("you haven't named");
     expect(tool.reads).toEqual([]);
   });

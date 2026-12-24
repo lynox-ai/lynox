@@ -182,7 +182,7 @@ describe('keyword_card_propose in a chat that has not read the store', () => {
     expect(stored[0]!.accepted.map((t) => t.catalogForm)).toEqual(['kerze', 'lampe']);
     expect(stored[0]!.notInCatalog).toEqual(['fenster']);
     expect(out).toContain(`Keyword card ${stored[0]!.id} proposed. On the card: 2 search terms from the store's catalog. Not in the catalog: 1 of the 3 terms asked for. The same term in another spelling counts once.`);
-    expect(out).toContain('only what the owner of this instance ticks on it goes to DataForSEO');
+    expect(out).toContain('Tell the user the card is ready, that the owner of this instance ticks the search terms on it, and that nothing goes to DataForSEO before the owner approves the list there.');
     // The owner's reads leave no row.
     expect(catalogRows()).toEqual([]);
   });

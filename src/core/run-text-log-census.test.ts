@@ -37,6 +37,7 @@ const SANCTIONED: Record<string, string> = {
   reducedErrorText: 'an error as class and status, or the fixed text lynox wrote into a FixedTextError',
   processErrorText: 'an error as class and status while the process holds an exact connection, else its text',
   scheduleInLog: "a schedule by its id while the process holds an exact connection, else its title and id: a title printed then can still name what a run read, and no erasure reaches the log",
+  'this.#planInLog': "the worker's name for a plan: its id alone while an erasure records the plan or its record cannot be read, else as scheduleInLog names it",
   tableInLog: "the literal 'a table' when the caller reduces, else the table's name",
   hostForLog: 'a host the egress proxy saw: whole when the credential names it or it is an IPv4 literal, else its last two labels, long ones replaced, and the count of the rest',
   targetForLog: 'the scheme (for an absolute URL) and the host of a refused target, the host through hostForLog, or that it could not be read; never a user part, a port or a path',
@@ -139,6 +140,7 @@ const JUDGED: Record<string, { marker: string; count: number; forms: string[]; w
   ],
   'core/api-store.ts': [
     { marker: '${file}', count: 11, forms: Array.of('file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file'), why: 'a file name in the API profile directory: the profile id a connection was saved under, or a file the operator put there' },
+    { marker: 'Skipping ${JSON.stringify(file)} on import: the connection with its id was removed', count: 1, forms: ['file'], why: 'the same file name, escaped' },
   ],
   'core/backup.ts': [
     { marker: 'Pre-update backup created', count: 1, forms: ['.path'], why: 'the directory the backup wrote, named by lynox from the time' },
@@ -192,7 +194,7 @@ const JUDGED: Record<string, { marker: string; count: number; forms: string[]; w
     { marker: 'search failed (', count: 1, forms: ['.name', '.name'], why: 'the names of the two search providers' },
   ],
   'server/http-api.ts': [
-    { marker: '${method} ${url} ${status}', count: 1, forms: ['url'], why: 'the request URL through requestLogUrl: every query value, addresses, CRM contacts and webhook tokens replaced; other path segments are kept as sent' },
+    { marker: '${method} ${url} ${status}', count: 1, forms: ['url'], why: 'the request URL through requestLogUrl: every query value, addresses, CRM contacts, DataStore table names and webhook tokens replaced; other path segments are kept as sent' },
     { marker: 'droppedAllowedOriginWarning(entry)', count: 1, forms: ['entry'], why: 'an allowed-origin entry of the operator\'s configuration' },
     { marker: 'failed, the sweep tries again', count: 1, forms: ['.name'], why: 'the name of a registered sink, a lynox literal' },
     { marker: 'Grant for the credential write to', count: 1, forms: ['name'], why: 'the name of a vault entry, never its value' },

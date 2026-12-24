@@ -199,6 +199,8 @@ describe('a workflow plan\'s run end, as the people with access read it', () => 
     const engine = {
       config: { language },
       getTaskManager: vi.fn(() => ({ recordTaskRun: vi.fn(() => true) })),
+      // No engine.db: no erasure record, so a push about the plan goes out (`#erasedNow`).
+      getEngineDb: () => null,
       getBulkLedger: vi.fn(() => null),
       getRunHistory: vi.fn(() => history),
       getToolContext: vi.fn(() => ({ containment })),

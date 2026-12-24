@@ -43,6 +43,7 @@ const POLLERS: Record<string, Poller> = {
     reads: [],
     excepted: [{ path: '/triggers/paused-count', action: 'GET /api/triggers/paused-count', why: 'polled for the owner only (`viewer !== \'owner\'` stops it); a helper reads it once per mount, with a few retries on failure' }],
   },
+  'lib/components/ThinkingLine.svelte': { readsNothing: 'a clock for how long the model has been thinking' },
   'lib/components/TriggersView.svelte': {
     reads: [],
     excepted: [{ path: '/triggers', action: 'GET /api/triggers', why: 'polled every 15 s while the triggers view is open and visible; the person opened it, and it stays ungrouped (noise, nothing hidden)' }],
@@ -55,6 +56,7 @@ const POLLERS: Record<string, Poller> = {
   'lib/components/StoreAccessBanner.svelte': { readsNothing: 'a clock that turns a store\'s end into "ended" while the page is open' },
   'lib/components/ChatView.svelte': { readsNothing: 'clocks for the elapsed time and the voice recording' },
   'lib/components/MigrationWizard.svelte': { readsNothing: 'a clock that opens the retry once the target has released its session' },
+  'lib/components/PipelineProgress.svelte': { readsNothing: 'a clock for the running time of a workflow step' },
   'lib/components/PromptAnchor.svelte': { readsNothing: 'a clock for the question\'s age' },
   'lib/components/StreamingActivityBar.svelte': { readsNothing: 'a clock for the running time' },
   'lib/server/auth.ts': { readsNothing: 'server-side cleanup of expired sessions, not a request' },

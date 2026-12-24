@@ -29,6 +29,16 @@ export interface BufferedEvent {
   event: EmittedStreamEvent;
 }
 
+type PipelineStart = Extract<EmittedStreamEvent, { type: 'pipeline_start' }>;
+type PipelineProgress = Extract<EmittedStreamEvent, { type: 'pipeline_progress' }>;
+
+/** A workflow run as its events have left it: its start, and the last event of each step. */
+interface PipelineState {
+  readonly start: PipelineStart;
+  readonly startedAt: number;
+  readonly steps: Map<string, { event: PipelineProgress; startedAt: number }>;
+}
+
 type EventSubscriber = (e: BufferedEvent) => void;
 type EndSubscriber = () => void;
 
@@ -46,12 +56,16 @@ export interface TailHolder {
  * the durable transcript still covers anything that falls off the tail. */
 export const DEFAULT_RUN_BUFFER_CAP = 1000;
 
+/** How many workflow runs of one chat run keep their state for a re-attach. The oldest goes first. */
+export const PIPELINE_STATE_CAP = 20;
+
 export class RunBuffer {
   private _seq = 0;
   private readonly ring: BufferedEvent[] = [];
   private readonly cap: number;
   private readonly eventSubs = new Set<EventSubscriber>();
   private readonly endSubs = new Set<EndSubscriber>();
+  private readonly pipelines = new Map<string, PipelineState>();
   private readonly holders = new Map<EventSubscriber, { holder: TailHolder; onEnd: EndSubscriber | undefined }>();
   private _ended = false;
 
@@ -72,6 +86,7 @@ export class RunBuffer {
     const entry: BufferedEvent = { seq, event };
     this.ring.push(entry);
     if (this.ring.length > this.cap) this.ring.shift(); // drop oldest (R3)
+    this._trackPipeline(event);
     for (const sub of this.eventSubs) {
       // One slow/throwing subscriber must never break the fan-out to others
       // or the run itself.
@@ -99,6 +114,45 @@ export class RunBuffer {
   replaySince(since: number): BufferedEvent[] {
     if (since <= 0) return [...this.ring];
     return this.ring.filter((e) => e.seq > since);
+  }
+
+  private _trackPipeline(event: EmittedStreamEvent): void {
+    if (event.type === 'pipeline_start') {
+      this.pipelines.delete(event.pipelineId);
+      this.pipelines.set(event.pipelineId, { start: event, startedAt: Date.now(), steps: new Map() });
+      if (this.pipelines.size > PIPELINE_STATE_CAP) {
+        const oldest = this.pipelines.keys().next().value;
+        if (oldest !== undefined) this.pipelines.delete(oldest);
+      }
+    } else if (event.type === 'pipeline_progress' && event.pipelineId !== undefined) {
+      const steps = this.pipelines.get(event.pipelineId)?.steps;
+      // A step's heartbeats repeat `started`: its time runs from the first one.
+      steps?.set(event.stepId, { event, startedAt: steps.get(event.stepId)?.startedAt ?? Date.now() });
+    }
+  }
+
+  /**
+   * What a re-attaching client is sent before it follows the live tail: the state of every workflow
+   * run, then the other events newer than `since`.
+   *
+   * The workflow events are no text of the transcript, so a client that took over the transcript
+   * at `since` has nothing of a workflow that started before it. Their state stands in for all of
+   * them, also for those newer than `since`: replayed as well, a step's old events would set back
+   * what its last one says.
+   */
+  attachSince(since: number): { readonly pipelines: EmittedStreamEvent[]; readonly events: BufferedEvent[] } {
+    const now = Date.now();
+    const seconds = (from: number): number => Math.max(0, Math.round((now - from) / 1000));
+    const pipelines: EmittedStreamEvent[] = [];
+    for (const { start, startedAt, steps } of this.pipelines.values()) {
+      pipelines.push({ ...start, elapsed: seconds(startedAt) });
+      for (const step of steps.values()) {
+        pipelines.push(step.event.status === 'started' ? { ...step.event, elapsed: seconds(step.startedAt) } : step.event);
+      }
+    }
+    const tracked = (e: EmittedStreamEvent): boolean =>
+      (e.type === 'pipeline_start' || e.type === 'pipeline_progress') && e.pipelineId !== undefined;
+    return { pipelines, events: this.replaySince(since).filter((e) => !tracked(e.event)) };
   }
 
   /** Subscribe to future appends (and, optionally, run completion). Returns an

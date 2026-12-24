@@ -180,6 +180,8 @@ export interface BoxedSegment {
 	quoted?: boolean;
 	/** For a value: the pair of the frame's marks moved into its box, read only by a screen reader and in a copy. */
 	marks?: { readonly open: string; readonly close: string };
+	/** For a value: it is the text of the engine's code block, shown in the block, not in a box. */
+	block?: true;
 }
 
 /**

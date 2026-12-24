@@ -374,7 +374,7 @@ describe('content that does not parse, beyond its string literals', () => {
     store.setConnectionStore(cs);
     store.loadFromConnections(cs);
     expect(reasonOf(store.save(bearer('crm', 'MY_ROW_KEY')))).toContain('delete "My Row" with api_setup delete');
-    expect(store.remove('My Row')).toBe(true);
+    expect(store.remove('My Row', undefined, { record: 'closing' })).toBe(true);
     expect(store.unreadableHolds('MY_ROW_KEY')).toBe(false);
   });
 });

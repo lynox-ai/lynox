@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { contractGrants, withShopifyRead } from './permission-guard.js';
+import { contractGrants, withShopifyCatalogRead, withShopifyRead } from './permission-guard.js';
+import { engineReadContract } from '../../tests/helpers/contract-brands.js';
 import { SHOPIFY_CATALOG_SEARCH, SHOPIFY_READ_DOCUMENTS, shopifyCatalogListBody, shopifyListBody, shopifyReadRequest, shopifyShopLocalesReadBody, shopifyTranslationReadBodies, shopifyTranslationReadBody, shopifyTranslationTargetKey } from '../core/shopify-graphql.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 
@@ -12,8 +13,8 @@ const base: CapabilityContract = {
   hostPatterns: [HOST], pathPatterns: ['/admin/api/2026-10/graphql.json'], paramConstraints: {},
 };
 const JSON_TYPE = { 'content-type': 'application/json' };
-const catalog = withShopifyRead(base, HOST, { phase: 'catalog', afterId: 500 });
-const listing = withShopifyRead(base, HOST, { phase: 'list', afterId: 500, filters: {} });
+const catalog = withShopifyCatalogRead(HOST, 500);
+const listing = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 500, filters: {} });
 const CAT_500 = shopifyCatalogListBody(500)!;
 const post = (contract: CapabilityContract, body: unknown, extra: Record<string, unknown> = {}): boolean =>
   contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: JSON_TYPE, body, ...extra }, contract);
@@ -44,7 +45,7 @@ describe('the catalog document', () => {
   });
 });
 
-describe('withShopifyRead, phase catalog', () => {
+describe('withShopifyCatalogRead', () => {
   it('grants that one page\'s body, byte for byte', () => {
     expect(post(catalog, CAT_500)).toBe(true);
   });
@@ -68,7 +69,7 @@ describe('withShopifyRead, phase catalog', () => {
 
   // A translation run's reads: the store's locales and one product in the run's one locale.
   const TARGETS = [shopifyTranslationTargetKey('gid://shopify/Product/101', 'fr', 'title')!];
-  const translating = withShopifyRead(base, HOST, { phase: 'translations', targets: TARGETS });
+  const translating = withShopifyRead(engineReadContract(base), HOST, { phase: 'translations', targets: TARGETS });
 
   it('grants no read of a translation run under the catalog phase', () => {
     expect(post(catalog, shopifyShopLocalesReadBody())).toBe(false);
@@ -88,9 +89,16 @@ describe('withShopifyRead, phase catalog', () => {
     expect(post(catalog, CAT_500, { url: `${ENDPOINT}?x=1` })).toBe(false);
   });
 
-  it('mints nothing for a cursor that is not a safe integer, nor on a contract that is not reviewed', () => {
-    expect(() => withShopifyRead(base, HOST, { phase: 'catalog', afterId: -1 })).toThrow();
-    expect(() => withShopifyRead(base, HOST, { phase: 'catalog', afterId: 0.5 })).toThrow();
-    expect(() => withShopifyRead({ ...base, origin: undefined }, HOST, { phase: 'catalog', afterId: 0 })).toThrow();
+  it('mints nothing for a cursor that is not a safe integer, nor on a host that is not a store\'s', () => {
+    expect(() => withShopifyCatalogRead(HOST, -1)).toThrow();
+    expect(() => withShopifyCatalogRead(HOST, 0.5)).toThrow();
+    expect(() => withShopifyCatalogRead('example.com', 0)).toThrow();
+  });
+
+  // The catalog page is read only on the contract the guard builds for it: a run's read contract,
+  // or one whose field says reviewed, is refused for the catalog phase.
+  it('grants no catalog page on any contract handed in, branded or not', () => {
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'catalog', afterId: 0 })).toThrow(/reviewed contract/);
+    expect(() => withShopifyRead(base, HOST, { phase: 'catalog', afterId: 0 })).toThrow(/reviewed contract/);
   });
 });

@@ -2677,6 +2677,52 @@ describe('outboundEffectReasons', () => {
   });
 });
 
+// A body is read as UTF-8 text, as sent. A server that inflates it, or decodes it in another
+// charset, reads other text and may set fields the reading did not find.
+describe('a body whose headers declare an encoding or a charset it is not read in', () => {
+  const EMPLOYEE = 'https://api.bexio.com/4.0/payroll/employees/5';
+  const ORDER = 'https://shop.example.com/wp-json/wc/v3/orders/1';
+  const PLAIN = '{"first_name":"Ana"}';
+  const NOTE = '{"customer_note":"call first"}';
+  const JSON_CT = { 'content-type': 'application/json' };
+  const held = (url: string, body: string, headers: Record<string, string>): boolean =>
+    outboundEffectOfWrite(url, 'POST', body, headers) !== null;
+
+  it('holds a write on a route the table names whose body is declared in a content encoding, as a body not read', () => {
+    // CONTROL: the same body, sent as it is read, keeps its flow.
+    expect(held(EMPLOYEE, PLAIN, JSON_CT)).toBe(false);
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, 'content-encoding': 'gzip' })).toBe(true);
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, 'Content-Encoding': 'identity, deflate' })).toBe(true);
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, Content_Encoding: 'br' })).toBe(true);
+    expect(outboundEffectReasons(EMPLOYEE, 'POST', PLAIN, { ...JSON_CT, 'content-encoding': 'gzip' })).toEqual([UNCLEAR_SAYS.part_unread]);
+  });
+
+  it('holds a write on a route the table names whose body is declared in a charset it is not read in', () => {
+    expect(held(EMPLOYEE, PLAIN, { 'content-type': 'application/json; charset=utf-16' })).toBe(true);
+    expect(held(EMPLOYEE, PLAIN, { 'content-type': 'application/json; charset=utf-8; charset=utf-7' })).toBe(true);
+    expect(held(EMPLOYEE, 'first_name=Ana', { 'content-type': 'application/x-www-form-urlencoded; charset=utf-32' })).toBe(true);
+    // Any spelling of the header name or the parameter counts.
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, Content_Type: 'application/json; charset=utf-16' })).toBe(true);
+    expect(held(EMPLOYEE, PLAIN, { 'Content-Type': 'application/json; CHARSET=UTF-16' })).toBe(true);
+  });
+
+  it('holds such a write on a path WordPress serves by the route reason, since a route in it is not read either', () => {
+    expect(held(ORDER, NOTE, JSON_CT)).toBe(false);
+    expect(held(ORDER, NOTE, { ...JSON_CT, 'content-encoding': 'gzip' })).toBe(true);
+    expect(outboundEffectReasons(ORDER, 'POST', NOTE, { ...JSON_CT, 'content-encoding': 'gzip' })).toEqual([UNCLEAR_SAYS.route]);
+    expect(held(ORDER, NOTE, { 'content-type': 'application/json; charset=utf-16le' })).toBe(true);
+  });
+
+  it('CONTROL: a JSON body with charset=utf-8 or the identity encoding, an empty body and a host off the table keep their flow', () => {
+    expect(held(EMPLOYEE, PLAIN, { 'content-type': 'application/json; charset=utf-8' })).toBe(false);
+    expect(held(ORDER, NOTE, { 'content-type': 'application/json; charset="utf-8"' })).toBe(false);
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, 'content-encoding': 'identity' })).toBe(false);
+    expect(held(EMPLOYEE, '', { ...JSON_CT, 'content-encoding': 'gzip' })).toBe(false);
+    expect(held('https://api.example.com/v1/notes', PLAIN, { ...JSON_CT, 'content-encoding': 'gzip' })).toBe(false);
+    expect(held('https://api.example.com/v1/notes', PLAIN, { 'content-type': 'application/json; charset=utf-16' })).toBe(false);
+  });
+});
+
 describe('a write that calls a tool of an MCP server', () => {
   const JSON_CT = { 'Content-Type': 'application/json' };
   const RPC = 'https://tools.example.org/rpc';

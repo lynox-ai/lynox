@@ -10,6 +10,7 @@ import { isOutboundEffectFieldWrite } from './outbound-write.js';
 import { setPinnedTransportForTests } from './network-guard.js';
 import { createToolContext } from './tool-context.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 /**
  * One reading of a write request for every caller of the field-effect table. The http tool asks
@@ -40,7 +41,7 @@ describe('the http tool and a bulk run judge a write request alike', () => {
     let sent = 0;
     restore = setPinnedTransportForTests(async () => { sent++; return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }); });
     const client = externalClient({
-      contract: mintBulkContract(HOST, [key], method),
+      contract: approvedRunContract(mintBulkContract(HOST, [key], method)),
       hostPolicy: createToolContext({}),
       ackHosts: undefined,
       attach: async (_u, headers) => { headers['authorization'] = 'Bearer not-a-real-token-only-a-fixture'; return { id: 'fixture', grantId: 'grant-1' }; },

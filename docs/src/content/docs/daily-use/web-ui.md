@@ -119,7 +119,7 @@ Access via the gear icon or navigate to `/app/settings/`.
 | **APIs** | REST API profiles for external services |
 | **Data** | Browse structured data collections |
 | **Tasks** | Manage scheduled background tasks |
-| **Backups** | Create, schedule, and restore backups |
+| **Backups** | Create and restore backups, set encryption and retention |
 
 ## Languages
 

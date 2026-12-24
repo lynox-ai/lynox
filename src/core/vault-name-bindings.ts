@@ -192,7 +192,8 @@ export function isContestedName(apiStore: Pick<ApiStore, 'knownProfiles'>, name:
 /**
  * The one-time boot migration: every secret-bearing name whose namers agree on one set of
  * destinations is bound to it; a contested name is left unbound. Runs once per database, and
- * says per name what it counted and what it decided — names only, never a value.
+ * says per name what it counted and what it decided — names only, never a value. A start that could
+ * not look for profile files leaves it to a later one, with every name unbound until then.
  */
 export function migrateVaultNameBindings(
   bindings: VaultNameBindings,
@@ -200,6 +201,12 @@ export function migrateVaultNameBindings(
   log: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
 ): void {
   if (bindings.migrated()) return;
+  // This start could not look for profile files at all, so which profiles there are is not known. It
+  // runs once, and a run now would settle every name over an incomplete set: put off, not recorded.
+  if (apiStore.importWaitsOn().some((w) => w.reason === 'undetermined')) {
+    log('[lynox:vault-bindings] put off to the next start: lynox could not check at this one whether the API profile directory (apis/) still holds files to import');
+    return;
+  }
   const profiles = apiStore.knownProfiles();
   const names = new Set<string>();
   for (const p of profiles) if (!isMandateAuthored(p)) for (const n of secretBearingNames(p)) names.add(n);

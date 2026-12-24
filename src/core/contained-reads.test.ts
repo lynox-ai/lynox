@@ -89,7 +89,7 @@ describe('the calls a contained chat may make', () => {
     let prev: string | undefined;
     beforeEach(() => { prev = process.env[FLAG]; delete process.env[FLAG]; });
     afterEach(() => { if (prev === undefined) delete process.env[FLAG]; else process.env[FLAG] = prev; });
-    const KEYWORD_TOOLS = ['keyword_card_propose', 'keyword_lookup'];
+    const KEYWORD_TOOLS = ['keyword_card_propose', 'keyword_expand', 'keyword_lookup'];
 
     it('are exactly these names, on neither the list that holds without the switch nor the tables list', () => {
       expect([...CONTAINED_KEYWORD_TOOLS].sort()).toEqual(KEYWORD_TOOLS);
@@ -118,7 +118,7 @@ describe('the calls a contained chat may make', () => {
           expect(containedCallRefusal(name, { card_id: 'c1' }), name).toBeNull();
           expect(containedCallRefusal(name, {}, true), `${name} plan-locked`).toBeNull();
         }
-        for (const name of ['keyword_card_decide', 'keyword_lookup_raw', 'Keyword_Lookup', 'mcp__x__keyword_lookup', 'keyword_card_propose ', 'dataforseo']) {
+        for (const name of ['keyword_card_decide', 'keyword_lookup_raw', 'keyword_expand_raw', 'Keyword_Lookup', 'mcp__x__keyword_lookup', 'keyword_card_propose ', 'dataforseo']) {
           expect(containedCallRefusal(name, {})?.reason, name).toBe('contained_call');
         }
         // A keyword search the model builds itself stays a request to another service.
@@ -428,7 +428,7 @@ describe('pipeline_runs.origin_thread_id (history.db v64)', () => {
   it('exists on a fresh database, nullable and without a default', () => {
     const col = columns(history.getDb()).find((c) => c.name === 'origin_thread_id');
     expect(col).toMatchObject({ notnull: 0, dflt_value: null });
-    expect((history.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(82);
+    expect((history.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(83);
     seedRun('run-none', undefined);
     seedRun('run-chat', 'chat-1');
     expect(history.getPipelineRunOrigin('run-none')).toBeNull();
@@ -447,7 +447,7 @@ describe('pipeline_runs.origin_thread_id (history.db v64)', () => {
     before.close();
     const after = new RunHistory(path);
     try {
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(82);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(83);
       expect(after.getPipelineRunOrigin('old-run')).toBeNull();
       after.insertPipelineRun({ id: 'new-run', manifestName: 'x', status: 'running', manifestJson: '{}', originThreadId: 'chat-2' });
       expect(after.getPipelineRunOrigin('new-run')).toBe('chat-2');

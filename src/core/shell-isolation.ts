@@ -155,7 +155,9 @@ function probeChild(dir: string): ProbeOutcome {
 
 /**
  * The process's own inputs. The one read of the socket env in the engine (a test pins it).
- * Exported for the test that pins each input to the process, not for callers.
+ * Exported for the test that pins each input to the process, and for one caller: the export command
+ * (`scripts/export-archive.ts`), which tells a missing workspace handle from a broken start and opens
+ * no workspace where it skips the checks. Every other caller takes {@link shellIsolation}, with its checks.
  */
 export function processInputs(): ShellIsolationInputs {
   return {

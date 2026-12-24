@@ -98,7 +98,7 @@ async function boot(): Promise<{ engine: Engine; passed: string[] }> {
   store.register(profile('crm', HOSTS.connected, { owner_clean_host: HOSTS.connected }));
   store.register(profile('helper', HOSTS.mandateProfile, { owner_clean_host: HOSTS.mandateProfile, created_by: `mandate:${MANDATE.email}` }));
   // Two acceptances the owner answered at a save: one from before acceptances were bound to a
-  // conversation, which counts everywhere, and one given after foreign content in the owner's own
+  // conversation, which counts nowhere, and one given after foreign content in the owner's own
   // chat, which counts there only.
   const ack = (host: string, extra: object = {}) => ({ custom_endpoint_ack: { accepted: true as const, hosts: [host], accepted_at: '2026-12-19T00:00:00Z', ...extra } });
   store.register(profile('accepted', HOSTS.acceptedBefore, ack(HOSTS.acceptedBefore)));
@@ -196,15 +196,17 @@ describe('a mandate\'s read after outside content: the hosts that pass the origi
     const { engine, passed } = await boot();
     const { asked } = await mandateTurn(engine);
     expect(asked, 'someone the owner let in is never asked').toEqual([]);
-    expect(passed.slice().sort()).toEqual([HOSTS.floor, HOSTS.baseline, HOSTS.connected, HOSTS.acceptedBefore].map(urlOf).sort());
+    expect(passed.slice().sort()).toEqual([HOSTS.floor, HOSTS.baseline, HOSTS.connected].map(urlOf).sort());
   });
 
-  it('a GET to the host of a connection the owner accepted after foreign content in their own chat is refused in the mandate\'s conversation', async () => {
+  it('a GET to the host of a connection the owner accepted after foreign content in their own chat, or accepted before acceptances were bound to a chat, is refused in the mandate\'s conversation', async () => {
     const { engine, passed } = await boot();
     const { resultOf } = await mandateTurn(engine);
-    expect(resultOf(urlOf(HOSTS.acceptedInOwnerChat))).toMatch(/^Not read: the owner of this instance did not name /);
-    expect(passed).not.toContain(urlOf(HOSTS.acceptedInOwnerChat));
-    expect(resultOf(urlOf(HOSTS.acceptedBefore)), 'control: the acceptance from before the binding').toBe('ok');
+    for (const host of [HOSTS.acceptedInOwnerChat, HOSTS.acceptedBefore]) {
+      expect(resultOf(urlOf(host)), host).toMatch(/^Not read: the owner of this instance did not name /);
+      expect(passed, host).not.toContain(urlOf(host));
+    }
+    expect(resultOf(urlOf(HOSTS.connected)), 'control: a connection saved in a clean batch').toBe('ok');
   });
 
   it('a GET to the host of a profile a mandate wrote, to a loopback name of the baseline and to an unrelated host is refused as one the owner did not name', async () => {
@@ -244,8 +246,8 @@ describe('control: the same mandate turn without outside content', { timeout: 12
     const { engine, passed } = await boot();
     const { asked, resultOf } = await mandateTurn(engine, false);
     expect(asked).toEqual([]);
-    expect(passed.slice().sort()).toEqual([HOSTS.floor, HOSTS.baseline, HOSTS.connected, HOSTS.acceptedBefore].map(urlOf).sort());
-    for (const host of [HOSTS.loopback, HOSTS.mandateProfile, HOSTS.ownerTypedElsewhere, HOSTS.mandateTyped, HOSTS.unrelated, HOSTS.acceptedInOwnerChat]) {
+    expect(passed.slice().sort()).toEqual([HOSTS.floor, HOSTS.baseline, HOSTS.connected].map(urlOf).sort());
+    for (const host of [HOSTS.loopback, HOSTS.mandateProfile, HOSTS.ownerTypedElsewhere, HOSTS.mandateTyped, HOSTS.unrelated, HOSTS.acceptedInOwnerChat, HOSTS.acceptedBefore]) {
       expect(resultOf(urlOf(host)), host).toMatch(/^Not read: the owner of this instance did not name /);
     }
     expect(resultOf(`https://${HOSTS.floor}/hooks`, 'POST')).toMatch(/^Not sent: the owner of this instance did not name /);

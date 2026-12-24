@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { bulkRunContract, externalRunWriter, type BulkApplyClientFor } from './bulk-external-writer.js';
-import type { ExternalClient } from './bulk-external.js';
+import { externalWriter, type ExternalClient } from './bulk-external.js';
 import { BulkWriterStopped } from './bulk-apply.js';
 import type { BulkRunForApply } from './bulk-ledger.js';
 import { contractGrants, type ShopifyApplyPhase } from '../tools/permission-guard.js';
 import { shopifyProductReadBody, shopifyProductWriteBody } from './shopify-graphql.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 // Which client, under which grant, the worker hands a run's apply or undo.
 
@@ -137,6 +138,29 @@ describe('the read-back check of a written description (PRD shopify-preset §21.
     expect(marked).not.toHaveProperty('hostRewrote');
   });
 
+  it('records a write the store took as written whatever the read-back holds, one that cannot be read included', async () => {
+    const product = { shopifyApplyOf: () => ({ ...PHASE, form: 'shopify_product' as const }), startDomainsOf: () => [], isStopRequested: () => false };
+    const backing = (descriptionHtml: string): ExternalClient =>
+      ({ ...host, graphqlRead: async () => ({ kind: 'ok', value: { product: { id: P1, ...kept, descriptionHtml } } }) }) as unknown as ExternalClient;
+    // Half a character, and an element depth past the reading bounds.
+    for (const unreadable of ['<p>\uDC00\uDC00</p>', `${'<div>'.repeat(600)}x`]) {
+      // Another value came back: it may hold anything, so a person looks.
+      const other = await externalRunWriter(run(`http:${HOST}`, store), product, () => backing(unreadable))!.write(P1, { absent: false, value: { descriptionHtml: '<p>Neu</p>' } });
+      expect(other).toMatchObject({ result: 'written', hostAddedMarkup: true, actual: { value: { descriptionHtml: unreadable }, estimated: false } });
+      // The store's own earlier value put back by an undo, and held as sent.
+      const same = await externalRunWriter(run(`http:${HOST}`, store), product, () => backing(unreadable))!.write(P1, { absent: false, value: { descriptionHtml: unreadable } });
+      expect(same).toMatchObject({ result: 'written', actual: { value: { descriptionHtml: unreadable }, estimated: false } });
+      expect(same).not.toHaveProperty('hostAddedMarkup');
+      expect(same).not.toHaveProperty('hostRewrote');
+    }
+    // A reading that throws is no failed write either.
+    const throwing = externalWriter({ track: () => () => null } as unknown as ExternalClient, {
+      io: { read: async () => ({ kind: 'ok', value: { description: 'b' } }), write: async () => ({ kind: 'ok', value: {} }) },
+      readBack: () => { throw new Error('unread'); },
+    });
+    expect(await throwing.write(P1, { absent: false, value: { description: 'a' } })).toMatchObject({ result: 'written', hostAddedMarkup: true });
+  });
+
   it('marks a read-back with a stretch the parser drops that the write never sent', async () => {
     const product = { shopifyApplyOf: () => ({ ...PHASE, form: 'shopify_product' as const }), startDomainsOf: () => [], isStopRequested: () => false };
     const backing = (descriptionHtml: string): ExternalClient =>
@@ -226,21 +250,22 @@ describe('bulkRunContract', () => {
     c !== null && body !== null && contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, c);
 
   it('grants an apply phase its reads and writes on a copy, the stored contract untouched', () => {
-    const c = bulkRunContract(store, `http:${HOST}`, { shopifyApply: PHASE });
+    const c = bulkRunContract(approvedRunContract(store), `http:${HOST}`, { shopifyApply: PHASE }, 'run-approved');
     expect(post(c, shopifyProductWriteBody(P1, AFTER))).toBe(true);
     expect(post(c, shopifyProductReadBody(P1))).toBe(true);
     expect(post(store, shopifyProductWriteBody(P1, AFTER))).toBe(false);
   });
 
   it('grants a read phase no write', () => {
-    const c = bulkRunContract(store, `http:${HOST}`, { shopifyRead: { phase: 'read', form: 'shopify_product', targets: [P1] } });
+    const c = bulkRunContract(approvedRunContract(store), `http:${HOST}`, { shopifyRead: { phase: 'read', form: 'shopify_product', targets: [P1] } }, 'run-approved');
     expect(post(c, shopifyProductReadBody(P1))).toBe(true);
     expect(post(c, shopifyProductWriteBody(P1, AFTER))).toBe(false);
   });
 
   it('is the stored contract without a phase, and nothing for a phase it cannot grant', () => {
-    expect(bulkRunContract(store, `http:${HOST}`, {})).toBe(store);
-    expect(bulkRunContract(store, 'data_store', { shopifyApply: PHASE })).toBeNull();
-    expect(bulkRunContract({ ...store, httpMethods: ['POST'] }, `http:${HOST}`, { shopifyApply: PHASE })).toBeNull();
+    const handed = approvedRunContract(store);
+    expect(bulkRunContract(handed, `http:${HOST}`, {}, 'run-approved')).toBe(handed);
+    expect(bulkRunContract(approvedRunContract(store), 'data_store', { shopifyApply: PHASE }, 'run-approved')).toBeNull();
+    expect(bulkRunContract(approvedRunContract({ ...store, httpMethods: ['POST'] }), `http:${HOST}`, { shopifyApply: PHASE }, 'run-approved')).toBeNull();
   });
 });

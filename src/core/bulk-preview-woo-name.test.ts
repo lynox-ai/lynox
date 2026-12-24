@@ -279,6 +279,7 @@ describe('decodeNameEntities (U-550)', () => {
     expect(decodeNameEntities('&foo; &#0; &#xD800; &#1114112; <b>x</b>')).toBe('&foo; &#0; &#xD800; &#1114112; <b>x</b>');
     expect(decodeNameEntities('&lt;b&gt;x&lt;/b&gt;')).toBe('<b>x</b>');
     expect(decodeNameEntities('AT&T & Co')).toBe('AT&T & Co');
+    expect(decodeNameEntities('Tasche &constructor; &toString;')).toBe('Tasche &constructor; &toString;');
   });
 
   it('wooProductNameOf decodes the name and drops one that is blank after decoding', () => {

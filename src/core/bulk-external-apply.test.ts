@@ -52,6 +52,7 @@ import type { IAgent } from '../types/index.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { shopifySeoEntityFields } from './bulk-shopify.js';
 import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 /**
  * Build plan B, the write half (§1.4, §2.3–§2.4, §4 F5/F7): an approved external run is
@@ -130,7 +131,7 @@ const url = (i: number | string): string => `https://${HOST}/products/${String(i
 
 function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; methods?: string[]; contract?: CapabilityContract; rateLimit?: () => string | null; rateLimitFreesInMs?: () => number | null; scan?: (text: string) => string | null; connectedAccount?: (url: string) => boolean; connection?: (url: string, method: string) => AttachedConnection | null; renew?: (url: string) => Promise<'renewed' | 'not-run' | 'ineligible' | 'dead' | 'client-misnamed' | 'erasing'>; reconnect?: 'ended' | 'client-misnamed' } = {}): ExternalClient {
   return externalClient({
-    contract: opts.contract ?? mintBulkContract(HOST, [0, 1, 2, 3, 'x'].map(url)),
+    contract: approvedRunContract(opts.contract ?? mintBulkContract(HOST, [0, 1, 2, 3, 'x'].map(url))),
     hostPolicy: createToolContext({}),
     ackHosts: undefined,
     attach: async (u, headers, method, out) => {
@@ -849,7 +850,7 @@ describe('applying an external run', () => {
     const restore = serve(s);
     try {
       const c = externalClient({
-        contract: mintBulkContract(HOST, [url(0)]),
+        contract: approvedRunContract(mintBulkContract(HOST, [url(0)])),
         hostPolicy: createToolContext({}),
         ackHosts: undefined,
         attach: async (_u, headers) => { headers['authorization'] = `Bearer ${LOOKS_LIKE_A_KEY}`; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -881,7 +882,7 @@ describe('applying an external run', () => {
     const restore = serve(s);
     try {
       const c = externalClient({
-        contract: mintBulkContract(HOST, [url(0)]),
+        contract: approvedRunContract(mintBulkContract(HOST, [url(0)])),
         hostPolicy: createToolContext({}),
         ackHosts: undefined,
         attach: async (_u, headers) => { headers['authorization'] = `Bearer ${TOKEN}`; headers[name] = value; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -903,7 +904,7 @@ describe('applying an external run', () => {
     const restore = serve(s);
     try {
       const c = externalClient({
-        contract: mintBulkContract(HOST, [url(0)]),
+        contract: approvedRunContract(mintBulkContract(HOST, [url(0)])),
         hostPolicy: createToolContext({}),
         ackHosts: undefined,
         attach: async (_u, headers) => { headers['x-http-method-override'] = 'DELETE'; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -3359,7 +3360,7 @@ describe('a run writes to a connected account only in a measured form', () => {
       return new Response(null, { status: 204 });
     });
     const c = externalClient({
-      contract: mintBulkContract(BEXIO, [payment, contact], 'POST'),
+      contract: approvedRunContract(mintBulkContract(BEXIO, [payment, contact], 'POST')),
       hostPolicy: createToolContext({}),
       ackHosts: undefined,
       attach: async (_u, headers) => { headers['authorization'] = `Bearer ${TOKEN}`; Object.assign(headers, slot); return { id: 'fixture', grantId: 'grant-1' }; },
@@ -3416,6 +3417,19 @@ describe('a run writes to a connected account only in a measured form', () => {
 });
 
 
+/**
+ * The run row and the real ledger the worker's factory reads a run's contract from: `stored` is the
+ * run's own contract, and the run is approved for the checksum of the row as it stands.
+ */
+function storeApprovedRun(id: string, stored: CapabilityContract): { id: string; contractJson: string; delegatedPlanner: null } {
+  const contractJson = JSON.stringify(stored);
+  engineDb.getDb().prepare(
+    `INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, contract_json) VALUES (?, 'rule', ?, 'none', 'approved', ?)`,
+  ).run(id, `http:${stored.hostPatterns[0]!}`, contractJson);
+  engineDb.getDb().prepare('UPDATE bulk_runs SET approval_checksum = ? WHERE id = ?').run(ledger.computeChecksum(id), id);
+  return { id, contractJson, delegatedPlanner: null };
+}
+
 // The worker's own client, as a run gets it (`bulkClientFactory`): a profile on bexio's API that
 // does not go through the provider gets no credential for a write and keeps it for a read.
 describe('the worker attaches a run\'s credential by the method it sends', () => {
@@ -3437,11 +3451,12 @@ describe('the worker attaches a run\'s credential by the method it sends', () =>
         listNames: (): string[] => ['BEXIO_PAT'],
       };
       const engine = { getApiStore: () => store, getSecretStore: () => vault, getToolContext: () => ({ ...createToolContext({}), vaultNameBindings: bindingsAsMigrated(store) }), getAuditLog: () => null };
-      const factory = await (WorkerLoop.prototype as unknown as {
-        bulkClientFactory: (this: unknown) => Promise<(contractJson: string | null) => ExternalClient | null>;
-      }).bulkClientFactory.call({ engine });
       const target = 'https://api.bexio.com/products/0';
-      const c = factory({ id: 'r', contractJson: JSON.stringify(mintBulkContract('api.bexio.com', [target])), delegatedPlanner: null })!;
+      const stored = mintBulkContract('api.bexio.com', [target]);
+      const factory = await (WorkerLoop.prototype as unknown as {
+        bulkClientFactory: (this: unknown, mode: 'write', ledger: BulkLedger) => Promise<(run: object) => ExternalClient | null>;
+      }).bulkClientFactory.call({ engine }, 'write', ledger);
+      const c = factory(storeApprovedRun('r', stored))!;
       expect(await c.write(target, 'PATCH', { price: '15' })).toEqual({ kind: 'no_credential' });
       expect(s.requests).toEqual([]);
       expect((await c.get(target)).kind).not.toBe('no_credential');
@@ -3477,11 +3492,12 @@ describe('the worker attaches a run\'s credential by the method it sends', () =>
         listNames: (): string[] => ['SHOP_TOKEN'],
       };
       const engine = { getApiStore: () => store, getSecretStore: () => vault, getToolContext: () => ({ ...createToolContext({}), vaultNameBindings: bindingsAsMigrated(store) }), getAuditLog: () => null };
-      const factory = await (WorkerLoop.prototype as unknown as {
-        bulkClientFactory: (this: unknown) => Promise<(contractJson: string | null) => ExternalClient | null>;
-      }).bulkClientFactory.call({ engine });
       const target = `https://${HOST}./products/0`;
-      const c = factory({ id: 'r', contractJson: JSON.stringify(mintBulkContract(`${HOST}.`, [target])), delegatedPlanner: null })!;
+      const stored = mintBulkContract(`${HOST}.`, [target]);
+      const factory = await (WorkerLoop.prototype as unknown as {
+        bulkClientFactory: (this: unknown, mode: 'write', ledger: BulkLedger) => Promise<(run: object) => ExternalClient | null>;
+      }).bulkClientFactory.call({ engine }, 'write', ledger);
+      const c = factory(storeApprovedRun('r', stored))!;
       const result = await c.write(target, 'PATCH', { price: '15' });
       if (refusedAsConnected) {
         expect(result).toEqual({ kind: 'not_granted' });
@@ -4232,7 +4248,7 @@ describe('a send without a clear answer is not sent again', () => {
 });
 
 describe('the head counts of an external run', () => {
-  const none = { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
+  const none = { deselected: 0, invalid: 0, noNewValue: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
 
   it('a send without an answer is counted once, as unclear, before and after a resume', async () => {
     const s = shop();

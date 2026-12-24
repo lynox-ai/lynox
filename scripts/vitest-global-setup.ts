@@ -1,7 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { makeShmRootForRun, redirectTmpdirForRun, summariseRunRoot } from './test-run-tmpdir.js';
+import {
+  makeShmRootForRun, redirectTmpdirForRun, summariseRunRoot, sweepStaleRunRoots, shmMount, RUN_SHM_MOUNT,
+  RUN_SHM_MOUNT_ENV,
+} from './test-run-tmpdir.js';
 import { redirectHomeForRun } from './test-run-home.js';
 import { sweepStaleVitestTmp } from './vitest-tmp-cleanup.js';
 
@@ -22,6 +25,29 @@ export default function setup(): () => void {
   } catch {
     // Hygiene must not become a gate: a failed sweep costs disk, a failed run costs the
     // session. The redirect below is the mechanism with teeth; this one only tidies.
+  }
+  // Run roots and tmpfs roots that a KILLED run left (its teardown never ran), also before the
+  // redirect for the same reason. Only ours, older than a day, with the process gone; it never
+  // throws inside (`sweepStaleRunRoots`), but its default arguments (the host name, and
+  // `shmMount()` resolving a relative value against the cwd) are read before its own guard, hence
+  // the catch here, as for the sweep above. The mount comes from `shmMount()`, so under a
+  // mutation-testing run a mutated sweep sees only that run's own directory. Said once when it is
+  // not /dev/shm: a variable inherited by a normal run would otherwise turn the real mount's sweep
+  // off unseen, and the roots of killed runs there would hold memory until the machine restarts.
+  try {
+    const mount = shmMount();
+    if (mount !== RUN_SHM_MOUNT) console.error(`test tmpfs mount from ${RUN_SHM_MOUNT_ENV}: ${mount}`);
+    for (const base of [osTmp, mount]) {
+      const swept = sweepStaleRunRoots(base);
+      if (swept.removed > 0 || swept.failed > 0) {
+        console.error(
+          `test temp roots of killed runs in ${base}: ${String(swept.removed)} removed, ` +
+            `${String(swept.failed)} could not be removed`,
+        );
+      }
+    }
+  } catch {
+    // Hygiene, as above: a sweep that cannot start costs disk, never the run.
   }
 
   execFileSync('pnpm', ['exec', 'svelte-kit', 'sync'], {

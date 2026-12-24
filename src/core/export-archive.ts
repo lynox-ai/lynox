@@ -75,7 +75,8 @@ export interface PrepareArchiveOptions {
   readonly config: Readonly<Record<string, unknown>> | null;
   /** The vault's secret names (never values). */
   readonly secretNames: readonly string[];
-  readonly isolation?: ShellIsolation;
+  /** The process's shell mode; `shellIsolation()` when absent. Only its kind is read: in sidecar mode the archive leaves the workspace out. */
+  readonly isolation?: Pick<ShellIsolation, 'kind'>;
   /** Whether the control plane provisioned this instance (`isProvisionedInstance`): picks the README's sidecar sentence. */
   readonly provisioned?: boolean;
   readonly now?: () => number;
@@ -528,7 +529,7 @@ const DIR_ABOUT: Readonly<Record<string, string>> = {
 };
 
 /** The README, in plain words, from the same decisions the archive follows. */
-export function renderReadme(isolation: ShellIsolation, provisioned = false): string {
+export function renderReadme(isolation: Pick<ShellIsolation, 'kind'>, provisioned = false): string {
   const lines: string[] = [];
   lines.push('YOUR DATA FROM LYNOX');
   lines.push('');

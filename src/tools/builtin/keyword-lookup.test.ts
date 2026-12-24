@@ -388,7 +388,7 @@ describe('keyword_lookup when its chat becomes contained while the call runs', (
     expect(out).toContain('"unanswered":[{"terms":1,"reason":"contained","status":null},{"terms":1,"reason":"contained","status":null}]');
     expect(out).toContain('The list is now used.');
     const note = JSON.parse(`"${/"note":"((?:[^"\\]|\\.)*)"/.exec(out)?.[1] ?? ''}"`) as string;
-    expect(note).toContain(' The chat became contained while the list was sent, so the rest of it was not sent. The numbers that had come back are given. Tell the user in one sentence that for the terms not sent they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).');
+    expect(note).toContain(' While the list was sent, this chat read data through a store connection, or this engine could not read whether it did, so the rest of it was not sent. The numbers that had come back are given. Tell the user in one sentence that for the terms not sent they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).');
     expect(note).not.toContain(';');
     expect(out).not.toContain(CANARY);
     // Asked after the attach, before the first send and before the second, each time with nothing
@@ -404,7 +404,7 @@ describe('keyword_lookup when its chat becomes contained while the call runs', (
     const { entry, fetch } = tool(async () => json({ status_code: 20000, tasks: [{ status_code: 20000, result: [{ items: [] }] }] }));
     const out = await runInCallSlot(slot, () => entry.handler({ card_id: card.id }, agent()));
     expect(out).toContain('"unanswered":[]');
-    expect(out).not.toContain('became contained');
+    expect(out).not.toContain('While the list was sent');
     expect(fetch).toHaveBeenCalledTimes(2);
     // Once after the attach and once before each send, each time with nothing of its own.
     expect(asked).toEqual([[], [], []]);
@@ -434,7 +434,7 @@ describe('keyword_lookup in a chat contained for its card, with the contained-to
     const { entry, fetch } = tool(async () => json({ status_code: 20000, tasks: [{ status_code: 20000, result: [{ items: [] }] }] }));
     const out = await runInCallSlot(slot, () => entry.handler({ card_id: card.id }, a));
     expect(out).toContain('"unanswered":[]');
-    expect(out).not.toContain('became contained');
+    expect(out).not.toContain('While the list was sent');
     expect(fetch).toHaveBeenCalledTimes(2);
     // Asked after the attach and before each send, each time with the card's stamp as its own.
     expect(asked).toEqual([SHOP, SHOP, SHOP]);

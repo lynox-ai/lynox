@@ -13,6 +13,7 @@ import { LLM_CATALOG } from './llm/catalog.js';
 import { VAULT_SLOT_BY_PROVIDER } from './llm/provider-keys.js';
 import type { LynoxUserConfig, SecretScope } from '../types/index.js';
 import type { SecretVault } from './secret-vault.js';
+import { ENV_REGISTRY } from '../contract/env-registry.js';
 
 /** Create a minimal mock vault with the given entries. */
 function mockVault(entries: Array<[string, { value: string; scope: SecretScope; ttlMs: number }]>): SecretVault {
@@ -1218,5 +1219,41 @@ describe('the maskers build their patterns once', () => {
     expect(maskSecretPatterns(text)).toBe(maskSecretPatterns(text));
     expect(first).not.toContain('abcdefghijklmnopqrstuvwxyz0123');
     expect(first).not.toContain('zyxwvutsrqponmlkjihgfedcba9876');
+  });
+});
+
+// lynox's own Brave key and the operator's arrive in the engine's environment. Each is a registry
+// row marked secret, so a text the maskers see never carries its value.
+describe('the Brave keys from the environment', () => {
+  const BRAVE = ['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY', 'BRAVE_SEARCH_API_KEY'] as const;
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  for (const name of BRAVE) {
+    it(`masks the value of ${name} in maskSecrets, maskAll and maskEngineEnvSecrets, and containsSecret finds it`, () => {
+      const value = `BSA-${name.length}-value-abcdefgh`;
+      vi.stubEnv(name, value);
+      const store = new SecretStore();
+      const text = `curl -H 'X-Subscription-Token: ${value}'`;
+      expect(store.maskSecrets(text)).not.toContain(value);
+      expect(store.maskAll(text)).not.toContain(value);
+      expect(store.containsSecret(text)).toBe(true);
+      expect(maskEngineEnvSecrets(text)).not.toContain(value);
+    });
+  }
+
+  it('masks every secret registry row but the two identities, so a new exception shows here', () => {
+    const unmasked: string[] = [];
+    for (const row of ENV_REGISTRY) {
+      if (!row.secret) continue;
+      const value = `value-of-${row.name}-0123456789`;
+      vi.stubEnv(row.name, value);
+      if (maskEngineEnvSecrets(`x ${value} y`).includes(value)) unmasked.push(row.name);
+      vi.unstubAllEnvs();
+    }
+    expect(unmasked.sort()).toEqual(['GOOGLE_CLIENT_ID', 'LYNOX_MANAGED_CUSTOMER_EMAIL']);
+    expect(ENV_REGISTRY.filter((row) => (BRAVE as readonly string[]).includes(row.name) && row.secret)).toHaveLength(2);
   });
 });

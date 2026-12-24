@@ -49,8 +49,8 @@ describe('the contract keys', () => {
   });
 
   it('name exactly the engine\'s and the tools\' own kinds', () => {
-    for (const kind of ['guard', 'deep', 'send', 'google', 'merge', 'apply', 'retire', 'plan', 'formula', 'formula-text']) expect(isConsentKind(kind), kind).toBe(true);
-    expect(Object.keys(CONSENT_KEYS).sort()).toEqual(['apply', 'deep', 'formula', 'formula-text', 'google', 'guard', 'merge', 'plan', 'retire', 'send']);
+    for (const kind of ['guard', 'guard-read', 'deep', 'send', 'google', 'merge', 'apply', 'retire', 'plan', 'formula', 'formula-text']) expect(isConsentKind(kind), kind).toBe(true);
+    expect(Object.keys(CONSENT_KEYS).sort()).toEqual(['apply', 'deep', 'formula', 'formula-text', 'google', 'guard', 'guard-read', 'merge', 'plan', 'retire', 'send']);
     for (const v of ['Guard', 'permission', 'Send', 'mail', 'toString', 'constructor', '', null, undefined, 1, {}]) expect(isConsentKind(v), String(v)).toBe(false);
   });
 
@@ -102,7 +102,7 @@ describe('decideConsent', () => {
 
   it('a plan takes typed text as the change asked for: neither an approval nor unrecognised', () => {
     expect(consentTakesText('plan')).toBe(true);
-    for (const kind of ['guard', 'deep', 'send', 'google', 'merge', 'apply', 'retire'] as const) expect(consentTakesText(kind), kind).toBe(false);
+    for (const kind of ['guard', 'guard-read', 'deep', 'send', 'google', 'merge', 'apply', 'retire'] as const) expect(consentTakesText(kind), kind).toBe(false);
     expect(decideConsent('plan', 'proceed')).toBe('proceed');
     expect(decideConsent('plan', 'adjust')).toBe('adjust');
     expect(decideConsent('plan', 'cancel')).toBe('cancel');

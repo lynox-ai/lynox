@@ -7,6 +7,7 @@ import { contractGrants, isDangerous } from '../tools/permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { httpRequestTool } from '../tools/builtin/http.js';
 import { installPinnedFetchBridge, dnsLookupStub } from '../../tests/helpers/pinned-fetch-bridge.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 vi.mock('node:dns/promises', () => ({
   default: { lookup: vi.fn(async () => dnsLookupStub()) },
@@ -194,20 +195,24 @@ describe('graphFetch — Graph is a connector host, and http_request still may n
   });
 
   it('http_request to /me/sendMail stays refused — no contract grants a mail API', () => {
-    const grantsAll: CapabilityContract = {
+    // Both contracts are an approved run's, so a write on them is a person's acceptance and only
+    // the host is left to refuse it.
+    const mail: CapabilityContract = {
       version: 4,
+      origin: 'reviewed',
       grantedTools: ['http_request'],
       httpMethods: ['POST'],
       hostPatterns: ['graph.microsoft.com'],
       pathPatterns: ['/v1.0/me/*'],
       paramConstraints: {},
     };
+    const grantsAll = approvedRunContract(mail);
     expect(contractGrants('http_request', { url: SEND_MAIL, method: 'POST' }, grantsAll)).toBe(false);
     expect(isDangerous('http_request', { url: SEND_MAIL, method: 'POST' }, 'autonomous', undefined, undefined, grantsAll))
       .toContain('write operation');
     // The control: the same contract on a host that is not a mail API does grant
     // the same path, so the refusal above is the mail-API rule and not a typo.
-    const elsewhere: CapabilityContract = { ...grantsAll, hostPatterns: ['api.example.test'] };
+    const elsewhere = approvedRunContract({ ...mail, hostPatterns: ['api.example.test'] });
     expect(contractGrants('http_request', { url: 'https://api.example.test/v1.0/me/sendMail', method: 'POST' }, elsewhere)).toBe(true);
     // And under `guarded` the full-control surface does not reach Graph at all.
     expect(() => assertHostPolicy(SEND_MAIL, { surface: 'full-control' }, GUARDED)).toThrow(/not permitted under guarded/);

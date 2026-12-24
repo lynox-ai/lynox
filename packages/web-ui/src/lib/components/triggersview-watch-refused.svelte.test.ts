@@ -163,6 +163,19 @@ describe('a watch the network policy keeps from its page', () => {
 	});
 
 	for (const locale of ['de', 'en'] as const) {
+		it(`names each website a workflow's last run was refused, set apart as values, ${locale}`, async () => {
+			const lead = locale === 'de' ? 'Beim letzten Lauf nicht gelesen, weil dafür ein Ja nötig war: ' : 'Not read at the last run, because it needed a yes: ';
+			const line = await render(locale, { kind: 'read_refused', hosts: ['a.example', 'b.example', 'c.example'], more: 2 });
+			expect(line!.textContent).toBe(`${lead}a.example b.example c.example ${locale === 'de' ? 'und 2 weitere' : 'and 2 more'}`);
+			expect([...line!.querySelectorAll('bdi[data-foreign-value]')].map((b) => b.textContent)).toEqual(['a.example', 'b.example', 'c.example']);
+			// Text, never a link: outside content can have chosen the host.
+			expect(line!.querySelector('a')).toBeNull();
+			// It holds no later run: the next one may read what this one did not.
+			expect(target.querySelector('[data-trigger-run-now]')).not.toBeNull();
+		});
+	}
+
+	for (const locale of ['de', 'en'] as const) {
 		it(`says why a watch's last run failed, from the cause it stored, with the way out, ${locale}`, async () => {
 			const line = await render(locale, { kind: 'watch_fetch', cause: { kind: 'http', status: 404 } });
 			expect(line!.textContent).toBe(locale === 'de'

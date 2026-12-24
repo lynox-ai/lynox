@@ -107,7 +107,7 @@ describe('connection stamp — persistence and identity', () => {
     const runId = history.insertRun({ taskText: 't', modelTier: 'balanced', modelId: 'm' });
     history.insertToolCall({ runId, toolName: 'http_request', inputJson: '{}', outputJson: '', durationMs: 1, sequenceOrder: 0, connectionId: 'shop', connectionCreatedAt: createdAt });
 
-    expect(store.remove('shop')).toBeTruthy();
+    expect(store.remove('shop', undefined, { record: 'closing' })).toBeTruthy();
     expect(store.connectionCreatedAt('shop')).toBeUndefined(); // the row is gone …
 
     const [call] = history.getRunToolCalls(runId);
@@ -120,7 +120,7 @@ describe('connection stamp — persistence and identity', () => {
     store.save(profile('shop'));
     const runId = history.insertRun({ taskText: 't', modelTier: 'balanced', modelId: 'm' });
     history.insertToolCall({ runId, toolName: 'http_request', inputJson: '{}', outputJson: '', durationMs: 1, sequenceOrder: 0, connectionId: 'shop', grantId: 'g-shop-1' });
-    expect(store.remove('shop')).toBeTruthy();
+    expect(store.remove('shop', undefined, { record: 'closing' })).toBeTruthy();
     const [call] = history.getRunToolCalls(runId);
     expect(call!.connection_id).toBe('shop');
     expect(call!.grant_id).toBe('g-shop-1');
@@ -143,7 +143,7 @@ describe('connection stamp — persistence and identity', () => {
     store.save(profile('shop'));
     age(engine, 'shop');
     const before = store.connectionCreatedAt('shop');
-    store.remove('shop');
+    store.remove('shop', undefined, { record: 'closing' });
     store.save(profile('shop'));
     const after = store.connectionCreatedAt('shop');
     expect(before).toBe('2026-01-01 00:00:00');

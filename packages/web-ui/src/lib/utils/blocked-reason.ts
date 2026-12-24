@@ -29,12 +29,15 @@ export type NotRunCause =
 
 export type BlockedReason =
   | { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | { kind: 'watch_fetch'; cause: WatchFetchCause }
-  | { kind: 'not_run'; cause: NotRunCause; managed: boolean; selfHosted: boolean };
+  | { kind: 'not_run'; cause: NotRunCause; managed: boolean; selfHosted: boolean }
+  // The hosts of the pages a scheduled workflow was refused; `more`: how many it does not name.
+  | { kind: 'read_refused'; hosts: readonly string[]; more?: number };
 
 type PolicyKind = 'watch_allow_list' | 'watch_deny_all' | 'watch_https';
 
 export type BlockedReasonKey =
   | 'triggers.blocked_reason.watch_allow_list' | 'triggers.blocked_reason.watch_deny_all' | 'triggers.blocked_reason.watch_https'
+  | 'triggers.run_cause.read_refused' | 'triggers.run_cause.read_refused_more'
   | 'triggers.run_cause.watch.blocked' | 'triggers.run_cause.watch.refused' | 'triggers.run_cause.watch.unresolved'
   | 'triggers.run_cause.watch.unreachable' | 'triggers.run_cause.watch.tls' | 'triggers.run_cause.watch.other'
   | 'triggers.run_cause.watch.timeout' | 'triggers.run_cause.watch.http' | 'triggers.run_cause.watch.http_word'
@@ -207,20 +210,24 @@ export function notRunReason(reason: { readonly cause: NotRunCause; readonly man
  * read nothing. A cause the last run stored does not; the next run may read the page, or start.
  */
 export function holdsNextRun(reason: BlockedReason | undefined): boolean {
-  return reason !== undefined && reason.kind !== 'watch_fetch' && reason.kind !== 'not_run';
+  return reason !== undefined && reason.kind !== 'watch_fetch' && reason.kind !== 'not_run' && reason.kind !== 'read_refused';
 }
 
-/** The sentence around the value; `host` is null where the sentence names none, all empty for a kind this view does not know. */
-export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReasonKey) => string, clock: ReasonClock): { before: string; host: string | null; after: string } {
-  if (reason.kind === 'watch_fetch') return { before: watchFetchReason(reason.cause, t), host: null, after: '' };
-  if (reason.kind === 'not_run') return { before: notRunReason(reason, t, clock), host: null, after: '' };
+/** The sentence around the values; `hosts` is empty where the sentence names none, all empty for a kind this view does not know. */
+export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReasonKey) => string, clock: ReasonClock): { before: string; hosts: readonly string[]; after: string } {
+  if (reason.kind === 'watch_fetch') return { before: watchFetchReason(reason.cause, t), hosts: [], after: '' };
+  if (reason.kind === 'not_run') return { before: notRunReason(reason, t, clock), hosts: [], after: '' };
+  if (reason.kind === 'read_refused') {
+    const [before = '', after = ''] = t('triggers.run_cause.read_refused').split('{hosts}');
+    return { before, hosts: reason.hosts, after: `${reason.more === undefined ? '' : ` ${t('triggers.run_cause.read_refused_more').replace('{n}', String(reason.more))}`}${after}` };
+  }
   // A kind this view does not know says nothing, rather than a key or "undefined".
-  if (!Object.hasOwn(KEYS, reason.kind)) return { before: '', host: null, after: '' };
+  if (!Object.hasOwn(KEYS, reason.kind)) return { before: '', hosts: [], after: '' };
   const text = t(KEYS[reason.kind]);
-  if (reason.kind !== 'watch_allow_list') return { before: text, host: null, after: '' };
+  if (reason.kind !== 'watch_allow_list') return { before: text, hosts: [], after: '' };
   const at = text.indexOf('{host}');
-  if (at < 0) return { before: text, host: null, after: '' };
-  return { before: text.slice(0, at), host: reason.host, after: text.slice(at + '{host}'.length) };
+  if (at < 0) return { before: text, hosts: [], after: '' };
+  return { before: text.slice(0, at), hosts: [reason.host], after: text.slice(at + '{host}'.length) };
 }
 
 /**

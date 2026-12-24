@@ -1,10 +1,10 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { ConnectionStore } from './connection-store.js';
-import { ApiStore, type ApiProfile } from './api-store.js';
+import { ApiStore, mapFlatImportState, type ApiProfile } from './api-store.js';
 
 describe('ApiStore ⇄ connections projection (Foundation Rework v2 — S4b)', () => {
   const tmpDirs: string[] = [];
@@ -16,6 +16,11 @@ describe('ApiStore ⇄ connections projection (Foundation Rework v2 — S4b)', (
     const engine = new EngineDb(join(dir, 'engine.db'), '');
     engines.push(engine);
     return { cs: new ConnectionStore(engine), engine };
+  }
+
+  /** A start's import, as the boot runs it: the state mapped for engine.db, then the import. */
+  function startImport(w: ApiStore, dir: string, cs: ConnectionStore, engine: EngineDb): number {
+    return w.importFromDirectoryIfNeeded(dir, cs, mapFlatImportState(dirname(engine.path), dir, engine));
   }
 
   function apisDir(): string {
@@ -118,32 +123,32 @@ describe('ApiStore ⇄ connections projection (Foundation Rework v2 — S4b)', (
     const w = new ApiStore();
     w.setConnectionStore(cs);
     w.save(richProfile());
-    expect(w.remove('stripe')).toBe(true);
+    expect(w.remove('stripe', undefined, { record: 'closing' })).toBe(true);
     expect(w.get('stripe')).toBeUndefined();
     expect(cs.get('stripe')).toBeUndefined();
-    expect(w.remove('stripe')).toBe(false);
+    expect(w.remove('stripe', undefined, { record: 'closing' })).toBe(false);
   });
 
-  it('importFromDirectoryIfNeeded imports flat JSON, writes a sentinel, keeps files, and is idempotent', () => {
-    const { cs } = makeCs();
+  it('importFromDirectoryIfNeeded imports flat JSON, records it done in engine.db and writes nothing in the directory, keeps files, and is idempotent', () => {
+    const { cs, engine } = makeCs();
     const dir = apisDir();
     writeFileSync(join(dir, 'stripe.json'), JSON.stringify(richProfile()), { mode: 0o600 });
     writeFileSync(join(dir, 'plausible.json'), JSON.stringify(richProfile({ id: 'plausible', name: 'Plausible', base_url: 'https://plausible.io' })), { mode: 0o600 });
 
     const w = new ApiStore();
-    expect(w.importFromDirectoryIfNeeded(dir, cs)).toBe(2);
+    expect(startImport(w, dir, cs, engine)).toBe(2);
     expect(cs.count('api')).toBe(2);
-    expect(existsSync(join(dir, '.imported-to-connections'))).toBe(true);
-    // flat files preserved as backup (not deleted).
-    expect(readdirSync(dir).filter(f => f.endsWith('.json')).sort()).toEqual(['plausible.json', 'stripe.json']);
+    expect(cs.flatImportState()).toBe('done');
+    // flat files preserved as backup (not deleted), and nothing written beside them.
+    expect(readdirSync(dir).sort()).toEqual(['plausible.json', 'stripe.json']);
 
-    // Second call: sentinel guard → no-op, no double-import.
-    expect(w.importFromDirectoryIfNeeded(dir, cs)).toBe(0);
+    // Second start: recorded done → no-op, no double-import.
+    expect(startImport(w, dir, cs, engine)).toBe(0);
     expect(cs.count('api')).toBe(2);
   });
 
-  it('importFromDirectoryIfNeeded skips (no clobber) when connections already has api rows', () => {
-    const { cs } = makeCs();
+  it('importFromDirectoryIfNeeded skips (no clobber) when connections already has api rows, and records it done', () => {
+    const { cs, engine } = makeCs();
     const dir = apisDir();
     // connections already authoritative (e.g. re-provision) with a DIFFERENT row.
     const seed = new ApiStore();
@@ -152,22 +157,24 @@ describe('ApiStore ⇄ connections projection (Foundation Rework v2 — S4b)', (
     writeFileSync(join(dir, 'stripe.json'), JSON.stringify(richProfile()), { mode: 0o600 });
 
     const w = new ApiStore();
-    expect(w.importFromDirectoryIfNeeded(dir, cs)).toBe(0); // count>0 guard
+    expect(startImport(w, dir, cs, engine)).toBe(0); // an api row maps it done
     expect(cs.count('api')).toBe(1); // stripe NOT imported
     expect(cs.get('stripe')).toBeUndefined();
-    // sentinel written so we stop re-scanning.
-    expect(existsSync(join(dir, '.imported-to-connections'))).toBe(true);
+    // Recorded done in engine.db so we stop re-scanning; nothing written in the directory.
+    expect(cs.flatImportState()).toBe('done');
+    expect(existsSync(join(dir, '.imported-to-connections'))).toBe(false);
   });
 
-  it('importFromDirectoryIfNeeded is a no-op on a fresh install (no dir / no files)', () => {
-    const { cs } = makeCs();
+  it('importFromDirectoryIfNeeded is a no-op on a fresh install (no dir / no files), and records no state', () => {
+    const { cs, engine } = makeCs();
     const w = new ApiStore();
     // absent dir
-    expect(w.importFromDirectoryIfNeeded(join(tmpdir(), 'lynox-does-not-exist-xyz'), cs)).toBe(0);
-    // empty dir → no sentinel (cheap re-check next boot), nothing imported
+    expect(startImport(w, join(tmpdir(), 'lynox-does-not-exist-xyz'), cs, engine)).toBe(0);
+    // empty dir → no state (cheap re-check next boot), nothing imported
     const dir = apisDir();
-    expect(w.importFromDirectoryIfNeeded(dir, cs)).toBe(0);
-    expect(existsSync(join(dir, '.imported-to-connections'))).toBe(false);
+    expect(startImport(w, dir, cs, engine)).toBe(0);
+    expect(cs.flatImportState()).toBeNull();
+    expect(readdirSync(dir)).toEqual([]);
     expect(cs.count('api')).toBe(0);
   });
 
@@ -214,7 +221,7 @@ describe('ApiStore ⇄ connections projection (Foundation Rework v2 — S4b)', (
     }
     // The way out the line names: deleting by id reaches the unregistered row.
     expect(cs.count('api')).toBe(1);
-    expect(w.remove('mail-account-foo')).toBe(true);
+    expect(w.remove('mail-account-foo', undefined, { record: 'closing' })).toBe(true);
     expect(cs.count('api')).toBe(0);
   });
 
@@ -277,32 +284,33 @@ describe('ApiStore ⇄ connections projection (Foundation Rework v2 — S4b)', (
     ['malformed JSON', 'corrupt.json', '{ not valid json', 'malformed'],
     ['a missing required field', 'thin.json', JSON.stringify({ id: 'thin', name: 'Thin' }), 'not_a_profile'],
   ] as const) {
-    it(`importFromDirectoryIfNeeded waits on a file with ${name}: nothing is imported, the file is listed`, () => {
-      const { cs } = makeCs();
+    it(`importFromDirectoryIfNeeded waits on a file with ${name}: nothing is imported, the file is listed, the import stays open`, () => {
+      const { cs, engine } = makeCs();
       const dir = apisDir();
       writeFileSync(join(dir, 'good.json'), JSON.stringify(richProfile({ id: 'good' })), { mode: 0o600 });
       writeFileSync(join(dir, file), body, { mode: 0o600 });
       const w = new ApiStore();
-      expect(w.importFromDirectoryIfNeeded(dir, cs)).toBe(0);
+      expect(startImport(w, dir, cs, engine)).toBe(0);
       expect(cs.count('api')).toBe(0);
-      expect(existsSync(join(dir, '.imported-to-connections'))).toBe(false);
-      expect(existsSync(join(dir, '.import-pending'))).toBe(true);
+      expect(cs.flatImportState()).toBe('open');
+      expect(readdirSync(dir).sort()).toEqual([file, 'good.json'].sort());
       expect(w.importWaitsOn()).toEqual([{ file, reason, deleteId: file.slice(0, -'.json'.length) }]);
     });
   }
 
-  it('importFromDirectoryIfNeeded aborts WITHOUT a sentinel when the atomic write fails (retries next boot)', () => {
+  it('importFromDirectoryIfNeeded imports nothing and writes nothing in the directory when the atomic write fails (retries next boot)', () => {
     const dir = apisDir();
     writeFileSync(join(dir, 'stripe.json'), JSON.stringify(richProfile()), { mode: 0o600 });
     // A store whose atomic write throws (e.g. a transient DB lock).
     const failing = {
-      count: () => 0,
-      upsertMany: () => { throw new Error('database is locked'); },
+      getByKind: () => [],
+      removedApiIds: () => new Set<string>(),
+      importFlatRows: () => { throw new Error('database is locked'); },
     } as unknown as ConnectionStore;
     const w = new ApiStore();
-    expect(w.importFromDirectoryIfNeeded(dir, failing)).toBe(0);
-    // sentinel UNwritten → the import will retry on the next boot (no silent loss).
-    expect(existsSync(join(dir, '.imported-to-connections'))).toBe(false);
+    expect(w.importFromDirectoryIfNeeded(dir, failing, 'open')).toBe(0);
+    // Nothing recorded done → the import will retry on the next boot (no silent loss).
+    expect(readdirSync(dir)).toEqual(['stripe.json']);
   });
 
   it('loadFromConnections counts what it registered, not the rows it read', () => {

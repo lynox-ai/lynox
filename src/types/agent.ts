@@ -103,6 +103,14 @@ export interface PromptMeta extends PromptOrigin {
   consent?: ConsentKind | undefined;
   /** For a consent whose button names what it does (a Google write): that action. Words only. */
   consentAction?: ConsentAction | undefined;
+  /**
+   * The language a consent's text is worded in. Set by the asking agent (`Agent.promptUser`) from
+   * its `dialogLanguage` (the run's page language, else the instance's), or by Session itself for
+   * the content-flag guard, which asks before the agent carries the run's language. It is stored
+   * with the consent marker, so the page draws the card's buttons and its other words in the same
+   * language, also after a reload. Words only.
+   */
+  consentLanguage?: 'de' | 'en' | undefined;
 }
 
 /**
@@ -462,7 +470,8 @@ export interface IAgent {
    *  knows it (a trigger's, a workflow's, a sub-agent, a helper's thread). Absent: read from the
    *  agent's taint (`readContent`), else unknown. */
   readonly sendOrigin?: import('../core/origin-notices.js').SendOrigin | undefined;
-  /** The hosts the owner was shown when stamping the schedule this run is a run of: a read from one
+  /** The hosts the owner was shown when stamping the schedule this run is a run of, or the steps of
+   *  the saved workflow this agent runs a step of (`RunTaint.confirmedReadHosts`): a read from one
    *  of them is not asked about, a send to one is. Never part of the hosts a shell command may
    *  reach. A sub-agent gets its parent's. Absent: none. */
   readonly confirmedReadHosts?: ReadonlySet<string> | undefined;
@@ -508,8 +517,16 @@ export interface IAgent {
   readonly activeScopes?: MemoryScopeRef[] | undefined;
   readonly isolation?: IsolationConfig | undefined;
   readonly autonomy?: AutonomyLevel | undefined;
-  /** The language this agent asks its confirmation questions in (`'de' | 'en'`). */
+  /** The language this agent asks its confirmation questions in (`'de' | 'en'`): the run's
+   *  `runLanguage` when it has one, else the instance's. */
   readonly dialogLanguage?: 'de' | 'en' | undefined;
+  /**
+   * The language of the page the person who started this run reads, when the run was started
+   * from one that said so (the Web UI's chat). The agent's questions to a person follow it;
+   * what the model reads and the engine's notices (pushes, mails) do not. Set per run by the
+   * session; a sub-agent and a workflow step get their caller's. Absent: the instance's language.
+   */
+  readonly runLanguage?: 'de' | 'en' | undefined;
   /**
    * Whether a person named exactly this file or calendar as a fixed target of the reviewed
    * contract this run holds (`CapabilityContract.targets`). Optional: an agent without it names

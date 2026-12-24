@@ -52,6 +52,42 @@ describe('a translation run in the ledger', () => {
     return id;
   }
 
+  /** As {@link approved}, for two products' descriptions: the German one the read stored as source. */
+  function approvedBody(source: string, translated: string): string {
+    const body: BulkListSource = { ...SOURCE, after: { tr_body_html: translated } };
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: body, readContract: listReadContract(HOST, body) });
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    const started = ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! });
+    if (!started.ok) throw new Error(started.reason);
+    const items = [1, 2].map((n) => ({ key: shopifyTranslationTargetKey(`gid://shopify/Product/${String(n)}`, 'fr', 'body_html')!, id: String(n) }));
+    expect(ledger.recordListPage(id, { page: 1, items, bytes: 10 })).toMatchObject({ ok: true });
+    expect(ledger.finishList(id, () => listReadContract(HOST, body))).toBe('listed');
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    for (const seq of ledger.listUnread(id)) expect(ledger.recordRead(id, seq, { before: { tr_body_html: null }, digests: { tr_body_html: 'a'.repeat(64) }, sources: { tr_body_html: source } })).toBe(true);
+    expect(ledger.finishPreview(id)).toBe(true);
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    return id;
+  }
+
+  it('grants no write for a description whose source holds more attribute text than the reading bounds, and counts it as the markup check refusing it', () => {
+    // One `title` of 200,000 characters the parser copies into each of 2,400 paragraphs: under a
+    // megabyte as written, far more attribute text once parsed.
+    const copied = `<p><b title="${'t'.repeat(200_000)}">Hallo${'<p>Welt'.repeat(2400)}</b></p>`;
+    expect(Buffer.byteLength(copied)).toBeLessThan(1024 * 1024);
+    const id = approvedBody('<p>Hallo Welt</p>', '<p>Bonjour le monde</p>');
+    // CONTROL: within the bounds, each description is granted.
+    expect(ledger.shopifyApplyOf(id)?.writes).toHaveLength(2);
+    engineDb.getDb().prepare('UPDATE bulk_targets SET before = ? WHERE run_id = ?')
+      .run(engineDb.enc(JSON.stringify({ absent: false, value: { tr_body_html: null }, digests: { tr_body_html: 'a'.repeat(64) }, sources: { tr_body_html: copied } })), id);
+    const start = performance.now();
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
+    expect(performance.now() - start).toBeLessThan(3000);
+    // A run previewed under an older markup rule halts with that cause.
+    engineDb.getDb().prepare('UPDATE bulk_runs SET markup_rule_version = NULL WHERE id = ?').run(id);
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: true });
+  }, 30_000);
+
   it('is a run that writes translations', () => {
     const id = approved();
     expect(ledger.writesTranslations(id)).toBe(true);

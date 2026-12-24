@@ -1771,6 +1771,17 @@ const MIGRATIONS: string[] = [
      file_id TEXT NOT NULL,
      PRIMARY KEY (thread_id, file_id)
    );`,
+  // v83: the hosts the owner allowed for further reads in one chat, with the button of the read
+  // question under `guarded` (`ReadHostYes`). Bound to the thread and the exact host: written by
+  // the engine when that answer comes in, from the host the question named, never from a tool's
+  // input or typed text. Only ever inserted, deleted with its thread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (83);
+   CREATE TABLE IF NOT EXISTS thread_read_host_yes (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     host TEXT NOT NULL,
+     first_at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (thread_id, host)
+   );`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */
@@ -3954,9 +3965,17 @@ export class RunHistory {
 
   /** The owner's stamp on the workflow as it stands (`WorkflowStore.stampCurrent`): exact id,
    *  with the digest of what runs, and a no-op when its stamp already holds. `expectDigest`:
-   *  only if the definition still has the digest the owner's preview showed. */
-  setWorkflowConfirmedAt(id: string, confirmedAt: string, expectDigest?: string | undefined): boolean {
-    return this._requireWorkflowStore().stampCurrent(id, confirmedAt, expectDigest);
+   *  only if the definition still has the digest the owner's preview showed. `withHosts`: only
+   *  the confirm from the stamp preview, which showed the hosts its steps name. */
+  setWorkflowConfirmedAt(id: string, confirmedAt: string, expectDigest?: string | undefined, withHosts?: true | undefined): boolean {
+    return this._requireWorkflowStore().stampCurrent(id, confirmedAt, expectDigest, withHosts);
+  }
+
+  /** The hosts a run of exactly `planned` may read from without asking: the owner was shown them
+   *  when stamping its steps, and the stamp still holds (`stampedReadHosts`). Undefined without
+   *  the verb graph. */
+  workflowStampedReadHosts(planned: PlannedPipeline): ReadonlySet<string> | undefined {
+    return this._workflowStore?.stampedReadHosts(planned);
   }
 
   /** The once-only boot pass over the stamps from before the digest (`WorkflowStore.stampExistingWorkflows`). */

@@ -45,6 +45,9 @@ export interface BulkNotices {
    *  product: how many, never which (the owner's page names them; the model has its own plan). */
   titlesNotFound(missing: number, named: number): string;
   readonly judgeDone: string;
+  /** How many literal values a judged run left unwritten because they stood only in formatted text
+   *  or a compound field the check does not read (U-785); said only where it is more than none. */
+  sourceUnread(n: number): string;
   applyCounts(c: BulkApplyCounts): string;
   previewCounts(read: number, invalid: number, unread: number, total: number): string;
   judgeCounts(judged: number, invalid: number, unjudged: number, total: number): string;
@@ -191,6 +194,9 @@ const EN: BulkNotices = Object.freeze({
     : `Preview: products found, but none with the ${filters === 'product_type' ? 'product type' : 'vendor'} spelled as in the filter. Ask lynox in a chat to plan again with the spelling the store shows.`,
   titlesNotFound: (missing: number, named: number) => `${String(missing)} of the ${String(named)} titles in the filter match no product in the store. They are not in this run. The run's page names them.`,
   judgeDone: 'Bulk judge done. The run is ready for review.',
+  sourceUnread: (n: number) => n === 1
+    ? 'One value was not written because it appeared only in formatted text or a compound field that lynox does not read here.'
+    : `${String(n)} values were not written because they appeared only in formatted text or a compound field that lynox does not read here.`,
   applyCounts: (c: BulkApplyCounts) => applyCounts(c, {
     unclear: (k) => `${k} unclear: sent without a clear answer, not sent again.`,
     applied: (a, n) => `${a} applied${n !== null ? ` (of which ${n} already as planned)` : ''}`,
@@ -220,7 +226,7 @@ const EN: BulkNotices = Object.freeze({
       ? 'When this Shopify connection was set up, lynox did not ask for permission to change products. Ask lynox in the chat to connect Shopify again with permission to change products, then to plan the run again.'
       : 'Shopify did not give this connection permission to change products. Allow it in the app settings in Shopify, then ask lynox in the chat to connect Shopify again and plan the run again.'}`,
   markupRuleChanged: (nothingYet: boolean) =>
-    `${nothingYet ? 'lynox wrote nothing.' : 'lynox writes nothing more in this run; what it already wrote stays.'} lynox now checks the HTML in product descriptions more strictly than at this run's preview, and a value of the run no longer passes. Ask lynox in the chat to plan the run again.`,
+    `${nothingYet ? 'lynox wrote nothing.' : 'lynox writes nothing more in this run. What it already wrote stays.'} lynox now checks the HTML in product descriptions differently than at this run's preview. A value of the run does not pass the new check, or lynox did not check it in the form it would now write. Ask lynox in the chat to plan the run again.`,
   productWriteNotAskedPush: (access: 'not_asked' | 'not_granted', nothingYet: boolean) =>
     `${nothingYet ? 'lynox wrote nothing.' : 'lynox writes nothing more; what it wrote stays.'} ${access === 'not_asked'
       ? 'When connecting, lynox did not ask Shopify for permission to change products.'
@@ -272,7 +278,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   blocked: 'This instance is not allowed to reach this target system.',
   contract: 'A target is outside what the run may write.',
   // U-516, short form for the push cut: the cause and the way; the summary (`markupRuleChanged`) says what was written.
-  markupRuleChanged: 'lynox now checks HTML in descriptions more strictly than at the preview, and a value of the run no longer passes. Ask lynox in the chat to plan the run again.',
+  markupRuleChanged: 'lynox now checks HTML in descriptions differently. A value fails or was not checked in this form. Ask lynox in the chat to plan the run again.',
   writeFormUnconfirmed: 'When the run was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked. What it takes to go on is shown on the run page.',
   costCap: 'The run reached its AI spend limit.',
   spendLimit: 'The daily or monthly AI budget has been reached.',
@@ -366,7 +372,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.blocked]: 'Die Instanz darf dieses Zielsystem nicht erreichen.',
     [BULK_HALT_REASONS.contract]: 'Ein Ziel liegt ausserhalb dessen, was der Lauf schreiben darf.',
     [BULK_HALT_REASONS.shownFormOnly]: 'Ein Feld eines Ziels gibt WooCommerce nur in Anzeigeform heraus, darum sendet lynox dafür nichts. Mehr dazu steht auf der Laufseite.',
-    [BULK_HALT_REASONS.markupRuleChanged]: 'lynox prüft HTML in Beschreibungen jetzt strenger als bei der Vorschau; ein Wert des Laufs fällt dabei durch. Bitte lynox im Chat, den Lauf neu zu planen.',
+    [BULK_HALT_REASONS.markupRuleChanged]: 'lynox prüft HTML in Beschreibungen jetzt anders. Ein Wert fällt durch oder ist so nicht geprüft. Bitte lynox im Chat, den Lauf neu zu planen.',
     [BULK_HALT_REASONS.writeFormUnconfirmed]: 'Bei der Freigabe galt diese Art Änderung bei diesem Anbieter als geprüft, inzwischen als ungeprüft. Was es zum Weitermachen braucht, steht auf der Laufseite.',
     [BULK_HALT_REASONS.costCap]: 'Der Lauf hat seine KI-Kostengrenze erreicht.',
     [BULK_HALT_REASONS.spendLimit]: 'Das tägliche oder monatliche KI-Budget ist erreicht.',
@@ -465,6 +471,9 @@ const DE: BulkNotices = Object.freeze({
     : `Vorschau: Produkte gefunden, aber bei keinem ist der ${filters === 'product_type' ? 'Produkttyp' : 'Anbieter'} wie im Filter geschrieben. Bitte lynox im Chat, mit der Schreibweise aus dem Shop neu zu planen.`,
   titlesNotFound: (missing: number, named: number) => `${String(missing)} der ${String(named)} Titel aus dem Filter passen zu keinem Produkt im Shop. Sie sind nicht in diesem Lauf. Die Seite des Laufs nennt sie.`,
   judgeDone: 'Beurteilung fertig. Der Massenlauf wartet auf deine Prüfung.',
+  sourceUnread: (n: number) => n === 1
+    ? 'Ein Wert wurde nicht geschrieben, weil er nur in formatiertem Text oder einem zusammengesetzten Feld stand, das lynox hier nicht liest.'
+    : `${String(n)} Werte wurden nicht geschrieben, weil sie nur in formatiertem Text oder einem zusammengesetzten Feld standen, das lynox hier nicht liest.`,
   applyCounts: (c: BulkApplyCounts) => applyCounts(c, {
     unclear: (k) => `${k} unklar: gesendet ohne klare Antwort, nicht wiederholt.`,
     applied: (a, n) => `${a} geschrieben${n !== null ? ` (davon ${n} schon wie geplant)` : ''}`,
@@ -495,7 +504,7 @@ const DE: BulkNotices = Object.freeze({
       ? 'Beim Einrichten dieser Shopify-Verbindung hat lynox nicht um die Erlaubnis gebeten, Produkte zu ändern. Bitte lynox im Chat, Shopify mit dieser Erlaubnis neu zu verbinden und den Lauf dann neu zu planen.'
       : 'Shopify hat dieser Verbindung nicht erlaubt, Produkte zu ändern. Erlaube es in den App-Einstellungen in Shopify und bitte lynox dann im Chat, Shopify neu zu verbinden und den Lauf neu zu planen.'}`,
   markupRuleChanged: (nothingYet: boolean) =>
-    `${nothingYet ? 'lynox hat nichts geschrieben.' : 'lynox schreibt in diesem Lauf nichts mehr; was schon geschrieben ist, bleibt.'} lynox prüft das HTML in Produktbeschreibungen inzwischen strenger als bei der Vorschau dieses Laufs, und ein Wert des Laufs besteht diese Prüfung nicht mehr. Bitte lynox im Chat, den Lauf neu zu planen.`,
+    `${nothingYet ? 'lynox hat nichts geschrieben.' : 'lynox schreibt in diesem Lauf nichts mehr. Was schon geschrieben ist, bleibt.'} lynox prüft das HTML in Produktbeschreibungen inzwischen anders als bei der Vorschau dieses Laufs. Ein Wert des Laufs besteht die neue Prüfung nicht, oder lynox hat ihn nicht so geprüft, wie es ihn jetzt schreiben würde. Bitte lynox im Chat, den Lauf neu zu planen.`,
   productWriteNotAskedPush: (access: 'not_asked' | 'not_granted', nothingYet: boolean) =>
     `${nothingYet ? 'lynox hat nichts geschrieben.' : 'lynox schreibt nichts mehr; Geschriebenes bleibt.'} ${access === 'not_asked'
       ? 'Beim Verbinden hat lynox Shopify nicht um das Recht gebeten, Produkte zu ändern.'

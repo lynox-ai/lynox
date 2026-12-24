@@ -82,10 +82,21 @@ export const SPREAD_SHARE = 0.05;
 const REASON_ORDER: OutlierReason[] = ['new_link', 'new_email', 'new_phone', 'new_script', 'rare_value', 'changed_fields', 'length_jump'];
 const MARKER_REASON: Record<MarkerKind, OutlierReason> = { link: 'new_link', email: 'new_email', phone: 'new_phone', script: 'new_script' };
 
-/** A dot written obfuscated — `[.]`, `(.)`, `{.}`, `[dot]`, `(dot)`, ` dot `, ` . `, a full stop of another script
- *  or a dot that only looks like one — read as a dot. Anchored at the start of the blank before it, so a
- *  long run of blanks is read once, not once per blank. */
-const OBFUSCATED_DOT = /(?<!\s)\s*(?:\[\.\]|\(\.\)|\{\.\}|\[dot\]|\(dot\))\s*|(?<!\s)\s+dot\s+(?=[\p{L}\p{N}])|(?<=[\p{L}\p{N}])[ \t]+\.[ \t]+(?=[\p{L}\p{N}])|[\u3002\uFF0E\uFF61\uFE52\u2024\uA4F8\u0702]/giu;
+/** A dot written with brackets (`[.]`, `(.)`, `{.}`, `[dot]`, `(dot)`), a full stop of another script or a dot
+ *  that only looks like one. Anchored, as the next two, at the start of the blank before it, so a long run of
+ *  blanks is read once, not once per blank. */
+const BRACKETED_DOT = String.raw`(?<!\s)\s*(?:\[\.\]|\(\.\)|\{\.\}|\[dot\]|\(dot\))\s*|[\u3002\uFF0E\uFF61\uFE52\u2024\uA4F8\u0702]`;
+const SPELLED_DOT = String.raw`(?<!\s)\s+dot\s+(?=[\p{L}\p{N}])`;
+/** ` . ` between two words, its blanks those of one line. */
+const loneDot = (blank: string): string => String.raw`(?<=[\p{L}\p{N}])${blank}+\.${blank}+(?=[\p{L}\p{N}])`;
+/** The obfuscated dots read as a dot, each set a reading of its own: a dot restored beside a host makes a
+ *  longer word of it that may name none ("evil.com . zz"), so no wider set stands in for a narrower one. */
+const OBFUSCATED_DOTS: readonly RegExp[] = [
+  [BRACKETED_DOT],
+  [BRACKETED_DOT, SPELLED_DOT, loneDot(String.raw`[ \t]`)],
+  // No-break and narrow blanks too.
+  [BRACKETED_DOT, SPELLED_DOT, loneDot(String.raw`[\t\p{Zs}]`)],
+].map((parts) => new RegExp(parts.join('|'), 'giu'));
 /** Characters a browser shows as nothing: format characters (the soft hyphen, the zero-width ones) and the other
  *  default-ignorable ones (variation selectors among them). */
 const UNSHOWN_CHARS = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu;
@@ -173,11 +184,12 @@ const BLOCK_TAGS = new Set([
 /** Elements whose content a browser does not show as text. */
 const UNSHOWN = new Set(['script', 'style', 'template', 'noscript', 'noembed', 'noframes', 'title', 'head']);
 
-/** The tree a browser builds from a text, or null for one beyond what this reads (`withinReadingBounds`):
- *  such a text an HTML field refuses to write, and a plain-text field holds no new tag at all. */
+/** The tree a browser builds from a text, half a character read as the replacement character it shows
+ *  ({@link readMarkers}), or null for one beyond what this reads (`withinReadingBounds`): such a text
+ *  an HTML field refuses to write, and a plain-text field holds no new tag at all. */
 function treeOf(text: string): HtmlFragment | null {
   try {
-    return readWithinBounds(text);
+    return readWithinBounds(text.replace(/\p{Cs}/gu, '\uFFFD'));
   } catch {
     return null;
   }
@@ -301,15 +313,16 @@ function readText(text: string, out: Map<MarkerKind, Set<string>>): void {
   }
   // The obfuscated dots need a bracket, a parenthesis, a brace, the word "dot", a dot between blanks or
   // a full stop of another script or a dot that only looks like one.
-  const dotted = /[[({\u3002\uFF0E\uFF61\uFE52\u2024\uA4F8\u0702]|dot|\s\./iu.test(text) ? text.replace(OBFUSCATED_DOT, '.') : text;
+  const dotted = /[[({\u3002\uFF0E\uFF61\uFE52\u2024\uA4F8\u0702]|dot|\s\./iu.test(text) ? OBFUSCATED_DOTS.map((re) => text.replace(re, '.')) : [];
+  // The words of the text as written are read beside those of each text with its dots restored.
   // A percent escape ("%2F" in a link's query) separates, as the character it stands for mostly does.
-  const plain = dotted.includes('%') ? dotted.replace(/%[0-9A-Fa-f]{2}/gu, ' ') : dotted;
+  const plain = [...new Set([text, ...dotted])].map((t) => (t.includes('%') ? t.replace(/%[0-9A-Fa-f]{2}/gu, ' ') : t));
   // Every reading of a word adds, none takes away: a sign that only one reading cuts at (an extra @,
   // an _ inside) must not hide what another reading finds. A text that names one host a thousand times
   // reads it once, as a word and as a piece of one.
   const seen = new Set<string>();
   const hosts = new Map<string, string | undefined>();
-  for (const word of dottedWords(plain)) {
+  for (const word of plain.flatMap(dottedWords)) {
     if (seen.has(word)) continue;
     seen.add(word);
     const addressed = new Set<string>();

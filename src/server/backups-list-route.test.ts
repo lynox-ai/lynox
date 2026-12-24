@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,7 @@ import { basename, join } from 'node:path';
 import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
+import { BackupManager } from '../core/backup.js';
 
 /**
  * `GET /api/backups` leaves each backup's `files` out unless `?files=1` asks for it; the totals
@@ -99,5 +100,24 @@ describe('GET /api/backups: files only on request (real engine)', () => {
     await entry('');
     const onDisk = JSON.parse(readFileSync(join(backupPath, 'manifest.json'), 'utf8')) as { files: unknown };
     expect(onDisk.files).toEqual(manifestFiles);
+  });
+
+  it('a backup that fails answers with an error status and its result, and the log names the cause', async () => {
+    const failed = vi.spyOn(BackupManager.prototype, 'createBackup').mockResolvedValue({
+      success: false, path: '', duration_ms: 1, error: 'EACCES: no room here',
+      manifest: { version: 'unknown', created_at: '', lynox_dir: dir, encrypted: false, files: [], checksum: '' },
+    });
+    const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      const res = await call('POST', '/api/backups');
+      expect(res.status).toBe(500);
+      expect(await res.json()).toMatchObject({ success: false, error: 'EACCES: no room here' });
+      expect(log.mock.calls.map(c => String(c[0]))).toContain('[lynox:backup] Backup failed: EACCES: no room here\n');
+    } finally {
+      failed.mockRestore();
+      log.mockRestore();
+    }
+    // Control: the same call answers 200 once the backup works again.
+    expect((await call('POST', '/api/backups')).status).toBe(200);
   });
 });

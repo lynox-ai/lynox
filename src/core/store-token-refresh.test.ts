@@ -460,7 +460,7 @@ describe('the refresh of an expiring store connection', () => {
   });
 
   it('a profile removed while an ending refresh was out is left as it is, and the line does not say it was connected again', async () => {
-    hold.answer = async () => { expect(store.remove(ID)).toBe(true); return answer({ error: 'invalid_grant' }, 400); };
+    hold.answer = async () => { expect(store.remove(ID, undefined, { record: 'closing' })).toBe(true); return answer({ error: 'invalid_grant' }, 400); };
     expect(await refreshStoreToken(ID, 'due', ctx())).toBe('not-run');
     expect(store.get(ID)).toBeUndefined();
     expect(lines().filter((l) => l.includes('outcome=dead (due): the store refused the refresh with HTTP 400 (invalid_grant); the connection was left as it is (changed meanwhile)'))).toHaveLength(1);

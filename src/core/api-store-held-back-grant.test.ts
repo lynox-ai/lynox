@@ -150,7 +150,7 @@ describe.each([
     db.getDb().prepare("UPDATE connections SET created_at = '2000-01-01 00:00:00' WHERE id = 'my-shop'").run();
     boot();
     expect(store.get('my_shop')).toBeUndefined();
-    expect(store.remove('my-shop')).toBe(true);
+    expect(store.remove('my-shop', undefined, { record: 'closing' })).toBe(true);
   };
 
   it('a save with the same credentials, the vault unchanged, keeps the stored grant and its fingerprints', () => {
@@ -178,7 +178,7 @@ describe('a save that brings a held-back profile back', () => {
     new ConnectionStore(db).upsert({ id: 'my-shop', kind: 'api', name: 'rival', subjectId: null, direction: null, configJson: JSON.stringify(rival), vaultKeys: ['RIVAL_KEY'], status: 'active' });
     db.getDb().prepare("UPDATE connections SET created_at = '2000-01-01 00:00:00' WHERE id = 'my-shop'").run();
     boot();
-    expect(store.remove('my-shop')).toBe(true);
+    expect(store.remove('my-shop', undefined, { record: 'closing' })).toBe(true);
     expect(store.save(store.storedProfile('my_shop')!).ok).toBe(true);
     expect(grantOf()).not.toBe(g1);
     expect(ledger.get(grantOf())?.reason).toBe('secret-changed');
@@ -197,7 +197,7 @@ describe('a save that brings a held-back profile back', () => {
     db.getDb().prepare("UPDATE connections SET created_at = '2000-01-01 00:00:00' WHERE id = 'my-shop'").run();
     boot();
     expect(store.get('my_shop')).toBeUndefined();
-    expect(store.remove('my-shop')).toBe(true);
+    expect(store.remove('my-shop', undefined, { record: 'closing' })).toBe(true);
     expect(store.save(store.storedProfile('my_shop')!).ok).toBe(true);
     expect(grantOf()).not.toBe(g1);
     expect(ledger.get(grantOf())?.reason).toBe(reason);

@@ -11,7 +11,9 @@
 // is replaced whole, because some routes name a contact by address in the path; a path the
 // router reads as a CRM contact route (`/api/crm/contacts/:name/…`) is written as that route
 // with the contact replaced, because the segment holds a person's name and no general rule can
-// tell a name from an id; a known secret
+// tell a name from an id; a path the router reads as a DataStore table route
+// (`/api/datastore/:collection`) is written with the table replaced, because a table's name is run
+// text that can quote what a run read from a store, and no erasure reaches a log line; a known secret
 // shape is masked; everything after an encoded `?` is replaced; the webhook route token is taken
 // out; an absolute-form target loses its scheme and authority. Because nothing is decoded, the
 // path keeps the shape the HTTP parser admitted, with no space in it, so it cannot pose as the
@@ -41,24 +43,43 @@ const CRM_CONTACT_ROUTE = /^\/api\/(v1\/)?crm\/contacts\/([^/]+)(\/.*)?$/;
  *  ends there. Followed by more path, digits are a contact's name like any other. */
 const ROW_ID = /^\d+$/;
 
+const TABLE = '<table>';
+/** A DataStore route with a table in the path, matched on the path as the router reads it. */
+const DATASTORE_TABLE_ROUTE = /^\/api\/(v1\/)?datastore\/([^/]+)(\/.*)?$/;
+/** The one segment below /api/datastore/ that names no table: the static list route. */
+const TABLE_LIST = 'collections';
+
 /**
- * The CRM route `rawPath` reaches, with the contact replaced, or null when it reaches none.
- * The match runs on the path as the router derives it (`_handleRequest` in `http-api.ts`):
- * through `URL`, which resolves dot segments, reads `\` as `/` and a leading `//` as an
- * authority, and with `/api/v1/` read as `/api/`. Percent escapes stay as sent, as they do
- * for the router, so nothing is decoded here either.
+ * The route `rawPath` reaches with its named segment replaced (a CRM contact, a DataStore table),
+ * or null when it reaches neither. The match runs on the path as the router derives it
+ * (`_handleRequest` in `http-api.ts`): through `URL`, which resolves dot segments, reads `\` as
+ * `/` and a leading `//` as an authority, and with `/api/v1/` read as `/api/`. Percent escapes
+ * stay as sent, as they do for the router, so nothing is decoded here either.
  */
-function crmContactPath(rawPath: string): string | null {
+function namedSegmentPath(rawPath: string): string | null {
   let pathname: string;
   try {
     pathname = new URL(rawPath, 'http://localhost').pathname;
   } catch {
     return null;
   }
-  const match = CRM_CONTACT_ROUTE.exec(pathname);
-  const rest = match?.[3] ?? '';
-  if (match === null || (ROW_ID.test(match[2]!) && (rest === '' || rest === '/'))) return null;
-  return `/api/${match[1] ?? ''}crm/contacts/${CONTACT}${rest}`;
+  const contact = CRM_CONTACT_ROUTE.exec(pathname);
+  if (contact !== null) {
+    const rest = contact[3] ?? '';
+    if (ROW_ID.test(contact[2]!) && (rest === '' || rest === '/')) return null;
+    return `/api/${contact[1] ?? ''}crm/contacts/${CONTACT}${rest}`;
+  }
+  // The router reaches the table route only with the table as the last segment; a longer path
+  // below a non-empty first segment reaches no route, but the line would still write the name,
+  // so it is replaced as well. An empty first segment (`/api/datastore//x`) is kept as sent; it
+  // reaches no table either.
+  const table = DATASTORE_TABLE_ROUTE.exec(pathname);
+  if (table !== null) {
+    const rest = table[3] ?? '';
+    if (table[2] === TABLE_LIST && rest === '') return null;
+    return `/api/${table[1] ?? ''}datastore/${TABLE}${rest}`;
+  }
+  return null;
 }
 
 /**
@@ -85,7 +106,7 @@ export function requestLogUrl(rawUrl: string): string {
 function logPath(rawPath: string): string {
   if (rawPath.length > MAX_LOGGED_PATH) return LONG_PATH;
   // `URL` escapes what it reads, so the route written can be longer than the path sent.
-  const source = crmContactPath(rawPath) ?? rawPath;
+  const source = namedSegmentPath(rawPath) ?? rawPath;
   if (source.length > MAX_LOGGED_PATH) return LONG_PATH;
   const encodedQuery = source.search(/%3F/i);
   const path = encodedQuery === -1 ? source : source.slice(0, encodedQuery);

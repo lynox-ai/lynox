@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { BulkLedger, BULK_MAX_PREVIEWED_RUNS, claimIdsOf, diffTarget, inChangedLines, isWooProductKey, unsourcedHash, unsourcedListOf, UNSOURCED_CLAIMS_MAX } from './bulk-ledger.js';
-import { targetUnsourced, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
+import { targetUnsourced, UNSOURCED_SPANS_MAX, unsourcedPlaces } from './bulk-unsourced.js';
 import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
 import { setPinnedTransportForTests } from './network-guard.js';
@@ -238,10 +238,20 @@ describe('a target that is one text', () => {
     const before = 'Kanne\nAlt.';
     const after = 'Kanne\nNur &#53; l.';
     const diff = diffTarget({ absent: false, value: before }, after);
-    const shown = inChangedLines(targetUnsourced(before, after, []), after, diff);
+    // An HTML field: read as markup only.
+    const shown = inChangedLines(targetUnsourced(before, after, [], ['']), after, diff, ['']);
     expect(shown).toEqual([{ field: '', spans: [[4, 11]], claims: ['5|l'] }]);
     if (diff.kind !== 'text') throw new Error('text');
     expect(diff.added.join('\n').slice(4, 11)).toBe('&#53; l');
+  });
+
+  it('keeps a claim in a changed line that only the plain text of a field held as markup shows', () => {
+    const before = 'Becher\nAlt.';
+    const after = 'Becher\nNeu <Bio>.';
+    const diff = diffTarget({ absent: false, value: before }, after);
+    const shown = inChangedLines(targetUnsourced(before, after, []), after, diff);
+    expect(shown).toEqual([{ field: '', spans: [[5, 8]], words: [[5, 8]], claims: ['organic|#w'] }]);
+    expect(unsourcedListOf(unsourcedPlaces(before, after, []), after)).toEqual([{ ids: ['organic|#w'], excerpt: 'Bio' }]);
   });
 
   it('keeps the whole count of a field whose places were cut at the most it names', () => {
@@ -533,7 +543,7 @@ describe('approving a run with marked targets', () => {
       for (const [prior, after, html] of [[before, text, []], [{ d: before }, { d: text }, ['d']], [{ d: before }, { d: `<p>${text}</p>` }, ['d']]] as const) {
         // A read that carries nothing: claim words are read too, and overlap the numbers in them.
         const found = targetUnsourced(prior, after, [], [...html]);
-        const list = unsourcedListOf(found, after, [...html]);
+        const list = unsourcedListOf(unsourcedPlaces(prior, after, [], [...html]), after, [...html]);
         const listed = list.flatMap((e) => e.ids).sort();
         expect(listed).toEqual(claimIdsOf(found));
         expect(new Set(listed).size).toBe(listed.length);

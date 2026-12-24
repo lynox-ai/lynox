@@ -96,6 +96,13 @@ export interface ToolEntry<TInput = unknown> {
    */
   secretRefs?: 'verbatim' | undefined;
   /**
+   * A check of the call as the model wrote it, asked by the agent before any gate and before its
+   * `secret:` references are resolved: a string refuses the call with that text, and nothing of
+   * the call runs. A workflow step that repeats one recorded call sets it, so the call is held to
+   * the recording in the form the recording has (`runtime-adapter.ts`, `heldToRecordedCall`).
+   */
+  admitCall?: ((input: unknown) => string | null) | undefined;
+  /**
    * The tool can hand its write to the approval queue (`Agent.fileApproval`): in a run that
    * may file, the danger check lets an askable call through, and the handler files at its
    * consent step instead of asking. Declared by the tool, not derived from the guard's sets,
@@ -118,6 +125,13 @@ export interface ToolEntry<TInput = unknown> {
    * not shown as done. The tool reads only its own answer's form, never content it passed on.
    */
   failureOf?: ((answer: string) => string | null) | undefined;
+  /**
+   * With `failureOf`: a call it reads as not carried out also reaches the model as an error
+   * result (`is_error`; the OpenAI wire marks the text instead), not only as a soft failure in
+   * the ledger. The text stays the same. For a tool whose refusal the model would otherwise
+   * read past and report as done (a schedule that was not created).
+   */
+  failureIsError?: true | undefined;
   /**
    * For a tool that writes a file named by its `path` field: the file it would write for that
    * path, resolved as its handler resolves it (the workspace, a link in it, the artifacts
@@ -471,9 +485,12 @@ export type StreamEvent =
   | { type: 'cost_warning';  snapshot: CostSnapshot;               agent: string }
   | { type: 'continuation';  iteration: number; max: number;       agent: string }
 
+  // `pipelineId` names one run of a workflow, not the workflow: two runs of a turn can name their
+  // steps alike. The cost estimate before a run carries none. `elapsed` is in seconds: how long the
+  // run (or the step) has been going, set where the event is not sent at its start.
   | { type: 'pipeline_start'; pipelineId: string; name: string;
-      steps: Array<{ id: string; task: string; inputFrom?: string[] | undefined }>; agent: string }
-  | { type: 'pipeline_progress'; stepId: string; status: 'started' | 'completed' | 'skipped' | 'failed';
+      steps: Array<{ id: string; task: string; inputFrom?: string[] | undefined }>; elapsed?: number | undefined; agent: string }
+  | { type: 'pipeline_progress'; pipelineId?: string | undefined; stepId: string; status: 'started' | 'completed' | 'skipped' | 'failed';
       detail?: string | undefined; durationMs?: number | undefined; elapsed?: number | undefined;
       summary?: string | undefined; agent: string }
   | { type: 'context_pressure'; droppedMessages: number; usagePercent: number; agent: string }

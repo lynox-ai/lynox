@@ -473,12 +473,12 @@ function parseShopifyTranslationListSource(host: string, input: Record<string, u
   }
   const checked = checkAfter(input['after'], 'id', scan);
   if (!isShopifyTranslationAfter(checked) || !Object.values(checked).every((v) => v === null)) {
-    throw new BulkSourceError('source_list.after may only name tr_title, tr_meta_title, tr_meta_description and tr_body_html, as the judge\'s template.');
+    throw new BulkSourceError('source_list.after may only name tr_title, tr_meta_title and tr_meta_description, as the judge\'s template.');
   }
   // Each text is a target of its own, and a verdict is written only for its target's own field: a
   // run of several fields would show the judge fields its target does not translate.
   if (Object.keys(checked).length !== 1) {
-    throw new BulkSourceError('A shopify_translation run translates one field: plan one run per field (tr_title, tr_meta_title, tr_meta_description or tr_body_html), one after another.');
+    throw new BulkSourceError('A shopify_translation run translates one field: plan one run per field (tr_title, tr_meta_title or tr_meta_description), one after another.');
   }
   return { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { ...checked }, locale };
 }

@@ -89,7 +89,7 @@ describe('an api write under another kind\'s id', () => {
     writeFileSync(join(apis, 'shop.json'), JSON.stringify(bearer('shop')));
 
     // The import runs once; a file it skipped would never be read again.
-    expect(new ApiStore().importFromDirectoryIfNeeded(apis, conn)).toBe(2);
+    expect(new ApiStore().importFromDirectoryIfNeeded(apis, conn, 'open')).toBe(2);
 
     expect(row('google')?.kind).toBe('api');
     expect(row('shop')?.kind).toBe('api');

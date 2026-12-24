@@ -10,6 +10,7 @@ import { SHOPIFY_TRANSLATION_SCOPES, shopifyConsentBlock, shopifyTargetBeforeIma
 import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
 import { isMeasuredShopifyWrite } from './bulk-write-forms.js';
 import { isOfferedListSource, isShopifyListForm, parseListSource, SHOPIFY_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, shopifyWriteFormOfList, type BulkListSource } from './bulk-list.js';
+import { TRANSLATION_CONTEXT_FIELDS, contextFieldsOfListForm, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import { seoFieldsOfListForm } from './seo-text.js';
 import { htmlFieldsOfListForm } from './bulk-html.js';
 import { externalWriter, graphqlWriteAnswer, type ExternalClient, type ExternalRead } from './bulk-external.js';
@@ -17,6 +18,7 @@ import { BulkWriteConflict } from './bulk-apply.js';
 import { BULK_HALT_REASONS } from './bulk-ledger.js';
 import { contractGrants, withShopifyApply, withShopifyRead } from '../tools/permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { approvedRunContract, engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 const HOST = 'my-store.myshopify.com';
 const ENDPOINT = `https://${HOST}/admin/api/2026-10/graphql.json`;
@@ -58,11 +60,11 @@ describe('the translation form, before it is wired', () => {
   });
 
   it('is granted no product read standing in for its own on an apply', () => {
-    expect(() => withShopifyApply(base, HOST, { form: 'shopify_product_translation', reads: [P1], writes: [] })).toThrow(/can write/);
-    expect(() => withShopifyApply(base, HOST, {
+    expect(() => withShopifyApply(approvedRunContract(base), HOST, { form: 'shopify_product_translation', reads: [P1], writes: [] }, 'run-approved')).toThrow(/can write/);
+    expect(() => withShopifyApply(approvedRunContract(base), HOST, {
       form: 'shopify_product_translation', reads: [P1],
       writes: [{ form: 'shopify_product_translation', op: 'register', gid: P1, after: { tr_title: 'Titre' }, locale: 'fr', digests: { tr_title: D1 } }],
-    })).toThrow(/can write/);
+    }, 'run-approved')).toThrow(/can write/);
   });
 });
 
@@ -74,7 +76,7 @@ describe('the apply of a translation run', () => {
     body !== null && contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, c);
 
   it('is granted its reads and exactly its writes, each with its value, locale and digest', () => {
-    const c = withShopifyApply(base, HOST, { form: 'shopify_product_translation', reads: [T1, `${P1}#fr/meta_title`], writes: [register, remove] });
+    const c = withShopifyApply(approvedRunContract(base), HOST, { form: 'shopify_product_translation', reads: [T1, `${P1}#fr/meta_title`], writes: [register, remove] }, 'run-approved');
     expect(sends(c, shopifyShopLocalesReadBody())).toBe(true);
     expect(sends(c, shopifyTranslationReadBody(P1, 'fr'))).toBe(true);
     expect(sends(c, shopifyTranslationRegisterBody(P1, { tr_title: 'Titre' }, 'fr', { tr_title: D1 }))).toBe(true);
@@ -392,6 +394,18 @@ describe('the translation list', () => {
     expect(() => parseListSource('example.com', input, 'PATCH', () => null, { judged: true })).toThrow(/target_host must be <store>\.myshopify\.com/);
   });
 
+  it('takes the description as a judge\'s template, its length bounded as HTML', () => {
+    // Read again from the ledger when a run is started, so it holds whatever a planner may name.
+    const rule = normalizeJudgeRule(
+      { rule: 'Translate faithfully.', schema: { tr_body_html: { type: 'string', maxLength: 20000 } }, context: TRANSLATION_CONTEXT_FIELDS },
+      { idField: 'id', contextFields: contextFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM), htmlFields: htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM), translation: true },
+    );
+    expect(rule.schema.properties['tr_body_html']).toEqual(expect.objectContaining({ type: 'string', maxLength: 20000 }));
+    const parsed = parseListSource(HOST, { form: SHOPIFY_TRANSLATION_LIST_FORM, locale: 'it', after: judgeTemplate(rule) }, 'PATCH', () => null, { judged: true });
+    expect(parsed.after).toEqual({ tr_body_html: null });
+    expect(isOfferedListSource(parsed)).toBe(true);
+  });
+
   it('has its title and SEO texts checked as SEO texts, and its description as HTML', () => {
     expect(seoFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM)).toEqual(['tr_title', 'tr_meta_title', 'tr_meta_description']);
     expect(htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM)).toEqual(['tr_body_html']);
@@ -405,7 +419,7 @@ describe('the reads of a translation run', () => {
 
   it('grants the locales and each product\'s read in the run\'s locale, and nothing else', () => {
     const targets = [t(101, 'title'), t(101, 'meta_title'), t(102, 'title')];
-    const c = withShopifyRead(base, HOST, { phase: 'translations', targets });
+    const c = withShopifyRead(engineReadContract(base), HOST, { phase: 'translations', targets });
     for (const b of shopifyTranslationReadBodies(targets)!) expect(sends(c, b)).toBe(true);
     expect(sends(c, shopifyTranslationReadBody('gid://shopify/Product/101', 'it'))).toBe(false);
     expect(sends(c, shopifyTranslationReadBody('gid://shopify/Product/103', 'fr'))).toBe(false);
@@ -413,7 +427,7 @@ describe('the reads of a translation run', () => {
   });
 
   it('grants nothing for targets of two locales', () => {
-    expect(() => withShopifyRead(base, HOST, { phase: 'translations', targets: [t(101, 'title'), t(102, 'title', 'it')] })).toThrow(/only granted/);
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'translations', targets: [t(101, 'title'), t(102, 'title', 'it')] })).toThrow(/only granted/);
   });
 
   it('lists one target per product and text, an unusable item kept as it is', () => {

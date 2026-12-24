@@ -356,7 +356,7 @@ describe('deleting the owner of a grant a reader shares through a built-in provi
     const store = new ApiStore();
     store.setConnectionStore(cs);
     store.loadFromConnections(cs);
-    expect(store.remove('bexio-a')).toBe(true);
+    expect(store.remove('bexio-a', undefined, { record: 'closing' })).toBe(true);
     const again = new ApiStore();
     again.setConnectionStore(cs);
     again.loadFromConnections(cs);
@@ -408,7 +408,7 @@ describe('deleting the owner of a grant a reader shares through a built-in provi
     store.loadFromDirectory(dir);
     expect(store.get('own-a')).toBeUndefined();
     expect(store.get('own-b')).toBeUndefined();
-    expect(store.remove('own-a', dir)).toBe(true);
+    expect(store.remove('own-a', dir, { record: 'closing' })).toBe(true);
     const again = new ApiStore();
     again.loadFromDirectory(dir);
     expect(again.get('own-b')?.oauth_grant?.lapsed_slots).toEqual(['OWN_A_REFRESH_TOKEN']);

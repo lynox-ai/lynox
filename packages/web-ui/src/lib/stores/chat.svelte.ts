@@ -2,7 +2,7 @@ import { getApiBase } from '../config.svelte.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../utils/billing-tier.js';
 import { parseBudgetNoteRef, type BudgetAudience, type BudgetNoteRef } from '../utils/budget-note.js';
 import { estimateCost } from '../format.js';
-import { t, tf } from '../i18n.svelte.js';
+import { t, tf, getLocale, type Locale } from '../i18n.svelte.js';
 import { mergeDoneUsage, type UsageInfo } from './chat-usage.js';
 import { containedReadKey, type ContainedReadKey } from '../utils/contained-read.js';
 import {
@@ -24,7 +24,7 @@ import { parseFollowUps, followUpsFromToolInput, followUpsFromToolCalls, stripFo
 import { carryPlannedBulkRuns, plannedBulkRunId } from './planned-bulk-run.js';
 import { markCall, trimToMark, type CallMark } from './stream-attempt.js';
 import { turnEndSettlesTools, lostPromptRecheckVerdict, shouldArmRecheck } from './prompt-liveness.js';
-import { projectKnowledgeWrite, performRetire, performReview, reviewRequestBody, parseReviewFailure, carryKnowledgeWrites, allKnowledgeWrites, queueEntriesToChips, anchorKnowledgeChips, type KnowledgeWriteChip } from './knowledge-chip.js';
+import { projectKnowledgeWrite, performRetire, performReview, reviewRequestBody, parseReviewFailure, carryKnowledgeWrites, addKnowledgeChips, allKnowledgeWrites, queueEntriesToChips, anchorKnowledgeChips, type KnowledgeWriteChip } from './knowledge-chip.js';
 import { setContext, clearContext } from './context-panel.svelte.js';
 import { loadThreads, getRunStatus } from './threads.svelte.js';
 import { addToast } from './toast.svelte.js';
@@ -101,7 +101,10 @@ export interface ChatMessage {
 	toolCalls?: ToolCallInfo[];
 	/** Ordered blocks for interleaved rendering (text ↔ tool calls) */
 	blocks?: ContentBlock[];
-	pipeline?: PipelineInfo;
+	/** A bubble that stands in for a message still to be sent (see `pushPlaceholder`). */
+	placeholder?: boolean;
+	/** The workflow runs this turn started, in that order: one entry per run, not per workflow. */
+	pipelines?: PipelineInfo[];
 	/** Sub-agent delegations in this turn, keyed by the engine's `spawnId`.
 	 *  A map, not a single object: the agent loop runs several `spawn_agent`
 	 *  calls concurrently, and the old single field let the second batch
@@ -200,13 +203,15 @@ export interface PipelineStepInfo {
 	task: string;
 	inputFrom?: string[];
 	status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
-	elapsed?: number;
+	/** When the running step started, on this browser's clock. */
+	startedAt?: number;
 	durationMs?: number;
-	/** One-line summary of the step's result, shown on the live checklist. */
+	/** One-line summary of the step's result, the tooltip of its line. */
 	summary?: string;
 }
 
 export interface PipelineInfo {
+	/** Names the run, not the workflow. */
 	pipelineId: string;
 	name: string;
 	steps: PipelineStepInfo[];
@@ -216,6 +221,9 @@ export interface PipelineInfo {
 export interface PromptSegment {
 	kind: 'frame' | 'value';
 	text: string;
+	/** Shown on the instance only: a block the engine set in a code fence (`onBoxBlock`). The card
+	 *  shows it as one code block, the fence itself unseen (`splitPromptHead`). */
+	onBoxOnly?: true;
 }
 
 /**
@@ -233,7 +241,7 @@ function parsePromptSegments(raw: unknown): PromptSegment[] | undefined {
 		const kind = (item as Record<string, unknown>)['kind'];
 		const text = (item as Record<string, unknown>)['text'];
 		if ((kind !== 'frame' && kind !== 'value') || typeof text !== 'string') return undefined;
-		out.push({ kind, text });
+		out.push((item as Record<string, unknown>)['onBoxOnly'] === true ? { kind, text, onBoxOnly: true } : { kind, text });
 	}
 	return out;
 }
@@ -262,6 +270,10 @@ export interface PermissionPrompt {
 	consent?: ConsentKind;
 	/** What the card's confirming button names (a Google write); words only. */
 	consentAction?: ConsentAction;
+	/** The language the engine worded this confirmation in: the card draws its buttons and its
+	 *  other words in it, also after a reload or a switch of the page's language. Absent (an
+	 *  older engine, a question that is no confirmation): the page's language. */
+	consentLanguage?: Locale;
 }
 
 /** Question descriptor inside a multi-question tabs prompt. Mirrors the
@@ -2305,6 +2317,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// User's local IANA timezone — server threads it into the per-turn
 	// `[Now: …]` marker so scheduled times render in user wallclock, not UTC.
 	if (USER_TIMEZONE) payload['tz'] = USER_TIMEZONE;
+	// The page's language: the run's questions to the person reading it are put in it.
+	payload['page_language'] = getLocale();
 
 	// The sends made here (the first, and the one again after a lost session, a rate limit or a
 	// provider error) each end when the headers of their answer do not come in RUN_SEND_HEADERS_MS,
@@ -3339,18 +3353,27 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const lastThinkBlock = msg.blocks[msg.blocks.length - 1];
 			if (lastThinkBlock && lastThinkBlock.type === 'thinking') {
 				lastThinkBlock.text += thinkingText;
+				lastThinkBlock.done = false;
 			} else {
 				// A text segment that precedes thinking just became complete —
 				// emit it so auto-speak can start without waiting for turn_end.
 				if (lastThinkBlock && lastThinkBlock.type === 'text') {
 					emitCompletedTextBlock(lastThinkBlock.text, `msg-${idx}-block-${msg.blocks.length - 1}`);
 				}
-				msg.blocks.push({ type: 'thinking', text: thinkingText });
+				msg.blocks.push({ type: 'thinking', text: thinkingText, startedAt: Date.now() });
 			}
 			streamingActivity = 'thinking';
 			streamingToolName = null;
 			streamingToolPhase = null;
 			currentToolStartedAt = null;
+			break;
+		}
+		case 'thinking_done': {
+			// A long tool input follows with no event of its own until it is whole, so the block says
+			// itself that the model has stopped thinking.
+			if (isChildEvent(data['subAgentId'], data['subAgent'])) break;
+			const block = msg.blocks?.at(-1);
+			if (block?.type === 'thinking') block.done = true;
 			break;
 		}
 		case 'heartbeat':
@@ -3499,6 +3522,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				origin: originFromEvent(data),
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
+				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
 			};
 			break;
 		case 'prompt_tabs': {
@@ -3684,7 +3708,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 		}
 		case 'pipeline_start': {
 			const steps = (data['steps'] as Array<{ id: string; task: string; inputFrom?: string[] }>) ?? [];
-			msg.pipeline = {
+			const run: PipelineInfo = {
 				pipelineId: String(data['pipelineId'] ?? ''),
 				name: String(data['name'] ?? ''),
 				steps: steps.map(s => ({
@@ -3694,35 +3718,35 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 					status: 'pending' as const,
 				})),
 			};
-			runStartedAt = Date.now();
-			runPromptCount = 0;
+			// Read back after it is set: the assignment itself gives the plain array, whose changes nobody sees.
+			if (!msg.pipelines) msg.pipelines = [];
+			const runs = msg.pipelines;
+			const at = runs.findIndex(p => p.pipelineId === run.pipelineId);
+			if (at >= 0) runs[at] = run; else runs.push(run);
+			// `elapsed` is set where the run did not start just now: a re-attach opens with it.
+			const elapsed = data['elapsed'];
+			runStartedAt = Date.now() - (typeof elapsed === 'number' ? elapsed * 1000 : 0);
+			if (typeof elapsed !== 'number') runPromptCount = 0;
 			break;
 		}
 		case 'pipeline_progress': {
-			const stepId = String(data['stepId'] ?? '');
+			// Only a run whose start is known has a card, and the event names it: without a run (the
+			// cost estimate before one) there is nothing to show.
+			const step = msg.pipelines?.find(p => p.pipelineId === data['pipelineId'])?.steps.find(s => s.id === data['stepId']);
+			if (!step) break;
 			const rawStatus = String(data['status'] ?? '');
-			// Engine sends 'started', UI uses 'running'
-			const status = (rawStatus === 'started' ? 'running' : rawStatus) as PipelineStepInfo['status'];
-			const elapsed = data['elapsed'] as number | undefined;
-			const durationMs = data['durationMs'] as number | undefined;
+			const elapsed = data['elapsed'];
+			if (rawStatus === 'started') {
+				// Engine sends 'started', UI uses 'running'. Repeated as a heartbeat, with the time so far.
+				if (typeof elapsed === 'number') step.startedAt = Date.now() - elapsed * 1000;
+				else if (step.status !== 'running') step.startedAt = Date.now();
+				step.status = 'running';
+			} else {
+				step.status = rawStatus as PipelineStepInfo['status'];
+			}
+			if (typeof data['durationMs'] === 'number') step.durationMs = data['durationMs'];
 			// Per-step result summary (orchestrated onStepComplete hook).
-			const summary = typeof data['summary'] === 'string' ? data['summary'] : undefined;
-
-			// Auto-create pipeline if pipeline_start was missed
-			if (!msg.pipeline) {
-				msg.pipeline = { pipelineId: '', name: '', steps: [] };
-			}
-
-			let step = msg.pipeline.steps.find(s => s.id === stepId);
-			if (!step) {
-				// Step not yet known — add it dynamically
-				step = { id: stepId, task: stepId, status: 'pending' };
-				msg.pipeline.steps.push(step);
-			}
-			step.status = status;
-			if (elapsed !== null && elapsed !== undefined) step.elapsed = elapsed;
-			if (durationMs !== null && durationMs !== undefined) step.durationMs = durationMs;
-			if (summary) step.summary = summary;
+			if (typeof data['summary'] === 'string' && data['summary']) step.summary = data['summary'];
 			break;
 		}
 		case 'warning': {
@@ -3918,7 +3942,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// (duplicates in the existing-list are harmless — the check is a `.some`).
 			const chip = projectKnowledgeWrite(
 				[...allKnowledgeWrites(messages), ...(msg.knowledgeWrites ?? [])], data);
-			if (chip) (msg.knowledgeWrites ??= []).push(chip);
+			if (chip) addKnowledgeChips(msg, [chip]);
 			break;
 		}
 		case 'allowed_target': {
@@ -4410,6 +4434,7 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 				origin,
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
+				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
 			};
 			card = isConsentCard(pendingPermission.consent) ? 'decision' : 'question';
 		} else if (promptType === 'ask_secret') {
@@ -4814,7 +4839,7 @@ function noticeBlock(code: (typeof ENGINE_NOTICES)[number], result: string, budg
 /** Add a temporary placeholder message (e.g. voice transcription bubble). Returns its index. */
 export function pushPlaceholder(content: string): number {
 	const idx = messages.length;
-	messages.push({ role: 'user', content, createdAt: new Date().toISOString() });
+	messages.push({ role: 'user', content, createdAt: new Date().toISOString(), placeholder: true });
 	return idx;
 }
 /** Update placeholder content at given index (for live transcription). */
@@ -4908,6 +4933,10 @@ export interface PendingPromptHead {
 	segments?: PromptSegment[];
 	promptId?: string;
 	options?: string[];
+	/** Which of the engine's own confirmations it is, by its marker. */
+	consent?: ConsentKind;
+	/** The language that confirmation is worded in (`PermissionPrompt.consentLanguage`). */
+	consentLanguage?: Locale;
 	/** The workflow step that raised it. The anchor is the surface shown when
 	 *  the dialog is scrolled out of view — i.e. exactly when the user has the
 	 *  least context for what they are being asked. */
@@ -5929,7 +5958,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 							// transcript ending on a user turn (interrupted run) must
 							// anchor on the last ASSISTANT message, not messages[-1].
 							const anchor = anchorKnowledgeChips(messages);
-							if (chips.length > 0 && anchor) (anchor.knowledgeWrites ??= []).push(...chips);
+							if (chips.length > 0 && anchor) addKnowledgeChips(anchor, chips);
 						}
 					}
 				} catch {
