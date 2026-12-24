@@ -30,6 +30,10 @@ describe('the run result a trigger\'s owner reads', () => {
     // Where the plan's name is left out, the reason stays and the targets go.
     expect(originRunNotice(null, data, 'de')).toBe(
       'Ein Plan aus einem nicht geteilten Chat hat die Seite nicht gelesen: Diese Adresse kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Soll die Seite trotzdem gelesen werden, wende dich an den Inhaber dieser Instanz.');
+    // A trigger from before an update gets the data reason too: confirming its recipients would not let the read through.
+    const old = { ...data, origin: { kind: 'triggerRun', name: 'Bericht', setUpBy: { kind: 'unknown' }, predatesRecord: true } } as const;
+    expect(originRunNotice('Bericht', old, 'en')).toBe(originRunNotice('Bericht', data, 'en'));
+    expect(originRunNotice('Bericht', old, 'de')).not.toContain('Empfänger bestätigen');
     // Control: without the reason, the same refusal says where the address comes from.
     const { reason: _reason, ...plain } = data;
     expect(originRunNotice('Bericht', plain, 'en')).toContain('you did not name this address');

@@ -179,6 +179,33 @@ describe('http_request GET after outside content: data in the path of a known ho
     expect(told[1]!.reason).toBeUndefined();
   });
 
+  it('in a session of someone the owner let in, with no reader, the run\'s owner is told the reason is data', async () => {
+    const tool = http();
+    const agent = agentOf(tool, undefined, 'the API is api.example.ch', 'en', true);
+    const told: OriginRefusal[] = [];
+    agent.onOriginRefused = (r) => { told.push(r); };
+    await call(agent, { url: `https://api.example.ch/v1/${RUN}` });
+    expect(tool.sent).toEqual([]);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.asksNoOne).toBe(true);
+    expect(told[0]!.reason).toBe('data');
+  });
+
+  it('when a guard refuses the call unasked, the run\'s owner is told the reason is data', async () => {
+    const tool = http();
+    const agent = agentOf(tool, undefined);
+    const told: OriginRefusal[] = [];
+    agent.onOriginRefused = (r) => { told.push(r); };
+    const check = (agent as unknown as { _checkSendOrigin(tc: unknown, tool: ToolEntry, filing: boolean, guardRefuses: boolean, taintedBefore: boolean): Promise<unknown> })._checkSendOrigin.bind(agent);
+    await check({ type: 'tool_use', id: 'g1', name: 'http_request', input: { url: `https://api.example.ch/v1/${RUN}` } }, tool, false, true, true);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.reason).toBe('data');
+    // Control: the same guard refusal of a host nobody named, with a plain path, gives no data reason.
+    await check({ type: 'tool_use', id: 'g2', name: 'http_request', input: { url: 'https://other.example.org/v1/x' } }, tool, false, true, true);
+    expect(told).toHaveLength(2);
+    expect(told[1]!.reason).toBeUndefined();
+  });
+
   it('in German the question says it and shows the address', async () => {
     const tool = http();
     const ask = asker('deny');
