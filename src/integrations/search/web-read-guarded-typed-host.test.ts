@@ -252,13 +252,16 @@ describe('the yes for further reads of this host in this chat', () => {
     await read(agent, 'https://docs.example.org/guide');
     expect(yesRows(history)).toEqual([{ thread_id: 'th', host: 'docs.example.org' }]);
     // A query the model chose: asked again, without the button.
-    await read(agent, 'https://docs.example.org/search?u=jane');
+    const denied = await read(agent, 'https://docs.example.org/search?u=jane');
     expect(ask.asked).toHaveLength(2);
     expect(ask.asked[1]!.options).toEqual(['allow', 'deny']);
     expect(ask.asked[1]!.consent).toBe('guard');
     // It says why the yes does not hold, not that the host was not named.
     expect(ask.asked[1]!.text).toContain('You allowed this host for this chat. That does not cover an address with a part after the');
     expect(ask.asked[1]!.text).not.toContain('you haven\'t named');
+    // The refusal to the model says the same, not that the user did not name the host.
+    expect(JSON.stringify(denied.content)).toContain('The user allowed this host for this chat, but that does not cover an address with a query they did not write themselves.');
+    expect(JSON.stringify(denied.content)).not.toContain('did not name');
     expect(tool.reads).toEqual(['https://docs.example.org/guide']);
     // A path of the same host without a query still passes.
     await read(agent, 'https://docs.example.org/other/page');
@@ -403,9 +406,12 @@ describe('the yes for further reads of this host in this chat', () => {
     const task = taskCreate();
     const agent = agentOf([webResearch(), task], { promptUser: ask.fn, history });
     await read(agent, 'https://docs.example.org/guide');
-    await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'w2', name: 'task_create', input: { title: 'Watch', watch_url: 'https://docs.example.org/changes' } });
+    const denied = await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'w2', name: 'task_create', input: { title: 'Watch', watch_url: 'https://docs.example.org/changes' } });
     expect(ask.asked).toHaveLength(2);
     expect(task.created).toEqual([]);
+    // A watch reads outside this chat: the question and the refusal do not give the query as the reason.
+    expect(ask.asked[1]!.text).not.toContain('You allowed');
+    expect(JSON.stringify(denied)).not.toContain('allowed this host for this chat');
   });
 
   it('is not offered by an agent built without the record, as a sub-agent is', async () => {

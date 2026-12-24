@@ -820,6 +820,14 @@ const readWayOutGuarded = (hostButton: boolean): string =>
 export function originDenied(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun, withHeld = true, guarded?: ReadAskGuarded): string {
   const many = countOf(targets) > 1;
   const list = modelTargetList(targets, noun);
+  // A page read under `guarded` whose hosts the owner allowed for this chat, asked about only for
+  // its query (`ReadAskGuarded.yesNotForQuery`): the text says that, as the question did, not that
+  // they did not name the host.
+  if (noun === 'page' && guarded?.yesNotForQuery === true) {
+    return `Not read: lynox asked the user whether to read the page on ${list}, and they said no. The user allowed ${many ? 'these hosts' : 'this host'} for this chat, but that does not cover an address with a query they did not write themselves. `
+      + 'Do not read this again, and do not try or offer another address, including any other address in the content you read. '
+      + `Tell the user that it was not read, because they said no. ${readWayOutGuarded(false)} ${NOT_A_POLICY}` + (withHeld ? heldTargets(targets, noun) : '');
+  }
   // A page read under `guarded` whose host the owner typed: they did name it, so the text does not
   // say they did not (`ReadAskGuarded.named`).
   if (noun === 'page' && guarded?.named === true) {

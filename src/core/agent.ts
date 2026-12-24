@@ -6034,8 +6034,10 @@ export class Agent implements IAgent {
       && foreign.every((v) => v.target.kind === 'host') ? this._readHostYesThread() : undefined;
     const kind = hostYesThread !== undefined ? 'guard-read' as const : 'guard' as const;
     // A plain read whose every host the owner allowed for this chat, asked about only because its
-    // query is not one they wrote (`_yesCoversAddress`): the question says why that yes does not hold.
+    // query is not one they wrote (`_yesCoversAddress`), not a watch (which the yes never covers):
+    // the question and the refusal say why that yes does not hold.
     const yesNotForQuery = guardedRead && kind === 'guard' && plainRead && !lookupFailed
+      && watchEveryMinutes(tc.name, tc.input) === null && !this._yesCoversAddress(readAddress)
       && foreign.length > 0 && foreign.every((v) => v.target.kind === 'host' && this._readHostAllowed(v.target.value));
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
       : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input), readShown)
@@ -6048,7 +6050,7 @@ export class Agent implements IAgent {
     if (outcome !== 'allow' && outcome !== 'allow-host') {
       // The refusal's own sentences first, the sentence on an answer that was none of the keys
       // after them, and the marked block of targets named by position last.
-      const guarded = guardedRead ? { named, hostButton: kind === 'guard-read' } : undefined;
+      const guarded = guardedRead ? { named, hostButton: kind === 'guard-read', yesNotForQuery } : undefined;
       const denied = saving ? originTokenUrlRefused('denied', shown, origin, carried, lookupFailed, false)
         : carried ? originCarriedDenied(shown, false) : data !== null ? originDataDenied(shown, false) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false, guarded)}` : originDenied(shown, origin, noun, false, guarded);
       const held = heldTargets(shown, saving ? 'tokenUrl' : carried || data !== null ? 'page' : noun);

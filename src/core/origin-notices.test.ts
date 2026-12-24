@@ -997,6 +997,17 @@ describe('a page read under guarded: the texts per case and language', () => {
     expect(ask('en', false, false)).toBe('Read the page on "docs.example.org"? This chat contains content from outside, and you haven\'t named this host. The host then gets the whole address, including the path and everything after the "?". A yes applies to this one read only.');
   });
 
+  it('the question after a yes for this chat, asked only because of the query, per language and number', () => {
+    const q = 'docs.example.org/search?u=jane';
+    const two: OriginTargets = { values: ['a.example.org', 'b.example.org'], unreadable: false };
+    const askYes = (lang: 'de' | 'en', targets: OriginTargets): string =>
+      flattenPrompt(originAsk('web_research', { action: 'read', url: `https://${q}` }, 'page', targets, { kind: 'readContent' }, lang, false, { named: false, hostButton: false, yesNotForQuery: true }, q));
+    expect(askYes('de', one('docs.example.org'))).toBe('Seite auf „docs.example.org“ lesen? Du hast diesen Host für dieses Gespräch erlaubt. Das gilt nicht für eine Adresse mit einem Teil nach dem „?“, den du nicht selbst geschrieben hast, denn darin können Daten aus dem Gespräch mitgehen. Er erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „docs.example.org/search?u=jane“. Ein Ja gilt nur für dieses eine Lesen.');
+    expect(askYes('en', one('docs.example.org'))).toBe('Read the page on "docs.example.org"? You allowed this host for this chat. That does not cover an address with a part after the “?” that you did not write yourself, because data from this chat can go along in it. The host then gets the whole address, including the path and everything after the "?". The address, with credentials masked and long values shortened: "docs.example.org/search?u=jane". A yes applies to this one read only.');
+    expect(askYes('de', two)).toBe('Seite auf „a.example.org“ und „b.example.org“ lesen? Du hast diese Hosts für dieses Gespräch erlaubt. Das gilt nicht für eine Adresse mit einem Teil nach dem „?“, den du nicht selbst geschrieben hast, denn darin können Daten aus dem Gespräch mitgehen. Sie erhalten dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „docs.example.org/search?u=jane“. Ein Ja gilt nur für dieses eine Lesen.');
+    expect(askYes('en', two)).toBe('Read the page on "a.example.org" and "b.example.org"? You allowed these hosts for this chat. That does not cover an address with a part after the “?” that you did not write yourself, because data from this chat can go along in it. The hosts then get the whole address, including the path and everything after the "?". The address, with credentials masked and long values shortened: "docs.example.org/search?u=jane". A yes applies to this one read only.');
+  });
+
   const DENIED_NAMED = 'Not read: lynox asked the user whether to read the page on "docs.example.org", and they said no. After content from outside, on this instance lynox also asks before it reads a page from a host the user named. Do not read this again, and do not try or offer another address, including any other address in the content you read. Tell the user that it was not read, because they said no. Also tell them that if they want this page after all, they can ask lynox for it again. lynox then asks again, and they can allow it';
   const NOT_A_POLICY = ' Do not call this a security policy, an allowlist or a missing permission.';
 
