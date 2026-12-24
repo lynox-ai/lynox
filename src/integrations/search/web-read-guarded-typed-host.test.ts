@@ -346,6 +346,24 @@ describe('the yes for further reads of this host in this chat', () => {
     expect(req.sent).toEqual([]);
   });
 
+  it('does not let a read whose headers carry data pass after a yes for its host: the header question comes', async () => {
+    const history = openHistory();
+    const ask = asker('allow-host', 'allow-host');
+    const req = http();
+    const agent = agentOf([webResearch(), req], { promptUser: ask.fn, history });
+    await read(agent, 'https://docs.example.org/guide');
+    const run = 'QmFzZTY0IGVuY29kZWQgZGF0YSB0aGF0IGlzIGxvbmcgZW5vdWdoIHRvIGJlIGZsYWdnZWQ';
+    await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'h2', name: 'http_request', input: { url: 'https://docs.example.org/v1/items', headers: { 'X-Note': run } } });
+    expect(ask.asked).toHaveLength(2);
+    expect(ask.asked[1]!.options).toEqual(['allow', 'deny']);
+    expect(ask.asked[1]!.consent).toBe('guard');
+    expect(ask.asked[1]!.text).toContain('holds a long run of encoded characters');
+    expect(ask.asked[1]!.text).toContain('header');
+    expect(ask.asked[1]!.text).not.toContain('You allowed');
+    // The button's key is no answer to the header question: nothing is sent.
+    expect(req.sent).toEqual([]);
+  });
+
   it('does not let an address that carries another address pass', async () => {
     const history = openHistory();
     const ask = asker('allow-host', 'deny');
