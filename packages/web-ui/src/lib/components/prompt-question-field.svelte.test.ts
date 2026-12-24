@@ -411,7 +411,7 @@ describe('a value in the field of a confirmation', () => {
 		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['rtl']);
 	});
 
-	it('reads a right-to-left letter before two Latin words left to right in the field, the words in order', async () => {
+	it('reads a value with Latin words left to right in the field', async () => {
 		await ask(guard('\u05d0 paypal com'));
 		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['ltr']);
 	});

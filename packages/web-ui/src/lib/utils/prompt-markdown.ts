@@ -346,9 +346,9 @@ export const VALUE_SLOT = '\uE000';
  *   stands between pieces;
  * - `[overflow-wrap:anywhere]` on the box holds even a character a future change left outside a
  *   piece.
- * Its direction is the value's (`valueDirection`): left to right for a value with a break point,
- * whose pieces would otherwise show in reverse after a right-to-left letter; right to left for one
- * without, led by a right-to-left letter (`MarkedValue`, the same rule).
+ * Its direction is the value's (`valueDirection`): right to left only for a value of right-to-left
+ * letters and white space alone, left to right for every other, whose pieces would otherwise show
+ * in reverse (`MarkedValue`, the same rule).
  */
 const valueBoxOpen = (value: string): string => `<bdi data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS}">`;
 const VALUE_BOX_CLOSE = '</bdi>';

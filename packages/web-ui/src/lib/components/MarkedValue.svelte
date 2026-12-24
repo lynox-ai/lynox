@@ -12,11 +12,11 @@
 	// `text` comes from `shownValue` / `shownWhole`, which did the neutralising: this only draws.
 	// Anything that is not exactly one marked value is drawn by `MarkedLine` as it is.
 	// Unlike MarkedLine's box, which runs with the text and closes on each line, this box is one
-	// block in the line, so a value over several lines keeps one closed edge. A value with a break
-	// point reads left to right whatever letter it starts with: its pieces are boxes of their own,
-	// which carry no direction, so an address led by a right-to-left letter would otherwise show its
-	// pieces in reverse (with `@com.paypal.attacker.io` after it, it would read as if it ended in
-	// `paypal.com`). Any other value reads in the direction of its first letter (`valueDirection`).
+	// block in the line, so a value over several lines keeps one closed edge. Only a value of
+	// right-to-left letters and white space alone reads right to left; every other reads left to right
+	// whatever letter it starts with (`valueDirection`): its pieces are boxes of their own, which carry
+	// no direction, so an address led by a right-to-left letter would otherwise show its pieces in
+	// reverse (with `@com.paypal.attacker.io` after it, it would read as if it ended in `paypal.com`).
 	let { text, kind = 'account', testid = undefined }: { text: string; kind?: ValueKind; testid?: string | undefined } = $props();
 	const parts = $derived(segments(text));
 	const one = $derived(parts.length === 1 && parts[0]!.foreign ? parts[0]!.text : null);

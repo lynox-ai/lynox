@@ -18,43 +18,36 @@ export function valueSegments(value: string, kind: ValueKind): string[] {
 	return value.split(kind === 'host' ? /(?<=\.)/ : kind === 'account' ? /(?<=[.@/])/ : /(?<=[./])(?!\/)/);
 }
 
-/** What can split a value into pieces of its own (`valueSegments`, any kind) or marks an address
- *  or a name of code: a dot, a slash, an `@`, an underscore. */
-const BREAK_POINT = /[./@_]/u;
-
-/** The first letter of a value; a mark of direction, a digit or a sign is none. */
-const FIRST_LETTER = /\p{L}/u;
-/** A letter of a living script written right to left. JavaScript has no `\p{Bidi_Class}`, so the
- *  scripts are named; a historic one falls back to left to right. Only scripts every browser's
- *  tables know: a newer name would fail the whole module where they do not. */
-const RTL_LETTER = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u;
-/** A character printed as its code point (`⟨U+200F⟩`, `<U+202E>`): text lynox wrote, not the value's letters. */
-const PRINTED_CODE_POINT = /[<\u27e8]U\+[0-9A-F]{4,6}[>\u27e9]/gu;
-/** What parts a value's words: every white space, the box's own runs (`valueBoxRuns`) and what the
- *  degraded rendering turns into a blank, and more. */
-const WORD_GAP = /[\s\u0085]+/u;
+/** A letter or a combining mark of a living script written right to left. JavaScript has no
+ *  `\p{Bidi_Class}`, so the scripts are named; a historic one reads left to right. Only scripts every
+ *  browser's tables know: a newer name would fail the whole module where they do not. */
+const RTL_SCRIPT = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u;
+const LETTER_OR_MARK = /[\p{L}\p{M}]/u;
+const LETTER = /\p{L}/u;
+/** The white space a value's box parts its words at (`valueBoxRuns`). */
+const PLAIN_SPACE = /[ \t\n\r\f]/u;
 
 /**
  * The direction of a value's box. Its pieces are boxes of their own and carry no direction: in a
- * box that reads right to left they stand right to left, whatever they hold. So a value reads left
- * to right when it has a break point (an address led by a right-to-left letter would otherwise show
- * its pieces in reverse: with `@com.paypal.attacker.io` after it, it would read as if it ended in
- * `paypal.com`), and when two of its words in a row hold no right-to-left letter (`א paypal com`,
- * `א 1234 5678` would show those words in reverse). It reads right to left when its first letter is
- * of a right-to-left script, so a right-to-left name of several words reads in its order; left to
- * right otherwise. A character printed as its code point is not a letter of the value.
- * Never `auto`: a value with no letter (a number in groups, a phone number) would then take the
- * direction of an invisible mark before it and show its groups in reverse.
- * Accepted gaps, both left to right: a right-to-left name with a dot (an abbreviation), and one
- * with two words of another script in a row.
+ * box that reads right to left they stand right to left, whatever they hold. So the box reads right
+ * to left only for a value made of nothing but letters and combining marks of right-to-left scripts
+ * and plain white space, with at least one letter: a right-to-left name of several words then reads
+ * in its order. Every other value reads left to right, whatever it holds besides (a dot, a digit of
+ * any script, a Latin letter, a sign, a character that draws nothing): its pieces keep their order,
+ * and an address led by a right-to-left letter does not read as another one.
+ * Never `auto`: a value with no letter (a number in groups) would then take the direction of an
+ * invisible mark before it and show its groups in reverse.
+ * Accepted gap: a right-to-left name with anything else in it (an abbreviation's dot, a number, a
+ * Latin word) reads left to right, as every value did before.
  */
 export function valueDirection(value: string): 'ltr' | 'rtl' {
-	if (BREAK_POINT.test(value)) return 'ltr';
-	const letters = value.replace(PRINTED_CODE_POINT, '');
-	const first = FIRST_LETTER.exec(letters)?.[0];
-	if (first === undefined || !RTL_LETTER.test(first)) return 'ltr';
-	const rtlWord = letters.split(WORD_GAP).filter((w) => w !== '').map((w) => RTL_LETTER.test(w));
-	return rtlWord.some((rtl, i) => !rtl && rtlWord[i + 1] === false) ? 'ltr' : 'rtl';
+	let letter = false;
+	for (const c of value) {
+		if (PLAIN_SPACE.test(c)) continue;
+		if (!RTL_SCRIPT.test(c) || !LETTER_OR_MARK.test(c)) return 'ltr';
+		if (LETTER.test(c)) letter = true;
+	}
+	return letter ? 'rtl' : 'ltr';
 }
 
 /** A sentence split at a placeholder, with its other placeholders filled: the value goes between the parts. */
