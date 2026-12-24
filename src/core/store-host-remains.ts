@@ -310,8 +310,9 @@ function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): numbe
     }
     // The lines go, the result they came with may stay: it is the model's reply, which the refusal
     // told to name the other member too. A result that stays keeps the mark in their place, so anyone
-    // but the owner still reads the sentence (`lastRunResultFor`); the mark names no host. No result
-    // left: nothing to read, so no mark either, also where the mark stood before.
+    // but the owner still reads a fixed sentence in place of it (`lastRunResultFor`): the one for a
+    // mark, which no longer says a connection was refused (`endForMandates`); the mark names no host.
+    // No result left: nothing to read, so no mark either, also where the mark stood before.
     const linesGo = r.last_run_member_notes !== null && mentionsHost(r.last_run_member_notes, hosts);
     const markGoes = r.last_run_member_notes === MEMBER_LINES_WITHHELD && resultGoes;
     if (linesGo || markGoes) {
