@@ -10,10 +10,8 @@
  *   the owner's view of a run and must never be wired to a model-facing tool:
  *   before-images are customer data, and a target file may be externally authored.
  * - {@link BulkLedger.chatTargetOf} is the one narrow way from a target to a chat: the owner opens
- *   it on one target, and it carries the target's title (or its key), the field names, why it is
- *   offered, the count of claims without a source,
- *   the judge's line. The title is the before value where the rule writes `title`; it goes along on
- *   purpose: owner-only, on click, in the untrusted frame.
+ *   it on one target. The target's title is the before value where the rule writes `title`; it goes
+ *   along on purpose: owner-only, on click, in the untrusted frame.
  *
  * Nothing here writes to a target system either. Approval ({@link BulkLedger.approve}),
  * the per-target claim and outcome, and planning an undo are ledger writes; the effect
@@ -2762,7 +2760,7 @@ export class BulkLedger {
    * One target of a run as a chat opened on it may read it ({@link BulkChatTarget}), by its number
    * in the run: only in a run that waits for its approval (an apply run, previewed), as the run's page
    * offers it, and only a target the run has not written and did not refuse, whose verdict found the
-   * data not enough, that the owner took out, or that states claims without a source. Null for any
+   * data not enough for at least one field, that the owner took out, or that states claims without a source. Null for any
    * other target, a target the run does not have, any other run, and an emptied one.
    */
   chatTargetOf(runId: string, seq: number): BulkChatTarget | null {
@@ -2772,9 +2770,10 @@ export class BulkLedger {
     if (t === undefined || t.seq !== seq || t.change === 'invalid' || t.written) return null;
     const name = t.title !== undefined && t.title !== '' ? t.title : t.key;
     const unwritten = t.unwritten ?? [];
-    if (isNoData(unwritten)) {
-      const lines = [...new Set(unwritten.map((u) => u.missing).filter((m): m is string => typeof m === 'string' && m !== ''))];
-      return { seq, name, why: 'no_data', fields: unwritten.map((u) => u.field), missing: lines.length > 0 ? lines.join(' / ') : null, claims: 0 };
+    const noData = unwritten.filter((u) => u.reason === 'no_data');
+    if (noData.length > 0) {
+      const lines = [...new Set(noData.map((u) => u.missing).filter((m): m is string => typeof m === 'string' && m !== ''))];
+      return { seq, name, why: 'no_data', fields: noData.map((u) => u.field), missing: lines.length > 0 ? lines.join(' / ') : null, claims: 0 };
     }
     const diffFields = t.diff.kind === 'fields' ? t.diff.fields.map((f) => f.field) : [];
     if (t.deselected) return { seq, name, why: 'deselected', fields: unwritten.length > 0 ? unwritten.map((u) => u.field) : diffFields, missing: null, claims: 0 };

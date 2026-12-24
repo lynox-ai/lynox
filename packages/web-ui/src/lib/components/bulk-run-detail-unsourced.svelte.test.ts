@@ -85,6 +85,8 @@ async function render(): Promise<void> {
 }
 
 const rows = (): HTMLElement[] => [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-target-row"]')];
+/** A target taken out is greyed in its name cell (and its values), not as a whole row: the ways on stay at full strength. */
+const nameCell = (r: Element): string => r.querySelector('[data-testid="bulk-target-cell"]')!.className;
 const byId = (id: string): HTMLElement | null => target.querySelector(`[data-testid="${id}"]`);
 
 describe('bulkClaimPieces', () => {
@@ -389,7 +391,7 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		expect(byId('bulk-unsourced-count')).toBeNull();
 		// Nothing marked is written any more: no legend over marks that are not approved.
 		expect(byId('bulk-unsourced-legend')).toBeNull();
-		expect(rows().find((r) => r.dataset['seq'] === '1')!.className).toContain('opacity-60');
+		expect(nameCell(rows().find((r) => r.dataset['seq'] === '1')!)).toContain('opacity-60');
 	});
 
 	it('turns the filter off once every marked target is taken out, so the targets still written show', async () => {
@@ -410,7 +412,7 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		await settle();
 		// Both rows again: the one still written and the one taken out, greyed; no filter left on.
 		expect(rows()).toHaveLength(2);
-		expect(rows().filter((r) => !r.className.includes('opacity-60'))).toHaveLength(1);
+		expect(rows().filter((r) => !nameCell(r).includes('opacity-60'))).toHaveLength(1);
 		expect(byId('bulk-unsourced-filter')).toBeNull();
 		expect(byId('bulk-unsourced-filtered')).toBeNull();
 	});
@@ -495,7 +497,7 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		// Out: last in the list, greyed, its marks still there.
 		const out = rows().find((r) => r.dataset['seq'] === '1')!;
 		expect(rows().map((r) => r.dataset['seq'])).toEqual(['0', '1']);
-		expect(out.className).toContain('opacity-60');
+		expect(nameCell(out)).toContain('opacity-60');
 		expect(out.querySelectorAll('[data-testid="bulk-unsourced-mark"]').length).toBe(2);
 		// Put back: first again, marked, and counted in the sentence.
 		const back = [...out.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent!.trim() === t('bulk.deselect.on'))!;
@@ -504,7 +506,7 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		expect(calls.some((c) => c.endsWith('/targets/1/reselect'))).toBe(true);
 		expect(rows().map((r) => r.dataset['seq'])).toEqual(['1', '0']);
 		const first = rows()[0]!;
-		expect(first.className).not.toContain('opacity-60');
+		expect(nameCell(first)).not.toContain('opacity-60');
 		expect(first.querySelectorAll('[data-testid="bulk-unsourced-mark"]').length).toBe(2);
 		expect(first.querySelector('[data-testid="bulk-unsourced-chip"]')).not.toBeNull();
 		expect(byId('bulk-unsourced-count')!.textContent).toContain(tf('bulk.unsourced.count_one', { y: '2' }));

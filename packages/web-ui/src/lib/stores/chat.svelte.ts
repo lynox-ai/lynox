@@ -95,6 +95,9 @@ export interface ChatMessage {
 	/** The context this turn was opened with (an approval's "change in chat", a run's "fix"): a
 	 *  send of it again carries it too. Client-only: a chat loaded from the server carries none. */
 	context?: RunOptions['context'];
+	/** The name of the bulk target this turn was opened on, for the line over it (U-843). Client-only
+	 *  and on screen only: never sent, and not saved on the device (`writePersistedRoot`). */
+	reference?: string;
 	/** Set on the answer of the run that made this chat read-only; the line under it says so.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	containedNotice?: boolean;
@@ -406,7 +409,9 @@ function loadPersistedQueue(threadId: string): QueuedMessage[] {
 
 function writePersistedRoot(root: PersistedChat): void {
 	if (typeof localStorage === 'undefined') return;
-	try { localStorage.setItem('lynox-chat', JSON.stringify(root)); }
+	// A bulk target's name stays on screen: it is store text, and the server keeps the thread.
+	const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, list.map(({ reference: _shown, ...m }) => m)]));
+	try { localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads })); }
 	catch { /* quota exceeded */ }
 }
 
@@ -1151,6 +1156,9 @@ export interface RunOptions {
 		| { kind: 'workflow' | 'run' | 'mail' | 'approval'; id: string }
 		| { kind: 'mail-batch'; ids: string[] }
 		| { kind: 'bulk-target'; runId: string; seq: number };
+	/** The name of the bulk target the chat is opened on, shown over the message (U-843). Client-only,
+	 *  never sent: the server loads the target itself. */
+	reference?: string;
 	/** The text is what the user typed or dictated in the composer. Client-only, never sent:
 	 *  it marks the message `typed` (see `ChatMessage.typed`). */
 	typed?: boolean;
@@ -1198,7 +1206,7 @@ export async function sendMessage(task: string, displayText?: string | FileAttac
 		const fileNames = files?.map((f) => f.name).join(', ');
 		const id = newQueueId();
 		const turnKey = runOptions?.turnKey ?? newTurnKey();
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), ...(runOptions?.reference !== undefined ? { reference: runOptions.reference } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
 		messageQueue.push({ id, task, files, ...(runOptions ? { runOptions } : {}), turnKey });
 		// The message a closed question's sentence asked for is sent; the sentence goes with it.
 		if (chatError !== null && chatError === closedReplySentence) chatError = null;
@@ -2245,7 +2253,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	} else {
 		const fileNames = files?.map((f) => f.name).join(', ');
 		// A message sent again as a new bubble keeps its key; a new message gets its own.
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), ...(runOptions?.reference !== undefined ? { reference: runOptions.reference } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 		userMsgIdx = messages.length - 1;
 	}
 	turn.userMsg = messages[userMsgIdx] ?? null;

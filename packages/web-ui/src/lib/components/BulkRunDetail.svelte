@@ -29,6 +29,7 @@
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkProbeNameAfterParts, bulkProbeNameFloor, bulkWooProductId, bulkWooVariationIds, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
+	import { bulkDiscussName } from './bulk-runs.js';
 	import { bulkNoDataMissing, bulkNoDataCountText, bulkNoDataFilteredText, bulkDiscussable } from './bulk-runs.js';
 	import { goto } from '$app/navigation';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
@@ -1126,7 +1127,7 @@
 	function discussInChat(target: BulkTarget): void {
 		if (run === null) return;
 		newChat();
-		void sendMessage(t('bulk.discuss.prompt'), undefined, undefined, { context: { kind: 'bulk-target', runId: run.id, seq: target.seq } });
+		void sendMessage(t('bulk.discuss.prompt'), undefined, undefined, { context: { kind: 'bulk-target', runId: run.id, seq: target.seq }, reference: bulkDiscussName(run.targetSystem, target, i18n, getLocale()) });
 		void goto('/app');
 	}
 	// The two filters exclude each other: a target without enough data holds no new claim to be unsourced.
@@ -1702,8 +1703,8 @@
 										<tr class="border-b border-border" data-testid="bulk-sample-rest"><td colspan="2" class="py-1 text-xs font-medium text-text-subtle">{sampleRest}</td></tr>
 									{/if}
 									<!-- svelte-ignore a11y_no_redundant_roles -->
-									<tr role="row" class="block sm:table-row border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-row" data-seq={target.seq}>
-										<td role="cell" class="block sm:table-cell pt-1.5 sm:pb-1.5 pr-3" data-testid="bulk-target-cell">
+									<tr role="row" class="block sm:table-row border-b border-border align-top" data-testid="bulk-target-row" data-seq={target.seq}>
+										<td role="cell" class="block sm:table-cell pt-1.5 sm:pb-1.5 pr-3{target.deselected ? ' opacity-60' : ''}" data-testid="bulk-target-cell">
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="start" use:seenMark></span>
 											{@render targetName(target)}
 											{#if undoApproving && target.undoOpen && !target.deselected}
@@ -1744,7 +1745,7 @@
 											{/if}
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="name-end" use:seenMark></span>
 										</td>
-										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5" data-testid="bulk-values-cell">
+										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5{target.deselected ? ' [&>*:not([data-row-way])]:opacity-60' : ''}" data-testid="bulk-values-cell">
 											<!-- The column's head by the values on a narrow screen, in an undo and in the preview: only over a row that shows a pair of values. -->
 											{#if target.diff.kind === 'fields' || target.diff.kind === 'text'}<div class="sm:hidden text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
 											{#if target.diff.kind === 'fields'}
@@ -1802,7 +1803,7 @@
 												{/if}
 											{/if}
 											{#if target.deselected || (takesOut && writes(target))}
-												<div class="mt-1 flex flex-wrap items-center gap-2 text-xs">
+												<div class="mt-1 flex flex-wrap items-center gap-2 text-xs" data-row-way>
 													{#if target.deselected}<span class="text-text-subtle">{view.t('bulk.deselect.taken_out')}</span>{/if}
 													{#if takesOut && ownerActs}
 														<button type="button" class="{btnPlain} text-xs" disabled={busy} onclick={() => toggleSelected(target)}>{t(target.deselected ? 'bulk.deselect.on' : 'bulk.deselect.off')}</button>
@@ -1827,8 +1828,7 @@
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged, wooOf(target.key))}</div>
 											{/if}
 											{#if approving && ownerActs && bulkDiscussable(target)}
-												<!-- Such a target has a way on (U-543): the chat. On a phone on a line of its own. -->
-												<button type="button" class="{btnPlain} text-xs mt-1 block sm:inline-block" data-testid="bulk-discuss" onclick={() => discussInChat(target)}>{t('bulk.discuss.button')}</button>
+												<button type="button" class="{btnPlain} text-xs mt-1 block sm:inline-block" data-row-way data-testid="bulk-discuss" onclick={() => discussInChat(target)}>{t('bulk.discuss.button')}</button>
 											{/if}
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="values-end" use:seenMark></span>
 										</td>

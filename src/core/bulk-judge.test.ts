@@ -1360,6 +1360,22 @@ describe('the third outcome: the data do not give a value', () => {
     expect([a!.change, b!.change, b!.error]).toEqual(['unchanged', 'invalid', 'verdict_without_after']);
     expect(ledger.chatTargetOf(id, a!.seq)).toEqual({ seq: a!.seq, name: 'old a', why: 'no_data', fields: ['title'], missing: 'No material.', claims: 0 });
     expect(ledger.chatTargetOf(id, b!.seq)).toBeNull();
+    // Refused wins over taken out: a refused target the owner also took out still reads nothing.
+    engineDb.getDb().prepare("UPDATE bulk_targets SET deselected_at = '2026-12-24T00:00:00Z' WHERE run_id = ? AND seq = ?").run(id, b!.seq);
+    expect(ledger.getPreview(id, { seq: b!.seq })[0]!.deselected).toBe(true);
+    expect(ledger.chatTargetOf(id, b!.seq)).toBeNull();
+  });
+
+  it('a chat opens on a target with at least one field without enough data, and reads only those fields; none such: nothing', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness(() => ({ data: { keep: false, missing: 'No material.' }, costUsd: 0.01 })).deps);
+    const seq = ledger.getPreview(id)[0]!.seq;
+    const set = (json: string): void => { engineDb.getDb().prepare('UPDATE bulk_targets SET unwritten_fields = ? WHERE run_id = ? AND seq = ?').run(engineDb.enc(json), id, seq); };
+    set('[{"field":"title","reason":"no_data","missing":"No material."},{"field":"note","reason":"omitted"}]');
+    expect(ledger.chatTargetOf(id, seq)).toEqual({ seq, name: 'old a', why: 'no_data', fields: ['title'], missing: 'No material.', claims: 0 });
+    set('[{"field":"note","reason":"omitted"}]');
+    expect(ledger.chatTargetOf(id, seq)).toBeNull();
   });
 
   it('counts a target as missing data only when every unwritten field of it is', async () => {

@@ -3703,11 +3703,19 @@ export function bulkNoDataMissing(target: Pick<BulkTarget, 'unwritten'>): string
 }
 
 /** Whether a target can be taken to the chat (U-543): one the run has not written and did not refuse,
- *  whose data were not enough, that the owner took out, or that states claims without a source. The
+ *  whose data were not enough for at least one field, that the owner took out, or that states claims without a source. The
  *  server checks the same (`chatTargetOf`) and loads it; the page only decides whether to offer it. */
 export function bulkDiscussable(target: Pick<BulkTarget, 'change' | 'written' | 'deselected' | 'unwritten' | 'unsourcedCount'>): boolean {
 	if (target.change === 'invalid' || target.written === true) return false;
-	return bulkNoDataMissing(target) !== null || target.deselected === true || (target.unsourcedCount ?? 0) > 0;
+	return (target.unwritten ?? []).some((u) => u.reason === 'no_data') || target.deselected === true || (target.unsourcedCount ?? 0) > 0;
+}
+
+/** The target's name as the chat's reference line shows it (U-843): its title, every hidden
+ *  character shown, else its label as the target list shows it („Produkt 8841“, else the key). Shown
+ *  only, never sent. */
+export function bulkDiscussName(targetSystem: string, target: Pick<BulkTarget, 'key' | 'title'>, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
+	const title = target.title?.trim() ?? '';
+	return title !== '' ? bulkVisibleText(title) : bulkTargetLabel(targetSystem, target, i18n, uiLang);
 }
 
 /** Over the table while it shows only the targets without enough data (U-417: the reader must not

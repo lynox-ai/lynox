@@ -608,6 +608,8 @@ describe('what a chat opened on one target reads of it (chatTargetOf)', () => {
     expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
     db().prepare("UPDATE bulk_runs SET phase = 'approved' WHERE id = ?").run(runId);
     expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+    // Taken out too, so in an undo run the target would be offered on that alone: only the kind refuses it.
+    db().prepare("UPDATE bulk_targets SET deselected_at = '2026-12-24T00:00:00Z' WHERE run_id = ? AND seq = ?").run(runId, seq);
     db().prepare("UPDATE bulk_runs SET phase = 'previewed', kind = 'undo' WHERE id = ?").run(runId);
     expect(ledger.chatTargetOf(runId, seq)).toBeNull();
     db().prepare("UPDATE bulk_runs SET kind = 'apply' WHERE id = ?").run(runId);

@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
-import { bulkUnwrittenReasonKey, bulkNoDataCountText, bulkNoDataFilteredText, bulkNoDataMissing, bulkDiscussable, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { bulkUnwrittenReasonKey, bulkNoDataCountText, bulkNoDataFilteredText, bulkNoDataMissing, bulkDiscussable, bulkDiscussName, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
 import { goto } from '$app/navigation';
 import { newChat, sendMessage } from '../stores/chat.svelte.js';
 
@@ -53,6 +53,7 @@ const TARGETS = (): BulkTarget[] => [
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let viewerOf: 'owner' | 'mandate';
+let extraTargets: BulkTarget[] = [];
 
 beforeEach(() => {
 	setLocale('de');
@@ -60,6 +61,7 @@ beforeEach(() => {
 	target = document.createElement('div');
 	document.body.appendChild(target);
 	viewerOf = 'owner';
+	extraTargets = [];
 	vi.mocked(newChat).mockClear();
 	vi.mocked(sendMessage).mockClear();
 	vi.mocked(goto).mockClear();
@@ -67,8 +69,8 @@ beforeEach(() => {
 		const u = String(url);
 		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 		if (u.endsWith('/config')) return reply({ managed: true, viewer: viewerOf });
-		if (/\/targets\?/.test(u)) return reply({ targets: TARGETS() });
-		return reply(makeRun());
+		if (/\/targets\?/.test(u)) return reply({ targets: [...TARGETS(), ...extraTargets] });
+		return reply(makeRun({ total: 5 + extraTargets.length }));
 	}));
 });
 
@@ -109,6 +111,7 @@ describe('the words (U-543), exactly, in both languages', () => {
 		['bulk.preview.unwritten.no_data', 'die Daten reichen nicht', 'not enough data'],
 		['bulk.discuss.button', 'Im Chat besprechen', 'Discuss in chat'],
 		['bulk.discuss.prompt', 'Lass uns für dieses Ziel aus dem Massenlauf einen neuen Wert finden.', 'Let\'s find a new value for this target from the bulk run.'],
+		['bulk.discuss.reference', 'Ziel aus dem Massenlauf: {name}', 'Target from the bulk run: {name}'],
 	];
 	for (const [key, de, en] of words) {
 		it(key, () => {
@@ -194,14 +197,41 @@ describe('the preview of a judged run with a target the data were not enough for
 		expect(all('bulk-discuss').map((b) => b.textContent?.trim())).toEqual(['Im Chat besprechen', 'Im Chat besprechen', 'Im Chat besprechen']);
 	});
 
-	it('the button sends only a reference to the target and the fixed line: no name, no field, no line of the judge', async () => {
+	it('on a target taken out the button is not dimmed with the row: only the name and the values are', async () => {
+		await render();
+		const teller = rows().find((r) => nameOf(r) === 'Teller')!;
+		const button = teller.querySelector<HTMLButtonElement>('[data-testid="bulk-discuss"]')!;
+		const values = teller.querySelector<HTMLElement>('[data-testid="bulk-values-cell"]')!;
+		expect(teller.className).not.toContain('opacity');
+		expect(teller.querySelector('[data-testid="bulk-target-cell"]')!.className).toContain('opacity-60');
+		// The values cell dims every child but the ways on: the button and the line to take it back in.
+		expect(values.className).toContain('[&>*:not([data-row-way])]:opacity-60');
+		expect(button.parentElement).toBe(values);
+		expect(button.hasAttribute('data-row-way')).toBe(true);
+		const kanne = rows().find((r) => nameOf(r) === 'Kanne')!;
+		expect(kanne.querySelector('[data-testid="bulk-values-cell"]')!.className).not.toContain('opacity');
+	});
+
+	it('a target with mixed reasons gets the button when one field had not enough data', async () => {
+		const mixed: BulkTarget = { seq: 6, key: 'gid://shopify/Product/6', change: 'unchanged', error: null, deselected: false, title: 'Dose', diff: { kind: 'none' } as unknown as BulkTarget['diff'],
+			unwritten: [{ field: 'seo_description', reason: 'no_data', missing: 'Gewicht fehlt.' }, { field: 'seo_title', reason: 'omitted' }] };
+		extraTargets = [mixed];
+		await render();
+		const dose = rows().find((r) => (r.querySelector('[data-testid="bulk-target-cell"]')?.textContent ?? '').includes('Dose'));
+		expect(dose).toBeDefined();
+		expect(dose!.querySelector('[data-testid="bulk-discuss"]')).not.toBeNull();
+	});
+
+	it('the button sends only a reference to the target and the fixed line: the name goes along for the screen only', async () => {
 		await render();
 		rows().find((r) => nameOf(r) === 'Kanne')!.querySelector<HTMLButtonElement>('[data-testid="bulk-discuss"]')!.click();
 		expect(vi.mocked(newChat)).toHaveBeenCalledTimes(1);
 		expect(vi.mocked(sendMessage).mock.calls).toEqual([
-			['Lass uns für dieses Ziel aus dem Massenlauf einen neuen Wert finden.', undefined, undefined, { context: { kind: 'bulk-target', runId: 'r1', seq: 1 } }],
+			['Lass uns für dieses Ziel aus dem Massenlauf einen neuen Wert finden.', undefined, undefined, { context: { kind: 'bulk-target', runId: 'r1', seq: 1 }, reference: 'Kanne' }],
 		]);
-		expect(JSON.stringify(vi.mocked(sendMessage).mock.calls)).not.toMatch(/Kanne|Material|seo_description|System/);
+		// Outside `reference` (which the store shows and never sends) nothing of the target goes along.
+		const sent = vi.mocked(sendMessage).mock.calls.map(([task, a, b, o]) => [task, a, b, { ...o, reference: undefined }]);
+		expect(JSON.stringify(sent)).not.toMatch(/Kanne|Material|seo_description|System/);
 		expect(vi.mocked(goto)).toHaveBeenCalledWith('/app');
 	});
 
@@ -218,6 +248,15 @@ describe('the preview of a judged run with a target the data were not enough for
 		expect(bulkDiscussable({ ...becher!, written: true })).toBe(false);
 		// Refused wins over every other mark.
 		expect(bulkDiscussable({ ...glas!, deselected: true, unsourcedCount: 2 })).toBe(false);
+		// One field without enough data is enough; a field only left out is not.
+		expect(bulkDiscussable({ ...kanne!, unwritten: [{ field: 'seo_title', reason: 'omitted' }, { field: 'seo_description', reason: 'no_data' }] })).toBe(true);
+		expect(bulkDiscussable({ ...kanne!, unwritten: [{ field: 'seo_title', reason: 'omitted' }] })).toBe(false);
+	});
+
+	it('the name over the chat: the title with hidden characters shown, else the label of the list', () => {
+		expect(bulkDiscussName('http:demo.myshopify.com', { key: 'gid://shopify/Product/1', title: 'Kanne' }, i18n)).toBe('Kanne');
+		expect(bulkDiscussName('http:demo.myshopify.com', { key: 'gid://shopify/Product/7', title: '  ' }, i18n)).toBe('Produkt 7');
+		expect(bulkDiscussName('http:demo.myshopify.com', { key: 'gid://shopify/Product/7', title: 'Kan\u200Bne' }, i18n)).not.toBe('Kan\u200Bne');
 	});
 
 	it('in English too', async () => {

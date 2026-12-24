@@ -724,6 +724,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.no_data.chip': { de: 'Daten reichen nicht', en: 'Not enough data' },
 	'bulk.discuss.button': { de: 'Im Chat besprechen', en: 'Discuss in chat' },
 	'bulk.discuss.prompt': { de: 'Lass uns für dieses Ziel aus dem Massenlauf einen neuen Wert finden.', en: 'Let\'s find a new value for this target from the bulk run.' },
+	'bulk.discuss.reference': { de: 'Ziel aus dem Massenlauf: {name}', en: 'Target from the bulk run: {name}' },
 	'bulk.no_data.missing': { de: 'Kein neuer Wert. Laut KI-Modell fehlt: {missing}', en: 'No new value. The AI model says this is missing: {missing}' },
 	'bulk.no_data.count': { de: '{k} von {y} Zielen haben keinen neuen Wert, weil die Daten nicht reichten. Sie werden nicht geschrieben.', en: '{k} of {y} targets have no new value because the data was not enough. They will not be written.' },
 	'bulk.no_data.count_one': { de: '1 von {y} Zielen hat keinen neuen Wert, weil die Daten nicht reichten. Es wird nicht geschrieben.', en: '1 of {y} targets has no new value because the data was not enough. It will not be written.' },
