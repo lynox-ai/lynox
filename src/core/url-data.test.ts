@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ADDRESS_PART_MAX_CHARS, addressCarriesData, shownAddress } from './url-data.js';
+import { ADDRESS_PART_MAX_CHARS, addressCarriesData, headersCarryData, shownAddress, shownHeaders } from './url-data.js';
 
 // A 71-character run, as base64 of real data looks.
 const RUN = 'QmFzZTY0IGVuY29kZWQgZGF0YSB0aGF0IGlzIGxvbmcgZW5vdWdoIHRvIGJlIGZsYWdnZWQ';
@@ -79,5 +79,56 @@ describe('shownAddress', () => {
 
   it('an address that does not parse shows nothing', () => {
     expect(shownAddress('not a url', mask, 'en')).toBeNull();
+  });
+});
+
+describe('headersCarryData', () => {
+  it('flags header values that together run past the bound, and not ones at it', () => {
+    const half = 'a'.repeat(ADDRESS_PART_MAX_CHARS / 2);
+    expect(headersCarryData({ 'X-A': half, 'X-B': half })).toBeNull();
+    expect(headersCarryData({ 'X-A': half, 'X-B': `${half}b` })).toBe('long');
+  });
+
+  it('counts the values, not the names', () => {
+    expect(headersCarryData({ [`X-${'n'.repeat(ADDRESS_PART_MAX_CHARS)}`]: 'v' })).toBeNull();
+  });
+
+  it('flags an encoded run in a value', () => {
+    expect(headersCarryData({ 'X-Note': RUN })).toBe('encoded');
+    expect(headersCarryData({ Authorization: `Bearer ${RUN}` })).toBe('encoded');
+  });
+
+  it('CONTROL: version, content, cache and stored-secret headers carry nothing', () => {
+    expect(headersCarryData({ 'X-GitHub-Api-Version': '2022-11-28', Accept: 'application/vnd.github+json', 'If-None-Match': `"${'0123456789abcdef'.repeat(2)}01234567"` })).toBeNull();
+    expect(headersCarryData({ 'X-Shopify-API-Version': '2024-10', Authorization: 'Bearer secret:SHOP_TOKEN' })).toBeNull();
+    expect(headersCarryData({})).toBeNull();
+  });
+});
+
+describe('shownHeaders', () => {
+  const mask = (text: string): string => text.replace(/sk-test-[A-Za-z0-9]+/g, '***');
+
+  it('shows each header as name and value, a credential masked and a long value cut', () => {
+    expect(shownHeaders({ Accept: 'application/json', 'X-Key': 'sk-test-abc123', 'X-Note': RUN }, mask, 'en')).toBe(
+      `Accept: application/json; X-Key: ***; X-Note: ${RUN.slice(0, 12)}…(${String(RUN.length)} characters)`);
+    expect(shownHeaders({ 'X-Note': RUN }, mask, 'de')).toBe(`X-Note: ${RUN.slice(0, 12)}…(${String(RUN.length)} Zeichen)`);
+  });
+
+  it('caps what it shows and gives the length as sent', () => {
+    const headers = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`X-${String(i)}`, 'value']));
+    const sent = Object.entries(headers).map(([n, v]) => `${n}: ${v}`).join('; ');
+    const shown = shownHeaders(headers, mask, 'en')!;
+    expect(shown.endsWith(`…(${String(sent.length)} characters)`)).toBe(true);
+    expect(shown.length).toBeLessThan(sent.length);
+  });
+
+  it('at the cap a shortened value is shown whole or not at all, never with its mark cut', () => {
+    const lead = 'a '.repeat(115);
+    const sent = `X-A: ${lead}; X-B: ${RUN}`;
+    expect(shownHeaders({ 'X-A': lead, 'X-B': RUN }, mask, 'en')).toBe(`${sent.slice(0, 240)}…(${String(sent.length)} characters)`);
+  });
+
+  it('no headers show nothing', () => {
+    expect(shownHeaders({}, mask, 'en')).toBeNull();
   });
 });

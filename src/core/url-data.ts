@@ -48,6 +48,19 @@ export function addressCarriesData(url: string, opts: { query: boolean }): Addre
   return null;
 }
 
+/**
+ * The data shape a read's headers carry, or `null`: each value read as the model wrote it, before any
+ * `secret:` reference is resolved and before the handler attaches a connected API's credential, which
+ * this never sees. The same shapes as for an address, over the values alone: a header's name is the
+ * tool's or the API's word, not a place the model fills with what the chat holds.
+ */
+export function headersCarryData(headers: Readonly<Record<string, string>>): AddressData | null {
+  const values = Object.values(headers).filter((value): value is string => typeof value === 'string');
+  if (values.reduce((sum, value) => sum + value.length, 0) > ADDRESS_PART_MAX_CHARS) return 'long';
+  if (values.some((value) => hasBase64ShapedRun(value))) return 'encoded';
+  return null;
+}
+
 /** How many characters of a long value the shown address keeps, before it says how long it is. */
 const SHOWN_RUN_KEEP = 12;
 /** A value at least this long is shortened in the shown address. */
@@ -87,4 +100,28 @@ export function shownAddress(url: string, mask: (text: string) => string, lang: 
     shown += part;
   }
   return `${parsed.host}${shown}`;
+}
+
+/**
+ * The headers a read sends, as a question shows them to the owner: `Name: value` for each, joined by
+ * `; `, with every credential the pattern pass knows masked (`mask`) and every long value cut to its
+ * start and its length, as in {@link shownAddress}. At most {@link SHOWN_MAX_CHARS} characters are
+ * shown, never cutting a mark, and the last mark then gives the length as sent. `null` for no headers.
+ */
+export function shownHeaders(headers: Readonly<Record<string, string>>, mask: (text: string) => string, lang: 'de' | 'en'): string | null {
+  const entries = Object.entries(headers).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+  if (entries.length === 0) return null;
+  const chars = (n: number): string => (lang === 'de' ? `…(${String(n)} Zeichen)` : `…(${String(n)} characters)`);
+  const sent = entries.map(([name, value]) => `${name}: ${value}`).join('; ');
+  const pieces = mask(sent).split(new RegExp(`([^\\s;:,=]{${SHOWN_RUN_MIN},})`));
+  let shown = '';
+  for (const [i, piece] of pieces.entries()) {
+    const part = i % 2 === 1 ? `${piece.slice(0, SHOWN_RUN_KEEP)}${chars(piece.length)}` : piece;
+    if (shown.length + part.length > SHOWN_MAX_CHARS) {
+      if (i % 2 === 0) shown += part.slice(0, SHOWN_MAX_CHARS - shown.length);
+      return `${shown}${chars(sent.length)}`;
+    }
+    shown += part;
+  }
+  return shown;
 }

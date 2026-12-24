@@ -47,6 +47,25 @@ describe('the run result a trigger\'s owner reads', () => {
     expect(originRunNotice('Bericht', plain, 'en')).toContain('you did not name this address');
   });
 
+  it('says a page was not read for the data its headers may carry, in each language and variant', () => {
+    const data = { targets: one('api.example.ch'), noun: 'page', origin: { kind: 'readContent' }, reason: 'headerData' } as const;
+    expect(originRunNotice('Bericht', data, 'de')).toBe(
+      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Die Header dieser Anfrage können Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen. Soll die Seite trotzdem gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.');
+    expect(originRunNotice('Bericht', data, 'en')).toBe(
+      'The trigger "Bericht" did not read the page on "api.example.ch": the headers of this request may carry data from this run to whoever sees the requests to its host. A run without you cannot ask. If the page should be read anyway, ask lynox in the chat, and lynox will ask you.');
+    expect(originRunNotice(null, data, 'de')).toBe(
+      'Ein Plan aus einem nicht geteilten Chat hat die Seite nicht gelesen: Die Header dieser Anfrage können Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Soll die Seite trotzdem gelesen werden, wende dich an den Inhaber dieser Instanz.');
+    expect(originRunNotice(null, data, 'en')).toBe(
+      'A plan from an unshared chat did not read the page: the headers of this request may carry data from this run to whoever sees the requests to its host. If the page should be read anyway, contact the owner of this instance.');
+    const noOne = { ...data, asksNoOne: true } as const;
+    expect(originRunNotice('Bericht', noOne, 'de')).toBe(
+      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Die Header dieser Anfrage können Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen.');
+    expect(originRunNotice('Bericht', noOne, 'en')).toBe(
+      'The trigger "Bericht" did not read the page on "api.example.ch": the headers of this request may carry data from this run to whoever sees the requests to its host. A run without you cannot ask.');
+    const old = { ...data, origin: { kind: 'triggerRun', name: 'Bericht', setUpBy: { kind: 'unknown' }, predatesRecord: true } } as const;
+    expect(originRunNotice('Bericht', old, 'en')).toBe(originRunNotice('Bericht', data, 'en'));
+  });
+
   it('leaves a plan\'s name out where the reader may not read it, as a plan from an unshared chat, in each language', () => {
     const read: SendOrigin = { kind: 'readContent' };
     expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: read }, 'de')).toBe(
