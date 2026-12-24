@@ -4467,8 +4467,10 @@ export class WorkerLoop {
       // A page the run was refused leads every push with lynox's own sentence (`readNote`), never its host.
       // `withResult` false leaves the run's own text out: after a refused page it may repeat the host
       // the refusal named to the model, which only the owner, whose run and refusal it is, reads.
+      // Without it the sentence says that only the owner gets the run's report (`taskReadRefusedOwnerReport`).
       const bodyWith = (lines: string | null, containedLines: string | null = null, withResult = true): string => {
-        const lead = (rest: string | null): string | null => readNote === null ? rest : rest === null ? readNote : `${readNote}\n\n${rest}`;
+        const note = readNote === null || withResult ? readNote : notices.taskReadRefusedOwnerReport;
+        const lead = (rest: string | null): string | null => note === null ? rest : rest === null ? note : `${note}\n\n${rest}`;
         const leadLines = lead(lines);
         const told = !withResult && leadLines !== null ? leadLines : leadLines === null ? result : `${leadLines}\n\n${result}`;
         const leadContained = lead(containedLines);

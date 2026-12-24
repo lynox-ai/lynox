@@ -3148,6 +3148,14 @@ describe('WorkerLoop', () => {
     expect(said.length).toBeLessThanOrEqual(240);
   });
 
+  it.each([
+    ['en', 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. That is why only the owner of this instance gets this run\'s report.', 199],
+    ['de', 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Den Bericht dieses Laufs bekommt deshalb nur der Inhaber dieser Instanz.', 230],
+  ] as const)('the sentence the person a run acts for reads in place of its report (%s) is lynox\'s own and fits a push', (lang, said, length) => {
+    expect(WORKER_NOTICES[lang].taskReadRefusedOwnerReport).toBe(said);
+    expect(said.length).toBe(length);
+  });
+
   it('a mandate\'s plan refused a page by a check that marks no one asked gets the access sentence, not a yes it could not have given', async () => {
     const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
     const tm = makeTaskManager([task]);
@@ -3158,12 +3166,12 @@ describe('WorkerLoop', () => {
     await loop.tick();
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('failed');
-    const bodies = vi.mocked(router.notify).mock.calls.map((c) => (c[0] as { body: string }).body);
-    expect(bodies.length).toBeGreaterThan(0);
-    for (const body of bodies) {
-      expect(body.startsWith(WORKER_NOTICES.en.taskReadRefused(false))).toBe(true);
-      expect(body).not.toContain('source.example');
-    }
+    // The owner reads the access sentence; the person the run is for reads why the report is the owner's.
+    const sent = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string });
+    expect(sent.map((m) => m.audience === 'owner')).toEqual([true, false]);
+    expect(sent[0]!.body.startsWith(WORKER_NOTICES.en.taskReadRefused(false))).toBe(true);
+    expect(sent[1]!.body).toBe(WORKER_NOTICES.en.taskReadRefusedOwnerReport);
+    for (const { body } of sent) expect(body).not.toContain('source.example');
   });
 
   it('the push to the person a mandate\'s plan runs for leads with the sentence, keeps a refused send and has no line for the page', async () => {
@@ -3183,7 +3191,7 @@ describe('WorkerLoop', () => {
     const theirs = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string }).filter((m) => m.audience !== 'owner');
     expect(theirs, 'the person the run is for is told').toHaveLength(1);
     const body = theirs[0]!.body;
-    expect(body.startsWith(`${WORKER_NOTICES.en.taskReadRefused(false)}\n\n`)).toBe(true);
+    expect(body.startsWith(`${WORKER_NOTICES.en.taskReadRefusedOwnerReport}\n\n`)).toBe(true);
     expect(body).toContain('x@evil.example');
     expect(body).not.toContain('source.example');
     expect(body, 'no line of its own for the page').not.toContain('A plan did not carry out a step.');
@@ -3191,6 +3199,7 @@ describe('WorkerLoop', () => {
     // The owner, whose run and refusal it is, reads the run's text.
     const owner = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string }).find((m) => m.audience === 'owner')!;
     expect(owner.body).toContain(REPLY);
+    expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefused(false)}\n\n`)).toBe(true);
   });
 
   it('a run that met a member\'s connection and was refused a page: ✗, the sentence first, and the grants read only the failed class', async () => {
