@@ -30,6 +30,14 @@ describe('the run result a trigger\'s owner reads', () => {
     // Where the plan's name is left out, the reason stays and the targets go.
     expect(originRunNotice(null, data, 'de')).toBe(
       'Ein Plan aus einem nicht geteilten Chat hat die Seite nicht gelesen: Diese Adresse kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Soll die Seite trotzdem gelesen werden, wende dich an den Inhaber dieser Instanz.');
+    expect(originRunNotice(null, data, 'en')).toBe(
+      'A plan from an unshared chat did not read the page: this address may carry data from this run to whoever sees the requests to its host. If the page should be read anyway, contact the owner of this instance.');
+    // A session of someone the owner let in, with no reader: no way through the chat.
+    const noOne = { ...data, asksNoOne: true } as const;
+    expect(originRunNotice('Bericht', noOne, 'de')).toBe(
+      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Diese Adresse kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen.');
+    expect(originRunNotice('Bericht', noOne, 'en')).toBe(
+      'The trigger "Bericht" did not read the page on "api.example.ch": this address may carry data from this run to whoever sees the requests to its host. A run without you cannot ask.');
     // A trigger from before an update gets the data reason too: confirming its recipients would not let the read through.
     const old = { ...data, origin: { kind: 'triggerRun', name: 'Bericht', setUpBy: { kind: 'unknown' }, predatesRecord: true } } as const;
     expect(originRunNotice('Bericht', old, 'en')).toBe(originRunNotice('Bericht', data, 'en'));
