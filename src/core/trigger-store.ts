@@ -1071,8 +1071,9 @@ export class TriggerStore {
       sets.push('confirmed_at = NULL', 'confirmed_by = NULL', 'confirmed_hosts = NULL', `consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}`);
       // An instruction rewritten in a turn that had read outside content carries that mark, as
       // one created there does (task_create). Add-only: a clean edit leaves a mark standing, or
-      // creating clean and editing later would shed it.
-      sets.push('created_untrusted = COALESCE(?, created_untrusted)');
+      // creating clean and editing later would shed it. The clean cause written out counts as a
+      // clean edit, never as a value that replaces a mark.
+      sets.push("created_untrusted = COALESCE(NULLIF(?, 'none'), created_untrusted)");
       values.push(params.editedUntrusted ?? null);
       // The new text has a new writer. One a caller does not name is unknown, and the writer of
       // the text it replaced would be a wrong answer, so it is cleared rather than kept. A write of

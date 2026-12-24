@@ -232,8 +232,9 @@ export interface TaskCreateParams {
    *  becomes due nor dispatches until a human confirms it. Ignored for non-run_agent
    *  effects (they aren't gated on it). */
   confirmedAt?: string | undefined;
-  /** The creating session's untrusted-content cause; absent when it had taken in none. A
-   *  workflow run the trigger starts is seeded from it. */
+  /** The creating session's untrusted-content cause, 'none' when it had taken in none; absent
+   *  where the creator records no answer, which reads as 'none'. A workflow run the trigger
+   *  starts is seeded from it. */
   createdUntrusted?: string | undefined;
   /** Principal tag of the creating request (request-principal.ts): `owner` or
    *  `mandate:<address>`. The HTTP create route always supplies it, the `task_create` tool for

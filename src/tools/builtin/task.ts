@@ -842,7 +842,9 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         ...(isOwnerPrincipal(agent.principal)
           ? { createdBy: agent.writeAuthor === principalTag(OWNER_PRINCIPAL) ? principalTag(OWNER_PRINCIPAL) : runTagOf(agent) }
           : { createdBy: principalTag(agent.principal), createdMandateId: mandateIdOf(agent.principal) }),
-        ...(createdUntrusted !== 'none' ? { createdUntrusted } : {}),
+        // 'none' too, written out: a trigger whose turn read nothing says so, and stays apart from
+        // one whose record carries no answer.
+        createdUntrusted,
         // The model formulates the title and description here, whoever's turn asked for them: a
         // turn the owner or a mandate typed still has the model write the words.
         textBy: MODEL_TEXT_AUTHOR,

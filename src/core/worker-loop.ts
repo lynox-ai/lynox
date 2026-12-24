@@ -125,7 +125,7 @@ export function consentReminderMessages(
   return triggers.map((t) => {
     return {
       title: notices.consentOneTitle,
-      body: notices.consentOneBody(reminderTitle(t.title), Boolean(t.created_untrusted)),
+      body: notices.consentOneBody(reminderTitle(t.title), storedUntrustedCause(t.created_untrusted) !== 'none'),
       taskId: t.id,
       priority: 'normal' as const,
     };
@@ -2071,7 +2071,7 @@ export class WorkerLoop {
             const named = messages.length === claimed.length ? claimed[i] : undefined;
             const say: SayNotice = named === undefined
               ? () => ({ title: message.title, body: message.body })
-              : (plan) => ({ title: message.title, body: notices.consentOneBody(plan.withheld ? null : plan.title, Boolean(named.created_untrusted)) });
+              : (plan) => ({ title: message.title, body: notices.consentOneBody(plan.withheld ? null : plan.title, storedUntrustedCause(named.created_untrusted) !== 'none') });
             void this.#notify({ ...message, audience: 'owner' }, ownSentence(named === undefined ? '' : reminderTitle(named.title), say));
           }
         }

@@ -11768,6 +11768,8 @@ export class LynoxHTTPApi {
             // one for the owner's token without the browser session: its client passes on text the
             // owner did not type (`_ownerTokenWords`), so "entered by you" would be wrong.
             ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy, textMandateId: createdMandateId } : {}),
+            // Scheduled here in the browser, nothing from outside: 'none', written out.
+            ...(this._ownerTokenWords(_req) === undefined ? { createdUntrusted: 'none' } : {}),
           });
           jsonResponse(res, 201, task);
         } catch (e) {
@@ -11801,7 +11803,8 @@ export class LynoxHTTPApi {
           // tool's (`_ownerTokenWords`), so no writer is recorded and the heading claims none.
           ...(tokenWords === undefined ? { textBy: createdBy, textMandateId: createdMandateId } : {}),
           ...(byOwner ? { confirmedAt: new Date().toISOString(), confirmedBy: createdBy } : {}),
-          ...(tokenWords !== undefined ? { createdUntrusted: tokenWords } : {}),
+          // Words typed here read nothing from outside: 'none', written out.
+          createdUntrusted: tokenWords ?? 'none',
         };
         const task = scheduleCron
           ? taskManager.createScheduled({ ...baseParams, scheduleCron })
