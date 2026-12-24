@@ -1045,6 +1045,9 @@ describe('a refused step as a person with access reads it (`grantRunNotice`)', (
       mail({ kind: 'readContent' }, ['a@x.example', 'b@x.example']),
       mail({ kind: 'readContent' }, [], true),
       { targets: { values: ['api.evil.example'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' } },
+      // A read refused for the data its address or its headers carry: the grant still reads no reason.
+      { targets: { values: ['api.evil.example'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true, reason: 'data' },
+      { targets: { values: ['api.evil.example'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true, reason: 'headerData' },
     ];
     for (const r of cases) {
       for (const name of ['Report', null]) {
