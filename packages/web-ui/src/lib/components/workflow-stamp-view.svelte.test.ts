@@ -841,6 +841,25 @@ describe('the stamp part names settings, and shows no stored value', () => {
 				expect(q('sites-unconfirmed')?.textContent?.trim()).toBe('Dieser Workflow nennt eine Seite, die du noch nicht bestätigt hast. Er entstand, nachdem fremde Inhalte gelesen worden waren. Darum scheitert in jedem geplanten Lauf das Lesen von dieser Seite, bis du sie bestätigst.');
 			});
 
+			it('says the origin is not recorded for a plan saved before an update, for one site and for more, in each language', async () => {
+				const line = async (count: number): Promise<string | undefined> => {
+					await open('owner', { ...STAMPED, sitesUnconfirmed: { count, afterOutside: true, originUnrecorded: true } });
+					const text = q('sites-unconfirmed')?.textContent?.trim();
+					if (component) { unmount(component); component = undefined; }
+					target.innerHTML = '';
+					return text;
+				};
+				expect(await line(1)).toBe('Dieser Workflow nennt eine Seite, die du noch nicht bestätigt hast. Woher er stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum scheitert in jedem geplanten Lauf das Lesen von dieser Seite, bis du sie bestätigst. Prüf, ob du diese Seite kennst.');
+				expect(await line(2)).toBe('Dieser Workflow nennt 2\u00a0Seiten, die du noch nicht bestätigt hast. Woher er stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum scheitert in jedem geplanten Lauf das Lesen von diesen Seiten, bis du sie bestätigst. Prüf, ob du diese Seiten kennst.');
+				const { setLocale, getLocale } = await import('../i18n.svelte.js');
+				const was = getLocale();
+				setLocale('en');
+				try {
+					expect(await line(1)).toBe('This workflow names a site you have not confirmed yet. Where it comes from is not recorded, because it was saved before an update. So every scheduled run fails to read from it until you confirm it. Check whether you know this site.');
+					expect(await line(2)).toBe('This workflow names 2\u00a0sites you have not confirmed yet. Where it comes from is not recorded, because it was saved before an update. So every scheduled run fails to read from them until you confirm them. Check whether you know these sites.');
+				} finally { setLocale(was); }
+			});
+
 			it('shows nothing without such sites, to a mandate, or for an answer that is not a count', async () => {
 				for (const [viewer, wf] of [
 					['owner', STAMPED],

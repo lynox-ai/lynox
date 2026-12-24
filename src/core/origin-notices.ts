@@ -1576,16 +1576,18 @@ function runNoticeText(name: string | null, refusal: OriginRefusal, lang: Notice
       ? `${trigger} hat nicht an ${list} gesendet: ${many ? 'Diese Adressen können' : 'Diese Adresse kann'} Daten aus diesem Lauf an alle tragen, die die Anfragen an ${many ? 'diese Hosts' : 'diesen Host'} sehen. ${tail}`
       : `${trigger} did not send to ${list}: ${many ? 'these addresses' : 'this address'} may carry data from this run to whoever sees the requests to ${many ? 'these hosts' : 'its host'}. ${tail}`;
   }
-  // The owner's way is the workflow's stamp preview, whose confirm lists the sites its steps name.
-  if (refusal.reason === 'originUnrecorded') {
-    return lang === 'de'
-      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${many ? 'gelten diese Adressen' : 'gilt diese Adresse'} als nicht von dir genannt. Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, liest er danach ohne Rückfrage. ${tail}`
-      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${many ? 'these addresses count' : 'this address counts'} as not named by you. Open the workflow under Automation → Workflows and choose "Review sites"; after that it reads the sites you confirm there without asking. ${tail}`;
-  }
+  // Before the workflow's unrecorded origin: the trigger's own way comes first, and a run of it
+  // after that names the workflow's way if that still holds.
   if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
     return lang === 'de'
       ? `${trigger} hat nicht an ${list} gesendet: Der Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“, danach sendet er wieder.`
       : `${trigger} did not send to ${list}: the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it sends again.`;
+  }
+  // The owner's way is the workflow's stamp preview, whose confirm lists the sites its steps name.
+  if (refusal.reason === 'originUnrecorded') {
+    return lang === 'de'
+      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${many ? 'gelten diese Adressen' : 'gilt diese Adresse'} als nicht von dir genannt. Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, gelten danach als von dir genannt. ${tail}`
+      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${many ? 'these addresses count' : 'this address counts'} as not named by you. Open the workflow under Automation → Workflows and choose “Review sites”. Sites you confirm there then count as named by you. ${tail}`;
   }
   const from = fromText(origin, lang);
   if (lang === 'de') {

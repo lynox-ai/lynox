@@ -62,12 +62,18 @@ describe('the run result a trigger\'s owner reads', () => {
   it('says pages were not read because nothing records where the workflow came from, and names the owner\'s way, in each language', () => {
     const two = { targets: { values: ['a.example.ch', 'b.example.ch'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, reason: 'originUnrecorded' } as const;
     expect(originRunNotice('Bericht', two, 'de')).toBe(
-      'Der Trigger "Bericht" hat die Seite auf "a.example.ch" und "b.example.ch" nicht gelesen: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gelten diese Adressen als nicht von dir genannt. Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, liest er danach ohne Rückfrage. Ein Lauf ohne dich kann nicht nachfragen. Soll die Seite trotzdem gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.');
+      'Der Trigger "Bericht" hat die Seite auf "a.example.ch" und "b.example.ch" nicht gelesen: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gelten diese Adressen als nicht von dir genannt. Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, gelten danach als von dir genannt. Ein Lauf ohne dich kann nicht nachfragen. Soll die Seite trotzdem gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.');
     expect(originRunNotice('Bericht', two, 'en')).toBe(
-      'The trigger "Bericht" did not read the page on "a.example.ch" and "b.example.ch": where its workflow comes from is not recorded, because it was saved before an update, so these addresses count as not named by you. Open the workflow under Automation → Workflows and choose "Review sites"; after that it reads the sites you confirm there without asking. A run without you cannot ask. If the page should be read anyway, ask lynox in the chat, and lynox will ask you.');
+      'The trigger "Bericht" did not read the page on "a.example.ch" and "b.example.ch": where its workflow comes from is not recorded, because it was saved before an update, so these addresses count as not named by you. Open the workflow under Automation → Workflows and choose “Review sites”. Sites you confirm there then count as named by you. A run without you cannot ask. If the page should be read anyway, ask lynox in the chat, and lynox will ask you.');
     // Where the plan's name is left out, the reader is not the owner: the owner's way is not said.
     const { reason: _reason, ...plain } = two;
     for (const lang of ['de', 'en'] as const) expect(originRunNotice(null, two, lang)).toBe(originRunNotice(null, plain, lang));
+    // A trigger from before an update names its own way first.
+    const oldTrigger = { ...two, origin: { kind: 'triggerRun', name: 'Bericht', setUpBy: { kind: 'unknown' }, predatesRecord: true } } as const;
+    expect(originRunNotice('Bericht', oldTrigger, 'de')).toContain('Empfänger bestätigen');
+    expect(originRunNotice('Bericht', oldTrigger, 'de')).not.toContain('Seiten prüfen');
+    expect(originRunNotice('Bericht', oldTrigger, 'en')).toContain('Confirm recipients');
+    expect(originRunNotice('Bericht', oldTrigger, 'en')).not.toContain('Review sites');
     // The button the notice names is the one the workflow library shows, in both languages.
     const i18n = readFileSync(join(process.cwd(), 'packages/web-ui/src/lib/i18n.svelte.ts'), 'utf8');
     expect(i18n).toContain("'workflow_library.sites_review': { de: 'Seiten prüfen', en: 'Review sites' }");
