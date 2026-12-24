@@ -132,6 +132,17 @@ describe('a trigger whose last run never started', () => {
 		});
 	}
 
+	it.each([
+		['switched off', { enabled: 0 }],
+		['paused', { paused: true }],
+		['stopped', { status: 'stopped' }],
+		['moved to another time', { next_run_at: new Date(Date.now() + 5 * 60 * 60 * 1000).toISOString() }],
+	])('a one-shot due again says no new try once %s', async (_label, change) => {
+		const at = Date.now() + 60 * 60 * 1000;
+		const line = await render('en', { ...HOOK, next: { kind: 'retry', atMs: at } }, { ...ONCE, status: 'open', next_run_at: new Date(at).toISOString(), ...change });
+		expect(line!.textContent).toBe('A check before the start did not let the run begin. The lynox server log names the reason.');
+	});
+
 	it('a stored cause without a next step reads as before', async () => {
 		const line = await render('en', HOOK, ONCE);
 		expect(line!.textContent).toBe('A check before the start did not let the run begin. The lynox server log names the reason.');

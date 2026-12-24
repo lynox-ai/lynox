@@ -1205,15 +1205,19 @@ export class WorkerLoop {
     const byHand = at === 'run' && (isHandRunOf(task.id) || isStartedByHand(task.id));
     // A webhook trigger's run is for one event, which has ended: it is not given a one-shot's retry time.
     const oneShot = at === 'run' && WorkerLoop.#isOneShot(task) && !byHand;
+    // Stopped by its owner meanwhile, or parked on a question, a one-shot is neither ended nor due
+    // again here (`recordTaskRun` leaves both as they are), so nothing is said of what comes next.
+    const live = oneShot ? (this.engine.getTaskManager()?.getTrigger(task.id)?.status ?? task.status) : undefined;
+    const held = live === 'stopped' || live === 'waiting';
     // An answer would not reach a new start, and the content check refuses the same text again.
     // A run a person other than the owner started is that person's and is not retried: a retry
     // would run as the plan's own. Outside a run by hand that is the person whose answer was picked
     // up, so it ends as with that answer.
     const pickedUp = answered || (oneShot && startedByOther(this.#runSlotOf(task.id)));
-    const ends = oneShot && (pickedUp || cause.kind === 'content');
+    const ends = oneShot && !held && (pickedUp || cause.kind === 'content');
     // An end is told even after the same cause was told today: the owner last heard of a new try.
     const tellKey = ends ? `${key}:end` : key;
-    const retryAt = oneShot && !ends
+    const retryAt = oneShot && !held && !ends
       ? (cap === 'daily' || cap === 'monthly' ? capResetAt(cap, now) : new Date(now.getTime() + NOT_RUN_RETRY_MS))
       : undefined;
     const next: NotRunNext | undefined = ends ? { kind: 'ends', why: pickedUp ? 'answer' : 'content' }
@@ -1230,6 +1234,7 @@ export class WorkerLoop {
       : at === 'admission' ? waits
       // Stopped inside its run, a webhook event has ended: it does not stay due.
       : task.source === 'webhook' ? n.notRunEventNotAgain
+      : held ? undefined
       : next !== undefined ? notRunNextSentence(lang, next, now)
       : task.watch_config ? (firstCheck ? n.notRunWatchFirst : n.notRunWatchNext)
       : task.schedule_cron ? n.notRunSkipped : waits;

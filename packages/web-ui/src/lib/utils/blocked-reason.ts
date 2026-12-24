@@ -214,6 +214,17 @@ export function notRunReason(reason: { readonly cause: NotRunCause; readonly man
 }
 
 /**
+ * The reason as the card says it: a one-shot's new try only while the card shows that very moment
+ * as the trigger's next run (`nextRunAtMs`, null when it shows none). Switched off, stopped, paused
+ * or moved since, no try is promised beside a next run that says otherwise.
+ */
+export function withShownRetry(reason: BlockedReason, nextRunAtMs: number | null): BlockedReason {
+  if (reason.kind !== 'not_run' || reason.next?.kind !== 'retry' || reason.next.atMs === nextRunAtMs) return reason;
+  const { next: _next, ...rest } = reason;
+  return rest;
+}
+
+/**
  * The sentence after the reason of a one-shot that never started inside its run, as the engine's
  * notice says it (`notRunNextSentence`): when it is due again, or why it ended. Nothing for a step
  * this view does not know, and nothing for a new try whose moment has passed: that try has started.

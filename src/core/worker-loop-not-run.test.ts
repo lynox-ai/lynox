@@ -841,6 +841,31 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
     expect(after.next_run_at, 'its time is not cleared').toBe('2020-01-01T00:00:00.000Z');
   });
 
+  it.each([
+    ['a hook', () => blockedSession('Run blocked: x', undefined)],
+    ['the content check', () => contentRefusedSession('⚠ Request blocked by content policy: x.')],
+  ])('stopped by its owner during the run, then by %s: neither ended nor due again, and no next step is said or stored', async (_label, make) => {
+    const t = once();
+    const session = make();
+    const refuse = vi.mocked(session.run).getMockImplementation()!;
+    vi.mocked(session.run).mockImplementation(async (...args) => { history.updateTrigger(t.id, { status: 'stopped' }); return refuse(...args); });
+    const loop = loopOf(session);
+    const { restore } = quietStderr();
+    try {
+      await loop.tick();
+      await until(() => tm.getTrigger(t.id)?.last_run_status === 'not_run');
+      await settle(loop, t.id);
+    } finally {
+      restore();
+      loop.stop();
+    }
+    const after = tm.getTrigger(t.id)!;
+    expect(after.status).toBe('stopped');
+    expect(after.next_run_at, 'no retry time written over it').toBe('2020-01-01T00:00:00.000Z');
+    for (const then of [EN.notRunEndsAnswer, EN.notRunEndsContent, EN.notRunRetryAt('')]) expect(after.last_run_result).not.toContain(then.slice(0, 20));
+    expect(storedRunCause(after)).not.toHaveProperty('next');
+  });
+
   // A fixed clock, ahead of the database's own time so the question has not expired: the told key
   // carries the day, so the first case is mid-day and the second crosses midnight, where the end
   // is told under a new day's key anyway.
