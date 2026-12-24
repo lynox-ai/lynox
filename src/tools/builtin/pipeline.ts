@@ -1167,6 +1167,8 @@ export async function runSavedWorkflow(
     const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
     seedFromAuthor(headlessTaint, runHistory.workflowTakenIn(planned.id));
     // A refusal with a reader may be read in a chat as it happens (`OriginRefusal.reader`): not the run's.
+    // `watchRefusedReads` drops it before it gets here; kept as the run's own guard, should a refusal
+    // reach this list another way.
     headlessTaint.onOriginRefused = (r) => { if (r.reader !== true) originRefusals.push(r); };
     headlessTaint.failOnRefusedRead = true;
     if (stampedHosts !== undefined) headlessTaint.confirmedReadHosts = stampedHosts;

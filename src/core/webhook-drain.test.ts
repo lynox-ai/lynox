@@ -374,10 +374,10 @@ describe('the webhook drain', () => {
   });
 
   it.each([
-    ['en', true, 'An event\'s run failed: lynox left out a page it wanted to read (see Automation › Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.'],
-    ['de', true, 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die er lesen wollte (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.'],
-    ['en', undefined, 'An event\'s run failed: lynox left out a page it wanted to read (see Automation › Triggers), and it also reported a failure. lynox does not run this event again. Check whether a change is missing.'],
-    ['de', undefined, 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die er lesen wollte (siehe Automation → Trigger), und er meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.'],
+    ['en', true, 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.'],
+    ['de', true, 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.'],
+    ['en', undefined, 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers), and the run also reported a failure. lynox does not run this event again. Check whether a change is missing.'],
+    ['de', undefined, 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger), und der Lauf meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.'],
   ] as const)('an event\'s run for a person with access, whose page no yes would have let through, is told without a yes (%s, refused pages only: %s)', async (language, readsRefusedOnly, said) => {
     const t = sharedTrigger();
     Object.assign(engine, { config: { language } });

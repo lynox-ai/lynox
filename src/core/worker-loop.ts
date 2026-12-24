@@ -4308,6 +4308,11 @@ export class WorkerLoop {
       // A run that fails, times out or is stopped after a send was refused still says so in its
       // recorded result: the owner learns of the refusal from the result, not from the model.
       this.#carryOriginNotice(err, task, () => session.getOriginRefusals?.() ?? []);
+      // A page the run was refused before it threw: booked with its cause and not tried again, as below.
+      try {
+        const threwAfter = readRefusedCause(session.getOriginRefusals?.() ?? []);
+        if (threwAfter !== null && typeof err === 'object' && err !== null) READ_REFUSED_OF_ERROR.set(err, threwAfter);
+      } catch { /* the run's own error stands */ }
       throw err;
     }
     // A send this run refused because the owner did not name its target is said in the result,
@@ -4384,7 +4389,9 @@ export class WorkerLoop {
       : text;
     const withRefusals = originRefused === null ? result : `${originRefused}\n\n${result}`;
     const truncatedResult = truncate(budgetCut === null ? withRefusals : `${budgetCut}\n\n${withRefusals}`);
-    const readNote = readRefused === null ? null : notices.taskReadRefused(!readsAskedNoOne(refusals));
+    // The owner's sentence only for the owner's run whose page waited for a yes: a run for someone the
+    // owner let in is refused its pages without a question, whatever the refusal says of itself.
+    const readNote = readRefused === null ? null : notices.taskReadRefused(isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals));
     const pushedRefusals = [readNote, originPushed].filter((l): l is string => l !== null).join('\n\n');
     const withPushedRefusals = pushedRefusals === '' ? result : `${pushedRefusals}\n\n${result}`;
 

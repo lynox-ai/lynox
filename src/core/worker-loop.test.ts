@@ -3039,6 +3039,61 @@ describe('WorkerLoop', () => {
     expect(pushed.body).toMatch(/Bericht erstellt\.$/);
   });
 
+  it.each([
+    ['en', true, 'The run did not read a page. lynox needed your yes for that, and a scheduled run cannot ask you. The website is shown under Automation → Triggers. If the page should be read, ask lynox in the chat.'],
+    ['de', true, 'Der Lauf hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und ein geplanter Lauf kann dich nicht fragen. Die Website steht unter Automation → Trigger. Soll die Seite gelesen werden, bitte lynox im Chat darum.'],
+    ['en', false, 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. The website is shown under Automation → Triggers.'],
+    ['de', false, 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Die Website steht unter Automation → Trigger.'],
+  ] as const)('the sentence of a scheduled task refused a page (%s, the owner\'s run: %s) is lynox\'s own and fits a push', (lang, ownerAsked, said) => {
+    expect(WORKER_NOTICES[lang].taskReadRefused(ownerAsked)).toBe(said);
+    expect(said.length).toBeLessThanOrEqual(240);
+  });
+
+  it('a mandate\'s plan refused a page by a check that marks no one asked gets the access sentence, not a yes it could not have given', async () => {
+    const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, reason: 'data' }];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('failed');
+    const bodies = vi.mocked(router.notify).mock.calls.map((c) => (c[0] as { body: string }).body);
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) {
+      expect(body.startsWith(WORKER_NOTICES.en.taskReadRefused(false))).toBe(true);
+      expect(body).not.toContain('source.example');
+    }
+  });
+
+  it('a run that throws after it was refused a page is booked with the page\'s cause and not tried again', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(status).toBe('failed');
+    expect(record).toMatchObject({ noRetry: true, cause: { kind: 'read_refused', hosts: ['source.example.net'] } });
+    expect(String(recorded)).toContain('provider down');
+  });
+
+  it('CONTROL: a run that throws after only a refused send keeps its retry and no cause', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } }];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const call = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(call[2]).toBe('failed');
+    expect(call[3]).toBeUndefined();
+  });
+
   it('CONTROL: a run refused only a send stays a success and is tried as before', async () => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
