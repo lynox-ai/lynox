@@ -110,8 +110,8 @@ describe('a trigger whose last run never started', () => {
 		it(`a one-shot that ended after an answer says why it ended, under its reason, with run now, ${locale}`, async () => {
 			const line = await render(locale, { ...MANAGED_HOOK, next: { kind: 'ends', why: 'answer' } }, ONCE);
 			expect(line!.textContent).toBe(locale === 'de'
-				? 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. Bleibt das, schreib an support@lynox.ai. Die Aufgabe endet hier, weil deine Antwort nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.'
-				: 'A check before the start did not let the run begin. If it stays, write to support@lynox.ai. The task ends here because your answer no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.');
+				? 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. Bleibt das, schreib an support@lynox.ai. Die Aufgabe endet hier, weil die Antwort auf ihre Frage nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.'
+				: 'A check before the start did not let the run begin. If it stays, write to support@lynox.ai. The task ends here because the answer to its question no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.');
 			expect(target.querySelector('[data-trigger-run-now]')).not.toBeNull();
 		});
 

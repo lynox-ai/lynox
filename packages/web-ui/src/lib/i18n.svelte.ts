@@ -3526,7 +3526,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.not_run.from_today': { de: 'heute um {time}', en: 'today at {time}' },
 	'triggers.not_run.from_tomorrow': { de: 'morgen um {time}', en: 'tomorrow at {time}' },
 	'triggers.not_run.from_on': { de: 'dem {date} um {time}', en: 'on {date} at {time}' },
-	'triggers.not_run.ends_answer': { de: 'Die Aufgabe endet hier, weil deine Antwort nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.', en: 'The task ends here because your answer no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.' },
+	'triggers.not_run.ends_answer': { de: 'Die Aufgabe endet hier, weil die Antwort auf ihre Frage nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.', en: 'The task ends here because the answer to its question no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.' },
 	'triggers.not_run.ends_content': { de: 'lynox versucht es nicht noch einmal, weil derselbe Text wieder abgelehnt würde. Hast du ihn geändert, tippe auf „Jetzt ausführen“.', en: 'lynox does not try again, because the same text would be refused again. Once you have changed it, tap “Run now”.' },
 	'tasks.run_halted': { de: 'wie vorgesehen angehalten, wartet auf dich', en: 'halted as planned, waiting for you' },
 	'tasks.run_interrupted': { de: 'unterbrochen, nicht fortgesetzt', en: 'interrupted, not resumed' },

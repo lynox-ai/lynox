@@ -160,8 +160,8 @@ describe('the card says a one-shot\'s next step as the engine\'s notice does', (
   }
 
   it.each([
-    ['de', 'Die Aufgabe endet hier, weil deine Antwort nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.', 'lynox versucht es nicht noch einmal, weil derselbe Text wieder abgelehnt würde. Hast du ihn geändert, tippe auf „Jetzt ausführen“.', 'Neuer Versuch ab heute um 17:30 MESZ.'],
-    ['en', 'The task ends here because your answer no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.', 'lynox does not try again, because the same text would be refused again. Once you have changed it, tap “Run now”.', 'Next try today at 05:30 PM GMT+2.'],
+    ['de', 'Die Aufgabe endet hier, weil die Antwort auf ihre Frage nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.', 'lynox versucht es nicht noch einmal, weil derselbe Text wieder abgelehnt würde. Hast du ihn geändert, tippe auf „Jetzt ausführen“.', 'Neuer Versuch ab heute um 17:30 MESZ.'],
+    ['en', 'The task ends here because the answer to its question no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.', 'lynox does not try again, because the same text would be refused again. Once you have changed it, tap “Run now”.', 'Next try today at 05:30 PM GMT+2.'],
   ] as const)('%s: each sentence word for word', (lang, answer, content, retry) => {
     setLocale(lang);
     const clock = { now: NOW, lang, timeZone: ZONE };

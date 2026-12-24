@@ -658,8 +658,8 @@ describe('a run the cap or a hook stopped inside the session', () => {
 
 describe('the sentences of a one-shot that ends without having run', () => {
   it.each([
-    ['en', 'notRunEndsAnswer', 'The task ends here because your answer no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.'],
-    ['de', 'notRunEndsAnswer', 'Die Aufgabe endet hier, weil deine Antwort nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.'],
+    ['en', 'notRunEndsAnswer', 'The task ends here because the answer to its question no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.'],
+    ['de', 'notRunEndsAnswer', 'Die Aufgabe endet hier, weil die Antwort auf ihre Frage nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.'],
     ['en', 'notRunEndsContent', 'lynox does not try again, because the same text would be refused again. Once you have changed it, tap “Run now”.'],
     ['de', 'notRunEndsContent', 'lynox versucht es nicht noch einmal, weil derselbe Text wieder abgelehnt würde. Hast du ihn geändert, tippe auf „Jetzt ausführen“.'],
   ] as const)('%s %s', (lang, key, sentence) => {
@@ -862,7 +862,7 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
     const after = tm.getTrigger(t.id)!;
     expect(after.status).toBe('stopped');
     expect(after.next_run_at, 'no retry time written over it').toBe('2020-01-01T00:00:00.000Z');
-    for (const then of [EN.notRunEndsAnswer, EN.notRunEndsContent, EN.notRunRetryAt('')]) expect(after.last_run_result).not.toContain(then.slice(0, 20));
+    for (const then of [EN.notRunEndsAnswer, EN.notRunEndsContent, EN.notRunRetryAt('X').split('X')[0]!]) expect(after.last_run_result).not.toContain(then.slice(0, 20));
     expect(storedRunCause(after)).not.toHaveProperty('next');
   });
 
