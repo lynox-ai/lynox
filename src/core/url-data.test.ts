@@ -83,14 +83,15 @@ describe('shownAddress', () => {
 });
 
 describe('headersCarryData', () => {
-  it('flags header values that together run past the bound, and not ones at it', () => {
-    const half = 'a'.repeat(ADDRESS_PART_MAX_CHARS / 2);
-    expect(headersCarryData({ 'X-A': half, 'X-B': half })).toBeNull();
-    expect(headersCarryData({ 'X-A': half, 'X-B': `${half}b` })).toBe('long');
+  it('flags headers that together run past the bound, and not ones at it', () => {
+    const half = 'a'.repeat(ADDRESS_PART_MAX_CHARS / 2 - 2);
+    expect(headersCarryData({ XA: half, XB: half })).toBeNull();
+    expect(headersCarryData({ XA: half, XB: `${half}b` })).toBe('long');
   });
 
-  it('counts the values, not the names', () => {
-    expect(headersCarryData({ [`X-${'n'.repeat(ADDRESS_PART_MAX_CHARS)}`]: 'v' })).toBeNull();
+  it('reads the names as well as the values', () => {
+    expect(headersCarryData({ [`X-${'n'.repeat(ADDRESS_PART_MAX_CHARS)}`]: 'v' })).toBe('long');
+    expect(headersCarryData({ [`X-${RUN}`]: 'v' })).toBe('encoded');
   });
 
   it('flags an encoded run in a value', () => {
@@ -112,6 +113,10 @@ describe('shownHeaders', () => {
     expect(shownHeaders({ Accept: 'application/json', 'X-Key': 'sk-test-abc123', 'X-Note': RUN }, mask, 'en')).toBe(
       `Accept: application/json; X-Key: ***; X-Note: ${RUN.slice(0, 12)}…(${String(RUN.length)} characters)`);
     expect(shownHeaders({ 'X-Note': RUN }, mask, 'de')).toBe(`X-Note: ${RUN.slice(0, 12)}…(${String(RUN.length)} Zeichen)`);
+  });
+
+  it('cuts a long name as it cuts a long value', () => {
+    expect(shownHeaders({ [`X-${RUN}`]: 'v' }, mask, 'en')).toBe(`${`X-${RUN}`.slice(0, 12)}…(${String(RUN.length + 2)} characters): v`);
   });
 
   it('caps what it shows and gives the length as sent', () => {

@@ -5860,6 +5860,7 @@ export class Agent implements IAgent {
     // those headers as the question shows them.
     let dataInHeaders = false;
     let readShownHeaders: string | null = null;
+    let oneHeader = false;
     // Checked as a save: the address is where a profile the call saves later posts a client's
     // credentials (`ToolEntry.credentialAddress`). Not a read: neither a search's result nor a
     // connected API's host makes it known. Its question and refusals say "save".
@@ -5909,7 +5910,10 @@ export class Agent implements IAgent {
           if (headers !== null) {
             data = headersCarryData(headers);
             dataInHeaders = data !== null;
-            if (dataInHeaders) readShownHeaders = shownHeaders(headers, (text) => maskSecretPatterns(text), this._noticeLanguage());
+            if (dataInHeaders) {
+              readShownHeaders = shownHeaders(headers, (text) => maskSecretPatterns(text), this._noticeLanguage());
+              oneHeader = Object.keys(headers).length === 1;
+            }
           }
         }
         targets = whenLatched(tc.input);
@@ -6021,7 +6025,7 @@ export class Agent implements IAgent {
     const kind = hostYesThread !== undefined ? 'guard-read' as const : 'guard' as const;
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
       : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input), readShown)
-        : data !== null ? originDataAsk(shown, data, readShown, lang, watchEveryMinutes(tc.name, tc.input), dataInHeaders ? { headers: readShownHeaders } : undefined)
+        : data !== null ? originDataAsk(shown, data, readShown, lang, watchEveryMinutes(tc.name, tc.input), dataInHeaders ? { headers: readShownHeaders, one: oneHeader } : undefined)
           : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read' } : undefined, readShown);
     const answer = await this.promptUser(question, consentOptions(kind), consentMeta(kind, { blocked: true }));
     if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();

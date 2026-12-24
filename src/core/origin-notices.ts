@@ -627,10 +627,10 @@ export function originCarriedAsk(targets: OriginTargets, lang: NoticeLanguage, e
  * knows, because the host is not the point: whoever sees its requests sees the address. It shows
  * the address, masked, and has no way out but the answer.
  */
-export function originDataAsk(targets: OriginTargets, data: AddressData, address: string | null, lang: NoticeLanguage, every: number | null = null, inHeaders?: { readonly headers: string | null }): PromptText {
+export function originDataAsk(targets: OriginTargets, data: AddressData, address: string | null, lang: NoticeLanguage, every: number | null = null, inHeaders?: { readonly headers: string | null; readonly one: boolean }): PromptText {
   const list = targetListText(targets, lang, true);
   const { head, yes, shown } = readHead(list, countOf(targets) > 1, lang, every, address);
-  if (inHeaders !== undefined) return headerDataAsk(head, data, shown, inHeaders.headers, yes, lang);
+  if (inHeaders !== undefined) return headerDataAsk(head, data, shown, inHeaders, yes, lang);
   // Wording U-840.
   if (lang === 'de') {
     const what = promptFrame(data === 'long' ? 'Der Pfad oder der Teil nach dem „?“ dieser Adresse ist auffällig lang.' : 'Im Pfad oder nach dem „?“ dieser Adresse steht eine lange Folge codierter Zeichen.');
@@ -644,15 +644,16 @@ export function originDataAsk(targets: OriginTargets, data: AddressData, address
  * {@link originDataAsk} for a read whose headers carry data (`headersCarryData`): the same question,
  * said of a header, with the headers shown after the address, masked and shortened (`shownHeaders`).
  */
-function headerDataAsk(head: PromptText, data: AddressData, shown: PromptText, headers: string | null, yes: PromptText, lang: NoticeLanguage): PromptText {
+function headerDataAsk(head: PromptText, data: AddressData, shown: PromptText, { headers, one }: { readonly headers: string | null; readonly one: boolean }, yes: PromptText, lang: NoticeLanguage): PromptText {
+  // Wording U-847.
   if (lang === 'de') {
-    const what = promptFrame(data === 'long' ? 'Ein Header dieser Lesung ist auffällig lang.' : 'In einem Header dieser Lesung steht eine lange Folge codierter Zeichen.');
-    const sent = headers === null ? promptFrame('') : pv`Die Header, Zugangsdaten verdeckt und lange Werte gekürzt: „${q(headers)}“. `;
-    return pv`${head} ${what} Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Lesungen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. ${shown}${sent}${yes}`;
+    const what = promptFrame(data === 'long' ? 'Ein Header dieser Anfrage ist auffällig lang.' : 'In einem Header dieser Anfrage steht eine lange Folge codierter Zeichen.');
+    const sent = headers === null ? promptFrame('') : pv`${promptFrame(one ? 'Der Header' : 'Die Header')}, Zugangsdaten verdeckt und lange Werte gekürzt: „${q(headers)}“. `;
+    return pv`${head} ${what} Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Anfragen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. ${shown}${sent}${yes}`;
   }
-  const what = promptFrame(data === 'long' ? 'A header of this read is unusually long.' : 'A header of this read holds a long run of encoded characters.');
-  const sent = headers === null ? promptFrame('') : pv`The headers, with credentials masked and long values shortened: "${q(headers)}". `;
-  return pv`${head} ${what} Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such reads every time, even for a host you named or allowed for this chat. ${shown}${sent}${yes}`;
+  const what = promptFrame(data === 'long' ? 'A header of this request is unusually long.' : 'A header of this request holds a long run of encoded characters.');
+  const sent = headers === null ? promptFrame('') : pv`${promptFrame(one ? 'The header' : 'The headers')}, with credentials masked and long values shortened: "${q(headers)}". `;
+  return pv`${head} ${what} Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. ${shown}${sent}${yes}`;
 }
 
 /** The question for a reply that goes only to the sender of the mail it answers. */
@@ -905,7 +906,7 @@ export function originHeaderDataDenied(targets: OriginTargets, withHeld = true):
 
 /** To the model, in a run nobody watches, for a read whose headers carry data. */
 export function originHeaderDataUnattended(targets: OriginTargets): string {
-  return `Not read: the headers of the read of the page on ${modelTargetList(targets, 'page')} ${DATA_CARRIED}. This run has no reader, so lynox cannot ask the owner and does not read it. `
+  return `Not read: the headers of the request for the page on ${modelTargetList(targets, 'page')} ${DATA_CARRIED}. This run has no reader, so lynox cannot ask the owner and does not read it. `
     + 'Do not read this again, and do not put this data into another header, an address or a body. Do not ask anyone to allow it; no one can answer in this run. '
     + 'In your result, state that it was not read because its headers may carry data. '
     + `Add: if it should be read, the owner can ask lynox in the chat, and lynox will ask them there. ${NOT_A_POLICY}` + heldTargets(targets, 'page');
@@ -913,7 +914,7 @@ export function originHeaderDataUnattended(targets: OriginTargets): string {
 
 /** To the model, in a session of someone the owner let in, for a read whose headers carry data. */
 export function originHeaderDataMandate(targets: OriginTargets): string {
-  return `Not read: the headers of the read of the page on ${modelTargetList(targets, 'page')} ${DATA_CARRIED}. In this session lynox does not make such a read after content from outside and cannot ask. `
+  return `Not read: the headers of the request for the page on ${modelTargetList(targets, 'page')} ${DATA_CARRIED}. In this session lynox does not make such a read after content from outside and cannot ask. `
     + 'Do not read this again, and do not put this data into another header, an address or a body. Do not ask the user to allow it; they cannot. '
     + `Tell the user that it was not read because its headers may carry data. Only the owner can read this, from their own chat. ${NOT_A_POLICY}` + heldTargets(targets, 'page');
 }

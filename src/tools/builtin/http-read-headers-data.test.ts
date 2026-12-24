@@ -107,9 +107,9 @@ describe('http_request GET after outside content: data in the headers of a known
     const ask = asker('deny');
     const result = await call(agentOf(tool, ask.fn), { url: URL_ITEMS, headers: { 'X-Note': RUN } });
     expect(ask.asked).toHaveLength(1);
-    expect(ask.asked[0]).toContain('A header of this read holds a long run of encoded characters.');
-    expect(ask.asked[0]).toContain('lynox asks about such reads every time');
-    expect(ask.asked[0]).toContain(`The headers, with credentials masked and long values shortened: "X-Note: ${SHOWN_RUN}". `);
+    expect(ask.asked[0]).toContain('A header of this request holds a long run of encoded characters.');
+    expect(ask.asked[0]).toContain('lynox asks about such requests every time');
+    expect(ask.asked[0]).toContain(`The header, with credentials masked and long values shortened: "X-Note: ${SHOWN_RUN}". `);
     expect(ask.asked[0]).not.toContain(RUN);
     expect(ask.options[0]).toHaveLength(2);
     expect(tool.sent).toEqual([]);
@@ -143,7 +143,8 @@ describe('http_request GET after outside content: data in the headers of a known
     const headers = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`X-Part-${String(i)}`, 'plain words only '.repeat(3)]));
     await call(agentOf(tool, ask.fn), { url: URL_ITEMS, headers });
     expect(ask.asked).toHaveLength(1);
-    expect(ask.asked[0]).toContain('A header of this read is unusually long.');
+    expect(ask.asked[0]).toContain('A header of this request is unusually long.');
+    expect(ask.asked[0]).toContain('The headers, with credentials masked and long values shortened: "X-Part-0: ');
     expect(tool.sent).toHaveLength(1);
   });
 
@@ -176,7 +177,7 @@ describe('http_request GET after outside content: data in the headers of a known
     agent.onOriginRefused = (r) => { told.push(r); };
     const result = await call(agent, { url: URL_ITEMS, headers: { 'X-Note': RUN } });
     expect(tool.sent).toEqual([]);
-    expect(String(result.content)).toContain('the headers of the read of the page on');
+    expect(String(result.content)).toContain('the headers of the request for the page on');
     expect(String(result.content)).toContain('This run has no reader');
     expect(String(result.content)).not.toMatch(/encoded|long|length|characters/i);
     expect(told).toHaveLength(1);
@@ -224,8 +225,8 @@ describe('http_request GET after outside content: data in the headers of a known
     const tool = http();
     const ask = asker('deny');
     await call(agentOf(tool, ask.fn, 'de'), { url: URL_ITEMS, headers: { 'X-Note': RUN } });
-    expect(ask.asked[0]).toContain('In einem Header dieser Lesung steht eine lange Folge codierter Zeichen.');
-    expect(ask.asked[0]).toContain('fragt lynox bei solchen Lesungen jedes Mal');
-    expect(ask.asked[0]).toContain(`Die Header, Zugangsdaten verdeckt und lange Werte gekürzt: „X-Note: ${SHOWN_RUN_DE}“. `);
+    expect(ask.asked[0]).toContain('In einem Header dieser Anfrage steht eine lange Folge codierter Zeichen.');
+    expect(ask.asked[0]).toContain('fragt lynox bei solchen Anfragen jedes Mal');
+    expect(ask.asked[0]).toContain(`Der Header, Zugangsdaten verdeckt und lange Werte gekürzt: „X-Note: ${SHOWN_RUN_DE}“. `);
   });
 });

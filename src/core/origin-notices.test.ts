@@ -47,6 +47,26 @@ describe('the run result a trigger\'s owner reads', () => {
     expect(originRunNotice('Bericht', plain, 'en')).toContain('you did not name this address');
   });
 
+  it('asks about a read whose headers carry data, in each language, for each kind and for one or more headers', () => {
+    const t = one('api.example.ch');
+    const ask = (lang: 'de' | 'en', data: 'long' | 'encoded', single: boolean): string =>
+      flattenPrompt(originDataAsk(t, data, 'api.example.ch/v1/items', lang, null, { headers: single ? 'X-Note: abc' : 'Accept: application/json; X-Note: abc', one: single }));
+    const de = (what: string, which: string): string => `Seite auf „api.example.ch“ lesen? ${what} Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Anfragen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „api.example.ch/v1/items“. ${which} Ein Ja gilt nur für dieses eine Lesen.`;
+    const en = (what: string, which: string): string => `Read the page on "api.example.ch"? ${what} Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. The address, with credentials masked and long values shortened: "api.example.ch/v1/items". ${which} A yes applies to this one read only.`;
+    const deOne = 'Der Header, Zugangsdaten verdeckt und lange Werte gekürzt: „X-Note: abc“.';
+    const deMany = 'Die Header, Zugangsdaten verdeckt und lange Werte gekürzt: „Accept: application/json; X-Note: abc“.';
+    const enOne = 'The header, with credentials masked and long values shortened: "X-Note: abc".';
+    const enMany = 'The headers, with credentials masked and long values shortened: "Accept: application/json; X-Note: abc".';
+    expect(ask('de', 'long', true)).toBe(de('Ein Header dieser Anfrage ist auffällig lang.', deOne));
+    expect(ask('de', 'long', false)).toBe(de('Ein Header dieser Anfrage ist auffällig lang.', deMany));
+    expect(ask('de', 'encoded', true)).toBe(de('In einem Header dieser Anfrage steht eine lange Folge codierter Zeichen.', deOne));
+    expect(ask('de', 'encoded', false)).toBe(de('In einem Header dieser Anfrage steht eine lange Folge codierter Zeichen.', deMany));
+    expect(ask('en', 'long', true)).toBe(en('A header of this request is unusually long.', enOne));
+    expect(ask('en', 'long', false)).toBe(en('A header of this request is unusually long.', enMany));
+    expect(ask('en', 'encoded', true)).toBe(en('A header of this request holds a long run of encoded characters.', enOne));
+    expect(ask('en', 'encoded', false)).toBe(en('A header of this request holds a long run of encoded characters.', enMany));
+  });
+
   it('says a page was not read for the data its headers may carry, in each language and variant', () => {
     const data = { targets: one('api.example.ch'), noun: 'page', origin: { kind: 'readContent' }, reason: 'headerData' } as const;
     expect(originRunNotice('Bericht', data, 'de')).toBe(

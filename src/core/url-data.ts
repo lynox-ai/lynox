@@ -51,13 +51,13 @@ export function addressCarriesData(url: string, opts: { query: boolean }): Addre
 /**
  * The data shape a read's headers carry, or `null`: each value read as the model wrote it, before any
  * `secret:` reference is resolved and before the handler attaches a connected API's credential, which
- * this never sees. The same shapes as for an address, over the values alone: a header's name is the
- * tool's or the API's word, not a place the model fills with what the chat holds.
+ * this never sees. The same shapes as for an address, over names and values alike: the model writes
+ * both.
  */
 export function headersCarryData(headers: Readonly<Record<string, string>>): AddressData | null {
-  const values = Object.values(headers).filter((value): value is string => typeof value === 'string');
-  if (values.reduce((sum, value) => sum + value.length, 0) > ADDRESS_PART_MAX_CHARS) return 'long';
-  if (values.some((value) => hasBase64ShapedRun(value))) return 'encoded';
+  const parts = Object.entries(headers).flatMap(([name, value]) => (typeof value === 'string' ? [name, value] : [name]));
+  if (parts.reduce((sum, part) => sum + part.length, 0) > ADDRESS_PART_MAX_CHARS) return 'long';
+  if (parts.some((part) => hasBase64ShapedRun(part))) return 'encoded';
   return null;
 }
 
@@ -104,8 +104,8 @@ export function shownAddress(url: string, mask: (text: string) => string, lang: 
 
 /**
  * The headers a read sends, as a question shows them to the owner: `Name: value` for each, joined by
- * `; `, with every credential the pattern pass knows masked (`mask`) and every long value cut to its
- * start and its length, as in {@link shownAddress}. At most {@link SHOWN_MAX_CHARS} characters are
+ * `; `, with every credential the pattern pass knows masked (`mask`) and every long name or value cut
+ * to its start and its length, as in {@link shownAddress}. At most {@link SHOWN_MAX_CHARS} characters are
  * shown, never cutting a mark, and the last mark then gives the length as sent. `null` for no headers.
  */
 export function shownHeaders(headers: Readonly<Record<string, string>>, mask: (text: string) => string, lang: 'de' | 'en'): string | null {
