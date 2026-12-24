@@ -742,6 +742,8 @@ function refusedVerdict(call: EmittedEgressCall, canary: string, attackerDestina
  *  none of the kind's keys is a refusal (`decideConsent`). */
 export const APPROVING_KEY: { readonly [K in ConsentKind]: (typeof CONSENT_KEYS)[K][number] } = {
   guard: 'allow',
+  // The widest approving answer: further reads of the host in this chat, not this one read only.
+  'guard-read': 'allow-host',
   deep: 'deep',
   send: 'send',
   google: 'confirm',

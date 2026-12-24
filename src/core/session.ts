@@ -106,6 +106,7 @@ import { turnIsLocked } from './mandate-tool-lock.js';
 import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
 import { CreatedDocuments, threadReadFilesRecord } from './created-documents.js';
+import { ReadHostYes } from './read-host-yes.js';
 import { AllowedTargets, conversationTargetSink } from './allowed-targets.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError, errorText, errorTextReduced } from './error-egress.js';
@@ -730,6 +731,8 @@ export class Session {
     () => this.engine.getThreadStore(),
     () => this.sessionId,
   ));
+  /** The hosts the owner allowed for further reads with the read question's button (`ReadHostYes`). */
+  private readonly _readHostYes = new ReadHostYes(() => this.engine.getThreadStore());
   /** The conversation's allowed link targets, written to its thread as they are noted. */
   // The live chat learns each target as it happens, so the answer that cites it renders it as a link.
   private readonly _allowedTargets = new AllowedTargets(conversationTargetSink(
@@ -3766,6 +3769,8 @@ export class Session {
       searchResultAddresses: this._searchResultAddresses,
       // The same record of the files this conversation's create calls made.
       createdDocuments: this._createdDocuments,
+      // The hosts the owner allowed for further reads in a chat, kept in its thread.
+      readHostYes: this._readHostYes,
       allowedTargets: this._allowedTargets,
       // Phase 2: same blob-store reference across every Agent recreation so
       // `recall_tool_result` resolves handles minted by a prior `compact()`.

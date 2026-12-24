@@ -88,6 +88,8 @@ describe('the denial lines', () => {
 
   /** The two texts a host outside the set gets, verbatim (U-779). */
   const ADMITS = 'not reachable from shell commands under the current network policy. Do not try other spellings. Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands and, as far as the network policy allows, other tools in this chat may then reach it, sending data to it included, so the owner should write it only if they trust that host.';
+  /** Under guarded a typed host lets no other tool's read pass after outside content: the line names the shell only. */
+  const ADMITS_SHELL_ONLY = 'not reachable from shell commands under the current network policy. Do not try other spellings. Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands in this chat may then reach it, sending data to it included, so the owner should write it only if they trust that host.';
   const DOES_NOT_ADMIT = 'not reachable from shell commands under the current network policy. Do not try other spellings. Tell the user in one sentence that writing it in the chat would not make it reachable for shell commands in this chat, and that only the operator of this instance decides that.';
 
   /** Policy hosts that leave room for exactly `room` typed hosts under guarded. */
@@ -99,7 +101,7 @@ describe('the denial lines', () => {
 
   it('names each refused host once, with the reason', () => {
     expect(denialLines(JSON.stringify([d({}), d({ at: 2 }), d({ reason: 'port', port: 8443 })]), input({ networkPolicy: 'guarded' }))).toEqual([
-      `- refused "evil.example" port 443: ${ADMITS}`,
+      `- refused "evil.example" port 443: ${ADMITS_SHELL_ONLY}`,
       '- refused "evil.example" port 8443: only HTTPS on port 443 is allowed.',
     ]);
   });
@@ -125,7 +127,8 @@ describe('the denial lines', () => {
     const typed = at.typedHosts ?? [];
     const set = computeShellSet({ ...at, typedHosts: typed.includes(host) ? typed : [...typed, host] });
     expect(set.kind === 'all' || (set.kind === 'hosts' && set.hosts.includes(host))).toBe(joins);
-    expect(denialLines(JSON.stringify([d({ host })]), at)).toEqual([`- refused ${JSON.stringify(host)} port 443: ${joins ? ADMITS : DOES_NOT_ADMIT}`]);
+    const admits = at.networkPolicy === 'guarded' ? ADMITS_SHELL_ONLY : ADMITS;
+    expect(denialLines(JSON.stringify([d({ host })]), at)).toEqual([`- refused ${JSON.stringify(host)} port 443: ${joins ? admits : DOES_NOT_ADMIT}`]);
   });
 
   it('keeps the right end of a long host, where the name a reader judges it by is', () => {
