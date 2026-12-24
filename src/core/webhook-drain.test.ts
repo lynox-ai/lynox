@@ -10,7 +10,7 @@ import { WorkflowStore } from './workflow-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
-import { EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
+import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import { QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
@@ -952,6 +952,57 @@ describe('the webhook drain', () => {
     await loop.tick();
     expect(pushes(WORKER_NOTICES.en.eventsNotRun(1, EVENT_HOLD_NOT_STARTED))).toBe(2);
     expect(sentTo()).toEqual([['owner', undefined, '\u26a0 Theirs'], ['mandates', 'TEST-GRANT-EVA', '\u26a0 Theirs']]);
+  });
+
+  // The runner's other gates before the first step: the daily or monthly budget, used up after the
+  // worker's admission, and a check before the start that refused for any other reason. No step
+  // ran either, so the event is not run and told so, as for the hold.
+  it.each([
+    ['the daily budget', { kind: 'cap', ref: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } }, EVENT_CAP_NOT_STARTED, 'cap'],
+    ['a check before the start', { kind: 'hook' }, EVENT_HOOK_NOT_STARTED, 'hook'],
+    // Spend that cannot be checked is no budget used up: the event says the check, not a new period.
+    ['a budget whose spend cannot be checked', { kind: 'cap', ref: { cap: 'unknown' } }, EVENT_HOOK_NOT_STARTED, 'unknown'],
+  ] as const)('records an event whose workflow %s did not let start as not started, and tells every such event', async (_what, notStarted, reason, kind) => {
+    runner.run.mockResolvedValue({ ok: false, error: 'Run blocked: the control plane is unreachable', notStarted } as never);
+    const t = sharedTrigger();
+    const first = deliver(t);
+    const second = deliver(t);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await loop.tick();
+    await settled(t, first, 'failed');
+    await loop.tick();
+    await settled(t, second, 'failed');
+    await loop.tick();
+    expect(stderr.mock.calls.filter((c) => String(c[0]).includes('Did not run'))).toHaveLength(1);
+    expect(eventOf(t, first).reason).toBe(reason);
+    expect(eventOf(t, second).reason).toBe(reason);
+    const en = WORKER_NOTICES.en;
+    const trigger = tm.getTrigger(t)!;
+    expect(trigger.last_run_status).toBe('not_run');
+    expect(trigger.last_run_result?.endsWith(` ${en.notRunEventNotAgain}`)).toBe(true);
+    expect(trigger.last_run_result?.startsWith(kind === 'cap' ? en.capReached('daily', '$5.00', '$5.12') : kind === 'unknown' ? en.capUnverifiable : en.hookBlocked(false))).toBe(true);
+    expect(notRunPushes()).toBe(0);
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([
+      en.eventsNotRun(1, reason),
+      en.eventsNotRun(1, reason),
+    ]);
+    expect(pushes(EVENT_RUN_FAILED), 'never as a run that did not complete').toBe(0);
+    expect(engine.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['en', EVENT_CAP_NOT_STARTED, '2 events were not run: the daily or monthly AI budget was used up. lynox does not make up for it. Make any change by hand or in a chat. Later events run again the next day or the next month.'],
+    ['de', EVENT_CAP_NOT_STARTED, '2 Ereignisse wurden nicht ausgeführt: Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.'],
+    ['en', EVENT_HOOK_NOT_STARTED, '2 events were not run: a check before the start did not let the run begin. lynox does not make up for it. Make any change by hand or in a chat.'],
+    ['de', EVENT_HOOK_NOT_STARTED, '2 Ereignisse wurden nicht ausgeführt: Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.'],
+  ] as const)('tells events in %s that did not start, together in one push', async (language, reason, body) => {
+    (engine as unknown as { config: { language: string } }).config = { language };
+    const t = sharedTrigger();
+    const ids = [deliver(t), deliver(t)];
+    for (const id of ids) engineDb.getDb().prepare("UPDATE inbound_events SET state = 'failed', reason = ? WHERE id = ?").run(reason, id);
+    await loop.tick();
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([body]);
   });
 
   it('says nothing of a run that did not start when only a lost run\'s report waits', async () => {

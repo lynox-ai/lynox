@@ -173,7 +173,7 @@ describe('runGuardedSavedWorkflow — budget + managed-credit lifecycle', () => 
     mockCheckPersistentBudget.mockReturnValue({ allowed: false, reason: 'Daily budget exceeded.' });
     const onBeforeRun = vi.fn();
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun }]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
-    expect(result).toEqual({ ok: false, error: 'Daily budget exceeded.' });
+    expect(result).toEqual({ ok: false, error: 'Daily budget exceeded.', notStarted: { kind: 'cap', ref: { cap: 'unknown' } } });
     expect(onBeforeRun).not.toHaveBeenCalled();
     expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
   });
@@ -184,6 +184,8 @@ describe('runGuardedSavedWorkflow — budget + managed-credit lifecycle', () => 
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun, onAfterRun }]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
     expect(result.ok).toBe(false);
     expect(result.error).toBe('Run blocked: Managed AI budget exhausted');
+    expect(result.notStarted).toEqual({ kind: 'hook' });
+    expect(result.refusal).toBeUndefined();
     expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
     expect(onAfterRun).not.toHaveBeenCalled();
   });
@@ -191,7 +193,7 @@ describe('runGuardedSavedWorkflow — budget + managed-credit lifecycle', () => 
   it('a German instance says the refusal in German: the reached budget and the hook block\'s prefix', async () => {
     mockCheckPersistentBudget.mockReturnValue({ allowed: false, todayCostUSD: 5.12, monthCostUSD: 9, dailyLimitUSD: 5, monthlyLimitUSD: null, cap: 'daily', reason: 'x' });
     expect(await runGuardedSavedWorkflow(makeEngine([], 'de'), 'wf-1', undefined, { principal: OWNER_PRINCIPAL }))
-      .toEqual({ ok: false, error: 'Tagesbudget von $5.00 erreicht, heute $5.12.' });
+      .toEqual({ ok: false, error: 'Tagesbudget von $5.00 erreicht, heute $5.12.', notStarted: { kind: 'cap', ref: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } } });
     mockCheckPersistentBudget.mockReturnValue({ allowed: true });
     const onBeforeRun = vi.fn().mockRejectedValue(new Error('Das KI-Budget für diesen Zeitraum ist aufgebraucht.'));
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun }], 'de'), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
