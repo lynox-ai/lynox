@@ -171,6 +171,10 @@ export interface OriginRefusal {
   /** The run was for someone other than the owner, whom lynox does not ask: the notice of a page it
    *  did not read offers no question in the chat (`namedRunNotice`). */
   readonly asksNoOne?: true | undefined;
+  /** The run that was refused the page had a reader, so the person may be reading it in their chat as it
+   *  happens. Only a run known to be watched by no one counts such a refusal: a trigger's own run does, a
+   *  workflow's steps leave it out (`watchRefusedReads`). */
+  readonly reader?: true | undefined;
   /** The read was refused for the data its address (`data`) or its headers (`headerData`) may carry,
    *  not for where its host comes from: the notice says so, and does not say the owner did not name
    *  the host (`runNoticeText`). */
