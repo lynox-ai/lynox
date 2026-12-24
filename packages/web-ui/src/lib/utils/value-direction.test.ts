@@ -21,6 +21,15 @@ describe('the direction of a value\'s box', () => {
 		['a phone number after an Arabic letter mark still reads left to right', '\u061c+41 79 123 45 67', 'ltr'],
 		['a right-to-left mark before a Latin word reads left to right', '\u200fAcme Shop', 'ltr'],
 		['an empty value reads left to right', '', 'ltr'],
+		['a right-to-left letter before two Latin words keeps those words in order', `${ALEPH} paypal com`, 'ltr'],
+		['a right-to-left name before a Latin name of two words keeps those words in order', `${SHALOM_OLAM.split(' ')[0]} Acme Shop`, 'ltr'],
+		['a right-to-left letter before groups of digits keeps the groups in order', `${ALEPH} 1234 5678 Bank AG`, 'ltr'],
+		['a right-to-left letter before an IBAN keeps its groups in order', `${ALEPH} CH93 0076 2011 6238 5295 7`, 'ltr'],
+		['one number between two right-to-left words reads right to left', `${SHALOM_OLAM.split(' ')[0]} 123 ${SHALOM_OLAM.split(' ')[1]}`, 'rtl'],
+		['a right-to-left name after a printed mark of direction reads right to left', `\u27e8U+200F\u27e9${SHALOM_OLAM}`, 'rtl'],
+		['a right-to-left name after a printed override reads right to left', `<U+202E>${SHALOM_OLAM}`, 'rtl'],
+		['a printed mark before a Latin word reads left to right', '\u27e8U+200F\u27e9Acme Shop', 'ltr'],
+		['two Latin words parted by a line separator count as two words', `${ALEPH} paypal\u2028com`, 'ltr'],
 	] as const)('%s', (_name, value, dir) => {
 		expect(valueDirection(value)).toBe(dir);
 	});

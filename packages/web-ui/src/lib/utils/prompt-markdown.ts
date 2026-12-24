@@ -589,7 +589,10 @@ function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
 			// text (`boxedPieces`). The barrier for frame text is `escapeHtml`: escaped text holds no `<`, so
 			// the layer-2 call gives back the same text and no markup.
 			// A boxed value stands on one line and as literal text (`fallbackBoxOpen`, `escapeLiteral`).
-			if (s.kind === 'value' && !lone) return fallbackBoxOpen(text) + boxedPieces(text.replace(UNCOLLAPSED_BREAKS, ' '), false, escapeLiteral) + VALUE_BOX_CLOSE;
+			if (s.kind === 'value' && !lone) {
+				const shown = text.replace(UNCOLLAPSED_BREAKS, ' ');
+				return fallbackBoxOpen(shown) + boxedPieces(shown, false, escapeLiteral) + VALUE_BOX_CLOSE;
+			}
 			return sanitizePromptHtml(lone ? escapeProse(text) : escapeHtml(text));
 		})
 		.join('');

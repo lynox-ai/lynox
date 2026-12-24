@@ -24,24 +24,37 @@ const BREAK_POINT = /[./@_]/u;
 
 /** The first letter of a value; a mark of direction, a digit or a sign is none. */
 const FIRST_LETTER = /\p{L}/u;
-/** A letter of a script written right to left. */
-const RTL_LETTER = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}\p{Script=Yezidi}]/u;
+/** A letter of a living script written right to left. JavaScript has no `\p{Bidi_Class}`, so the
+ *  scripts are named; a historic one falls back to left to right. Only scripts every browser's
+ *  tables know: a newer name would fail the whole module where they do not. */
+const RTL_LETTER = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u;
+/** A character printed as its code point (`⟨U+200F⟩`, `<U+202E>`): text lynox wrote, not the value's letters. */
+const PRINTED_CODE_POINT = /[<\u27e8]U\+[0-9A-F]{4,6}[>\u27e9]/gu;
+/** What parts a value's words: every white space, the box's own runs (`valueBoxRuns`) and what the
+ *  degraded rendering turns into a blank, and more. */
+const WORD_GAP = /[\s\u0085]+/u;
 
 /**
- * The direction of a value's box. Its pieces are boxes of their own and carry no direction, so a
- * box that read right to left would turn round the pieces of an address led by a right-to-left
- * letter (with `@com.paypal.attacker.io` after it, it would read as if it ended in `paypal.com`):
- * a value with a break point reads left to right. A value without one stands in no pieces but its
- * words: it reads right to left when its first letter is of a right-to-left script, so a
- * right-to-left name of several words reads in its order, and left to right otherwise.
+ * The direction of a value's box. Its pieces are boxes of their own and carry no direction: in a
+ * box that reads right to left they stand right to left, whatever they hold. So a value reads left
+ * to right when it has a break point (an address led by a right-to-left letter would otherwise show
+ * its pieces in reverse: with `@com.paypal.attacker.io` after it, it would read as if it ended in
+ * `paypal.com`), and when two of its words in a row hold no right-to-left letter (`א paypal com`,
+ * `א 1234 5678` would show those words in reverse). It reads right to left when its first letter is
+ * of a right-to-left script, so a right-to-left name of several words reads in its order; left to
+ * right otherwise. A character printed as its code point is not a letter of the value.
  * Never `auto`: a value with no letter (a number in groups, a phone number) would then take the
- * direction of an invisible mark before it and show its groups in reverse. A right-to-left name
- * with a dot (an abbreviation) still reads left to right: the price of keeping every address in order.
+ * direction of an invisible mark before it and show its groups in reverse.
+ * Accepted gaps, both left to right: a right-to-left name with a dot (an abbreviation), and one
+ * with two words of another script in a row.
  */
 export function valueDirection(value: string): 'ltr' | 'rtl' {
 	if (BREAK_POINT.test(value)) return 'ltr';
-	const first = FIRST_LETTER.exec(value)?.[0];
-	return first !== undefined && RTL_LETTER.test(first) ? 'rtl' : 'ltr';
+	const letters = value.replace(PRINTED_CODE_POINT, '');
+	const first = FIRST_LETTER.exec(letters)?.[0];
+	if (first === undefined || !RTL_LETTER.test(first)) return 'ltr';
+	const rtlWord = letters.split(WORD_GAP).filter((w) => w !== '').map((w) => RTL_LETTER.test(w));
+	return rtlWord.some((rtl, i) => !rtl && rtlWord[i + 1] === false) ? 'ltr' : 'rtl';
 }
 
 /** A sentence split at a placeholder, with its other placeholders filled: the value goes between the parts. */

@@ -411,6 +411,11 @@ describe('a value in the field of a confirmation', () => {
 		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['rtl']);
 	});
 
+	it('reads a right-to-left letter before two Latin words left to right in the field, the words in order', async () => {
+		await ask(guard('\u05d0 paypal com'));
+		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['ltr']);
+	});
+
 	it('reads a host led by a right-to-left letter left to right in the field', async () => {
 		await ask(guard('\u05d0@com.paypal.attacker.io'));
 		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['ltr']);

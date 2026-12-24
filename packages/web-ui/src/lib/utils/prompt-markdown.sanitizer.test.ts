@@ -183,6 +183,8 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		expect(out).toContain('<pre>');
 		expect(boxOf(out).getAttribute('dir')).toBe('rtl');
 		expect(boxOf(renderPromptSegments([frame('Send to '), value('\u05d0@com.paypal.attacker.io'), frame(' now?')])).getAttribute('dir')).toBe('ltr');
+		// Two Latin words a line separator parts, which the fallback shows as a blank: in order.
+		expect(boxOf(renderPromptSegments([frame('Send to '), value('\u05d0 paypal\u2028com'), frame(' now?')])).getAttribute('dir')).toBe('ltr');
 	});
 
 	it('marks a value with the segments path\'s box (with its own white space), not with a bare code element', () => {
