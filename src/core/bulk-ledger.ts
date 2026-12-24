@@ -9,6 +9,9 @@
  * - {@link BulkLedger.getPreview} returns decrypted before/after/diff per target. It is
  *   the owner's view of a run and must never be wired to a model-facing tool:
  *   before-images are customer data, and a target file may be externally authored.
+ * - {@link BulkLedger.chatTargetOf} is the one narrow way from a target to a chat: the owner opens
+ *   it on one target. The target's title is the before value where the rule writes `title`; it goes
+ *   along on purpose: owner-only, on click, in the untrusted frame.
  *
  * Nothing here writes to a target system either. Approval ({@link BulkLedger.approve}),
  * the per-target claim and outcome, and planning an undo are ledger writes; the effect
@@ -1302,6 +1305,25 @@ export interface PreviewTarget {
    *  (`unknown_sends > 0`), so the change may have arrived. A refusal takes its send back; a
    *  redirect, a server error or no answer does not. */
   sendUnclear?: boolean | undefined;
+}
+
+/**
+ * What a chat opened on one target of a run reads of it (`chat-context.ts`, kind `bulk-target`): a
+ * third surface beside the counters the model sees and the owner's preview, opened only by the owner
+ * from the run's page: the target's title or key, the fields it concerns, why it is offered,
+ * and the judge's own line on what the data do not give. The target's title (the before value where the rule writes `title`) goes along on purpose: owner-only, on click, in the untrusted frame.
+ */
+export interface BulkChatTarget {
+  seq: number;
+  /** The title the preview shows, else the target's key. Store text: the chat frames it as untrusted. */
+  name: string;
+  why: 'no_data' | 'deselected' | 'unsourced';
+  /** The fields it concerns, by the rule's names. */
+  fields: string[];
+  /** With `no_data`: the judge's line on what the data do not give (model text, one line); else null. */
+  missing: string | null;
+  /** With `unsourced`: how many claims without a source; else 0. */
+  claims: number;
 }
 
 interface RunRow {
@@ -2735,17 +2757,43 @@ export class BulkLedger {
   }
 
   /**
+   * One target of a run as a chat opened on it may read it ({@link BulkChatTarget}), by its number
+   * in the run: only in a run that waits for its approval (an apply run, previewed), as the run's page
+   * offers it, and only a target the run has not written and did not refuse, whose verdict found the
+   * data not enough for at least one field, that the owner took out, or that states claims without a source. Null for any
+   * other target, a target the run does not have, any other run, and an emptied one.
+   */
+  chatTargetOf(runId: string, seq: number): BulkChatTarget | null {
+    const run = this.runRow(runId);
+    if (run === undefined || run.phase !== 'previewed' || run.kind !== 'apply') return null;
+    const t = this.getPreview(runId, { seq, limit: 1 })[0];
+    if (t === undefined || t.seq !== seq || t.change === 'invalid' || t.written) return null;
+    const name = t.title !== undefined && t.title !== '' ? t.title : t.key;
+    const unwritten = t.unwritten ?? [];
+    const noData = unwritten.filter((u) => u.reason === 'no_data');
+    if (noData.length > 0) {
+      const lines = [...new Set(noData.map((u) => u.missing).filter((m): m is string => typeof m === 'string' && m !== ''))];
+      return { seq, name, why: 'no_data', fields: noData.map((u) => u.field), missing: lines.length > 0 ? lines.join(' / ') : null, claims: 0 };
+    }
+    const diffFields = t.diff.kind === 'fields' ? t.diff.fields.map((f) => f.field) : [];
+    if (t.deselected) return { seq, name, why: 'deselected', fields: unwritten.length > 0 ? unwritten.map((u) => u.field) : diffFields, missing: null, claims: 0 };
+    const claims = t.unsourcedCount ?? 0;
+    if (claims > 0) return { seq, name, why: 'unsourced', fields: [...new Set((t.unsourced ?? []).map((u) => u.field))], missing: null, claims };
+    return null;
+  }
+
+  /**
    * The owner's view of a run: per target the before-image, the planned after-state and
    * their diff, in plan order; with `changed`, only the targets the plan changes (every one
    * but `unchanged`) and the unchanged ones a field was left unwritten on for a reason of its own
    * ({@link PreviewTarget.unwritten}: the page shows them, as it shows a change), the written ones first, then the ones with an error from the run (not a
    * reason the plan left a target out for, except a read that failed), so a page can name what a
    * run wrote and what failed in it without loading what it left alone or the plan before it.
-   * Its one caller is the human-facing route
-   * `GET /api/bulk/runs/:id/targets`. NEVER wire this to a model-facing tool (see the
-   * module comment).
+   * Its caller is the human-facing route
+   * `GET /api/bulk/runs/:id/targets`; {@link chatTargetOf} reads one row through it for a chat the owner
+   * opens on it. NEVER wire this to a model-facing tool (see the module comment).
    */
-  getPreview(runId: string, opts: { offset?: number | undefined; limit?: number | undefined; changed?: boolean | undefined } = {}): PreviewTarget[] {
+  getPreview(runId: string, opts: { offset?: number | undefined; limit?: number | undefined; changed?: boolean | undefined; seq?: number | undefined } = {}): PreviewTarget[] {
     // An emptied run has no target left to show: its route refuses before it asks.
     if (this.isPurged(runId)) return [];
     const rows = this.engineDb.getDb().prepare(
@@ -2757,8 +2805,8 @@ export class BulkLedger {
          undone_at IS NOT NULL AS undone, applied_at IS NOT NULL AS applied, unknown_sends > 0 AS send_unclear,
          shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, target_handle, refusal_detail, source_numbers,
          unwritten_fields
-       FROM bulk_targets WHERE run_id = ?${opts.changed === true ? " AND (change != 'unchanged' OR unwritten_fields IS NOT NULL) ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
-    ).all(runId, Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
+       FROM bulk_targets WHERE run_id = ?${opts.seq !== undefined ? ' AND seq = ?' : ''}${opts.changed === true ? " AND (change != 'unchanged' OR unwritten_fields IS NOT NULL) ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
+    ).all(runId, ...(opts.seq !== undefined ? [opts.seq] : []), Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
       seq: number; target_key: string; change: BulkChange; undo: UndoKind | null;
       before: string | null; after_planned: string | null; error: string | null; judged_at: string | null;
       deselected_at: string | null; written: number; undone: number; applied: number; send_unclear: number; shop_added_markup: number; host_rewrote: number;
