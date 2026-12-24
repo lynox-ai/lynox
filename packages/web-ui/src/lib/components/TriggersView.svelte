@@ -281,6 +281,18 @@
 	function showsAwaitingHint(trigger: Trigger): boolean {
 		return ownerActs || !pausedOpen(trigger) || (trigger.effect ?? '').startsWith('bulk_');
 	}
+	// What the person who set up a plan gets when it runs, in lynox's fixed words per kind (U-837,
+	// U-853): told here, not by the model, which shortened it into a promise. Only on a plan this reader
+	// set up, since the sentence says what its setter gets; the owner reads no such line. A workflow and
+	// a watch say it by their own push path; an agent run whose words this reader cannot read (its chat
+	// is gone, and with it the watch address) cannot tell a watch from a run, so it says nothing.
+	function grantEndKey(trigger: Trigger): string | null {
+		if (ownerActs || viewerTag === null || trigger.created_by !== viewerTag) return null;
+		if (trigger.effect === 'run_workflow') return 'triggers.grant_end.workflow';
+		if (trigger.effect !== 'run_agent') return null;
+		if (trigger.watch_config) return 'triggers.grant_end.watch';
+		return trigger.chat_unreadable === true ? null : 'triggers.grant_end.run';
+	}
 	// "Check connections": a confirmed schedule whose run can use a connection, opened on demand,
 	// so the preview is not asked for on every refresh (ux U-058, ii-c-min).
 	let checking = $state<Record<string, boolean>>({});
@@ -889,6 +901,10 @@
 									<span class="font-medium">{t('triggers.watch_url')}:</span>
 									<WatchAddress host={watchOf(trigger)?.host ?? ''} rest={watchOf(trigger)?.rest ?? ''} testid="trigger-watch-address" />
 								</p>
+							{/if}
+							<!-- What its setter gets when it runs, for every run, held or not (U-853). -->
+							{#if grantEndKey(trigger)}
+								<p class="mt-1 text-xs text-text-muted break-words" data-trigger-grant-end={grantEndKey(trigger)}>{t(grantEndKey(trigger)!)}</p>
 							{/if}
 							<!-- A completed plan that keeps its pause has one way, a new plan (U-275, its line above):
 							     no confirmation is offered or named there. -->

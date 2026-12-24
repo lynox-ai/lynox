@@ -327,27 +327,46 @@ describe('Task Tools', () => {
       ['a watch', () => ({ title: 'Watch', watch_url: 'https://example.com/items' }), 'watch'],
       ['a to-do for lynox', () => ({ title: 'Todo', assignee: 'lynox' }), 'run'],
     ];
+    // The report only points to the card, which says it in fixed words per kind (U-853).
     const WORDS = {
-      en: {
-        run: 'When this task runs on its own, you get its result as a push, and so does the owner of this instance. If the run was not allowed to use a member\'s connection, you only get a message saying how it ended, and only the owner gets the result. If the run may have read data from a connected shop, the push leaves out its result, for you and for the owner. If the owner takes the task over, you no longer get its result after that.',
-        workflow: 'When this workflow runs on its own, you only get a message saying how it ended. Only the owner of this instance gets the result.',
-        watch: 'When the page changes, you only get a message that it has changed. Only the owner of this instance gets its address and the summary. If the owner takes the task over, you get nothing from it after that.',
-      },
-      de: {
-        run: 'Wenn diese Aufgabe von selbst läuft, bekommst du ihr Ergebnis als Push, und der Inhaber dieser Instanz bekommt es auch. Durfte der Lauf die Verbindung eines Mitglieds nicht nutzen, bekommst du nur eine Nachricht, wie er endete, und das Ergebnis bekommt nur der Inhaber. Kann der Lauf Daten aus einem verbundenen Shop gelesen haben, lässt der Push das Ergebnis weg, bei dir und beim Inhaber. Übernimmt der Inhaber die Aufgabe, bekommst du ihr Ergebnis danach nicht mehr.',
-        workflow: 'Wenn dieser Workflow von selbst läuft, bekommst du nur eine Nachricht, wie er endete. Das Ergebnis bekommt nur der Inhaber dieser Instanz.',
-        watch: 'Wenn sich die Seite ändert, bekommst du nur die Nachricht, dass sie sich geändert hat. Adresse und Zusammenfassung bekommt nur der Inhaber dieser Instanz. Übernimmt der Inhaber die Aufgabe, bekommst du danach nichts mehr.',
-      },
+      en: 'What you get when it runs is shown on its card under Automation → Triggers.',
+      de: 'Was du bekommst, wenn er läuft, steht auf seiner Karte unter Automation → Trigger.',
     } as const;
 
     it.each(KINDS.flatMap(([label, input, kind]) => (['de', 'en'] as const).map((lang) => [label, lang, input, kind] as const)))(
-      '%s, in %s: the report ends with what the person gets by the push path of its kind',
-      async (_label, lang, input, kind) => {
+      '%s, in %s: the report ends with the pointer to its card, and names no run time while it waits for the owner',
+      async (_label, lang, input, _kind) => {
         const out = await create(input(), MANDATE, lang);
         expect(taskCreateFailure(out), 'positive control: the plan was created').toBeNull();
-        expect(said(out)).toBe(WORDS[lang][kind]);
+        expect(out, 'positive control: it waits for the owner').toContain('only after the owner of this lynox confirms it');
+        expect(said(out)).toBe(WORDS[lang]);
+        expect(out).not.toContain('next run:');
+        expect(out).not.toMatch(/Task scheduled for /);
       },
     );
+
+    it('CONTROL: in the owner\'s own chat a held plan keeps its run time, since the owner confirms it', async () => {
+      const at = future();
+      const outs = [
+        await create({ title: 'Sched', description: 'Summarise unread mail', schedule: '0 9 * * 1' }, OWNER_PRINCIPAL, 'de'),
+        await create({ title: 'Wf', assignee: 'lynox', workflow_id: 'wf-ok1', schedule: '0 9 * * 1' }, OWNER_PRINCIPAL, 'de'),
+        await create({ title: 'Later', assignee: 'lynox', run_at: at }, OWNER_PRINCIPAL, 'de'),
+      ];
+      expect(outs[0]).toContain('next run:');
+      expect(outs[1]).toContain('next run:');
+      expect(outs[2]).toContain(`Task scheduled for ${at}: `);
+    });
+
+    it('task_update of a plan that waits for the owner names no run time to someone the owner let in', async () => {
+      const out = await create({ title: 'Sched', description: 'Summarise unread mail', schedule: '0 9 * * 1' }, MANDATE, 'en');
+      expect(taskCreateFailure(out), 'positive control: the plan was created').toBeNull();
+      const id = (engine.getDb().prepare('SELECT id FROM triggers WHERE title = ?').get('Sched') as { id: string }).id;
+      const updated = await taskUpdateTool.handler({ task_id: id, schedule: '0 10 * * 1' } as never, { ...makeAgent(undefined, MANDATE), dialogLanguage: 'en' } as IAgent);
+      expect(updated, 'positive control: updated and held').toMatch(/^Task updated: [\s\S]*only after the owner of this lynox confirms it/);
+      expect(updated).not.toContain('next run:');
+      const byOwner = await taskUpdateTool.handler({ task_id: id, schedule: '0 11 * * 1' } as never, makeAgent());
+      expect(byOwner, 'CONTROL: the owner reads the time').toContain('next run:');
+    });
 
     it('CONTROL: a to-do for a person runs nothing, and says nothing of who gets it', async () => {
       const out = await create({ title: 'Rückruf', assignee: 'anna' }, MANDATE, 'de');
