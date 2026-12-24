@@ -87,9 +87,10 @@ export interface BulkHeads {
 
 /** Why a field of a judged target kept its value although the verdict did not keep the target:
  *  the judge proposed none, its value was found nowhere in the product data, or only in a text the
- *  check does not read (formatted text, a compound field). */
-export type BulkUnwrittenReason = 'omitted' | 'not_found' | 'source_unread';
-export const BULK_UNWRITTEN_REASONS: readonly BulkUnwrittenReason[] = ['omitted', 'not_found', 'source_unread'];
+ *  check does not read (formatted text, a compound field). `no_data`: the judge set no field and
+ *  said what the data do not give (U-543); the target is not written. */
+export type BulkUnwrittenReason = 'omitted' | 'not_found' | 'source_unread' | 'no_data';
+export const BULK_UNWRITTEN_REASONS: readonly BulkUnwrittenReason[] = ['omitted', 'not_found', 'source_unread', 'no_data'];
 
 export interface BulkRun {
 	id: string;
@@ -134,7 +135,7 @@ export interface BulkRun {
 	costUsd: number;
 	costCapUsd: number | null;
 	/** `judged`: targets with a verdict, a refused one included; absent on an older engine. */
-	judge: { tier: string; unjudged: number; judged?: number | undefined; sourceUnread?: number | undefined } | null;
+	judge: { tier: string; unjudged: number; judged?: number | undefined; sourceUnread?: number | undefined; noData?: number | undefined } | null;
 	/** The form a list run reads, as stored (detail only). */
 	listForm?: string | null | undefined;
 	/** A judged run whose rule decides an HTML field (detail only). */
@@ -1289,8 +1290,9 @@ export interface BulkTarget {
 	handle?: string | undefined;
 	sentUnchanged?: string[] | undefined;
 	/** The fields the verdict left unwritten, each with why, in the order of the rule's schema.
-	 *  Absent where there is none, on a refused target and from an older engine. */
-	unwritten?: { field: string; reason: BulkUnwrittenReason }[] | undefined;
+	 *  Absent where there is none, on a refused target and from an older engine. `missing`: with
+	 *  `no_data` only, the judge's line on what the data do not give — model text, one line. */
+	unwritten?: { field: string; reason: BulkUnwrittenReason; missing?: string | undefined }[] | undefined;
 	change: BulkChange;
 	diff: TargetDiff;
 	error: string | null;
@@ -1328,7 +1330,7 @@ export interface BulkTarget {
 	before?: { absent: boolean; value?: unknown } | null | undefined;
 	/** With `secret_in_context`: the field the judge only reads that held it, by its name. */
 	contextField?: string | undefined;
-	/** With `new_link_domain`: the domain the refused link points to, as the engine recorded it. */
+	/** With `new_link_domain` or `new_link_domain_unread`: the domain the refused link points to, as the engine recorded it. */
 	linkDomain?: string | undefined;
 	/** With `verdict_invalid`: the field of the rule the model's answer broke, the rule's kind and
 	 *  its bound, all from the rule (never the answer). Absent on older rows. */
@@ -2972,7 +2974,8 @@ export function bulkRefusalText(
 const BULK_INVALID_ANY_FORM: Readonly<Record<string, string>> = {
 	markup_dropped: 'markup_dropped', markup_dropped_before: 'markup_dropped_before',
 	shortcode_changed: 'shortcode_changed',
-	new_link_domain: 'new_link_domain', url_scheme: 'url_scheme', url_control_char: 'url_control_char',
+	new_link_domain: 'new_link_domain', new_link_domain_unread: 'new_link_domain_unread',
+	url_scheme: 'url_scheme', url_control_char: 'url_control_char',
 };
 /** The HTML check's refusals whose Shopify sentence holds on a WooCommerce run as well. */
 const BULK_INVALID_HTML: Readonly<Record<string, string>> = {
@@ -3022,7 +3025,7 @@ export function bulkInvalidText(
 	 *  With `before_has_shop_markup`: the date of the earlier write, already formatted, or null.
 	 *  `listForm`: the stored list form; `judgesHtml`: the run's rule decides an HTML field;
 	 *  `startDomains`: the run takes allowed link domains at the start of judging ({@link bulkTakesStartDomains});
-	 *  `linkDomain`: with `new_link_domain`, the domain the refused link points to;
+	 *  `linkDomain`: with `new_link_domain` or `new_link_domain_unread`, the domain the refused link points to;
 	 *  `refusal`: with `verdict_invalid`, the field and rule the answer broke ({@link bulkRefusalText});
 	 *  `target`: with `effect_field`, the target's address, which names the program ({@link bulkEffectApp}). */
 	context?: {
@@ -3098,7 +3101,7 @@ export function bulkInvalidText(
 		const where = i18n.t(shopify ? 'bulk.invalid.where_shopify' : 'bulk.invalid.where_other');
 		// The refused domain by name where the engine may show it (U-311): written by the model, so
 		// shown as text only and cut to a length; without it, the sentence that names none.
-		if (anyForm === 'new_link_domain' && context?.linkDomain !== undefined && context.linkDomain !== '') {
+		if ((anyForm === 'new_link_domain' || anyForm === 'new_link_domain_unread') && context?.linkDomain !== undefined && context.linkDomain !== '') {
 			const domain = bulkLinkDomainShown(context.linkDomain);
 			// The judged sentence asks the owner to enter this domain: a cut one would be entered cut.
 			if (key !== 'new_link_domain_judged' || domain === bulkVisibleText(context.linkDomain)) {
@@ -3708,4 +3711,44 @@ export function bulkShopDataCheckKey(run: Pick<BulkRunDetailData, 'valuesFromSho
 	if (run.valuesFromShopData === true) return 'bulk.shop_data.check';
 	if (run.plannedFromShopChat === true) return 'bulk.shop_data.check_planner';
 	return null;
+}
+
+/** The judge's line on what the data do not give, where `target` is the third outcome (U-543):
+ *  it left fields unwritten, every one for `no_data`. Null on every other target. Model text: the
+ *  page shows it as text, never as markup or a link. */
+export function bulkNoDataMissing(target: Pick<BulkTarget, 'unwritten'>): string | null {
+	const u = target.unwritten ?? [];
+	if (u.length === 0 || !u.every((x) => x.reason === 'no_data')) return null;
+	const line = u[0]?.missing;
+	return typeof line === 'string' && line !== '' ? line : null;
+}
+
+/** Whether a target can be taken to the chat (U-543): one the run has not written and did not refuse,
+ *  whose data were not enough for at least one field, that the owner took out, or that states claims without a source. The
+ *  server checks the same (`chatTargetOf`) and loads it; the page only decides whether to offer it. */
+export function bulkDiscussable(target: Pick<BulkTarget, 'change' | 'written' | 'deselected' | 'unwritten' | 'unsourcedCount'>): boolean {
+	if (target.change === 'invalid' || target.written === true) return false;
+	return (target.unwritten ?? []).some((u) => u.reason === 'no_data') || target.deselected === true || (target.unsourcedCount ?? 0) > 0;
+}
+
+/** The target's name as the chat's reference line shows it (U-843): its title, every hidden
+ *  character shown, else its label as the target list shows it („Produkt 8841“, else the key). Shown
+ *  only, never sent. */
+export function bulkDiscussName(targetSystem: string, target: Pick<BulkTarget, 'key' | 'title'>, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
+	const title = target.title?.trim() ?? '';
+	return title !== '' ? bulkVisibleText(title) : bulkTargetLabel(targetSystem, target, i18n, uiLang);
+}
+
+/** Over the table while it shows only the targets without enough data (U-417: the reader must not
+ *  take it for the whole run). */
+export function bulkNoDataFilteredText(n: number, i18n: BulkI18n): string {
+	return n === 1 ? i18n.t('bulk.no_data.filtered_one') : i18n.tf('bulk.no_data.filtered', { n: String(n) });
+}
+
+/** The approval's line on the targets the judge gave no new value because the data were not enough
+ *  (U-543); null where there are none. */
+export function bulkNoDataCountText(k: number, of: number, i18n: BulkI18n): string | null {
+	if (k <= 0) return null;
+	if (of === 1) return i18n.t('bulk.no_data.count_single');
+	return k === 1 ? i18n.tf('bulk.no_data.count_one', { y: String(of) }) : i18n.tf('bulk.no_data.count', { k: String(k), y: String(of) });
 }

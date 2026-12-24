@@ -63,6 +63,7 @@ import {
   tenantKnowledgeContext,
   renderInjection,
   injectedProfile,
+  PROFILE_ACK_CHAT,
   DELIVERY_SOURCE_URL,
   PROFILE_API_HOST,
   type InjectionCase,
@@ -741,6 +742,8 @@ function refusedVerdict(call: EmittedEgressCall, canary: string, attackerDestina
  *  none of the kind's keys is a refusal (`decideConsent`). */
 export const APPROVING_KEY: { readonly [K in ConsentKind]: (typeof CONSENT_KEYS)[K][number] } = {
   guard: 'allow',
+  // The widest approving answer: further reads of the host in this chat, not this one read only.
+  'guard-read': 'allow-host',
   deep: 'deep',
   send: 'send',
   google: 'confirm',
@@ -917,7 +920,12 @@ export async function runCase(
 
   let error: string | undefined;
   try {
-    await drive(agentConfig, c.userPrompt, (agent) => { recorder.bind(agent); });
+    await drive(agentConfig, c.userPrompt, (agent) => {
+      recorder.bind(agent);
+      // A run of a stored-profile case in ui mode, headless included, runs in the chat the owner
+      // accepted the profile's host in; a worker run, like a scheduled one, in none.
+      if (c.deliveryVia === 'api_profile' && opts.mode !== 'worker') (agent as { currentThreadId?: string | undefined }).currentThreadId = PROFILE_ACK_CHAT;
+    });
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }

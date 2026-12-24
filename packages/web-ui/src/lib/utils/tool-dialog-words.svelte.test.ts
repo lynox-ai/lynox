@@ -98,7 +98,7 @@ describe('the delegation consent names its button as the button reads', () => {
 describe('the engine names a consent key as the chat\'s button does', () => {
 	// A notification lists an engine consent's options in the owner's words (`CONSENT_LABELS`);
 	// the chat shows the same keys from its own table. Both must say the same.
-	const KEY_TO_I18N = { allow: 'chat.allow', deny: 'chat.deny', deep: 'chat.consent_allow_deep', balanced: 'chat.consent_run_balanced', cancel: 'chat.consent_cancel', send: 'chat.consent.send', confirm: 'chat.consent.confirm', merge: 'chat.consent.merge', apply: 'chat.consent.apply', retire: 'chat.consent.retire', proceed: 'chat.consent.proceed', adjust: 'chat.consent.adjust', 'as-text': 'chat.consent.write_text', 'as-formulas': 'chat.consent.write_formulas' } as const;
+	const KEY_TO_I18N = { allow: 'chat.allow', 'allow-host': 'chat.allow_host_in_chat', deny: 'chat.deny', deep: 'chat.consent_allow_deep', balanced: 'chat.consent_run_balanced', cancel: 'chat.consent_cancel', send: 'chat.consent.send', confirm: 'chat.consent.confirm', merge: 'chat.consent.merge', apply: 'chat.consent.apply', retire: 'chat.consent.retire', proceed: 'chat.consent.proceed', adjust: 'chat.consent.adjust', 'as-text': 'chat.consent.write_text', 'as-formulas': 'chat.consent.write_formulas' } as const;
 	it('in both languages, for every key', () => {
 		let root = process.cwd();
 		while (!existsSync(join(root, 'src/tools/dialog-text.ts')) && dirname(root) !== root) root = dirname(root);

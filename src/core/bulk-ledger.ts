@@ -9,6 +9,9 @@
  * - {@link BulkLedger.getPreview} returns decrypted before/after/diff per target. It is
  *   the owner's view of a run and must never be wired to a model-facing tool:
  *   before-images are customer data, and a target file may be externally authored.
+ * - {@link BulkLedger.chatTargetOf} is the one narrow way from a target to a chat: the owner opens
+ *   it on one target. The target's title is the before value where the rule writes `title`; it goes
+ *   along on purpose: owner-only, on click, in the untrusted frame.
  *
  * Nothing here writes to a target system either. Approval ({@link BulkLedger.approve}),
  * the per-target claim and outcome, and planning an undo are ledger writes; the effect
@@ -28,7 +31,7 @@ import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, shopifyWriteFormOfLis
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
 import { claimExcerpts, fieldUnsourced, isHtml, placesOf, readsAsText, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, unsourcedPlaces, type FieldPlaces, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
-import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION, canonicalWithinBounds, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
+import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION, canonicalWithinBounds, carriesLinkDomain, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
 import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
@@ -272,6 +275,9 @@ export type BulkInvalidReason =
   | 'new_img'
   /** an HTML value links to a domain that is neither the store's, its field's, nor on the start list */
   | 'new_link_domain'
+  /** a value links to a domain that is neither the store's nor on the start list, and its field's
+   *  before-image is past the reading bounds: whether the field links there is not known */
+  | 'new_link_domain_unread'
   /** an HTML value holds a link whose scheme is not https, http or a checked mailto */
   | 'url_scheme'
   /** an HTML value holds a link with a control character, U+FFFD or a backslash */
@@ -315,24 +321,48 @@ function refusalDetailShape(value: unknown): BulkRefusalDetail | null {
 
 /** Why a field of a judged target kept its value although the verdict did not keep the target
  *  (`foundOverBefore`, bulk-judge.ts): the judge left it out, or a literal field's value was not
- *  found in the context, nowhere (`not_found`) or only in a text the check does not read. */
-export type UnwrittenReason = 'omitted' | 'not_found' | 'source_unread';
-const UNWRITTEN_REASONS: ReadonlySet<string> = new Set<UnwrittenReason>(['omitted', 'not_found', 'source_unread']);
+ *  found in the context, nowhere (`not_found`) or only in a text the check does not read.
+ *  `no_data`: the judge set no field and said what the data do not give (`missing`), the third
+ *  outcome of an `envelope2` verdict beside keep and after — every field of the rule keeps its
+ *  value, and the target is not written, as a deselected one is not. */
+export type UnwrittenReason = 'omitted' | 'not_found' | 'source_unread' | 'no_data';
+const UNWRITTEN_REASONS: ReadonlySet<string> = new Set<UnwrittenReason>(['omitted', 'not_found', 'source_unread', 'no_data']);
 
-/** A field a judged target left unwritten, with why ({@link UnwrittenReason}). */
+/** A field a judged target left unwritten, with why ({@link UnwrittenReason}). `missing`: only with
+ *  `no_data`, the judge's own line on what the data do not give — model text, kept as one line. */
 export interface BulkUnwrittenField {
   field: string;
   reason: UnwrittenReason;
+  missing?: string;
 }
 
+/** The judge's `missing` line as it is kept: one line (every control and line-separator character
+ *  a space, runs of space one), trimmed; null for a value that is not a string or leaves nothing.
+ *  Its length the judge's call schema bounds before it arrives here. */
+export function missingLineOf(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  // Zero-width and direction-override characters go first: the line checked for a secret is then
+  // the line that is kept and shown, not one a split key hides in.
+  const line = value.replace(/[\u200b-\u200d\ufeff\u202a-\u202e\u2066-\u2069]/gu, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ').replace(/\s+/gu, ' ').trim();
+  return line === '' ? null : line;
+}
 
-/** `value` as a {@link BulkUnwrittenField}, or null: a field name of at most 80 characters and a known reason. */
+/** `value` as a {@link BulkUnwrittenField}, or null: a field name of at most 80 characters and a
+ *  known reason; with `no_data` also its `missing` line, which no other reason carries. */
 function unwrittenShape(value: unknown): BulkUnwrittenField | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const { field, reason } = value as Record<string, unknown>;
+  const { field, reason, missing } = value as Record<string, unknown>;
   if (typeof field !== 'string' || field === '' || field.length > 80) return null;
   if (typeof reason !== 'string' || !UNWRITTEN_REASONS.has(reason)) return null;
-  return { field, reason: reason as UnwrittenReason };
+  if (reason !== 'no_data') return { field, reason: reason as UnwrittenReason };
+  const line = missingLineOf(missing);
+  return line === null ? null : { field, reason: 'no_data', missing: line };
+}
+
+/** Whether a target's unwritten fields are the third outcome: some, and every one `no_data`. */
+export function isNoData(unwritten: ReadonlyArray<BulkUnwrittenField>): boolean {
+  return unwritten.length > 0 && unwritten.every((u) => u.reason === 'no_data');
 }
 
 
@@ -468,8 +498,9 @@ export interface BulkRunStatus {
    *  rule's text is the owner's, shown by the owner's route, never in a status. */
   /** `sourceUnread`: the literal values the judge left unwritten because they stood only in a text
    *  the check does not read ({@link UnwrittenReason} `source_unread`), over the targets whose
-   *  verdict stands. */
-  judge: { tier: ModelTier; unjudged: number; judged: number; sourceUnread: number } | null;
+   *  verdict stands. `noData`: the targets the judge gave no new value because the data did not
+   *  give it ({@link UnwrittenReason} `no_data`), over the same targets. */
+  judge: { tier: ModelTier; unjudged: number; judged: number; sourceUnread: number; noData: number } | null;
   /** The link domains the owner allowed at the start of a judged run, besides the store's own
    *  (PRD shopify-preset §20.2 item 5, S20-4); null where none were given. */
   startDomains: string[] | null;
@@ -1228,7 +1259,7 @@ export interface PreviewTarget {
   unsourcedHash?: string | undefined;
   /** More than {@link UNSOURCED_CLAIMS_MAX} claims: no list, and no acknowledgement takes. */
   unsourcedOver?: true | undefined;
-  /** A target refused for `new_link_domain` (1010): the domain the refused link points to, as the
+  /** A target refused for `new_link_domain` or `new_link_domain_unread` (1010): the domain the refused link points to, as the
    *  check read it (ASCII, lower case, Punycode). Absent on a row recorded before it was kept. */
   linkDomain?: string | undefined;
   /** A target refused for `verdict_invalid`: which field of the rule broke which rule, and
@@ -1281,6 +1312,25 @@ export interface PreviewTarget {
    *  (`unknown_sends > 0`), so the change may have arrived. A refusal takes its send back; a
    *  redirect, a server error or no answer does not. */
   sendUnclear?: boolean | undefined;
+}
+
+/**
+ * What a chat opened on one target of a run reads of it (`chat-context.ts`, kind `bulk-target`): a
+ * third surface beside the counters the model sees and the owner's preview, opened only by the owner
+ * from the run's page: the target's title or key, the fields it concerns, why it is offered,
+ * and the judge's own line on what the data do not give. The target's title (the before value where the rule writes `title`) goes along on purpose: owner-only, on click, in the untrusted frame.
+ */
+export interface BulkChatTarget {
+  seq: number;
+  /** The title the preview shows, else the target's key. Store text: the chat frames it as untrusted. */
+  name: string;
+  why: 'no_data' | 'deselected' | 'unsourced';
+  /** The fields it concerns, by the rule's names. */
+  fields: string[];
+  /** With `no_data`: the judge's line on what the data do not give (model text, one line); else null. */
+  missing: string | null;
+  /** With `unsourced`: how many claims without a source; else 0. */
+  claims: number;
 }
 
 interface RunRow {
@@ -2717,17 +2767,43 @@ export class BulkLedger {
   }
 
   /**
+   * One target of a run as a chat opened on it may read it ({@link BulkChatTarget}), by its number
+   * in the run: only in a run that waits for its approval (an apply run, previewed), as the run's page
+   * offers it, and only a target the run has not written and did not refuse, whose verdict found the
+   * data not enough for at least one field, that the owner took out, or that states claims without a source. Null for any
+   * other target, a target the run does not have, any other run, and an emptied one.
+   */
+  chatTargetOf(runId: string, seq: number): BulkChatTarget | null {
+    const run = this.runRow(runId);
+    if (run === undefined || run.phase !== 'previewed' || run.kind !== 'apply') return null;
+    const t = this.getPreview(runId, { seq, limit: 1 })[0];
+    if (t === undefined || t.seq !== seq || t.change === 'invalid' || t.written) return null;
+    const name = t.title !== undefined && t.title !== '' ? t.title : t.key;
+    const unwritten = t.unwritten ?? [];
+    const noData = unwritten.filter((u) => u.reason === 'no_data');
+    if (noData.length > 0) {
+      const lines = [...new Set(noData.map((u) => u.missing).filter((m): m is string => typeof m === 'string' && m !== ''))];
+      return { seq, name, why: 'no_data', fields: noData.map((u) => u.field), missing: lines.length > 0 ? lines.join(' / ') : null, claims: 0 };
+    }
+    const diffFields = t.diff.kind === 'fields' ? t.diff.fields.map((f) => f.field) : [];
+    if (t.deselected) return { seq, name, why: 'deselected', fields: unwritten.length > 0 ? unwritten.map((u) => u.field) : diffFields, missing: null, claims: 0 };
+    const claims = t.unsourcedCount ?? 0;
+    if (claims > 0) return { seq, name, why: 'unsourced', fields: [...new Set((t.unsourced ?? []).map((u) => u.field))], missing: null, claims };
+    return null;
+  }
+
+  /**
    * The owner's view of a run: per target the before-image, the planned after-state and
    * their diff, in plan order; with `changed`, only the targets the plan changes (every one
    * but `unchanged`) and the unchanged ones a field was left unwritten on for a reason of its own
    * ({@link PreviewTarget.unwritten}: the page shows them, as it shows a change), the written ones first, then the ones with an error from the run (not a
    * reason the plan left a target out for, except a read that failed), so a page can name what a
    * run wrote and what failed in it without loading what it left alone or the plan before it.
-   * Its one caller is the human-facing route
-   * `GET /api/bulk/runs/:id/targets`. NEVER wire this to a model-facing tool (see the
-   * module comment).
+   * Its caller is the human-facing route
+   * `GET /api/bulk/runs/:id/targets`; {@link chatTargetOf} reads one row through it for a chat the owner
+   * opens on it. NEVER wire this to a model-facing tool (see the module comment).
    */
-  getPreview(runId: string, opts: { offset?: number | undefined; limit?: number | undefined; changed?: boolean | undefined } = {}): PreviewTarget[] {
+  getPreview(runId: string, opts: { offset?: number | undefined; limit?: number | undefined; changed?: boolean | undefined; seq?: number | undefined } = {}): PreviewTarget[] {
     // An emptied run has no target left to show: its route refuses before it asks.
     if (this.isPurged(runId)) return [];
     const rows = this.engineDb.getDb().prepare(
@@ -2739,8 +2815,8 @@ export class BulkLedger {
          undone_at IS NOT NULL AS undone, applied_at IS NOT NULL AS applied, unknown_sends > 0 AS send_unclear,
          shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, target_handle, refusal_detail, source_numbers,
          unwritten_fields
-       FROM bulk_targets WHERE run_id = ?${opts.changed === true ? " AND (change != 'unchanged' OR unwritten_fields IS NOT NULL) ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
-    ).all(runId, Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
+       FROM bulk_targets WHERE run_id = ?${opts.seq !== undefined ? ' AND seq = ?' : ''}${opts.changed === true ? " AND (change != 'unchanged' OR unwritten_fields IS NOT NULL) ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
+    ).all(runId, ...(opts.seq !== undefined ? [opts.seq] : []), Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
       seq: number; target_key: string; change: BulkChange; undo: UndoKind | null;
       before: string | null; after_planned: string | null; error: string | null; judged_at: string | null;
       deselected_at: string | null; written: number; undone: number; applied: number; send_unclear: number; shop_added_markup: number; host_rewrote: number;
@@ -2846,7 +2922,7 @@ export class BulkLedger {
         ...(r.host_rewrote === 1 ? { hostRewrote: true as const } : {}),
         ...(r.error === 'secret_in_context' && r.context_secret_field !== null && contextNames[r.context_secret_field] !== undefined
           ? { contextField: contextNames[r.context_secret_field]! } : {}),
-        ...(r.error === 'new_link_domain' && r.link_domain !== null ? { linkDomain: this.engineDb.dec(r.link_domain) } : {}),
+        ...(r.error !== null && carriesLinkDomain(r.error as BulkInvalidReason) && r.link_domain !== null ? { linkDomain: this.engineDb.dec(r.link_domain) } : {}),
         ...(title !== null ? { title } : {}),
         // The handle only beside a title another target shares: what tells the two apart, nothing more.
         ...(titleShared ? { titleShared: true as const, ...(r.target_handle !== null ? { handle: this.engineDb.dec(r.target_handle) } : {}) } : {}),
@@ -3296,8 +3372,18 @@ export class BulkLedger {
           'SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL',
         ).get(row.id) as { n: number }).n,
         sourceUnread: this.sourceUnreadOf(row.id),
+        noData: this.noDataOf(row.id),
       },
     };
+  }
+
+  /** The targets of a judged run the judge gave no new value because the data did not give it
+   *  (`no_data`), over the targets whose verdict stands; a refused one is counted as refused. */
+  private noDataOf(runId: string): number {
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT unwritten_fields FROM bulk_targets WHERE run_id = ? AND unwritten_fields IS NOT NULL AND change IN ('update', 'unchanged')`,
+    ).all(runId) as { unwritten_fields: string }[];
+    return rows.filter((r) => isNoData(this.unwrittenOf(r.unwritten_fields))).length;
   }
 
   /** The literal values a judged run left unwritten for `source_unread`, over the targets whose
@@ -5454,7 +5540,7 @@ export class BulkLedger {
    */
   recordRead(
     runId: string, seq: number,
-    /** `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
+    /** `linkDomain`: with `new_link_domain` or `new_link_domain_unread`, the domain the refused link points to (1010). */
     read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
     /** The connection the before-image was read under; recorded with the image, never without it. */
     via: AttachedConnection | null = null,
@@ -5664,10 +5750,10 @@ export class BulkLedger {
     }
   }
 
-  /** The `link_domain` cell of a refused target: the domain, encrypted, only with `new_link_domain`
-   *  (sec-core 1010: another reason's detail is the model's raw value and stays out). */
+  /** The `link_domain` cell of a refused target: the domain, encrypted, only with a reason of a
+   *  refused link ({@link carriesLinkDomain}; another reason's detail is the model's raw value and stays out). */
   private linkDomainCell(reason: BulkInvalidReason, domain: string | undefined): string | null {
-    return reason === 'new_link_domain' && domain !== undefined && domain !== '' ? this.engineDb.enc(domain) : null;
+    return carriesLinkDomain(reason) && domain !== undefined && domain !== '' ? this.engineDb.enc(domain) : null;
   }
 
   private startDomainsOfRow(row: Pick<RunRow, 'start_domains'>): string[] | null {
@@ -5950,8 +6036,8 @@ export class BulkLedger {
   recordJudgement(
     runId: string, seq: number, token: string,
     /** `contextField`: with `secret_in_context`, the index in the rule's `context` of the field that held it.
-     *  `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
-    verdict: { after: unknown; unwritten?: ReadonlyArray<{ field: string; reason: UnwrittenReason }> | undefined } | { invalid: BulkInvalidReason; refused?: Record<string, unknown> | undefined; contextField?: number | undefined; linkDomain?: string | undefined; refusal?: BulkRefusalDetail | undefined },
+     *  `linkDomain`: with `new_link_domain` or `new_link_domain_unread`, the domain the refused link points to (1010). */
+    verdict: { after: unknown; unwritten?: ReadonlyArray<BulkUnwrittenField> | undefined } | { invalid: BulkInvalidReason; refused?: Record<string, unknown> | undefined; contextField?: number | undefined; linkDomain?: string | undefined; refusal?: BulkRefusalDetail | undefined },
     now: number = Date.now(),
   ): boolean {
     const db = this.engineDb.getDb();

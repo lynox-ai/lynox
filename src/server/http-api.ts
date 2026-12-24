@@ -8,6 +8,7 @@
 
 import { recipientConfirmDigest, recipientsConfirmable } from '../core/recipient-confirm.js';
 import { errorText, errorTextReduced, isErrorTextReducedForProcess, processErrorText } from '../core/error-egress.js';
+import { normalizeHostName } from '../core/send-target.js';
 import { liveIn } from '../core/mandate-ends.js';
 import { jsonFault } from '../core/json-fault.js';
 import { mayAnswerReview } from '../core/changeset.js';
@@ -39,7 +40,7 @@ import { accountFromIdToken, accountFromStoreOrigin, accountTrailNote } from '..
 import { connectNoteFor, noteButton, noteLang, noteText, noteTitle, type ConnectNote, type NoteLang } from './connect-note.js';
 import type { StorePass } from '../core/store-pass.js';
 import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
-import { accessTokenKey, isFileWait, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
+import { accessTokenKey, isFileWait, endpointFromMandate, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, profileReadHost, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowHostsTag, workflowStampExpect, workflowStampExpected, workflowStampHostsShown, stampExpect, type PipelineReader, stampListState, stampProfiles, stampHostsFor, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
@@ -81,6 +82,7 @@ import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } fr
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
+import { KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
 import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
@@ -2836,6 +2838,8 @@ export class LynoxHTTPApi {
     } catch { /* best-effort — the caller's teardown continues regardless */ }
   }
   private readonly rateCounts = new Map<string, { count: number; resetAt: number }>();
+  /** The owner's typed-term checks on keyword cards, with their limits (`keyword-card-typed.ts`). */
+  private typedTerms = new TypedTermsCheck(() => this.rateNow());
   /**
    * The clock the rate windows run on. Monotonic: a step of the wall clock neither opens a
    * window early nor stretches one, so a window is always a minute of elapsed time.
@@ -6252,7 +6256,8 @@ export class LynoxHTTPApi {
       // entry passes the same shape and the server owns how each kind renders.
       // Best-effort: an unknown/foreign id yields no preamble and the chat still
       // runs — except an approval entry, whose chat is told its draft is not
-      // available (APPROVAL_DRAFT_UNAVAILABLE). Single-tenant container ⇒ the id is always the tenant's own; an
+      // available (APPROVAL_DRAFT_UNAVAILABLE), and a bulk target, whose chat is told it could
+      // not be loaded (BULK_TARGET_UNAVAILABLE). Single-tenant container ⇒ the id is always the tenant's own; an
       // approval entry is the one kind also read by whose grant filed it.
       let contextPreamble = '';
       const rawCtx = b?.['context'];
@@ -6270,6 +6275,13 @@ export class LynoxHTTPApi {
           // The "💬 N im Chat" bulk affordance — carries the selected item ids.
           const ids = c['ids'].filter((x): x is string => typeof x === 'string' && x.length > 0);
           if (ids.length > 0) ref = { kind: 'mail-batch', ids };
+        } else if (
+          ctxKind === 'bulk-target' && typeof c['runId'] === 'string' && c['runId'].length > 0 && c['runId'].length <= 200
+          && typeof c['seq'] === 'number' && Number.isSafeInteger(c['seq']) && c['seq'] >= 0
+        ) {
+          // "Im Chat besprechen" on a bulk run's page: one target the run has not written and did not refuse. Only the
+          // reference travels; the server reads the target and frames it (`chat-context.ts`).
+          ref = { kind: 'bulk-target', runId: c['runId'], seq: c['seq'] };
         }
         if (ref) {
           // The session id is the chat's thread id: a run from a contained chat contains it.
@@ -6286,6 +6298,8 @@ export class LynoxHTTPApi {
             // An approval entry loads for the owner, or for a mandate only when its own grant
             // filed it. A run only where the reader may read its chats (`runUnreadableFor`).
             ref.kind === 'approval' ? approvalChatReaderOf(engine.getApprovalStore(), this._principalOf(req), engine.getMailContext()) : null,
+            // A bulk target loads for the owner only, and only what `chatTargetOf` hands out.
+            ref.kind === 'bulk-target' ? engine.getBulkLedger() : null,
           );
           // Close the loaded-context block with an explicit boundary sentinel
           // before the user's own text (closeLoadedContext, the single source of
@@ -8441,6 +8455,37 @@ export class LynoxHTTPApi {
       // The route is owner only (`ownerOnly` below), so the owner's view.
       jsonResponse(res, 200, { card: keywordCardView(out.card, true) });
     }, ownerOnly('approve a keyword list')));
+
+    // The owner types search terms into a proposed keyword card. They are checked against the
+    // store's catalog by the read the proposal makes, for the card's one connection in the card's
+    // chat (`keyword-card-typed.ts`); found terms join the card in their catalog form, the rest is
+    // listed as not in the catalog read. Owner only: no mandate and no model tool reaches it.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/threads/:id/keyword-cards/:cardId/typed', async (req, res, params, body) => {
+      const stop = new AbortController();
+      const onClose = (): void => { if (!res.writableEnded) stop.abort(); };
+      res.once('close', onClose);
+      let out: TypedTermsOutcome;
+      try {
+        out = await this.typedTerms.run(
+          { cards: engine.getKeywordCardStore(), toolContext: engine.getToolContext(), secretStore: engine.getSecretStore() ?? undefined },
+          { threadId: params['id']!, cardId: params['cardId']!, body, principal: this._principalOf(req), signal: stop.signal },
+        );
+      } finally {
+        res.off('close', onClose);
+      }
+      if (!out.ok) {
+        const [status, message] = KEYWORD_TYPED_REFUSALS[out.refusal];
+        errorResponse(res, status, out.problem === undefined ? message : TYPED_TERMS_PROBLEM_TEXT[out.problem], out.refusal);
+        return;
+      }
+      // The route is owner only (`ownerOnly` below), so the owner's view.
+      jsonResponse(res, 200, {
+        card: keywordCardView(out.card, true),
+        typed: { found: out.match.accepted.map((t) => ({ input: t.input, term: t.catalogForm })), notInCatalog: out.match.notInCatalog },
+        // What this check added to the card: new catalog forms, and new terms on the not-in-catalog list.
+        added: out.added,
+      });
+    }, ownerOnly('add terms to a keyword list')));
 
     // The owner's location and language for keyword searches, as the keyword card shows them and a
     // decision binds them. Owner only like the decision; a mandate reads them in the config.
@@ -16842,6 +16887,67 @@ export class LynoxHTTPApi {
       if (!profile) { errorResponse(res, 404, 'Profile not found'); return; }
       jsonResponse(res, 200, { profile: profileForReader(profile, this._principalOf(req)) });
     }, READS));
+
+    // The owner releases a saved connection for every run: reads from its host then count as the
+    // owner's choice after outside content too, in a scheduled run as in any chat. It sets the
+    // stamp a save in the owner's clean batch sets (`owner_clean_host`, read by
+    // `ApiStore.readKnownHosts`), nothing else. Only in the owner's browser session, as a
+    // schedule is confirmed: a token, the owner's included, could be used by a run that has just
+    // read outside content. A write with the session cookie from another site never reaches this
+    // handler (`_refusedAsAmbientCrossSite`). Never for a profile a mandate wrote or whose token
+    // endpoint a mandate chose: `readKnownHosts` counts no stamp on such a profile.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/api-profiles/:id/release', async (req, res, params, body) => {
+      if (this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
+        errorResponse(res, 403, 'Reading without asking is allowed only in the owner\'s browser session, not with a token.', 'session_only');
+        return;
+      }
+      const store = engine.getApiStore();
+      if (!requireService(res, store, 'API store')) return;
+      const engineLess = store.engineLessRefusal('save', 'client');
+      if (engineLess !== null) { errorResponse(res, 409, engineLess, 'engine_less'); return; }
+      const profile = store.get(params['id']!);
+      if (!profile) { errorResponse(res, 404, 'Profile not found'); return; }
+      if (endpointFromMandate(profile)) {
+        errorResponse(res, 403, 'Reading without asking is not allowed for a connection a member set up.', 'mandate_profile');
+        return;
+      }
+      const host = profileReadHost(profile);
+      if (host === null) { errorResponse(res, 400, 'This connection has no address lynox reads from.', 'no_read_host'); return; }
+      // `expect`: the host the page showed, required. The owner releases the address they saw,
+      // never one the profile was changed to after the page was loaded.
+      const expected = body !== null && typeof body === 'object' && typeof (body as { expect?: unknown }).expect === 'string'
+        ? (body as { expect: string }).expect : undefined;
+      if (expected === undefined) { errorResponse(res, 400, '"expect" is required: the address shown for this connection.', 'expect_required'); return; }
+      // In the form a read's target carries (`normalizeHostTarget`), as the page reads it from the
+      // address (`URL.hostname`): an IPv6 literal in brackets, lower case; any other host as a name.
+      const trimmed = expected.trim();
+      const expectedHost = trimmed.startsWith('[') ? trimmed.toLowerCase() : normalizeHostName(trimmed);
+      if (expectedHost !== host) { errorResponse(res, 409, 'This connection now reads from a different address. Nothing was changed. Reload the page and check it again.', 'host_changed'); return; }
+      if (profile.owner_clean_host !== host) {
+        // The instance trail records no other change the owner makes to a connection; this one
+        // decides what scheduled runs read, so it is recorded, with the address released, before
+        // anything changes. Without a trail nothing is released.
+        const log = engine.getAuditLog();
+        const target = `${profile.id} ${host}`;
+        const correlationId = newCorrelationId();
+        try {
+          if (log === null) throw new Error('no audit log');
+          log.record({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target, phase: 'attempt', correlationId });
+        } catch (err: unknown) {
+          process.stderr.write(`[lynox] the release of a connection for all runs could not be recorded, so it was refused: ${processErrorText(err)}\n`);
+          errorResponse(res, 503, 'Not allowed: the change could not be recorded. Nothing was changed.', 'trail_unavailable');
+          return;
+        }
+        const saved = store.save({ ...profile, owner_clean_host: host }, undefined, { actor: OWNER_PRINCIPAL });
+        try {
+          log.record({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target, phase: saved.ok ? 'done' : 'failed', correlationId });
+        } catch (err: unknown) {
+          process.stderr.write(`[lynox] the outcome of a release of a connection for all runs could not be recorded: ${processErrorText(err)}\n`);
+        }
+        if (!saved.ok) { errorResponse(res, 409, saved.reason, 'save_refused'); return; }
+      }
+      jsonResponse(res, 200, { released: host });
+    }, ownerOnly('allow reading from a connection without asking')));
 
     // The connection form of a profile on a built-in provider: the one place the owner enters the
     // provider app's client id and secret. Both live under the names the preset's id derives

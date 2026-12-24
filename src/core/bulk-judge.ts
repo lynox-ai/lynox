@@ -29,7 +29,7 @@ import {
 import { getPricing } from './pricing.js';
 import { isScalar, refuseExternalAfter } from './bulk-external.js';
 import { isWordPressShapedKey, outboundEffectField } from './outbound-write.js';
-import { checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
+import { carriesLinkDomain, checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
 import { isTranslationKey, translatedBodyRefusal, translationRefusal, type TranslationRefusal } from './bulk-translation-checks.js';
 import { shopifyTranslationKeyOf } from './shopify-translation-shape.js';
@@ -37,10 +37,10 @@ import { checkSeoAfter } from './seo-text.js';
 import { hiddenCharIndexes } from './hidden-chars.js';
 import { parseHtmlFragment, walkHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_MAX_TARGET_BYTES, mapToColumns, type dataStoreColumns } from './bulk-plan.js';
-import { isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgeModelView, judgedTargets, judgesTranslationOfListForm, type JudgeModelView, type JudgeRule } from './bulk-judge-rule.js';
+import { JUDGE_MISSING_MAX, isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgeModelView, judgedTargets, judgesTranslationOfListForm, type JudgeModelView, type JudgeRule } from './bulk-judge-rule.js';
 import { CONTEXT_CUT, literalMissReason, standsInContext } from './bulk-literal.js';
 import {
-  BULK_HALT_REASONS, canonicalJson, externalHostOf,
+  BULK_HALT_REASONS, canonicalJson, externalHostOf, missingLineOf,
   type BulkHaltReason, type BulkInvalidReason, type BulkJudgeRun, type BulkLedger, type BulkRefusalDetail, type UnwrittenReason,
 } from './bulk-ledger.js';
 import type { BulkPreviewOutcome } from './bulk-preview.js';
@@ -361,11 +361,21 @@ export const JUDGE_ENVELOPE_TEXT =
   'If the record\'s fields need no change under the rule, answer keep: true and leave after out. ' +
   'Otherwise answer keep: false and give every field in after.';
 
+/** The third outcome of an `envelope2` verdict: where the data do not give what the rule
+ *  needs, the judge says so in `missing` instead of keeping silently. Measured before it was added
+ *  (measurement A, Anthropic and Fireworks, 10 thin and 10 normal targets each): on thin data
+ *  both models answered it on 10 of 10 and invented nothing, on normal data the verdicts stayed as
+ *  without it. */
+export const JUDGE_MISSING_TEXT_SENTENCE =
+  `If the record and its context do not give what the rule needs to set a field, do not guess: answer keep: false, leave after out and give missing: one short line of at most ${String(JUDGE_MISSING_MAX)} characters, in the language of the rule, that says what the data do not give.`;
+
 /** What the model is told about the envelope of the second version (`envelope2`): a field it does
- *  not decide stays out of `after` and is not written. */
+ *  not decide stays out of `after` and is not written, and where the data give no field it says
+ *  what is missing ({@link JUDGE_MISSING_TEXT_SENTENCE}). */
 export const JUDGE_ENVELOPE2_TEXT =
   'If the record\'s fields need no change under the rule, answer keep: true and leave after out. ' +
-  'Otherwise answer keep: false and give in after each field you set. Leave a field out of after when the rule and the data do not give you its value: a field left out keeps its value.';
+  'Otherwise answer keep: false and give in after each field you set. Leave a field out of after when the rule and the data do not give you its value: a field left out keeps its value. ' +
+  JUDGE_MISSING_TEXT_SENTENCE;
 
 /** What the model is told about the literal fields of a rule that has them. An instruction, and a
  *  bound too: a value that does not stand in the context is not written (`bulk-literal.ts`). */
@@ -844,9 +854,9 @@ const TRANSLATION_REASON: Readonly<Record<TranslationRefusal, BulkInvalidReason>
   empty_source: 'translation_no_source',
 });
 
-/** A refusal of {@link verdictTextRefusalOf}: the reason, and with `new_link_domain` the domain the
- *  new link points to, so the owner is told which one (1010). The domain is the link's host as the
- *  check read it, in ASCII. */
+/** A refusal of {@link verdictTextRefusalOf}: the reason, and with `new_link_domain` or
+ *  `new_link_domain_unread` the domain the new link points to, so the owner is told which one
+ *  (1010). The domain is the link's host as the check read it, in ASCII. */
 export interface VerdictTextRefusal {
   reason: BulkInvalidReason;
   linkDomain?: string | undefined;
@@ -927,7 +937,7 @@ export function verdictTextRefusalOf(
       });
       if (!checked.ok && checked.reason === 'shortcode_changed') shortcode = { reason: checked.reason };
       else if (!checked.ok) {
-        return checked.reason === 'new_link_domain'
+        return carriesLinkDomain(checked.reason)
           ? { reason: checked.reason, linkDomain: checked.detail, linkDomainWritten: writtenDomain(checked.hostWritten, checked.detail) }
           : { reason: checked.reason };
       }
@@ -941,7 +951,7 @@ export function verdictTextRefusalOf(
     if (run.runsShortcodes && run.storeHost !== null) {
       const links = checkPlainTextShortcodeLinks({ before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains });
       if (!links.ok) {
-        return links.reason === 'new_link_domain'
+        return carriesLinkDomain(links.reason)
           ? { reason: links.reason, linkDomain: links.detail, linkDomainWritten: writtenDomain(links.hostWritten, links.detail) }
           : { reason: links.reason };
       }
@@ -1200,6 +1210,18 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
           return;
         }
         const changed = verdict['after'];
+        // The third outcome: no field set and a line on what the data do not give. Every
+        // field keeps its value and the target is not written; the line is the judge's text, so it
+        // is held to what a value is held to before the owner sees it.
+        const missing = run.rule.verdict === 'envelope2' ? missingLineOf(verdict['missing']) : null;
+        if (missing !== null && (changed === undefined || (typeof changed === 'object' && changed !== null && !Array.isArray(changed) && Object.keys(changed).length === 0))) {
+          if (deps.scanSecret(missing) !== null || deps.maskVault(missing) !== missing) {
+            record({ invalid: 'secret_in_after' });
+            return;
+          }
+          record({ after: beforeRow, unwritten: Object.keys(run.rule.schema.properties).map((field) => ({ field, reason: 'no_data' as const, missing })) });
+          return;
+        }
         if (typeof changed !== 'object' || changed === null || Array.isArray(changed)) {
           record({ invalid: 'verdict_without_after' });
           return;

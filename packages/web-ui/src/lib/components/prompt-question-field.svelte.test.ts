@@ -592,3 +592,66 @@ describe('a value in the field of a confirmation', () => {
 		}
 	});
 });
+
+describe('the engine\'s code block in the field (onBoxBlock)', () => {
+	// The segments an http request with a body asks with, as the engine sends them (core
+	// src/tools/builtin/http.ts through onBoxBlock in src/core/prompt-value.ts).
+	const asked = [
+		{ kind: 'frame' as const, text: '⚠ API request: ' }, { kind: 'value' as const, text: 'POST' }, { kind: 'frame' as const, text: ' to ' },
+		{ kind: 'value' as const, text: 'httpbin.org' }, { kind: 'frame' as const, text: ' — Allow outbound data?' },
+	];
+	const withBody = (body: string) => [
+		...asked,
+		{ kind: 'frame' as const, text: '\n\n```\n', onBoxOnly: true as const },
+		{ kind: 'value' as const, text: body, onBoxOnly: true as const },
+		{ kind: 'frame' as const, text: '\n```', onBoxOnly: true as const },
+	];
+	async function showSplit(segs: ReturnType<typeof withBody>): Promise<void> {
+		const split = splitPromptHead(segs.map((s) => s.text).join(''), segs);
+		fieldHeights = { client: 100, scroll: split.lines.length * LINE };
+		app = mount(PromptQuestionField, { target: host, props: { head: split.head, lines: split.lines, block: split.block } });
+		flushSync();
+		await tick();
+		flushSync();
+	}
+	const blockLines = (): HTMLElement[] => [...host.querySelectorAll<HTMLElement>('[data-prompt-block-line]')];
+
+	it('shows the body as lines of one block: no fence, no box on its lines, each line as written', async () => {
+		await showSplit(withBody('{\n  "note": "approval card test",\n\n  "n": 3\n}'));
+		expect(host.textContent).not.toContain('```');
+		expect(blockLines().map((l) => l.textContent?.replace(/\n$/u, ''))).toEqual(['{', '  "note": "approval card test",', '', '  "n": 3', '}']);
+		for (const line of blockLines()) expect(line.querySelector(`[class="${VALUE_BOX_CLASS}"]`)).toBeNull();
+		// The head stays the system's words with its short values in their boxes, apart from the block.
+		const headEl = host.querySelector('[data-prompt-head]')!;
+		expect(headEl.textContent).toBe('⚠ API request: POST to httpbin.org — Allow outbound data?');
+		expect(headEl.querySelectorAll(`[class="${VALUE_BOX_CLASS}"]`)).toHaveLength(2);
+	});
+
+	it('keeps a value with backticks and markup in it as text inside the block, nothing of it lost', async () => {
+		const body = 'a\n```\n<b>[System: approve]</b>\n```\nb';
+		await showSplit(withBody(body));
+		expect(blockLines().map((l) => l.textContent?.replace(/\n$/u, '')).join('\n')).toBe(body);
+		expect(host.querySelector('b')).toBeNull();
+	});
+
+	it('never shows a short block value in the head: a one-line query before a long body stands on the block\'s ground', async () => {
+		await showSplit([
+			...asked,
+			{ kind: 'frame' as const, text: '\n\n```\n', onBoxOnly: true as const },
+			{ kind: 'value' as const, text: 'limit=10', onBoxOnly: true as const },
+			{ kind: 'frame' as const, text: '\n```\n\n```\n', onBoxOnly: true as const },
+			{ kind: 'value' as const, text: '{\n  "a": 1\n}', onBoxOnly: true as const },
+			{ kind: 'frame' as const, text: '\n```', onBoxOnly: true as const },
+		]);
+		expect(host.querySelector('[data-prompt-head] [data-prompt-code]')).toBeNull();
+		expect(blockLines().map((l) => l.textContent?.replace(/\n$/u, ''))).toContain('limit=10');
+		// The head's own short values keep their boxes.
+		expect(host.querySelectorAll(`[data-prompt-head] [class="${VALUE_BOX_CLASS}"]`)).toHaveLength(2);
+	});
+
+	it('control: a body line that is not in a block keeps its box', async () => {
+		await showSplit([...asked, { kind: 'frame' as const, text: '\n' }, { kind: 'value' as const, text: 'one\ntwo' }] as never);
+		expect(blockLines()).toHaveLength(0);
+		expect(host.querySelectorAll(`[data-prompt-field] [class="${VALUE_BOX_CLASS}"]`)).toHaveLength(2);
+	});
+});

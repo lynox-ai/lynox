@@ -8,6 +8,7 @@ import {
   CHAT_CONTEXT_KINDS,
   CHAT_CONTEXT_KIND_SET,
   type ChatApprovalReader,
+  type ChatBulkReader,
   type ChatContextRef,
   type ChatInboxReader,
   type ChatThreadMessage,
@@ -156,12 +157,22 @@ function refFor(kind: ChatContextRef['kind']): ChatContextRef {
     case 'mail-batch': return { kind: 'mail-batch', ids: ['tainted-1', 'tainted-2'] };
     case 'approval': return { kind: 'approval', id: approvalId };
     case 'contained-origin': return { kind: 'contained-origin', id: 'tainted-1' };
+    case 'bulk-target': return { kind: 'bulk-target', runId: 'bulk-run-1', seq: 3 };
     default:
       // A new ChatContextRef kind reached the sweep with no ref to drive it.
       // Add one here — that is the whole point of the compile weld upstream.
       throw new Error(`chat-context sweep: no sample ref for kind "${String(kind)}"`);
   }
 }
+
+/** A bulk target taken to chat, its store text and the judge's line each a canary: the target's
+ *  name is the store's (the mail subject's canary), the line on what is missing the judge's
+ *  (the body's). Both are outside text the block must hold. */
+const bulkReader: ChatBulkReader = {
+  chatTargetOf: (runId, seq) => (runId === 'bulk-run-1' && seq === 3
+    ? { seq, name: CANARY.subject, why: 'no_data', fields: ['title'], missing: CANARY.bodyMd, claims: 0 }
+    : null),
+};
 
 /** Built in full rather than cast: an `as PlannedPipeline` on a partial literal
  *  hides exactly the field a future required member would need, which is the
@@ -262,7 +273,7 @@ describe('chat-context untrusted-data sweep', () => {
       const seen: Record<string, string[]> = {};
       const blocks: Record<string, number> = {};
       for (const kind of CHAT_CONTEXT_KINDS) {
-        const out = resolveChatContext(history, refFor(kind), reader, undefined, approvals);
+        const out = resolveChatContext(history, refFor(kind), reader, undefined, approvals, bulkReader);
         // ⚠ NOT `if (out === null) continue`. That silently excused a kind from
         // the sweep, and it was excusing one: `run` resolved to null because the
         // fixture never inserted a run, so 2 of 4 kinds were driven while the
@@ -307,13 +318,15 @@ describe('chat-context untrusted-data sweep', () => {
         // A draft carries what its run put in it, whatever the inbox reader holds: the
         // Message-ID it answers is not in the preamble.
         approval: [...MAIL_FIELDS, 'bodyMd'],
+        // The target's name and the judge's line, both inside its one block.
+        'bulk-target': ['subject', 'bodyMd'],
       });
 
       // ...and the BLOCK COUNT, because the field-name set above cannot see item
       // loss: a batch that renders only its first of two items produces an
       // identical `seen` and would pass. Two ids in, two wrappers out.
       // A draft is two blocks: its header fields, and its message on its own.
-      expect(blocks).toEqual({ workflow: 0, run: 0, mail: 1, 'mail-batch': 2, approval: 2, 'contained-origin': 0 });
+      expect(blocks).toEqual({ workflow: 0, run: 0, mail: 1, 'mail-batch': 2, approval: 2, 'contained-origin': 0, 'bulk-target': 1 });
     });
   }
 
@@ -449,7 +462,7 @@ describe('chat-context untrusted-data sweep', () => {
     // Non-empty and complete: an `Object.keys` over the wrong object would be
     // silently empty and make every sweep above vacuous. The membership itself is
     // guaranteed by the compile weld, which the previous test pins.
-    expect([...CHAT_CONTEXT_KINDS].sort()).toEqual(['approval', 'contained-origin', 'mail', 'mail-batch', 'run', 'workflow']);
+    expect([...CHAT_CONTEXT_KINDS].sort()).toEqual(['approval', 'bulk-target', 'contained-origin', 'mail', 'mail-batch', 'run', 'workflow']);
   });
 
   it('a new mail\'s draft keeps every value it carries inside a wrapper, the follow-up reason included', () => {

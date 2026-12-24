@@ -95,6 +95,10 @@ export interface ChatMessage {
 	/** The context this turn was opened with (an approval's "change in chat", a run's "fix"): a
 	 *  send of it again carries it too. Client-only: a chat loaded from the server carries none. */
 	context?: RunOptions['context'];
+	/** The name of the bulk target this turn was opened on, for the line over it (U-843). Client-only
+	 *  and on screen only: never sent, not saved on the device (`writePersistedRoot`) and not in the
+	 *  JSON export. */
+	reference?: string;
 	/** Set on the answer of the run that made this chat read-only; the line under it says so.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	containedNotice?: boolean;
@@ -221,6 +225,9 @@ export interface PipelineInfo {
 export interface PromptSegment {
 	kind: 'frame' | 'value';
 	text: string;
+	/** Shown on the instance only: a block the engine set in a code fence (`onBoxBlock`). The card
+	 *  shows it as one code block, the fence itself unseen (`splitPromptHead`). */
+	onBoxOnly?: true;
 }
 
 /**
@@ -238,7 +245,7 @@ function parsePromptSegments(raw: unknown): PromptSegment[] | undefined {
 		const kind = (item as Record<string, unknown>)['kind'];
 		const text = (item as Record<string, unknown>)['text'];
 		if ((kind !== 'frame' && kind !== 'value') || typeof text !== 'string') return undefined;
-		out.push({ kind, text });
+		out.push((item as Record<string, unknown>)['onBoxOnly'] === true ? { kind, text, onBoxOnly: true } : { kind, text });
 	}
 	return out;
 }
@@ -403,7 +410,11 @@ function loadPersistedQueue(threadId: string): QueuedMessage[] {
 
 function writePersistedRoot(root: PersistedChat): void {
 	if (typeof localStorage === 'undefined') return;
-	try { localStorage.setItem('lynox-chat', JSON.stringify(root)); }
+	try {
+		// A bulk target's name stays on screen: it is store text, and the server keeps the thread.
+		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map((m) => (m !== null && typeof m === 'object' ? (({ reference: _shown, ...rest }) => rest)(m) : m)) : list]));
+		localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads }));
+	}
 	catch { /* quota exceeded */ }
 }
 
@@ -1141,11 +1152,16 @@ export interface RunOptions {
 	 * a fresh chat referencing the object(s) being worked on. The server resolves
 	 * the ref into a context preamble it prepends to this first message, so the
 	 * agent has the object(s) loaded without the user pasting them. Kind
-	 * 'approval' is a queued mail the owner moved to chat to change it.
+	 * 'approval' is a queued mail the owner moved to chat to change it; kind 'bulk-target' is one
+	 * target of a bulk run — a target without enough data, one the owner took out, or one with claims without a source — taken to chat from the run's page.
 	 */
 	context?:
 		| { kind: 'workflow' | 'run' | 'mail' | 'approval'; id: string }
-		| { kind: 'mail-batch'; ids: string[] };
+		| { kind: 'mail-batch'; ids: string[] }
+		| { kind: 'bulk-target'; runId: string; seq: number };
+	/** The name of the bulk target the chat is opened on, shown over the message (U-843). Client-only,
+	 *  never sent: the server loads the target itself. */
+	reference?: string;
 	/** The text is what the user typed or dictated in the composer. Client-only, never sent:
 	 *  it marks the message `typed` (see `ChatMessage.typed`). */
 	typed?: boolean;
@@ -1193,7 +1209,7 @@ export async function sendMessage(task: string, displayText?: string | FileAttac
 		const fileNames = files?.map((f) => f.name).join(', ');
 		const id = newQueueId();
 		const turnKey = runOptions?.turnKey ?? newTurnKey();
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), ...(runOptions?.reference !== undefined ? { reference: runOptions.reference } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
 		messageQueue.push({ id, task, files, ...(runOptions ? { runOptions } : {}), turnKey });
 		// The message a closed question's sentence asked for is sent; the sentence goes with it.
 		if (chatError !== null && chatError === closedReplySentence) chatError = null;
@@ -1770,7 +1786,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
 			console.error('[chat] a run failed after its stream began', err);
 			return;
 		}
-		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context, err instanceof RunSendTimeoutError);
+		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context, err instanceof RunSendTimeoutError, runOptions?.reference);
 	} finally {
 		if (turn.epoch !== -1) _liveTurnEpochs.delete(turn.epoch);
 	}
@@ -1783,7 +1799,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
  * whether a turn is still running (`askBeforeResend`). A session the server refused and a thread
  * it reports deleted are answers: no run started, and the message is failed only.
  */
-function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false): void {
+function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false, reference?: string): void {
 	// Still the turn's thread: its own message is in the list (the list may have been rebuilt),
 	// or, for a turn that failed before adding one, the list is the one it started in.
 	let ownMsg = turn.userMsg && messages.includes(turn.userMsg) ? turn.userMsg : null;
@@ -1814,7 +1830,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			// It failed before the message was added, or the thread's saved copy predates it: add it,
 			// so the user's text is not lost.
 			const fileNames = files?.map((f) => f.name).join(', ');
-			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(context ? { context } : {}), turnKey: turn.sentKey ?? turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
+			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(context ? { context } : {}), ...(reference !== undefined ? { reference } : {}), turnKey: turn.sentKey ?? turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 			userMsg = messages[messages.length - 1];
 		}
 		if (userMsg) {
@@ -2029,7 +2045,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 		msg.stoppedByUser = false;
 		// A typed message sent again is still the user's own words. It is the same message, so it
 		// goes with its key.
-		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) });
+		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), ...(msg.reference !== undefined ? { reference: msg.reference } : {}), turnKey: turnKeyOf(msg) });
 		return;
 	}
 	// The message on screen is the one sent again, not a copy added under it: it goes out as a
@@ -2052,7 +2068,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 	msg.queueId = id;
 	// A typed message sent again is still the user's own words, also if the run cannot find it
 	// by its id (the list was replaced meanwhile) and adds it anew.
-	await _executeRun(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) }, id);
+	await _executeRun(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), ...(msg.reference !== undefined ? { reference: msg.reference } : {}), turnKey: turnKeyOf(msg) }, id);
 	// A turn that stopped before its run took the message (offline, a signed-out session) leaves
 	// it queued with an id no queue holds: nothing would ever send it. It is failed again, so the
 	// tap and the reconnect can.
@@ -2240,7 +2256,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	} else {
 		const fileNames = files?.map((f) => f.name).join(', ');
 		// A message sent again as a new bubble keeps its key; a new message gets its own.
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), ...(runOptions?.reference !== undefined ? { reference: runOptions.reference } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 		userMsgIdx = messages.length - 1;
 	}
 	turn.userMsg = messages[userMsgIdx] ?? null;
@@ -5194,7 +5210,8 @@ export function exportAsMarkdown(): string {
 }
 
 export function exportAsJSON(): string {
-	return JSON.stringify({ exported: new Date().toISOString(), messages }, null, 2);
+	// A bulk target's name over its chat is on screen only (`ChatMessage.reference`): not in the file either.
+	return JSON.stringify({ exported: new Date().toISOString(), messages: messages.map(({ reference: _shown, ...m }) => m) }, null, 2);
 }
 
 export function downloadExport(format: 'md' | 'json'): void {

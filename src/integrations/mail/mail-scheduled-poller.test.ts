@@ -444,4 +444,13 @@ describe('wrapSmtpError — what a lost connection during a send becomes', () =>
     expect(wrapSmtpError(Object.assign(new Error('Timeout'), { code: 'ETIMEDOUT', command: 'CONN' }), 'send').code).toBe('timeout');
     expect(classifyScheduledFailure({ status: 'provider_error', errorCode: wrapSmtpError(new Error('Connection closed unexpectedly'), 'send').code })).toBe('unknown');
   });
+
+  it.each(['TLS handshake timed out', 'Greeting never received'])('a timeout worded "%s" is read by its code', async (text) => {
+    const { wrapSmtpError } = await import('./providers/imap-smtp.js');
+    const err = Object.assign(new Error(text), { code: 'ETIMEDOUT', command: 'CONN' });
+    expect(wrapSmtpError(err, 'send').code).toBe('timeout');
+    expect(wrapSmtpError(err, 'verify').code).toBe('timeout');
+    // Still no proof that nothing was sent: a timeout is never sent again on its own.
+    expect(classifyScheduledFailure({ status: 'provider_error', errorCode: wrapSmtpError(err, 'send').code })).toBe('unknown');
+  });
 });

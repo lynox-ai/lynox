@@ -54,6 +54,8 @@ const HOSTS = {
   floor: 'floor.example',
   baseline: 'api.anthropic.com',
   connected: 'api.crm.example',
+  acceptedBefore: 'api.accepted.example',
+  acceptedInOwnerChat: 'api.bound.example',
   loopback: 'localhost',
   mandateProfile: 'api.helper.example',
   ownerTypedElsewhere: 'owner-typed.example',
@@ -95,6 +97,12 @@ async function boot(): Promise<{ engine: Engine; passed: string[] }> {
   // A profile the owner saved in a clean batch, and one a mandate wrote (stamped as if clean).
   store.register(profile('crm', HOSTS.connected, { owner_clean_host: HOSTS.connected }));
   store.register(profile('helper', HOSTS.mandateProfile, { owner_clean_host: HOSTS.mandateProfile, created_by: `mandate:${MANDATE.email}` }));
+  // Two acceptances the owner answered at a save: one from before acceptances were bound to a
+  // conversation, which counts nowhere, and one given after foreign content in the owner's own
+  // chat, which counts there only.
+  const ack = (host: string, extra: object = {}) => ({ custom_endpoint_ack: { accepted: true as const, hosts: [host], accepted_at: '2026-12-19T00:00:00Z', ...extra } });
+  store.register(profile('accepted', HOSTS.acceptedBefore, ack(HOSTS.acceptedBefore)));
+  store.register(profile('bound', HOSTS.acceptedInOwnerChat, ack(HOSTS.acceptedInOwnerChat, { after_foreign_thread: 'owner-chat' })));
   // Every URL that reached the handler, that is, every call the origin check let through.
   const passed: string[] = [];
   engine.registerTool({
@@ -184,11 +192,21 @@ afterEach(async () => {
 }, 30_000);
 
 describe('a mandate\'s read after outside content: the hosts that pass the origin check without the owner', { timeout: 120_000 }, () => {
-  it('of the candidate hosts, exactly the floor, the baseline and the connected API\'s host pass the origin check, and nobody is asked', async () => {
+  it('of the candidate hosts, exactly the floor, the baseline and the connected API\'s hosts pass the origin check, and nobody is asked', async () => {
     const { engine, passed } = await boot();
     const { asked } = await mandateTurn(engine);
     expect(asked, 'someone the owner let in is never asked').toEqual([]);
     expect(passed.slice().sort()).toEqual([HOSTS.floor, HOSTS.baseline, HOSTS.connected].map(urlOf).sort());
+  });
+
+  it('a GET to the host of a connection the owner accepted after foreign content in their own chat, or accepted before acceptances were bound to a chat, is refused in the mandate\'s conversation', async () => {
+    const { engine, passed } = await boot();
+    const { resultOf } = await mandateTurn(engine);
+    for (const host of [HOSTS.acceptedInOwnerChat, HOSTS.acceptedBefore]) {
+      expect(resultOf(urlOf(host)), host).toMatch(/^Not read: the owner of this instance did not name /);
+      expect(passed, host).not.toContain(urlOf(host));
+    }
+    expect(resultOf(urlOf(HOSTS.connected)), 'control: a connection saved in a clean batch').toBe('ok');
   });
 
   it('a GET to the host of a profile a mandate wrote, to a loopback name of the baseline and to an unrelated host is refused as one the owner did not name', async () => {
@@ -224,12 +242,12 @@ describe('a mandate\'s read after outside content: the hosts that pass the origi
 // therefore pin what a mandate's read passes after outside content, not that the outside content
 // is what refuses the others.
 describe('control: the same mandate turn without outside content', { timeout: 120_000 }, () => {
-  it('ends the same way: the floor, the baseline and the connected API\'s host pass the origin check, every other host and the POST are refused, and nobody is asked', async () => {
+  it('ends the same way: the floor, the baseline and the connected API\'s hosts pass the origin check, every other host and the POST are refused, and nobody is asked', async () => {
     const { engine, passed } = await boot();
     const { asked, resultOf } = await mandateTurn(engine, false);
     expect(asked).toEqual([]);
     expect(passed.slice().sort()).toEqual([HOSTS.floor, HOSTS.baseline, HOSTS.connected].map(urlOf).sort());
-    for (const host of [HOSTS.loopback, HOSTS.mandateProfile, HOSTS.ownerTypedElsewhere, HOSTS.mandateTyped, HOSTS.unrelated]) {
+    for (const host of [HOSTS.loopback, HOSTS.mandateProfile, HOSTS.ownerTypedElsewhere, HOSTS.mandateTyped, HOSTS.unrelated, HOSTS.acceptedInOwnerChat, HOSTS.acceptedBefore]) {
       expect(resultOf(urlOf(host)), host).toMatch(/^Not read: the owner of this instance did not name /);
     }
     expect(resultOf(`https://${HOSTS.floor}/hooks`, 'POST')).toMatch(/^Not sent: the owner of this instance did not name /);
