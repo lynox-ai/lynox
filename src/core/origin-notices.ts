@@ -182,6 +182,10 @@ export interface OriginRefusal {
    *  its address read, not carried on, and nothing in it that may carry data. Set by the agent, so a
    *  run's reason is said only where the stamp would help. */
   readonly plainHostRead?: true | undefined;
+  /** A send refused while the run's grant was withheld only because nothing records where its
+   *  workflow came from (`GoverningContract.unrecordedOrigin`), and whose source could be read. Set
+   *  by the agent, so a send's notice says the origin is unrecorded only then. */
+  readonly grantWithheldUnrecorded?: true | undefined;
 }
 
 /**

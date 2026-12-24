@@ -429,6 +429,20 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       expect(lastRun(trigger.id)).toContain(unrecordedGrantNotice('de'));
     });
 
+    it('with no grant at all, a refused send keeps its old text and names no unrecorded origin', async () => {
+      const planned = saveWorkflow('wf-legacy-nogrant', undefined, null);
+      history.setWorkflowConfirmedAt(planned.id, '2026-10-29T00:00:00.000Z', history.workflowStampDigest(planned) ?? undefined);
+      forgetPipeline(planned.id);
+      const trigger = tm.createPipelineTask({ title: 'Weekly', pipelineId: planned.id, scheduleCron: CRON, pipelineParams: '{}', createdUntrusted: 'none' });
+      post();
+      await fire(trigger);
+      expect(posts()).toEqual([]);
+      const said = lastRun(trigger.id);
+      expect(said).toContain('you did not name this address');
+      expect(said).not.toContain('where its workflow comes from is not recorded');
+      expect(said).not.toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
+    });
+
     it('a grant that also covers writes after external content lets it through', async () => {
       const trigger = accept(saveWorkflow('wf-legacy', undefined, null), true);
       post();

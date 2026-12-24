@@ -4126,6 +4126,8 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       };
       while (!takeTicket()) {
         if (!agent.promptUser) {
+          // The run's report names the grant's way only from this fact (`RunTaint.unrecordedWithheld`).
+          if (governing?.withheld === 'untrusted' && governing.unrecordedOrigin === true) agent.noteUnrecordedWithheld?.();
           blockedVerbatim(
             `Blocked: outbound ${refusedAs} to ${service()} requires user consent but no interactive prompt is available (autonomous/background mode).${effectHeld}` +
             `\n${ungrantedWriteNote(writeForShortNote(sentMethod, gatedMethod, shownNamed, unreadBody), input.url, governing?.withheld === 'untrusted' ? (governing.unrecordedOrigin === true ? 'unrecorded' : true) : false, refusedReviewedHeaders(input, contract), hostHoldsSecret(), mask)}`,

@@ -113,8 +113,8 @@ export interface AgentConfig {
   sendOrigin?:         import('../core/origin-notices.js').SendOrigin | undefined;
   /** The hosts the owner's stamp of this run's schedule, or of the workflow's steps this agent runs one of, showed (`IAgent.confirmedReadHosts`). Absent: none. */
   confirmedReadHosts?: ReadonlySet<string> | undefined;
-  /** Whether the run still counts as after external content only for its workflow's unrecorded origin (`RunTaint.unrecordedOrigin`). Absent: never. */
-  originUnrecorded?: (() => boolean) | undefined;
+  /** The run's record of its workflow's unrecorded origin (`RunTaint.unrecordedOrigin`): `holds` says whether the run still counts as after external content only for that, `withheld` records that a write was refused for it. Absent: never. */
+  unrecordedOrigin?: { holds: () => boolean; withheld: () => void } | undefined;
   /** The language of the questions this agent asks in its own words. Absent: the engine's default. */
   noticeLanguage?:     import('../core/notice-language.js').NoticeLanguage | undefined;
   /** The thread's record that the conversation read content from outside (`IAgent.conversationLatch`). */

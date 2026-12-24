@@ -35,7 +35,7 @@ import { isStepIdShape, runStepIds, shownStepId, stepIdIssue, stepRunNames } fro
 import { maskSecretPatterns } from '../../core/secret-store.js';
 import { chatIsContained, CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained } from '../../core/containment.js';
 import { chatThreadOf, noteWorkflowWordsRead, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
-import { UNGRANTED_WRITE_PREFIX, UNRECORDED_GRANT_NOTE, UNRECORDED_ORIGIN_MARK, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+import { UNGRANTED_WRITE_PREFIX, UNRECORDED_GRANT_NOTE, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 import { MEMBER_CONNECTION_PREFIX, collectingMemberNotes, runCollectingMemberNotes } from '../../core/member-connection-notes.js';
 import { namedTarget, newCorrelationId, type AuditLog, type AuditPhase } from '../../core/audit-log.js';
 import { isOwnerPrincipal, mandateIdOf, principalTag, type RequestPrincipal } from '../../core/request-principal.js';
@@ -977,7 +977,8 @@ export function headlessRunTaint(seed: UntrustedCause | undefined, params: Recor
  * the run's only cause and the run has read nothing outside itself yet, a page refused in the form
  * the stamp lets through (`OriginRefusal.plainHostRead`) and on hosts that list holds tells the
  * run's result so (`OriginRefusal.reason`), and the notice names the owner's way there. Any other
- * refusal of a page keeps its own text: the stamp would not let it through. A refused send to targets
+ * refusal of a page keeps its own text: the stamp would not let it through. A send to targets that
+ * was refused while the grant was withheld only for that (`OriginRefusal.grantWithheldUnrecorded`)
  * gets the reason too (`takesUnrecordedSendReason`), without the stamp. A write a clean-only grant
  * withholds says why too (`RunTaint.unrecordedOrigin`). Call it after the run's `onOriginRefused`
  * is set: it is that hook it tells.
@@ -996,7 +997,7 @@ export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecor
     const own = taint.earned === 'none' && r.reason === undefined && r.asksNoOne !== true;
     const stampWay = own && isRefusedRead(r) && r.plainHostRead === true && r.targets.values.every((h) => unrecordedHosts.has(h));
     // A send says why the run counts as after outside content, not that a target came from it.
-    told(stampWay || (own && takesUnrecordedSendReason(r)) ? { ...r, reason: 'originUnrecorded' } : r);
+    told(stampWay || (own && r.grantWithheldUnrecorded === true && takesUnrecordedSendReason(r)) ? { ...r, reason: 'originUnrecorded' } : r);
   };
 }
 
@@ -1257,11 +1258,9 @@ export async function runSavedWorkflow(
     const errorReportedBy = reportedErrorStep(state);
     // Writes the grant withheld only because nothing records where the workflow came from: the
     // owner's way is to accept it again for writes after external content (`RunTaint.unrecordedOrigin`).
-    // Read off the write lines themselves: a step's own tool counts toward the run's taint once it
-    // ran, so the taint at the end no longer tells whether the run had read anything before it.
+    // Recorded by the refusal itself (`IAgent.noteUnrecordedWithheld`), not read off a result's text.
     const withheldForUnrecorded = grant.contract !== undefined && !liftsAfterUntrusted(grant.contract)
-      && headlessTaint.unrecordedOrigin === true
-      && [...writeNotes].some((n) => n.startsWith(UNGRANTED_WRITE_PREFIX) && n.includes(UNRECORDED_ORIGIN_MARK));
+      && headlessTaint.unrecordedOrigin === true && headlessTaint.unrecordedWithheld === true;
     return {
       ok: true, runId: state.runId, status: state.status, costUsd, stepErrors, error: state.error,
       ...(errorReportedBy !== undefined ? { errorReportedBy } : {}),

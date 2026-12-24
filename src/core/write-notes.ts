@@ -165,8 +165,7 @@ export function writeFollowedAsReadNote(sent: string, hopUrl: string, carried?: 
 
 /** Why a write a clean-only grant withheld was withheld, when the run counts as after external
  *  content only because nothing records where its workflow came from (`GoverningContract`). */
-export const UNRECORDED_ORIGIN_MARK = 'because where its workflow comes from is not recorded';
-export const UNRECORDED_ORIGIN_WITHHELD = ` The run counts as having read external content ${UNRECORDED_ORIGIN_MARK}, and its grant does not cover writes after that.`;
+export const UNRECORDED_ORIGIN_WITHHELD = ' The run counts as having read external content because where its workflow comes from is not recorded, and its grant does not cover writes after that.';
 
 /** `UNRECORDED_GRANT_NOTE` in `lang`. The option it names is the grant dialog's own. */
 export function unrecordedGrantNotice(lang: 'de' | 'en'): string {

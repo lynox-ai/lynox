@@ -63,6 +63,7 @@ import {
   WORKFLOW_RUN_UNRECORDED_RESULT,
 } from './pipeline.js';
 import { targetPairs } from '../../core/audit-trail-view.js';
+import { UNRECORDED_GRANT_NOTE, UNRECORDED_ORIGIN_WITHHELD } from '../../core/write-notes.js';
 import { ConversationGrants, UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import { CreatedDocuments } from '../../core/created-documents.js';
 import { AllowedTargets } from '../../core/allowed-targets.js';
@@ -3307,11 +3308,18 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
 
     it('is given to a refused send to a target, without the stamp form, and not once the run has read itself', () => {
       const { taint, told } = seeded();
-      const send: OriginRefusal = { targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' } };
+      const send: OriginRefusal = { targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' }, grantWithheldUnrecorded: true };
       taint.onOriginRefused!(send);
       taint.earned = 'marker';
       taint.onOriginRefused!(send);
       expect(told.map((r) => r.reason)).toEqual(['originUnrecorded', undefined]);
+    });
+
+    it('leaves a send the agent did not refuse for the withheld grant untagged, as one with no grant or an unread source', () => {
+      const { taint, told } = seeded();
+      taint.onOriginRefused!({ targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' } });
+      taint.onOriginRefused!({ targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'unknown' } });
+      expect(told.map((r) => r.reason)).toEqual([undefined, undefined]);
     });
 
     it('is not given without the host list, as for a run not for the owner', () => {
@@ -3320,6 +3328,38 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
       seedFromAuthor(taint, 'conversation');
       taint.onOriginRefused!(page());
       expect(told.map((r) => r.reason)).toEqual([undefined]);
+    });
+  });
+
+  describe('the owner\'s way to the grant, for a workflow without a recorded origin', () => {
+    const contract = {
+      version: 1, grantedTools: ['http_request'], httpMethods: ['POST' as const],
+      hostPatterns: ['api.example.test'], pathPatterns: ['/*'], paramConstraints: {},
+    };
+    // The write line as text in collected output, without the refusal's record.
+    const LINE = `Not granted for an unattended run: POST https://api.example.test/v1.${UNRECORDED_ORIGIN_WITHHELD}`;
+    const start = async (recorded: boolean) => {
+      const history = historyWith('wf-grant-way', undefined);
+      mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint; observeToolCall?: (c: { toolName: string; outputJson: string }) => void }) => {
+        opts.observeToolCall?.({ toolName: 'http_request', outputJson: `Permission denied (non-interactive): http_request\n${LINE}` });
+        if (recorded) opts.runTaint.unrecordedWithheld = true;
+        return makeRunState();
+      });
+      return runSavedWorkflow('wf-grant-way', history, mockConfig, undefined, {
+        principal: OWNER_PRINCIPAL, tools: mockTools, decideGrant: () => ({ contract, note: null, boundParams: {} }), startedVia: 'schedule:t1',
+      });
+    };
+
+    it('is never given for the write line\'s text in what the run collected, without the refusal\'s own record', async () => {
+      const result = await start(false);
+      expect(result.grantWithheldUnrecorded).toBeUndefined();
+      expect(result.grantNote).toBeUndefined();
+    });
+
+    it('is given when a step\'s refusal recorded it on the run', async () => {
+      const result = await start(true);
+      expect(result.grantWithheldUnrecorded).toBe(true);
+      expect(result.grantNote).toBe(UNRECORDED_GRANT_NOTE);
     });
   });
 
