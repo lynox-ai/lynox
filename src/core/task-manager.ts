@@ -1243,6 +1243,9 @@ export class TaskManager {
    *   (`worker-loop.ts`), so switching it on again makes it due.
    * @param opts.retryAt For a one-shot recorded `not_run`: when it is due again. Ignored for any
    *   other status, a schedule kept for another reason, a cron and a watch.
+   * @param opts.endOneShot For a one-shot recorded `not_run` that is not to run again by itself:
+   *   it is set `completed` and leaves the due list, as a run of it would. Ignored where `retryAt`
+   *   is, and with a schedule kept for another reason.
    * @returns Whether this scheduled a retry of the run. The caller reports a failure only
    *   when it did not, so this is the one place that decides — a second copy of the retry
    *   conditions drifted from it (a cron or watch with retries set was never retried here,
@@ -1250,7 +1253,7 @@ export class TaskManager {
    */
   recordTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // A run a store connection's erasure overlapped (`TriggerStore.erasureOverlapsRun`, from the
     // start of the run that holds the trigger's lease) books STORE_ERASED_RESULT, without its cause
@@ -1269,7 +1272,7 @@ export class TaskManager {
 
   #bookTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
     //   in one transaction with the check: for a bulk run, whose loop another engine process may
@@ -1286,7 +1289,7 @@ export class TaskManager {
     return this.#recordTaskRun(id, result, status, opts);
   }
 
-  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined }): boolean {
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined }): boolean {
     // Written with the status on every run end, cleared when this run has none: a cause is never
     // older than the status it explains.
     const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
@@ -1323,6 +1326,9 @@ export class TaskManager {
     // the branches below would read it as a one-shot and set it `completed` or `failed` — and a
     // trigger in either state accepts no further delivery.
     const scheduleKept = isHandRunOf(task.id) || task.source === 'webhook' || opts?.keepSchedule === true;
+    // A one-shot that did not start and is not to start again by itself (`opts.endOneShot`): done,
+    // and out of the due list. Not a trigger still waiting for an answer: its wait is not ended here.
+    const ends = !scheduleKept && oneShotNotRun && opts?.endOneShot === true && task.status !== 'waiting';
     if (scheduleKept || oneShotNotRun) {
       this.history.updateTriggerRunResult(id, {
         lastRunAt: new Date().toISOString(),
@@ -1331,9 +1337,10 @@ export class TaskManager {
         lastRunCause,
         lastRunMemberNotes: opts?.memberNotes,
         lastRunId: opts?.runId,
-        nextRunAt: !scheduleKept && oneShotNotRun ? opts?.retryAt : undefined,
+        nextRunAt: !scheduleKept && oneShotNotRun ? (ends ? null : opts?.retryAt) : undefined,
         retryCount: undefined,
       });
+      if (ends && task.status !== 'completed') this.history.updateTrigger(id, { status: 'completed' });
       return false;
     }
 

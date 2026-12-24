@@ -357,7 +357,7 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
 export const FRAGMENT_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
   'capUnverifiable', 'holdExhausted', 'capNextSelf', 'capRestart', 'capSupportIfStays',
   'notRunWaits', 'notRunWaitsCheck', 'notRunSkipped', 'notRunWatchNext', 'notRunWatchFirst',
-  'notRunByHand', 'notRunEventNotAgain', 'waitingNext', 'contentRefused', 'contentNextTask',
+  'notRunByHand', 'notRunEventNotAgain', 'notRunEndsAnswer', 'notRunEndsContent', 'waitingNext', 'contentRefused', 'contentNextTask',
   'contentNextWatch', 'logNamesReason',
   // Stored only after the locked-tier notice of a one-shot it switched off.
   'slotLockedSwitchedOff',

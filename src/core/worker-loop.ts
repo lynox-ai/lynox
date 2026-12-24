@@ -1057,7 +1057,7 @@ export class WorkerLoop {
     result: string,
     status: RunEndStatus,
     run?: RunStarterSlot | null,
-    opts?: { readonly keepSchedule?: true; readonly noRetry?: true; readonly cause?: RunCause; readonly retryAt?: string; readonly runId?: string | undefined },
+    opts?: { readonly keepSchedule?: true; readonly noRetry?: true; readonly cause?: RunCause; readonly retryAt?: string; readonly endOneShot?: true; readonly runId?: string | undefined },
   ): RunBooked {
     // A request of this run that would have carried someone else's own login was refused: what
     // ends as a success halts (`withMemberNotes`), and its lines are recorded apart from the
@@ -1109,6 +1109,7 @@ export class WorkerLoop {
       ...(memberNotes.length > 0 ? { memberNotes } : {}),
       ...(bulk ? { leaseHolder: this.leaseHolder, onLeaseLost: () => { displaced = true; } } : {}),
       ...(opts?.retryAt !== undefined ? { retryAt: opts.retryAt } : {}),
+      ...(opts?.endOneShot === true ? { endOneShot: true } : {}),
       // A workflow run's `pipeline_runs` id, the one `diagnose_workflow_run` reads; every other end
       // records none, which clears the trigger's last one (`last_run_id`).
       ...(opts?.runId !== undefined ? { runId: opts.runId } : {}),
@@ -1171,10 +1172,12 @@ export class WorkerLoop {
    * when it is told, so its time stays the first refusal's; a refusal inside a run is recorded
    * each time, since the run was started and its schedule moves on (`recordTaskRun`).
    *
-   * A one-shot agent run stopped inside its run does not come here: `executeStandard` records it
-   * as a success that ends it ({@link #isOneShot}). A one-shot workflow the hold refused does, and
-   * is due again when the cap opens, or after {@link NOT_RUN_RETRY_MS}. A run started by hand
-   * keeps its schedule as it was.
+   * A one-shot stopped inside its run is due again when the cap opens, or after
+   * {@link NOT_RUN_RETRY_MS}. It ends instead, with a sentence that says why, when a new start
+   * would not help: it had picked up an answer to its question (`answered`), which was released
+   * before the run and would not reach a new start — that start would repeat the steps before the
+   * question — or the content check refused it, which the same text meets again. A run started by
+   * hand keeps its schedule as it was.
    *
    * The notice names no thread (the run wrote none) and offers no follow-up: there is nothing to
    * show in detail and nothing to run again by hand while the cause holds.
@@ -1183,8 +1186,9 @@ export class WorkerLoop {
    * @param firstCheck A watch without a baseline yet: there is no last check to compare against.
    * @param byDrain Recorded only: the webhook drain tells the event's end, together with the other
    *   events of the trigger that ended the same way, so a hold that lasts is told for every event.
+   * @param answered The run had picked up an answer to its question.
    */
-  #recordNotRun(task: TriggerRecord, cause: NotRunCause, at: 'admission' | 'run', runAs: RequestPrincipal | null, firstCheck = false, byDrain = false): void {
+  #recordNotRun(task: TriggerRecord, cause: NotRunCause, at: 'admission' | 'run', runAs: RequestPrincipal | null, firstCheck = false, byDrain = false, answered = false): void {
     const now = new Date();
     const cap = cause.kind === 'cap' ? cause.ref.cap : cause.kind === 'too_small' ? cause.cap : undefined;
     const period = now.toISOString().slice(0, cap === 'monthly' ? 7 : 10);
@@ -1200,8 +1204,10 @@ export class WorkerLoop {
     const runCause = storedNotRunCause(cause, { ...ctx, resetAt: (c) => capResetAt(c, now) });
     const byHand = at === 'run' && (isHandRunOf(task.id) || isStartedByHand(task.id));
     // A webhook trigger's run is for one event, which has ended: it is not given a one-shot's retry time.
-    const oneShot = !task.schedule_cron && !task.watch_config && task.source !== 'webhook';
-    const retryAt = at === 'run' && oneShot && !byHand
+    const oneShot = at === 'run' && WorkerLoop.#isOneShot(task) && !byHand;
+    // An answer would not reach a new start, and the content check refuses the same text again.
+    const ends = oneShot && (answered || cause.kind === 'content');
+    const retryAt = oneShot && !ends
       ? (cap === 'daily' || cap === 'monthly' ? capResetAt(cap, now) : new Date(now.getTime() + NOT_RUN_RETRY_MS))
       : undefined;
     // What becomes of the trigger, as `recordTaskRun` schedules it: a run by hand leaves the
@@ -1216,12 +1222,13 @@ export class WorkerLoop {
       : at === 'admission' ? waits
       // Stopped inside its run, a webhook event has ended: it does not stay due.
       : task.source === 'webhook' ? n.notRunEventNotAgain
+      : ends ? (answered ? n.notRunEndsAnswer : n.notRunEndsContent)
       : retryAt !== undefined ? n.notRunRetryAt(resetWhen(retryAt, now, lang))
       : task.watch_config ? (firstCheck ? n.notRunWatchFirst : n.notRunWatchNext)
       : task.schedule_cron ? n.notRunSkipped : waits;
     const result = then === undefined ? reason : `${reason} ${then}`;
     if (at === 'run') {
-      this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', undefined, { cause: runCause, ...(retryAt === undefined ? {} : { retryAt: retryAt.toISOString() }) });
+      this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', undefined, { cause: runCause, ...(retryAt === undefined ? {} : { retryAt: retryAt.toISOString() }), ...(ends ? { endOneShot: true } : {}) });
     } else {
       // Inside the tick's loop over due triggers: a store error here must not keep the
       // triggers after this one from their admission.
@@ -1277,7 +1284,7 @@ export class WorkerLoop {
    * says it in the owner's language. On an instance with an exact connection the log carries the
    * cause's kind instead of the sentence, as the title beside it is reduced to the id.
    */
-  #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false): void {
+  #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false, answered = false): void {
     const budget = session.getLastRunBudget?.();
     // The session sets at most one of these per run: the budget check returns before the run's
     // admission, where nothing of the AI budget being free is found; the content check comes after.
@@ -1285,7 +1292,7 @@ export class WorkerLoop {
       : session.getLastRunHoldExhausted?.() === true ? { kind: 'hold' }
       : budget !== undefined ? { kind: 'cap', ref: budget } : { kind: 'hook' };
     this.#logDidNotRun(task, isErrorTextReducedForProcess() ? `stopped by ${cause.kind}` : said);
-    this.#recordNotRun(task, cause, 'run', runAs, firstCheck);
+    this.#recordNotRun(task, cause, 'run', runAs, firstCheck, false, answered);
   }
 
   /**
@@ -4294,11 +4301,11 @@ export class WorkerLoop {
     // ⛔ A run the spending cap or a check before the run stopped never reached the model: its
     // "result" is lynox's sentence of why. Recorded `success` with a ✓ and a link to its empty
     // thread, it read as a run that worked. It did not run, and is recorded and told so.
-    // A one-shot keeps the record it had, a success that ends it: an answer it picked up is
-    // released by now, and a retry would run it again from the start without that answer,
-    // repeating what it did before its question.
-    if (WorkerLoop.#didNotRun(session) && !WorkerLoop.#isOneShot(task)) {
-      this.#runBlocked(task, session, result, runAs);
+    // A one-shot that picked up an answer ends there (`#recordNotRun`): the answer is released by
+    // now, and a new start would run it from the beginning without it, repeating what it did
+    // before its question.
+    if (WorkerLoop.#didNotRun(session)) {
+      this.#runBlocked(task, session, result, runAs, false, answered !== undefined);
       return;
     }
 
