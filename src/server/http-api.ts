@@ -6274,6 +6274,13 @@ export class LynoxHTTPApi {
           // The "💬 N im Chat" bulk affordance — carries the selected item ids.
           const ids = c['ids'].filter((x): x is string => typeof x === 'string' && x.length > 0);
           if (ids.length > 0) ref = { kind: 'mail-batch', ids };
+        } else if (
+          ctxKind === 'bulk-target' && typeof c['runId'] === 'string' && c['runId'].length > 0 && c['runId'].length <= 200
+          && typeof c['seq'] === 'number' && Number.isSafeInteger(c['seq']) && c['seq'] >= 0
+        ) {
+          // "Im Chat besprechen" on a bulk run's page: one target the run does not write. Only the
+          // reference travels; the server reads the target and frames it (`chat-context.ts`).
+          ref = { kind: 'bulk-target', runId: c['runId'], seq: c['seq'] };
         }
         if (ref) {
           // The session id is the chat's thread id: a run from a contained chat contains it.
@@ -6290,6 +6297,8 @@ export class LynoxHTTPApi {
             // An approval entry loads for the owner, or for a mandate only when its own grant
             // filed it. A run only where the reader may read its chats (`runUnreadableFor`).
             ref.kind === 'approval' ? approvalChatReaderOf(engine.getApprovalStore(), this._principalOf(req), engine.getMailContext()) : null,
+            // A bulk target loads for the owner only, names and the judge's line only (`chatTargetOf`).
+            ref.kind === 'bulk-target' ? engine.getBulkLedger() : null,
           );
           // Close the loaded-context block with an explicit boundary sentinel
           // before the user's own text (closeLoadedContext, the single source of

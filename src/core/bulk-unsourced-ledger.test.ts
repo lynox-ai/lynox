@@ -564,3 +564,47 @@ describe('approving a run with marked targets', () => {
     expect(approve(runId).ok).toBe(true);
   });
 });
+
+describe('what a chat opened on one target reads of it (chatTargetOf)', () => {
+  it('a target with claims without a source: its name, the fields with claims, the count, and no value', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const [t] = ledger.getPreview(runId);
+    const out = ledger.chatTargetOf(runId, t!.seq);
+    expect(out).toEqual({ seq: t!.seq, name: 'Teekanne Glas', why: 'unsourced', fields: ['description'], missing: null, claims: 1 });
+    // Names only: neither the new text nor the before-image travels.
+    expect(JSON.stringify(out)).not.toContain('1,5');
+    expect(JSON.stringify(out)).not.toContain('Eine Kanne');
+  });
+
+  it('a target the owner took out reads as taken out, with the fields its change names', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const [t] = ledger.getPreview(runId);
+    expect(ledger.deselectTarget(runId, t!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
+    expect(ledger.chatTargetOf(runId, t!.seq)).toEqual({ seq: t!.seq, name: 'Teekanne Glas', why: 'deselected', fields: ['description'], missing: null, claims: 0 });
+  });
+
+  it('refuses a written target, a target that is neither of the three, a seq the run lacks, a foreign run and an emptied one', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const [t] = ledger.getPreview(runId);
+    const seq = t!.seq;
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+    // Another seq of this run, and this seq under a run id that is not there.
+    expect(ledger.chatTargetOf(runId, seq + 1)).toBeNull();
+    expect(ledger.chatTargetOf('no-such-run', seq)).toBeNull();
+    // Written: the run sent it and recorded it, so it is no longer the chat's to find a value for.
+    db().prepare('UPDATE bulk_targets SET applied_at = ? WHERE run_id = ? AND seq = ?').run(new Date().toISOString(), runId, seq);
+    expect(ledger.getPreview(runId)[0]!.written).toBe(true);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+    db().prepare('UPDATE bulk_targets SET applied_at = NULL WHERE run_id = ? AND seq = ?').run(runId, seq);
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+    // Emptied: nothing of it is left to read.
+    db().prepare('UPDATE bulk_runs SET purged_at = ? WHERE id = ?').run(new Date().toISOString(), runId);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+  });
+
+  it('a change with every number sourced is none of the three: null', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1.3 l, 22 cm hoch.</p>' });
+    const [t] = ledger.getPreview(runId);
+    expect(ledger.chatTargetOf(runId, t!.seq)).toBeNull();
+  });
+});

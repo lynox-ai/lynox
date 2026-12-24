@@ -135,6 +135,7 @@ import { createInboxReadTool } from '../integrations/mail/tools/inbox-read.js';
 import { currentCallTwins, noteCallConnection, runInCallSlot, type CallSlot } from './call-connection.js';
 import { readRunStop, withRunStop } from './run-stop.js';
 import { ownerNamed } from '../../tests/helpers/owner-named.js';
+import { BULK_TARGET_UNAVAILABLE, closeLoadedContext, resolveChatContext } from './chat-context.js';
 
 function endTurnResponse(text: string) {
   return {
@@ -6810,6 +6811,26 @@ describe('Agent — untrusted-data run latch (Wave 1.2)', () => {
     const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6' });
     await agent.send(wrapUntrustedData('some fetched page text', 'web'));
     expect(agent.sawUntrustedData).toBe(true);
+  });
+
+  it('a chat opened on a bulk target arms it, as the route composes the first message', async () => {
+    // The target's name and the judge's line are outside content: the turn that loads them marks
+    // the conversation, so a write proposed after it is filed as following outside content.
+    mockProcess.mockResolvedValueOnce(endTurnResponse('ok'));
+    const preamble = resolveChatContext(null, { kind: 'bulk-target', runId: 'run-a', seq: 1 }, null, undefined, null, {
+      chatTargetOf: () => ({ seq: 1, name: 'Teekanne', why: 'no_data', fields: ['title'], missing: 'No material.', claims: 0 }),
+    })!;
+    const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6' });
+    await agent.send(`${closeLoadedContext(preamble)}Lass uns einen Wert finden.`);
+    expect(agent.sawUntrustedData).toBe(true);
+    expect(agent.conversationSawUntrusted).toBe(true);
+  });
+
+  it('a bulk target that does not load arms nothing: the fixed text holds no outside content', async () => {
+    mockProcess.mockResolvedValueOnce(endTurnResponse('ok'));
+    const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6' });
+    await agent.send(`${closeLoadedContext(BULK_TARGET_UNAVAILABLE)}Lass uns einen Wert finden.`);
+    expect(agent.sawUntrustedData).toBe(false);
   });
 
   it('noteUntrustedData() latches the flag (spawn propagates a shared-Memory child\'s taint here)', () => {

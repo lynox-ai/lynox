@@ -1352,6 +1352,16 @@ describe('the third outcome: the data do not give a value', () => {
     expect(h.calls[0]!.system).toContain(`one short line of at most ${String(JUDGE_MISSING_MAX)} characters`);
   });
 
+  it('a chat opened on a target without enough data reads its name, its fields and the line; a refused one reads nothing', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness((user) => ({ data: user.includes('old a') ? { keep: false, missing: 'No material.' } : { keep: false }, costUsd: 0.01 })).deps);
+    const [a, b] = ledger.getPreview(id);
+    expect([a!.change, b!.change, b!.error]).toEqual(['unchanged', 'invalid', 'verdict_without_after']);
+    expect(ledger.chatTargetOf(id, a!.seq)).toEqual({ seq: a!.seq, name: 'old a', why: 'no_data', fields: ['title'], missing: 'No material.', claims: 0 });
+    expect(ledger.chatTargetOf(id, b!.seq)).toBeNull();
+  });
+
   it('counts a target as missing data only when every unwritten field of it is', async () => {
     const id = await plan(['A', 'B']);
     expect(start(id).ok).toBe(true);
