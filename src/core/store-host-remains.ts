@@ -308,11 +308,13 @@ function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): numbe
       db.prepare('UPDATE triggers SET last_run_result = NULL WHERE id = ?').run(r.id);
       changed = true;
     }
-    if (r.last_run_member_notes !== null && mentionsHost(r.last_run_member_notes, hosts)) {
-      // The lines go, the result they came with may stay: it is the model's reply, which the
-      // refusal told to name the other member too. A result that stays keeps the mark in their
-      // place, so anyone but the owner still reads the sentence (`lastRunResultFor`); the mark names
-      // no host. No result left: nothing to read, so no mark either.
+    // The lines go, the result they came with may stay: it is the model's reply, which the refusal
+    // told to name the other member too. A result that stays keeps the mark in their place, so anyone
+    // but the owner still reads the sentence (`lastRunResultFor`); the mark names no host. No result
+    // left: nothing to read, so no mark either, also where the mark stood before.
+    const linesGo = r.last_run_member_notes !== null && mentionsHost(r.last_run_member_notes, hosts);
+    const markGoes = r.last_run_member_notes === MEMBER_LINES_WITHHELD && resultGoes;
+    if (linesGo || markGoes) {
       const kept = r.last_run_result !== null && !resultGoes ? MEMBER_LINES_WITHHELD : null;
       db.prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(kept, r.id);
       changed = true;

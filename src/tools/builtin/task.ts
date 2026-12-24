@@ -11,7 +11,7 @@ import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isP
 import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
 import { hasMemberEnd, lastRunResultFor } from '../../core/member-connection-notes.js';
 import { noticeLanguage } from '../../core/notice-language.js';
-import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, memberEndOfStatus, type WorkerNotices } from '../../core/worker-notices.js';
+import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, endForMandates, memberEndOfStatus, type WorkerNotices } from '../../core/worker-notices.js';
 import { BULK_NOTICES } from '../../core/bulk-notices.js';
 import { BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
 import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
@@ -528,7 +528,7 @@ function formatTaskLine(
   // Whose plan the run's text comes from is read only for a run whose result the line shows.
   const ended = t.last_run_status !== undefined && t.last_run_status !== 'success';
   const delivery = t.effect === 'notify' ? reminderDeliveryLine(reader.escalation(t)) : undefined;
-  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, ...(delivery !== undefined ? { reminder_delivery: delivery } : {}), last_run_result: !hasMemberEnd(t) ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t.last_run_status)) }, workflowReader, otherRunFor(t, reader, ended))}`;
+  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, ...(delivery !== undefined ? { reminder_delivery: delivery } : {}), last_run_result: !hasMemberEnd(t) ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t)) }, workflowReader, otherRunFor(t, reader, ended))}`;
 }
 
 /**
@@ -565,8 +565,8 @@ interface TaskReader {
   readonly owner: () => boolean;
   /** A trigger's last wakeup as this reader may read it (`escalationRecordFor`). */
   readonly escalation: (t: EscalationRecord) => EscalationRecord | undefined;
-  /** The sentence for the last run's end, by its stored status (`memberEndOfStatus`). */
-  readonly forMandates: (status: string | null | undefined) => string;
+  /** The sentence for the last run's end, by its stored status and whether it has lines (`endForMandates`). */
+  readonly forMandates: (t: Parameters<typeof endForMandates>[1]) => string;
   /** The language of lynox's own sentences in the listing (`withheldRunTextNote`). */
   readonly language: NoticeLanguage;
   /** Who made a workflow, for a trigger that runs one (`otherRunOf`); absent without a run history. */
@@ -580,7 +580,7 @@ function taskReaderOf(agent: IAgent): TaskReader {
   return {
     owner: () => isOwnerPrincipal(agent.principal),
     escalation: (t) => escalationRecordFor(t, agent.principal),
-    forMandates: (status) => WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].memberEndForMandates(memberEndOfStatus(status)),
+    forMandates: (t) => endForMandates(WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)], t),
     language: agent.noticeLanguage ?? noticeLanguage(undefined),
     workflowAuthorship: workflowAuthorshipOf(agent),
     self: principalTag(agent.principal),

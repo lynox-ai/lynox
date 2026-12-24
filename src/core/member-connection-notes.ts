@@ -83,18 +83,21 @@ export function memberNotesRepeat(last: { last_run_status?: string | null | unde
   return notes.length > 0 && last.last_run_status === 'halted' && notes.every((l) => last.last_run_member_notes?.includes(l) === true);
 }
 
-/**
- * A run's end as `reader` reads it. The lines are stored apart from the result
- * (`last_run_member_notes`): the owner reads the result with its lines under it, as the run ended.
- * Anyone else reads, for an end with lines, `forMandates` in place of the result: the lines name
- * another member, their provider and profile, and the result is the model's reply, which the
- * refusal it read tells to say the same (`memberRefusalText`). An end without lines is the result.
- */
 /** Whether {@link lastRunResultFor} can read a run's end otherwise than its result: it has lines, or a mark that it may hold some. */
 export function hasMemberEnd(row: { last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined }): boolean {
   return (row.last_run_member_notes ?? []).length > 0 || row.last_run_withheld === true;
 }
 
+/**
+ * A run's end as `reader` reads it. The lines are stored apart from the result
+ * (`last_run_member_notes`): the owner reads the result with its lines under it, as the run ended.
+ * Anyone else reads, for an end with lines, `forMandates` in place of the result: the lines name
+ * another member, their provider and profile, and the result is the model's reply, which the
+ * refusal it read tells to say the same (`memberRefusalText`). The same for a result with the mark
+ * that it may hold lines (`last_run_withheld`), where the caller passes the sentence that claims no
+ * refused connection (`runEndForMandates`): the owner reads that result as stored. An end with
+ * neither is the result, for every reader.
+ */
 export function lastRunResultFor(
   row: { last_run_result?: string | null | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined },
   owner: boolean,
@@ -103,7 +106,7 @@ export function lastRunResultFor(
   const notes = row.last_run_member_notes ?? [];
   const result = row.last_run_result ?? undefined;
   // A result that may still hold lines never stored apart (`last_run_withheld`): the owner reads it
-  // as stored, with nothing added; anyone else the sentence, as for a result with lines.
+  // as stored, with nothing added; anyone else the sentence.
   if (notes.length === 0) return owner || row.last_run_withheld !== true ? result : forMandates;
   if (!owner) return forMandates;
   return withMemberNotes(result ?? '', 'other', notes).result;

@@ -49,6 +49,9 @@ describe("a run's end with member lines, by reader", () => {
     engine.getDb().prepare('SELECT last_run_result, last_run_member_notes FROM triggers WHERE id = ?').get(id) as { last_run_result: string | null; last_run_member_notes: string | null };
   const forMandatesHere = (end: MemberEnd = 'ended'): string => WORKER_NOTICES[noticeLanguage(loadConfig().language)].memberEndForMandates(end);
   const forMandatesTool = (end: MemberEnd = 'ended'): string => WORKER_NOTICES[noticeLanguage(undefined)].memberEndForMandates(end);
+  // For a result with only the mark: the sentence that claims no refused connection.
+  const markedHere = (end: MemberEnd = 'ended'): string => WORKER_NOTICES[noticeLanguage(loadConfig().language)].runEndForMandates(end);
+  const markedTool = (end: MemberEnd = 'ended'): string => WORKER_NOTICES[noticeLanguage(undefined)].runEndForMandates(end);
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-run-result-readers-'));
@@ -153,10 +156,10 @@ describe("a run's end with member lines, by reader", () => {
         const stored = rows.find((r) => (r as { id: string }).id === id) as { last_run_result: string };
         expect(read(id)['last_run_result']).toBe(stored.last_run_result);
       }
-      expect(readAsMandate('failed')['last_run_result']).toBe(forMandatesHere('failed'));
-      expect(readAsMandate('unstated')['last_run_result']).toBe(forMandatesHere('ended'));
-      expect(readAsMandate('workflow')['last_run_result']).toBe(forMandatesHere('failed'));
-      expect(readAsMandate('bulk-r1')['last_run_result']).toBe(forMandatesHere('ended'));
+      expect(readAsMandate('failed')['last_run_result']).toBe(markedHere('failed'));
+      expect(readAsMandate('unstated')['last_run_result']).toBe(markedHere('ended'));
+      expect(readAsMandate('workflow')['last_run_result']).toBe(markedHere('failed'));
+      expect(readAsMandate('bulk-r1')['last_run_result']).toBe(markedHere('ended'));
     } finally { reopened.close(); }
   });
 
@@ -288,7 +291,9 @@ describe("a run's end with member lines, by reader", () => {
       for (const [id, end] of [['failed', 'failed'], ['timeout', 'timeout'], ['stopped', 'stopped'], ['interrupted', 'interrupted'], ['unstated', 'ended'], ['bulk-halted', 'ended']] as const) {
         expect((triggerForRoute(record(id), OWNER_PRINCIPAL) as Record<string, unknown>)['last_run_result']).toBe(withLines);
         const mandate = triggerForRoute(record(id), MANDATE) as Record<string, unknown>;
-        expect(mandate['last_run_result']).toBe(forMandatesHere(end));
+        expect(mandate['last_run_result']).toBe(markedHere(end));
+        // The mark says no connection was refused: the result may hold a list of its own.
+        expect(mandate['last_run_result']).not.toBe(forMandatesHere(end));
         expect(JSON.stringify(mandate)).not.toContain('jo@kanzlei.example');
       }
       // A result left alone reads as it is, for a mandate too.
@@ -315,16 +320,16 @@ describe("a run's end with member lines, by reader", () => {
     expect(owner).not.toHaveProperty('last_run_member_notes');
     expect(JSON.stringify(owner)).not.toContain('withheld');
     const mandate = triggerForRoute(row, MANDATE) as Record<string, unknown>;
-    expect(mandate['last_run_result']).toBe(forMandatesHere('failed'));
+    expect(mandate['last_run_result']).toBe(markedHere('failed'));
     expect(mandate).not.toHaveProperty('last_run_withheld');
     expect(JSON.stringify(mandate)).not.toContain('jo@kanzlei.example');
-    expect((rowForRoute(row, MANDATE) as Record<string, unknown>)['last_run_result']).toBe(forMandatesHere('failed'));
+    expect((rowForRoute(row, MANDATE) as Record<string, unknown>)['last_run_result']).toBe(markedHere('failed'));
     expect((rowForRoute(row, OWNER_PRINCIPAL) as Record<string, unknown>)['last_run_result']).toBe(withLines);
     const listedByOwner = await taskListTool.handler({}, agent(OWNER_PRINCIPAL));
     expect(listedByOwner).toContain(REPLY);
     expect(listedByOwner).not.toContain('withheld');
     const listedByMandate = await taskListTool.handler({}, agent(MANDATE));
-    expect(listedByMandate).toContain(forMandatesTool('failed'));
+    expect(listedByMandate).toContain(markedTool('failed'));
     expect(listedByMandate).not.toContain('jo@kanzlei.example');
     expect(listedByMandate).not.toContain('shop-jo');
     expect(lastRunResultFor({ last_run_result: REPLY, last_run_withheld: true }, true, 'S')).toBe(REPLY);
@@ -352,10 +357,17 @@ describe("a run's end with member lines, by reader", () => {
     expect(stored('gone')).toEqual({ last_run_result: null, last_run_member_notes: null });
     expect(MEMBER_LINES_WITHHELD).not.toContain(host);
     const kept = history.getTrigger('kept')!;
-    expect((triggerForRoute(kept, MANDATE) as Record<string, unknown>)['last_run_result']).toBe(forMandatesHere());
+    expect((triggerForRoute(kept, MANDATE) as Record<string, unknown>)['last_run_result']).toBe(markedHere());
     expect((triggerForRoute(kept, OWNER_PRINCIPAL) as Record<string, unknown>)['last_run_result']).toBe(REPLY);
     // A second pass finds nothing: the mark names no host.
     clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
     expect(stored('kept')).toEqual({ last_run_result: REPLY, last_run_member_notes: MEMBER_LINES_WITHHELD });
+    // A marked result that names the shop goes, and the mark with it: nothing is left to withhold.
+    seed('marked');
+    tm.recordTaskRun('marked', `${REPLY} on ${host}\n• ${LINE}`, 'failed');
+    engine.getDb().prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(MEMBER_LINES_WITHHELD, 'marked');
+    clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
+    expect(stored('marked')).toEqual({ last_run_result: null, last_run_member_notes: null });
+    expect((triggerForRoute(history.getTrigger('marked')!, MANDATE) as Record<string, unknown>)['last_run_result']).toBeUndefined();
   });
 });

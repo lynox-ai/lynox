@@ -187,6 +187,17 @@ export function memberEndOfStatus(status: string | null | undefined): MemberEnd 
   }
 }
 
+/**
+ * What anyone but the owner reads in place of a last run's result that has member-connection lines,
+ * or the mark that it may hold some (`lastRunResultFor`). With lines the sentence says a connection
+ * was refused; with only the mark it does not, since the result may hold a list of its own in the
+ * same form (a failed workflow's grant notes, a bulk halt's counts) and no refusal at all.
+ */
+export function endForMandates(n: WorkerNotices, t: { last_run_status?: string | null | undefined; last_run_member_notes?: readonly string[] | undefined }): string {
+  const end = memberEndOfStatus(t.last_run_status);
+  return (t.last_run_member_notes ?? []).length > 0 ? n.memberEndForMandates(end) : n.runEndForMandates(end);
+}
+
 /** A moment as a notice says it ({@link resetAt}): today, tomorrow or on a date, at a time with its zone. */
 export type ResetAt =
   | { readonly day: 'today'; readonly time: string }
