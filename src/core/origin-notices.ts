@@ -178,6 +178,10 @@ export interface OriginRefusal {
    *  (`WorkflowStore.originUnrecorded`): the notice says so, and names the owner's way to the
    *  sites it may read without asking. */
   readonly reason?: 'data' | 'headerData' | 'originUnrecorded' | undefined;
+  /** A read of hosts in the one form a workflow's stamp lets through (`Agent._ownerKnownVerdict`):
+   *  its address read, not carried on, and nothing in it that may carry data. Set by the agent, so a
+   *  run's reason is said only where the stamp would help. */
+  readonly plainHostRead?: true | undefined;
 }
 
 /**

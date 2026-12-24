@@ -15,7 +15,7 @@ import type { BudgetNoteRef } from '../../core/render-projection.js';
 import { formatUsdAmount, getErrorMessage } from '../../core/utils.js';
 import { getSessionCostCeiling } from '../../core/session-budget.js';
 import { asksOnlyViaAskUser, isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
-import { withWorkflowDefaults, workflowAwaitsStampResult, workflowStampState } from '../../core/workflow-stamp.js';
+import { withWorkflowDefaults, workflowAwaitsStampResult, workflowStampState, workflowStepHosts } from '../../core/workflow-stamp.js';
 import { bindWorkflowParameters } from '../../orchestrator/workflow-params.js';
 import { applyModifications, type StepModification } from '../../orchestrator/workflow-edit.js';
 import { DEFAULT_STEP_TIMEOUT_MS, undeclaredInlineStepTier, newRunTaint, runGrantSet, chatOriginOf, type RunTaint, type SubAgentPromptHandles } from '../../orchestrator/runtime-adapter.js';
@@ -968,21 +968,27 @@ export function headlessRunTaint(seed: UntrustedCause | undefined, params: Recor
  * a mark adds `unknown` to the run's set, also for a run in a conversation that read nothing; the
  * cause fills only a run that has none of its own.
  *
- * `unrecorded`: the mark is read because nothing records where the workflow came from
- * (`RunHistory.workflowOriginUnrecorded`). Where that is the run's only cause, every page it is
- * refused, for the owner and for where its host comes from, tells the run's result so
- * (`OriginRefusal.reason`), and the notice names the owner's way. Call it after the run's
+ * `unrecordedHosts`: the mark is read because nothing records where the workflow came from
+ * (`RunHistory.workflowOriginUnrecorded`), and the run is for the owner; the set holds the hosts
+ * its steps name (`workflowStepHosts`), which the workflow's stamp preview lists. Where the mark is
+ * the run's only cause and the run has read nothing outside itself yet, a page refused in the form
+ * the stamp lets through (`OriginRefusal.plainHostRead`) and on hosts that list holds tells the
+ * run's result so (`OriginRefusal.reason`), and the notice names the owner's way there. Any other
+ * refusal keeps its own text: the stamp would not let it through. Call it after the run's
  * `onOriginRefused` is set: it is that hook it tells.
  */
-export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecorded = false): void {
+export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecordedHosts?: ReadonlySet<string>): void {
   if (takenIn === 'none') return;
   const onlyCause = taint.seeded === 'none';
   if (onlyCause) taint.seeded = takenIn;
   runGrantSet(taint)?.add(UNKNOWN_GRANT);
   const told = taint.onOriginRefused;
-  if (!unrecorded || !onlyCause || told === undefined) return;
+  if (unrecordedHosts === undefined || !onlyCause || told === undefined) return;
   taint.onOriginRefused = (r) => {
-    told(isRefusedRead(r) && r.reason === undefined && r.asksNoOne !== true ? { ...r, reason: 'originUnrecorded' } : r);
+    // Read when the refusal comes: a page the run read since then is a cause of its own.
+    const stampWay = taint.earned === 'none' && isRefusedRead(r) && r.reason === undefined && r.asksNoOne !== true
+      && r.plainHostRead === true && r.targets.values.every((h) => unrecordedHosts.has(h));
+    told(stampWay ? { ...r, reason: 'originUnrecorded' } : r);
   };
 }
 
@@ -1180,7 +1186,8 @@ export async function runSavedWorkflow(
     const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
     const authorTakenIn = runHistory.workflowTakenIn(planned.id);
-    seedFromAuthor(headlessTaint, authorTakenIn, authorTakenIn !== 'none' && runHistory.workflowOriginUnrecorded(planned.id));
+    // The owner's way out is said only in a run for the owner: a mandate's run reads no stamp.
+    seedFromAuthor(headlessTaint, authorTakenIn, authorTakenIn !== 'none' && isOwnerPrincipal(runtime.principal) && runHistory.workflowOriginUnrecorded(planned.id) ? new Set(workflowStepHosts(planned)) : undefined);
     headlessTaint.failOnRefusedRead = true;
     if (stampedHosts !== undefined) headlessTaint.confirmedReadHosts = stampedHosts;
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
@@ -1753,7 +1760,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     const runTaint = newRunTaint(deps.parentAgent);
     const heldAuthor = heldTakenIn(planned);
     const authorTakenIn = heldAuthor ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none';
-    seedFromAuthor(runTaint, authorTakenIn, heldAuthor === undefined && authorTakenIn !== 'none' && deps.runHistory?.workflowOriginUnrecorded(planned.id) === true);
+    seedFromAuthor(runTaint, authorTakenIn, heldAuthor === undefined && authorTakenIn !== 'none' && isOwnerPrincipal(runAs) && deps.runHistory?.workflowOriginUnrecorded(planned.id) === true ? new Set(workflowStepHosts(planned)) : undefined);
     // The workflow's own stamped hosts, never the caller's (`RunTaint.confirmedReadHosts`): read off
     // the copy whose stamp was asked above, only while it holds there, only when this run changes
     // none of its steps, only for a run nobody watches (the preview says the list holds for a run on

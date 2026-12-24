@@ -6006,10 +6006,13 @@ export class Agent implements IAgent {
     // A read refused for the data its address carries says so in the run's notice, not that the owner
     // did not name its host: they may have.
     const why: { reason?: 'data' | 'headerData' } = !carried && data !== null && !saving ? { reason: dataInHeaders ? 'headerData' : 'data' } : {};
+    // A read the stamp's host list would let through (`_ownerKnownVerdict`): the run's notice may
+    // name the stamp as the way (`seedFromAuthor`), and only for such a read.
+    const stampForm: { plainHostRead?: true } = asRead && plainRead && !saving && !carried && data === null && foreign.every((v) => v.target.kind === 'host') ? { plainHostRead: true } : {};
     // The guard refuses this call without asking anyone, with its own text; the run's owner still
     // learns that a target came from elsewhere.
     if (guardRefuses) {
-      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why }); } catch { /* the refusal stands */ }
+      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why, ...stampForm }); } catch { /* the refusal stands */ }
       return {};
     }
     if (filingCall) return { origin: passed };
@@ -6020,7 +6023,7 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
     };
     const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => {
-      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why }); } catch { /* the refusal stands */ }
+      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why, ...stampForm }); } catch { /* the refusal stands */ }
       if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
       return refuse(carried ? originCarriedUnattended(shown) : data !== null ? (dataInHeaders ? originHeaderDataUnattended(shown) : originDataUnattended(shown)) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets), this._guardedNamed(noun, saving, foreign)));
     };

@@ -199,17 +199,51 @@ describe('a run of a saved workflow whose origin nothing records', () => {
   const readsFirst = (): void => {
     mockProcess.mockResolvedValueOnce(get(PAGE)).mockResolvedValueOnce(say('read')).mockResolvedValue(say('done'));
   };
+  /** Steps that name the page's host, as the workflow's stamp preview would list it. */
+  const NAMING = [{ id: 'read', task: `Read ${PAGE}`, tools: ['http_request'] }];
+  const LONG = 'QmFzZTY0IGVuY29kZWQgZGF0YSB0aGF0IGlzIGxvbmcgZW5vdWdoIHRvIGJlIGZsYWdnZWQ';
+  const readsWith = (input: Record<string, unknown>): void => {
+    mockProcess.mockResolvedValueOnce({ ...get(PAGE), content: [{ type: 'tool_use', id: `tu_${++seq}`, name: 'http_request', input }] })
+      .mockResolvedValueOnce(say('read')).mockResolvedValue(say('done'));
+  };
 
   it('starts as after outside content: its first read is refused, and the notice names the owner\'s way, in German and in English', async () => {
     const sent: string[] = [];
     readsFirst();
-    const result = await run({ takenIn: null, sent });
+    const result = await run({ takenIn: null, sent, steps: NAMING });
     expect({ sent, status: result.status, error: result.error }).toEqual({ sent: [], status: 'failed', error: STEP_READ_REFUSED_ERROR });
     expect(result.originRefusals).toHaveLength(1);
     const [refusal] = result.originRefusals!;
     expect(refusal).toMatchObject({ noun: 'page', targets: { values: ['news.example.org'], unreadable: false }, reason: 'originUnrecorded' });
     expect(originRunNotice('Weekly', refusal!, 'de')).toBe(DE_UNRECORDED);
     expect(originRunNotice('Weekly', refusal!, 'en')).toBe(EN_UNRECORDED);
+  });
+
+  it('names no way through the stamp for a host its steps do not name: the stamp would not list it', async () => {
+    readsFirst();
+    const result = await run({ takenIn: null, steps: [STEPS[0]] });
+    expect(result.status).toBe('failed');
+    expect(result.originRefusals).toHaveLength(1);
+    expect(result.originRefusals![0]!.reason).toBeUndefined();
+  });
+
+  it.each([
+    ['an address that may carry data', { url: `${PAGE}/${LONG}` }, 'data'],
+    ['headers that may carry data', { url: PAGE, headers: { 'X-Note': LONG } }, 'headerData'],
+  ] as const)('keeps its own reason for a read with %s, on a host its steps name', async (_what, input, reason) => {
+    readsWith(input);
+    const result = await run({ takenIn: null, steps: NAMING });
+    expect(result.originRefusals).toHaveLength(1);
+    expect(result.originRefusals![0]!.reason).toBe(reason);
+  });
+
+  it('names no owner\'s way in a run for a person the owner let in', async () => {
+    readsFirst();
+    const result = await run({ takenIn: null, steps: NAMING, principal: MANDATE });
+    expect(result.status).toBe('failed');
+    expect(result.originRefusals).toHaveLength(1);
+    expect(result.originRefusals![0]!.reason).toBeUndefined();
+    expect(originRunNotice('Weekly', result.originRefusals![0]!, 'en')).not.toContain('Review sites');
   });
 
   it('CONTROL: one a save marked clean runs clean: its first read goes through', async () => {
@@ -222,7 +256,7 @@ describe('a run of a saved workflow whose origin nothing records', () => {
 
   it('CONTROL: one a save marked as after outside content stays so, and its notice gives no reason of its own', async () => {
     readsFirst();
-    const result = await run({ takenIn: 'conversation', steps: [STEPS[0]] });
+    const result = await run({ takenIn: 'conversation', steps: NAMING });
     expect(result.status).toBe('failed');
     expect(result.originRefusals).toHaveLength(1);
     expect(result.originRefusals![0]!.reason).toBeUndefined();
@@ -231,7 +265,7 @@ describe('a run of a saved workflow whose origin nothing records', () => {
 
   it('CONTROL: where the scheduling trigger had read outside content too, its notice gives no reason of its own', async () => {
     readsFirst();
-    const result = await run({ takenIn: null, seed: 'external-tool', steps: [STEPS[0]] });
+    const result = await run({ takenIn: null, seed: 'external-tool', steps: NAMING });
     expect(result.originRefusals).toHaveLength(1);
     expect(result.originRefusals![0]!.reason).toBeUndefined();
   });
