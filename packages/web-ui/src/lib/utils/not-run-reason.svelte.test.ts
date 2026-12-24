@@ -177,6 +177,7 @@ describe('the card says a one-shot\'s next step as the engine\'s notice does', (
     const plain = blockedReasonParts(hook, tr, clock);
     expect(blockedReasonParts({ ...hook, next: { kind: 'retry', atMs: NOW.getTime() - 1 } }, tr, clock)).toEqual(plain);
     expect(blockedReasonParts({ ...hook, next: { kind: 'later' } } as unknown as BlockedReason, tr, clock)).toEqual(plain);
+    expect(blockedReasonParts({ ...hook, next: { kind: 'ends', why: 'later' } } as unknown as BlockedReason, tr, clock)).toEqual(plain);
     expect(plain.before.endsWith('names the reason.')).toBe(true);
   });
 
