@@ -139,7 +139,7 @@ import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, lastRunResultFor } from '../core/member-connection-notes.js';
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
-import { WORKER_NOTICES, endForMandates, memberEndOfStatus } from '../core/worker-notices.js';
+import { WORKER_NOTICES, endForMandates } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
 import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';

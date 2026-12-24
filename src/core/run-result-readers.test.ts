@@ -266,6 +266,8 @@ describe("a run's end with member lines, by reader", () => {
     insert.run('empty', 'empty', 'cron', 'run_agent', '', 'failed', null);
     insert.run('none', 'none', 'cron', 'run_agent', null, 'failed', null);
     insert.run('split', 'split', 'cron', 'run_agent', REPLY, 'halted', JSON.stringify([LINE]));
+    // Lines already apart, under a result with a list of its own in the same form: still left alone.
+    insert.run('split-listed', 'split listed', 'cron', 'run_agent', 'Found:\n• one\n• two', 'halted', JSON.stringify([LINE]));
     raw.close();
     const columns = (): Array<{ id: string; last_run_result: string | null; last_run_member_notes: string | null }> => {
       const e = new EngineDb(path, '');
@@ -279,6 +281,7 @@ describe("a run's end with member lines, by reader", () => {
     // Every result stays byte for byte as it was stored; only the column moves.
     expect(first.find((r) => r.id === 'failed')?.last_run_result).toBe(withLines);
     expect(first.find((r) => r.id === 'split')?.last_run_member_notes).toBe(JSON.stringify([LINE]));
+    expect(first.find((r) => r.id === 'split-listed')?.last_run_member_notes).toBe(JSON.stringify([LINE]));
     for (const id of ['success', 'plain-failed', 'empty', 'none']) expect(first.find((r) => r.id === id)?.last_run_member_notes).toBeNull();
     // One per end, counted as the migration left them.
     const e = new EngineDb(path, '');
