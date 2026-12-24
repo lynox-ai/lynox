@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { WorkerLoop } from './worker-loop.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
-import { TaskManager } from './task-manager.js';
+import { TaskManager, storedRunCause } from './task-manager.js';
 import { WORKER_NOTICES, capResetAt } from './worker-notices.js';
 import { _resetTenantInvariantForTests } from './saved-workflow-runner.js';
 import type { Engine, LynoxHooks } from './engine.js';
@@ -49,7 +49,7 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function boot(hooks: LynoxHooks[], schedule: { scheduleCron?: string } = { scheduleCron: '0 9 * * 1' }, due = DUE): { loop: WorkerLoop; db: ReturnType<EngineDb['getDb']>; notify: ReturnType<typeof vi.fn> } {
+function boot(hooks: LynoxHooks[], schedule: { scheduleCron?: string } = { scheduleCron: '0 9 * * 1' }, due = DUE, mandateEnds: { isLive: () => boolean } | null = null): { loop: WorkerLoop; db: ReturnType<EngineDb['getDb']>; notify: ReturnType<typeof vi.fn> } {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-gate-w-'));
   dirs.push(dir);
   const history = new RunHistory(join(dir, 'history.db'));
@@ -73,7 +73,7 @@ function boot(hooks: LynoxHooks[], schedule: { scheduleCron?: string } = { sched
     workerRunModelOverride: () => ({}),
     escalateToUser: vi.fn(() => null),
     getEngineDb: () => engineDb,
-    getMandateEnds: () => null,
+    getMandateEnds: () => mandateEnds,
     getAuditLog: () => null,
     getApprovalStore: () => null,
   } as unknown as Engine;
@@ -169,6 +169,33 @@ describe('a scheduled workflow the runner\'s gates refused before its first step
     expect(row(p)).toEqual({ last_run_status: 'not_run', last_run_result: `${en.hookBlocked(false)} ${en.notRunByHand}` });
     // The record of a run by hand takes the next time from the cron, as for the hold: no retry time.
     expect([mondayNineAfter(before), mondayNineAfter(after)]).toContain(nextRunAt(p));
+  });
+
+  it('a one-shot its owner stopped while the check refused is neither ended nor due again, and says nothing of what comes next', async () => {
+    let stop = (): void => {};
+    const p = boot([{ onBeforeRun: () => { stop(); throw new Error('the control plane is unreachable'); } }], {});
+    stop = () => { p.db.prepare("UPDATE triggers SET status = 'stopped' WHERE id = 'p'").run(); };
+    await runOnce(p);
+    const en = WORKER_NOTICES.en;
+    expect(row(p)).toEqual({ last_run_status: 'not_run', last_run_result: en.hookBlocked(false) });
+    const after = p.db.prepare('SELECT status, next_run_at, last_run_status, last_run_cause FROM triggers WHERE id = ?').get('p') as { status: string; next_run_at: string | null; last_run_status: string; last_run_cause: string };
+    expect(after.status).toBe('stopped');
+    expect(after.next_run_at, 'no retry time written over it').toBe(DUE);
+    expect(storedRunCause(after)).toEqual({ kind: 'not_run', cause: { kind: 'hook' }, managed: false, selfHosted: true });
+  });
+
+  it('a one-shot a mandate started by hand that the check refused keeps its schedule: a run by another person is not ended', async () => {
+    const p = boot([hookThrows()], {}, '2099-01-05T09:00:00.000Z', { isLive: () => true });
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const marker = p.loop.claimHandRunMinter()('p', { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' });
+    expect((await p.loop.runTriggerNow('p', marker)).ok).toBe(true);
+    await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+    const en = WORKER_NOTICES.en;
+    expect(row(p)).toEqual({ last_run_status: 'not_run', last_run_result: `${en.hookBlocked(false)} ${en.notRunByHand}` });
+    const after = p.db.prepare('SELECT status, next_run_at, last_run_status, last_run_cause FROM triggers WHERE id = ?').get('p') as { status: string; next_run_at: string | null; last_run_status: string; last_run_cause: string };
+    expect(after.status, 'not ended').not.toBe('completed');
+    expect(after.next_run_at).toBe('2099-01-05T09:00:00.000Z');
+    expect(storedRunCause(after)).not.toHaveProperty('next');
   });
 
   it.each([
