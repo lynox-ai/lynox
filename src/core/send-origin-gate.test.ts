@@ -338,6 +338,17 @@ describe('where nobody can be asked, the send is refused and nothing is parked',
     await call(agent, 'mail_send', { to: ['anna@firma.ch'] });
     expect(tool.calls).toHaveLength(1);
   });
+
+  it('a send refused in a session of someone the owner let in is recorded for the run\'s end, with its target and origin', async () => {
+    const refused: unknown[] = [];
+    const origin: SendOrigin = { kind: 'readContent' };
+    const agent = agentOf({ tools: [sender()], promptUser: asker('allow').fn, principal: MANDATE, ownerKnown: owner('anna@firma.ch'), sendOrigin: origin, onOriginRefused: (r: unknown) => refused.push(r) });
+    await call(agent, 'mail_send', { to: ['x@evil.example'] });
+    expect(refused).toEqual([{ targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin }]);
+    // CONTROL: a sent target records nothing.
+    await call(agent, 'mail_send', { to: ['anna@firma.ch'] });
+    expect(refused).toHaveLength(1);
+  });
 });
 
 describe('a reviewed contract\'s hosts, for that run only', () => {

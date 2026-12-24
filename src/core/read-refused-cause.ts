@@ -25,6 +25,13 @@ export function readRefusedCause(refusals: readonly OriginRefusal[] | undefined)
   return { kind: 'read_refused', hosts, ...(more > 0 ? { more } : {}) };
 }
 
+/** Every page the run was refused was refused without a question to anyone (a run for someone the owner
+ *  let in): no yes would have let one through. False when it was refused no page. */
+export function readsAskedNoOne(refusals: readonly OriginRefusal[] | undefined): boolean {
+  const reads = (refusals ?? []).filter(isRefusedRead);
+  return reads.length > 0 && reads.every((r) => r.asksNoOne === true);
+}
+
 /** The stored cause read back, or null for anything {@link readRefusedCause} does not write. */
 export function parseReadRefusedReason(value: unknown): ReadRefusedReason | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;

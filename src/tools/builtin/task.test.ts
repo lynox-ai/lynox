@@ -308,6 +308,60 @@ describe('Task Tools', () => {
     });
   });
 
+  describe('task_create tells someone the owner let in what they get when the plan runs', () => {
+    const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'h@x.ch', mandateId: 'm-1' };
+    const said = (out: string): string | null => /\nTell the person in this chat: (.*)$/s.exec(out)?.[1] ?? null;
+    const create = async (input: Record<string, unknown>, principal: RequestPrincipal, dialogLanguage: 'de' | 'en'): Promise<string> => {
+      history.insertPlannedPipeline({
+        id: 'wf-ok1', name: 'Report', goal: 'report', steps: [],
+        reasoning: '', estimatedCost: 0, createdAt: '2026-07-01T00:00:00.000Z', template: true,
+      }, null);
+      history.setWorkflowConfirmedAt('wf-ok1', '2026-07-01T00:00:00.000Z');
+      return taskCreateTool.handler(input as never, { ...makeAgent(undefined, principal), dialogLanguage } as IAgent);
+    };
+    const future = (): string => new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const KINDS: ReadonlyArray<[string, () => Record<string, unknown>, 'run' | 'workflow' | 'watch']> = [
+      ['a scheduled run', () => ({ title: 'Sched', description: 'Summarise unread mail', schedule: '0 9 * * 1' }), 'run'],
+      ['a run at a time', () => ({ title: 'Later', assignee: 'lynox', run_at: future() }), 'run'],
+      ['a workflow', () => ({ title: 'Wf', assignee: 'lynox', workflow_id: 'wf-ok1', schedule: '0 9 * * 1' }), 'workflow'],
+      ['a watch', () => ({ title: 'Watch', watch_url: 'https://example.com/items' }), 'watch'],
+      ['a to-do for lynox', () => ({ title: 'Todo', assignee: 'lynox' }), 'run'],
+    ];
+    const WORDS = {
+      en: {
+        run: 'When this task runs on its own, you get its result as a push, and so does the owner of this instance. If the run was not allowed to use a member\'s connection, you only get a message saying how it ended, and only the owner gets the result. If the run may have read data from a connected shop, the push leaves out its result, for you and for the owner. If the owner takes the task over, you no longer get its result after that.',
+        workflow: 'When this workflow runs on its own, you only get a message saying how it ended. Only the owner of this instance gets the result.',
+        watch: 'When the page changes, you only get a message that it has changed. Only the owner of this instance gets its address and the summary. If the owner takes the task over, you get nothing from it after that.',
+      },
+      de: {
+        run: 'Wenn diese Aufgabe von selbst läuft, bekommst du ihr Ergebnis als Push, und der Inhaber dieser Instanz bekommt es auch. Durfte der Lauf die Verbindung eines Mitglieds nicht nutzen, bekommst du nur eine Nachricht, wie er endete, und das Ergebnis bekommt nur der Inhaber. Kann der Lauf Daten aus einem verbundenen Shop gelesen haben, lässt der Push das Ergebnis weg, bei dir und beim Inhaber. Übernimmt der Inhaber die Aufgabe, bekommst du ihr Ergebnis danach nicht mehr.',
+        workflow: 'Wenn dieser Workflow von selbst läuft, bekommst du nur eine Nachricht, wie er endete. Das Ergebnis bekommt nur der Inhaber dieser Instanz.',
+        watch: 'Wenn sich die Seite ändert, bekommst du nur die Nachricht, dass sie sich geändert hat. Adresse und Zusammenfassung bekommt nur der Inhaber dieser Instanz. Übernimmt der Inhaber die Aufgabe, bekommst du danach nichts mehr.',
+      },
+    } as const;
+
+    it.each(KINDS.flatMap(([label, input, kind]) => (['de', 'en'] as const).map((lang) => [label, lang, input, kind] as const)))(
+      '%s, in %s: the report ends with what the person gets by the push path of its kind',
+      async (_label, lang, input, kind) => {
+        const out = await create(input(), MANDATE, lang);
+        expect(taskCreateFailure(out), 'positive control: the plan was created').toBeNull();
+        expect(said(out)).toBe(WORDS[lang][kind]);
+      },
+    );
+
+    it('CONTROL: a to-do for a person runs nothing, and says nothing of who gets it', async () => {
+      const out = await create({ title: 'Rückruf', assignee: 'anna' }, MANDATE, 'de');
+      expect(taskCreateFailure(out), 'positive control: the to-do was created').toBeNull();
+      expect(said(out)).toBeNull();
+    });
+
+    it.each(KINDS)('CONTROL: %s in the owner\'s own chat says nothing of who gets it', async (_label, input) => {
+      const out = await create(input(), OWNER_PRINCIPAL, 'de');
+      expect(taskCreateFailure(out), 'positive control: the plan was created').toBeNull();
+      expect(said(out)).toBeNull();
+    });
+  });
+
   describe('task_create', () => {
     // Every path that creates something reads as created, so no schedule that exists reaches the
     // model as refused (`failureIsError`): one call per return path that creates, in the handler's order.
@@ -2773,6 +2827,10 @@ describe('the worker notices that are functions, for the results lynox shows as 
         expect(engineRunResults().has(sentence as string), key).toBe(false);
       }
     }
+  });
+
+  it('the sentence a person a run acts for reads in place of its report is never a result lynox stored', () => {
+    for (const lang of ['en', 'de'] as const) expect(engineRunResults().has(WORKER_NOTICES[lang].taskReadRefusedOwnerReport), lang).toBe(false);
   });
 
   it('the end sentences of a one-shot that did not run are only ever part of a result', () => {

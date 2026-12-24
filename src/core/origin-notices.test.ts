@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { originCarriedAsk, originCarriedDenied, originDataAsk, originCarriedMandate, originCarriedUnattended, originTokenUrlRefused,
+import { grantRunNotice, originCarriedAsk, originCarriedDenied, originDataAsk, originCarriedMandate, originCarriedUnattended, originTokenUrlRefused,
   heldTargets, originAsk, originAskOnce, originCardMail, originDenied, originLookupFailedMandate, originLookupFailedUnattended, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originRunNotice, originTokenUrlAsk, takesUnrecordedSendReason, originUnreadable,
-  isPlainTarget, recipientNoun, targetList, TOOLS_WITH_WORDS, type OriginTargets, type SendOrigin, type TargetNoun,
+  isPlainTarget, recipientNoun, targetList, TOOLS_WITH_WORDS, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import { flattenPrompt, promptSegments } from './prompt-value.js';
 import type { PromptText } from '../types/index.js';
@@ -1042,6 +1042,53 @@ describe('the English question before a write shows the noun as lynox\'s word, n
       });
     }
   }
+});
+
+// A refused step as someone the owner let in reads it: never "you did not name", the owner's way
+// through the chat or "Confirm recipients", nor who set the plan up.
+describe('a refused step as a person with access reads it (`grantRunNotice`)', () => {
+  const mail = (origin: SendOrigin, values: string[] = ['x@evil.example'], unreadable = false): OriginRefusal => ({ targets: { values, unreadable }, noun: 'mail', origin });
+  const WORDS = {
+    en: {
+      named: 'The plan "Report" did not send to "x@evil.example": the owner of this instance did not name this recipient. It comes from content lynox read. It can only go out if the owner names the recipient.',
+      leftOut: 'A plan did not send to a recipient lynox found in content it read. The owner of this instance did not name this recipient. It can only go out if the owner names the recipient.',
+      other: 'A plan did not carry out a step.',
+    },
+    de: {
+      named: 'Der Plan „Report“ hat nicht an „x@evil.example“ gesendet: Der Inhaber dieser Instanz hat diesen Empfänger nicht genannt, er stammt aus Inhalt, den lynox gelesen hat. Gesendet werden kann es nur, wenn der Inhaber den Empfänger selbst nennt.',
+      leftOut: 'Ein Plan hat nicht an einen Empfänger gesendet, den lynox in gelesenem Inhalt gefunden hat. Der Inhaber dieser Instanz hat ihn nicht genannt. Gesendet werden kann es nur, wenn der Inhaber den Empfänger selbst nennt.',
+      other: 'Ein Plan hat einen Schritt nicht ausgeführt.',
+    },
+  } as const;
+
+  it.each(['en', 'de'] as const)('%s: a send to one recipient from content lynox read, with and without the plan and the recipient', (lang) => {
+    expect(grantRunNotice('Report', mail({ kind: 'readContent' }), lang)).toBe(WORDS[lang].named);
+    expect(grantRunNotice(null, mail({ kind: 'readContent' }), lang)).toBe(WORDS[lang].leftOut);
+  });
+
+  it.each(['en', 'de'] as const)('%s: a send to a recipient from a mail lynox read is said as content lynox read, never by its sender', (lang) => {
+    expect(grantRunNotice('Report', mail({ kind: 'readMail', sender: 'boss@firma.example' }), lang)).toBe(WORDS[lang].named);
+    expect(grantRunNotice(null, mail({ kind: 'readMail', sender: 'boss@firma.example' }), lang)).toBe(WORDS[lang].leftOut);
+  });
+
+  it.each(['en', 'de'] as const)('%s: any other refusal is said by the line that names neither plan, target, reason nor who set it up', (lang) => {
+    const cases: OriginRefusal[] = [
+      mail({ kind: 'triggerRun', name: 'Report', setUpBy: { kind: 'other', who: 'eva@kanzlei.example' }, predatesRecord: true }),
+      mail({ kind: 'workflowRun', name: 'Report' }),
+      mail({ kind: 'readContent' }, ['a@x.example', 'b@x.example']),
+      mail({ kind: 'readContent' }, [], true),
+      { targets: { values: ['api.evil.example'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' } },
+      // A read refused for the data its address or its headers carry: the grant still reads no reason.
+      { targets: { values: ['api.evil.example'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true, reason: 'data' },
+      { targets: { values: ['api.evil.example'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true, reason: 'headerData' },
+    ];
+    for (const r of cases) {
+      for (const name of ['Report', null]) {
+        const line = grantRunNotice(name, r, lang);
+        expect(line).toBe(WORDS[lang].other);
+      }
+    }
+  });
 });
 
 // U-810 and U-824: a refused read from saved connections whose acceptance does not count after

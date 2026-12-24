@@ -6048,11 +6048,17 @@ export class Agent implements IAgent {
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.
     if (this.principal.kind !== 'owner') {
-      // Nobody watches a run that has no one to ask: the page it goes on without is told in its
-      // result, for a step of a workflow. A task of its own has questions to ask, and tells none here.
-      // In a chat the person reads the refusal themselves.
-      if (noun === 'page' && !this.promptUser) {
-        try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true, ...why }); } catch { /* the refusal stands */ }
+      // A page is refused that person without a question to anyone, so a run of theirs nobody watches
+      // is told it in its result: a workflow's step, which has no one to ask, and a task of its own,
+      // which has a reader that this check cannot tell from a person watching their chat. That one is
+      // marked (`reader`), and only a run known to be watched by no one counts it.
+      // A refused send is recorded wherever it happens: it is final here, nobody is asked, and a
+      // run's end names it, to readers who would otherwise read a finished run and wait for a send
+      // that never left. In a chat nothing reads what is recorded.
+      if (noun === 'page') {
+        try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true, ...(this.promptUser ? { reader: true as const } : {}), ...why }); } catch { /* the refusal stands */ }
+      } else {
+        try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why }); } catch { /* the refusal stands */ }
       }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
       return refuse(carried ? originCarriedMandate(shown) : data !== null ? (dataInHeaders ? originHeaderDataMandate(shown) : originDataMandate(shown)) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun, this._guardedNamed(noun, saving, foreign)));
