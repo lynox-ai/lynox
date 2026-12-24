@@ -5857,7 +5857,7 @@ export class Agent implements IAgent {
     let data: AddressData | null = null;
     let readShown: string | null = null;
     // The data sits in the read's headers, not its address (`ToolEntry.readHeaders`). `readShownHeaders`:
-    // the read's headers as every question that shows its address shows them; `oneHeader`: it has one.
+    // the read's headers as the data and carried-address questions show them; `oneHeader`: it has one.
     let dataInHeaders = false;
     let readShownHeaders: string | null = null;
     let oneHeader = false;
@@ -5906,7 +5906,8 @@ export class Agent implements IAgent {
           }
           // The headers as the model wrote them: a `secret:` reference is resolved only after this
           // check, and a connected API's credential is attached by the handler, never read here.
-          // Shown whenever the read has headers: a yes to a question asked for its address covers them too.
+          // Shown by the data and carried-address questions whenever the read has headers: a yes to one
+          // of them covers the headers too.
           const headers = tool.readHeaders?.(tc.input) ?? null;
           if (headers !== null && headerEntries(headers).length > 0) {
             readShownHeaders = shownHeaders(headers, (text) => maskSecretPatterns(text), this._noticeLanguage());
