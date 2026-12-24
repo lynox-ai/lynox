@@ -452,3 +452,20 @@ describe('a read where the sources of named targets could not be read', () => {
     expect(tool.reads).toEqual([]);
   });
 });
+
+describe('a page read whose query carries data, after foreign content', () => {
+  // A 71-character run, as base64 of real data looks.
+  const RUN = 'QmFzZTY0IGVuY29kZWQgZGF0YSB0aGF0IGlzIGxvbmcgZW5vdWdoIHRvIGJlIGZsYWdnZWQ';
+
+  it('is asked about on a host the owner named: this tool has no query check of its own', async () => {
+    const tool = webResearch();
+    const ask = asker('deny');
+    const agent = taintedAgentOf({ tools: [tool], promptUser: ask.fn, ownerKnown: owner('read docs.example.ch') });
+    await read(agent, 'https://docs.example.ch/guide?page=2');
+    expect(ask.asked).toEqual([]);
+    await read(agent, `https://docs.example.ch/guide?d=${RUN}`);
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]).toContain('holds a long run of encoded characters');
+    expect(tool.reads).toEqual(['https://docs.example.ch/guide?page=2']);
+  });
+});

@@ -314,6 +314,19 @@ export interface ToolEntry<TInput = unknown> {
    */
   readCarriesAddress?: ((input: TInput) => boolean) | undefined;
   /**
+   * The address a read sends, with or without headers and body; `null` for a call that reads none.
+   * While the latch is set, a read whose path or query carries data (`addressCarriesData`) is asked
+   * about whatever its host, unless a search listed its exact address, and every question about a
+   * read shows this address, masked (`shownAddress`).
+   */
+  readUrl?: ((input: TInput) => string | null) | undefined;
+  /**
+   * Set on a tool whose handler checks a read's query for data itself, for every GET and HEAD on
+   * every host, with its own question: the origin check then reads only the path, so the query is not
+   * asked about twice.
+   */
+  readQueryCheckedByHandler?: true | undefined;
+  /**
    * A refusal the handler would give for this call anyway, read before anyone is asked about it:
    * the call ends with this text as its error and nobody answers a question that cannot change
    * the outcome. `null` means nothing: every check after it (where the targets come from, the

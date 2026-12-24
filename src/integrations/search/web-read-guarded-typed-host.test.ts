@@ -221,6 +221,29 @@ describe('the yes for further reads of this host in this chat', () => {
     expect(other.asked).toHaveLength(1);
   });
 
+  it('does not let a read whose address carries data pass, and asks about it with the one yes', async () => {
+    const history = openHistory();
+    const tool = webResearch();
+    const ask = asker('allow-host', 'allow-host');
+    const agent = agentOf(tool, { promptUser: ask.fn, history });
+    await read(agent, 'https://docs.example.org/guide');
+    expect(yesRows(history)).toEqual([{ thread_id: 'th', host: 'docs.example.org' }]);
+    const run = 'QmFzZTY0IGVuY29kZWQgZGF0YSB0aGF0IGlzIGxvbmcgZW5vdWdoIHRvIGJlIGZsYWdnZWQ';
+    await read(agent, `https://docs.example.org/p/${run}`);
+    expect(ask.asked).toHaveLength(2);
+    expect(ask.asked[1]!.text).toContain('holds a long run of encoded characters');
+    expect(ask.asked[1]!.options).toEqual(['allow', 'deny']);
+    expect(ask.asked[1]!.consent).toBe('guard');
+    // The host button's key is not an answer to this question: nothing is read.
+    expect(tool.reads).toEqual(['https://docs.example.org/guide']);
+    // Nor is anything recorded, for a host not recorded before either.
+    await read(agent, `https://other.example.org/p/${run}`);
+    expect(ask.asked).toHaveLength(3);
+    expect(ask.asked[2]!.options).toEqual(['allow', 'deny']);
+    expect(tool.reads).toEqual(['https://docs.example.org/guide']);
+    expect(yesRows(history)).toEqual([{ thread_id: 'th', host: 'docs.example.org' }]);
+  });
+
   it('does not let a read that carries data in its headers pass', async () => {
     const history = openHistory();
     const ask = asker('allow-host', 'deny');
