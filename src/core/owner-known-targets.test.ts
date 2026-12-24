@@ -93,15 +93,34 @@ describe('a source that cannot be read never makes a target known', () => {
 });
 
 describe('the reader has no way to add a target', () => {
-  it('exposes known() and typedHosts() and nothing that writes', () => {
+  it('exposes known(), typedHosts(), typedAddress() and nothing that writes', () => {
     const reader: OwnerKnownReader = typed('anna@firma.ch');
     const members = Object.getOwnPropertyNames(Object.getPrototypeOf(reader)).filter((n) => n !== 'constructor').sort();
-    // `typedHosts` and `namedInInstruction` read the same sources as `known`; nothing they return
-    // feeds back into them.
-    expect(members).toEqual(['known', 'namedInInstruction', 'typedHosts', 'withInstruction']);
+    // `typedHosts`, `typedAddress` and `namedInInstruction` read the same sources as `known`; nothing
+    // they return feeds back into them.
+    expect(members).toEqual(['known', 'namedInInstruction', 'typedAddress', 'typedHosts', 'withInstruction']);
     // `withInstruction` returns a new reader; the one it was called on is unchanged.
     (reader as OwnerKnownTargets).withInstruction('bob@firma.ch');
     expect(reader.known(mail('bob@firma.ch'))).toBe('foreign');
+  });
+});
+
+describe('an address the owner wrote out in full', () => {
+  it('is found in the owner\'s words or the counted instruction as sent, not a longer or shorter one', () => {
+    const r = OwnerKnownTargets.of({ ownerTexts: () => ['lies https://docs.example/list?page=2 bitte'] });
+    expect(r.typedAddress('https://docs.example/list?page=2')).toBe(true);
+    expect(r.typedAddress('https://docs.example/list?page=2&u=x')).toBe(false);
+    expect(r.typedAddress('https://docs.example/list?page=3')).toBe(false);
+    // A cut-off start of what was written is not what was written.
+    expect(r.typedAddress('https://docs.example/list?page=')).toBe(false);
+    expect(OwnerKnownTargets.of({ ownerTexts: () => ['(siehe https://docs.example/a?x=1).'] }).typedAddress('https://docs.example/a?x=1')).toBe(true);
+    expect(r.typedAddress('')).toBe(false);
+    expect(r.withInstruction('report https://api.example/v1?since=7').typedAddress('https://api.example/v1?since=7')).toBe(true);
+  });
+
+  it('is never found when the owner\'s words cannot be read', () => {
+    const r = OwnerKnownTargets.of({ ownerTexts: () => { throw new Error('gone'); } });
+    expect(r.typedAddress('https://docs.example/list?page=2')).toBe(false);
   });
 });
 

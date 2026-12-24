@@ -43,6 +43,11 @@ export interface OwnerKnownReader {
    * nothing.
    */
   namedInInstruction?(target: SendTarget): boolean;
+  /**
+   * Whether the owner wrote the address out in full, as sent, in their own messages or the counted
+   * instruction. A source that throws names nothing.
+   */
+  typedAddress?(address: string): boolean;
 }
 
 export interface OwnerKnownSources {
@@ -137,6 +142,19 @@ function namedIn(texts: readonly string[], target: SendTarget): boolean {
   return false;
 }
 
+/**
+ * Whether `text` holds `address` as a whole: the character after it ends the address (the text's
+ * end, white space, or punctuation that closes a sentence or a bracket), so a cut-off start of a
+ * longer address the owner wrote does not count.
+ */
+function writtenOut(text: string, address: string): boolean {
+  for (let at = text.indexOf(address); at !== -1; at = text.indexOf(address, at + 1)) {
+    const next = text[at + address.length];
+    if (next === undefined || /[\s)\]>"'.,;:!?»“”]/u.test(next)) return true;
+  }
+  return false;
+}
+
 export class OwnerKnownTargets implements OwnerKnownReader {
   private constructor(
     private readonly _sources: OwnerKnownSources,
@@ -191,6 +209,21 @@ export class OwnerKnownTargets implements OwnerKnownReader {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Whether the owner wrote `address` out in full, as it is sent, in their own messages or in the
+   * instruction of their trigger. A source that cannot be read names nothing.
+   */
+  typedAddress(address: string): boolean {
+    if (address === '') return false;
+    const texts: string[] = this._instruction !== undefined ? [this._instruction] : [];
+    try {
+      if (this._sources.ownerTexts !== undefined) texts.push(...this._sources.ownerTexts());
+    } catch {
+      return false;
+    }
+    return texts.some((text) => writtenOut(text, address));
   }
 
   typedHosts(): string[] {

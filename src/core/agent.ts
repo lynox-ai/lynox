@@ -5733,6 +5733,26 @@ export class Agent implements IAgent {
     return this._acceptanceThreadId();
   }
 
+  /**
+   * Whether the owner's yes for further reads of a host in this chat (`ReadHostYes`) may cover a read
+   * of `address`: one without a query, whatever its path, or one the owner wrote out in full in this
+   * chat or in the instruction of their trigger. For the path, the data check (`addressCarriesData`)
+   * decides before the verdict; its named limit is in url-data.ts. The query is left out because for
+   * `http_request` the origin check does not read it at all (`readQueryCheckedByHandler`). An address
+   * a search listed never reaches here. One that does not parse is not covered.
+   */
+  private _yesCoversAddress(address: string | null): boolean {
+    if (address === null) return false;
+    let parsed: URL;
+    try {
+      parsed = new URL(address);
+    } catch {
+      return false;
+    }
+    if (parsed.search === '') return true;
+    return this.ownerKnown?.typedAddress?.(address) === true;
+  }
+
   /** Whether the owner allowed further reads of exactly `host` in this chat (`ReadHostYes`). */
   private _readHostAllowed(host: string): boolean {
     const thread = this._readHostYesThread();
@@ -5851,6 +5871,9 @@ export class Agent implements IAgent {
     let asRead = false;
     // A read without headers or body (`ToolEntry.readAddress` names its address).
     let plainRead = false;
+    // The address of a plain read, when it has one (`ToolEntry.readAddress`): what a yes for this chat
+    // may cover (`_yesCoversAddress`).
+    let readAddress: string | null = null;
     let carried = false;
     // A read whose path or query carries data (`addressCarriesData`): asked about whatever its host,
     // as one that carries another address is. `readShown`: its address as every read question shows it.
@@ -5889,6 +5912,7 @@ export class Agent implements IAgent {
           asRead = true;
           const address = tool.readAddress?.(tc.input) ?? null;
           plainRead = address !== null;
+          readAddress = address;
           if (address !== null && this.searchResultAddresses.has(address)) return {};
           // An address that carries another one is asked about whatever its host: a service that
           // fetches it sends the read on to an address nobody here can name for sure.
@@ -5920,8 +5944,10 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
     }
     if (targets.length === 0) return { origin: { known: [], allKnown: false } };
-    // A watch reads on its own, outside this chat: the host button's yes never covers one.
-    const yesRead = plainRead && watchEveryMinutes(tc.name, tc.input) === null;
+    // A watch reads on its own, outside this chat: the host button's yes never covers one. Nor an
+    // address with a query nobody here wrote (`_yesCoversAddress`): the question offers no button
+    // for it, and a yes given before does not let it pass.
+    const yesRead = plainRead && watchEveryMinutes(tc.name, tc.input) === null && this._yesCoversAddress(readAddress);
     // An address that carries data is asked about however the host is known, a yes for this chat
     // included.
     const verdicts = targets.map((t) => ({ target: t, verdict: carried || data !== null ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead, yesRead) }));
