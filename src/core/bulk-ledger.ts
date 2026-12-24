@@ -11,7 +11,7 @@
  *   before-images are customer data, and a target file may be externally authored.
  * - {@link BulkLedger.chatTargetOf} is the one narrow way from a target to a chat: the owner opens
  *   it on one target, and it carries the target's title (or its key), the field names, why it is
- *   offered, the count of claims without a source and
+ *   offered, the count of claims without a source,
  *   the judge's line. The title is the before value where the rule writes `title`; it goes along on
  *   purpose: owner-only, on click, in the untrusted frame.
  *
@@ -1319,7 +1319,6 @@ export interface BulkChatTarget {
   seq: number;
   /** The title the preview shows, else the target's key. Store text: the chat frames it as untrusted. */
   name: string;
-  /** Why it is not written: the judge found the data not enough, the owner took it out, or it states claims without a source. */
   why: 'no_data' | 'deselected' | 'unsourced';
   /** The fields it concerns, by the rule's names. */
   fields: string[];

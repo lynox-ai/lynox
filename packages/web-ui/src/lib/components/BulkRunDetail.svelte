@@ -1827,7 +1827,7 @@
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged, wooOf(target.key))}</div>
 											{/if}
 											{#if approving && ownerActs && bulkDiscussable(target)}
-												<!-- Such a target (a target without enough data, one the owner took out, or one with claims without a source) has a way on (U-543): the chat. On a phone on a line of its own. -->
+												<!-- Such a target has a way on (U-543): the chat. On a phone on a line of its own. -->
 												<button type="button" class="{btnPlain} text-xs mt-1 block sm:inline-block" data-testid="bulk-discuss" onclick={() => discussInChat(target)}>{t('bulk.discuss.button')}</button>
 											{/if}
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="values-end" use:seenMark></span>

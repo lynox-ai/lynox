@@ -351,7 +351,7 @@ export interface ChatBulkReader {
 
 /**
  * What a chat opened on a bulk target reads when the target does not load: someone other than the
- * owner opened it, the run or the target is not there, or the run writes or refused it. One fixed
+ * owner opened it, or the run or the target is not there. One fixed
  * text, so the model neither guesses a target nor takes the chat's opening line for one.
  */
 export const BULK_TARGET_UNAVAILABLE = '[Loaded bulk run target]\n'
