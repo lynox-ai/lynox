@@ -170,8 +170,8 @@ export const UNRECORDED_ORIGIN_WITHHELD = ' The run counts as having read extern
 /** `UNRECORDED_GRANT_NOTE` in `lang`. The option it names is the grant dialog's own. */
 export function unrecordedGrantNotice(lang: 'de' | 'en'): string {
   return lang === 'de'
-    ? 'Der Grant hat die Schreibvorgänge dieses Laufs nicht freigegeben: Woher der Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt der Lauf, als hätte er fremde Inhalte gelesen. Nimm den Grant neu an und wähle „Auch schreiben, nachdem der Lauf fremde Inhalte gelesen hat“. Das erlaubt die Schreibvorgänge dann auch in Läufen, die wirklich fremde Inhalte gelesen haben.'
-    : 'The grant did not cover this run\'s writes: where the workflow comes from is not recorded, because it was saved before an update. So the run counts as having read external content. Accept the grant again and choose “Also write after the run has read external content”. That then also allows the writes in runs that really have read external content.';
+    ? 'Die Freigabe hat die Schreibzugriffe dieses Laufs nicht gedeckt: Woher der Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt der Lauf, als hätte er fremde Inhalte gelesen. Öffne den Workflow unter Automation → Workflows, erteile die Freigabe neu und wähle „Auch schreiben, nachdem der Lauf fremde Inhalte gelesen hat“. Das erlaubt die Schreibzugriffe dann auch in Läufen, die wirklich fremde Inhalte gelesen haben.'
+    : 'The grant did not cover this run\'s writes: where the workflow comes from is not recorded, because it was saved before an update. So the run counts as having read external content. Open the workflow under Automation → Workflows, give the grant again and choose “Also write after the run has read external content”. That then also allows the writes in runs that really have read external content.';
 }
 
 /** Why a run's writes went without its grant when only the workflow's unrecorded origin made the run

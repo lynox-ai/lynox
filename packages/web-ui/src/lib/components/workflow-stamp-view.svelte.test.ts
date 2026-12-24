@@ -849,8 +849,8 @@ describe('the stamp part names settings, and shows no stored value', () => {
 					target.innerHTML = '';
 					return text;
 				};
-				expect(await line(1)).toBe('Dieser Workflow nennt eine Seite, die du noch nicht bestätigt hast. Woher er stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum scheitert in jedem geplanten Lauf das Lesen von dieser Seite, bis du sie bestätigst. Prüf, ob du diese Seite kennst.');
-				expect(await line(2)).toBe('Dieser Workflow nennt 2\u00a0Seiten, die du noch nicht bestätigt hast. Woher er stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum scheitert in jedem geplanten Lauf das Lesen von diesen Seiten, bis du sie bestätigst. Prüf, ob du diese Seiten kennst.');
+				expect(await line(1)).toBe('Dieser Workflow nennt eine Seite, die du noch nicht bestätigt hast. Woher er stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum scheitert in jedem geplanten Lauf das Lesen dieser Seite, bis du sie bestätigst. Prüf, ob du diese Seite kennst.');
+				expect(await line(2)).toBe('Dieser Workflow nennt 2\u00a0Seiten, die du noch nicht bestätigt hast. Woher er stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum scheitert in jedem geplanten Lauf das Lesen dieser Seiten, bis du sie bestätigst. Prüf, ob du diese Seiten kennst.');
 				const { setLocale, getLocale } = await import('../i18n.svelte.js');
 				const was = getLocale();
 				setLocale('en');

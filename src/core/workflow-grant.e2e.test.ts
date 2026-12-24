@@ -493,8 +493,8 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       expect(label).not.toBeNull();
       expect(unrecordedGrantNotice('de')).toContain(`„${label![1]}“`);
       expect(unrecordedGrantNotice('en')).toContain(`“${label![2]}”`);
-      expect(unrecordedGrantNotice('de')).toBe('Der Grant hat die Schreibvorgänge dieses Laufs nicht freigegeben: Woher der Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt der Lauf, als hätte er fremde Inhalte gelesen. Nimm den Grant neu an und wähle „Auch schreiben, nachdem der Lauf fremde Inhalte gelesen hat“. Das erlaubt die Schreibvorgänge dann auch in Läufen, die wirklich fremde Inhalte gelesen haben.');
-      expect(unrecordedGrantNotice('en')).toBe('The grant did not cover this run\'s writes: where the workflow comes from is not recorded, because it was saved before an update. So the run counts as having read external content. Accept the grant again and choose “Also write after the run has read external content”. That then also allows the writes in runs that really have read external content.');
+      expect(unrecordedGrantNotice('de')).toBe('Die Freigabe hat die Schreibzugriffe dieses Laufs nicht gedeckt: Woher der Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt der Lauf, als hätte er fremde Inhalte gelesen. Öffne den Workflow unter Automation → Workflows, erteile die Freigabe neu und wähle „Auch schreiben, nachdem der Lauf fremde Inhalte gelesen hat“. Das erlaubt die Schreibzugriffe dann auch in Läufen, die wirklich fremde Inhalte gelesen haben.');
+      expect(unrecordedGrantNotice('en')).toBe('The grant did not cover this run\'s writes: where the workflow comes from is not recorded, because it was saved before an update. So the run counts as having read external content. Open the workflow under Automation → Workflows, give the grant again and choose “Also write after the run has read external content”. That then also allows the writes in runs that really have read external content.');
     });
   });
 
