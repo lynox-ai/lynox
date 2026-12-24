@@ -837,7 +837,15 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
     expect(after.next_run_at, 'its time is not cleared').toBe('2020-01-01T00:00:00.000Z');
   });
 
-  it('an end is told even after a new try of the same cause was told that day', async () => {
+  // A fixed clock, ahead of the database's own time so the question has not expired: the told key
+  // carries the day, so the first case is mid-day and the second crosses midnight, where the end
+  // is told under a new day's key anyway.
+  it.each([
+    ['in the same day', '2099-06-15T10:00:00.000Z'],
+    ['across midnight', '2099-06-15T23:30:00.000Z'],
+  ])('an end is told after a new try of the same cause was told, %s', async (_label, start) => {
+    const base = new Date(start);
+    vi.setSystemTime(base);
     const t = once();
     const session = blockedSession('Run blocked: x', undefined);
     const engine = Object.assign(makeEngine(tm as unknown as TaskManager, session), { getPromptStore: vi.fn(() => prompts) });
@@ -851,7 +859,7 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
       // Asked again later that day, answered, and stopped by the same check.
       const promptId = prompts.insertAskUser('thread-asked', 'Which customer?', undefined, undefined, undefined, undefined, t.id);
       expect(prompts.answerUser(promptId, 'Acme', OWNER_PRINCIPAL)).toBe(true);
-      vi.setSystemTime(at(61));
+      vi.setSystemTime(new Date(base.getTime() + 61 * 60_000));
       await loop.tick();
       await until(() => tm.getTrigger(t.id)?.status === 'completed');
       await settle(loop, t.id);
