@@ -20,7 +20,7 @@ import { chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnre
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, capResetAt, resetWhen, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES } from './worker-notices.js';
+import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -59,7 +59,7 @@ import { stripHidden } from './hidden-text.js';
 import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './run-task-turn.js';
 import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptText, PromptMeta, BulkWriteEffect, BulkTriggerEffect } from '../types/index.js';
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
-import { storedNotRunCause } from './not-run-cause.js';
+import { storedNotRunCause, type NotRunNext } from './not-run-cause.js';
 import { readRefusedCause, type ReadRefusedReason } from './read-refused-cause.js';
 import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
@@ -1216,6 +1216,8 @@ export class WorkerLoop {
     const retryAt = oneShot && !ends
       ? (cap === 'daily' || cap === 'monthly' ? capResetAt(cap, now) : new Date(now.getTime() + NOT_RUN_RETRY_MS))
       : undefined;
+    const next: NotRunNext | undefined = ends ? { kind: 'ends', why: pickedUp ? 'answer' : 'content' }
+      : retryAt !== undefined ? { kind: 'retry', atMs: retryAt.getTime() } : undefined;
     // What becomes of the trigger, as `recordTaskRun` schedules it: a run by hand leaves the
     // schedule as it was; refused at admission it stays due; a one-shot is due again at
     // `retryAt`; a watch checks again at its next time; a cron's missed time is missed.
@@ -1228,13 +1230,13 @@ export class WorkerLoop {
       : at === 'admission' ? waits
       // Stopped inside its run, a webhook event has ended: it does not stay due.
       : task.source === 'webhook' ? n.notRunEventNotAgain
-      : ends ? (pickedUp ? n.notRunEndsAnswer : n.notRunEndsContent)
-      : retryAt !== undefined ? n.notRunRetryAt(resetWhen(retryAt, now, lang))
+      : next !== undefined ? notRunNextSentence(lang, next, now)
       : task.watch_config ? (firstCheck ? n.notRunWatchFirst : n.notRunWatchNext)
       : task.schedule_cron ? n.notRunSkipped : waits;
     const result = then === undefined ? reason : `${reason} ${then}`;
     if (at === 'run') {
-      this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', undefined, { cause: runCause, ...(retryAt === undefined ? {} : { retryAt: retryAt.toISOString() }), ...(ends ? { endOneShot: true } : {}) });
+      // The card says the same next step from the stored cause (`notRunNextSentence`).
+      this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', undefined, { cause: next === undefined ? runCause : { ...runCause, next }, ...(retryAt === undefined ? {} : { retryAt: retryAt.toISOString() }), ...(ends ? { endOneShot: true } : {}) });
     } else {
       // Inside the tick's loop over due triggers: a store error here must not keep the
       // triggers after this one from their admission.

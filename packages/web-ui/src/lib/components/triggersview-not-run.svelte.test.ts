@@ -102,6 +102,41 @@ describe('a trigger whose last run never started', () => {
 		expect(target.textContent).not.toContain('triggers.');
 	});
 
+	// A one-shot stopped inside its run: completed with its end, or open with its new try.
+	const ONCE = { schedule_cron: null, source: 'task', status: 'completed', next_run_at: null };
+	const MANAGED_HOOK = { kind: 'not_run', cause: { kind: 'hook' }, managed: true, selfHosted: false };
+	const CONTENT = { kind: 'not_run', cause: { kind: 'content', watch: false }, managed: false, selfHosted: true };
+	for (const locale of ['de', 'en'] as const) {
+		it(`a one-shot that ended after an answer says why it ended, under its reason, with run now, ${locale}`, async () => {
+			const line = await render(locale, { ...MANAGED_HOOK, next: { kind: 'ends', why: 'answer' } }, ONCE);
+			expect(line!.textContent).toBe(locale === 'de'
+				? 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. Bleibt das, schreib an support@lynox.ai. Die Aufgabe endet hier, weil deine Antwort nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.'
+				: 'A check before the start did not let the run begin. If it stays, write to support@lynox.ai. The task ends here because your answer no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.');
+			expect(target.querySelector('[data-trigger-run-now]')).not.toBeNull();
+		});
+
+		it(`a one-shot the content check ended says it is not tried again, ${locale}`, async () => {
+			const line = await render(locale, { ...CONTENT, next: { kind: 'ends', why: 'content' } }, ONCE);
+			expect(line!.textContent).toBe(locale === 'de'
+				? 'Die Inhaltsprüfung hat den Auftrag nicht ans Modell weitergegeben. Prüf den Text des Auftrags unter Automation → Trigger. Den Grund nennt das lynox-Server-Log. lynox versucht es nicht noch einmal, weil derselbe Text wieder abgelehnt würde. Hast du ihn geändert, tippe auf „Jetzt ausführen“.'
+				: 'The content check did not pass the task on to the model. Check the task\'s text under Automation → Triggers. The lynox server log names the reason. lynox does not try again, because the same text would be refused again. Once you have changed it, tap “Run now”.');
+			expect(target.querySelector('[data-trigger-run-now]')).not.toBeNull();
+		});
+
+		it(`a one-shot due again says its new try, ${locale}`, async () => {
+			const at = Date.now() + 60 * 60 * 1000;
+			const line = await render(locale, { ...HOOK, next: { kind: 'retry', atMs: at } }, { ...ONCE, status: 'open', next_run_at: new Date(at).toISOString() });
+			expect(line!.textContent).toMatch(locale === 'de'
+				? /^Eine Prüfung vor dem Start hat den Lauf nicht zugelassen\. Den Grund nennt das lynox-Server-Log\. Neuer Versuch ab (heute|morgen) um .+\.$/
+				: /^A check before the start did not let the run begin\. The lynox server log names the reason\. Next try (today|tomorrow) at .+\.$/);
+		});
+	}
+
+	it('a stored cause without a next step reads as before', async () => {
+		const line = await render('en', HOOK, ONCE);
+		expect(line!.textContent).toBe('A check before the start did not let the run begin. The lynox server log names the reason.');
+	});
+
 	it('CONTROL: a run that started says nothing', async () => {
 		expect(await render('de', undefined, { last_run_status: 'success' })).toBeNull();
 	});

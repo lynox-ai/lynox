@@ -22,7 +22,7 @@ import { stripHidden } from './hidden-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
 import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
-import { parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
+import { parseNotRunNext, parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
 import { parseReadRefusedReason, type ReadRefusedReason } from './read-refused-cause.js';
 
 
@@ -1489,11 +1489,15 @@ export function storedRunCause(trigger: { readonly last_run_status?: string | un
     return cause === null ? null : { kind: 'watch_fetch', cause };
   }
   if (v['kind'] === 'not_run') {
-    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.not_run || Object.keys(v).length !== 4 || typeof v['managed'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
+    // `next` only for a one-shot, and not in a row stored before it existed.
+    const withNext = Object.hasOwn(v, 'next');
+    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.not_run || Object.keys(v).length !== (withNext ? 5 : 4) || typeof v['managed'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
     // A self-hosted instance has no control plane, so none supplies its model key.
     if (v['managed'] && v['selfHosted']) return null;
     const cause = parseStoredNotRunCause(v['cause']);
-    return cause === null ? null : { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'] };
+    const next = withNext ? parseNotRunNext(v['next']) : undefined;
+    if (cause === null || next === null) return null;
+    return { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'], ...(next === undefined ? {} : { next }) };
   }
   if (v['kind'] === 'read_refused') {
     return trigger.last_run_status === CAUSE_SHOWN_AFTER.read_refused ? parseReadRefusedReason(v) : null;

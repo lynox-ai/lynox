@@ -13,6 +13,7 @@
  * translated only when it is said ({@link WorkerNotices.eventReason}), so a row stored in English
  * before, or by an instance in the other language, is said in the owner's language too.
  */
+import type { NotRunNext } from './not-run-cause.js';
 import type { NoticeLanguage } from './notice-language.js';
 import type { BudgetCapName } from './session-budget.js';
 import type { WatchFetchCause } from './watch-fetch-cause.js';
@@ -1154,6 +1155,16 @@ export function resetWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: 
   const n = WORKER_NOTICES[lang];
   const r = resetAt(at, now, lang, timeZone);
   return r.day === 'today' ? n.resetToday(r.time) : r.day === 'tomorrow' ? n.resetTomorrow(r.time) : n.resetOn(r.date, r.time);
+}
+
+/**
+ * The sentence after the reason of a one-shot that never started inside its run: when it is due
+ * again, or why it ends. The notice and the Triggers card say it from the same stored step.
+ */
+export function notRunNextSentence(lang: NoticeLanguage, next: NotRunNext, now: Date, timeZone?: string): string {
+  const n = WORKER_NOTICES[lang];
+  if (next.kind === 'retry') return n.notRunRetryAt(resetWhen(new Date(next.atMs), now, lang, timeZone));
+  return next.why === 'answer' ? n.notRunEndsAnswer : n.notRunEndsContent;
 }
 
 /** {@link resetAt} after "since": a moment that has passed, so today or a date ("since June 12 at …"). */

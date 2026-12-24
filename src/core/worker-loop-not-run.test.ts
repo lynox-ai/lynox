@@ -20,7 +20,7 @@ import { admissionShortfall, configurePersistentBudget, releasePersistentBudget,
 import { RunHistory } from './run-history.js';
 import { runAsHandRun, runAsTestRun } from './hand-run-door.js';
 import { EngineDb } from './engine-db.js';
-import { TaskManager as RealTaskManager } from './task-manager.js';
+import { TaskManager as RealTaskManager, storedRunCause } from './task-manager.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter, NotificationMessage } from './notification-router.js';
 import type { Session } from './session.js';
@@ -731,6 +731,7 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
       expect(after.next_run_at).toBe(at(60).toISOString());
       expect(after.last_run_result).not.toContain('Run blocked');
       expect(after.last_run_result?.endsWith(EN.notRunRetryAt(resetWhen(at(60), T0, 'en')))).toBe(true);
+      expect(storedRunCause(after), 'the card says the new try from the stored step').toMatchObject({ next: { kind: 'retry', atMs: at(60).getTime() } });
       vi.setSystemTime(at(59));
       await loop.tick();
       await settle(loop, t.id);
@@ -777,6 +778,7 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
     expect(after.next_run_at ?? null, 'out of the due list').toBeNull();
     expect(after.last_run_result?.endsWith(EN.notRunEndsAnswer)).toBe(true);
     expect(after.last_run_result).not.toContain('Run blocked');
+    expect(storedRunCause(after)).toMatchObject({ next: { kind: 'ends', why: 'answer' } });
   });
 
   it('the content check: not_run, ended, and no tick starts it again', async () => {
@@ -800,6 +802,7 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
     expect(after.status).toBe('completed');
     expect(after.next_run_at ?? null, 'out of the due list').toBeNull();
     expect(after.last_run_result?.endsWith(EN.notRunEndsContent)).toBe(true);
+    expect(storedRunCause(after)).toMatchObject({ next: { kind: 'ends', why: 'content' } });
   });
 
   it('started by hand: not_run, keeps its schedule, and says to start again by hand', async () => {
@@ -822,6 +825,7 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
     expect(after.next_run_at).toBe(due);
     expect(after.status).toBe('open');
     expect(after.last_run_result?.endsWith(EN.notRunByHand)).toBe(true);
+    expect(storedRunCause(after), 'a run by hand has no next step of a one-shot').not.toHaveProperty('next');
   });
 
   it.each([
