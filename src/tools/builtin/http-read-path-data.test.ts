@@ -188,7 +188,21 @@ describe('http_request GET after outside content: data in the path of a known ho
     expect(tool.sent).toEqual([]);
     expect(told).toHaveLength(1);
     expect(told[0]!.asksNoOne).toBe(true);
+    expect(told[0]!.reader, 'no reader, nobody watches').toBeUndefined();
     expect(told[0]!.reason).toBe('data');
+  });
+
+  it('in a run of someone the owner let in that has a reader, a scheduled task of its own, the run\'s owner is told the page as asked of no one', async () => {
+    const tool = http();
+    const asked: unknown[] = [];
+    const agent = agentOf(tool, async (q) => { asked.push(q); return 'allow'; }, 'the API is api.example.ch', 'en', true);
+    const told: OriginRefusal[] = [];
+    agent.onOriginRefused = (r) => { told.push(r); };
+    await call(agent, { url: 'https://other.example.org/v1/x' });
+    expect(tool.sent).toEqual([]);
+    expect(asked, 'nobody is asked about that person\'s page').toEqual([]);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatchObject({ noun: 'page', asksNoOne: true, reader: true });
   });
 
   it('when a guard refuses the call unasked, the run\'s owner is told the reason is data', async () => {

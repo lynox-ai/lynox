@@ -2853,6 +2853,10 @@ describe('the worker notices that are functions, for the results lynox shows as 
     }
   });
 
+  it('the sentence a person a run acts for reads in place of its report is never a result lynox stored', () => {
+    for (const lang of ['en', 'de'] as const) expect(engineRunResults().has(WORKER_NOTICES[lang].taskReadRefusedOwnerReport), lang).toBe(false);
+  });
+
   it('the end sentences of a one-shot that did not run are only ever part of a result', () => {
     for (const notices of Object.values(WORKER_NOTICES)) {
       for (const sentence of [notices.notRunEndsAnswer, notices.notRunEndsContent]) expect(engineRunResults().has(sentence), sentence).toBe(false);

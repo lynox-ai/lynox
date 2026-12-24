@@ -20,7 +20,7 @@ import { chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnre
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS } from './worker-notices.js';
+import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -60,7 +60,7 @@ import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './ru
 import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptText, PromptMeta, BulkWriteEffect, BulkTriggerEffect } from '../types/index.js';
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
 import { storedNotRunCause, type NotRunNext } from './not-run-cause.js';
-import { readRefusedCause, type ReadRefusedReason } from './read-refused-cause.js';
+import { readRefusedCause, readsAskedNoOne, type ReadRefusedReason } from './read-refused-cause.js';
 import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
@@ -242,7 +242,7 @@ const EVENT_VALUES_KEPT_MS = 30 * 24 * 60 * 60_000;
 /** What the owner is told of an event that was not run, or whose run did not complete: lynox's own sentences. */
 // The stored English sentences live with their German ones (`worker-notices.ts`); exported here as before.
 export {
-  EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN,
+  EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN,
   WEBHOOK_ASKS_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, resumedRunNotContained,
 };
 export const EVENT_RUN_FAILED = EVENT_RUN_FAILED_EN;
@@ -281,7 +281,7 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
 }
 
 /** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
-export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
+export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
 /** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
 /**
@@ -4323,12 +4323,23 @@ export class WorkerLoop {
       // A run that fails, times out or is stopped after a send was refused still says so in its
       // recorded result: the owner learns of the refusal from the result, not from the model.
       this.#carryOriginNotice(err, task, () => session.getOriginRefusals?.() ?? []);
+      // A page the run was refused before it threw: booked with its cause and not tried again, as below.
+      try {
+        const threwAfter = readRefusedCause(session.getOriginRefusals?.() ?? []);
+        if (threwAfter !== null && typeof err === 'object' && err !== null) READ_REFUSED_OF_ERROR.set(err, threwAfter);
+      } catch { /* the run's own error stands */ }
       throw err;
     }
     // A send this run refused because the owner did not name its target is said in the result,
     // with where the target came from and the way through the chat.
     const refusals = session.getOriginRefusals?.() ?? [];
     const originRefused = this.#originRefusedNotice(task, refusals);
+    // A page the run was refused is named in its stored result and in the Triggers view, and in no
+    // push: its host can come from outside content. The run did not do its work and is booked failed,
+    // as a workflow refused a page is, and not tried again, which would meet the same refusal.
+    const readRefused = readRefusedCause(refusals);
+    const pushedRefusals = readRefused === null ? refusals : refusals.filter((r) => !isRefusedRead(r));
+    const originPushed = readRefused === null ? originRefused : this.#originRefusedNotice(task, pushedRefusals);
 
     // ⛔ A run the spending cap or a check before the run stopped never reached the model: its
     // "result" is lynox's sentence of why. Recorded `success` with a ✓ and a link to its empty
@@ -4394,6 +4405,9 @@ export class WorkerLoop {
       : text;
     const withRefusals = originRefused === null ? result : `${originRefused}\n\n${result}`;
     const truncatedResult = truncate(budgetCut === null ? withRefusals : `${budgetCut}\n\n${withRefusals}`);
+    // The owner's sentence only for the owner's run whose page waited for a yes: a run for someone the
+    // owner let in is refused its pages without a question, whatever the refusal says of itself.
+    const readNote = readRefused === null ? null : notices.taskReadRefused(isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals));
 
     // Who ended the run, when an unanswered question is how it ended (see below).
     const endedByOwner = questionWentUnanswered && active?.stopRequested === true;
@@ -4419,7 +4433,9 @@ export class WorkerLoop {
         taskManager,
         task.id,
         truncatedResult,
-        endedByOwner ? 'stopped' : (questionWentUnanswered || budgetCut !== null ? 'failed' : 'success'),
+        endedByOwner ? 'stopped' : (questionWentUnanswered || budgetCut !== null || readRefused !== null ? 'failed' : 'success'),
+        undefined,
+        readRefused !== null && !endedByOwner ? { cause: readRefused, noRetry: true } : undefined,
       );
     }
 
@@ -4432,7 +4448,7 @@ export class WorkerLoop {
     const memberNotes = currentMemberNotes();
     const memberSaid = currentMemberNotesIn(noticeLanguage(this.engine.config?.language));
     // An owner's stop of a parked run is one whose question went unanswered (`endedByOwner`).
-    const finishedWithNote = memberSaid.length > 0 && budgetCut === null && !questionWentUnanswered;
+    const finishedWithNote = memberSaid.length > 0 && budgetCut === null && !questionWentUnanswered && readRefused === null;
     // A run whose question was kept for the next process is not over: no push, not ✗ (nothing
     // went wrong, a deploy is internal) and not ⏸ (a second notice of a question already asked).
     // The catch in `#runFramed` holds back its push on the same mark (`ActiveTask.questionKept`).
@@ -4448,9 +4464,19 @@ export class WorkerLoop {
       // someone the owner let in reads (`#grantRefusedNotice`).
       // `containedLines` are the lines a contained run's push still carries: none for the owner, whose
       // lines name the plan and the target; lynox's own nameless line for the person the run is for.
-      const bodyWith = (lines: string | null, containedLines: string | null = null): string => {
-        const told = lines === null ? result : `${lines}\n\n${result}`;
-        const contained = containedLines === null ? notices.containedResult : `${containedLines}\n\n${notices.containedResult}`;
+      // A page the run was refused leads every push with lynox's own sentence (`readNote`), never its host.
+      // `withResult` false leaves the run's own text out: after a refused page it may repeat the host
+      // the refusal named to the model, which only the owner, whose run and refusal it is, reads.
+      // Without it the sentence says that only the owner gets the run's report (`taskReadRefusedOwnerReport`).
+      const bodyWith = (lines: string | null, containedLines: string | null = null, withResult = true): string => {
+        const note = readNote === null || withResult ? readNote : notices.taskReadRefusedOwnerReport;
+        const lead = (rest: string | null): string | null => note === null ? rest : rest === null ? note : `${note}\n\n${rest}`;
+        const leadLines = lead(lines);
+        const told = !withResult && leadLines !== null ? leadLines : leadLines === null ? result : `${leadLines}\n\n${result}`;
+        const leadContained = lead(containedLines);
+        // Without the run's text the contained sentence, which sends the reader to the chat for it, goes too.
+        const contained = !withResult && leadContained !== null ? leadContained
+          : leadContained === null ? notices.containedResult : `${leadContained}\n\n${notices.containedResult}`;
         const pushedText = resultReduced
           ? (capStop === null ? contained : `${capStop}\n\n${contained}`)
           : truncate(capStop === null ? told : `${capStop}\n\n${told}`);
@@ -4459,7 +4485,7 @@ export class WorkerLoop {
       };
       // The run's mark before the plan's name: its title for the owner and the person it runs for,
       // the name #planNameForGrants gives it for every live grant.
-      const endTitle = (name: string): string => (endedByOwner ? `\u23F9 ${name}` : budgetCut !== null || questionWentUnanswered ? `\u2717 ${name}`
+      const endTitle = (name: string): string => (endedByOwner ? `\u23F9 ${name}` : budgetCut !== null || questionWentUnanswered || readRefused !== null ? `\u2717 ${name}`
         : finishedWithNote ? `${RUN_END_LOOK.noted.mark} ${notices.titleWithNote(name)}` : `\u2713 ${name}`);
       const message: NotificationMessage = {
         // ⚠ The ceiling exit says so in the title too, because a ✓ beside a result the
@@ -4475,9 +4501,9 @@ export class WorkerLoop {
         // finish) nor ✗ at high priority (nothing went wrong). The budget word stays in
         // the body; the title answers who ended it.
         title: endTitle(task.title),
-        body: bodyWith(originRefused),
+        body: bodyWith(originPushed),
         taskId: task.id,
-        priority: endedByOwner || (budgetCut === null && !questionWentUnanswered) ? 'normal' : 'high',
+        priority: endedByOwner || (budgetCut === null && !questionWentUnanswered && readRefused === null) ? 'normal' : 'high',
         // Deep-link the notification to THIS run's chat thread so a tap opens the
         // result instead of a blank new chat (the service worker routes
         // `data.threadId` \u2192 `/app?thread=\u2026`). session.sessionId is the thread id.
@@ -4491,12 +4517,12 @@ export class WorkerLoop {
       // why the run ended as the title tells it, by its class only.
       const memberEnd: MemberEnd = endedByOwner ? 'stopped'
         : capStop !== null ? (stop?.cause === 'budget_cap' ? 'cost' : 'turns')
-          : questionWentUnanswered ? 'unanswered' : 'finished';
+          : questionWentUnanswered ? 'unanswered' : readRefused !== null ? 'failed' : 'finished';
       if (memberSaid.length > 0) {
         // A send the run refused is part of how it ended, as on a workflow's end: under the fixed
         // sentence, never by plan or target. The target comes from what the run read, which every
-        // grant reads only as the fixed sentence.
-        const refused = this.#grantRefusedNotice(refusals, null);
+        // grant reads only as the fixed sentence. A page it was refused is in no push.
+        const refused = this.#grantRefusedNotice(pushedRefusals, null);
         await this.#notifyMemberEnd(message, withRefusedLines(notices.memberEndForMandates(memberEnd), refused), endTitle(this.#planNameForGrants(task)));
       } else {
         // The run's title and result can name what the owner's mail holds: to the owner's devices,
@@ -4511,8 +4537,9 @@ export class WorkerLoop {
           // where the plan is hidden from them or the run is contained, whose push still says it.
           const { followUps: _followUps, ...withoutFollowUps } = message;
           const hiddenFromThem = this.#planHiddenFrom(task, runAs);
-          const theirLines = this.#grantRefusedNotice(refusals, hiddenFromThem || resultReduced ? null : task.title);
-          const body = bodyWith(theirLines, theirLines);
+          const theirLines = this.#grantRefusedNotice(pushedRefusals, hiddenFromThem || resultReduced ? null : task.title);
+          // After a refused page they read lynox's lines without the run's text (`bodyWith`).
+          const body = bodyWith(theirLines, theirLines, readRefused === null);
           await this.#notify(!hiddenFromThem ? { ...message, body, ...endedFor } : { ...withoutFollowUps, body, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor });
         }
       }
@@ -4899,7 +4926,11 @@ export class WorkerLoop {
     const success = result.status === 'completed' && readRefused === null;
     endEvent(this.#runSlotOf(task.id), success
       ? { state: 'done', runId: result.runId }
-      : readRefused !== null ? { state: 'failed', reason: result.readsRefusedOnly === true ? EVENT_READ_REFUSED : EVENT_READ_REFUSED_AND_FAILED, runId: result.runId }
+      // A run for someone the owner let in was refused its pages without a question to anyone: its
+      // sentence promises no yes that would have helped.
+      : readRefused !== null ? { state: 'failed', reason: readsAskedNoOne(result.originRefusals)
+        ? (result.readsRefusedOnly === true ? EVENT_READ_LEFT_OUT : EVENT_READ_LEFT_OUT_AND_FAILED)
+        : (result.readsRefusedOnly === true ? EVENT_READ_REFUSED : EVENT_READ_REFUSED_AND_FAILED), runId: result.runId }
       : { state: 'failed', reason: `The workflow ended ${result.status ?? 'unknown'}.${result.error ? ` ${result.error}` : ''}`, runId: result.runId });
     if (success) {
       // Still a success: the run completed. Marking it failed would retry the whole run

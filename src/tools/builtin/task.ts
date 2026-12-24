@@ -337,8 +337,9 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   // A run held by a locked tier: it names the tier.
   'slotLocked',
   // A workflow that was refused a page: said in its report and push, never stored as a result. The
-  // first puts in nothing, the second the run and the workflow.
-  'workflowReadRefused', 'workflowReadRefusedReply',
+  // first puts in nothing, the second the run and the workflow. A scheduled task refused a page: said
+  // in its push only, never stored.
+  'workflowReadRefused', 'workflowReadRefusedReply', 'taskReadRefused', 'taskReadRefusedOwnerReport',
 ]);
 
 /**
@@ -361,6 +362,8 @@ export const FRAGMENT_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof 
   'contentNextWatch', 'logNamesReason',
   // Stored only after the locked-tier notice of a one-shot it switched off.
   'slotLockedSwitchedOff',
+  // Said in a push only, never stored: a run's own text that reads like it is not lynox's.
+  'taskReadRefusedOwnerReport',
 ]);
 
 let engineResults: ReadonlySet<string> | undefined;
