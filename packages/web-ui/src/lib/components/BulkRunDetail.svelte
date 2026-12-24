@@ -1121,7 +1121,7 @@
 	// Only the targets the judge gave no new value because the data were not enough (U-543), for this run only.
 	let noDataOnlyFor = $state<string | null>(null);
 	const noDataOnly = $derived(approving && run !== null && noDataOnlyFor === run.id);
-	// The chat for a target the run has not written (U-543): a fresh chat that carries only a reference
+	// The chat for a target without enough data, one the owner took out, or one with claims without a source (U-543): a fresh chat that carries only a reference
 	// to the target and a fixed line; the server loads the target and frames its data.
 	function discussInChat(target: BulkTarget): void {
 		if (run === null) return;
@@ -1827,7 +1827,7 @@
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged, wooOf(target.key))}</div>
 											{/if}
 											{#if approving && ownerActs && bulkDiscussable(target)}
-												<!-- A target the run has not written has a way on (U-543): the chat. On a phone on a line of its own. -->
+												<!-- Such a target (a target without enough data, one the owner took out, or one with claims without a source) has a way on (U-543): the chat. On a phone on a line of its own. -->
 												<button type="button" class="{btnPlain} text-xs mt-1 block sm:inline-block" data-testid="bulk-discuss" onclick={() => discussInChat(target)}>{t('bulk.discuss.button')}</button>
 											{/if}
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="values-end" use:seenMark></span>

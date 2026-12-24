@@ -6279,7 +6279,7 @@ export class LynoxHTTPApi {
           ctxKind === 'bulk-target' && typeof c['runId'] === 'string' && c['runId'].length > 0 && c['runId'].length <= 200
           && typeof c['seq'] === 'number' && Number.isSafeInteger(c['seq']) && c['seq'] >= 0
         ) {
-          // "Im Chat besprechen" on a bulk run's page: one target the run has not written. Only the
+          // "Im Chat besprechen" on a bulk run's page: one target the run has not written and did not refuse. Only the
           // reference travels; the server reads the target and frames it (`chat-context.ts`).
           ref = { kind: 'bulk-target', runId: c['runId'], seq: c['seq'] };
         }

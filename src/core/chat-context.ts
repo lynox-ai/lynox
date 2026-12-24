@@ -361,7 +361,7 @@ export const BULK_TARGET_UNAVAILABLE = '[Loaded bulk run target]\n'
 const MAX_BULK_FIELDS = 20;
 const MAX_MISSING_CHARS = 420;
 
-/** Why a target is not written, as the engine says it: outside the untrusted block. */
+/** Why a target is offered to the chat, as the engine says it: outside the untrusted block. */
 function bulkWhy(t: BulkChatTarget): string {
   if (t.why === 'no_data') return 'the judge gave it no new value because the data were not enough';
   if (t.why === 'deselected') return 'the owner took it out of the run';
@@ -374,7 +374,7 @@ function bulkWhy(t: BulkChatTarget): string {
  * are the rule's names and the line on what the data do not give is the judge's model text, so all
  * three go inside one `<untrusted_data>` block — its scan runs, and the marker it carries marks the
  * conversation as having read outside content, so a write proposed after it says so. The engine's
- * own words (which run, which target, why it is not written) stay outside, where the block cannot
+ * own words (which run, which target, why it is offered) stay outside, where the block cannot
  * reach them. Each value is one line ({@link oneLine}): no value can start a line of its own, close
  * the loaded-context block or end the frame early, whatever quote marks it holds.
  */

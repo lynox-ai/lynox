@@ -10,7 +10,8 @@
  *   the owner's view of a run and must never be wired to a model-facing tool:
  *   before-images are customer data, and a target file may be externally authored.
  * - {@link BulkLedger.chatTargetOf} is the one narrow way from a target to a chat: the owner opens
- *   it on one target, and it carries the target's title, the field names, why it is not written and
+ *   it on one target, and it carries the target's title (or its key), the field names, why it is
+ *   offered, the count of claims without a source and
  *   the judge's line. The title is the before value where the rule writes `title`; it goes along on
  *   purpose: owner-only, on click, in the untrusted frame.
  *
@@ -1311,7 +1312,7 @@ export interface PreviewTarget {
 /**
  * What a chat opened on one target of a run reads of it (`chat-context.ts`, kind `bulk-target`): a
  * third surface beside the counters the model sees and the owner's preview, opened only by the owner
- * from the run's page: the target's title or key, the fields it concerns, why it is not written,
+ * from the run's page: the target's title or key, the fields it concerns, why it is offered,
  * and the judge's own line on what the data do not give. The target's title (the before value where the rule writes `title`) goes along on purpose: owner-only, on click, in the untrusted frame.
  */
 export interface BulkChatTarget {
