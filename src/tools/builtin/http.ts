@@ -3448,6 +3448,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
   // and HEAD on every host, with its own question (`detectGetExfiltration`), so it is not asked about twice.
   readUrl: (input) => input.url,
   readQueryCheckedByHandler: true,
+  readHeaders: (input) => input.headers ?? null,
   readAddress: (input) => (httpOutwardWrite(input) === null && Object.keys(input.headers ?? {}).length === 0 && (input.body ?? '') === '' ? input.url : null),
   // The same method read the other way round: a GET or HEAD reads at the URL, host and path.
   outwardRead: (input) => {

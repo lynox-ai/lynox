@@ -152,4 +152,24 @@ describe('a trigger\'s stored cause of a run that never started', () => {
       expect(storedRunCause({ last_run_status: 'not_run', last_run_cause: JSON.stringify(wrapper) })).toBeNull();
     }
   });
+
+  it('keeps a one-shot\'s next step, and reads a row stored before it existed as before', () => {
+    for (const next of [{ kind: 'retry', atMs: 1_780_000_000_000 }, { kind: 'ends', why: 'answer' }, { kind: 'ends', why: 'content' }] as const) {
+      const t = make();
+      tm.recordTaskRun(t.id, 'did not run', 'not_run', { keepSchedule: true, cause: { ...REACHED, next } });
+      expect(storedRunCause(tm.getTrigger(t.id)!)).toEqual({ ...REACHED, next });
+    }
+    const old = storedRunCause({ last_run_status: 'not_run', last_run_cause: JSON.stringify(REACHED) });
+    expect(old).toEqual(REACHED);
+    expect(old).not.toHaveProperty('next');
+  });
+
+  it('reads a next step lynox does not write as no cause', () => {
+    for (const next of [
+      { kind: 'retry' }, { kind: 'retry', atMs: -1 }, { kind: 'retry', atMs: 1.5 }, { kind: 'retry', atMs: 1, x: 1 },
+      { kind: 'ends', why: 'later' }, { kind: 'ends' }, { kind: 'again' }, 'retry', null,
+    ]) {
+      expect(storedRunCause({ last_run_status: 'not_run', last_run_cause: JSON.stringify({ ...REACHED, next }) })).toBeNull();
+    }
+  });
 });
