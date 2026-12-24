@@ -66,6 +66,7 @@ import { ConversationGrants, UNKNOWN_GRANT } from '../../core/conversation-grant
 import { CreatedDocuments } from '../../core/created-documents.js';
 import { AllowedTargets } from '../../core/allowed-targets.js';
 import type { RunTaint } from '../../orchestrator/runtime-adapter.js';
+import type { OriginRefusal } from '../../core/origin-notices.js';
 import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { RunHistory } from '../../core/run-history.js';
@@ -3181,7 +3182,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
 describe('every start of a saved workflow carries what the chat that wrote it had read', () => {
   const dirs: string[] = [];
   const opened: Array<{ history: RunHistory; engine: EngineDb }> = [];
-  const historyWith = (id: string, takenIn: 'none' | 'marker'): RunHistory => {
+  const historyWith = (id: string, takenIn: 'none' | 'marker' | undefined): RunHistory => {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-wf-author-'));
     dirs.push(dir);
     const history = new RunHistory(join(dir, 'h.db'));
@@ -3240,6 +3241,24 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
     const retryOpts = mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint };
     expect(retryOpts.runTaint.seeded).toBe('marker');
     expect(other.members()).toContain(UNKNOWN_GRANT);
+  });
+
+  it.each([
+    ['nothing records where it came from, a page the run is refused tells the calling chat so', undefined, 'conversation', 'originUnrecorded'],
+    ['a save marked it as after outside content, a page the run is refused carries no reason of its own', 'marker', 'marker', undefined],
+  ] as const)('started by run_workflow from a clean chat where %s', async (_label, takenIn, seeded, reason) => {
+    const history = historyWith('wf-author-origin', takenIn);
+    const told: OriginRefusal[] = [];
+    const agent = agentWith(history, ConversationGrants.detached());
+    (agent as unknown as { onOriginRefused: (r: OriginRefusal) => void }).onOriginRefused = (r) => { told.push(r); };
+    mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint }) => {
+      opts.runTaint.onOriginRefused?.({ targets: { values: ['news.example.org'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } });
+      return makeRunState();
+    });
+    await runWorkflowTool.handler({ workflow_id: 'wf-author-origin' }, agent);
+    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.seeded).toBe(seeded);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.reason).toBe(reason);
   });
 
   it('written in a chat that read nothing, every start stays as clean as before', async () => {

@@ -630,6 +630,17 @@ describe('the webhook drain', () => {
       expect(namedShop()).toBe(0);
     });
 
+    it('says nothing of outside content under the neutral name for a plan whose record carries the clean cause', async () => {
+      erasing();
+      history.insertTrigger({
+        id: 'plan-clean', title: `Orders of ${SHOP}`, source: 'cron', effect: 'run_agent', createdUntrusted: 'none',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await loop.tick();
+      const reminded = pushed().filter((m) => m.body.includes(WORKER_NOTICES.en.planNameWithheldInSentence));
+      expect(reminded.map((m) => m.body)).toEqual(['It came due and has not run. Review the plan (name hidden for now) under Automation \u203a Triggers before you confirm it.']);
+    });
+
     it('keeps lynox\'s own sentence whole when the plan\'s title is a word of it', async () => {
       erasing();
       const t = tm.createWebhookTrigger({ title: 'shop', pipelineId: 'wf-orders', verifier: 'shared-token', confirmedAt: '2026-10-01T00:00:00.000Z' }).trigger.id;
