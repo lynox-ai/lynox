@@ -4474,7 +4474,9 @@ export class WorkerLoop {
         const leadLines = lead(lines);
         const told = !withResult && leadLines !== null ? leadLines : leadLines === null ? result : `${leadLines}\n\n${result}`;
         const leadContained = lead(containedLines);
-        const contained = leadContained === null ? notices.containedResult : `${leadContained}\n\n${notices.containedResult}`;
+        // Without the run's text the contained sentence, which sends the reader to the chat for it, goes too.
+        const contained = !withResult && leadContained !== null ? leadContained
+          : leadContained === null ? notices.containedResult : `${leadContained}\n\n${notices.containedResult}`;
         const pushedText = resultReduced
           ? (capStop === null ? contained : `${capStop}\n\n${contained}`)
           : truncate(capStop === null ? told : `${capStop}\n\n${told}`);

@@ -3202,6 +3202,22 @@ describe('WorkerLoop', () => {
     expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefused(false)}\n\n`)).toBe(true);
   });
 
+  it('a contained run for a mandate refused a page: the person reads the sentence alone, not the chat sentence; the owner reads both', async () => {
+    const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt, source.example.net konnte ich nicht lesen.');
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true }];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session, containment: { isContained: () => true } }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const N = WORKER_NOTICES.en;
+    expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.body])).toEqual([
+      ['owner', `${N.taskReadRefused(false)}\n\n${N.containedResult}`],
+      ['mandates', N.taskReadRefusedOwnerReport],
+    ]);
+  });
+
   it('a run that met a member\'s connection and was refused a page: ✗, the sentence first, and the grants read only the failed class', async () => {
     const { noteMemberConnection } = await import('./member-connection-notes.js');
     const LINE = 'Connection not used: setup@example.org set up this connection (api.crm.example, profile "CRM" (id crm-api)) with their own login, so lynox does not use it for you.';

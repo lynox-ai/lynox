@@ -362,6 +362,8 @@ export const FRAGMENT_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof 
   'contentNextWatch', 'logNamesReason',
   // Stored only after the locked-tier notice of a one-shot it switched off.
   'slotLockedSwitchedOff',
+  // Said in a push only, never stored: a run's own text that reads like it is not lynox's.
+  'taskReadRefusedOwnerReport',
 ]);
 
 let engineResults: ReadonlySet<string> | undefined;
