@@ -4,7 +4,7 @@
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { linesBelow, promptFieldTooLow } from '../utils/prompt-head.js';
 	import { VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, boxedTails, pieceParts, valueBoxRuns, type BoxedSegment, type TailedSegment } from '../utils/value-box.js';
-	import { hyphenGlued } from '../utils/value-breaks.js';
+	import { hyphenGlued, valueDirection } from '../utils/value-breaks.js';
 
 	interface Props {
 		/** The opening, as segments; stays in view, never scrolls. A short value in it stays a value. */
@@ -108,7 +108,7 @@
      one row (`boxedTails`). Rendered as elements, not markup, so nothing in a value is ever read as
      HTML. The text of the engine's code block has no box: the block is what sets it apart, its lines
      on one ground (`BLOCK_LINE_CLASS`), the value as text, three backticks in it included. -->
-{#snippet box(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir="ltr" class={VALUE_BOX_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each valueBoxRuns(seg.text) as run, r (r)}{#if run.kind === 'space'}{run.text}{:else}{#each run.pieces as piece, p (p)}{#if p > 0}<wbr />{/if}<span class={VALUE_PIECE_CLASS}>{#each pieceParts(piece, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#each hyphenGlued(pp.text) as g, h (h)}{#if g.glued}<span data-hyphen-glued class="whitespace-nowrap">{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippet code(seg: BoxedSegment)}<bdi data-prompt-value data-prompt-code dir="ltr">{seg.text}</bdi>{/snippet}{#snippet part(b: TailedSegment)}{#if b.seg.block === true}{@render code(b.seg)}{b.tail}{:else if b.seg.kind === 'value'}{#if b.tail !== ''}<span data-value-tail class={VALUE_TAIL_CLASS}>{@render box(b.seg)}{b.tail}</span>{:else}{@render box(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}
+{#snippet box(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir={valueDirection(seg.text)} class={VALUE_BOX_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each valueBoxRuns(seg.text) as run, r (r)}{#if run.kind === 'space'}{run.text}{:else}{#each run.pieces as piece, p (p)}{#if p > 0}<wbr />{/if}<span class={VALUE_PIECE_CLASS}>{#each pieceParts(piece, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#each hyphenGlued(pp.text) as g, h (h)}{#if g.glued}<span data-hyphen-glued class="whitespace-nowrap">{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippet code(seg: BoxedSegment)}<bdi data-prompt-value data-prompt-code dir="ltr">{seg.text}</bdi>{/snippet}{#snippet part(b: TailedSegment)}{#if b.seg.block === true}{@render code(b.seg)}{b.tail}{:else if b.seg.kind === 'value'}{#if b.tail !== ''}<span data-value-tail class={VALUE_TAIL_CLASS}>{@render box(b.seg)}{b.tail}</span>{:else}{@render box(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}
 
 <!-- The question opens with its head, which never scrolls; below it the value's lines scroll in
      their own field. While lines lie below the field's edge, a fade on the field and a button on its

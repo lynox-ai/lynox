@@ -1,0 +1,46 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+
+// `svelte` resolves to its server entry under node, where `mount` throws; the component is mounted
+// with the client entry, loaded by path (as in prompt-anchor-plain.svelte.test.ts).
+const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
+type SvelteClient = {
+	mount: (c: unknown, o: { target: Element; props?: Record<string, unknown> }) => Record<string, unknown>;
+	unmount: (c: Record<string, unknown>) => void;
+	flushSync: () => void;
+	tick: () => Promise<void>;
+};
+const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
+const { default: AnsweredLine } = await import('./AnsweredLine.svelte');
+
+let host: HTMLElement;
+let app: Record<string, unknown> | null = null;
+
+beforeEach(() => {
+	document.body.innerHTML = '';
+	host = document.createElement('div');
+	document.body.appendChild(host);
+});
+afterEach(() => {
+	if (app !== null) unmount(app);
+	app = null;
+});
+
+describe('the line of an answered question', () => {
+	it('reads a right-to-left name of two words right to left in its box, and an address led by a right-to-left letter left to right', async () => {
+		const name = '\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd';
+		const address = '\u05d0@com.paypal.attacker.io';
+		app = mount(AnsweredLine, { target: host, props: {
+			question: `Send to ${name} from ${address}?`,
+			segments: [{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: name }, { kind: 'frame', text: ' from ' }, { kind: 'value', text: address }, { kind: 'frame', text: '?' }],
+			state: 'allowed',
+		} });
+		flushSync();
+		await tick();
+		const boxes = [...host.querySelectorAll('[data-prompt-value]')];
+		expect(boxes.length).toBeGreaterThan(0);
+		expect(boxes.map((b) => [b.textContent, b.getAttribute('dir')])).toContainEqual([name, 'rtl']);
+		expect(boxes.map((b) => [b.textContent, b.getAttribute('dir')])).toContainEqual([address, 'ltr']);
+	});
+});

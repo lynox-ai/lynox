@@ -18,6 +18,32 @@ export function valueSegments(value: string, kind: ValueKind): string[] {
 	return value.split(kind === 'host' ? /(?<=\.)/ : kind === 'account' ? /(?<=[.@/])/ : /(?<=[./])(?!\/)/);
 }
 
+/** What can split a value into pieces of its own (`valueSegments`, any kind) or marks an address
+ *  or a name of code: a dot, a slash, an `@`, an underscore. */
+const BREAK_POINT = /[./@_]/u;
+
+/** The first letter of a value; a mark of direction, a digit or a sign is none. */
+const FIRST_LETTER = /\p{L}/u;
+/** A letter of a script written right to left. */
+const RTL_LETTER = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}\p{Script=Yezidi}]/u;
+
+/**
+ * The direction of a value's box. Its pieces are boxes of their own and carry no direction, so a
+ * box that read right to left would turn round the pieces of an address led by a right-to-left
+ * letter (with `@com.paypal.attacker.io` after it, it would read as if it ended in `paypal.com`):
+ * a value with a break point reads left to right. A value without one stands in no pieces but its
+ * words: it reads right to left when its first letter is of a right-to-left script, so a
+ * right-to-left name of several words reads in its order, and left to right otherwise.
+ * Never `auto`: a value with no letter (a number in groups, a phone number) would then take the
+ * direction of an invisible mark before it and show its groups in reverse. A right-to-left name
+ * with a dot (an abbreviation) still reads left to right: the price of keeping every address in order.
+ */
+export function valueDirection(value: string): 'ltr' | 'rtl' {
+	if (BREAK_POINT.test(value)) return 'ltr';
+	const first = FIRST_LETTER.exec(value)?.[0];
+	return first !== undefined && RTL_LETTER.test(first) ? 'rtl' : 'ltr';
+}
+
 /** A sentence split at a placeholder, with its other placeholders filled: the value goes between the parts. */
 export function placeholderParts(sentence: string, placeholder: string): { before: string; after: string } {
 	const i = sentence.indexOf(placeholder);
