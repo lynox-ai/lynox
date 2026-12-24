@@ -10,7 +10,7 @@ import { WorkflowStore } from './workflow-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
-import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
+import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import { QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
@@ -370,6 +370,25 @@ describe('the webhook drain', () => {
     expect(eventOf(t, id)).toMatchObject({ state: 'failed', reason: readsRefusedOnly === true ? EVENT_READ_REFUSED : EVENT_READ_REFUSED_AND_FAILED });
     expect(pushes(said)).toBe(1);
     expect(notify).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain('source.example');
+  });
+
+  it.each([
+    ['en', true, 'An event\'s run failed: lynox left out a page it wanted to read (see Automation › Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.'],
+    ['de', true, 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die er lesen wollte (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.'],
+    ['en', undefined, 'An event\'s run failed: lynox left out a page it wanted to read (see Automation › Triggers), and it also reported a failure. lynox does not run this event again. Check whether a change is missing.'],
+    ['de', undefined, 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die er lesen wollte (siehe Automation → Trigger), und er meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.'],
+  ] as const)('an event\'s run for a person with access, whose page no yes would have let through, is told without a yes (%s, refused pages only: %s)', async (language, readsRefusedOnly, said) => {
+    const t = sharedTrigger();
+    Object.assign(engine, { config: { language } });
+    const id = deliver(t);
+    runner.run.mockResolvedValue({ ok: true, status: 'completed', runId: 'run-1', readsRefusedOnly, originRefusals: [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true }] } as never);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    await loop.tick();
+    expect(eventOf(t, id)).toMatchObject({ state: 'failed', reason: readsRefusedOnly === true ? EVENT_READ_LEFT_OUT : EVENT_READ_LEFT_OUT_AND_FAILED });
+    expect(pushes(said)).toBe(1);
+    expect(JSON.stringify(notify.mock.calls)).not.toMatch(/needed a yes|Ja nötig/);
     expect(JSON.stringify(notify.mock.calls)).not.toContain('source.example');
   });
 

@@ -221,7 +221,9 @@ function watchRefusedReads(runTaint: RunTaint | undefined): {
   let refused = false;
   return {
     config: {
+      // A refusal with a reader may be read in a chat as it happens: it fails no step and is not the run's.
       onOriginRefused: (refusal) => {
+        if (refusal.reader === true) return;
         if (isRefusedRead(refusal)) refused = true;
         runTaint.onOriginRefused?.(refusal);
       },

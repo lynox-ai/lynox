@@ -3010,6 +3010,48 @@ describe('WorkerLoop', () => {
     expect(body).toMatch(/^The trigger "Daily Report" did not send to "x@evil\.example": you did not name this recipient; it comes from content lynox read\. A run without you cannot ask\. If it should go out anyway, ask lynox in the chat, and lynox will ask you\.\n\nBericht erstellt\.$/);
   });
 
+  it.each([
+    ['the owner\'s run, which could not ask', undefined, WORKER_NOTICES.en.taskReadRefused(true)],
+    ['a run for a person with access, whom no one asks', true, WORKER_NOTICES.en.taskReadRefused(false)],
+  ] as const)('a page the run was refused (%s) books it failed, not again, with the host in the stored result and none in the push', async (_who, asksNoOne, sentence) => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const mail = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [
+      { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, ...(asksNoOne ? { asksNoOne, reader: true } : {}) }, mail,
+    ];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(status).toBe('failed');
+    expect(record).toMatchObject({ noRetry: true, cause: { kind: 'read_refused', hosts: ['source.example.net'] } });
+    expect(String(recorded)).toContain('source.example.net');
+    expect(String(recorded)).toMatch(/Bericht erstellt\.$/);
+    const pushed = vi.mocked(router.notify).mock.calls[0]![0] as { title: string; body: string; priority: string };
+    expect(pushed.title).toBe('\u2717 Daily Report');
+    expect(pushed.priority).toBe('high');
+    expect(pushed.body.startsWith(`${sentence}\n\n`)).toBe(true);
+    expect(pushed.body).not.toContain('source.example');
+    expect(pushed.body, 'a refused send is still told in the push').toContain('did not send to "x@evil.example"');
+    expect(pushed.body).toMatch(/Bericht erstellt\.$/);
+  });
+
+  it('CONTROL: a run refused only a send stays a success and is tried as before', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } }];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const call = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(call[2]).toBe('success');
+    expect(call[3]).toBeUndefined();
+  });
+
   it('a send the run tried again shows its refusal once; another target gets its own line', async () => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
