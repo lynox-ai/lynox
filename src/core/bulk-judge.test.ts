@@ -19,7 +19,7 @@ import {
   BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, callForStructuredJson,
 } from './llm-helper.js';
 import { ForcedToolNotCalledError } from './llm-wire-rules.js';
-import { JUDGE_ENVELOPE_TEXT, JUDGE_ENVELOPE2_TEXT, JUDGE_MISSING_TEXT_SENTENCE, runBulkJudge, resolveJudgeModel, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
+import { JUDGE_ENVELOPE_TEXT, JUDGE_ENVELOPE2_TEXT, JUDGE_MISSING_TEXT_SENTENCE, runBulkJudge, resolveJudgeModel, judgeModelId, judgeServedNow, judgeBindingOf, judgeBindingParts, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
 import { isEmptyShopifyDescription } from './bulk-list.js';
 import { MARKUP_MAX_DEPTH } from './html-tree.js';
 import { getPricing } from './pricing.js';
@@ -1073,6 +1073,105 @@ describe('runBulkJudge over data-store rows', () => {
     } finally {
       setTierSetResolver({ routingMode: 'standard', tierSet: null });
     }
+  });
+
+  describe('the model the start was shown', () => {
+    const UC = { account_tier: undefined, max_tier: 'deep' as const, blocked_model_ids: undefined, api_base_url: undefined };
+    const realModel = (tier: Parameters<typeof resolveJudgeModel>[1]): ReturnType<typeof resolveJudgeModel> => resolveJudgeModel(UC, tier, {} as Anthropic, 'anthropic');
+    const startShown = (runId: string, judgeModel: string | undefined): ReturnType<BulkLedger['resumePreview']> =>
+      ledger.resumePreview(runId, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(runId)!.hash, costCapUsd: 1, judgeModel });
+    // What the route keeps for the judge the page shows: provider and model.
+    const shownNow = (): string => { const n = judgeServedNow(UC, 'fast', 'anthropic')!; return judgeBindingOf(n.axis, n.modelId); };
+    const toFireworks = (): void => {
+      const set = Object.fromEntries(Object.entries(TIER_PRESETS.efficient.tier_set).map(([t, s]) => [t, { ...s, api_key: 'k' }])) as TierSet;
+      setTierSetResolver({ routingMode: 'hybrid', tierSet: set });
+    };
+    afterEach(() => { setTierSetResolver({ routingMode: 'standard', tierSet: null }); });
+
+    it('halts as judgeModelChanged when the configuration picks another model after the start: no call, nothing booked', async () => {
+      const id = await plan(['A', 'B']);
+      const shown = shownNow();
+      expect(startShown(id, shown).ok).toBe(true);
+      expect(ledger.judgeModelAtStart(id)).toBe(shown);
+      // The operator moves the judge to another provider after the owner started the run.
+      toFireworks();
+      expect(shownNow()).not.toBe(shown);
+      const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), { resolveModel: realModel });
+      await runBulkJudge(id, h.deps);
+      expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeModelChanged);
+      expect(h.calls).toHaveLength(0);
+      expect(h.booked).toHaveLength(0);
+      expect(ledger.getStatus(id)!.judge!.judged).toBe(0);
+    });
+
+    it('control: the same model judges the run, every call on the model the start was shown', async () => {
+      const id = await plan(['A', 'B']);
+      const shown = shownNow();
+      expect(startShown(id, shown).ok).toBe(true);
+      const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), { resolveModel: realModel });
+      await runBulkJudge(id, h.deps);
+      expect(ledger.getStatus(id)!.haltReason).toBeNull();
+      expect(h.calls.length).toBeGreaterThan(0);
+      expect(h.calls.every((c) => c.model === judgeModelId(UC, 'fast', 'anthropic'))).toBe(true);
+    });
+
+    it('the owner\'s next start keeps the model shown then, and the run judges on it', async () => {
+      const id = await plan(['A']);
+      expect(startShown(id, shownNow()).ok).toBe(true);
+      toFireworks();
+      await runBulkJudge(id, harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), { resolveModel: realModel }).deps);
+      expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeModelChanged);
+      const now = shownNow();
+      expect(startShown(id, now).ok).toBe(true);
+      expect(ledger.judgeModelAtStart(id)).toBe(now);
+      const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), { resolveModel: realModel });
+      await runBulkJudge(id, h.deps);
+      expect(ledger.getStatus(id)!.haltReason).toBeNull();
+      expect(h.calls.length).toBeGreaterThan(0);
+      expect(h.calls.every((c) => c.model === judgeBindingParts(now)!.modelId)).toBe(true);
+    });
+
+    it('the upgrade marks a judged run already started and planned as started without a model, and no other run', async () => {
+      const started = await plan(['A']);
+      expect(startShown(started, shownNow()).ok).toBe(true);
+      const waiting = await plan(['B']);
+      const db = engineDb.getDb();
+      db.exec('ALTER TABLE bulk_runs DROP COLUMN judge_model; DELETE FROM schema_version WHERE version >= 110;');
+      engineDb.close();
+      engineDb = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+      ledger = new BulkLedger(engineDb, null);
+      const cell = (id: string): unknown => (engineDb.getDb().prepare('SELECT judge_model AS m FROM bulk_runs WHERE id = ?').get(id) as { m: unknown }).m;
+      expect([cell(started), cell(waiting)]).toEqual(['', null]);
+    });
+
+    it('a run started before the model was kept (\'\') halts at its next judge call, whichever model it would call', async () => {
+      const id = await plan(['A']);
+      expect(startShown(id, undefined).ok).toBe(true);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET judge_model = '' WHERE id = ?`).run(id);
+      expect(ledger.judgeModelAtStart(id)).toBeNull();
+      const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), { resolveModel: realModel });
+      await runBulkJudge(id, h.deps);
+      expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeModelChanged);
+      expect(h.calls).toHaveLength(0);
+    });
+
+    it('another provider on the same model id halts too: Vertex is not the Anthropic the start was shown', async () => {
+      // Anthropic and Vertex judge on one model id: the kept provider tells them apart.
+      const anth = judgeServedNow(UC, 'balanced', 'anthropic')!, vtx = judgeServedNow(UC, 'balanced', 'vertex')!;
+      expect([anth.axis, vtx.axis, vtx.modelId]).toEqual(['anthropic', 'vertex', anth.modelId]);
+      const id = await plan(['A']);
+      expect(startShown(id, judgeBindingOf('anthropic', anth.modelId)).ok).toBe(true);
+      const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), { resolveModel: () => ({ tier: 'balanced', modelId: vtx.modelId, client: {} as Anthropic, axis: 'vertex' }) });
+      await runBulkJudge(id, h.deps);
+      expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeModelChanged);
+      expect(h.calls).toHaveLength(0);
+    });
+
+    it('a kept judge reads back as provider and model, and nothing for one kept before the provider was', () => {
+      expect(judgeBindingParts('vertex:claude-sonnet-4-6')).toEqual({ axis: 'vertex', modelId: 'claude-sonnet-4-6' });
+      expect(judgeBindingParts('fireworks:accounts/fireworks/models/x')).toEqual({ axis: 'fireworks', modelId: 'accounts/fireworks/models/x' });
+      expect([judgeBindingParts(null), judgeBindingParts(''), judgeBindingParts('claude-sonnet-4-6'), judgeBindingParts('openai:gpt'), judgeBindingParts(':x')]).toEqual([null, null, null, null, null]);
+    });
   });
 
   it('a loop that no longer holds its trigger\'s run lease writes no halt and says it was displaced', async () => {
