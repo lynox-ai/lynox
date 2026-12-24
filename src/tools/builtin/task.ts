@@ -677,13 +677,19 @@ function createdNote(task: object, byOwner: boolean): string {
  * (U-837, U-853). The report only points there, in their dialog language.
  */
 export const GRANT_END_POINTER: Readonly<Record<'de' | 'en', string>> = Object.freeze({
-  en: 'What you get when it runs is shown on its card under Automation → Triggers.',
-  de: 'Was du bekommst, wenn er läuft, steht auf seiner Karte unter Automation → Trigger.',
+  en: 'What you get when it runs is shown on its card under Automation › Triggers.',
+  de: 'Was du bekommst, wenn er läuft, steht auf seiner Karte unter Automation › Trigger.',
 });
 
-/** The line a created trigger's report ends with in the session of someone the owner let in. None in the owner's. */
-function grantEndNote(agent: IAgent): string {
+/**
+ * The line a created trigger's report ends with in the session of someone the owner let in. None in
+ * the owner's, and none for a row whose card shows no such line (only a run or a workflow has one),
+ * so the pointer never sends the person to a card that says nothing (U-853).
+ */
+function grantEndNote(agent: IAgent, task: object): string {
   if (isOwnerPrincipal(agent.principal)) return '';
+  const effect = (task as { effect?: unknown }).effect;
+  if (effect !== 'run_agent' && effect !== 'run_workflow') return '';
   return `\nTell the person in this chat: ${GRANT_END_POINTER[agent.dialogLanguage ?? 'en']}`;
 }
 
@@ -983,7 +989,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           w.created('create', task.id);
           const nextRun = task.next_run_at && !waitsForOwner(task, byOwner) ? ` — next run: ${task.next_run_at}` : '';
           const scheduleInfo = input.schedule ? ` (schedule: ${input.schedule})` : '';
-          return `Workflow task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${scheduleInfo}${createdNote(task, byOwner)}`)}${grantEndNote(agent)}`;
+          return `Workflow task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${scheduleInfo}${createdNote(task, byOwner)}`)}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -996,7 +1002,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           }), ifReturned);
           w.created('create', task.id);
           const nextRun = task.next_run_at && !waitsForOwner(task, byOwner) ? ` — next run: ${task.next_run_at}` : '';
-          return `Scheduled task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${createdNote(task, byOwner)}`)}${grantEndNote(agent)}`;
+          return `Scheduled task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${createdNote(task, byOwner)}`)}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -1016,7 +1022,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
             watchIntervalMinutes: intervalMinutes,
           }), ifReturned);
           w.created('create', task.id);
-          return `Watch task created: ${formatTaskLine(task, taskReaderOf(agent), ` — it checks ${input.watch_url} every ${String(intervalMinutes)}min${createdNote(task, byOwner)}`)}${grantEndNote(agent)}`;
+          return `Watch task created: ${formatTaskLine(task, taskReaderOf(agent), ` — it checks ${input.watch_url} every ${String(intervalMinutes)}min${createdNote(task, byOwner)}`)}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -1028,8 +1034,8 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           const task = w.run('create', () => managerRef.create({ ...forTrigger(), nextRunAt: input.run_at }), ifReturned);
           w.created('create', task.id);
           // Waiting for the owner, it runs once they confirm, whenever that is: no time is named.
-          if (waitsForOwner(task, byOwner)) return `One-shot task created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent)}`;
-          return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent)}`;
+          if (waitsForOwner(task, byOwner)) return `One-shot task created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent, task)}`;
+          return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -1039,7 +1045,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         const task = w.run('create', () => managerRef.create(createsTrigger(baseParams) ? forTrigger() : baseParams), ifReturned);
         w.created('create', task.id);
         // A to-do assigned to lynox is a trigger that runs on its own (`createsTrigger`), as a run.
-        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${'effect' in task ? grantEndNote(agent) : ''}`;
+        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent, task)}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_create', e);

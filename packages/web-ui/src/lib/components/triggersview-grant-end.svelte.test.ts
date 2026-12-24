@@ -17,7 +17,7 @@ const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLI
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 // What the person who set up a plan gets when it runs is said on the plan's card in fixed words per
-// kind (U-837, U-853), not by the model: only to a reader who set the plan up, never to the owner.
+// kind (U-837, U-853), not by the model: only to the reader a run of the plan is for, never to the owner.
 
 const ME = 'mandate:h@x.ch';
 let target: HTMLElement;
@@ -74,6 +74,11 @@ const WORDS = {
 	},
 } as const;
 
+const UNKNOWN = {
+	de: 'Das Ergebnis bekommt der Inhaber dieser Instanz. Was du selbst bekommst, hängt davon ab, was der Plan tut.',
+	en: 'The owner of this instance gets the result. What you get yourself depends on what the plan does.',
+} as const;
+
 const line = (): string | null => target.querySelector('[data-trigger-grant-end]')?.textContent?.trim() ?? null;
 
 describe('the card of a plan says what its setter gets when it runs', () => {
@@ -104,20 +109,62 @@ describe('the card of a plan says what its setter gets when it runs', () => {
 	});
 
 	it('CONTROL: a plan someone else set up says nothing of what this reader gets', async () => {
-		rows = [{ ...KINDS.run, created_by: 'mandate:other@x.ch' }];
+		rows = [{ ...KINDS.run, created_by: 'mandate:' }];
 		await render();
 		expect(target.querySelector('[data-trigger-title]')).not.toBeNull();
 		expect(line()).toBeNull();
 	});
 
-	it('an agent run whose chat this reader cannot read cannot be told from a watch, so it says nothing; a workflow still says its line', async () => {
-		setLocale('de');
-		rows = [{ ...KINDS.run, title: '', chat_unreadable: true }];
+	it('after another person with access changed it, its run is theirs: the setter reads no line', async () => {
+		rows = [{ ...KINDS.run, mandate_editor: 'mandate:', edited_by: 'mandate:' }];
 		await render();
 		expect(target.querySelector('[data-trigger-title]')).not.toBeNull();
 		expect(line()).toBeNull();
-		if (component) unmount(component);
-		component = undefined;
+	});
+
+	it('after the owner took the plan over, its run is the owner\'s: the setter reads no line', async () => {
+		rows = [{ ...KINDS.run, covered_created_by: ME }];
+		await render();
+		expect(target.querySelector('[data-trigger-title]')).not.toBeNull();
+		expect(line()).toBeNull();
+	});
+
+	it('a plan another person set up and this reader changed last runs for this reader: the line is theirs', async () => {
+		setLocale('de');
+		rows = [{ ...KINDS.run, created_by: 'mandate:', mandate_editor: ME, edited_by: ME }];
+		await render();
+		expect(line()).toBe(WORDS.de.run);
+	});
+
+	it('once the owner took this reader\'s change over, the run goes back to who set it up: no line here', async () => {
+		rows = [{ ...KINDS.run, created_by: 'mandate:', mandate_editor: ME, covered_edited_by: ME }];
+		await render();
+		expect(target.querySelector('[data-trigger-title]')).not.toBeNull();
+		expect(line()).toBeNull();
+	});
+
+	it('a workflow an event starts pushes nothing on success, so it promises nothing', async () => {
+		for (const source of ['webhook', 'inbox_event']) {
+			rows = [{ ...KINDS.workflow, source, schedule_cron: undefined }];
+			await render();
+			expect(target.querySelector('[data-trigger-title]'), source).not.toBeNull();
+			expect(line(), source).toBeNull();
+			if (component) unmount(component);
+			component = undefined;
+		}
+	});
+
+	for (const lang of ['de', 'en'] as const) {
+		it(`an agent run whose chat this reader cannot read cannot be told from a watch, in ${lang}: it says only who gets the result`, async () => {
+			setLocale(lang);
+			rows = [{ ...KINDS.run, title: '', chat_unreadable: true }];
+			await render();
+			expect(line()).toBe(UNKNOWN[lang]);
+		});
+	}
+
+	it('a workflow whose chat this reader cannot read still says its line', async () => {
+		setLocale('de');
 		rows = [{ ...KINDS.workflow, title: '', chat_unreadable: true }];
 		await render();
 		expect(line()).toBe(WORDS.de.workflow);

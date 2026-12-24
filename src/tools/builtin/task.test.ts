@@ -320,22 +320,22 @@ describe('Task Tools', () => {
       return taskCreateTool.handler(input as never, { ...makeAgent(undefined, principal), dialogLanguage } as IAgent);
     };
     const future = (): string => new Date(Date.now() + 60 * 60 * 1000).toISOString();
-    const KINDS: ReadonlyArray<[string, () => Record<string, unknown>, 'run' | 'workflow' | 'watch']> = [
-      ['a scheduled run', () => ({ title: 'Sched', description: 'Summarise unread mail', schedule: '0 9 * * 1' }), 'run'],
-      ['a run at a time', () => ({ title: 'Later', assignee: 'lynox', run_at: future() }), 'run'],
-      ['a workflow', () => ({ title: 'Wf', assignee: 'lynox', workflow_id: 'wf-ok1', schedule: '0 9 * * 1' }), 'workflow'],
-      ['a watch', () => ({ title: 'Watch', watch_url: 'https://example.com/items' }), 'watch'],
-      ['a to-do for lynox', () => ({ title: 'Todo', assignee: 'lynox' }), 'run'],
+    const KINDS: ReadonlyArray<[string, () => Record<string, unknown>]> = [
+      ['a scheduled run', () => ({ title: 'Sched', description: 'Summarise unread mail', schedule: '0 9 * * 1' })],
+      ['a run at a time', () => ({ title: 'Later', assignee: 'lynox', run_at: future() })],
+      ['a workflow', () => ({ title: 'Wf', assignee: 'lynox', workflow_id: 'wf-ok1', schedule: '0 9 * * 1' })],
+      ['a watch', () => ({ title: 'Watch', watch_url: 'https://example.com/items' })],
+      ['a to-do for lynox', () => ({ title: 'Todo', assignee: 'lynox' })],
     ];
     // The report only points to the card, which says it in fixed words per kind (U-853).
     const WORDS = {
-      en: 'What you get when it runs is shown on its card under Automation → Triggers.',
-      de: 'Was du bekommst, wenn er läuft, steht auf seiner Karte unter Automation → Trigger.',
+      en: 'What you get when it runs is shown on its card under Automation › Triggers.',
+      de: 'Was du bekommst, wenn er läuft, steht auf seiner Karte unter Automation › Trigger.',
     } as const;
 
-    it.each(KINDS.flatMap(([label, input, kind]) => (['de', 'en'] as const).map((lang) => [label, lang, input, kind] as const)))(
+    it.each(KINDS.flatMap(([label, input]) => (['de', 'en'] as const).map((lang) => [label, lang, input] as const)))(
       '%s, in %s: the report ends with the pointer to its card, and names no run time while it waits for the owner',
-      async (_label, lang, input, _kind) => {
+      async (_label, lang, input) => {
         const out = await create(input(), MANDATE, lang);
         expect(taskCreateFailure(out), 'positive control: the plan was created').toBeNull();
         expect(out, 'positive control: it waits for the owner').toContain('only after the owner of this lynox confirms it');
@@ -356,6 +356,13 @@ describe('Task Tools', () => {
       expect(outs[1]).toContain('next run:');
       expect(outs[2]).toContain(`Task scheduled for ${at}: `);
     });
+
+    it('a run at a time that waits for the owner reads as created, by its own beginning', async () => {
+      const out = await create({ title: 'Later', assignee: 'lynox', run_at: future() }, MANDATE, 'en');
+      expect(out.startsWith('One-shot task created: ')).toBe(true);
+      expect(taskCreateFailure(out)).toBeNull();
+    });
+
 
     it('task_update of a plan that waits for the owner names no run time to someone the owner let in', async () => {
       const out = await create({ title: 'Sched', description: 'Summarise unread mail', schedule: '0 9 * * 1' }, MANDATE, 'en');
