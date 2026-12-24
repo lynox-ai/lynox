@@ -717,6 +717,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
     return url !== null && carriesAddress(url);
   },
   readAddress: (input) => watchedUrl(input),
+  readUrl: (input) => watchedUrl(input),
   definition: {
     name: 'task_create',
     description: 'Create a task for a concrete deliverable with a deadline or assignee. Not for general notes (use memory_store with status namespace). Only create tasks when the user requests it or a clear action item emerges.',

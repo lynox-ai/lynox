@@ -104,9 +104,10 @@ import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage, questionLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
+import { addressCarriesData, shownAddress, type AddressData } from './url-data.js';
 import { workflowTargetsEnabled } from './workflow-grant.js';
 import {
-  originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
+  originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originDataAsk, originDataDenied, originDataMandate, originDataUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
   writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SavedConnection, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import type { CallTargetOrigin } from './call-connection.js';
@@ -5851,6 +5852,10 @@ export class Agent implements IAgent {
     // A read without headers or body (`ToolEntry.readAddress` names its address).
     let plainRead = false;
     let carried = false;
+    // A read whose path or query carries data (`addressCarriesData`): asked about whatever its host,
+    // as one that carries another address is. `readShown`: its address as every read question shows it.
+    let data: AddressData | null = null;
+    let readShown: string | null = null;
     // Checked as a save: the address is where a profile the call saves later posts a client's
     // credentials (`ToolEntry.credentialAddress`). Not a read: neither a search's result nor a
     // connected API's host makes it known. Its question and refusals say "save".
@@ -5888,6 +5893,12 @@ export class Agent implements IAgent {
           // An address that carries another one is asked about whatever its host: a service that
           // fetches it sends the read on to an address nobody here can name for sure.
           carried = tool.readCarriesAddress?.(tc.input) === true;
+          const readUrl = tool.readUrl?.(tc.input) ?? null;
+          if (readUrl !== null) {
+            // Known credential shapes masked; any other long value is cut to its start and length there.
+            readShown = shownAddress(readUrl, (text) => maskSecretPatterns(text), this._noticeLanguage());
+            if (!carried) data = addressCarriesData(readUrl, { query: tool.readQueryCheckedByHandler !== true });
+          }
         }
         targets = whenLatched(tc.input);
       }
@@ -5911,7 +5922,9 @@ export class Agent implements IAgent {
     if (targets.length === 0) return { origin: { known: [], allKnown: false } };
     // A watch reads on its own, outside this chat: the host button's yes never covers one.
     const yesRead = plainRead && watchEveryMinutes(tc.name, tc.input) === null;
-    const verdicts = targets.map((t) => ({ target: t, verdict: carried ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead, yesRead) }));
+    // An address that carries data is asked about however the host is known, a yes for this chat
+    // included.
+    const verdicts = targets.map((t) => ({ target: t, verdict: carried || data !== null ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead, yesRead) }));
     const foreign = verdicts.filter((v) => v.verdict !== 'known');
     const known = verdicts.filter((v) => v.verdict === 'known').map((v) => v.target.value);
     // A document or a spreadsheet this conversation read, written to after foreign content
@@ -5946,10 +5959,13 @@ export class Agent implements IAgent {
     // never the origin it would have had.
     const origin: SendOrigin = lookupFailed ? { kind: 'unknown' } : this.originOfTargets();
     const passed: CallTargetOrigin = { known, allKnown: false, unnamed: { targets: shownTargets, origin } };
+    // A read refused for the data its address carries says so in the run's notice, not that the owner
+    // did not name its host: they may have.
+    const why: { reason?: 'data' } = !carried && data !== null && !saving ? { reason: 'data' } : {};
     // The guard refuses this call without asking anyone, with its own text; the run's owner still
     // learns that a target came from elsewhere.
     if (guardRefuses) {
-      try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
+      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why }); } catch { /* the refusal stands */ }
       return {};
     }
     if (filingCall) return { origin: passed };
@@ -5960,9 +5976,9 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
     };
     const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => {
-      try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
+      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why }); } catch { /* the refusal stands */ }
       if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets), this._guardedNamed(noun, saving, foreign)));
+      return refuse(carried ? originCarriedUnattended(shown) : data !== null ? originDataUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets), this._guardedNamed(noun, saving, foreign)));
     };
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.
@@ -5971,10 +5987,10 @@ export class Agent implements IAgent {
       // result, for a step of a workflow. A task of its own has questions to ask, and tells none here.
       // In a chat the person reads the refusal themselves.
       if (noun === 'page' && !this.promptUser) {
-        try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true }); } catch { /* the refusal stands */ }
+        try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true, ...why }); } catch { /* the refusal stands */ }
       }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun, this._guardedNamed(noun, saving, foreign)));
+      return refuse(carried ? originCarriedMandate(shown) : data !== null ? originDataMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun, this._guardedNamed(noun, saving, foreign)));
     }
     if (!this.promptUser) return refuseUnattended();
     const lang = this._noticeLanguage();
@@ -5984,15 +6000,17 @@ export class Agent implements IAgent {
     // pass, so neither the question nor the refusal offers it, and a host the owner typed is said to
     // be named. The question offers a yes for further reads of exactly these hosts in this chat
     // (`ReadHostYes`): only for a plain read of hosts, never a watch, an address that carries another
-    // or a read whose sources could not be read, and only in the owner's own chat.
-    const guardedRead = noun === 'page' && !saving && !carried && !this._typedHostNamesRead();
+    // or a read whose sources could not be read, and only in the owner's own chat. A read whose
+    // address carries data has its own question, with one button.
+    const guardedRead = noun === 'page' && !saving && !carried && data === null && !this._typedHostNamesRead();
     const named = guardedRead && this._guardedNamed(noun, saving, foreign);
     const hostYesThread = guardedRead && yesRead && !lookupFailed
       && foreign.every((v) => v.target.kind === 'host') ? this._readHostYesThread() : undefined;
     const kind = hostYesThread !== undefined ? 'guard-read' as const : 'guard' as const;
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
-      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input))
-        : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read' } : undefined);
+      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input), readShown)
+        : data !== null ? originDataAsk(shown, data, readShown, lang, watchEveryMinutes(tc.name, tc.input))
+          : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read' } : undefined, readShown);
     const answer = await this.promptUser(question, consentOptions(kind), consentMeta(kind, { blocked: true }));
     if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
     // Only the guard's own keys allow; every other answer refuses (`decideConsent`).
@@ -6002,8 +6020,8 @@ export class Agent implements IAgent {
       // after them, and the marked block of targets named by position last.
       const guarded = guardedRead ? { named, hostButton: kind === 'guard-read' } : undefined;
       const denied = saving ? originTokenUrlRefused('denied', shown, origin, carried, lookupFailed, false)
-        : carried ? originCarriedDenied(shown, false) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false, guarded)}` : originDenied(shown, origin, noun, false, guarded);
-      const held = heldTargets(shown, saving ? 'tokenUrl' : carried ? 'page' : noun);
+        : carried ? originCarriedDenied(shown, false) : data !== null ? originDataDenied(shown, false) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false, guarded)}` : originDenied(shown, origin, noun, false, guarded);
+      const held = heldTargets(shown, saving ? 'tokenUrl' : carried || data !== null ? 'page' : noun);
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(consentRefusal(outcome, denied)) + held, is_error: true } };
     }
     // The hosts the question named, in the chat it was asked in: nothing from the call's input
