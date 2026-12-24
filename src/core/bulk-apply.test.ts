@@ -528,6 +528,24 @@ describe('a target found already holding its value', () => {
     expect(ledger.getPreview(undo.status.id).filter((t) => t.found === true).length).toBe(ledger.getStatus(undo.status.id)!.foundAsPlanned);
     expect(found(runId).map(([seq, f]) => [seq, f])).toEqual([[0, false], [1, true], [2, false]]);
   });
+
+  it.each([
+    ['taken out', 'deselected_at', "'2026-12-24T08:00:00.000Z'"],
+    ['left unchanged by the plan', 'change', "'unchanged'"],
+    ['undone', 'undone_at', "'2026-12-24T08:00:00.000Z'"],
+  ])('does not mark a found target found once it is %s, as the head no longer counts it found', async (_what, column, value) => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    const { writer, state } = memory(initial);
+    state.set('k001', 'w1');
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('done');
+    const marked = () => ledger.getPreview(runId).filter((t) => t.found === true).map((t) => t.seq);
+    expect(marked()).toEqual([1]);
+    expect(ledger.getStatus(runId)!.foundAsPlanned).toBe(1);
+    // The found target's row put in a state the head ranks before `unchanged`: it is no longer found.
+    engineDb.getDb().prepare(`UPDATE bulk_targets SET ${column} = ${value} WHERE run_id = ? AND seq = 1`).run(runId);
+    expect(marked()).toEqual([]);
+  });
 });
 
 describe('approval checks (§7 g)', () => {
