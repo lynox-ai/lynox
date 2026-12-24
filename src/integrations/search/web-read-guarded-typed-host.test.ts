@@ -202,8 +202,8 @@ describe('the yes for further reads of this host in this chat', () => {
     await read(agent, 'https://docs.example.org/guide');
     expect(tool.reads).toEqual(['https://docs.example.org/guide']);
     expect(yesRows(history)).toEqual([{ thread_id: 'th', host: 'docs.example.org' }]);
-    // Another page of the same host: no question.
-    await read(agent, 'https://docs.example.org/api?q=1');
+    // Another page of the same host, another path: no question.
+    await read(agent, 'https://docs.example.org/api/v2');
     expect(ask.asked).toHaveLength(1);
     // A subdomain and another host are asked about.
     await read(agent, 'https://sub.docs.example.org/x');
@@ -244,6 +244,97 @@ describe('the yes for further reads of this host in this chat', () => {
     expect(yesRows(history)).toEqual([{ thread_id: 'th', host: 'docs.example.org' }]);
   });
 
+  it('does not cover an address with a query nobody here wrote, and offers no button for one', async () => {
+    const history = openHistory();
+    const tool = webResearch();
+    const ask = asker('allow-host', 'deny');
+    const agent = agentOf(tool, { promptUser: ask.fn, history });
+    await read(agent, 'https://docs.example.org/guide');
+    expect(yesRows(history)).toEqual([{ thread_id: 'th', host: 'docs.example.org' }]);
+    // A query the model chose: asked again, without the button.
+    const denied = await read(agent, 'https://docs.example.org/search?u=jane');
+    expect(ask.asked).toHaveLength(2);
+    expect(ask.asked[1]!.options).toEqual(['allow', 'deny']);
+    expect(ask.asked[1]!.consent).toBe('guard');
+    // It says why the yes does not hold, not that the host was not named.
+    expect(ask.asked[1]!.text).toContain('You allowed this host for this chat. That does not cover an address with a part after the');
+    expect(ask.asked[1]!.text).not.toContain('you haven\'t named');
+    // The refusal to the model says the same, not that the user did not name the host.
+    expect(JSON.stringify(denied.content)).toContain('The user allowed this host for this chat, but that does not cover an address with a query they did not write themselves.');
+    expect(JSON.stringify(denied.content)).not.toContain('did not name');
+    expect(tool.reads).toEqual(['https://docs.example.org/guide']);
+    // A path of the same host without a query still passes.
+    await read(agent, 'https://docs.example.org/other/page');
+    expect(ask.asked).toHaveLength(2);
+    expect(tool.reads).toEqual(['https://docs.example.org/guide', 'https://docs.example.org/other/page']);
+  });
+
+  it('covers an address with a query the owner wrote out in full, and offers the button for it', async () => {
+    const history = openHistory();
+    const tool = webResearch();
+    const typed = 'open docs.example.org please, and https://docs.example.org/list?page=2 too';
+    const ask = asker('allow-host');
+    const agent = agentOf(tool, { promptUser: ask.fn, history, typed });
+    await read(agent, 'https://docs.example.org/list?page=2');
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]!.options).toEqual(['allow', 'allow-host', 'deny']);
+    expect(yesRows(history)).toEqual([{ thread_id: 'th', host: 'docs.example.org' }]);
+    // Typed in full: passes after the yes. The same address with one more pair is not what was typed.
+    const again = asker('deny');
+    const reloaded = webResearch();
+    const after = agentOf(reloaded, { promptUser: again.fn, history, typed });
+    await read(after, 'https://docs.example.org/list?page=2');
+    await read(after, 'https://docs.example.org/list?page=2&u=jane');
+    expect(reloaded.reads).toEqual(['https://docs.example.org/list?page=2']);
+    expect(again.asked).toHaveLength(1);
+  });
+
+  it('does not count an address as written by the owner when the owner\'s words cannot be read', async () => {
+    const history = openHistory();
+    const ask = asker('allow-host', 'deny');
+    const agent = agentOf(webResearch(), { promptUser: ask.fn, history });
+    await read(agent, 'https://docs.example.org/guide');
+    const broken = webResearch();
+    const later = asker('deny');
+    const after = agentOf(broken, { promptUser: later.fn, history, ownerTexts: () => { throw new Error('store gone'); } });
+    // Without a query the yes still covers it; with one, the address cannot be shown to be the owner's.
+    await read(after, 'https://docs.example.org/plain');
+    await read(after, 'https://docs.example.org/list?page=2');
+    expect(broken.reads).toEqual(['https://docs.example.org/plain']);
+    expect(later.asked).toHaveLength(1);
+  });
+
+  it('offers no button for an http_request GET whose query the origin check does not read', async () => {
+    const history = openHistory();
+    const ask = asker('allow-host');
+    const req = http();
+    const agent = agentOf(req, { promptUser: ask.fn, history });
+    await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'q1', name: 'http_request', input: { url: 'https://docs.example.org/v1?d=c2VjcmV0' } });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]!.options).toEqual(['allow', 'deny']);
+    expect(ask.asked[0]!.consent).toBe('guard');
+    // No yes was given for this host: the question does not claim one.
+    expect(ask.asked[0]!.text).not.toContain('You allowed');
+    // The button's key is no answer to that question: nothing is sent, nothing recorded.
+    expect(req.sent).toEqual([]);
+    expect(yesRows(history)).toEqual([]);
+  });
+
+  it('does not let an http_request GET with a query pass after a yes for its host', async () => {
+    const history = openHistory();
+    const ask = asker('allow-host', 'deny');
+    const req = http();
+    const agent = agentOf([webResearch(), req], { promptUser: ask.fn, history });
+    await read(agent, 'https://docs.example.org/guide');
+    await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'q2', name: 'http_request', input: { url: 'https://docs.example.org/v1?d=c2VjcmV0' } });
+    expect(ask.asked).toHaveLength(2);
+    expect(req.sent).toEqual([]);
+    // Without a query it passes.
+    await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'q3', name: 'http_request', input: { url: 'https://docs.example.org/v1/items' } });
+    expect(req.sent).toEqual(['https://docs.example.org/v1/items']);
+    expect(ask.asked).toHaveLength(2);
+  });
+
   it('does not let a read that carries data in its headers pass', async () => {
     const history = openHistory();
     const ask = asker('allow-host', 'deny');
@@ -252,6 +343,24 @@ describe('the yes for further reads of this host in this chat', () => {
     await read(agent, 'https://docs.example.org/guide');
     await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'h1', name: 'http_request', input: { url: 'https://docs.example.org/v1', headers: { 'X-D': 'secret' } } });
     expect(ask.asked).toHaveLength(2);
+    expect(req.sent).toEqual([]);
+  });
+
+  it('does not let a read whose headers carry data pass after a yes for its host: the header question comes', async () => {
+    const history = openHistory();
+    const ask = asker('allow-host', 'allow-host');
+    const req = http();
+    const agent = agentOf([webResearch(), req], { promptUser: ask.fn, history });
+    await read(agent, 'https://docs.example.org/guide');
+    const run = 'QmFzZTY0IGVuY29kZWQgZGF0YSB0aGF0IGlzIGxvbmcgZW5vdWdoIHRvIGJlIGZsYWdnZWQ';
+    await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'h2', name: 'http_request', input: { url: 'https://docs.example.org/v1/items', headers: { 'X-Note': run } } });
+    expect(ask.asked).toHaveLength(2);
+    expect(ask.asked[1]!.options).toEqual(['allow', 'deny']);
+    expect(ask.asked[1]!.consent).toBe('guard');
+    expect(ask.asked[1]!.text).toContain('holds a long run of encoded characters');
+    expect(ask.asked[1]!.text).toContain('header');
+    expect(ask.asked[1]!.text).not.toContain('You allowed');
+    // The button's key is no answer to the header question: nothing is sent.
     expect(req.sent).toEqual([]);
   });
 
@@ -315,9 +424,26 @@ describe('the yes for further reads of this host in this chat', () => {
     const task = taskCreate();
     const agent = agentOf([webResearch(), task], { promptUser: ask.fn, history });
     await read(agent, 'https://docs.example.org/guide');
-    await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'w2', name: 'task_create', input: { title: 'Watch', watch_url: 'https://docs.example.org/changes' } });
+    const denied = await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'w2', name: 'task_create', input: { title: 'Watch', watch_url: 'https://docs.example.org/changes' } });
     expect(ask.asked).toHaveLength(2);
     expect(task.created).toEqual([]);
+    // A watch reads outside this chat: the question and the refusal do not give the query as the reason.
+    expect(ask.asked[1]!.text).not.toContain('You allowed');
+    expect(JSON.stringify(denied)).not.toContain('allowed this host for this chat');
+  });
+
+  it('does not give a watch with a query on a host allowed for this chat the query as the reason', async () => {
+    const history = openHistory();
+    const ask = asker('allow-host', 'deny');
+    const task = taskCreate();
+    const agent = agentOf([webResearch(), task], { promptUser: ask.fn, history });
+    await read(agent, 'https://docs.example.org/guide');
+    const denied = await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'w3', name: 'task_create', input: { title: 'Watch', watch_url: 'https://docs.example.org/changes?u=jane' } });
+    expect(ask.asked).toHaveLength(2);
+    expect(task.created).toEqual([]);
+    // A watch is never covered by the yes, query or not: the reason is not the query.
+    expect(ask.asked[1]!.text).not.toContain('You allowed');
+    expect(JSON.stringify(denied)).not.toContain('allowed this host for this chat');
   });
 
   it('is not offered by an agent built without the record, as a sub-agent is', async () => {

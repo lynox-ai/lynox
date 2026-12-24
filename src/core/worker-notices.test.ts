@@ -814,7 +814,7 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
     'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff',
     'shopifySelfHosted', 'storeRequestRefused', 'shownFormOnly', 'shopifyNoApiVersion', 'connectionErasing', 'containedTarget', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
-    'creditRefused', 'judgeModel', 'judgeProvider',
+    'creditRefused', 'judgeModel', 'judgeProvider', 'judgeModelChanged',
   ]);
 
   it('sorts every stored halt reason into one whose way only the owner takes or one that holds for any reader', () => {

@@ -54,7 +54,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     haltReason hard_limits hasChanges hasConfig heads held hiddenAddsTargets hiddenUncheckedTargets hostRewrote
     htmlFields importance importWaiting inboxPushEnabled indicator inEffect invalid invalidReasons is_archived isDirectory
     is_error is_favorite is_unread item itemCount itemId items judge judgeModel judgeOwnKey judgeRule judgeRuleHash
-    judgeSample judgeSeen judgeServedBy judgesHtml key kind knowledgeDone knowledgeThreadId label lastActivity
+    judgeSample judgeSeen judgeServedAtStart judgeServedBy judgesHtml key kind knowledgeDone knowledgeThreadId label lastActivity
     lastPersistedSeq lastRunAt lastSeenAt lift_entry lift_grant_id limit list listFirstPage listForm
     listNote listStartChecksum managed managed_broker massSend matcherKind maxTargets max_per_spawn_cents max_retries
     memoryCount memoryFiles mentionCount message_count messageId metricName metrics mode model_id model_tier noNewValue

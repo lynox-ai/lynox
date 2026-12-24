@@ -727,6 +727,9 @@ export const BULK_HALT_REASONS = {
   judgeModel: 'the provider or endpoint that serves this run has no judge model, or the operator does not allow it',
   // Since 2026-12-10 `judgeModel` stands for the operator's refusal only; its stored words stay.
   judgeProvider: 'the provider or endpoint that serves this run has no judge model',
+  // The model the judge would call is not the one the owner's start was shown: nothing was
+  // sent to it.
+  judgeModelChanged: 'the model for the verdicts is not the one shown at the start, so lynox sent nothing to it',
 } as const;
 
 /** How far up `source_run_id` an undo's confirmation of an unmeasured form is looked for: a chain
@@ -1157,6 +1160,10 @@ export interface BulkJudgeRun {
   listForm: BulkListSourceForm | null;
   /** The link domains the owner gave at the start (`startDomainsOf`). */
   startDomains: string[];
+  /** The judge the owner's latest start was shown and may be called, provider and model
+   *  (`judgeBindingOf`), '' for a run started before it was kept, null where no start bound one:
+   *  the judge halts on any other. */
+  judgeModel: string | null;
 }
 
 export type TargetDiff =
@@ -1342,6 +1349,9 @@ interface RunRow {
   list_last_id: number;
   cost_usd: number; cost_cap_usd: number | null;
   judge_rule: string | null; judge_rule_hash: string | null; judge_started_at: string | null;
+  /** The judge the owner's latest judged start was shown, `<provider>:<model>` (v110); '' for a
+   *  run started before it. */
+  judge_model: string | null;
   start_domains: string | null; planner_grants: string | null; planner_untrusted: number | null; planning_thread_id: string | null;
   /** When the run's contents were emptied (v91); NULL: never. */
   purged_at: string | null;
@@ -5777,6 +5787,10 @@ export class BulkLedger {
      *  begins it is the one the owner approves the text with, and from then on the run judges by
      *  the stored text alone, a resume after a halt included. */
     ruleSourceChanged?: ((rule: JudgeRule) => JudgeRuleSourceRefusal | null) | undefined;
+    /** The judge the owner was shown, provider and model (`judgeBindingOf`), checked by the route
+     *  against the one the judge would call now: a start that begins or resumes judging keeps it,
+     *  and the judge halts as `judgeModelChanged` rather than call another. */
+    judgeModel?: string | undefined;
   } = {}):
     { ok: true; status: BulkRunStatus; triggerId: string }
     | { ok: false; reason: 'not_found' | 'wrong_phase' | 'external_in_progress' | 'checksum' | 'cost_cap' | 'not_at_this_start' | 'start_domains_not_here' | 'start_domains_invalid' | 'start_domains_frozen' | 'purged' }
@@ -5878,9 +5892,13 @@ export class BulkLedger {
       }
       const res = db.prepare(
         `UPDATE bulk_runs SET halt_reason = NULL, cost_cap_usd = COALESCE(?, cost_cap_usd),
-           judge_started_at = CASE WHEN ? = 1 THEN COALESCE(judge_started_at, ?) ELSE judge_started_at END, started_at = ?
+           judge_started_at = CASE WHEN ? = 1 THEN COALESCE(judge_started_at, ?) ELSE judge_started_at END, started_at = ?,
+           judge_model = CASE WHEN ? = 1 THEN ? ELSE judge_model END
          WHERE id = ? AND phase = 'planned' AND halt_reason IS NOT NULL`,
-      ).run(judging ? opts.costCapUsd ?? null : null, judging ? 1 : 0, new Date(now).toISOString(), new Date(now).toISOString(), runId);
+      ).run(
+        judging ? opts.costCapUsd ?? null : null, judging ? 1 : 0, new Date(now).toISOString(), new Date(now).toISOString(),
+        judging && opts.judgeModel !== undefined ? 1 : 0, opts.judgeModel ?? null, runId,
+      );
       // Held by the check above under the write lock; kept so a later change to either condition
       // still cannot report a start that moved nothing.
       if (res.changes !== 1) return 'gone';
@@ -5915,6 +5933,7 @@ export class BulkLedger {
       listPending: r.list_state === 'pending',
       listForm: r.list_source === null ? null : (JSON.parse(this.engineDb.dec(r.list_source)) as BulkListSource).form,
       startDomains: this.startDomainsOfRow(r) ?? [],
+      judgeModel: r.judge_model,
     };
   }
 
@@ -5924,6 +5943,13 @@ export class BulkLedger {
     const r = this.runRow(runId);
     if (!r || r.judge_rule === null || r.judge_rule_hash === null) return null;
     return { ...this.judgeRuleOf(r), hash: r.judge_rule_hash };
+  }
+
+  /** The judge the owner's latest judged start was shown, as kept (`judgeBindingOf`), or null where
+   *  none was kept: a run never started, one started before it was kept (''), or one without a judge. */
+  judgeModelAtStart(runId: string): string | null {
+    const m = this.runRow(runId)?.judge_model ?? null;
+    return m === null || m === '' ? null : m;
   }
 
   /** Targets read and without a verdict, in seq order. */
