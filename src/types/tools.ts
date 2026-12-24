@@ -327,6 +327,14 @@ export interface ToolEntry<TInput = unknown> {
    */
   readQueryCheckedByHandler?: true | undefined;
   /**
+   * The headers a read sends, as the model wrote them; `null` for none. The origin check reads them
+   * before any `secret:` reference is resolved, and never the credential the handler attaches from a
+   * connected API's profile afterwards. While the latch is set, a read whose headers carry data
+   * (`headersCarryData`) is asked about whatever its host, and its question shows them, masked
+   * (`shownHeaders`).
+   */
+  readHeaders?: ((input: TInput) => Readonly<Record<string, string>> | null) | undefined;
+  /**
    * A refusal the handler would give for this call anyway, read before anyone is asked about it:
    * the call ends with this text as its error and nobody answers a question that cannot change
    * the outcome. `null` means nothing: every check after it (where the targets come from, the
