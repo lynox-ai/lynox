@@ -16,6 +16,16 @@ export type StoredNotRunCause =
   | { readonly kind: 'hold' }
   | { readonly kind: 'content'; readonly watch: boolean };
 
+/**
+ * What became of a one-shot that never started inside its run, as its notice says after the
+ * reason: due again at a moment, or ended because a new start would not help (the answer it had
+ * picked up would not reach it, or the content check would refuse the same text). Kept as a number
+ * and fixed words, as the cause is.
+ */
+export type NotRunNext =
+  | { readonly kind: 'retry'; readonly atMs: number }
+  | { readonly kind: 'ends'; readonly why: 'answer' | 'content' };
+
 /** A run that never started, with what its sentence depends on about the instance (`NotRunContext`). */
 export interface NotRunRunCause {
   readonly kind: 'not_run';
@@ -24,6 +34,8 @@ export interface NotRunRunCause {
   readonly managed: boolean;
   /** No control plane at all. */
   readonly selfHosted: boolean;
+  /** A one-shot's next step; absent for every other trigger, and in a row stored before it existed. */
+  readonly next?: NotRunNext;
 }
 
 /**
@@ -69,6 +81,20 @@ function exactKeys(value: object, keys: readonly string[]): boolean {
 
 function capName(value: unknown): 'daily' | 'monthly' | null {
   return value === 'daily' || value === 'monthly' ? value : null;
+}
+
+/** A stored next step read back, or null when it is not one lynox writes. */
+export function parseNotRunNext(value: unknown): NotRunNext | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (v['kind'] === 'retry') {
+    const atMs = boundedMoment(v['atMs']);
+    return atMs !== null && exactKeys(v, ['kind', 'atMs']) ? { kind: 'retry', atMs } : null;
+  }
+  if (v['kind'] === 'ends') {
+    return (v['why'] === 'answer' || v['why'] === 'content') && exactKeys(v, ['kind', 'why']) ? { kind: 'ends', why: v['why'] } : null;
+  }
+  return null;
 }
 
 /**

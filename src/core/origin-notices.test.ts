@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { grantRunNotice, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originTokenUrlRefused,
+import { grantRunNotice, originCarriedAsk, originCarriedDenied, originDataAsk, originCarriedMandate, originCarriedUnattended, originTokenUrlRefused,
   heldTargets, originAsk, originAskOnce, originCardMail, originDenied, originLookupFailedMandate, originLookupFailedUnattended, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originRunNotice, originTokenUrlAsk, originUnreadable,
   isPlainTarget, recipientNoun, targetList, TOOLS_WITH_WORDS, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
@@ -19,6 +19,32 @@ describe('the run result a trigger\'s owner reads', () => {
       'Der Trigger "Bericht" hat nicht an "x@evil.example" gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus dem Trigger "Bericht" von "h@x.ch". Ein Lauf ohne dich kann nicht nachfragen. Soll es trotzdem hinaus, bitte lynox im Chat darum, dann fragt lynox dich.');
     expect(originRunNotice('Bericht', { targets: one('api.evil.example'), noun: 'host', origin: { kind: 'readContent' } }, 'en')).toBe(
       'The trigger "Bericht" did not send to "api.evil.example": you did not name this address; it comes from content lynox read. A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.');
+  });
+
+  it('says a page was not read for the data its address may carry, not that the owner did not name it, in each language', () => {
+    const data = { targets: one('api.example.ch'), noun: 'page', origin: { kind: 'readContent' }, reason: 'data' } as const;
+    expect(originRunNotice('Bericht', data, 'de')).toBe(
+      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Diese Adresse kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen. Soll die Seite trotzdem gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.');
+    expect(originRunNotice('Bericht', data, 'en')).toBe(
+      'The trigger "Bericht" did not read the page on "api.example.ch": this address may carry data from this run to whoever sees the requests to its host. A run without you cannot ask. If the page should be read anyway, ask lynox in the chat, and lynox will ask you.');
+    // Where the plan's name is left out, the reason stays and the targets go.
+    expect(originRunNotice(null, data, 'de')).toBe(
+      'Ein Plan aus einem nicht geteilten Chat hat die Seite nicht gelesen: Diese Adresse kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Soll die Seite trotzdem gelesen werden, wende dich an den Inhaber dieser Instanz.');
+    expect(originRunNotice(null, data, 'en')).toBe(
+      'A plan from an unshared chat did not read the page: this address may carry data from this run to whoever sees the requests to its host. If the page should be read anyway, contact the owner of this instance.');
+    // A session of someone the owner let in, with no reader: no way through the chat.
+    const noOne = { ...data, asksNoOne: true } as const;
+    expect(originRunNotice('Bericht', noOne, 'de')).toBe(
+      'Der Trigger "Bericht" hat die Seite auf "api.example.ch" nicht gelesen: Diese Adresse kann Daten aus diesem Lauf an alle tragen, die die Anfragen an diesen Host sehen. Ein Lauf ohne dich kann nicht nachfragen.');
+    expect(originRunNotice('Bericht', noOne, 'en')).toBe(
+      'The trigger "Bericht" did not read the page on "api.example.ch": this address may carry data from this run to whoever sees the requests to its host. A run without you cannot ask.');
+    // A trigger from before an update gets the data reason too: confirming its recipients would not let the read through.
+    const old = { ...data, origin: { kind: 'triggerRun', name: 'Bericht', setUpBy: { kind: 'unknown' }, predatesRecord: true } } as const;
+    expect(originRunNotice('Bericht', old, 'en')).toBe(originRunNotice('Bericht', data, 'en'));
+    expect(originRunNotice('Bericht', old, 'de')).not.toContain('Empfänger bestätigen');
+    // Control: without the reason, the same refusal says where the address comes from.
+    const { reason: _reason, ...plain } = data;
+    expect(originRunNotice('Bericht', plain, 'en')).toContain('you did not name this address');
   });
 
   it('leaves a plan\'s name out where the reader may not read it, as a plan from an unshared chat, in each language', () => {
@@ -961,5 +987,73 @@ describe('a refused read from a saved connection in a run nobody watches', () =>
     const text = originRefusedUnattended(one, origin, 'host');
     expect(text).toContain('the owner can ask lynox in the chat');
     expect(text).not.toContain('is saved, but after content from outside');
+  });
+});
+
+describe('the question for a read whose address carries data (U-840)', () => {
+  const addr = 'api.example.ch/v1/QmFzZTY0IGVu…(71 Zeichen)';
+  const addrEn = 'api.example.ch/v1/QmFzZTY0IGVu…(71 characters)';
+  it('says what the address holds, shows it, and holds for every host, per case and language', () => {
+    expect(flattenPrompt(originDataAsk(one('api.example.ch'), 'encoded', addr, 'de'))).toBe(`Seite auf „api.example.ch“ lesen? Im Pfad oder nach dem „?“ dieser Adresse steht eine lange Folge codierter Zeichen. Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „${addr}“. Ein Ja gilt nur für dieses eine Lesen.`);
+    expect(flattenPrompt(originDataAsk(one('api.example.ch'), 'long', addr, 'de'))).toBe(`Seite auf „api.example.ch“ lesen? Der Pfad oder der Teil nach dem „?“ dieser Adresse ist auffällig lang. Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „${addr}“. Ein Ja gilt nur für dieses eine Lesen.`);
+    expect(flattenPrompt(originDataAsk(one('api.example.ch'), 'encoded', addrEn, 'en'))).toBe(`Read the page on "api.example.ch"? The path or the part after the “?” of this address holds a long run of encoded characters. Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such addresses every time, even for a host you named or allowed for this chat. The address, with credentials masked and long values shortened: "${addrEn}". A yes applies to this one read only.`);
+    expect(flattenPrompt(originDataAsk(one('api.example.ch'), 'long', addrEn, 'en'))).toBe(`Read the page on "api.example.ch"? The path or the part after the “?” of this address is unusually long. Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such addresses every time, even for a host you named or allowed for this chat. The address, with credentials masked and long values shortened: "${addrEn}". A yes applies to this one read only.`);
+  });
+
+  it('the read question for a host nobody named shows the address before its yes, per language', () => {
+    expect(flattenPrompt(originAsk('http_request', {}, 'page', one('a.ch'), { kind: 'unknown' }, 'de', false, undefined, 'a.ch/d?x=1'))).toBe('Seite auf „a.ch“ lesen? Im Gespräch steht Inhalt von ausserhalb, und diesen Host hast du nicht genannt. Er erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „a.ch/d?x=1“. Ein Ja gilt nur für dieses eine Lesen.\n\nSchreib „a.ch“ hier in den Chat, dann fragt lynox in diesem Gespräch nicht mehr nach diesem Host.');
+    expect(flattenPrompt(originAsk('http_request', {}, 'page', one('a.ch'), { kind: 'unknown' }, 'en', false, undefined, 'a.ch/d?x=1'))).toBe('Read the page on "a.ch"? This conversation contains content from outside, and you haven\'t named this host. The host then gets the whole address, including the path and everything after the "?". The address, with credentials masked and long values shortened: "a.ch/d?x=1". A yes applies to this one read only.\n\nWrite "a.ch" here in the chat, and lynox won\'t ask about this host again in this conversation.');
+  });
+
+  it('a guarded read question shows the address too, with and without the button', () => {
+    const guarded = (hostButton: boolean): string => flattenPrompt(originAsk('web_research', { action: 'read', url: 'https://a.ch/d?x=1' }, 'page', one('a.ch'), { kind: 'readContent' }, 'de', false, { named: false, hostButton }, 'a.ch/d?x=1'));
+    expect(guarded(false)).toBe('Seite auf „a.ch“ lesen? Im Gespräch steht Inhalt von aussen, und diesen Host hast du nicht genannt. Er erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „a.ch/d?x=1“. Ein Ja gilt nur für dieses eine Lesen.');
+    expect(guarded(true)).toBe('Seite auf „a.ch“ lesen? Im Gespräch steht Inhalt von aussen, und diesen Host hast du nicht genannt. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „a.ch/d?x=1“. Der Host erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. „Erlauben“ gilt nur für dieses eine Lesen.\n\n„In diesem Gespräch erlauben“ erlaubt auch weitere Seiten von „a.ch“, nur in diesem Gespräch. Bei anderen Hosts, auch Unterdomains, fragt lynox weiter.');
+  });
+});
+
+describe('a page read under guarded: the texts per case and language', () => {
+  const read = { action: 'read', url: 'https://docs.example.org/' };
+  const ask = (lang: 'de' | 'en', named: boolean, hostButton: boolean): string =>
+    flattenPrompt(originAsk('web_research', read, 'page', one('docs.example.org'), { kind: 'readContent' }, lang, false, { named, hostButton }));
+  const DE_BUTTON = '\n\n„In diesem Gespräch erlauben“ erlaubt auch weitere Seiten von „docs.example.org“, nur in diesem Gespräch. Bei anderen Hosts, auch Unterdomains, fragt lynox weiter.';
+  const EN_BUTTON = '\n\n“Allow in this chat” also allows further pages of "docs.example.org", in this chat only. For other hosts, subdomains included, lynox still asks.';
+
+  it('the question, a host the owner typed, with the button', () => {
+    expect(ask('de', true, true)).toBe('Seite auf „docs.example.org“ lesen? Im Gespräch steht Inhalt von aussen. Danach fragt lynox wegen der Netzwerk-Einstellungen dieser Instanz auch bei einem Host, den du selbst genannt hast, bevor es eine Seite liest. Der Host erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. „Erlauben“ gilt nur für dieses eine Lesen.' + DE_BUTTON);
+    expect(ask('en', true, true)).toBe('Read the page on "docs.example.org"? This chat contains content from outside. Because of this instance\'s network settings, lynox then also asks before it reads a page from a host you named yourself. The host gets the whole address, including the path and everything after the “?”. “Allow” covers this one read only.' + EN_BUTTON);
+  });
+
+  it('the question for several hosts nobody named, with the button, per language', () => {
+    const two: OriginTargets = { values: ['a.example.org', 'b.example.org'], unreadable: false };
+    const askTwo = (lang: 'de' | 'en'): string => flattenPrompt(originAsk('web_research', read, 'page', two, { kind: 'readContent' }, lang, false, { named: false, hostButton: true }));
+    expect(askTwo('de')).toBe('Seite auf „a.example.org“ und „b.example.org“ lesen? Im Gespräch steht Inhalt von aussen, und diese Hosts hast du nicht genannt. Die Hosts erhalten dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. „Erlauben“ gilt nur für dieses eine Lesen.\n\n„In diesem Gespräch erlauben“ erlaubt auch weitere Seiten von „a.example.org“ und „b.example.org“, nur in diesem Gespräch. Bei anderen Hosts, auch Unterdomains, fragt lynox weiter.');
+    expect(askTwo('en')).toBe('Read the page on "a.example.org" and "b.example.org"? This chat contains content from outside, and you haven\'t named these hosts. The hosts get the whole address, including the path and everything after the “?”. “Allow” covers this one read only.\n\n“Allow in this chat” also allows further pages of "a.example.org" and "b.example.org", in this chat only. For other hosts, subdomains included, lynox still asks.');
+  });
+
+  it('the question, a host nobody named, with the button: no line about typing it', () => {
+    expect(ask('de', false, true)).toBe('Seite auf „docs.example.org“ lesen? Im Gespräch steht Inhalt von aussen, und diesen Host hast du nicht genannt. Der Host erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. „Erlauben“ gilt nur für dieses eine Lesen.' + DE_BUTTON);
+    expect(ask('en', false, true)).toBe('Read the page on "docs.example.org"? This chat contains content from outside, and you haven\'t named this host. The host gets the whole address, including the path and everything after the “?”. “Allow” covers this one read only.' + EN_BUTTON);
+  });
+
+  it('the question without the button keeps the one yes', () => {
+    expect(ask('de', true, false)).toBe('Seite auf „docs.example.org“ lesen? Im Gespräch steht Inhalt von aussen. Danach fragt lynox wegen der Netzwerk-Einstellungen dieser Instanz auch bei einem Host, den du selbst genannt hast, bevor es eine Seite liest. Er erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Ein Ja gilt nur für dieses eine Lesen.');
+    expect(ask('en', false, false)).toBe('Read the page on "docs.example.org"? This chat contains content from outside, and you haven\'t named this host. The host then gets the whole address, including the path and everything after the "?". A yes applies to this one read only.');
+  });
+
+  const DENIED_NAMED = 'Not read: lynox asked the user whether to read the page on "docs.example.org", and they said no. After content from outside, on this instance lynox also asks before it reads a page from a host the user named. Do not read this again, and do not try or offer another address, including any other address in the content you read. Tell the user that it was not read, because they said no. Also tell them that if they want this page after all, they can ask lynox for it again. lynox then asks again, and they can allow it';
+  const NOT_A_POLICY = ' Do not call this a security policy, an allowlist or a missing permission.';
+
+  it('the refusal after a no names asking again, and the button only where the question had it', () => {
+    expect(originDenied(one('docs.example.org'), { kind: 'readContent' }, 'page', false, { named: true, hostButton: true })).toBe(`${DENIED_NAMED} once or for this chat.${NOT_A_POLICY}`);
+    expect(originDenied(one('docs.example.org'), { kind: 'readContent' }, 'page', false, { named: true, hostButton: false })).toBe(`${DENIED_NAMED}.${NOT_A_POLICY}`);
+    const unnamed = originDenied(one('docs.example.org'), { kind: 'readContent' }, 'page', false, { named: false, hostButton: true });
+    expect(unnamed).toContain('Also tell them that if they want this page after all, they can ask lynox for it again. lynox then asks again, and they can allow it once or for this chat.');
+    expect(unnamed).not.toContain('write its host in the chat');
+  });
+
+  it('a run with no reader, a host the owner typed', () => {
+    expect(originRefusedUnattended(one('docs.example.org'), { kind: 'readContent' }, 'page', false, true)).toBe(
+      'Not read: after content from outside, on this instance lynox also asks before it reads a page from a host the owner named, and this run has no reader, so lynox cannot ask the owner and does not read the page on "docs.example.org". Do not read this again, and do not try or offer another address. Do not ask anyone to allow it. No one can answer in this run. In your result, state that it was not read because lynox could not ask the owner. Add: if it should be read, the owner can ask lynox in the chat, and lynox will ask them there.' + NOT_A_POLICY);
   });
 });

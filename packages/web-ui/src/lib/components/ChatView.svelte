@@ -5,7 +5,7 @@
 	import { uncheckedWordsIn } from '../stores/link-policy.js';
 	import { isAccessEnded } from '../stores/session.svelte.js';
 	import { insertChecked } from '../utils/allowed-targets.js';
-	import { consentButtons, isToolConsent } from '../utils/consent-buttons.js';
+	import { consentButtons, isGuardConsent, isToolConsent } from '../utils/consent-buttons.js';
 	import {
 		sendMessage,
 		retryFailedTurn,
@@ -146,6 +146,7 @@
 	import { canChooseModel, isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ProviderResetLine from './ProviderResetLine.svelte';
 	import { t, tf, tIn, tfIn, getLocale, type Locale } from '../i18n.svelte.js';
+	import { VALUE_BOX_CLASS } from '../utils/value-box.js';
 	import { tierName } from '../utils/tier-words.js';
 	import { budgetNoteLines, splitAtLink, type BudgetNoteRef } from '../utils/budget-note.js';
 	import { speakHttpFailureText, transcribeFailureText } from './voice-failure.js';
@@ -1455,7 +1456,7 @@
 	 * bar never allows anything: it leaves out what the card says.
 	 */
 	function denyFromBar(promptId: string): void {
-		if (inBatchMode || pendingPermission?.consent !== 'guard' || pendingPermission.promptId !== promptId) return;
+		if (inBatchMode || !isGuardConsent(pendingPermission?.consent) || pendingPermission?.promptId !== promptId) return;
 		answerPrompt('deny', t('chat.deny'));
 	}
 
@@ -3116,6 +3117,11 @@
 					</div>
 				{:else if msg.role === 'user'}
 					{@const userText = stripLoadedContext(stripNowMarker(msg.content))}
+					{#if msg.reference !== undefined}
+						<!-- The bulk target this chat was opened on (U-843): on screen only, the server loads the target itself. -->
+						{@const [refBefore = '', refAfter = ''] = t('bulk.discuss.reference').split('{name}')}
+						<p class="flex justify-end text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="chat-bulk-reference"><span>{refBefore}<bdi dir="ltr" data-foreign-value class={VALUE_BOX_CLASS}>{msg.reference}</bdi>{refAfter}</span></p>
+					{/if}
 					<div class="flex justify-end items-start gap-1.5">
 						<!-- Timestamp on the operator's own row, pushed hard-left (mr-auto)
 						     so it sits opposite the right-aligned bubble on the same line.
@@ -3754,7 +3760,7 @@
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-1">
 				{#each answeredPrompts as ap}
 					<div class="flex items-center gap-2 text-xs group" data-answered-row>
-						{#if ap.decided === 'allowed' || ap.decided === 'denied'}
+						{#if ap.decided === 'allowed' || ap.decided === 'allowed-in-chat' || ap.decided === 'denied'}
 						<AnsweredLine question={ap.question} segments={ap.segments} state={ap.decided} />
 						{:else}
 						<span class="text-text-subtle flex-1">{ap.question}</span>
@@ -3808,7 +3814,7 @@
 		{@const opts = pendingPermission.options ?? []}
 		<!-- The engine's own confirmation is known by its marker alone, never by its option texts:
 		     a question the model writes may offer "Allow" and "Deny" and stays an ordinary one. -->
-		{@const isPermissionGuard = pendingPermission.consent === 'guard'}
+		{@const isPermissionGuard = isGuardConsent(pendingPermission.consent)}
 		{@const isDeepConsent = pendingPermission.consent === 'deep'}
 		<!-- A tool's own confirmation (mail, Google, memory, plan): its question is markdown, its
 		     buttons send keys and show them in the words of the language it is worded in (`cardLang`). -->
@@ -3878,6 +3884,10 @@
 				{:else if isPermissionGuard}
 					<div class="flex flex-wrap gap-2">
 						<button onclick={() => answerPrompt('allow', ct('chat.allow'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{ct('chat.allow')}</button>
+						{#if pendingPermission.consent === 'guard-read'}
+							<!-- A yes for further reads of the host in this chat: only this button sets it, never typed text. -->
+							<button data-consent-key="allow-host" onclick={() => answerPrompt('allow-host', ct('chat.allow_host_in_chat'))} class="rounded-[var(--radius-sm)] border border-success/30 bg-bg px-3 py-1.5 text-sm text-success hover:bg-success/15 transition-opacity">{ct('chat.allow_host_in_chat')}</button>
+						{/if}
 						<button onclick={() => answerPrompt('deny', ct('chat.deny'))} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{ct('chat.deny')}</button>
 					</div>
 				{:else if toolConsent}

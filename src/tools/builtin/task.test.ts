@@ -2828,6 +2828,12 @@ describe('the worker notices that are functions, for the results lynox shows as 
     }
   });
 
+  it('the end sentences of a one-shot that did not run are only ever part of a result', () => {
+    for (const notices of Object.values(WORKER_NOTICES)) {
+      for (const sentence of [notices.notRunEndsAnswer, notices.notRunEndsContent]) expect(engineRunResults().has(sentence), sentence).toBe(false);
+    }
+  });
+
   it('every listed sentence, in every language, is one lynox shows freely', () => {
     for (const notices of Object.values(WORKER_NOTICES)) {
       for (const sentences of Object.values(FIXED_NOTICE_SENTENCES)) {

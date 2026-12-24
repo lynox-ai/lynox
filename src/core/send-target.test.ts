@@ -1,3 +1,5 @@
+import { domainToASCII } from 'node:url';
+import nodemailer from 'nodemailer';
 import { describe, expect, it } from 'vitest';
 import {
   documentTargets,
@@ -63,6 +65,44 @@ describe('send target normalization', () => {
 
   it('throws for the whole list when one address cannot be read', () => {
     expect(() => mailTargets(['anna@firma.ch', 'nonsense'])).toThrow(UnknownSendTargetError);
+  });
+});
+
+describe('the checked mail domain is the one the mail library delivers to', () => {
+  // `jsonTransport` builds the message and its envelope and sends nothing.
+  const transport = nodemailer.createTransport({ jsonTransport: true });
+  const delivered = async (address: string): Promise<string> => {
+    const info = await transport.sendMail({ from: 'app@firma.ch', to: [{ name: '', address }], text: 't' });
+    const [to, ...more] = info.envelope.to as string[];
+    expect(more).toEqual([]);
+    return to ?? '';
+  };
+  const domainOf = (address: string): string => domainToASCII(address.slice(address.lastIndexOf('@') + 1));
+
+  // U+1E9E and U+03A3 are capitals whose lower case in JavaScript can differ from the mapping a
+  // domain gets; how U+1E9E is mapped depends on the Node build, so no fixed value is expected.
+  it.each([
+    ['ASCII capitals', 'Anna@Firma.CH'],
+    ['an umlaut', 'anna@M\u00dcLLER.ch'],
+    ['U+1E9E', 'anna@stra\u1e9ee.de'],
+    ['U+00DF', 'anna@stra\u00dfe.de'],
+    ['U+03A3 before a digit', 'anna@\u0391\u0398\u0397\u039d\u0391\u03a31.gr'],
+    ['U+03A3 before a hyphen', 'anna@\u0391\u03a3-shop.gr'],
+    ['U+03C2 before a digit', 'anna@\u03b1\u03b8\u03b7\u03bd\u03b1\u03c21.gr'],
+    ['a local part outside ASCII', 'j\u00f6rg@\u0391\u03a31.gr'],
+    ['a punycode domain', 'anna@XN--MLLER-KVA.ch'],
+  ])('%s', async (_name, address) => {
+    const target = normalizeMailTarget(address);
+    expect(target).not.toBeNull();
+    expect(domainOf(target!.value)).toBe(domainOf(await delivered(address)));
+  });
+
+  it('keeps a domain with a final sigma apart from the one its capitals name', () => {
+    const capitals = normalizeMailTarget('anna@\u0391\u0398\u0397\u039d\u0391\u03a31.gr')?.value;
+    expect(capitals).toBe('anna@xn--1-ylbaxe5a6b.gr');
+    expect(normalizeMailTarget('anna@\u03b1\u03b8\u03b7\u03bd\u03b1\u03c31.gr')?.value).toBe(capitals);
+    expect(normalizeMailTarget('anna@\u03b1\u03b8\u03b7\u03bd\u03b1\u03c21.gr')?.value).not.toBe(capitals);
+    expect(normalizeHostName('\u0391\u0398\u0397\u039d\u0391\u03a31.gr')).toBe('xn--1-ylbaxe5a6b.gr');
   });
 });
 

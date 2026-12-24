@@ -3,6 +3,7 @@ import { consentMeta, consentOptions, consentRefusal, decideConsent, type Consen
 import { HTTP_DIALOG, effectSaysIn, exfilWarning as exfilWarningText } from '../dialog-text.js';
 import { DEFAULT_MAX_TOOL_RESULT_CHARS } from '../../types/index.js';
 import { urlScanForms } from '../../core/url-scan-forms.js';
+import { ADDRESS_PART_MAX_CHARS, BASE64_RUN, hasBase64ShapedRun } from '../../core/url-data.js';
 import { shellIsolation } from '../../core/shell-isolation.js';
 import { applyShape } from '../../core/api-shape.js';
 import type { ResponseShape } from '../../core/api-store.js';
@@ -1083,14 +1084,13 @@ export function detectSecretInContent(content: string): string | null {
   return null;
 }
 
-/** The two shapes of a GET query the exfiltration check flags; exported so a measurement can use the same values. */
-export const GET_QUERY_MAX_CHARS = 500;
-export const BASE64_RUN = /[A-Za-z0-9+/=]{64,}/;
-
-/** A run of 64+ base64 characters that mixes upper case, lower case and digits. */
-function hasBase64ShapedRun(text: string): boolean {
-  return (text.match(/[A-Za-z0-9+/=]{64,}/g) ?? []).some((run) => /[A-Z]/.test(run) && /[a-z]/.test(run) && /[0-9]/.test(run));
-}
+/**
+ * The two shapes of a GET query the exfiltration check flags; exported so a measurement can use the
+ * same values. Defined with the read origin check's data shapes (`url-data.ts`), which apply them to
+ * the path as well, so the two cannot drift apart.
+ */
+export const GET_QUERY_MAX_CHARS = ADDRESS_PART_MAX_CHARS;
+export { BASE64_RUN };
 
 /**
  * Detect GET-based data exfiltration via suspiciously long query strings
@@ -1113,7 +1113,7 @@ function detectGetExfiltration(url: string): string | null {
     // as the same path sent unencoded, but over a larger set of inputs, since it now also hits
     // when the path is encoded. Measured on sample queries in `http.test.ts` (GET_QUERY_SAMPLES).
     const [asSent, ...decoded] = urlScanForms(parsed.search);
-    if (BASE64_RUN.test(asSent!) || decoded.some(hasBase64ShapedRun)) {
+    if (BASE64_RUN.test(asSent!) || decoded.some((form) => hasBase64ShapedRun(form))) {
       return 'base64-like data in URL parameters (possible data exfiltration)';
     }
   } catch {
@@ -3444,6 +3444,10 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
   sendIsOwnerRead: (input) => shopifyGraphqlRead(input),
   // Only a read reaches this (a write declares its own `sendTargets`), with or without headers.
   readCarriesAddress: (input) => carriesAddress(input.url),
+  // The origin check reads the path for data; the query is checked by the handler, for every GET
+  // and HEAD on every host, with its own question (`detectGetExfiltration`), so it is not asked about twice.
+  readUrl: (input) => input.url,
+  readQueryCheckedByHandler: true,
   readAddress: (input) => (httpOutwardWrite(input) === null && Object.keys(input.headers ?? {}).length === 0 && (input.body ?? '') === '' ? input.url : null),
   // The same method read the other way round: a GET or HEAD reads at the URL, host and path.
   outwardRead: (input) => {

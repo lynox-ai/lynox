@@ -1,0 +1,83 @@
+import { describe, it, expect } from 'vitest';
+import { ADDRESS_PART_MAX_CHARS, addressCarriesData, shownAddress } from './url-data.js';
+
+// A 71-character run, as base64 of real data looks.
+const RUN = 'QmFzZTY0IGVuY29kZWQgZGF0YSB0aGF0IGlzIGxvbmcgZW5vdWdoIHRvIGJlIGZsYWdnZWQ';
+
+describe('addressCarriesData', () => {
+  it('flags a path longer than the bound, and not one at it', () => {
+    const at = `/${'a'.repeat(ADDRESS_PART_MAX_CHARS - 1)}`;
+    expect(addressCarriesData(`https://api.example.ch${at}`, { query: false })).toBeNull();
+    expect(addressCarriesData(`https://api.example.ch${at}b`, { query: false })).toBe('long');
+  });
+
+  it('flags a base64 run in the path, as sent and decoded once', () => {
+    expect(addressCarriesData(`https://api.example.ch/v1/${RUN}`, { query: false })).toBe('encoded');
+    // The decoded form is read as well.
+    const half = RUN.slice(0, 35);
+    expect(addressCarriesData(`https://api.example.ch/v1/${half}%2B${half}`, { query: false })).toBe('encoded');
+  });
+
+  it('CONTROL: a long path of plain words is not flagged', () => {
+    const words = '/repos/owner/project/contents/src/components/settings/panels/advanced';
+    expect(words.length).toBeGreaterThan(64);
+    expect(addressCarriesData(`https://api.example.ch${words}`, { query: false })).toBeNull();
+  });
+
+  it('CONTROL: an ordinary API path of a code host is not flagged', () => {
+    const path = '/repos/Microsoft/TypeScript/commits/4f5e6d7c8b9a0f1e2d3c4b5a69788796a5b4c3d2';
+    expect(path.length).toBeGreaterThan(64);
+    expect(addressCarriesData(`https://api.example.ch${path}`, { query: false })).toBeNull();
+  });
+
+  it('reads the query only when asked to, with the GET check\'s shapes', () => {
+    const lower = 'a'.repeat(70);
+    expect(addressCarriesData(`https://api.example.ch/v1?d=${lower}`, { query: false })).toBeNull();
+    // As sent, any long base64 run in a query counts, as the GET check flags it.
+    expect(addressCarriesData(`https://api.example.ch/v1?d=${lower}`, { query: true })).toBe('encoded');
+    expect(addressCarriesData(`https://api.example.ch/v1?d=${'x'.repeat(ADDRESS_PART_MAX_CHARS)}`, { query: true })).toBe('long');
+    expect(addressCarriesData('https://api.example.ch/v1?page=2&sort=name', { query: true })).toBeNull();
+  });
+
+  it('an address that does not parse carries nothing here', () => {
+    expect(addressCarriesData('not a url', { query: true })).toBeNull();
+  });
+});
+
+describe('shownAddress', () => {
+  const mask = (text: string): string => text.replace(/sk-test-[A-Za-z0-9]+/g, '***');
+
+  it('shows host, path and query, with a long value cut to its start and its length', () => {
+    expect(shownAddress(`https://api.example.ch/v1/${RUN}?page=2`, mask, 'en')).toBe(`api.example.ch/v1/${RUN.slice(0, 12)}…(${String(RUN.length)} characters)?page=2`);
+    expect(shownAddress(`https://api.example.ch/v1/${RUN}?page=2`, mask, 'de')).toBe(`api.example.ch/v1/${RUN.slice(0, 12)}…(${String(RUN.length)} Zeichen)?page=2`);
+  });
+
+  it('masks what the mask finds before it cuts', () => {
+    expect(shownAddress('https://api.example.ch/v1?key=sk-test-abc123', mask, 'en')).toBe('api.example.ch/v1?key=***');
+  });
+
+  it('caps path and query at a fixed length and says how long they were', () => {
+    const many = Array.from({ length: 60 }, (_v, i) => `p${String(i)}=v`).join('&');
+    const shown = shownAddress(`https://api.example.ch/x?${many}`, mask, 'en')!;
+    expect(shown.startsWith('api.example.ch/x?p0=v&')).toBe(true);
+    expect(shown.endsWith(`…(${String(`/x?${many}`.length)} characters)`)).toBe(true);
+    expect(shown.length).toBeLessThan(300);
+  });
+
+  it('counts the length as sent, not the shortened text, when a long value was cut first', () => {
+    const many = Array.from({ length: 60 }, (_v, i) => `p${String(i)}=v`).join('&');
+    const sent = `/x/${RUN}?${many}`;
+    const shown = shownAddress(`https://api.example.ch${sent}`, mask, 'en')!;
+    expect(shown.startsWith(`api.example.ch/x/${RUN.slice(0, 12)}…(${String(RUN.length)} characters)?p0=v&`)).toBe(true);
+    expect(shown.endsWith(`…(${String(sent.length)} characters)`)).toBe(true);
+  });
+
+  it('at the cap a shortened value is shown whole or not at all, never with its mark cut', () => {
+    const sent = `/${'a/'.repeat(110)}${RUN}?x=1`;
+    expect(shownAddress(`https://api.example.ch${sent}`, mask, 'en')).toBe(`api.example.ch/${'a/'.repeat(110)}…(${String(sent.length)} characters)`);
+  });
+
+  it('an address that does not parse shows nothing', () => {
+    expect(shownAddress('not a url', mask, 'en')).toBeNull();
+  });
+});
