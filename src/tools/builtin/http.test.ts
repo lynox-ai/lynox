@@ -135,12 +135,13 @@ let testCounters: SessionCounters;
 const accepted = (contract: CapabilityContract): CapabilityContract => approvedRunContract({ ...contract, origin: 'reviewed' });
 
 /** An agent governed by `capabilityContract`, accepted; `unaccepted` hands it over as it is written. */
-function makeAgent(extras: { promptUser?: ReturnType<typeof vi.fn>; capabilityContract?: CapabilityContract; unaccepted?: true; withheld?: 'untrusted'; unrecordedOrigin?: true; principal?: RequestPrincipal; batch?: object } = {}): never {
+function makeAgent(extras: { promptUser?: ReturnType<typeof vi.fn>; capabilityContract?: CapabilityContract; unaccepted?: true; withheld?: 'untrusted'; unrecordedOrigin?: true; noteUnrecordedWithheld?: () => void; principal?: RequestPrincipal; batch?: object } = {}): never {
   const given = extras.capabilityContract;
   const c = given === undefined || extras.unaccepted === true ? given : accepted(given);
   return {
     promptUser: extras.promptUser,
     ...(extras.batch !== undefined ? { approvalBatch: () => extras.batch } : {}),
+    ...(extras.noteUnrecordedWithheld !== undefined ? { noteUnrecordedWithheld: extras.noteUnrecordedWithheld } : {}),
     governingContract: () => (c !== undefined && extras.withheld === undefined
       ? { contract: c, withheld: null }
       : extras.withheld === 'untrusted' ? { contract: undefined, withheld: 'untrusted', ...(extras.unrecordedOrigin === true ? { unrecordedOrigin: true } : {}) } : { contract: undefined, withheld: 'none' }),
@@ -1071,12 +1072,17 @@ describe('httpRequestTool', () => {
 
       it('says the origin is not recorded when only that withheld the grant, not that the run read', async () => {
         mockDnsPublic();
+        const noted = vi.fn();
         const res = await visible(
           { url: 'https://example.com/v1/report', method: 'POST', body: '{}' },
-          makeAgent({ capabilityContract: contract, withheld: 'untrusted', unrecordedOrigin: true }),
+          makeAgent({ capabilityContract: contract, withheld: 'untrusted', unrecordedOrigin: true, noteUnrecordedWithheld: noted }),
         );
         expect(res).toContain(`Not granted for an unattended run: POST https://example.com/v1/report.${UNRECORDED_ORIGIN_WITHHELD}`);
         expect(res).not.toContain('read external content before this call');
+        // The refusal records it on the run itself: the report reads that, never this text.
+        expect(noted).toHaveBeenCalledTimes(1);
+        await visible({ url: 'https://example.com/v1/report', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract, withheld: 'untrusted', noteUnrecordedWithheld: noted }));
+        expect(noted).toHaveBeenCalledTimes(1);
       });
 
       // PRD customer-granted-operator-access §3.13: a mandate answers its own session's
