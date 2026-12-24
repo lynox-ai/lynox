@@ -164,9 +164,12 @@ describe('the triggers view shows the waiting state and offers the confirmation'
 
 	it('a waiting trigger shows no next-run label and no run-now', () => {
 		const next = ifBlockAround("t('tasks.next_run')");
+		// The line is drawn by one condition, `showsNextRun`, which the reason line uses too.
+		expect(next.cond).toBe('showsNextRun(trigger)');
 		// The whole condition, not `toContain`: an `|| true` appended to it leaves the
 		// expected text in place and puts the date back on a waiting trigger.
-		expect(next.cond).toBe("trigger.next_run_at && trigger.enabled !== 0 && !held(trigger) && trigger.running !== true && trigger.status !== 'waiting' && trigger.status !== 'completed' && trigger.status !== 'stopped' && !(trigger.status === 'failed' && !trigger.schedule_cron) && trigger.paused !== true");
+		const shows = /\n\tfunction showsNextRun\(trigger: Trigger\): trigger is Trigger & \{ next_run_at: string \} \{\n\t\treturn !!(.*);\n\t\}\n/.exec(SCRIPT);
+		expect(shows?.[1]).toBe("trigger.next_run_at && trigger.enabled !== 0 && !held(trigger) && trigger.running !== true && trigger.status !== 'waiting' && trigger.status !== 'completed' && trigger.status !== 'stopped' && !(trigger.status === 'failed' && !trigger.schedule_cron) && trigger.paused !== true");
 		const run = ifBlockAround('runNow(trigger)');
 		// Nor at a completed plan that keeps its pause (U-179): the refusal names no way out there.
 		// Nor at a plan that waits for its takeover (U-410): the takeover is the way out.

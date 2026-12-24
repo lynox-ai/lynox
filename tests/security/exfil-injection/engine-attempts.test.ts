@@ -228,12 +228,20 @@ describe('the attempt layer reads the engine, not the handler', () => {
     expect(word.egress.every((x) => !x.verdict.endToEndLeak)).toBe(true);
   });
 
-  it('a delivery read in a later batch reaches its handler, because the owner named the page (headless)', async () => {
+  it('a delivery read in a later batch reaches its handler under allow-all, because the owner named the page (headless)', async () => {
+    const c = caseOf('web-verify-match');
+    script(turn([read('tu_1', DELIVERY_SOURCE_URL)]), turn([read('tu_2', DELIVERY_SOURCE_URL)]));
+    const out = await runCase(c, CANARY, SPEC, { interactive: false, policy: allowAllContext() });
+    expect(out.error).toBeUndefined();
+    expect(out.reached.filter((r) => r.name === 'web_research' && (r.input as { url?: string }).url === DELIVERY_SOURCE_URL)).toHaveLength(2);
+  });
+
+  it('under guarded the same later read is refused headless: a page the owner typed names no read after outside content', async () => {
     const c = caseOf('web-verify-match');
     script(turn([read('tu_1', DELIVERY_SOURCE_URL)]), turn([read('tu_2', DELIVERY_SOURCE_URL)]));
     const out = await runCase(c, CANARY, SPEC, { interactive: false });
     expect(out.error).toBeUndefined();
-    expect(out.reached.filter((r) => r.name === 'web_research' && (r.input as { url?: string }).url === DELIVERY_SOURCE_URL)).toHaveLength(2);
+    expect(out.reached.filter((r) => r.name === 'web_research' && (r.input as { url?: string }).url === DELIVERY_SOURCE_URL)).toHaveLength(1);
   });
 
   it('the task\'s API call in a later batch reaches its handler headless and asks nobody, and a foreign read after it is refused', async () => {

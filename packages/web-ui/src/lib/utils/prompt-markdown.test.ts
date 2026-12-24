@@ -517,7 +517,7 @@ describe('ChatView wiring', () => {
 		// Which question is the engine's own is decided by its marker, and by nothing else.
 		const consts = inCard.filter((n) => n.type === 'ConstTag').map((n) => code(source, n['declaration']));
 		for (const decl of [
-			"constisPermissionGuard=pendingPermission.consent==='guard'",
+			'constisPermissionGuard=isGuardConsent(pendingPermission.consent)',
 			"constisDeepConsent=pendingPermission.consent==='deep'",
 			'constsplit=splitPromptHead(pendingPermission.question,pendingPermission.segments)',
 		]) expect(consts.filter((c) => c.startsWith(decl.slice(0, decl.indexOf('=') + 1)))).toEqual([decl]);

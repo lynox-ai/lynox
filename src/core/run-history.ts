@@ -1771,6 +1771,17 @@ const MIGRATIONS: string[] = [
      file_id TEXT NOT NULL,
      PRIMARY KEY (thread_id, file_id)
    );`,
+  // v83: the hosts the owner allowed for further reads in one chat, with the button of the read
+  // question under `guarded` (`ReadHostYes`). Bound to the thread and the exact host: written by
+  // the engine when that answer comes in, from the host the question named, never from a tool's
+  // input or typed text. Only ever inserted, deleted with its thread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (83);
+   CREATE TABLE IF NOT EXISTS thread_read_host_yes (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     host TEXT NOT NULL,
+     first_at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (thread_id, host)
+   );`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */

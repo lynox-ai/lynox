@@ -602,7 +602,7 @@ describe('a read after foreign content from a connection whose acceptance does n
     const toolElse = http(); const askedElse: string[] = [];
     const other = freshAgent(toolElse, store, askedElse);
     other.restoreConversationTaint();
-    await call(other, { url: 'https://elsewhere.example/p' });
+    await call(other, { url: 'https://elsewhere.example/v1/items' });
     expect(asked).toHaveLength(1);
     expect(askedElse).toHaveLength(1);
     expect(asked[0]!.replaceAll('api.crm.example', 'H')).toBe(askedElse[0]!.replaceAll('elsewhere.example', 'H'));
