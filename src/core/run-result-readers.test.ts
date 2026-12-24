@@ -339,6 +339,21 @@ describe("a run's end with member lines, by reader", () => {
     expect(lastRunResultFor({ last_run_result: REPLY, last_run_withheld: true }, false, 'S')).toBe('S');
   });
 
+  it('a column that is there but yields no line reads as the mark: a mandate the sentence, the owner the result as stored', () => {
+    const withLines = `${REPLY}\n• ${LINE}`;
+    for (const [i, raw] of ['not json', '[]', '{}', '[1]', '{"withheld":1}', '{"migrated":1}'].entries()) {
+      const id = `odd-${i}`;
+      seed(id);
+      tm.recordTaskRun(id, withLines, 'failed');
+      engine.getDb().prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(raw, id);
+      const row = history.getTrigger(id)!;
+      expect(row.last_run_withheld, raw).toBe(true);
+      expect(row.last_run_member_notes, raw).toBeUndefined();
+      expect((triggerForRoute(row, MANDATE) as Record<string, unknown>)['last_run_result'], raw).toBe(markedHere('failed'));
+      expect((triggerForRoute(row, OWNER_PRINCIPAL) as Record<string, unknown>)['last_run_result'], raw).toBe(withLines);
+    }
+  });
+
   it('the next run end writes the column anew: the mark goes, and a mandate reads that run\'s result', () => {
     seed('a');
     tm.recordTaskRun('a', `${REPLY}\n• ${LINE}`, 'failed');
