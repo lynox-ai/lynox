@@ -23,6 +23,7 @@ import { CreatedDocuments } from '../../core/created-documents.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import type { UntrustedCause } from '../../core/untrusted-signals.js';
 import { heldTakenIn } from './taken-in.js';
+import { isRefusedRead } from '../../core/origin-notices.js';
 import { normalizeTier } from '../../types/index.js';
 import { modelCapability } from '../../types/models.js';
 import type { ToolContext } from '../../core/tool-context.js';
@@ -966,11 +967,23 @@ export function headlessRunTaint(seed: UntrustedCause | undefined, params: Recor
  * `created_untrusted`, `RunHistory.workflowTakenIn`). The writing chat's grants are not stored, so
  * a mark adds `unknown` to the run's set, also for a run in a conversation that read nothing; the
  * cause fills only a run that has none of its own.
+ *
+ * `unrecorded`: the mark is read because nothing records where the workflow came from
+ * (`RunHistory.workflowOriginUnrecorded`). Where that is the run's only cause, every page it is
+ * refused, for the owner and for where its host comes from, tells the run's result so
+ * (`OriginRefusal.reason`), and the notice names the owner's way. Call it after the run's
+ * `onOriginRefused` is set: it is that hook it tells.
  */
-export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause): void {
+export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecorded = false): void {
   if (takenIn === 'none') return;
-  if (taint.seeded === 'none') taint.seeded = takenIn;
+  const onlyCause = taint.seeded === 'none';
+  if (onlyCause) taint.seeded = takenIn;
   runGrantSet(taint)?.add(UNKNOWN_GRANT);
+  const told = taint.onOriginRefused;
+  if (!unrecorded || !onlyCause || told === undefined) return;
+  taint.onOriginRefused = (r) => {
+    told(isRefusedRead(r) && r.reason === undefined && r.asksNoOne !== true ? { ...r, reason: 'originUnrecorded' } : r);
+  };
 }
 
 export async function runSavedWorkflow(
@@ -1165,8 +1178,9 @@ export async function runSavedWorkflow(
     // grant dialog of the scheduling route while that feature is on, and its stamp
     // still matches.
     const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
-    seedFromAuthor(headlessTaint, runHistory.workflowTakenIn(planned.id));
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
+    const authorTakenIn = runHistory.workflowTakenIn(planned.id);
+    seedFromAuthor(headlessTaint, authorTakenIn, authorTakenIn !== 'none' && runHistory.workflowOriginUnrecorded(planned.id));
     headlessTaint.failOnRefusedRead = true;
     if (stampedHosts !== undefined) headlessTaint.confirmedReadHosts = stampedHosts;
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
@@ -1737,7 +1751,9 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
 
     const hooks = buildProgressHooks(deps.streamHandler, manifest);
     const runTaint = newRunTaint(deps.parentAgent);
-    seedFromAuthor(runTaint, heldTakenIn(planned) ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none');
+    const heldAuthor = heldTakenIn(planned);
+    const authorTakenIn = heldAuthor ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none';
+    seedFromAuthor(runTaint, authorTakenIn, heldAuthor === undefined && authorTakenIn !== 'none' && deps.runHistory?.workflowOriginUnrecorded(planned.id) === true);
     // The workflow's own stamped hosts, never the caller's (`RunTaint.confirmedReadHosts`): read off
     // the copy whose stamp was asked above, only while it holds there, only when this run changes
     // none of its steps, only for a run nobody watches (the preview says the list holds for a run on

@@ -116,7 +116,7 @@ describe('a scheduled workflow under a grant writes each call\'s facts onto its 
       createdAt: '2026-10-01T00:00:00.000Z', template: true,
       steps: [{ id: 's1', task: 'post the weekly report', tools: ['http_request'] }],
       ...{ mode: 'autonomous', parameters: [] },
-    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null);
+    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null, undefined, undefined, 'none');
     forgetPipeline(id);
     return getPipeline(id, history)!;
   }

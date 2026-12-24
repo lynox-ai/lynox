@@ -95,7 +95,7 @@ describe('a workflow task carries its creator\'s untrusted-content state into th
     // Stored with the steps it runs and stamped over them: the owner's stamp binds the steps
     // (`workflow-stamp.ts`), so the copy that runs is the stamped one.
     const { confirmedAt: _at, ...unstamped } = planned;
-    history.insertPlannedPipeline(unstamped as Parameters<RunHistory['insertPlannedPipeline']>[0], null);
+    history.insertPlannedPipeline(unstamped as Parameters<RunHistory['insertPlannedPipeline']>[0], null, undefined, undefined, 'none');
     history.setWorkflowConfirmedAt(id, '2026-07-01T00:00:00.000Z');
     const stamped = history.getWorkflowExact(id)!;
     storePipeline(id, stamped);

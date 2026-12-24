@@ -173,8 +173,11 @@ export interface OriginRefusal {
   readonly asksNoOne?: true | undefined;
   /** The read was refused for the data its address (`data`) or its headers (`headerData`) may carry,
    *  not for where its host comes from: the notice says so, and does not say the owner did not name
-   *  the host (`runNoticeText`). */
-  readonly reason?: 'data' | 'headerData' | undefined;
+   *  the host (`runNoticeText`). `originUnrecorded`: a page read in a run that counts as after
+   *  outside content only because nothing records where its saved workflow came from
+   *  (`WorkflowStore.originUnrecorded`): the notice says so, and names the owner's way to the
+   *  sites it may read without asking. */
+  readonly reason?: 'data' | 'headerData' | 'originUnrecorded' | undefined;
 }
 
 /**
@@ -1281,7 +1284,10 @@ function leftOutRunNotice(refusal: OriginRefusal, lang: NoticeLanguage): string 
   // The targets too: they can come from the chat the reader may not read. Built with stand-ins, then
   // named by their kind (a recipient, an address) or left out where the sentence names the kind.
   const targets: OriginTargets = { values: refusal.targets.values.map((_, i) => `${LEFT_OUT_TARGET}${String(i + 1)}`), unreadable: refusal.targets.unreadable };
-  let out = namedRunNotice(null, { ...refusal, origin, targets }, lang);
+  // A workflow whose origin nothing records is said as any other: the way that text names is the
+  // owner's, not this reader's.
+  const reason = refusal.reason === 'originUnrecorded' ? undefined : refusal.reason;
+  let out = namedRunNotice(null, { ...refusal, origin, targets, reason }, lang);
   for (const [from, to] of LEFT_OUT_WORDS[lang]) out = out.split(from).join(to);
   const worded = targets.values.length === 0 ? out : withTargetKind(out, targets, refusal.noun, lang);
   if (worded === null) return leftOutBare(lang);
@@ -1569,6 +1575,12 @@ function runNoticeText(name: string | null, refusal: OriginRefusal, lang: Notice
     return lang === 'de'
       ? `${trigger} hat nicht an ${list} gesendet: ${many ? 'Diese Adressen können' : 'Diese Adresse kann'} Daten aus diesem Lauf an alle tragen, die die Anfragen an ${many ? 'diese Hosts' : 'diesen Host'} sehen. ${tail}`
       : `${trigger} did not send to ${list}: ${many ? 'these addresses' : 'this address'} may carry data from this run to whoever sees the requests to ${many ? 'these hosts' : 'its host'}. ${tail}`;
+  }
+  // The owner's way is the workflow's stamp preview, whose confirm lists the sites its steps name.
+  if (refusal.reason === 'originUnrecorded') {
+    return lang === 'de'
+      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${many ? 'gelten diese Adressen' : 'gilt diese Adresse'} als nicht von dir genannt. Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, liest er danach ohne Rückfrage. ${tail}`
+      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${many ? 'these addresses count' : 'this address counts'} as not named by you. Open the workflow under Automation → Workflows and choose "Review sites"; after that it reads the sites you confirm there without asking. ${tail}`;
   }
   if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
     return lang === 'de'
