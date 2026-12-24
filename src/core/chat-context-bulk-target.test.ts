@@ -12,7 +12,7 @@ import type { BulkChatTarget } from './bulk-ledger.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 
 /**
- * The `bulk-target` kind: one target of a bulk run the run does not write, which the owner takes
+ * The `bulk-target` kind: one target of a bulk run the run has not written, which the owner takes
  * to chat from the run's page. The page sends only the run id and the target's number; the server
  * reads the target (`BulkLedger.chatTargetOf`), and its name, its fields and the judge's line reach
  * the model inside one untrusted block, never in the engine's own words around it.
@@ -134,6 +134,12 @@ describe('a bulk target taken to chat', () => {
     expect(out.split('\n')[0]).toContain(' — no target, missing data]');
     expect(out).not.toContain('Target:');
     expect(out).not.toContain('Missing data:');
+  });
+
+  it('a target with no field to name asks about the target, not about fields', () => {
+    const out = resolve({ seq: 4, name: 'Kanne', why: 'deselected', fields: [], missing: null, claims: 0 })!;
+    expect(out).toContain('what the target should hold');
+    expect(out).not.toContain('Fields:');
   });
 
   it('caps a long field list and says so outside the block', () => {

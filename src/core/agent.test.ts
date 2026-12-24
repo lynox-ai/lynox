@@ -136,6 +136,7 @@ import { currentCallTwins, noteCallConnection, runInCallSlot, type CallSlot } fr
 import { readRunStop, withRunStop } from './run-stop.js';
 import { ownerNamed } from '../../tests/helpers/owner-named.js';
 import { BULK_TARGET_UNAVAILABLE, closeLoadedContext, resolveChatContext } from './chat-context.js';
+import { ApprovalStore } from './approval-store.js';
 
 function endTurnResponse(text: string) {
   return {
@@ -6824,6 +6825,38 @@ describe('Agent — untrusted-data run latch (Wave 1.2)', () => {
     await agent.send(`${closeLoadedContext(preamble)}Lass uns einen Wert finden.`);
     expect(agent.sawUntrustedData).toBe(true);
     expect(agent.conversationSawUntrusted).toBe(true);
+  });
+
+  it('a write the run files after a bulk target loaded is marked as following outside content', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-bulk-chat-filing-'));
+    const db = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+    const prev = process.env['LYNOX_FEATURE_APPROVAL_QUEUE'];
+    process.env['LYNOX_FEATURE_APPROVAL_QUEUE'] = '1';
+    try {
+      const store = new ApprovalStore(db);
+      const preamble = resolveChatContext(null, { kind: 'bulk-target', runId: 'run-a', seq: 1 }, null, undefined, null, {
+        chatTargetOf: () => ({ seq: 1, name: 'Teekanne', why: 'no_data', fields: ['title'], missing: 'No material.', claims: 0 }),
+      })!;
+      const filed = async (first: string, triggerId: string): Promise<boolean | undefined> => {
+        mockProcess.mockResolvedValueOnce(endTurnResponse('ok'));
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', autonomy: 'autonomous', currentRunId: `run-${triggerId}`,
+          approvalFiling: { source: 'task', triggerId, store, createdBy: 'owner', mandateId: null } });
+        await agent.send(first);
+        const r = runInCallSlot({ filing: true }, () => agent.fileApproval({ kind: 'mail_send', payload: {
+          accountId: 'acc-1', fromAddress: 'owner@example.com', to: [{ address: 'bob@example.com' }], cc: [], bcc: [],
+          subject: `Neuer Titel ${triggerId}`, bodyText: 'Vorschlag', trackFollowup: null } }));
+        if (!r.ok) throw new Error(r.message);
+        return store.get(r.id)!.origin!.afterUntrusted;
+      };
+      expect(await filed(`${closeLoadedContext(preamble)}Lass uns einen Wert finden.`, 'trg-bulk')).toBe(true);
+      // Control: the same filing after a plain first message is not marked.
+      expect(await filed('Lass uns einen Wert finden.', 'trg-plain')).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env['LYNOX_FEATURE_APPROVAL_QUEUE'];
+      else process.env['LYNOX_FEATURE_APPROVAL_QUEUE'] = prev;
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('a bulk target that does not load arms nothing: the fixed text holds no outside content', async () => {

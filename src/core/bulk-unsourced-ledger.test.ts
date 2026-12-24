@@ -566,12 +566,12 @@ describe('approving a run with marked targets', () => {
 });
 
 describe('what a chat opened on one target reads of it (chatTargetOf)', () => {
-  it('a target with claims without a source: its name, the fields with claims, the count, and no value', async () => {
+  it('a target with claims without a source: its name, the fields with claims, the count, and not its new text', async () => {
     const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
     const [t] = ledger.getPreview(runId);
     const out = ledger.chatTargetOf(runId, t!.seq);
     expect(out).toEqual({ seq: t!.seq, name: 'Teekanne Glas', why: 'unsourced', fields: ['description'], missing: null, claims: 1 });
-    // Names only: neither the new text nor the before-image travels.
+    // Neither the new text nor the description's before-image travels.
     expect(JSON.stringify(out)).not.toContain('1,5');
     expect(JSON.stringify(out)).not.toContain('Eine Kanne');
   });
@@ -600,6 +600,18 @@ describe('what a chat opened on one target reads of it (chatTargetOf)', () => {
     // Emptied: nothing of it is left to read.
     db().prepare('UPDATE bulk_runs SET purged_at = ? WHERE id = ?').run(new Date().toISOString(), runId);
     expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+  });
+
+  it('only in a run that waits for its approval, as the page offers it: not once approved, not in a run that is not an apply', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const seq = ledger.getPreview(runId)[0]!.seq;
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+    db().prepare("UPDATE bulk_runs SET phase = 'approved' WHERE id = ?").run(runId);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+    db().prepare("UPDATE bulk_runs SET phase = 'previewed', kind = 'undo' WHERE id = ?").run(runId);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+    db().prepare("UPDATE bulk_runs SET kind = 'apply' WHERE id = ?").run(runId);
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
   });
 
   it('a change with every number sourced is none of the three: null', async () => {

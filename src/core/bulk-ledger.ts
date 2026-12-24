@@ -10,7 +10,9 @@
  *   the owner's view of a run and must never be wired to a model-facing tool:
  *   before-images are customer data, and a target file may be externally authored.
  * - {@link BulkLedger.chatTargetOf} is the one narrow way from a target to a chat: the owner opens
- *   it on one target, and it carries names and the judge's line, never a value.
+ *   it on one target, and it carries the target's title, the field names, why it is not written and
+ *   the judge's line. The title is the before value where the rule writes `title`; it goes along on
+ *   purpose: owner-only, on click, in the untrusted frame.
  *
  * Nothing here writes to a target system either. Approval ({@link BulkLedger.approve}),
  * the per-target claim and outcome, and planning an undo are ledger writes; the effect
@@ -1309,9 +1311,8 @@ export interface PreviewTarget {
 /**
  * What a chat opened on one target of a run reads of it (`chat-context.ts`, kind `bulk-target`): a
  * third surface beside the counters the model sees and the owner's preview, opened only by the owner
- * from the run's page. Names only (the target's title or key, the fields it concerns) and why it is
- * not written, with the judge's own line on what the data do not give. Never a before-image, an
- * after-state or a value of a diff: those stay on the owner's page (module comment).
+ * from the run's page: the target's title or key, the fields it concerns, why it is not written,
+ * and the judge's own line on what the data do not give. The target's title (the before value where the rule writes `title`) goes along on purpose: owner-only, on click, in the untrusted frame.
  */
 export interface BulkChatTarget {
   seq: number;
@@ -2759,12 +2760,14 @@ export class BulkLedger {
 
   /**
    * One target of a run as a chat opened on it may read it ({@link BulkChatTarget}), by its number
-   * in the run: only a target the run does not write and did not refuse, whose verdict found the data
-   * not enough, that the owner took out, or that states claims without a source. Null for any other
-   * target, a target the run does not have, and an emptied run. It projects the preview's row to names
-   * and the judge's line; a value of the target never leaves here.
+   * in the run: only in a run that waits for its approval (an apply run, previewed), as the run's page
+   * offers it, and only a target the run has not written and did not refuse, whose verdict found the
+   * data not enough, that the owner took out, or that states claims without a source. Null for any
+   * other target, a target the run does not have, any other run, and an emptied one.
    */
   chatTargetOf(runId: string, seq: number): BulkChatTarget | null {
+    const run = this.runRow(runId);
+    if (run === undefined || run.phase !== 'previewed' || run.kind !== 'apply') return null;
     const t = this.getPreview(runId, { seq, limit: 1 })[0];
     if (t === undefined || t.seq !== seq || t.change === 'invalid' || t.written) return null;
     const name = t.title !== undefined && t.title !== '' ? t.title : t.key;
@@ -2788,8 +2791,8 @@ export class BulkLedger {
    * reason the plan left a target out for, except a read that failed), so a page can name what a
    * run wrote and what failed in it without loading what it left alone or the plan before it.
    * Its caller is the human-facing route
-   * `GET /api/bulk/runs/:id/targets`; {@link chatTargetOf} reads one row through it and passes on
-   * names only. NEVER wire this to a model-facing tool (see the module comment).
+   * `GET /api/bulk/runs/:id/targets`; {@link chatTargetOf} reads one row through it for a chat the owner
+   * opens on it. NEVER wire this to a model-facing tool (see the module comment).
    */
   getPreview(runId: string, opts: { offset?: number | undefined; limit?: number | undefined; changed?: boolean | undefined; seq?: number | undefined } = {}): PreviewTarget[] {
     // An emptied run has no target left to show: its route refuses before it asks.

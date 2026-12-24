@@ -1145,7 +1145,7 @@ export interface RunOptions {
 	 * the ref into a context preamble it prepends to this first message, so the
 	 * agent has the object(s) loaded without the user pasting them. Kind
 	 * 'approval' is a queued mail the owner moved to chat to change it; kind 'bulk-target' is one
-	 * target of a bulk run the run does not write, taken to chat from the run's page.
+	 * target of a bulk run the run has not written, taken to chat from the run's page.
 	 */
 	context?:
 		| { kind: 'workflow' | 'run' | 'mail' | 'approval'; id: string }
