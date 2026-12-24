@@ -49,6 +49,12 @@ export const WEBHOOK_ASKS_RESULT = 'Not run: this workflow asks you a question w
  * it opens in lower case in English.
  */
 export const EVENT_HOLD_NOT_STARTED = 'none of the AI budget was free. lynox does not make up for it. Make any change by hand or in a chat. Budget frees up when another task ends, with a credit pack or in the next billing period.';
+/** As {@link EVENT_HOLD_NOT_STARTED}, for a run the daily or monthly budget, used up, did not let start. */
+export const EVENT_CAP_NOT_STARTED = 'the daily or monthly AI budget was used up. lynox does not make up for it. Make any change by hand or in a chat. Later events run again the next day or the next month.';
+/** As {@link EVENT_HOLD_NOT_STARTED}, for a run a check before the start did not let begin. */
+export const EVENT_HOOK_NOT_STARTED = 'a check before the start did not let the run begin. lynox does not make up for it. Make any change by hand or in a chat.';
+/** The reasons a webhook event's workflow run did not start for; the drain tells them grouped. */
+export const EVENT_NOT_STARTED_REASONS: ReadonlySet<string> = new Set([EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED]);
 /** The fixed result of a mandate's start by hand of a plan that acts for another mandate. */
 export const PLAN_OF_ANOTHER_RESULT = 'Not run: this plan acts for another person with delegated access, so only the owner may start it by hand.';
 /** The fixed result of a plan's run that did not start because its start could not be recorded. */
@@ -848,6 +854,8 @@ function deEventReasonTable(): Readonly<Record<string, string>> {
     [EVENT_READ_REFUSED]: 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
     [EVENT_READ_REFUSED_AND_FAILED]: 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger), und meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
     [EVENT_HOLD_NOT_STARTED]: 'Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.',
+    [EVENT_CAP_NOT_STARTED]: 'Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.',
+    [EVENT_HOOK_NOT_STARTED]: 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.',
     [WEBHOOK_ASKS_RESULT]: 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
     [ACCESS_ENDED_RESULT]: 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
     [MANDATE_UNSTAMPED_RESULT]: DE_MANDATE_UNSTAMPED,
