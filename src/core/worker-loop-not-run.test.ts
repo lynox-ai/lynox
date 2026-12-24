@@ -830,10 +830,36 @@ describe('a one-shot stopped inside its run, on a real schedule', () => {
   ] as const)('an end is not written over a one-shot %s', (_label, status) => {
     const t = once();
     history.updateTrigger(t.id, { status });
-    tm.recordTaskRun(t.id, 'x', 'not_run', { endOneShot: true, retryAt: at(60).toISOString() });
+    tm.recordTaskRun(t.id, 'x', 'not_run', { endOneShot: true });
     const after = tm.getTrigger(t.id)!;
     expect(after.status).toBe(status);
     expect(after.last_run_status).toBe('not_run');
+    expect(after.next_run_at, 'its time is not cleared').toBe('2020-01-01T00:00:00.000Z');
+  });
+
+  it('an end is told even after a new try of the same cause was told that day', async () => {
+    const t = once();
+    const session = blockedSession('Run blocked: x', undefined);
+    const engine = Object.assign(makeEngine(tm as unknown as TaskManager, session), { getPromptStore: vi.fn(() => prompts) });
+    const router = makeRouter();
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const { restore } = quietStderr();
+    try {
+      await loop.tick();
+      await until(() => tm.getTrigger(t.id)?.last_run_status === 'not_run');
+      await settle(loop, t.id);
+      // Asked again later that day, answered, and stopped by the same check.
+      const promptId = prompts.insertAskUser('thread-asked', 'Which customer?', undefined, undefined, undefined, undefined, t.id);
+      expect(prompts.answerUser(promptId, 'Acme', OWNER_PRINCIPAL)).toBe(true);
+      vi.setSystemTime(at(61));
+      await loop.tick();
+      await until(() => tm.getTrigger(t.id)?.status === 'completed');
+      await settle(loop, t.id);
+    } finally {
+      restore();
+      loop.stop();
+    }
+    expect(router.sent.map((m) => m.body.endsWith(EN.notRunEndsAnswer)), 'a new try told, then its end').toEqual([false, true]);
   });
 
   it('an end beside a kept schedule keeps the schedule', () => {

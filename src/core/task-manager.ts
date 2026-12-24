@@ -1329,7 +1329,7 @@ export class TaskManager {
     const scheduleKept = isHandRunOf(task.id) || task.source === 'webhook' || opts?.keepSchedule === true;
     // A one-shot that did not start and is not to start again by itself (`opts.endOneShot`): done,
     // and out of the due list. Not a trigger still waiting for an answer: its wait is not ended here.
-    // Nor one the owner stopped while its run was going: it stays as the owner left it.
+    // Nor one the owner stopped while its run was going: its status stays as the owner left it.
     const ends = !scheduleKept && oneShotNotRun && opts?.endOneShot === true && task.status !== 'waiting' && task.status !== 'stopped';
     if (scheduleKept || oneShotNotRun) {
       this.history.updateTriggerRunResult(id, {
