@@ -456,6 +456,23 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       expect(lastRun(trigger.id)).not.toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
     });
 
+    it('a later step after a step that read keeps the note that says the run read', async () => {
+      const steps: PlannedPipeline['steps'] = [
+        { id: 's1', task: 'look up who gets the weekly report', tools: ['memory_recall'] },
+        { id: 's2', task: 'post the weekly report', tools: ['http_request'], input_from: ['s1'] },
+      ];
+      const trigger = accept(saveWorkflow('wf-legacy-two', steps, null), false);
+      mockProcess
+        .mockResolvedValueOnce(toolUse('memory_recall', {}, 'tu_recall'))
+        .mockResolvedValueOnce(endTurn('finance'))
+        .mockResolvedValueOnce(toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' }, 'tu_post'))
+        .mockResolvedValueOnce(endTurn('done'));
+      await fire(trigger);
+      expect(posts()).toEqual([]);
+      expect(lastRun(trigger.id)).toMatch(/read external content before this call/);
+      expect(lastRun(trigger.id)).not.toContain(UNRECORDED_ORIGIN_WITHHELD.trim());
+    });
+
     it('the option the note names is the one the grant dialog shows, in each language', () => {
       const i18n = readFileSync(join(process.cwd(), 'packages/web-ui/src/lib/i18n.svelte.ts'), 'utf8');
       const label = /'workflow_library\.grant_after_untrusted': \{ de: '([^']+)', en: '([^']+)' \}/.exec(i18n);
