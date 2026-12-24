@@ -4465,10 +4465,12 @@ export class WorkerLoop {
       // `containedLines` are the lines a contained run's push still carries: none for the owner, whose
       // lines name the plan and the target; lynox's own nameless line for the person the run is for.
       // A page the run was refused leads every push with lynox's own sentence (`readNote`), never its host.
-      const bodyWith = (lines: string | null, containedLines: string | null = null): string => {
+      // `withResult` false leaves the run's own text out: after a refused page it may repeat the host
+      // the refusal named to the model, which only the owner, whose run and refusal it is, reads.
+      const bodyWith = (lines: string | null, containedLines: string | null = null, withResult = true): string => {
         const lead = (rest: string | null): string | null => readNote === null ? rest : rest === null ? readNote : `${readNote}\n\n${rest}`;
         const leadLines = lead(lines);
-        const told = leadLines === null ? result : `${leadLines}\n\n${result}`;
+        const told = !withResult && leadLines !== null ? leadLines : leadLines === null ? result : `${leadLines}\n\n${result}`;
         const leadContained = lead(containedLines);
         const contained = leadContained === null ? notices.containedResult : `${leadContained}\n\n${notices.containedResult}`;
         const pushedText = resultReduced
@@ -4532,7 +4534,8 @@ export class WorkerLoop {
           const { followUps: _followUps, ...withoutFollowUps } = message;
           const hiddenFromThem = this.#planHiddenFrom(task, runAs);
           const theirLines = this.#grantRefusedNotice(pushedRefusals, hiddenFromThem || resultReduced ? null : task.title);
-          const body = bodyWith(theirLines, theirLines);
+          // After a refused page they read lynox's lines without the run's text (`bodyWith`).
+          const body = bodyWith(theirLines, theirLines, readRefused === null);
           await this.#notify(!hiddenFromThem ? { ...message, body, ...endedFor } : { ...withoutFollowUps, body, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor });
         }
       }

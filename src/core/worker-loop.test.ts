@@ -3169,7 +3169,9 @@ describe('WorkerLoop', () => {
   it('the push to the person a mandate\'s plan runs for leads with the sentence, keeps a refused send and has no line for the page', async () => {
     const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
     const tm = makeTaskManager([task]);
-    const session = makeSession('Bericht erstellt.');
+    // The run's own text repeats the host the refusal named to the model.
+    const REPLY = 'Bericht erstellt, source.example.net konnte ich nicht lesen.';
+    const session = makeSession(REPLY);
     (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [
       { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true, reader: true },
       { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } },
@@ -3185,12 +3187,17 @@ describe('WorkerLoop', () => {
     expect(body).toContain('x@evil.example');
     expect(body).not.toContain('source.example');
     expect(body, 'no line of its own for the page').not.toContain('A plan did not carry out a step.');
+    expect(body, 'without the run\'s text').not.toContain('Bericht erstellt');
+    // The owner, whose run and refusal it is, reads the run's text.
+    const owner = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string }).find((m) => m.audience === 'owner')!;
+    expect(owner.body).toContain(REPLY);
   });
 
   it('a run that met a member\'s connection and was refused a page: ✗, the sentence first, and the grants read only the failed class', async () => {
     const { noteMemberConnection } = await import('./member-connection-notes.js');
     const LINE = 'Connection not used: setup@example.org set up this connection (api.crm.example, profile "CRM" (id crm-api)) with their own login, so lynox does not use it for you.';
-    const task = makeTask();
+    // The run before halted on the same line: a run that failed on a page is told anyway.
+    const task = makeTask({ last_run_status: 'halted', last_run_result: 'All done.', last_run_member_notes: [LINE] });
     const tm = makeTaskManager([task]);
     const session = makeSession('All done.');
     vi.mocked(session.run).mockImplementation(async () => { noteMemberConnection(LINE); return 'All done.'; });
