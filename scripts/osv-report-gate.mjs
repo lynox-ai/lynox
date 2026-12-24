@@ -89,16 +89,27 @@ export const ACCEPTED = [
       'modules and options the web UI uses, so the upgrade is a rebuild that lands after 2026-12-28.',
   },
   {
-    id: 'GHSA-wp8c-jm64-5g84',
-    package: 'parse5',
-    versions: ['8.0.1'],
-    expires: '2027-01-15',
+    id: 'GHSA-42h4-gpjh-8xhf',
+    package: 'domutils',
+    versions: ['3.2.2'],
+    expires: '2027-01-19',
     reason:
-      'Uncaught exception on a string that is not well-formed UTF-16. src/core/html-tree.ts is the ' +
-      'only file that holds a parser: readWithinBounds refuses such a value, and its one way into the ' +
-      'parser (feed) hands over well-formed text only. tests/osv-accepted-premise.test.ts checks both. The fix is parse5 8.1.1, ' +
-      'which rebuilds the tree builder the step bound of that file is written against, so the upgrade ' +
-      'is planned before the expiry.',
+      'Reached through two build- and test-only paths: linkedom, a dev dependency of the web UI that its ' +
+      'tests use to build a DOM, and astro -> svgo in the docs site, a static build that neither the npm ' +
+      'package nor the image carries. No runtime dependency of the npm package or of the web UI, no dev ' +
+      'dependency its shipped source imports, and no dependency store the image takes brings domutils, ' +
+      'css-select, htmlparser2 or linkedom, and no shipped source imports them. The fix is domutils 4.1.0, ' +
+      'which css-select 5 and 6 do not take; to be lifted when they move to it, or decided again by the expiry.',
+  },
+  {
+    id: 'GHSA-67qx-9g9r-35qr',
+    package: 'domutils',
+    versions: ['3.2.2'],
+    expires: '2027-01-19',
+    reason:
+      'Same package, paths and fix as GHSA-42h4-gpjh-8xhf above: reached only through linkedom in the web ' +
+      'UI tests and astro -> svgo in the static docs build, neither of which the npm package or the image ' +
+      'carries. The fix is domutils 4.1.0, which css-select 5 and 6 do not take; lifted or decided again with it.',
   },
 ];
 

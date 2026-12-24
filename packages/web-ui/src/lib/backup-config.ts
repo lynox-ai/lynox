@@ -1,4 +1,5 @@
 import type { LoadFailureSink } from './load-failed.js';
+import type { WayOut } from './stores/integrations/managed.svelte.js';
 
 /**
  * The two backup keys this view actually controls, and the projection that
@@ -53,7 +54,7 @@ export function pickBackupConfig(src: BackupConfigFields): BackupConfigFields {
  * number of days. So the view shows that setting as it is, with an empty field for days beside it.
  * `keep`: the field is empty, and the save re-sends the stored 0 unchanged (the engine accepts
  * that, so saving another setting still works). `confirm`: a valid number of days, which the user
- * must confirm, because older backups are deleted on the next run. `invalid`: anything else.
+ * must confirm, because older backups are then deleted. `invalid`: anything else.
  * `badInput` is the field's own verdict: a number field holding text it cannot read ("30 Tage")
  * reports its value as empty, and that must not read as "no days entered".
  */
@@ -147,4 +148,14 @@ export function restoreSkippedLines(
 	if (encrypted) lines.push(t(one ? 'backups.restore_skipped_self_encrypted_one' : 'backups.restore_skipped_self_encrypted'));
 	else if (backupPath !== null) lines.push(tf(one ? 'backups.restore_skipped_self_one' : 'backups.restore_skipped_self', { path: backupPath }));
 	return lines;
+}
+
+/** What the page says to a failed backup. Until the engine has said whether it is hosted, no way out is named. */
+export function backupFailedKey(way: WayOut): 'backups.create_failed' | 'backups.create_failed_managed' | 'backups.create_failed_unknown' {
+	return way === 'managed' ? 'backups.create_failed_managed' : way === 'self' ? 'backups.create_failed' : 'backups.create_failed_unknown';
+}
+
+/** What the page asks before a number of days replaces "never": when backups go differs by who runs the instance. */
+export function retentionConfirmKey(way: WayOut): 'backups.retention_confirm' | 'backups.retention_confirm_managed' | 'backups.retention_confirm_unknown' {
+	return way === 'managed' ? 'backups.retention_confirm_managed' : way === 'self' ? 'backups.retention_confirm' : 'backups.retention_confirm_unknown';
 }

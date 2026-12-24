@@ -8,7 +8,7 @@
 	interface Props {
 		question: string;
 		segments?: PromptSegment[] | undefined;
-		state: 'allowed' | 'denied';
+		state: 'allowed' | 'allowed-in-chat' | 'denied';
 	}
 
 	let { question, segments, state: decided }: Props = $props();
@@ -25,7 +25,7 @@
      box that scrolls for the same reason. The values wrap, as the end of an address says whose it is. The rows' height holds a value's box, so no row shows half of the next. -->
 <details class="group/answered min-w-0 flex-1" data-answered-line>
 	<summary class="flex cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
-		<span class="min-w-0 line-clamp-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-row-text><span aria-hidden="true" class={decided === 'allowed' ? 'text-success' : 'text-text-subtle'}>{decided === 'allowed' ? '\u2713' : '\u2717'}</span> <span class="text-text-muted font-medium" data-answered data-answered-state={decided}>{t(ANSWERED_STATE_KEY[decided])}</span><span class="group-open/answered:hidden">: <span data-answered-about>{@render words(line)}</span></span></span>
+		<span class="min-w-0 line-clamp-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-row-text><span aria-hidden="true" class={decided === 'denied' ? 'text-text-subtle' : 'text-success'}>{decided === 'denied' ? '\u2717' : '\u2713'}</span> <span class="text-text-muted font-medium" data-answered data-answered-state={decided}>{t(ANSWERED_STATE_KEY[decided])}</span><span class="group-open/answered:hidden">: <span data-answered-about>{@render words(line)}</span></span></span>
 		<svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3 shrink-0 self-center text-text-subtle group-open/answered:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
 	</summary>
 	<!-- A scrolling region takes the keyboard focus, so it can be scrolled without a pointer. -->

@@ -17,8 +17,16 @@ vi.mock('../send-core.js', async (importOriginal) => {
   };
 });
 
+vi.mock('@anthropic-ai/sdk', () => {
+  class MockAnthropic { beta = { messages: { stream: vi.fn() } }; }
+  class APIError extends Error {}
+  return { default: MockAnthropic, APIError };
+});
+vi.mock('../../../core/stream.js', () => ({ StreamProcessor: vi.fn() }));
+
 const { createMailSendTool } = await import('./mail-send.js');
 const { InMemoryMailRegistry } = await import('./registry.js');
+const { Agent } = await import('../../../core/agent.js');
 
 const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' };
 const SENTENCE = '\nTell the person in this chat: Only the owner of this instance gets this follow-up as a push.';
@@ -44,6 +52,14 @@ describe('mail_send: what its answer says of a follow-up after the send', () => 
   it('says it in the language of the dialog', async () => {
     const out = await send(agentOf(MANDATE, 'de'));
     expect(out.endsWith('\nTell the person in this chat: Dieses Follow-up bekommt nur der Inhaber dieser Instanz als Push.')).toBe(true);
+  });
+
+  it('says it in the page language of the run, the one the person reads, before the instance\'s', async () => {
+    const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', systemPrompt: 'S', principal: MANDATE, language: 'de', runLanguage: 'en' });
+    agent.promptUser = async () => 'send';
+    expect((await send(agent)).endsWith(SENTENCE)).toBe(true);
+    agent.runLanguage = undefined;
+    expect((await send(agent)).endsWith('\nTell the person in this chat: Dieses Follow-up bekommt nur der Inhaber dieser Instanz als Push.')).toBe(true);
   });
 
   it('says nothing of it to the owner\'s session', async () => {

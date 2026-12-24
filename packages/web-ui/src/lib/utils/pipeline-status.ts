@@ -52,6 +52,7 @@ export function selectPendingPromptHead(
 			promptId: pendingPermission.promptId,
 			options: pendingPermission.options,
 			...(pendingPermission.consent ? { consent: pendingPermission.consent } : {}),
+			...(pendingPermission.consent && pendingPermission.consentLanguage ? { consentLanguage: pendingPermission.consentLanguage } : {}),
 			origin: pendingPermission.origin,
 		};
 	}

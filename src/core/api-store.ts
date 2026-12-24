@@ -982,16 +982,23 @@ function tokenEndpointOf(profile: ApiProfile): string {
 }
 
 /**
- * The profile as a save stores it: {@link ApiProfile.endpoint_from_mandate} is set by an adopting
- * save and kept by any later one, both only while the token endpoint is the stored one; a save
- * with another endpoint stores the owner's choice and drops it. The value in the passed profile
- * is never read, so no input sets or drops it.
+ * Whether a save of `profile` over `stored` stores {@link ApiProfile.endpoint_from_mandate}: the save
+ * adopts a mandate's connection (`adopting`) or `stored` carries the mark, and the token endpoint
+ * is the stored one. A save with another endpoint stores the owner's choice and drops it.
+ */
+export function keepsEndpointMark(stored: ApiProfile | undefined, profile: ApiProfile, adopting: boolean): boolean {
+  const sameEndpoint = stored !== undefined && tokenEndpointOf(stored) === tokenEndpointOf(profile);
+  return (adopting || stored?.endpoint_from_mandate === true) && sameEndpoint;
+}
+
+/**
+ * The profile as a save stores it, with {@link ApiProfile.endpoint_from_mandate} as
+ * {@link keepsEndpointMark} decides. The value in the passed profile is never read, so no input
+ * sets or drops it.
  */
 function withEndpointMark(stored: ApiProfile | undefined, profile: ApiProfile, adopting: boolean): ApiProfile {
   const { endpoint_from_mandate: _input, ...rest } = profile;
-  const sameEndpoint = stored !== undefined && tokenEndpointOf(stored) === tokenEndpointOf(profile);
-  const marked = adopting || stored?.endpoint_from_mandate === true;
-  return marked && sameEndpoint ? { ...rest, endpoint_from_mandate: true } : rest;
+  return keepsEndpointMark(stored, profile, adopting) ? { ...rest, endpoint_from_mandate: true } : rest;
 }
 
 /**
@@ -3915,20 +3922,61 @@ export class ApiStore {
    * when the owner accepted that host at a save (`custom_endpoint_ack.hosts`) or saved the profile
    * in their own chat, in a tool batch that began before any foreign content and in a conversation
    * without a server tool the provider ran itself, such as its web search (`owner_clean_host`,
-   * bound to the host it was saved with). A profile a mandate wrote never counts, nor does a
-   * listed sub-processor host on its own. For
+   * bound to the host it was saved with). An acceptance counts on its own only in the conversation
+   * it was given in (`after_foreign_thread` equal to `thread`); with no `thread` (a run without a
+   * conversation) it does not count. One without that mark counts on its own nowhere: an acceptance
+   * from the owner's clean batch carries the clean stamp instead, and one from before the mark
+   * existed cannot show which kind of batch it came from (measured: those that could be traced were
+   * almost all given after foreign content). Saving the connection again records it anew. A profile
+   * a mandate wrote never counts, nor one whose token endpoint a mandate chose
+   * ({@link endpointFromMandate}) until the owner sets one of their own, nor does a listed
+   * sub-processor host on its own. For
    * reads only: a send's targets never consult this.
    */
-  readKnownHosts(): Set<string> {
+  readKnownHosts(thread?: string): Set<string> {
     const hosts = new Set<string>();
     for (const profile of this.profiles.values()) {
       const host = profileReadHost(profile);
-      if (host === null || isMandateAuthored(profile)) continue;
+      if (host === null || endpointFromMandate(profile)) continue;
       const ack = profile.custom_endpoint_ack;
-      const accepted = ack?.accepted === true && Array.isArray(ack.hosts) && ack.hosts.some((h) => normalizeHostName(String(h)) === host);
+      const boundTo = ack?.after_foreign_thread;
+      const ackHere = typeof boundTo === 'string' && boundTo !== '' && boundTo === thread;
+      const accepted = ackHere && ack?.accepted === true && Array.isArray(ack.hosts) && ack.hosts.some((h) => normalizeHostName(String(h)) === host);
       if (accepted || profile.owner_clean_host === host) hosts.add(host);
     }
     return hosts;
+  }
+
+  /**
+   * Whether `host` is the read host of a saved connection the owner accepted for it, whose acceptance
+   * carries no conversation mark this version can check (saved before acceptances were bound, or by a
+   * sub-agent), and that does not count for a read after foreign content in `thread`
+   * ({@link readKnownHosts}). A profile a mandate wrote never; an acceptance bound to a chat is not
+   * this case, since lynox can check it. The refusal says so.
+   */
+  savedButNotKnown(host: string, thread?: string): boolean {
+    if (this.readKnownHosts(thread).has(host)) return false;
+    for (const profile of this.profiles.values()) {
+      if (profileReadHost(profile) !== host || isMandateAuthored(profile)) continue;
+      const ack = profile.custom_endpoint_ack;
+      const boundTo = ack?.after_foreign_thread;
+      const unmarked = typeof boundTo !== 'string' || boundTo === '';
+      if (unmarked && ack?.accepted === true && Array.isArray(ack.hosts) && ack.hosts.some((h) => normalizeHostName(String(h)) === host)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether the owner can allow reads from `host` without asking in the settings
+   * (`POST /api/api-profiles/:id/release`): some connection reads from it whose token endpoint no
+   * mandate chose and that no mandate wrote. The refusal in a run nobody watches names that button
+   * only then.
+   */
+  ownerMayAllowReads(host: string): boolean {
+    for (const profile of this.profiles.values()) {
+      if (profileReadHost(profile) === host && !endpointFromMandate(profile)) return true;
+    }
+    return false;
   }
 
   getAcceptedEgressHosts(): Set<string> {

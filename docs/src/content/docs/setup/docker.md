@@ -140,7 +140,7 @@ This directory contains:
 - `push-subscriptions.db` — Web-push subscriptions
 - `memory/` — Flat-file memory
 - `sessions/` — Active session state
-- `backups/` — Automatic backups
+- `backups/` — Backups
 
 ## Security Hardening
 

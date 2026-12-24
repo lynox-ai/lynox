@@ -7,6 +7,7 @@ import { setLocale, t } from '../i18n.svelte.js';
 // without a line here fails the completeness test below, so its state is decided, not defaulted.
 const EXPECTED: Record<ConsentKind, Record<string, string | undefined>> = {
 	guard: { allow: 'allowed', deny: 'denied' },
+	'guard-read': { allow: 'allowed', 'allow-host': 'allowed-in-chat', deny: 'denied' },
 	deep: { deep: 'deep-allowed', balanced: 'balanced', cancel: 'denied' },
 	send: { send: 'allowed', cancel: 'denied' },
 	google: { confirm: 'allowed', cancel: 'denied' },
@@ -51,8 +52,8 @@ describe('the state an answered question shows', () => {
 			for (const [state, key] of Object.entries(ANSWERED_RUNNING_KEY)) words[locale][state] = t(key);
 		}
 		expect(words).toEqual({
-			de: { allowed: 'Erlaubt — wird ausgeführt…', denied: 'Abgelehnt — wird beendet…', 'deep-allowed': 'Stufe Tief erlaubt — wird ausgeführt…', balanced: 'Mit Ausgewogen — wird ausgeführt…', 'as-text': 'Als Text — wird ausgeführt…', 'as-formulas': 'Als Formeln — wird ausgeführt…' },
-			en: { allowed: 'Allowed — running…', denied: 'Denied — finishing up…', 'deep-allowed': 'Deep allowed — running…', balanced: 'On Balanced — running…', 'as-text': 'As text — running…', 'as-formulas': 'As formulas — running…' },
+			de: { allowed: 'Erlaubt — wird ausgeführt…', 'allowed-in-chat': 'Für dieses Gespräch erlaubt — wird ausgeführt…', denied: 'Abgelehnt — wird beendet…', 'deep-allowed': 'Stufe Tief erlaubt — wird ausgeführt…', balanced: 'Mit Ausgewogen — wird ausgeführt…', 'as-text': 'Als Text — wird ausgeführt…', 'as-formulas': 'Als Formeln — wird ausgeführt…' },
+			en: { allowed: 'Allowed — running…', 'allowed-in-chat': 'Allowed for this chat — running…', denied: 'Denied — finishing up…', 'deep-allowed': 'Deep allowed — running…', balanced: 'On Balanced — running…', 'as-text': 'As text — running…', 'as-formulas': 'As formulas — running…' },
 		});
 	});
 
@@ -63,8 +64,8 @@ describe('the state an answered question shows', () => {
 			for (const [state, key] of Object.entries(ANSWERED_STATE_KEY)) words[locale][state] = t(key);
 		}
 		expect(words).toEqual({
-			de: { allowed: 'Erlaubt', denied: 'Abgelehnt', 'deep-allowed': 'Stufe Tief erlaubt', balanced: 'Mit Ausgewogen weiter', 'as-text': 'Als Text', 'as-formulas': 'Als Formeln', skipped: 'Übersprungen' },
-			en: { allowed: 'Allowed', denied: 'Denied', 'deep-allowed': 'Deep allowed', balanced: 'Continued on Balanced', 'as-text': 'As text', 'as-formulas': 'As formulas', skipped: 'Skipped' },
+			de: { allowed: 'Erlaubt', 'allowed-in-chat': 'Für dieses Gespräch erlaubt', denied: 'Abgelehnt', 'deep-allowed': 'Stufe Tief erlaubt', balanced: 'Mit Ausgewogen weiter', 'as-text': 'Als Text', 'as-formulas': 'Als Formeln', skipped: 'Übersprungen' },
+			en: { allowed: 'Allowed', 'allowed-in-chat': 'Allowed for this chat', denied: 'Denied', 'deep-allowed': 'Deep allowed', balanced: 'Continued on Balanced', 'as-text': 'As text', 'as-formulas': 'As formulas', skipped: 'Skipped' },
 		});
 	});
 });

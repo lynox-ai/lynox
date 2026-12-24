@@ -179,7 +179,7 @@ describe('every place a question is posed hands it the language', () => {
     expect(src('core/session.ts')).toContain('language: this.engine.config.language,');
     expect(src('orchestrator/runtime-adapter.ts').match(/language: config\.language,/g)?.length).toBe(2);
     expect(src('tools/builtin/spawn.ts')).toContain('language: parentAgent.dialogLanguage,');
-    expect(src('core/agent.ts')).toContain('this.dialogLanguage = noticeLanguage(config.language);');
+    expect(src('core/agent.ts')).toContain('this._instanceDialogLanguage = noticeLanguage(config.language);');
   });
 
   it('every dialog table is indexed by the language handed in, never by a fixed one', () => {

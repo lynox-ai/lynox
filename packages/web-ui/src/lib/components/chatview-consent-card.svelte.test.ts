@@ -139,6 +139,35 @@ describe('the engine\'s own confirmation', () => {
 			expect(replies.map((r) => r.answer)).toEqual(['allow']);
 		});
 
+		it(`guard-read, ${locale}: the guard's card with a third key for this host in this chat, each sent as itself`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-host', 'deny'], 'guard-read');
+			expect(buttons(bar)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.allow_host_in_chat'), i18n.t('chat.deny')]));
+			expect(buttons(bar)).not.toContain('allow-host');
+			await click(bar, i18n.t('chat.allow_host_in_chat'));
+			expect(replies.map((r) => r.answer)).toEqual(['allow-host']);
+		});
+
+		it(`guard-read, ${locale}: the answer for this chat folds to its own state`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-host', 'deny'], 'guard-read');
+			await click(bar, i18n.t('chat.allow_host_in_chat'));
+			expect(target.textContent).toContain(locale === 'de' ? 'Für dieses Gespräch erlaubt — wird ausgeführt…' : 'Allowed for this chat — running…');
+			run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+			await settle();
+			svelte.flushSync();
+			const answered = target.querySelector<HTMLElement>('[data-answered]');
+			expect(answered?.dataset['answeredState']).toBe('allowed-in-chat');
+			expect(answered?.textContent).toBe(locale === 'de' ? 'Für dieses Gespräch erlaubt' : 'Allowed for this chat');
+			expect(target.querySelector('[data-answered-row-text] [aria-hidden="true"]')?.textContent).toBe('\u2713');
+		});
+
+		it(`guard, ${locale}: the plain question has no key for the host`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'deny'], 'guard');
+			expect(buttons(bar)).not.toContain(i18n.t('chat.allow_host_in_chat'));
+		});
+
 		it(`deep, ${locale}: three keys, each sent as itself`, async () => {
 			i18n.setLocale(locale);
 			const bar = await renderPrompt(['deep', 'balanced', 'cancel'], 'deep');

@@ -31,3 +31,18 @@ export function noticeLanguage(
   if (value.startsWith('en')) return 'en';
   return provisioned ? 'de' : 'en';
 }
+
+/**
+ * The language a question an agent asks a person in its own words is put in: the page language
+ * of the run (`runLanguage`, set when the Web UI's chat started it), else the agent's notice
+ * language, else the instance's rule. Only for text a person reads in a question; the engine's
+ * notices and what the model reads keep {@link noticeLanguage}.
+ */
+export function questionLanguage(agent: { readonly runLanguage?: NoticeLanguage | undefined; readonly noticeLanguage?: NoticeLanguage | undefined }): NoticeLanguage {
+  return agent.runLanguage ?? agent.noticeLanguage ?? noticeLanguage(undefined);
+}
+
+/** A page language a client sent, if it is one the engine has words for. */
+export function pageLanguageOf(value: unknown): NoticeLanguage | undefined {
+  return value === 'de' || value === 'en' ? value : undefined;
+}

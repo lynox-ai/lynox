@@ -96,6 +96,13 @@ export interface ToolEntry<TInput = unknown> {
    */
   secretRefs?: 'verbatim' | undefined;
   /**
+   * A check of the call as the model wrote it, asked by the agent before any gate and before its
+   * `secret:` references are resolved: a string refuses the call with that text, and nothing of
+   * the call runs. A workflow step that repeats one recorded call sets it, so the call is held to
+   * the recording in the form the recording has (`runtime-adapter.ts`, `heldToRecordedCall`).
+   */
+  admitCall?: ((input: unknown) => string | null) | undefined;
+  /**
    * The tool can hand its write to the approval queue (`Agent.fileApproval`): in a run that
    * may file, the danger check lets an askable call through, and the handler files at its
    * consent step instead of asking. Declared by the tool, not derived from the guard's sets,
@@ -118,6 +125,13 @@ export interface ToolEntry<TInput = unknown> {
    * not shown as done. The tool reads only its own answer's form, never content it passed on.
    */
   failureOf?: ((answer: string) => string | null) | undefined;
+  /**
+   * With `failureOf`: a call it reads as not carried out also reaches the model as an error
+   * result (`is_error`; the OpenAI wire marks the text instead), not only as a soft failure in
+   * the ledger. The text stays the same. For a tool whose refusal the model would otherwise
+   * read past and report as done (a schedule that was not created).
+   */
+  failureIsError?: true | undefined;
   /**
    * For a tool that writes a file named by its `path` field: the file it would write for that
    * path, resolved as its handler resolves it (the workspace, a link in it, the artifacts
@@ -299,6 +313,19 @@ export interface ToolEntry<TInput = unknown> {
    * such a read is asked about whatever its host, unless a search listed its exact address.
    */
   readCarriesAddress?: ((input: TInput) => boolean) | undefined;
+  /**
+   * The address a read sends, with or without headers and body; `null` for a call that reads none.
+   * While the latch is set, a read whose path or query carries data (`addressCarriesData`) is asked
+   * about whatever its host, unless a search listed its exact address, and every question about a
+   * read shows this address, masked (`shownAddress`).
+   */
+  readUrl?: ((input: TInput) => string | null) | undefined;
+  /**
+   * Set on a tool whose handler checks a read's query for data itself, for every GET and HEAD on
+   * every host, with its own question: the origin check then reads only the path, so the query is not
+   * asked about twice.
+   */
+  readQueryCheckedByHandler?: true | undefined;
   /**
    * A refusal the handler would give for this call anyway, read before anyone is asked about it:
    * the call ends with this text as its error and nobody answers a question that cannot change

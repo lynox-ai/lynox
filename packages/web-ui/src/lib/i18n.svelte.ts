@@ -150,6 +150,29 @@ const translations: Record<string, Record<Locale, string>> = {
 	'keyword_card.settings_change': { de: 'Ändern', en: 'Change' },
 	'keyword_card.refusal.too_many': { de: 'Eine Suchbegriff-Liste kann höchstens 200 Begriffe enthalten.', en: 'A search term list can hold at most 200 terms.' },
 	'keyword_card.refusal.other': { de: 'Die Freigabe hat nicht geklappt. Versuch es noch einmal.', en: 'The approval did not go through. Try again.' },
+	'keyword_card.typed.title': { de: 'Eigene Begriffe prüfen', en: 'Check your own terms' },
+	'keyword_card.typed.hint': { de: 'Ein Begriff pro Zeile oder mit Komma getrennt. lynox sucht sie im Katalog deines Shops. Gefundene kommen in die Liste oben und lassen sich dort anhaken.', en: 'One term per line, or separated by commas. lynox looks for them in your store\'s catalog. Terms it finds join the list above, where you can tick them.' },
+	'keyword_card.typed.check': { de: 'Im Katalog prüfen', en: 'Check in catalog' },
+	'keyword_card.typed.checking': { de: 'Wird geprüft …', en: 'Checking …' },
+	'keyword_card.typed.too_many': { de: 'Höchstens 200 Begriffe auf einmal. Gerade sind es {n}.', en: 'At most 200 terms at once. There are {n} now.' },
+	'keyword_card.typed.result_both': { de: '{found} gefunden, oben zum Anhaken. {missing} nicht im Katalog gefunden, nicht wählbar.', en: '{found} found, ready to tick above. {missing} not found in the catalog, cannot be chosen.' },
+	'keyword_card.typed.result_found': { de: '{found} gefunden, oben zum Anhaken.', en: '{found} found, ready to tick above.' },
+	'keyword_card.typed.result_none': { de: 'Keiner davon im Katalog gefunden, nicht wählbar.', en: 'None of them found in the catalog, cannot be chosen.' },
+	'keyword_card.typed.result_missing': { de: '{missing} nicht im Katalog gefunden, nicht wählbar.', en: '{missing} not found in the catalog, cannot be chosen.' },
+	'keyword_card.typed.result_already': { de: 'Alle schon vorhanden, nichts hinzugefügt.', en: 'All of them already there, nothing added.' },
+	'keyword_card.typed.result_rest': { de: 'Die übrigen sind schon vorhanden.', en: 'The rest are already there.' },
+	'keyword_card.typed.owner_only': { de: 'Eigene Begriffe prüfen kann nur der Inhaber dieser Instanz.', en: 'Only the owner of this instance can check their own terms.' },
+	'keyword_card.typed.refusal.stale': { de: 'Diese Liste hat sich geändert oder ist schon freigegeben. Sie wird neu geladen. Prüf die Begriffe danach noch einmal.', en: 'This list has changed or was approved already. It is reloaded. Check the terms again after that.' },
+	'keyword_card.typed.refusal.terms_invalid': { de: 'Diese Begriffe lassen sich nicht prüfen. Jeder Begriff darf höchstens 200 Zeichen und keine unsichtbaren Zeichen haben, und mindestens einer braucht einen Buchstaben oder eine Ziffer.', en: 'These terms cannot be checked. Each term may have at most 200 characters and no invisible characters, and at least one needs a letter or digit.' },
+	'keyword_card.typed.refusal.unavailable': { de: 'Auf dieser Instanz lassen sich eigene Begriffe nicht im Katalog prüfen.', en: 'On this instance your own terms cannot be checked in the catalog.' },
+	'keyword_card.typed.refusal.other_store': { de: 'Diese Liste gehört nicht zu genau einem Shop. Starte für eine neue Liste einen neuen Chat.', en: 'This list does not belong to exactly one store. Start a new chat for a new list.' },
+	'keyword_card.typed.refusal.erasing': { de: 'Die Verbindung zu diesem Shop wird gerade entfernt. Es wurde nichts hinzugefügt.', en: 'The connection to this store is being removed. Nothing was added.' },
+	'keyword_card.typed.refusal.chat_deleted': { de: 'Dieser Chat wurde gelöscht. Es wurde nichts hinzugefügt.', en: 'This chat was deleted. Nothing was added.' },
+	'keyword_card.typed.refusal.busy': { de: 'Die Begriffe dieser Liste werden gerade schon geprüft. Warte, bis das fertig ist.', en: 'The terms of this list are being checked already. Wait until that is done.' },
+	'keyword_card.typed.refusal.rate_limited': { de: 'Zu viele Prüfungen in kurzer Zeit. Warte eine Minute und versuch es dann noch einmal.', en: 'Too many checks in a short time. Wait a minute, then try again.' },
+	'keyword_card.typed.refusal.connection_refused': { de: 'Der Shop hat das Lesen seines Katalogs abgelehnt. Verbinde den Shop neu und versuch es dann noch einmal.', en: 'The store refused to let its catalog be read. Connect the store again, then try again.' },
+	'keyword_card.typed.refusal.read_failed': { de: 'Der Katalog des Shops liess sich nicht lesen. Es wurde nichts hinzugefügt. Versuch es später noch einmal.', en: 'The store\'s catalog could not be read. Nothing was added. Try again later.' },
+	'keyword_card.typed.refusal.other': { de: 'Die Prüfung hat nicht geklappt. Versuch es noch einmal.', en: 'The check did not go through. Try again.' },
 	'contained.new_chat_input_note': { de: 'Im Eingabefeld stehen deine Nachrichten aus dem vorigen Chat, nicht die Antworten von lynox.', en: "The input holds your messages from the previous chat, not lynox's answers." },
 	'contained.way_back_note': { de: 'Aus einem Chat, der deinen Shop nur liest. Was lynox hier für dich merkt, können danach alle Chats in diesem lynox lesen, auch der Shop-Chat.', en: 'From a chat that only reads your store. Every chat in this lynox can read afterwards what lynox remembers for you here, including the shop chat.' },
 	'contained.way_back_remember': { de: 'Ergebnisse für den Shop-Chat merken', en: 'Remember the results for the shop chat' },
@@ -546,6 +569,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.preview.unwritten.omitted': { de: 'lynox hat keinen Wert vorgeschlagen', en: 'lynox proposed no value' },
 	'bulk.preview.unwritten.not_found': { de: 'steht nicht wörtlich in den Produktdaten', en: 'not found word for word in the product data' },
 	'bulk.preview.unwritten.not_found_row': { de: 'steht nicht wörtlich in den Daten dieser Zeile', en: "not found word for word in this row's data" },
+	'bulk.preview.unwritten.no_data': { de: 'die Daten reichen nicht', en: 'not enough data' },
 	'bulk.preview.unwritten.source_unread': { de: 'steht nur in formatiertem Text oder einem zusammengesetzten Feld wie Masse oder Attributen, das lynox hier nicht liest', en: 'appears only in formatted text or a compound field such as dimensions or attributes, which lynox does not read here' },
 	'bulk.preview.show_all': { de: 'Alle {n} anzeigen', en: 'Show all {n}' },
 	'bulk.preview.show_unchanged': { de: '{n} unveränderte Produkte anzeigen', en: 'Show {n} unchanged products' },
@@ -583,6 +607,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.invalid.markup_dropped_before': { de: 'Die bestehende Beschreibung dieses Produkts enthält HTML-Tags, die in eine Produktbeschreibung nicht gehören, etwa <body …>. lynox ändert dieses Feld deshalb nicht, auch nicht nach einer neuen Planung. Entfern die Tags selbst {where}, dann bitte lynox im Chat, den Lauf neu zu planen.', en: "This product's current description contains HTML tags that do not belong in a product description, such as <body …>. So lynox does not change this field, not even after planning again. Remove the tags yourself {where}, then ask lynox in the chat to plan the run again." },
 	'bulk.invalid.shortcode_changed': { de: 'Der neue Text enthält einen Shortcode in eckigen Klammern mit &, < oder >. lynox müsste diese Zeichen beim Schreiben umwandeln, und der Shop liest den Shortcode dann womöglich anders. lynox schreibt diesen Text deshalb nicht. Den neuen Text siehst du unten. Kopier ihn und füge ihn {where} in der HTML- oder Text-Ansicht des Editors ein, nicht in der formatierten Ansicht, sonst wandelt der Editor die Zeichen selbst um. Oder bitte lynox im Chat, den Lauf ohne diese Beschreibung neu zu planen.', en: 'The new text contains a shortcode in square brackets with &, < or >. lynox would have to convert these characters when writing, and the shop may then read the shortcode differently. lynox does not write this text. You see the new text below. Copy it and paste it {where} in the editor\'s HTML or text view, not the formatted view, or the editor converts the characters itself. Or ask lynox in the chat to plan the run again without this description.' },
 	'bulk.invalid.new_link_domain': { de: 'Der neue Text verweist auf eine Domain, auf die dieses Produkt bisher nicht verweist: als Link, als Adresse allein auf einer Zeile oder in einem Shortcode, etwa für ein Video. Auch ein Dateiname wie „video.mp4“ in einem Shortcode zählt als Domain. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand {where}.', en: 'The new text points to a domain this product did not point to before: in a link, as an address on a line of its own or in a shortcode, such as a video. A file name like “video.mp4” in a shortcode also counts as a domain. lynox does not write the text. Ask lynox in the chat to plan the run again without it. If it belongs there as it is, write the text by hand {where}.' },
+	'bulk.invalid.new_link_domain_unread': { de: 'Der neue Text verweist auf eine Domain. Ob dieses Produkt schon darauf verweist, konnte lynox nicht prüfen, weil es den bisherigen Text nicht ganz lesen konnte. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand {where}.', en: 'The new text points to a domain. lynox could not check whether this product already points to it, because it could not read all of the current text. lynox does not write the text. Ask lynox in the chat to plan the run again without this reference. If it belongs there, write the text by hand {where}.' },
+	'bulk.invalid.new_link_domain_unread_named': { de: 'Der neue Text verweist auf „{domain}“. Ob dieses Produkt schon darauf verweist, konnte lynox nicht prüfen, weil es den bisherigen Text nicht ganz lesen konnte. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand {where}.', en: 'The new text points to “{domain}”. lynox could not check whether this product already points to it, because it could not read all of the current text. lynox does not write the text. Ask lynox in the chat to plan the run again without this reference. If it belongs there, write the text by hand {where}.' },
 	'bulk.invalid.new_link_domain_judged': { de: 'Der neue Text verweist auf eine Domain, auf die dieses Produkt bisher nicht verweist und die nicht unter den erlaubten Link-Domains des Laufs steht: als Link, als Adresse allein auf einer Zeile oder in einem Shortcode, etwa für ein Video. Auch ein Dateiname wie „video.mp4“ in einem Shortcode zählt als Domain. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf neu zu planen: ohne diesen Verweis, oder, wenn er so hineingehört, mit der Domain unter „Erlaubte Link-Domains“, die du beim Start der Beurteilung einträgst. Du kannst den Text auch von Hand schreiben {where}.', en: 'The new text points to a domain this product did not point to before and that is not among the run\'s allowed link domains: in a link, as an address on a line of its own or in a shortcode, such as a video. A file name like “video.mp4” in a shortcode also counts as a domain. lynox does not write the text. Ask lynox in the chat to plan the run again: without it, or, if it belongs there as it is, with the domain added under “Allowed link domains” when you start judging. You can also write the text by hand {where}.' },
 	// The two sentences above with the refused domain named (U-311): only the first refused link is known.
 	'bulk.invalid.new_link_domain_named': { de: 'Der neue Text verweist auf „{domain}“, eine Domain, auf die dieses Produkt bisher nicht verweist: als Link, als Adresse allein auf einer Zeile oder in einem Shortcode, etwa für ein Video. Auch ein Dateiname wie „video.mp4“ in einem Shortcode zählt als Domain. Gibt es weitere solche Verweise, nennt lynox sie erst, wenn du den Lauf neu planen lässt. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand {where}.', en: 'The new text points to “{domain}”, a domain this product did not point to before: in a link, as an address on a line of its own or in a shortcode, such as a video. A file name like “video.mp4” in a shortcode also counts as a domain. If there are more such references, lynox names them only once you have the run planned again. lynox does not write the text. Ask lynox in the chat to plan the run again without it. If it belongs there as it is, write the text by hand {where}.' },
@@ -703,6 +729,17 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.hidden.kind.other': { de: 'Zeichen ohne Breite', en: 'zero-width character' },
 	'bulk.hidden.legend': { de: 'Markiert sind Zeichen, die man nicht sieht, die aber mitgeschrieben werden. Macht dieser Lauf ein solches Zeichen in einem Feld häufiger, ist jedes Vorkommen markiert.', en: 'Marked characters cannot be seen but will be written. When this run adds more of such a character to a field, every occurrence is marked.' },
 	'bulk.unsourced.chip': { de: '{n} ohne Quelle', en: '{n} without a source' },
+	'bulk.no_data.chip': { de: 'Daten reichen nicht', en: 'Not enough data' },
+	'bulk.discuss.button': { de: 'Im Chat besprechen', en: 'Discuss in chat' },
+	'bulk.discuss.prompt': { de: 'Lass uns für dieses Ziel aus dem Massenlauf einen neuen Wert finden.', en: 'Let\'s find a new value for this target from the bulk run.' },
+	'bulk.discuss.reference': { de: 'Ziel aus dem Massenlauf: {name}', en: 'Target from the bulk run: {name}' },
+	'bulk.no_data.missing': { de: 'Kein neuer Wert. Laut KI-Modell fehlt: {missing}', en: 'No new value. The AI model says this is missing: {missing}' },
+	'bulk.no_data.count': { de: '{k} von {y} Zielen haben keinen neuen Wert, weil die Daten nicht reichten. Sie werden nicht geschrieben.', en: '{k} of {y} targets have no new value because the data was not enough. They will not be written.' },
+	'bulk.no_data.count_one': { de: '1 von {y} Zielen hat keinen neuen Wert, weil die Daten nicht reichten. Es wird nicht geschrieben.', en: '1 of {y} targets has no new value because the data was not enough. It will not be written.' },
+	'bulk.no_data.count_single': { de: 'Das Ziel hat keinen neuen Wert, weil die Daten nicht reichten. Es wird nicht geschrieben.', en: 'The target has no new value because the data was not enough. It will not be written.' },
+	'bulk.no_data.filtered': { de: 'Gezeigt werden nur die {n} Ziele, bei denen die Daten nicht reichen.', en: 'Showing only the {n} targets without enough data.' },
+	'bulk.no_data.filtered_one': { de: 'Gezeigt wird nur das Ziel, bei dem die Daten nicht reichen.', en: 'Showing only the target without enough data.' },
+	'bulk.no_data.filter': { de: 'Nur Ziele, bei denen die Daten nicht reichen', en: 'Only targets without enough data' },
 	'bulk.unsourced.mark': { de: '(ohne Quelle)', en: '(no source)' },
 	'bulk.unsourced.list': { de: 'Ohne Quelle:', en: 'Without a source:' },
 	'bulk.unsourced.over': { de: 'Dieses Ziel hat mehr als 100 Angaben ohne Quelle, zu viele, um sie hier zu zeigen. Freigeben geht erst, wenn es nicht geschrieben wird.', en: 'This target has more than 100 claims without a source, too many to show here. You can approve once it is not written.' },
@@ -1055,13 +1092,13 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.halt.markupAddedByShop': { de: 'lynox hat die Beschreibung eines Produkts (unten markiert) nach dem Schreiben zurückgelesen. Sie enthält jetzt Markup, das lynox nicht gesendet hat, etwa ein Skript oder einen Klick-Handler. Es kam im Shop dazu, und die Beschreibung steht so im Shop. Darum hat lynox den Lauf angehalten.', en: 'After writing, lynox read back the description of a product (marked below). It now holds markup lynox did not send, such as a script or a click handler. It was added in the store, and the description is live like that. So lynox stopped the run.' },
 	'bulk.halt.markupAddedByShop_before': { de: 'Schau dir das Produkt im Shopify-Admin an, bevor du weitermachst. Ist das Markup gewollt, kannst du weiterschreiben; lynox hält wieder an, wenn es beim Zurücklesen bei einem weiteren Produkt solches Markup findet. Ist es nicht gewollt, gibt es zwei Wege: Zurücknehmen stellt bei allen geschriebenen Produkten dieses Laufs den Text von vorher her, auch bei diesem. Oder du entfernst das Markup selbst im Shopify-Admin; dann nimmt lynox dieses Produkt beim Zurücknehmen nicht mehr zurück, weil es seither geändert wurde.', en: 'Look at the product in the Shopify admin before you go on. If the markup is intended, you can continue writing; lynox stops again if it finds such markup on another product when reading it back. If it is not, there are two ways: taking the run back restores the previous text on every product this run wrote, this one included. Or you remove the markup yourself in the Shopify admin; then lynox no longer takes this product back when you take the run back, because it has changed since.' },
 	// The way (plan it again) is the note below every halt that offers no going on (`bulk.resume.none`).
-	'bulk.halt.markupRuleChanged': { de: 'lynox hat nichts geschrieben. lynox prüft das HTML in Produktbeschreibungen inzwischen strenger als bei der Vorschau dieses Laufs, und ein Wert des Laufs besteht diese Prüfung nicht mehr.', en: 'lynox wrote nothing. lynox now checks the HTML in product descriptions more strictly than at this run\'s preview, and a value of the run no longer passes.' },
+	'bulk.halt.markupRuleChanged': { de: 'lynox hat nichts geschrieben. lynox prüft das HTML in Produktbeschreibungen inzwischen anders als bei der Vorschau dieses Laufs. Ein Wert des Laufs besteht die neue Prüfung nicht, oder lynox hat ihn nicht so geprüft, wie es ihn jetzt schreiben würde.', en: 'lynox wrote nothing. lynox now checks the HTML in product descriptions differently than at this run\'s preview. A value of the run does not pass the new check, or lynox did not check it in the form it would now write.' },
 	// The same halt where writing on would need a probe of the unmeasured form of its own, which this page cannot confirm for the run.
 	'bulk.halt.writeFormUnconfirmed_replan': { de: 'Bei der Freigabe hatte lynox diese Art Änderung bei diesem Anbieter geprüft. Inzwischen gilt sie als ungeprüft, und weitere Ziele schreibt lynox erst nach einer neuen Probe. Diese Probe kannst du für diesen Lauf hier nicht bestätigen. Bitte lynox im Chat, den Lauf neu zu planen.', en: 'When the run was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked and writes further targets only after a new probe. You cannot confirm that probe for this run here. Ask lynox in the chat to plan the run again.' },
 	'bulk.halt.writeFormUnconfirmed': { de: 'Bei der Freigabe hatte lynox diese Art Änderung bei diesem Anbieter geprüft. Inzwischen gilt sie als ungeprüft. Weiterschreiben geht erst, wenn du das bestätigst.', en: 'When the run was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked. The run writes on only once you confirm that.' },
 	// The same halt on an undo: its button takes the undo on, so the sentence names the undo, never writing on.
 	'bulk.halt.writeFormUnconfirmed_undo': { de: 'Bei der Freigabe hatte lynox diese Art Änderung bei diesem Anbieter geprüft. Inzwischen gilt sie als ungeprüft. Die Rücknahme geht erst weiter, wenn du das bestätigst.', en: 'When the undo was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked. The undo goes on only once you confirm that.' },
-	'bulk.halt.markupRuleChanged_more': { de: 'lynox schreibt in diesem Lauf nichts mehr; was schon geschrieben ist, bleibt. lynox prüft das HTML in Produktbeschreibungen inzwischen strenger als bei der Vorschau dieses Laufs, und ein Wert des Laufs besteht diese Prüfung nicht mehr.', en: 'lynox writes nothing more in this run; what it already wrote stays. lynox now checks the HTML in product descriptions more strictly than at this run\'s preview, and a value of the run no longer passes.' },
+	'bulk.halt.markupRuleChanged_more': { de: 'lynox schreibt in diesem Lauf nichts mehr. Was schon geschrieben ist, bleibt. lynox prüft das HTML in Produktbeschreibungen inzwischen anders als bei der Vorschau dieses Laufs. Ein Wert des Laufs besteht die neue Prüfung nicht, oder lynox hat ihn nicht so geprüft, wie es ihn jetzt schreiben würde.', en: 'lynox writes nothing more in this run. What it already wrote stays. lynox now checks the HTML in product descriptions differently than at this run\'s preview. A value of the run does not pass the new check, or lynox did not check it in the form it would now write.' },
 	// An atomic run that rolled back. The incomplete ones go with the marked targets.
 	'bulk.halt.atomicRolledBack': { de: 'Ein Ziel liess sich nicht schreiben. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.', en: 'One target could not be written. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed. Ask lynox in the chat to plan the run again once you have fixed the cause.' },
 	'bulk.halt.atomicTimeRolledBack': { de: 'Die Zeit für diesen Lauf ist abgelaufen. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts. Bitte lynox im Chat, den Lauf später neu zu planen.', en: 'The time for this run ran out. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed. Ask lynox in the chat to plan the run again later.' },
@@ -1810,7 +1847,6 @@ const translations: Record<string, Record<Locale, string>> = {
 
 	// Backups
 	'backups.title': { de: 'Backups', en: 'Backups' },
-	'backups.desc': { de: 'Backups erstellen, wiederherstellen und planen', en: 'Create, restore and schedule backups' },
 	'mobile.title': { de: 'Mobile Zugang', en: 'Mobile Access' },
 	'mobile.desc': { de: 'QR-Code scannen, um lynox auf dem Handy zu nutzen.', en: 'Scan the QR code to use lynox on your phone.' },
 	'mobile.settings_desc': { de: 'QR-Code scannen und als PWA installieren', en: 'Scan QR code and install as PWA' },
@@ -1828,6 +1864,11 @@ const translations: Record<string, Record<Locale, string>> = {
 	'mobile.lan_only_body': { de: 'Der QR-Code zeigt auf localhost \u2014 dein Handy kann das nicht erreichen. Verbinde dein Handy mit demselben WLAN wie diesen Server und ersetze "localhost" in der URL durch die LAN-IP dieses Rechners (z.\u202fB. 192.168.x.x).', en: 'The QR code points at localhost \u2014 your phone cannot reach that. Connect your phone to the same Wi-Fi as this server, then replace "localhost" in the URL with this machine\u2019s LAN IP (e.g. 192.168.x.x).' },
 	'backups.no_backups': { de: 'Keine Backups. Erstelle dein erstes Backup.', en: 'No backups. Create your first backup.' },
 	'backups.create': { de: 'Backup erstellen', en: 'Create backup' },
+	'backups.created': { de: 'Backup erstellt.', en: 'Backup created.' },
+	'backups.create_failed': { de: 'Das Backup ist nicht gelungen. Schau im Log von lynox nach.', en: 'The backup did not succeed. Check the lynox log.' },
+	'backups.create_failed_managed': { de: 'Das Backup ist nicht gelungen. Versuch es noch einmal. Klappt es wieder nicht, schreib an support@lynox.ai.', en: 'The backup did not succeed. Try again. If it fails again, write to support@lynox.ai.' },
+	'backups.create_failed_unknown': { de: 'Das Backup ist nicht gelungen.', en: 'The backup did not succeed.' },
+	'backups.create_erasing': { de: 'Gerade werden Daten gelöscht. Erstelle das Backup, wenn das fertig ist.', en: 'Data is being erased right now. Create the backup once that is done.' },
 	'backups.creating': { de: 'Erstelle Backup...', en: 'Creating backup...' },
 	'backups.encrypted': { de: 'Verschlüsselt', en: 'Encrypted' },
 	'backups.files': { de: 'Dateien', en: 'files' },
@@ -1869,7 +1910,9 @@ const translations: Record<string, Record<Locale, string>> = {
 	'backups.retention_never_value': { de: 'Nie löschen', en: 'Never delete' },
 	'backups.retention_managed': { de: 'Bei lynox-Hosting werden lokale Backups nach höchstens 30 Tagen gelöscht, auch wenn hier mehr steht. Das neueste Backup bleibt immer.', en: 'On lynox hosting, local backups are deleted after 30 days at most, even if a longer period is set here. The newest backup always stays.' },
 	'backups.retention_never': { de: 'Lokale Backups werden nie gelöscht. Diese Einstellung lässt sich nicht mehr neu wählen, sie bleibt, bis du sie änderst.', en: 'Local backups are never deleted. This setting can no longer be chosen anew; it stays until you change it.' },
-	'backups.retention_confirm': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind, schon beim nächsten Lauf. Ältere Backups sind danach weg.', en: 'From now on lynox deletes local backups older than {days} days, starting with the next run. Older backups are gone after that.' },
+	'backups.retention_confirm': { de: 'Startet lynox zum ersten Mal in einer neuen Version, löscht es lokale Backups, die älter als {days} Tage sind. Die Backups der vorigen lynox-Version bleiben mindestens bis zum nächsten Versionswechsel.', en: 'When lynox first starts on a new version, it deletes local backups older than {days} days. Backups from the previous lynox version stay at least until the next change of version.' },
+	'backups.retention_confirm_managed': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind, schon beim nächsten Start. Das letzte Backup vor einer neuen Version bleibt bis zu 30 Tage.', en: 'From now on lynox deletes local backups older than {days} days, starting with its next start. The last backup before a new version stays for up to 30 days.' },
+	'backups.retention_confirm_unknown': { de: 'Künftig löscht lynox lokale Backups, die älter als {days} Tage sind. Backups der vorigen lynox-Version können länger bleiben.', en: 'In future, lynox deletes local backups older than {days} days. Backups from the previous lynox version can stay longer.' },
 	'backups.retention_apply': { de: 'Übernehmen', en: 'Apply' },
 
 	// API Store
@@ -1924,6 +1967,12 @@ const translations: Record<string, Record<Locale, string>> = {
 	'apis.delete_confirm_unnamed': { de: 'Diese API-Verbindung wirklich löschen?', en: 'Really delete this API connection?' },
 	'apis.delete_confirm_host': { de: 'Die API-Verbindung für {host} wirklich löschen?', en: 'Really delete the API connection for {host}?' },
 	'apis.delete_failed': { de: 'Löschen fehlgeschlagen.', en: 'Delete failed.' },
+	// Reading without asking (`POST /api/api-profiles/:id/release`), U-824. Not "release": on this page that word is the vault key a member's connection may use.
+	'apis.release_for_runs': { de: 'Lesen ohne Rückfrage erlauben', en: 'Allow reading without asking' },
+	'apis.release_confirm': { de: 'Danach liest lynox in geplanten Läufen und in Chats von {host}, ohne dich zu fragen, auch nachdem es Inhalt von aussen gelesen hat. Zurücknehmen kannst du das, indem du die Verbindung löschst. Erlauben?', en: 'After this, lynox reads from {host} in scheduled runs and in chats without asking you, even after it has read content from outside. You can undo this by deleting the connection. Allow?' },
+	'apis.released_for_runs': { de: 'Liest ohne Rückfrage', en: 'Reads without asking' },
+	'apis.release_failed': { de: 'Erlauben hat nicht geklappt. Nichts wurde geändert. Versuch es noch einmal.', en: 'Allowing did not work. Nothing was changed. Try again.' },
+	'apis.release_host_changed': { de: 'Diese Verbindung liest inzwischen von einer anderen Adresse. Nichts wurde geändert. Lade die Seite neu und prüf sie noch einmal.', en: 'This connection now reads from a different address. Nothing was changed. Reload the page and check it again.' },
 	// owner text: the settings page's delete of a store connection, which lynox support erases for now.
 	'apis.delete_store_support': { de: 'Beim Entfernen einer Shop-Verbindung wird gelöscht, was lynox aus dem Shop hat, und das geht hier noch nicht. Es wurde nichts geändert. Um sie zu entfernen, bitte den lynox-Support, die Daten des Shops zu löschen.', en: 'Removing a store connection erases what lynox holds from that store, and that is not possible here yet. Nothing was changed. To remove it, ask lynox support to erase the store\'s data.' },
 	// owner text: the same on a self-hosted instance, which has no support to name.
@@ -2303,6 +2352,9 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.prompt_closed.draft': { de: ' Sie steht wieder im Eingabefeld.', en: ' It is back in the message field.' },
 	'chat.error_blocked_by_prompt': { de: 'Beantworte zuerst die offene Anfrage oben — sie blockiert den Agenten.', en: 'Answer the open prompt above first — it is blocking the agent.' },
 	'chat.allow': { de: 'Erlauben', en: 'Allow' },
+	// The read question's second yes (`guard-read`): further reads of the host in this chat. Its
+	// wording is quoted by the question itself (`guardedReadAsk`, src/core/origin-notices.ts).
+	'chat.allow_host_in_chat': { de: 'In diesem Gespräch erlauben', en: 'Allow in this chat' },
 	'chat.deny': { de: 'Ablehnen', en: 'Deny' },
 	'chat.consent_allow_deep': { de: 'Stufe Tief erlauben', en: 'Allow Deep' },
 	'chat.consent_run_balanced': { de: 'Mit Ausgewogen ausführen', en: 'Run on Balanced' },
@@ -2331,12 +2383,14 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.consent.action.delete': { de: 'Löschen', en: 'Delete' },
 	'chat.consent_unrecognised': { de: 'Diese Antwort zählt nicht als Freigabe, darum hat lynox nichts erlaubt. Bitte lynox im Chat, dich noch einmal zu fragen, und antworte dann mit den Knöpfen.', en: 'This answer does not count as approval, so lynox allowed nothing. Ask lynox in the chat to ask you again, then answer with the buttons.' },
 	'chat.permission_running': { de: 'Erlaubt — wird ausgeführt…', en: 'Allowed — running…' },
+	'chat.running_allowed_in_chat': { de: 'Für dieses Gespräch erlaubt — wird ausgeführt…', en: 'Allowed for this chat — running…' },
 	'chat.permission_denied_running': { de: 'Abgelehnt — wird beendet…', en: 'Denied — finishing up…' },
 	'chat.running_deep_allowed': { de: 'Stufe Tief erlaubt — wird ausgeführt…', en: 'Deep allowed — running…' },
 	'chat.running_balanced': { de: 'Mit Ausgewogen — wird ausgeführt…', en: 'On Balanced — running…' },
 	'chat.running_as_text': { de: 'Als Text — wird ausgeführt…', en: 'As text — running…' },
 	'chat.running_as_formulas': { de: 'Als Formeln — wird ausgeführt…', en: 'As formulas — running…' },
 	'chat.answered_allowed': { de: 'Erlaubt', en: 'Allowed' },
+	'chat.answered_allowed_in_chat': { de: 'Für dieses Gespräch erlaubt', en: 'Allowed for this chat' },
 	'chat.answered_denied': { de: 'Abgelehnt', en: 'Denied' },
 	'chat.answered_deep_allowed': { de: 'Stufe Tief erlaubt', en: 'Deep allowed' },
 	'chat.answered_run_balanced': { de: 'Mit Ausgewogen weiter', en: 'Continued on Balanced' },
@@ -2992,7 +3046,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	// items like Tool-Toggles + future Voice/Privacy-Data tiles).
 	'settings.section_privacy': { de: 'Privatsphäre', en: 'Privacy' },
 	'settings.workspace.backups': { de: 'Backups', en: 'Backups' },
-	'settings.workspace.backups_desc': { de: 'Backups erstellen, wiederherstellen und planen', en: 'Create, restore and schedule backups' },
+	'settings.workspace.backups_desc': { de: 'Backups erstellen und wiederherstellen', en: 'Create and restore backups' },
 	'settings.workspace.security': { de: 'Sicherheit', en: 'Security' },
 	'settings.workspace.security_desc': { de: 'Vault-Schlüssel und Engine-Zugriffstoken anzeigen', en: 'Reveal vault key and engine access token' },
 	'settings.workspace.limits': { de: 'Limits', en: 'Limits' },
@@ -3478,6 +3532,13 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.not_run.content': { de: 'Die Inhaltsprüfung hat den Auftrag nicht ans Modell weitergegeben.', en: 'The content check did not pass the task on to the model.' },
 	'triggers.not_run.content_task': { de: 'Prüf den Text des Auftrags unter Automation → Trigger.', en: 'Check the task\'s text under Automation → Triggers.' },
 	'triggers.not_run.content_watch': { de: 'Abgelehnt wurde der Inhalt der beobachteten Seite.', en: 'The content of the watched page was refused.' },
+	// A one-shot's next step after the reason; the same sentences as the engine's notice (not-run-reason.svelte.test.ts).
+	'triggers.not_run.retry_at': { de: 'Neuer Versuch ab {at}.', en: 'Next try {at}.' },
+	'triggers.not_run.from_today': { de: 'heute um {time}', en: 'today at {time}' },
+	'triggers.not_run.from_tomorrow': { de: 'morgen um {time}', en: 'tomorrow at {time}' },
+	'triggers.not_run.from_on': { de: 'dem {date} um {time}', en: 'on {date} at {time}' },
+	'triggers.not_run.ends_answer': { de: 'Die Aufgabe endet hier, weil die Antwort auf ihre Frage nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.', en: 'The task ends here because the answer to its question no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.' },
+	'triggers.not_run.ends_content': { de: 'lynox versucht es nicht noch einmal, weil derselbe Text wieder abgelehnt würde. Hast du ihn geändert, tippe auf „Jetzt ausführen“.', en: 'lynox does not try again, because the same text would be refused again. Once you have changed it, tap “Run now”.' },
 	'tasks.run_halted': { de: 'wie vorgesehen angehalten, wartet auf dich', en: 'halted as planned, waiting for you' },
 	'tasks.run_interrupted': { de: 'unterbrochen, nicht fortgesetzt', en: 'interrupted, not resumed' },
 	'tasks.run_stopped': { de: 'gestoppt, bevor er fertig war', en: 'stopped before it finished' },
@@ -3844,6 +3905,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.stamp.confirm': { de: 'Schritte bestätigen', en: 'Confirm steps' },
 	'workflow_library.stamp.awaits': { de: 'Pläne erst nach Prüfung', en: 'Plans only after review' },
 	'workflow_library.stamp.refused.steps_changed': { de: 'Die Schritte haben sich geändert, seit du sie geöffnet hast. Unten steht jetzt die neue Fassung. Prüf sie und bestätige noch einmal.', en: 'The steps changed since you opened them. The new version is shown below. Check it and confirm again.' },
+	'workflow_library.stamp.refused.hosts_changed': { de: 'Die Seiten, von denen dieser Workflow geplant ohne Rückfrage liest, haben sich geändert, seit du ihn geöffnet hast. Unten steht jetzt der neue Stand. Prüf ihn und bestätige noch einmal.', en: 'The sites this workflow reads from without asking on a schedule changed since you opened it. The new state is shown below. Check it and confirm again.' },
 	'workflow_library.stamp.refused.asks_changed': { de: 'Wer ausser dir die Fragen dieses Workflows beantworten kann, hat sich geändert, seit du ihn geöffnet hast. Unten steht jetzt der neue Stand. Prüf ihn und bestätige noch einmal.', en: 'Who besides you can answer this workflow’s questions changed since you opened it. The new state is shown below. Check it and confirm again.' },
 	'workflow_library.stamp.awaits_at_schedule': { de: 'Eine Person mit Zugang hat diesen Workflow gebaut oder geändert. Bevor ein Plan ihn ausführen kann, prüfst du seine Schritte und bestätigst sie.', en: 'Someone you gave access to built or changed this workflow. Before a plan can run it, review its steps and confirm them.' },
 	'workflow_library.stamp.reopen_schedule': { de: 'Schritte bestätigt. Öffne „Planen“ noch einmal, um den Workflow zu planen.', en: 'Steps confirmed. Open Schedule again to schedule this workflow.' },
@@ -3871,6 +3933,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.stamp.timeout': { de: 'Zeitlimit', en: 'Time limit' },
 	'workflow_library.stamp.intro': { de: 'Das läuft, wenn ein Plan diesen Workflow ausführt.', en: 'This is what runs when a plan runs this workflow.' },
 	'workflow_library.stamp.stamped': { de: 'Schritte bestätigt. Pläne können diesen Workflow jetzt ausführen.', en: 'Steps confirmed. Plans can now run this workflow.' },
+	// A confirm over a stamp that already held: what changed is the sites it lists.
+	'workflow_library.stamp.sites_confirmed': { de: 'Seiten bestätigt. Läuft der Workflow geplant, liest er jetzt ohne Rückfrage von ihnen.', en: 'Sites confirmed. When this workflow runs on a schedule, it now reads from them without asking.' },
 	'workflow_library.takeover.button': { de: 'Workflow übernehmen', en: 'Take over workflow' },
 	'workflow_library.takeover.note': { de: '{person} hat diesen Workflow angelegt oder zuletzt geändert, und der Zugang dieser Person ist beendet. Er läuft erst wieder, wenn du ihn übernimmst.', en: '{person} created or last changed this workflow, and their access has ended. It runs again only once you take it over.' },
 	'workflow_library.takeover.note_unnamed': { de: 'Eine Person mit Zugang hat diesen Workflow angelegt oder zuletzt geändert, und ihr Zugang ist beendet. Er läuft erst wieder, wenn du ihn übernimmst.', en: 'Someone with access created or last changed this workflow, and their access has ended. It runs again only once you take it over.' },
@@ -3920,6 +3984,16 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.stamp.runs_chat_and_schedule': { de: 'aus dem Chat und geplant', en: 'from a chat and on a schedule' },
 	'workflow_library.stamp.runs_chat': { de: 'nur aus dem Chat', en: 'only from a chat' },
 	'workflow_library.stamp.asks': { de: 'Fragen', en: 'Questions' },
+	'workflow_library.stamp.hosts_title': { de: 'Seiten', en: 'Sites' },
+	'workflow_library.stamp.hosts': { de: 'Läuft dieser Workflow geplant, liest er ohne Rückfrage von diesen Seiten:', en: 'When this workflow runs on a schedule, it reads from these sites without asking:' },
+	'workflow_library.stamp.host_unicode': { de: 'mit Sonderzeichen:', en: 'with special characters:' },
+	// On the card of a workflow whose stamp holds but does not list every site its steps name.
+	'workflow_library.sites_unconfirmed_one': { de: 'Dieser Workflow nennt eine Seite, die du noch nicht bestätigt hast. Läuft er geplant und hat vorher fremde Inhalte gelesen, scheitert das Lesen von dieser Seite, bis du sie bestätigst.', en: 'This workflow names a site you have not confirmed yet. In a scheduled run that has already read external content, reading from it fails until you confirm it.' },
+	'workflow_library.sites_unconfirmed_many': { de: 'Dieser Workflow nennt {n}\u00a0Seiten, die du noch nicht bestätigt hast. Läuft er geplant und hat vorher fremde Inhalte gelesen, scheitert das Lesen von diesen Seiten, bis du sie bestätigst.', en: 'This workflow names {n}\u00a0sites you have not confirmed yet. In a scheduled run that has already read external content, reading from them fails until you confirm them.' },
+	'workflow_library.sites_unconfirmed_outside_one': { de: 'Dieser Workflow nennt eine Seite, die du noch nicht bestätigt hast. Er entstand, nachdem fremde Inhalte gelesen worden waren. Darum scheitert in jedem geplanten Lauf das Lesen von dieser Seite, bis du sie bestätigst.', en: 'This workflow names a site you have not confirmed yet. It was written after external content had been read. So every scheduled run fails to read from it until you confirm it.' },
+	'workflow_library.sites_unconfirmed_outside_many': { de: 'Dieser Workflow nennt {n}\u00a0Seiten, die du noch nicht bestätigt hast. Er entstand, nachdem fremde Inhalte gelesen worden waren. Darum scheitert in jedem geplanten Lauf das Lesen von diesen Seiten, bis du sie bestätigst.', en: 'This workflow names {n}\u00a0sites you have not confirmed yet. It was written after external content had been read. So every scheduled run fails to read from them until you confirm them.' },
+	'workflow_library.sites_review': { de: 'Seiten prüfen', en: 'Review sites' },
+	'workflow_library.stamp.hosts_after_taint': { de: 'Der Workflow entstand, nachdem fremde Inhalte gelesen worden waren. Prüf, ob du diese Seiten kennst.', en: 'The workflow was written after external content had been read. Check that you know these sites.' },
 	'workflow_library.stamp.asks_one': { de: 'Läuft er geplant, kann auch {name} seine Fragen beantworten; wer zuerst antwortet, lenkt den Lauf.', en: 'When it runs on a schedule, {name} can answer its questions too; whoever answers first steers the run.' },
 	// After asks_changed only (U-498): the line the box holds when no one besides the owner answers any more.
 	'workflow_library.stamp.asks_none': { de: 'Läuft er geplant, beantwortest jetzt nur du seine Fragen.', en: 'When it runs on a schedule, only you answer its questions now.' },
@@ -4959,4 +5033,15 @@ export function t(key: string): string {
  *  {@link fillTemplate} for why the naive `t(key).replace('{x}', value)` is a hazard. */
 export function tf(key: string, vars: Record<string, string>): string {
 	return fillTemplate(t(key), vars);
+}
+
+/** `t` in a given language instead of the page's: for words that belong to something worded in
+ *  that language, such as the buttons of a confirmation the engine put in it (`consentLanguage`). */
+export function tIn(locale: Locale, key: string): string {
+	return translations[key]?.[locale] ?? key;
+}
+
+/** `tf` in a given language, as {@link tIn}. */
+export function tfIn(locale: Locale, key: string, vars: Record<string, string>): string {
+	return fillTemplate(tIn(locale, key), vars);
 }

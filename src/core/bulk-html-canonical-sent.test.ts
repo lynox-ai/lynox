@@ -9,7 +9,7 @@ import { mintBulkContract } from './bulk-external.js';
 import { parseListSource } from './bulk-list.js';
 import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import { runBulkJudge, verdictTextRefusal, type BulkJudgeDeps } from './bulk-judge.js';
-import { checkMarkup, droppedTagsOf, endsClosed, shortcodeChangedBy, shortcodeRefusalOf, shortcodeTextOf } from './bulk-html.js';
+import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION, checkMarkup, droppedTagsOf, endsClosed, shortcodeChangedBy, shortcodeRefusalOf, shortcodeTextOf } from './bulk-html.js';
 import { canonicalHtml } from './html-tree.js';
 import { formatStatus } from '../tools/builtin/bulk.js';
 import { rawHtmlField, runBulkEffect, type TargetWriter } from './bulk-apply.js';
@@ -435,7 +435,15 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
       expect([secret.error, secret.linkDomain]).toEqual(['new_link_domain', undefined]);
     });
 
-    it('stores a domain only with new_link_domain, whatever a caller hands in', () => {
+    it('stores and shows the domain of a link whose field was not read', () => {
+      const { id, seq } = listed({}, true, both);
+      expect(ledger.recordRead(id, seq, { before })).toBe(true);
+      expect(ledger.claimJudge(id, seq, 'tok', Date.now(), 60_000)).toBe(true);
+      expect(ledger.recordJudgement(id, seq, 'tok', { invalid: 'new_link_domain_unread', linkDomain: 'evil.example' })).toBe(true);
+      expect([shownOf({ id, seq }).error, shownOf({ id, seq }).linkDomain]).toEqual(['new_link_domain_unread', 'evil.example']);
+    });
+
+    it('stores a domain only with a link domain reason, whatever a caller hands in', () => {
       const { id, seq } = listed({}, true, both);
       expect(ledger.recordRead(id, seq, { before })).toBe(true);
       expect(ledger.claimJudge(id, seq, 'tok', Date.now(), 60_000)).toBe(true);
@@ -447,7 +455,7 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
       expect(cell.link_domain).toBeNull();
     });
 
-    it('stores a domain from a read only with new_link_domain, whatever a caller hands in', () => {
+    it('stores a domain from a read only with a link domain reason, whatever a caller hands in', () => {
       const { id, seq } = listed({ short_description: '<p>neu</p>' });
       expect(ledger.recordRead(id, seq, { invalid: 'url_scheme', linkDomain: 'evil.example' })).toBe(true);
       expect(shownOf({ id, seq })).toMatchObject({ error: 'url_scheme' });
@@ -629,6 +637,109 @@ describe('a write sends what the ledger stored, and never raw HTML (1130)', () =
     const out = await runBulkEffect(undo.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: () => s.writer });
     expect(out.status).toBe('done');
     expect(s.sent).toEqual([{ description: '<p>a<br>b</p>' }, { description: own }]);
+  });
+
+  describe('a run previewed with the HTML parser before', () => {
+    const setVersion = (id: string, v: number | null): void => {
+      engineDb.getDb().prepare('UPDATE bulk_runs SET markup_rule_version = ? WHERE id = ?').run(v, id);
+    };
+    const apply = (id: string, s: { writer: TargetWriter }) =>
+      runBulkEffect(id, 'bulk_apply', { ledger, trailFor: () => null, writerFor: () => s.writer });
+
+    it('halts before its first write and sends nothing, as a run of a changed rule', async () => {
+      for (const v of [MARKUP_PARSER_RULE_VERSION - 1, null]) {
+        const runId = approved('<p>Neu</p>', false);
+        setVersion(runId, v);
+        const s = shop();
+        const out = await apply(runId, s);
+        expect(out.status).toBe('refused');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.markupRuleChanged, applied: 0 });
+        expect(s.sent).toEqual([]);
+      }
+    });
+
+    it('CONTROL: writes once previewed with the parser this engine holds', async () => {
+      const runId = approved('<p>Neu</p>', false);
+      setVersion(runId, MARKUP_PARSER_RULE_VERSION);
+      const s = shop();
+      await apply(runId, s);
+      expect(s.sent).toEqual([{ description: '<p>Neu</p>' }]);
+    });
+
+    it('keeps the older stamp of a run whose preview an engine update interrupted', async () => {
+      // Planned and partly read by an engine before, which stamped none (null) or an older rule;
+      // finished by this one: the values read before are not checked with this parser.
+      for (const v of [null, MARKUP_PARSER_RULE_VERSION - 1]) {
+        const { id, seq } = listed({ description: '<p>Neu</p>' });
+        setVersion(id, v);
+        if (!ledger.recordRead(id, seq, { before: { description: '<p>x</p>' } })) throw new Error('read');
+        if (!ledger.finishPreview(id)) throw new Error('preview not finished');
+        expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)! }).ok).toBe(true);
+        const row = engineDb.getDb().prepare('SELECT markup_rule_version AS v FROM bulk_runs WHERE id = ?').get(id) as { v: number | null };
+        expect(row.v).toBe(v);
+        const s = shop();
+        await apply(id, s);
+        expect(ledger.getStatus(id)?.haltReason).toBe(BULK_HALT_REASONS.markupRuleChanged);
+        expect(s.sent).toEqual([]);
+      }
+    });
+
+    it('CONTROL: stamps a run planned and finished by this engine with its rule', () => {
+      const { id, seq } = listed({ description: '<p>Neu</p>' });
+      if (!ledger.recordRead(id, seq, { before: { description: '<p>x</p>' } })) throw new Error('read');
+      if (!ledger.finishPreview(id)) throw new Error('preview not finished');
+      const row = engineDb.getDb().prepare('SELECT markup_rule_version AS v FROM bulk_runs WHERE id = ?').get(id) as { v: number | null };
+      expect(row.v).toBe(MARKUP_RULE_VERSION);
+    });
+
+    it('writes a run whose HTML value is the one the store holds', async () => {
+      const { id, seq } = listed({ name: 'Neu', description: '<p>x</p>' });
+      if (!ledger.recordRead(id, seq, { before: { name: 'Alt', description: '<p>x</p>' } })) throw new Error('read');
+      if (!ledger.finishPreview(id)) throw new Error('preview not finished');
+      if (!ledger.approve(id, { checksum: ledger.computeChecksum(id)! }).ok) throw new Error('approve');
+      setVersion(id, null);
+      const sent: unknown[] = [];
+      let held: Record<string, unknown> = { name: 'Alt', description: '<p>x</p>' };
+      const writer: TargetWriter = {
+        async read() { return { absent: false, value: held }; },
+        async write(_key, after) { if (!after.absent) { sent.push(after.value); held = after.value as Record<string, unknown>; } return 'written'; },
+      };
+      await apply(id, { writer });
+      expect(sent).toEqual([{ name: 'Neu', description: '<p>x</p>' }]);
+      expect(ledger.getStatus(id)?.haltReason ?? null).toBeNull();
+    });
+
+    it('writes a run that leaves every HTML field as it is', async () => {
+      const { id, seq } = listed({ name: 'Neu' });
+      if (!ledger.recordRead(id, seq, { before: { name: 'Alt', description: '<p>x</p>' } })) throw new Error('read');
+      if (!ledger.finishPreview(id)) throw new Error('preview not finished');
+      if (!ledger.approve(id, { checksum: ledger.computeChecksum(id)! }).ok) throw new Error('approve');
+      setVersion(id, null);
+      const sent: unknown[] = [];
+      let held: Record<string, unknown> = { name: 'Alt', description: '<p>x</p>' };
+      const writer: TargetWriter = {
+        async read() { return { absent: false, value: held }; },
+        async write(_key, after) { if (!after.absent) { sent.push(after.value); held = after.value as Record<string, unknown>; } return 'written'; },
+      };
+      await apply(id, { writer });
+      expect(sent).toHaveLength(1);
+      expect(ledger.getStatus(id)?.haltReason ?? null).toBeNull();
+    });
+
+    it('lets its undo restore what it found', async () => {
+      const own = '<p>x</p>';
+      const runId = approved('<p>Neu</p>', false, own);
+      const s = shop(own);
+      await apply(runId, s);
+      setVersion(runId, null);
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      setVersion(undo.status.id, null);
+      expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+      const out = await runBulkEffect(undo.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: () => s.writer });
+      expect(out.status).toBe('done');
+      expect(s.sent).toEqual([{ description: '<p>Neu</p>' }, { description: own }]);
+    });
   });
 });
 
@@ -873,6 +984,11 @@ describe('a link inside a shortcode is held to the run\'s domains', () => {
     ['many spaced carriage returns', (k: number) => `${' \r'.repeat(k)}x`, 3_750],
     ['many encoded line breaks in a pair', (k: number) => `[e]${'%'.repeat(k)}${'0a'.repeat(k)}[/e]`, 2_000],
     ['many encoded line breaks in an attribute', (k: number) => `[x a="${'%'.repeat(k)}${'0a'.repeat(k)}"]`, 2_000],
+    ['many spaces inside an attribute', (k: number) => `[x a="b${' '.repeat(k)}c"]`, 10_000],
+    ['a long shortcode name with many attributes', (k: number) => `[${'n'.repeat(k)}${' a'.repeat(k)}]`, 5_000],
+    ['a host of many combining marks', (k: number) => `[x a="//a${'\u0301'.repeat(k)}${'\u0323'.repeat(k)}.example"]`, 10_000],
+    ['a host of many combining marks without a scheme', (k: number) => `[x a="a${'\u0301'.repeat(k)}${'\u0323'.repeat(k)}.example"]`, 10_000],
+    ['a mail address of many dots', (k: number) => `<p><a href="mailto:a@${'a.'.repeat(k)}example">x</a></p>`, 20_000],
   ] as const)('reads a value of %s in linear time', (_name, value, k) => {
     expect(ratioOf((v) => { check(v); }, value, k)).toBeLessThan(LINEAR);
   });
@@ -886,7 +1002,16 @@ describe('a link inside a shortcode is held to the run\'s domains', () => {
     ['many open paragraphs', (k: number) => '<p '.repeat(k), 5_000],
     ['many paragraphs with an attribute', (k: number) => '<p a'.repeat(k), 3_750],
     ['many carriage returns', (k: number) => `${'\r'.repeat(k)}x`, 6_250],
+    ['many spaces written as references inside a link', (k: number) => `[x a="https://a${'&#32;'.repeat(k)}b"]`, 10_000],
+    ['a long shortcode name with many attributes', (k: number) => `[${'n'.repeat(k)}${' a'.repeat(k)}]`, 5_000],
   ] as const)('reads a before-image of %s in linear time', (_name, before, k) => {
     expect(ratioOf((v) => { check('<p>x</p>', v); }, before, k)).toBeLessThan(LINEAR);
+  });
+
+  it('checks many new links against many linked domains in linear time', () => {
+    const links = (name: string, k: number): string => `[${name} ${Array.from({ length: k }, (_, i) => `//${i.toString(36)}.example`).join(' ')}]`;
+    // Both values from one size: the before-image's domains, and as many links at new places.
+    const read = (v: string): void => { const [before, after] = v.split('|') as [string, string]; check(after, before); };
+    expect(ratioOf(read, (k) => `${links('x', k)}|${links('y', k)}`, 2_000)).toBeLessThan(LINEAR);
   });
 });

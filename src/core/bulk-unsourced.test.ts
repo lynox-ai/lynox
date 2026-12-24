@@ -476,6 +476,17 @@ describe('the marks read a text as the page shows it', () => {
     expect(keys('3 Chili, 2 livres, 4 Farben')).toEqual(['3|', '2|', '4|']);
   });
 
+  it('a unit in the dative is the measure it is in any other form, on both sides', () => {
+    expect(keys('Mit 500 Millilitern, 40 Zentimetern, 15 Prozenten, 6 Stücken')).toEqual(['500|ml', '40|cm', '15|%', '6|stk']);
+    const marks = (text: string, source: string): string[] =>
+      targetUnsourced({ d: 'x' }, { d: text }, sourceTokensOf({ d: source })).flatMap((f) => f.claims);
+    expect(marks('Mit 500 Millilitern Inhalt', 'Inhalt 500 ml')).toEqual([]);
+    expect(marks('Inhalt 500 ml', 'Mit 500 Millilitern Inhalt')).toEqual([]);
+    expect(marks('Mit 500 Millilitern Inhalt', 'Inhalt 50 ml')).toEqual(['500|ml']);
+    // The same value under another unit does not carry it.
+    expect(marks('Mit 500 Millilitern Inhalt', 'Gewicht 500 g')).toEqual(['500|ml']);
+  });
+
   it('a unit sign is a unit, and a sign glued to a word leaves the bounds as they are', () => {
     expect(keys('500 \u3396, 2 \u338F, 20 \u2103, 3\u339D')).toEqual(['500|ml', '2|kg', '20|\u00B0c', '3|cm']);
     expect(placed('500\u3396Flasche')).toEqual(['500|@0-3']);

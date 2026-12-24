@@ -16,7 +16,7 @@
 	import { runNowRefusalText } from '../utils/run-now-refusal.js';
 	import { refreshPausedPlans } from '../stores/paused-plans.svelte.js';
 	import { failedRunLink } from '../stores/trigger-run-link.js';
-	import { blockedReasonParts, holdsNextRun, hostLabels, type BlockedReason } from '../utils/blocked-reason.js';
+	import { blockedReasonParts, holdsNextRun, hostLabels, withShownRetry, type BlockedReason } from '../utils/blocked-reason.js';
 	import { awaitsOwnerStamp, listedLine, listedNote, stampable, usesConnections, type StampListed } from '../utils/stamp-confirm.js';
 	import StampConfirm from './StampConfirm.svelte';
 	import MarkedLine from './MarkedLine.svelte';
@@ -256,6 +256,11 @@
 	// Waiting for a stamp: an unconfirmed agent run, or anything a mandate set up or last changed.
 	function held(trigger: Trigger): boolean {
 		return awaitsConfirmation(trigger) || awaitsOwnerStamp(trigger);
+	}
+	// Whether the card shows a next run: the worker would start the trigger at its next_run_at (the
+	// cases it would not are listed where the line is drawn).
+	function showsNextRun(trigger: Trigger): trigger is Trigger & { next_run_at: string } {
+		return !!trigger.next_run_at && trigger.enabled !== 0 && !held(trigger) && trigger.running !== true && trigger.status !== 'waiting' && trigger.status !== 'completed' && trigger.status !== 'stopped' && !(trigger.status === 'failed' && !trigger.schedule_cron) && trigger.paused !== true;
 	}
 	// The stamp is the owner's (the route is ownerOnly); a helper sees what waits, not a button.
 	function ownerStamps(trigger: Trigger): boolean {
@@ -837,7 +842,7 @@
 								     trigger leaves its next_run_at as it was), and a failed one without a
 								     schedule. Nor one that is running: its next_run_at moves only once the run
 								     has ended, and the running badge says what happens. -->
-								{#if trigger.next_run_at && trigger.enabled !== 0 && !held(trigger) && trigger.running !== true && trigger.status !== 'waiting' && trigger.status !== 'completed' && trigger.status !== 'stopped' && !(trigger.status === 'failed' && !trigger.schedule_cron) && trigger.paused !== true}
+								{#if showsNextRun(trigger)}
 									<!-- A next_run_at in the past is due since then (until the worker takes it, or
 									     when it could not start it), not a next run before the last one. -->
 									{@const due = isDue(trigger.next_run_at)}
@@ -865,7 +870,7 @@
 							     lynox's own sentences; the run's result text is never shown here. The host is set
 							     apart as a value, as the plan views set apart what someone else wrote. -->
 							{#if trigger.blocked_reason}
-								{@const parts = blockedReasonParts(trigger.blocked_reason, t, { now: new Date(), lang: getLocale() })}
+								{@const parts = blockedReasonParts(withShownRetry(trigger.blocked_reason, showsNextRun(trigger) ? Date.parse(trigger.next_run_at) : null), t, { now: new Date(), lang: getLocale() })}
 								{#if parts.before !== '' || parts.hosts.length > 0}
 								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#each parts.hosts as host, h (h)}{h > 0 ? ' ' : ''}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/each}{parts.after}</p>
 								{/if}

@@ -564,6 +564,23 @@ describe('the markup mark of an emptied run', () => {
     for (const key of [`${LIST}/1`, `${LIST}/2`]) expect(byKey(next, key)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
   });
 
+  it('keeps with the digests the parser it took them with, and counts every value of the product as marked where they name none or another', async () => {
+    const id = await markedRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const row = rawTargets(id).find((t) => t.shop_added_markup === 1)!;
+    const values = JSON.parse(row['markup_values'] as string) as Record<string, unknown>;
+    expect(typeof values['pv']).toBe('number');
+    // Digests an engine with the parser before left: the product is held whatever it holds now,
+    // and the other product of the store is planned (the key digest still tells them apart).
+    for (const pv of [undefined, (values['pv'] as number) - 1]) {
+      db().prepare('UPDATE bulk_targets SET markup_values = ? WHERE run_id = ? AND seq = ?')
+        .run(JSON.stringify({ ...values, pv }), id, row['seq']);
+      const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>anything</p>' }, { description: '<p>Alt 2</p>' }]);
+      expect(byKey(next, `${LIST}/1`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
+      expect(byKey(next, `${LIST}/2`).change).toBe('update');
+    }
+  });
+
   /** `text` nested past the reading bounds. */
   const deep = (text: string): string => '<span>'.repeat(MARKUP_MAX_DEPTH + 10) + text + '</span>'.repeat(MARKUP_MAX_DEPTH + 10);
   /** The newest run, also when approving it was refused for want of a target to write. */

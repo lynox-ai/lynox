@@ -39,7 +39,11 @@
 		built_in_provider?: string | null;
 		/** On a profile whose connect ends at the store exchange: why the engine would refuse that
 		 *  connect after the sign-in whatever it carries (`storeConnectOff`), so the page offers none. */
-		connect_off?: 'self_hosted' | 'switched_off'; }
+		connect_off?: 'self_hosted' | 'switched_off';
+		/** The host the owner released this connection for, in every run (`owner_clean_host` in the engine). */
+		owner_clean_host?: string;
+		/** Set when the owner adopted a connection a person with access set up: its token endpoint is theirs. */
+		endpoint_from_mandate?: boolean; }
 
 	// A connect the engine would refuse after the sign-in: a self-hosted instance, or the store exchange switched off.
 	function connectOff(p: ApiProfile): boolean {
@@ -131,6 +135,7 @@
 	let loading = $state(true);
 	let expanded = $state<string | null>(null);
 	let deleting = $state<string | null>(null);
+	let releasing = $state<string | null>(null);
 	let error = $state('');
 	// What the last delete left in the vault, one sentence per kind (see `apiDeleteNotice`).
 	let left = $state<string[]>([]);
@@ -224,6 +229,41 @@
 			error = t('apis.delete_failed');
 		}
 		deleting = null;
+	}
+
+	// The owner releases a saved connection for all runs: reads from its host then count as the
+	// owner's choice after outside content too. The owner's browser session only; never for a
+	// connection a person with access set up. The host shown is sent along, so the engine releases
+	// the address the owner saw.
+	function releasable(p: ApiProfile): boolean {
+		return isOwnerSession() && !setUpByMember(p) && p.endpoint_from_mandate !== true && releaseHost(p) !== '';
+	}
+	// The host as the engine stamps it: without a dot at the end.
+	function releaseHost(p: ApiProfile): string {
+		return hostOf(p.base_url).replace(/\.+$/, '');
+	}
+	function released(p: ApiProfile): boolean {
+		return releaseHost(p) !== '' && p.owner_clean_host === releaseHost(p);
+	}
+	async function releaseForRuns(profile: ApiProfile): Promise<void> {
+		const host = releaseHost(profile);
+		if (host === '' || !confirm(tf('apis.release_confirm', { host }))) return;
+		releasing = profile.id;
+		error = '';
+		try {
+			const res = await fetch(`${getApiBase()}/api-profiles/${encodeURIComponent(profile.id)}/release`, {
+				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expect: host }),
+			});
+			if (!res.ok) {
+				const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
+				error = t(body?.code === 'host_changed' ? 'apis.release_host_changed' : 'apis.release_failed');
+			} else {
+				profiles = profiles.map((p) => p.id === profile.id ? { ...p, owner_clean_host: host } : p);
+			}
+		} catch {
+			error = t('apis.release_failed');
+		}
+		releasing = null;
 	}
 
 	// API integrations are set up + managed by talking to the agent (api_setup,
@@ -339,6 +379,16 @@
 							<Icon name="chat" size="xs" />
 							<span>{t('apis.manage_in_chat')}</span>
 						</button>
+						{#if released(profile)}
+						<span class="text-xs text-text-muted" data-testid="api-released-for-runs">{t('apis.released_for_runs')}</span>
+						{:else if releasable(profile)}
+						<button onclick={() => releaseForRuns(profile)}
+							disabled={releasing === profile.id}
+							data-testid="api-release-for-runs"
+							class="rounded-[var(--radius-sm)] px-2 py-1 text-xs text-text-muted hover:text-text hover:bg-bg-muted transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+							{t('apis.release_for_runs')}
+						</button>
+						{/if}
 						{#if isOwnerSession()}
 						<button onclick={() => deleteProfile(profile)}
 							disabled={deleting === profile.id}

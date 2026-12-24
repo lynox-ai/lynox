@@ -16,7 +16,7 @@
 // way carries it, and it never carries one the new text states outright.
 
 import { createHash } from 'node:crypto';
-import { DecodingMode, EntityDecoder, htmlDecodeTree, replaceCodePoint } from 'entities/decode';
+import { DecodingMode, HtmlEntityDecoder, replaceCodePoint } from 'entities/decode';
 import { CLAIM_UNIT, claimWordsIn, isLookalike, plainLetters, stemSpanIn, ZERO_WIDTH } from './bulk-claim-words.js';
 import { UNIT_WORDS } from './bulk-translation-checks.js';
 import { printCodePoint } from './hidden-chars.js';
@@ -326,7 +326,7 @@ function joinsSomewhere(text: string): boolean {
 /** One decoder for every reference: a browser's own table, names without `;` read where a browser
  *  reads them (`&Oumlko`, `&#49&#50`). */
 let refCodes: number[] = [];
-const REFS = new EntityDecoder(htmlDecodeTree, (cp) => { refCodes.push(cp); });
+const REFS = new HtmlEntityDecoder((cp) => { refCodes.push(cp); });
 
 /** The reference at `at` (a `&`) as a browser reads it in text: the characters it shows and the raw
  *  characters it spans; null where a browser shows the `&` as it stands. */

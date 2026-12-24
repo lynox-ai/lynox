@@ -505,6 +505,21 @@ export class ThreadStore {
   }
 
   /**
+   * Record a host the owner allowed for further reads in this thread (`thread_read_host_yes`,
+   * v83). Written at once: the answer is the person's, and a reload must still find it. Throws when
+   * the thread row does not exist (the foreign key); the caller keeps it for the run only then.
+   */
+  addReadHostYes(threadId: string, host: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO thread_read_host_yes (thread_id, host) VALUES (?, ?)').run(threadId, host);
+  }
+
+  /** The hosts recorded for this thread by {@link addReadHostYes}. */
+  readHostYes(threadId: string): Set<string> {
+    const rows = this.db.prepare('SELECT host FROM thread_read_host_yes WHERE thread_id = ?').all(threadId) as Array<{ host: string }>;
+    return new Set(rows.map((r) => r.host));
+  }
+
+  /**
    * Append display-only rows (B-full) for a failed turn. These are persisted
    * with display_only=1 so they render on reload but are never fed back into
    * the model's API context. `startSeq` must be the thread's total message

@@ -66,6 +66,18 @@
 		{:else if asksNone}
 			<dt class="sr-only">{t('workflow_library.stamp.asks')}</dt><dd data-testid="stamp-asks-none" class="col-span-2 {WRAP}">{t('workflow_library.stamp.asks_none')}</dd>
 		{/if}
+		{#if p.hosts.length > 0}
+			<!-- The sites its runs read from without asking once stamped, one per line, by the name a read is
+			     compared by; beside it the same name in Unicode letters when that reads differently, so a
+			     name that only looks like another is seen as what it is. Under them, when it was written
+			     after outside content had been read, a line that says so. -->
+			<dt class="sr-only">{t('workflow_library.stamp.hosts_title')}</dt>
+			<dd data-testid="stamp-hosts" class="col-span-2 {WRAP}">
+				<span>{t('workflow_library.stamp.hosts')}</span>
+				<ul class="mt-0.5 list-disc pl-4 space-y-0.5">{#each p.hosts as h (h.host)}<li data-testid="stamp-host"><bdi class="font-mono">{visible(h.host)}</bdi>{#if h.unicode !== null}<span class="text-text-subtle">{` · ${t('workflow_library.stamp.host_unicode')} `}</span><bdi class="font-mono" data-testid="stamp-host-unicode">{visible(h.unicode)}</bdi>{/if}</li>{/each}</ul>
+				{#if p.hosts.some((h) => h.afterTaint)}<p class="mt-0.5 text-warning" data-testid="stamp-hosts-after-taint">{t('workflow_library.stamp.hosts_after_taint')}</p>{/if}
+			</dd>
+		{/if}
 		{#if p.onFailure}
 			{@const key = onFailureKey(p.onFailure)}
 			<dt class="text-text-subtle">{t('workflow_library.stamp.on_failure')}</dt><dd data-testid="stamp-on-failure" class={key === null ? `font-mono ${WRAP}` : WRAP}>{key === null ? visible(p.onFailure) : t(key)}</dd>

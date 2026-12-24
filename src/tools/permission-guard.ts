@@ -22,7 +22,7 @@ import { onBoxBlock, promptSegments, promptValue, pv, singleLine } from '../core
 import { dialogToolHead, dialogToolWord } from './tool-words.js';
 import { GUARD_TEXT, QUOTE_MARKS, actionWords, endsSentence, escapeQuoted, ruleLabel, type DialogLanguage } from './dialog-text.js';
 import { BUILTIN_TOOL_NAMES } from '../core/builtin-tool-names.js';
-import { brandOf, followsReviewedRules, inheritBrand, issueCatalogReadBrand, type ContractBrand } from './contract-proof.js';
+import { brandOf, followsReviewedRules, inheritBrand, isHumanAccepted, issueCatalogReadBrand, type ContractBrand } from './contract-proof.js';
 
 // lynox-internal secret files. Specific names, NOT the whole `~/.lynox/` dir — the agent may
 // still read the entries that are not marked secret, `apis/` among them. Prefix is fuzzy
@@ -705,9 +705,13 @@ function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel
   // Critical ops ([BLOCKED]) are never auto-approved — they carry the "[BLOCKED"
   // marker and fall straight through to the audit publish below.
   if (!warning.includes('[BLOCKED')) {
-    // Capability-contract grant (Slice B): a confirmed contract lifts a
-    // warn-level autonomous denial for an explicitly declared (tool, method,
-    // host, path) tuple — and only that tuple. The grant requires host AND path
+    // Capability-contract grant (Slice B): a contract lifts a warn-level autonomous
+    // denial for an explicitly declared (tool, method, host, path) tuple — and only
+    // that tuple; for a write method only a contract a person accepted, which the
+    // engine's own proof shows (`contract-proof.ts`). The method asked about is the
+    // one sent: a write that rides on a GET as an override is refused by
+    // http_request's own gate, which asks about every write the request names.
+    // The grant requires host AND path
     // AND method to all match, so a re-target param that resolved into a
     // different host/path/method is NOT granted → the warning stands → denied
     // (the S1 fix the host-only assertHostPolicy misses). Never reached for a
@@ -810,9 +814,16 @@ function _matchesAnyGlob(value: string, patterns: string[] | undefined): boolean
  * Any other tool is never granted (so e.g. a spawn_agent injection warning or a
  * non-workspace write can't be laundered through a contract).
  *
+ * A write is granted only on a contract the engine itself marked as accepted by a person: an
+ * accepted workflow's or an approved bulk run's (`isHumanAccepted`). The `origin` field of a
+ * contract never grants one, and a contract that arrives without that mark (stored, imported,
+ * handed in through `AgentConfig`, or a copy) grants reads at most. "Write" is the `method`
+ * passed in: a caller that sends a GET naming another method must ask about that method too,
+ * as http_request's consent gate does.
+ *
  * Exported because the `http_request` tool has a SECOND, independent
  * first-use-consent gate (`http.ts`) that the `isDangerous` grant alone doesn't
- * satisfy — a contract that grants a write IS the pre-declared consent, so that
+ * satisfy — an accepted contract that grants a write IS the pre-declared consent, so that
  * gate (and its redirect re-validation) calls this to recognise the grant.
  */
 export function contractGrants(toolName: string, input: unknown, contract: CapabilityContract): boolean {
@@ -838,6 +849,10 @@ export function contractGrants(toolName: string, input: unknown, contract: Capab
   }
   if (!(contract.httpMethods ?? []).some(m => m.toUpperCase() === method)) return false;
   if (typeof obj.url !== 'string') return false;
+  // A write rests on a person's acceptance, and only the engine's own proof says there was one: a
+  // workflow grant whose stamp it checked, or an approved bulk run. What the contract's `origin`
+  // says is plain data and grants no write, and neither does the contract of a run's reads.
+  if (!isReadMethod(method) && !isHumanAccepted(contract)) return false;
   // No other contract grants a write to a GraphQL endpoint: there a read and every mutation the
   // token can run are the same POST to the same path, and nothing here reads the document. Read
   // from the URL alone, so it holds for the callers that never pass a body.

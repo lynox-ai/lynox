@@ -1,6 +1,6 @@
 import { getApiBase } from '../config.svelte.js';
 import { targetKey, type LinkPolicy, type UncheckedWords } from '../utils/allowed-targets.js';
-import { tf } from '../i18n.svelte.js';
+import { tf, tfIn, type Locale } from '../i18n.svelte.js';
 
 /** The policy for text with no conversation of its own to know targets from: every target is text. */
 export const NO_KNOWN_TARGETS: LinkPolicy = { links: 'checked', allowed: new Set() };
@@ -14,6 +14,15 @@ export const UNCHECKED_WORDS: UncheckedWords = {
 	bare: (address) => tf('markdown.link_unchecked_bare', { address }),
 	image: (address) => tf('markdown.image_unchecked', { address }),
 };
+
+/** The same words in a given language: an engine confirmation's text reads in the language it is worded in. */
+export function uncheckedWordsIn(locale: Locale): UncheckedWords {
+	return {
+		link: (text, address) => tfIn(locale, 'markdown.link_unchecked', { text, address }),
+		bare: (address) => tfIn(locale, 'markdown.link_unchecked_bare', { address }),
+		image: (address) => tfIn(locale, 'markdown.image_unchecked', { address }),
+	};
+}
 
 /** The exact targets of a served `allowedTargets` list; anything else in it is dropped. */
 export function targetSet(list: unknown): ReadonlySet<string> {
