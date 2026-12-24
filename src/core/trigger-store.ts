@@ -320,10 +320,13 @@ function parseConfirmedHosts(raw: string | null): string[] | null {
  * line after the first, joined as recorded: it alone is read as those lines, so a repeat compares
  * line by line, and read back joined it is the same text.
  */
-function memberNotesOf(raw: string | null): { last_run_member_notes?: string[] } {
+function memberNotesOf(raw: string | null): { last_run_member_notes?: string[]; last_run_withheld?: true } {
   if (raw === null) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
+    // The mark (`{"withheld": true}`, MEMBER_LINES_WITHHELD) is no line: it only says the result may
+    // hold some, so no repeat and no owner's reading counts it as one.
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && (parsed as { withheld?: unknown }).withheld === true) return { last_run_withheld: true };
     const migrated = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { migrated?: unknown }).migrated : undefined;
     const lines = typeof migrated === 'string' ? migrated.split('\n• ')
       : Array.isArray(parsed) ? parsed.filter((l): l is string => typeof l === 'string') : [];

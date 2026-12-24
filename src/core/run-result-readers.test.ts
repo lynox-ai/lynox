@@ -10,12 +10,13 @@ import { taskListTool, taskUpdateTool } from '../tools/builtin/task.js';
 import type { IAgent } from '../types/index.js';
 import { createToolContext } from './tool-context.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
-import { lastRunResultFor, memberNotesRepeat } from './member-connection-notes.js';
+import { MEMBER_LINES_WITHHELD, lastRunResultFor, memberNotesRepeat } from './member-connection-notes.js';
 import { WORKER_NOTICES, type MemberEnd } from './worker-notices.js';
 import { noticeLanguage } from './notice-language.js';
 import { loadConfig } from './config.js';
 import { triggerForRoute, rowForRoute } from '../server/http-api.js';
 import { triggerDbRowToRecord } from './trigger-store.js';
+import { clearStoreHostRemains } from './store-host-remains.js';
 import { testAuditLog } from '../../tests/helpers/audit-log.js';
 
 /**
@@ -80,7 +81,7 @@ describe("a run's end with member lines, by reader", () => {
     expect(stored('a')).toEqual({ last_run_result: 'All done.', last_run_member_notes: null });
   });
 
-  it('the migration splits only a halted result with its lines: the owner reads it as before, a mandate the sentence; other ends stay as before', () => {
+  it('the migrations split only a halted result with its lines and mark every other end that may hold some: the owner reads each as before, a mandate the sentence', () => {
     // A database from before: the column and its version taken back out, and those after it, a result with its lines under it.
     const path = join(dir, 'old.db');
     new EngineDb(path, '').close();
@@ -107,20 +108,22 @@ describe("a run's end with member lines, by reader", () => {
     const migrated = new EngineDb(path, '');
     const rows = migrated.getDb().prepare('SELECT id, last_run_result, last_run_member_notes FROM triggers ORDER BY id').all();
     migrated.close();
+    // v110's mark on a result v80 left as it was (`MEMBER_LINES_WITHHELD`).
+    const mark = MEMBER_LINES_WITHHELD;
     expect(rows).toEqual([
-      // A bulk run's trigger keeps its result as it is.
-      { id: 'bulk-r1', last_run_result: bulkHalt, last_run_member_notes: null },
-      // Only a halted result is split: a failed one keeps its list, member lines too, as before.
-      { id: 'failed', last_run_result: failedWithList, last_run_member_notes: null },
+      // A bulk run's trigger keeps its result as it is, marked.
+      { id: 'bulk-r1', last_run_result: bulkHalt, last_run_member_notes: mark },
+      // Only a halted result is split: a failed one keeps its list, member lines too, marked.
+      { id: 'failed', last_run_result: failedWithList, last_run_member_notes: mark },
       { id: 'headless', last_run_result: '', last_run_member_notes: JSON.stringify({ migrated: LINE }) },
       // A success never carries lines: its own list stays where it is.
       { id: 'listed', last_run_result: listed, last_run_member_notes: null },
       { id: 'none', last_run_result: null, last_run_member_notes: null },
       { id: 'old', last_run_result: REPLY, last_run_member_notes: JSON.stringify({ migrated: `${LINE}\n• Another line.` }) },
       { id: 'plain', last_run_result: 'All done.', last_run_member_notes: null },
-      // No status says halted: left as it is.
-      { id: 'unstated', last_run_result: `${REPLY}\n• ${LINE}`, last_run_member_notes: null },
-      { id: 'workflow', last_run_result: grantNote, last_run_member_notes: null },
+      // No status says halted: left as it is, marked.
+      { id: 'unstated', last_run_result: `${REPLY}\n• ${LINE}`, last_run_member_notes: mark },
+      { id: 'workflow', last_run_result: grantNote, last_run_member_notes: mark },
     ]);
     // Read back as the routes read it: the owner the text as it was stored, a mandate the sentence.
     const reopened = new EngineDb(path, '');
@@ -143,13 +146,17 @@ describe("a run's end with member lines, by reader", () => {
       expect(read('listed')['last_run_result']).toBe(listed);
       for (const id of ['old', 'headless']) expect(readAsMandate(id)['last_run_result']).toBe(forMandatesHere());
       expect(readAsMandate('listed')['last_run_result']).toBe(listed);
-      // Left as before the upgrade, member lines too, until the trigger's next run end: an end other
-      // than a halt, and a result with no status.
-      expect(readAsMandate('failed')['last_run_result']).toBe(failedWithList);
-      expect(readAsMandate('unstated')['last_run_result']).toBe(`${REPLY}\n• ${LINE}`);
-      // A failed workflow's grant note reaches the mandate as it did before the upgrade.
-      expect(readAsMandate('workflow')['last_run_result']).toBe(grantNote);
-      expect(readAsMandate('bulk-r1')['last_run_result']).toBe(bulkHalt);
+      // Marked, not split: the owner reads each as stored, a mandate the sentence, until the
+      // trigger's next run end. A failed workflow's grant note is the price: the mandate reads the
+      // sentence for it too.
+      for (const id of ['unstated', 'workflow', 'bulk-r1']) {
+        const stored = rows.find((r) => (r as { id: string }).id === id) as { last_run_result: string };
+        expect(read(id)['last_run_result']).toBe(stored.last_run_result);
+      }
+      expect(readAsMandate('failed')['last_run_result']).toBe(forMandatesHere('failed'));
+      expect(readAsMandate('unstated')['last_run_result']).toBe(forMandatesHere('ended'));
+      expect(readAsMandate('workflow')['last_run_result']).toBe(forMandatesHere('failed'));
+      expect(readAsMandate('bulk-r1')['last_run_result']).toBe(forMandatesHere('ended'));
     } finally { reopened.close(); }
   });
 
@@ -236,5 +243,119 @@ describe("a run's end with member lines, by reader", () => {
     expect(completed).not.toContain('shop-jo');
     const byOwner = await taskUpdateTool.handler({ task_id: 'a', title: 'Renamed again' }, agent(OWNER_PRINCIPAL));
     expect(byOwner).toContain(`• ${LINE}`);
+  });
+  it('v110 marks, by end, only a result v80 left that may hold lines; the owner reads it as stored, a mandate the sentence; a second start changes nothing', () => {
+    // A v109 database: the current schema with v110's version taken back out, results as a run end
+    // stored them before the lines had their own column.
+    const path = join(dir, 'v109.db');
+    new EngineDb(path, '').close();
+    const raw = new Database(path);
+    raw.exec('DELETE FROM schema_version WHERE version >= 110;');
+    const withLines = `${REPLY}\n• ${LINE}`;
+    const insert = raw.prepare('INSERT INTO triggers (id, title, source, effect, last_run_result, last_run_status, last_run_member_notes) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    for (const status of ['failed', 'timeout', 'stopped', 'interrupted']) insert.run(status, status, 'cron', 'run_agent', withLines, status, null);
+    insert.run('unstated', 'unstated', 'cron', 'run_agent', withLines, null, null);
+    insert.run('bulk-halted', 'bulk', 'bulk', 'bulk_apply', withLines, 'halted', null);
+    // Left alone: a success (lines turned it into a halt), a result without the separator, an empty
+    // or absent result, and a row whose column v80 or a run end wrote.
+    insert.run('success', 'success', 'cron', 'run_agent', 'Done:\n• first\n• second', 'success', null);
+    insert.run('plain-failed', 'plain', 'cron', 'run_agent', 'It failed.', 'failed', null);
+    insert.run('empty', 'empty', 'cron', 'run_agent', '', 'failed', null);
+    insert.run('none', 'none', 'cron', 'run_agent', null, 'failed', null);
+    insert.run('split', 'split', 'cron', 'run_agent', REPLY, 'halted', JSON.stringify([LINE]));
+    raw.close();
+    const columns = (): Array<{ id: string; last_run_result: string | null; last_run_member_notes: string | null }> => {
+      const e = new EngineDb(path, '');
+      try {
+        return e.getDb().prepare('SELECT id, last_run_result, last_run_member_notes FROM triggers ORDER BY id').all() as Array<{ id: string; last_run_result: string | null; last_run_member_notes: string | null }>;
+      } finally { e.close(); }
+    };
+    const first = columns();
+    const marked = first.filter((r) => r.last_run_member_notes === MEMBER_LINES_WITHHELD).map((r) => r.id);
+    expect(marked).toEqual(['bulk-halted', 'failed', 'interrupted', 'stopped', 'timeout', 'unstated']);
+    // Every result stays byte for byte as it was stored; only the column moves.
+    expect(first.find((r) => r.id === 'failed')?.last_run_result).toBe(withLines);
+    expect(first.find((r) => r.id === 'split')?.last_run_member_notes).toBe(JSON.stringify([LINE]));
+    for (const id of ['success', 'plain-failed', 'empty', 'none']) expect(first.find((r) => r.id === id)?.last_run_member_notes).toBeNull();
+    // One per end, counted as the migration left them.
+    const e = new EngineDb(path, '');
+    try {
+      const perEnd = e.getDb().prepare('SELECT COALESCE(last_run_status, \'-\') AS s, COUNT(*) AS n FROM triggers WHERE last_run_member_notes = ? GROUP BY s ORDER BY s').all(MEMBER_LINES_WITHHELD);
+      expect(perEnd).toEqual([
+        { s: '-', n: 1 }, { s: 'failed', n: 1 }, { s: 'halted', n: 1 }, { s: 'interrupted', n: 1 }, { s: 'stopped', n: 1 }, { s: 'timeout', n: 1 },
+      ]);
+      const record = (id: string): ReturnType<typeof triggerDbRowToRecord> => triggerDbRowToRecord(e.getDb().prepare('SELECT * FROM triggers WHERE id = ?').get(id) as Parameters<typeof triggerDbRowToRecord>[0]);
+      for (const [id, end] of [['failed', 'failed'], ['timeout', 'timeout'], ['stopped', 'stopped'], ['interrupted', 'interrupted'], ['unstated', 'ended'], ['bulk-halted', 'ended']] as const) {
+        expect((triggerForRoute(record(id), OWNER_PRINCIPAL) as Record<string, unknown>)['last_run_result']).toBe(withLines);
+        const mandate = triggerForRoute(record(id), MANDATE) as Record<string, unknown>;
+        expect(mandate['last_run_result']).toBe(forMandatesHere(end));
+        expect(JSON.stringify(mandate)).not.toContain('jo@kanzlei.example');
+      }
+      // A result left alone reads as it is, for a mandate too.
+      expect((triggerForRoute(record('plain-failed'), MANDATE) as Record<string, unknown>)['last_run_result']).toBe('It failed.');
+      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(110);
+    } finally { e.close(); }
+    // A second start finds the version and changes nothing.
+    expect(columns()).toEqual(first);
+  });
+
+  it('the mark is no line: the owner reads the result as stored with nothing added, a mandate the sentence, and no reader gets the mark itself', async () => {
+    seed('a');
+    const withLines = `${REPLY}\n• ${LINE}`;
+    tm.recordTaskRun('a', withLines, 'failed');
+    engine.getDb().prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(MEMBER_LINES_WITHHELD, 'a');
+    const row = history.getTrigger('a')!;
+    expect(row.last_run_member_notes).toBeUndefined();
+    expect(row.last_run_withheld).toBe(true);
+    // No repeat: the mark holds no line to compare.
+    expect(memberNotesRepeat({ ...row, last_run_status: 'halted' }, [LINE])).toBe(false);
+    const owner = triggerForRoute(row, OWNER_PRINCIPAL) as Record<string, unknown>;
+    expect(owner['last_run_result']).toBe(withLines);
+    expect(owner).not.toHaveProperty('last_run_withheld');
+    expect(owner).not.toHaveProperty('last_run_member_notes');
+    expect(JSON.stringify(owner)).not.toContain('withheld');
+    const mandate = triggerForRoute(row, MANDATE) as Record<string, unknown>;
+    expect(mandate['last_run_result']).toBe(forMandatesHere('failed'));
+    expect(mandate).not.toHaveProperty('last_run_withheld');
+    expect(JSON.stringify(mandate)).not.toContain('jo@kanzlei.example');
+    expect((rowForRoute(row, MANDATE) as Record<string, unknown>)['last_run_result']).toBe(forMandatesHere('failed'));
+    expect((rowForRoute(row, OWNER_PRINCIPAL) as Record<string, unknown>)['last_run_result']).toBe(withLines);
+    const listedByOwner = await taskListTool.handler({}, agent(OWNER_PRINCIPAL));
+    expect(listedByOwner).toContain(REPLY);
+    expect(listedByOwner).not.toContain('withheld');
+    const listedByMandate = await taskListTool.handler({}, agent(MANDATE));
+    expect(listedByMandate).toContain(forMandatesTool('failed'));
+    expect(listedByMandate).not.toContain('jo@kanzlei.example');
+    expect(listedByMandate).not.toContain('shop-jo');
+    expect(lastRunResultFor({ last_run_result: REPLY, last_run_withheld: true }, true, 'S')).toBe(REPLY);
+    expect(lastRunResultFor({ last_run_result: REPLY, last_run_withheld: true }, false, 'S')).toBe('S');
+  });
+
+  it('the next run end writes the column anew: the mark goes, and a mandate reads that run\'s result', () => {
+    seed('a');
+    tm.recordTaskRun('a', `${REPLY}\n• ${LINE}`, 'failed');
+    engine.getDb().prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(MEMBER_LINES_WITHHELD, 'a');
+    tm.recordTaskRun('a', 'All done.', 'success');
+    expect(stored('a')).toEqual({ last_run_result: 'All done.', last_run_member_notes: null });
+    expect((triggerForRoute(history.getTrigger('a')!, MANDATE) as Record<string, unknown>)['last_run_result']).toBe('All done.');
+  });
+
+  it('a store erasure that takes the lines leaves the mark where the result stays, so a mandate still reads the sentence; with the result gone, nothing is left', () => {
+    const host = 'acme.myshopify.com';
+    const named = `Connection not used: Shopify (https://${host}) was connected by jo@kanzlei.example with their own login.`;
+    seed('kept');
+    seed('gone');
+    tm.recordTaskRun('kept', REPLY, 'halted', { memberNotes: [named] });
+    tm.recordTaskRun('gone', `${REPLY} on ${host}`, 'halted', { memberNotes: [named] });
+    clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
+    expect(stored('kept')).toEqual({ last_run_result: REPLY, last_run_member_notes: MEMBER_LINES_WITHHELD });
+    expect(stored('gone')).toEqual({ last_run_result: null, last_run_member_notes: null });
+    expect(MEMBER_LINES_WITHHELD).not.toContain(host);
+    const kept = history.getTrigger('kept')!;
+    expect((triggerForRoute(kept, MANDATE) as Record<string, unknown>)['last_run_result']).toBe(forMandatesHere());
+    expect((triggerForRoute(kept, OWNER_PRINCIPAL) as Record<string, unknown>)['last_run_result']).toBe(REPLY);
+    // A second pass finds nothing: the mark names no host.
+    clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
+    expect(stored('kept')).toEqual({ last_run_result: REPLY, last_run_member_notes: MEMBER_LINES_WITHHELD });
   });
 });
