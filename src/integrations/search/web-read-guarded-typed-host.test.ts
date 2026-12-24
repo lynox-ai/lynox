@@ -256,6 +256,9 @@ describe('the yes for further reads of this host in this chat', () => {
     expect(ask.asked).toHaveLength(2);
     expect(ask.asked[1]!.options).toEqual(['allow', 'deny']);
     expect(ask.asked[1]!.consent).toBe('guard');
+    // It says why the yes does not hold, not that the host was not named.
+    expect(ask.asked[1]!.text).toContain('You allowed this host for this chat. That does not cover an address with a part after the');
+    expect(ask.asked[1]!.text).not.toContain('you haven\'t named');
     expect(tool.reads).toEqual(['https://docs.example.org/guide']);
     // A path of the same host without a query still passes.
     await read(agent, 'https://docs.example.org/other/page');
@@ -307,6 +310,8 @@ describe('the yes for further reads of this host in this chat', () => {
     expect(ask.asked).toHaveLength(1);
     expect(ask.asked[0]!.options).toEqual(['allow', 'deny']);
     expect(ask.asked[0]!.consent).toBe('guard');
+    // No yes was given for this host: the question does not claim one.
+    expect(ask.asked[0]!.text).not.toContain('You allowed');
     // The button's key is no answer to that question: nothing is sent, nothing recorded.
     expect(req.sent).toEqual([]);
     expect(yesRows(history)).toEqual([]);

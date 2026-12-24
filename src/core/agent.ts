@@ -6033,10 +6033,14 @@ export class Agent implements IAgent {
     const hostYesThread = guardedRead && yesRead && !lookupFailed
       && foreign.every((v) => v.target.kind === 'host') ? this._readHostYesThread() : undefined;
     const kind = hostYesThread !== undefined ? 'guard-read' as const : 'guard' as const;
+    // A plain read whose every host the owner allowed for this chat, asked about only because its
+    // query is not one they wrote (`_yesCoversAddress`): the question says why that yes does not hold.
+    const yesNotForQuery = guardedRead && kind === 'guard' && plainRead && !lookupFailed
+      && foreign.length > 0 && foreign.every((v) => v.target.kind === 'host' && this._readHostAllowed(v.target.value));
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
       : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input), readShown)
         : data !== null ? originDataAsk(shown, data, readShown, lang, watchEveryMinutes(tc.name, tc.input))
-          : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read' } : undefined, readShown);
+          : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read', yesNotForQuery } : undefined, readShown);
     const answer = await this.promptUser(question, consentOptions(kind), consentMeta(kind, { blocked: true }));
     if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
     // Only the guard's own keys allow; every other answer refuses (`decideConsent`).

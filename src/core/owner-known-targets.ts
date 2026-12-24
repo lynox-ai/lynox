@@ -142,15 +142,20 @@ function namedIn(texts: readonly string[], target: SendTarget): boolean {
   return false;
 }
 
+/** Punctuation that may close a sentence or a bracket right after an address. */
+const CLOSING = /[)\]>"'.,;:!?»“”]/u;
+
 /**
- * Whether `text` holds `address` as a whole: the character after it ends the address (the text's
- * end, white space, or punctuation that closes a sentence or a bracket), so a cut-off start of a
- * longer address the owner wrote does not count.
+ * Whether `text` holds `address` as a whole: after it come only the text's end or white space,
+ * possibly behind a run of punctuation that closes a sentence or a bracket. A cut-off start of a
+ * longer address the owner wrote does not count, also where the cut falls before a comma or colon
+ * inside it (`?ids=1,2` is not `?ids=1`).
  */
 function writtenOut(text: string, address: string): boolean {
   for (let at = text.indexOf(address); at !== -1; at = text.indexOf(address, at + 1)) {
-    const next = text[at + address.length];
-    if (next === undefined || /[\s)\]>"'.,;:!?»“”]/u.test(next)) return true;
+    let end = at + address.length;
+    while (end < text.length && CLOSING.test(text[end]!)) end += 1;
+    if (end === text.length || /\s/u.test(text[end]!)) return true;
   }
   return false;
 }

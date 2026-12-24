@@ -113,6 +113,12 @@ describe('an address the owner wrote out in full', () => {
     expect(r.typedAddress('https://docs.example/list?page=3')).toBe(false);
     // A cut-off start of what was written is not what was written.
     expect(r.typedAddress('https://docs.example/list?page=')).toBe(false);
+    // Nor where the cut falls before punctuation inside the address.
+    const ids = OwnerKnownTargets.of({ ownerTexts: () => ['lies https://shop.example/a?ids=1,2,3 und https://shop.example/b?t=10:30.'] });
+    expect(ids.typedAddress('https://shop.example/a?ids=1')).toBe(false);
+    expect(ids.typedAddress('https://shop.example/b?t=10')).toBe(false);
+    expect(ids.typedAddress('https://shop.example/a?ids=1,2,3')).toBe(true);
+    expect(ids.typedAddress('https://shop.example/b?t=10:30')).toBe(true);
     expect(OwnerKnownTargets.of({ ownerTexts: () => ['(siehe https://docs.example/a?x=1).'] }).typedAddress('https://docs.example/a?x=1')).toBe(true);
     expect(r.typedAddress('')).toBe(false);
     expect(r.withInstruction('report https://api.example/v1?since=7').typedAddress('https://api.example/v1?since=7')).toBe(true);
