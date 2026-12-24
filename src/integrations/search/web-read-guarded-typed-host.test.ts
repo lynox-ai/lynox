@@ -414,6 +414,20 @@ describe('the yes for further reads of this host in this chat', () => {
     expect(JSON.stringify(denied)).not.toContain('allowed this host for this chat');
   });
 
+  it('does not give a watch with a query on a host allowed for this chat the query as the reason', async () => {
+    const history = openHistory();
+    const ask = asker('allow-host', 'deny');
+    const task = taskCreate();
+    const agent = agentOf([webResearch(), task], { promptUser: ask.fn, history });
+    await read(agent, 'https://docs.example.org/guide');
+    const denied = await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'w3', name: 'task_create', input: { title: 'Watch', watch_url: 'https://docs.example.org/changes?u=jane' } });
+    expect(ask.asked).toHaveLength(2);
+    expect(task.created).toEqual([]);
+    // A watch is never covered by the yes, query or not: the reason is not the query.
+    expect(ask.asked[1]!.text).not.toContain('You allowed');
+    expect(JSON.stringify(denied)).not.toContain('allowed this host for this chat');
+  });
+
   it('is not offered by an agent built without the record, as a sub-agent is', async () => {
     const ask = asker('allow-host');
     const tool = webResearch();
