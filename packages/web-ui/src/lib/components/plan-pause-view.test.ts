@@ -72,7 +72,8 @@ describe('a paused plan in the Triggers view', () => {
     // `pausedOpen`: paused and not completed (641c-2; a completed plan keeps its pause, nothing is due).
     expect(VIEW).toMatch(/\{#if pausedOpen\(trigger\)\}[\s\S]{0,300}?triggers\.paused_takeover/);
     expect(VIEW).toContain("return trigger.paused === true && trigger.status !== 'completed';");
-    expect(VIEW).toMatch(/\{#if trigger\.next_run_at[^}]*trigger\.paused !== true\}/);
+    expect(VIEW).toMatch(/\{#if showsNextRun\(trigger\)\}/);
+    expect(VIEW).toMatch(/function showsNextRun\(trigger: Trigger\)[^\n]*\n\t\treturn !!trigger\.next_run_at[^\n]*trigger\.paused !== true;\n/);
     expect(I18N).toMatch(/'triggers\.paused_takeover': \{ de: 'Pausiert · Übernahme nötig', en: 'Paused · needs takeover' \}/);
   });
 });
