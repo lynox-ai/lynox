@@ -140,6 +140,10 @@ export interface RunTaint {
    *  holds on the copy it runs, and only for the owner. Never taken from a calling agent, whose
    *  hosts were stamped onto other words ({@link newRunTaint} leaves it out). */
   confirmedReadHosts?: ReadonlySet<string> | undefined;
+  /** Set for a run for the owner whose only cause is a saved workflow without a recorded origin
+   *  (`seedFromAuthor`): a write its clean-only grant then withholds says that is why, while the run
+   *  has read nothing itself. Never taken from a calling agent. */
+  unrecordedOrigin?: true | undefined;
 }
 
 /** A live step agent the run can arm mid-flight — the one capability the
@@ -192,8 +196,10 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
   sendOrigin?: import('../core/origin-notices.js').SendOrigin;
   onOriginRefused?: (refusal: import('../core/origin-notices.js').OriginRefusal) => void;
   confirmedReadHosts?: ReadonlySet<string>;
+  originUnrecorded?: () => boolean;
 } {
   const name = parentPrompt?.workflowName;
+  const taint = runTaint;
   return {
     ...(runTaint?.ownerKnown !== undefined ? { ownerKnown: runTaint.ownerKnown } : {}),
     ...(runTaint?.searchResults !== undefined ? { searchResultAddresses: runTaint.searchResults } : {}),
@@ -204,6 +210,8 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
     ...(runTaint?.runLanguage !== undefined ? { runLanguage: runTaint.runLanguage } : {}),
     ...(runTaint?.onOriginRefused !== undefined ? { onOriginRefused: runTaint.onOriginRefused } : {}),
     ...(runTaint?.confirmedReadHosts !== undefined ? { confirmedReadHosts: runTaint.confirmedReadHosts } : {}),
+    // Read when a write is withheld: a page any step read since the run started is a cause of its own.
+    ...(taint?.unrecordedOrigin === true ? { originUnrecorded: () => taint.earned === 'none' } : {}),
     ...(name !== undefined && name !== '' ? { sendOrigin: { kind: 'workflowRun' as const, name } } : {}),
   };
 }

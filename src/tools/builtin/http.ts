@@ -4128,7 +4128,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         if (!agent.promptUser) {
           blockedVerbatim(
             `Blocked: outbound ${refusedAs} to ${service()} requires user consent but no interactive prompt is available (autonomous/background mode).${effectHeld}` +
-            `\n${ungrantedWriteNote(writeForShortNote(sentMethod, gatedMethod, shownNamed, unreadBody), input.url, governing?.withheld === 'untrusted', refusedReviewedHeaders(input, contract), hostHoldsSecret(), mask)}`,
+            `\n${ungrantedWriteNote(writeForShortNote(sentMethod, gatedMethod, shownNamed, unreadBody), input.url, governing?.withheld === 'untrusted' ? (governing.unrecordedOrigin === true ? 'unrecorded' : true) : false, refusedReviewedHeaders(input, contract), hostHoldsSecret(), mask)}`,
           );
         }
         const promptUser = agent.promptUser;

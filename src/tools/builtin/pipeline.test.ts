@@ -3305,6 +3305,15 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
       expect(told.map((r) => r.reason)).toEqual([undefined, undefined]);
     });
 
+    it('is given to a refused send to a target, without the stamp form, and not once the run has read itself', () => {
+      const { taint, told } = seeded();
+      const send: OriginRefusal = { targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' } };
+      taint.onOriginRefused!(send);
+      taint.earned = 'marker';
+      taint.onOriginRefused!(send);
+      expect(told.map((r) => r.reason)).toEqual(['originUnrecorded', undefined]);
+    });
+
     it('is not given without the host list, as for a run not for the owner', () => {
       const told: OriginRefusal[] = [];
       const taint: RunTaint = { seeded: 'none', earned: 'none', onOriginRefused: (r) => { told.push(r); } };

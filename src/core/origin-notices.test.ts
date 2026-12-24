@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { originCarriedAsk, originCarriedDenied, originDataAsk, originCarriedMandate, originCarriedUnattended, originTokenUrlRefused,
-  heldTargets, originAsk, originAskOnce, originCardMail, originDenied, originLookupFailedMandate, originLookupFailedUnattended, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originRunNotice, originTokenUrlAsk, originUnreadable,
+  heldTargets, originAsk, originAskOnce, originCardMail, originDenied, originLookupFailedMandate, originLookupFailedUnattended, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originRunNotice, originTokenUrlAsk, takesUnrecordedSendReason, originUnreadable,
   isPlainTarget, recipientNoun, targetList, TOOLS_WITH_WORDS, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import { flattenPrompt, promptSegments } from './prompt-value.js';
@@ -74,6 +74,19 @@ describe('the run result a trigger\'s owner reads', () => {
     expect(originRunNotice('Bericht', oldTrigger, 'de')).not.toContain('Seiten prüfen');
     expect(originRunNotice('Bericht', oldTrigger, 'en')).toContain('Confirm recipients');
     expect(originRunNotice('Bericht', oldTrigger, 'en')).not.toContain('Review sites');
+    // A send names no stamp: the stamp lists only sites a run reads from.
+    const send = { targets: one('api.example.ch'), noun: 'host', origin: { kind: 'readContent' }, reason: 'originUnrecorded' } as const;
+    expect(originRunNotice('Bericht', send, 'de')).toBe(
+      'Der Trigger "Bericht" hat nicht an "api.example.ch" gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt diese Adresse als nicht von dir genannt. Ein Lauf ohne dich kann nicht nachfragen. Soll es trotzdem hinaus, bitte lynox im Chat darum, dann fragt lynox dich.');
+    expect(originRunNotice('Bericht', send, 'en')).toBe(
+      'The trigger "Bericht" did not send to "api.example.ch": where its workflow comes from is not recorded, because it was saved before an update, so this address counts as not named by you. A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.');
+    const mails = { targets: { values: ['a@example.ch', 'b@example.ch'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' }, reason: 'originUnrecorded' } as const;
+    expect(originRunNotice('Bericht', mails, 'de')).toContain('Darum gelten diese Empfänger als nicht von dir genannt.');
+    expect(originRunNotice('Bericht', mails, 'en')).toContain('so these recipients count as not named by you.');
+    expect(takesUnrecordedSendReason(send)).toBe(true);
+    expect(takesUnrecordedSendReason(two)).toBe(false);
+    expect(takesUnrecordedSendReason({ ...send, noun: 'tokenUrl' })).toBe(false);
+    expect(takesUnrecordedSendReason({ ...send, targets: { values: [], unreadable: true } })).toBe(false);
     // The button the notice names is the one the workflow library shows, in both languages.
     const i18n = readFileSync(join(process.cwd(), 'packages/web-ui/src/lib/i18n.svelte.ts'), 'utf8');
     expect(i18n).toContain("'workflow_library.sites_review': { de: 'Seiten prüfen', en: 'Review sites' }");

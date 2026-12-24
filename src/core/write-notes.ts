@@ -163,12 +163,31 @@ export function writeFollowedAsReadNote(sent: string, hopUrl: string, carried?: 
     `where it was followed as a GET without the body: ${there} Check the target system for whether the write was carried out before sending it again.`;
 }
 
+/** Why a write a clean-only grant withheld was withheld, when the run counts as after external
+ *  content only because nothing records where its workflow came from (`GoverningContract`). */
+export const UNRECORDED_ORIGIN_MARK = 'because where its workflow comes from is not recorded';
+export const UNRECORDED_ORIGIN_WITHHELD = ` The run counts as having read external content ${UNRECORDED_ORIGIN_MARK}, and its grant does not cover writes after that.`;
+
+/** `UNRECORDED_GRANT_NOTE` in `lang`. The option it names is the grant dialog's own. */
+export function unrecordedGrantNotice(lang: 'de' | 'en'): string {
+  return lang === 'de'
+    ? 'Der Grant hat die Schreibvorgänge dieses Laufs nicht freigegeben: Woher der Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt der Lauf, als hätte er fremde Inhalte gelesen. Nimm den Grant neu an und wähle „Auch schreiben, nachdem der Lauf fremde Inhalte gelesen hat“. Das erlaubt die Schreibvorgänge dann auch in Läufen, die wirklich fremde Inhalte gelesen haben.'
+    : 'The grant did not cover this run\'s writes: where the workflow comes from is not recorded, because it was saved before an update. So the run counts as having read external content. Accept the grant again and choose “Also write after the run has read external content”. That then also allows the writes in runs that really have read external content.';
+}
+
+/** Why a run's writes went without its grant when only the workflow's unrecorded origin made the run
+ *  count as after external content (`PipelineResult.grantWithheldUnrecorded`), with the owner's way. The owner's
+ *  run report says it in the instance's language (`unrecordedGrantNotice`). */
+export const UNRECORDED_GRANT_NOTE = unrecordedGrantNotice('en');
+
 /**
  * Names a refused write by verb, host and path, so the next grant can take it in, and the
  * headers when a reviewed grant refused it for them (`refusedReviewedHeaders`).
+ * `afterUntrusted`: the grant was withheld because the run counts as after external content;
+ * `'unrecorded'` when only its workflow's unrecorded origin makes it count so.
  */
-export function ungrantedWriteNote(method: string, url: string, afterUntrusted: boolean, refusedHeaders?: readonly string[], hideHost = false, mask: (text: string) => string = (text) => text): string {
-  const why = afterUntrusted ? ' The run read external content before this call, and its grant does not cover writes after that.' : '';
+export function ungrantedWriteNote(method: string, url: string, afterUntrusted: boolean | 'unrecorded', refusedHeaders?: readonly string[], hideHost = false, mask: (text: string) => string = (text) => text): string {
+  const why = afterUntrusted === 'unrecorded' ? UNRECORDED_ORIGIN_WITHHELD : afterUntrusted ? ' The run read external content before this call, and its grant does not cover writes after that.' : '';
   const header = refusedHeaders === undefined ? '' : ` It sets ${headerListForNote(refusedHeaders)}, which a run under a reviewed grant may not set.`;
   const head = `${UNGRANTED_WRITE_PREFIX} ${method} `;
   const tail = `.${why}${header}`;
@@ -382,7 +401,7 @@ function urlWithin(url: string, budget: number): string {
  * that is not a method counts as a write there; it is named without its value, which is
  * whatever the request put there.
  */
-export function headlessRefusalNote(toolName: string, input: unknown, afterUntrusted: boolean, contract?: CapabilityContract): string {
+export function headlessRefusalNote(toolName: string, input: unknown, afterUntrusted: boolean | 'unrecorded', contract?: CapabilityContract): string {
   if (toolName !== 'http_request' || input === null || typeof input !== 'object') return '';
   const req = input as { url?: unknown; method?: unknown; headers?: unknown; body?: unknown };
   if (typeof req.url !== 'string') return '';

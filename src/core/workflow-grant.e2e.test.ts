@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -43,6 +43,8 @@ import { taskCreateTool } from '../tools/builtin/task.js';
 import { getPipeline, _resetPipelineStore, forgetPipeline, storePipeline, runSavedWorkflow } from '../tools/builtin/pipeline.js';
 import { _resetTenantInvariantForTests, runGuardedSavedWorkflow } from './saved-workflow-runner.js';
 import { acceptWorkflowGrant, prepareWorkflowGrant } from './workflow-grant.js';
+import { UNRECORDED_ORIGIN_WITHHELD, unrecordedGrantNotice } from './write-notes.js';
+import { noticeLanguage } from './notice-language.js';
 import type { IAgent, PlannedPipeline, ToolEntry, TriggerRecord } from '../types/index.js';
 import type { Engine } from './engine.js';
 
@@ -99,13 +101,14 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function saveWorkflow(id = 'wf-post', steps: PlannedPipeline['steps'] = [{ id: 's1', task: 'post the weekly report', tools: ['http_request'] }]): PlannedPipeline {
+  /** `takenIn` null: a save that records nothing of where the workflow came from. */
+  function saveWorkflow(id = 'wf-post', steps: PlannedPipeline['steps'] = [{ id: 's1', task: 'post the weekly report', tools: ['http_request'] }], takenIn: 'none' | null = 'none'): PlannedPipeline {
     history.insertPlannedPipeline({
       id, name: id, goal: 'post the weekly report', reasoning: 'r', estimatedCost: 0,
       createdAt: '2026-10-01T00:00:00.000Z', template: true,
       steps,
       ...{ mode: 'autonomous', parameters: [] },
-    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null, undefined, undefined, 'none');
+    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null, undefined, undefined, takenIn ?? undefined);
     forgetPipeline(id);
     return getPipeline(id, history)!;
   }
@@ -393,6 +396,65 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       readThenPost();
       await fire(trigger);
       expect(sent.map((s) => s.method)).toEqual(['GET', 'POST']);
+    });
+  });
+
+  describe('a workflow saved before its origin was recorded', () => {
+    const post = (): void => {
+      mockProcess.mockResolvedValueOnce(toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' })).mockResolvedValueOnce(endTurn('done'));
+    };
+
+    it('a grant for clean runs only withholds the write, and the run says why and names the way, not that it read external content', async () => {
+      const trigger = accept(saveWorkflow('wf-legacy', undefined, null), false);
+      // Accepted in the owner's browser session: the schedule records a clean origin, written out.
+      expect(tm.getTrigger(trigger.id)?.created_untrusted).toBe('none');
+      post();
+      await fire(trigger);
+      expect(posts()).toEqual([]);
+      const said = lastRun(trigger.id);
+      expect(said).toContain(UNRECORDED_ORIGIN_WITHHELD.trim());
+      expect(said).toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
+      expect(said).not.toMatch(/read external content before this call/);
+      // The refused send says why the run counts so, not that its target came from what it read.
+      expect(said).toContain(noticeLanguage(undefined) === 'de' ? 'Woher sein Workflow stammt, ist nicht vermerkt' : 'where its workflow comes from is not recorded');
+      expect(said).not.toContain('comes from content lynox read');
+    });
+
+    it('a grant that also covers writes after external content lets it through', async () => {
+      const trigger = accept(saveWorkflow('wf-legacy', undefined, null), true);
+      post();
+      await fire(trigger);
+      expect(posts().map((p) => p.url)).toEqual([TARGET]);
+    });
+
+    it('CONTROL: a workflow saved clean writes under a grant for clean runs only, with no such note', async () => {
+      const trigger = accept(saveWorkflow('wf-clean'), false);
+      post();
+      await fire(trigger);
+      expect(posts().map((p) => p.url)).toEqual([TARGET]);
+      expect(lastRun(trigger.id)).not.toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
+    });
+
+    it('a run that read external content itself keeps the note that says so', async () => {
+      const trigger = accept(saveWorkflow('wf-legacy', undefined, null), false);
+      mockProcess
+        .mockResolvedValueOnce(toolUse('memory_recall', {}, 'tu_recall'))
+        .mockResolvedValueOnce(toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' }, 'tu_post'))
+        .mockResolvedValueOnce(endTurn('done'));
+      await fire(trigger);
+      expect(posts()).toEqual([]);
+      expect(lastRun(trigger.id)).toMatch(/read external content before this call/);
+      expect(lastRun(trigger.id)).not.toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
+    });
+
+    it('the option the note names is the one the grant dialog shows, in each language', () => {
+      const i18n = readFileSync(join(process.cwd(), 'packages/web-ui/src/lib/i18n.svelte.ts'), 'utf8');
+      const label = /'workflow_library\.grant_after_untrusted': \{ de: '([^']+)', en: '([^']+)' \}/.exec(i18n);
+      expect(label).not.toBeNull();
+      expect(unrecordedGrantNotice('de')).toContain(`„${label![1]}“`);
+      expect(unrecordedGrantNotice('en')).toContain(`“${label![2]}”`);
+      expect(unrecordedGrantNotice('de')).toBe('Der Grant hat die Schreibvorgänge dieses Laufs nicht freigegeben: Woher der Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt der Lauf, als hätte er fremde Inhalte gelesen. Nimm den Grant neu an und wähle „Auch schreiben, nachdem der Lauf fremde Inhalte gelesen hat“. Das erlaubt die Schreibvorgänge dann auch in Läufen, die wirklich fremde Inhalte gelesen haben.');
+      expect(unrecordedGrantNotice('en')).toBe('The grant did not cover this run\'s writes: where the workflow comes from is not recorded, because it was saved before an update. So the run counts as having read external content. Accept the grant again and choose “Also write after the run has read external content”. That then also allows the writes in runs that really have read external content.');
     });
   });
 

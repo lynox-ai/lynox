@@ -23,8 +23,8 @@ import { CreatedDocuments } from '../../core/created-documents.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import type { UntrustedCause } from '../../core/untrusted-signals.js';
 import { heldTakenIn } from './taken-in.js';
-import { isRefusedRead } from '../../core/origin-notices.js';
-import { normalizeTier } from '../../types/index.js';
+import { isRefusedRead, takesUnrecordedSendReason } from '../../core/origin-notices.js';
+import { liftsAfterUntrusted, normalizeTier } from '../../types/index.js';
 import { modelCapability } from '../../types/models.js';
 import type { ToolContext } from '../../core/tool-context.js';
 import type { IMemory } from '../../types/memory.js';
@@ -35,7 +35,7 @@ import { isStepIdShape, runStepIds, shownStepId, stepIdIssue, stepRunNames } fro
 import { maskSecretPatterns } from '../../core/secret-store.js';
 import { chatIsContained, CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained } from '../../core/containment.js';
 import { chatThreadOf, noteWorkflowWordsRead, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
-import { UNGRANTED_WRITE_PREFIX, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+import { UNGRANTED_WRITE_PREFIX, UNRECORDED_GRANT_NOTE, UNRECORDED_ORIGIN_MARK, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 import { MEMBER_CONNECTION_PREFIX, collectingMemberNotes, runCollectingMemberNotes } from '../../core/member-connection-notes.js';
 import { namedTarget, newCorrelationId, type AuditLog, type AuditPhase } from '../../core/audit-log.js';
 import { isOwnerPrincipal, mandateIdOf, principalTag, type RequestPrincipal } from '../../core/request-principal.js';
@@ -786,6 +786,9 @@ export interface RunSavedWorkflowResult {
   errorReportedBy?: string | undefined;
   /** Why the run went ahead without the workflow's write grant, when it has one. */
   grantNote?: string | undefined;
+  /** `grantNote` is the one for writes withheld only for the workflow's unrecorded origin
+   *  (`UNRECORDED_GRANT_NOTE`): a reader that speaks the owner's language says it in that. */
+  grantWithheldUnrecorded?: true | undefined;
   /** Writes a top-level step was refused, or that may have landed before a refused
    *  redirect — one line each, as the refusal reported it (`collectWriteNotes`). For the
    *  owner's run report: a refused write leaves its step `completed`, so nothing else
@@ -974,21 +977,26 @@ export function headlessRunTaint(seed: UntrustedCause | undefined, params: Recor
  * the run's only cause and the run has read nothing outside itself yet, a page refused in the form
  * the stamp lets through (`OriginRefusal.plainHostRead`) and on hosts that list holds tells the
  * run's result so (`OriginRefusal.reason`), and the notice names the owner's way there. Any other
- * refusal keeps its own text: the stamp would not let it through. Call it after the run's
- * `onOriginRefused` is set: it is that hook it tells.
+ * refusal of a page keeps its own text: the stamp would not let it through. A refused send to targets
+ * gets the reason too (`takesUnrecordedSendReason`), without the stamp. A write a clean-only grant
+ * withholds says why too (`RunTaint.unrecordedOrigin`). Call it after the run's `onOriginRefused`
+ * is set: it is that hook it tells.
  */
 export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecordedHosts?: ReadonlySet<string>): void {
   if (takenIn === 'none') return;
   const onlyCause = taint.seeded === 'none';
   if (onlyCause) taint.seeded = takenIn;
   runGrantSet(taint)?.add(UNKNOWN_GRANT);
+  if (unrecordedHosts === undefined || !onlyCause) return;
+  taint.unrecordedOrigin = true;
   const told = taint.onOriginRefused;
-  if (unrecordedHosts === undefined || !onlyCause || told === undefined) return;
+  if (told === undefined) return;
   taint.onOriginRefused = (r) => {
     // Read when the refusal comes: a page the run read since then is a cause of its own.
-    const stampWay = taint.earned === 'none' && isRefusedRead(r) && r.reason === undefined && r.asksNoOne !== true
-      && r.plainHostRead === true && r.targets.values.every((h) => unrecordedHosts.has(h));
-    told(stampWay ? { ...r, reason: 'originUnrecorded' } : r);
+    const own = taint.earned === 'none' && r.reason === undefined && r.asksNoOne !== true;
+    const stampWay = own && isRefusedRead(r) && r.plainHostRead === true && r.targets.values.every((h) => unrecordedHosts.has(h));
+    // A send says why the run counts as after outside content, not that a target came from it.
+    told(stampWay || (own && takesUnrecordedSendReason(r)) ? { ...r, reason: 'originUnrecorded' } : r);
   };
 }
 
@@ -1247,6 +1255,13 @@ export async function runSavedWorkflow(
       .filter(o => o.error !== undefined && o.error !== '')
       .map(o => ({ stepId: o.stepId, error: o.error, costUsd: o.costUsd, ...(o.reportedFailure === true ? { reported: true as const } : {}) }));
     const errorReportedBy = reportedErrorStep(state);
+    // Writes the grant withheld only because nothing records where the workflow came from: the
+    // owner's way is to accept it again for writes after external content (`RunTaint.unrecordedOrigin`).
+    // Read off the write lines themselves: a step's own tool counts toward the run's taint once it
+    // ran, so the taint at the end no longer tells whether the run had read anything before it.
+    const withheldForUnrecorded = grant.contract !== undefined && !liftsAfterUntrusted(grant.contract)
+      && headlessTaint.unrecordedOrigin === true
+      && [...writeNotes].some((n) => n.startsWith(UNGRANTED_WRITE_PREFIX) && n.includes(UNRECORDED_ORIGIN_MARK));
     return {
       ok: true, runId: state.runId, status: state.status, costUsd, stepErrors, error: state.error,
       ...(errorReportedBy !== undefined ? { errorReportedBy } : {}),
@@ -1254,7 +1269,7 @@ export async function runSavedWorkflow(
       ...(state.replayRefused === true ? { replayRefused: true as const } : {}),
       // The runner's note when it had to drop the whole contract (an unrecorded run) says more than
       // the decision's, which may name only a withheld part; otherwise the decision's.
-      ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : {}),
+      ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : withheldForUnrecorded ? { grantNote: UNRECORDED_GRANT_NOTE, grantWithheldUnrecorded: true as const } : {}),
       ...(writeNotes.size > 0 ? { writeNotes: [...writeNotes] } : {}),
       ...(originRefusals.length > 0 ? { originRefusals } : {}),
     };

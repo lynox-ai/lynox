@@ -808,6 +808,8 @@ export class Agent implements IAgent {
   sendOrigin?: SendOrigin | undefined;
   /** See `IAgent.confirmedReadHosts`. Set per run by the session. */
   confirmedReadHosts?: ReadonlySet<string> | undefined;
+  /** See `AgentConfig.originUnrecorded`. Set per run by the session. */
+  private readonly _originUnrecorded: (() => boolean) | undefined;
   /** See `IAgent.noticeLanguage`. */
   noticeLanguage?: NoticeLanguage | undefined;
   /** See `IAgent.conversationLatch`. */
@@ -1308,6 +1310,9 @@ export class Agent implements IAgent {
   private _conversationSawUntrusted = false;
   /** The taint state when the current tool batch started; read by the secret gate. */
   private _taintBeforeBatch: boolean | undefined;
+  /** Whether this agent had taken in content of its own when the current tool batch started: the
+   *  marker, or a tool that reads from outside (`sawExternalContentTool`). Read by `governingContract`. */
+  private _ownReadBeforeBatch: boolean | undefined;
   /** Whether this conversation holds a server tool the provider ran itself, such as its web
    *  search (`web_search_20250305`; any but the lazy tools' tool search, {@link holdsProviderSearch}):
    *  its results reach the model inside the response, past every tool dispatch. Set when such a
@@ -1347,7 +1352,11 @@ export class Agent implements IAgent {
     if (contract === undefined) return { contract: undefined, withheld: 'none' };
     if (liftsAfterUntrusted(contract)) return { contract, withheld: null };
     const taintedBefore = this._taintBeforeBatch ?? (this._sawUntrustedData || this._conversationSawUntrusted);
-    return taintedBefore ? { contract: undefined, withheld: 'untrusted' } : { contract, withheld: null };
+    if (!taintedBefore) return { contract, withheld: null };
+    // Only while this agent had read nothing itself either: the note then says why, not that the run read.
+    const ownRead = this._ownReadBeforeBatch ?? (this._sawUntrustedData || this.sawExternalContentTool);
+    const unrecorded = !ownRead && this._originUnrecorded?.() === true;
+    return { contract: undefined, withheld: 'untrusted', ...(unrecorded ? { unrecordedOrigin: true as const } : {}) };
   }
 
   /**
@@ -1964,6 +1973,7 @@ export class Agent implements IAgent {
     this.ownerKnown = config.ownerKnown;
     this.sendOrigin = config.sendOrigin;
     this.confirmedReadHosts = config.confirmedReadHosts;
+    this._originUnrecorded = config.originUnrecorded;
     this.noticeLanguage = config.noticeLanguage;
     this.conversationLatch = config.conversationLatch;
     this.onOriginRefused = config.onOriginRefused;
@@ -5260,6 +5270,7 @@ export class Agent implements IAgent {
     // sibling's dispatch as content already taken in (the secret gate asks about the past).
     // Cleared in `finally`, so no reader after the batch can find this batch's answer.
     this._taintBeforeBatch = this._sawUntrustedData || this._conversationSawUntrusted;
+    this._ownReadBeforeBatch = this._sawUntrustedData || this.sawExternalContentTool;
     let settled: PromiseSettledResult<BetaToolResultBlockParam>[];
     try {
       settled = await Promise.allSettled(
@@ -5267,6 +5278,7 @@ export class Agent implements IAgent {
       );
     } finally {
       this._taintBeforeBatch = undefined;
+      this._ownReadBeforeBatch = undefined;
     }
     this._batch = undefined;
     this._batchTwins = undefined;
@@ -6396,7 +6408,7 @@ export class Agent implements IAgent {
         }
       } else {
         const governing = this.governingContract();
-        const refusal = `Permission denied (non-interactive): ${tc.name}${effectiveSignal.afterForeign === true ? `\n${BASH_AFTER_FOREIGN_REFUSED}` : headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted', governing.contract)}`;
+        const refusal = `Permission denied (non-interactive): ${tc.name}${effectiveSignal.afterForeign === true ? `\n${BASH_AFTER_FOREIGN_REFUSED}` : headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted' ? (governing.unrecordedOrigin === true ? 'unrecorded' : true) : false, governing.contract)}`;
         // Streamed like every other result, so a step's recorder sees the refusal: a
         // headless run's owner learns of a refused write only through it (the step itself
         // still completes). Same shape as the escalated-skip result above.
