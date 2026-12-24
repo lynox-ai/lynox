@@ -54,11 +54,17 @@ export function addressCarriesData(url: string, opts: { query: boolean }): Addre
  * this never sees. The same shapes as for an address, over names and values alike: the model writes
  * both.
  */
-export function headersCarryData(headers: Readonly<Record<string, string>>): AddressData | null {
-  const parts = Object.entries(headers).flatMap(([name, value]) => (typeof value === 'string' ? [name, value] : [name]));
+export function headersCarryData(headers: Readonly<Record<string, unknown>>): AddressData | null {
+  const parts = headerEntries(headers).flat();
   if (parts.reduce((sum, part) => sum + part.length, 0) > ADDRESS_PART_MAX_CHARS) return 'long';
   if (parts.some((part) => hasBase64ShapedRun(part))) return 'encoded';
   return null;
+}
+
+/** Every header as name and value, a value that is not text read as text: the check and the shown
+ *  headers read the same entries. */
+export function headerEntries(headers: Readonly<Record<string, unknown>>): [string, string][] {
+  return Object.entries(headers).map(([name, value]) => [name, String(value)]);
 }
 
 /** How many characters of a long value the shown address keeps, before it says how long it is. */
@@ -105,23 +111,35 @@ export function shownAddress(url: string, mask: (text: string) => string, lang: 
 /**
  * The headers a read sends, as a question shows them to the owner: `Name: value` for each, joined by
  * `; `, with every credential the pattern pass knows masked (`mask`) and every long name or value cut
- * to its start and its length, as in {@link shownAddress}. At most {@link SHOWN_MAX_CHARS} characters are
- * shown, never cutting a mark, and the last mark then gives the length as sent. `null` for no headers.
+ * to its start and its length, as in {@link shownAddress}. A header the mask changed keeps its value
+ * hidden and gives the length of the value as sent, so a masked value still shows how much goes out.
+ * At most {@link SHOWN_MAX_CHARS} characters are shown, never cutting a mark, and the last mark then
+ * gives the length as sent. `null` for no headers.
  */
-export function shownHeaders(headers: Readonly<Record<string, string>>, mask: (text: string) => string, lang: 'de' | 'en'): string | null {
-  const entries = Object.entries(headers).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+export function shownHeaders(headers: Readonly<Record<string, unknown>>, mask: (text: string) => string, lang: 'de' | 'en'): string | null {
+  const entries = headerEntries(headers);
   if (entries.length === 0) return null;
   const chars = (n: number): string => (lang === 'de' ? `…(${String(n)} Zeichen)` : `…(${String(n)} characters)`);
   const sent = entries.map(([name, value]) => `${name}: ${value}`).join('; ');
-  const pieces = mask(sent).split(new RegExp(`([^\\s;:,=]{${SHOWN_RUN_MIN},})`));
+  // Plain text and whole units (a shortened run, or a masked value's length), in order.
+  const units: { text: string; whole: boolean }[] = [];
+  for (const [at, [name, value]] of entries.entries()) {
+    if (at > 0) units.push({ text: '; ', whole: false });
+    const entry = `${name}: ${value}`;
+    const masked = mask(entry);
+    for (const [i, piece] of masked.split(new RegExp(`([^\\s;:,=]{${SHOWN_RUN_MIN},})`)).entries()) {
+      units.push(i % 2 === 1 ? { text: `${piece.slice(0, SHOWN_RUN_KEEP)}${chars(piece.length)}`, whole: true } : { text: piece, whole: false });
+    }
+    if (masked !== entry) units.push({ text: chars(value.length), whole: true });
+  }
   let shown = '';
-  for (const [i, piece] of pieces.entries()) {
-    const part = i % 2 === 1 ? `${piece.slice(0, SHOWN_RUN_KEEP)}${chars(piece.length)}` : piece;
-    if (shown.length + part.length > SHOWN_MAX_CHARS) {
-      if (i % 2 === 0) shown += part.slice(0, SHOWN_MAX_CHARS - shown.length);
+  for (const unit of units) {
+    if (shown.length + unit.text.length > SHOWN_MAX_CHARS) {
+      // The cap: plain text up to it, a whole unit only whole; the mark counts the length as sent.
+      if (!unit.whole) shown += unit.text.slice(0, SHOWN_MAX_CHARS - shown.length);
       return `${shown}${chars(sent.length)}`;
     }
-    shown += part;
+    shown += unit.text;
   }
   return shown;
 }

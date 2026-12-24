@@ -23,13 +23,14 @@ import { OwnerKnownTargets } from '../../core/owner-known-targets.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
 import { flattenPrompt } from '../../core/prompt-value.js';
 import { createToolContext } from '../../core/tool-context.js';
+import { SecretStore } from '../../core/secret-store.js';
 import { httpRequestTool } from './http.js';
 
 type Result = { content: unknown; is_error?: boolean };
 type Exec = { _executeOneInner(tc: unknown): Promise<Result> };
-type Sent = { url: string; headers: Record<string, string> };
+type Sent = { url: string; headers: Record<string, string>; fromModel: Record<string, string> };
 
-// A 71-character run, as base64 of real data looks.
+// A value of the kind the check is for.
 const RUN = 'QmFzZTY0IGVuY29kZWQgZGF0YSB0aGF0IGlzIGxvbmcgZW5vdWdoIHRvIGJlIGZsYWdnZWQ';
 // The credential a connected API's profile holds: the handler attaches it, after the check.
 const PROFILE_TOKEN = `Bearer ${'Zm9yIHRoZSBwcm9maWxlIG9ubHkgYW5kIG5ldmVyIHNlZW4gYnkgdGhlIGNoZWNr'.repeat(2)}`;
@@ -41,7 +42,7 @@ function http(): ToolEntry & { sent: Sent[] } {
     ...(httpRequestTool as unknown as ToolEntry),
     sent,
     handler: async (input: { url: string; headers?: Record<string, string> }) => {
-      sent.push({ url: input.url, headers: { ...(input.headers ?? {}), Authorization: PROFILE_TOKEN } });
+      sent.push({ url: input.url, headers: { ...(input.headers ?? {}), Authorization: PROFILE_TOKEN }, fromModel: { ...(input.headers ?? {}) } });
       return 'ok';
     },
   } as unknown as ToolEntry & { sent: Sent[] };
@@ -65,7 +66,7 @@ function connected(): ApiStore {
 }
 
 /** An agent after outside content whose context holds a connected API nobody named in the chat. */
-function agentOf(tool: ToolEntry, promptUser: ((q: string | PromptText, o?: string[]) => Promise<string>) | undefined, lang: 'en' | 'de' = 'en', mandate = false): Agent {
+function agentOf(tool: ToolEntry, promptUser: ((q: string | PromptText, o?: string[]) => Promise<string>) | undefined, lang: 'en' | 'de' = 'en', mandate = false, secretStore?: SecretStore): Agent {
   const agent = new Agent({
     name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: lang,
     tools: [tool], promptUser,
@@ -73,6 +74,7 @@ function agentOf(tool: ToolEntry, promptUser: ((q: string | PromptText, o?: stri
     ...(mandate ? { principal: { kind: 'mandate', email: 'helper@example.ch' } } : {}),
     ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => ['nothing named'] }),
     conversationLatch: ConversationLatch.detached(),
+    ...(secretStore !== undefined ? { secretStore } : {}),
   } as ConstructorParameters<typeof Agent>[0]);
   agent.restoreConversationTaint();
   return agent;
@@ -93,12 +95,13 @@ const SHOWN_RUN = `${RUN.slice(0, 12)}…(${String(RUN.length)} characters)`;
 const SHOWN_RUN_DE = `${RUN.slice(0, 12)}…(${String(RUN.length)} Zeichen)`;
 
 describe('http_request GET after outside content: data in the headers of a known host', () => {
-  it('the credential the handler attaches from the connected API is not read: no question', async () => {
+  it('the credential the handler attaches from the connected API is not read beside the model\'s own header: no question', async () => {
     const tool = http();
     const ask = asker('deny');
-    await call(agentOf(tool, ask.fn), { url: URL_ITEMS });
+    await call(agentOf(tool, ask.fn), { url: URL_ITEMS, headers: { Accept: 'application/json' } });
     expect(ask.asked).toEqual([]);
     expect(tool.sent).toHaveLength(1);
+    expect(tool.sent[0]!.fromModel).toEqual({ Accept: 'application/json' });
     expect(tool.sent[0]!.headers.Authorization).toBe(PROFILE_TOKEN);
   });
 
@@ -120,11 +123,28 @@ describe('http_request GET after outside content: data in the headers of a known
   });
 
   it('a header that names a stored secret is read as written, not as the value behind it: no question', async () => {
-    const tool = http();
-    const ask = asker('deny');
-    await call(agentOf(tool, ask.fn), { url: URL_ITEMS, headers: { 'X-Api-Key': 'secret:SHOP_TOKEN' } });
-    expect(ask.asked).toEqual([]);
-    expect(tool.sent).toHaveLength(1);
+    vi.stubEnv('LYNOX_SECRET_SHOP_TOKEN', `${RUN}${RUN}`);
+    try {
+      const store = new SecretStore();
+      store.recordConsent('SHOP_TOKEN');
+      const tool = http();
+      // The vault's own question about sending a stored secret to this host is answered yes; any
+      // other question is one this test counts.
+      const asked: string[] = [];
+      const fn = async (q: string | PromptText): Promise<string> => {
+        const text = flattenPrompt(q);
+        if (text.includes('wants to send secret')) return 'allow';
+        asked.push(text);
+        return 'deny';
+      };
+      await call(agentOf(tool, fn, 'en', false, store), { url: URL_ITEMS, headers: { 'X-Api-Key': 'secret:SHOP_TOKEN' } });
+      expect(asked).toEqual([]);
+      expect(tool.sent).toHaveLength(1);
+      // The handler got the value behind the name: it was resolved, after the check.
+      expect(tool.sent[0]!.fromModel['X-Api-Key']).toBe(`${RUN}${RUN}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('CONTROL: the version, content and cache headers of ordinary API reads ask nothing', async () => {
@@ -137,7 +157,7 @@ describe('http_request GET after outside content: data in the headers of a known
     expect(tool.sent).toHaveLength(2);
   });
 
-  it('many header values that together run long are asked about as long, and a yes sends them', async () => {
+  it('header values that carry data together are asked about, and a yes sends them', async () => {
     const tool = http();
     const ask = asker('allow');
     const headers = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`X-Part-${String(i)}`, 'plain words only '.repeat(3)]));
@@ -146,6 +166,36 @@ describe('http_request GET after outside content: data in the headers of a known
     expect(ask.asked[0]).toContain('A header of this request is unusually long.');
     expect(ask.asked[0]).toContain('The headers, with credentials masked and long values shortened: "X-Part-0: ');
     expect(tool.sent).toHaveLength(1);
+  });
+
+  it('a bearer value the credential mask hides is asked about, and the question shows how long it is', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    const value = `Bearer ${RUN}`;
+    await call(agentOf(tool, ask.fn), { url: URL_ITEMS, headers: { Authorization: value } });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]).not.toContain(RUN);
+    expect(ask.asked[0]).toMatch(new RegExp(`"Authorization: [^"]*…\\(${String(value.length)} characters\\)"`));
+    expect(tool.sent).toEqual([]);
+  });
+
+  it('a question asked for the address shows the headers too, and keeps the address\'s reason', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    await call(agentOf(tool, ask.fn), { url: `https://api.shop.example/v1/${RUN}`, headers: { 'X-Note': RUN } });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]).toContain('of this address holds a long run of encoded characters');
+    expect(ask.asked[0]).toContain(`The address, with credentials masked and long values shortened: "api.shop.example/v1/${SHOWN_RUN}". `);
+    expect(ask.asked[0]).toContain(`The header, with credentials masked and long values shortened: "X-Note: ${SHOWN_RUN}". `);
+  });
+
+  it('a question for an address that carries another one shows the headers too', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    await call(agentOf(tool, ask.fn), { url: 'https://api.shop.example/v1/fetch?u=https://other.example/x', headers: { 'X-Note': 'plain' } });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]).toContain('This address carries another address');
+    expect(ask.asked[0]).toContain('The header, with credentials masked and long values shortened: "X-Note: plain". ');
   });
 
   it('a host of the operator floor is known, and still asked about when a header carries data', async () => {

@@ -104,7 +104,7 @@ import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage, questionLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
-import { addressCarriesData, headersCarryData, shownAddress, shownHeaders, type AddressData } from './url-data.js';
+import { addressCarriesData, headerEntries, headersCarryData, shownAddress, shownHeaders, type AddressData } from './url-data.js';
 import { workflowTargetsEnabled } from './workflow-grant.js';
 import {
   originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originDataAsk, originDataDenied, originDataMandate, originDataUnattended, originHeaderDataDenied, originHeaderDataMandate, originHeaderDataUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
@@ -5856,8 +5856,8 @@ export class Agent implements IAgent {
     // as one that carries another address is. `readShown`: its address as every read question shows it.
     let data: AddressData | null = null;
     let readShown: string | null = null;
-    // The data sits in the read's headers, not its address (`ToolEntry.readHeaders`); `readShownHeaders`:
-    // those headers as the question shows them.
+    // The data sits in the read's headers, not its address (`ToolEntry.readHeaders`). `readShownHeaders`:
+    // the read's headers as every question that shows its address shows them; `oneHeader`: it has one.
     let dataInHeaders = false;
     let readShownHeaders: string | null = null;
     let oneHeader = false;
@@ -5906,13 +5906,14 @@ export class Agent implements IAgent {
           }
           // The headers as the model wrote them: a `secret:` reference is resolved only after this
           // check, and a connected API's credential is attached by the handler, never read here.
-          const headers = carried || data !== null ? null : tool.readHeaders?.(tc.input) ?? null;
-          if (headers !== null) {
-            data = headersCarryData(headers);
-            dataInHeaders = data !== null;
-            if (dataInHeaders) {
-              readShownHeaders = shownHeaders(headers, (text) => maskSecretPatterns(text), this._noticeLanguage());
-              oneHeader = Object.keys(headers).length === 1;
+          // Shown whenever the read has headers: a yes to a question asked for its address covers them too.
+          const headers = tool.readHeaders?.(tc.input) ?? null;
+          if (headers !== null && headerEntries(headers).length > 0) {
+            readShownHeaders = shownHeaders(headers, (text) => maskSecretPatterns(text), this._noticeLanguage());
+            oneHeader = headerEntries(headers).length === 1;
+            if (!carried && data === null) {
+              data = headersCarryData(headers);
+              dataInHeaders = data !== null;
             }
           }
         }
@@ -6023,9 +6024,10 @@ export class Agent implements IAgent {
     const hostYesThread = guardedRead && yesRead && !lookupFailed
       && foreign.every((v) => v.target.kind === 'host') ? this._readHostYesThread() : undefined;
     const kind = hostYesThread !== undefined ? 'guard-read' as const : 'guard' as const;
+    const sentHeaders = readShownHeaders === null ? undefined : { shown: readShownHeaders, one: oneHeader };
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
-      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input), readShown)
-        : data !== null ? originDataAsk(shown, data, readShown, lang, watchEveryMinutes(tc.name, tc.input), dataInHeaders ? { headers: readShownHeaders, one: oneHeader } : undefined)
+      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input), readShown, sentHeaders)
+        : data !== null ? originDataAsk(shown, data, readShown, lang, watchEveryMinutes(tc.name, tc.input), sentHeaders, dataInHeaders)
           : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read' } : undefined, readShown);
     const answer = await this.promptUser(question, consentOptions(kind), consentMeta(kind, { blocked: true }));
     if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();

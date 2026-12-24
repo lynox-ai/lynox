@@ -50,7 +50,7 @@ describe('the run result a trigger\'s owner reads', () => {
   it('asks about a read whose headers carry data, in each language, for each kind and for one or more headers', () => {
     const t = one('api.example.ch');
     const ask = (lang: 'de' | 'en', data: 'long' | 'encoded', single: boolean): string =>
-      flattenPrompt(originDataAsk(t, data, 'api.example.ch/v1/items', lang, null, { headers: single ? 'X-Note: abc' : 'Accept: application/json; X-Note: abc', one: single }));
+      flattenPrompt(originDataAsk(t, data, 'api.example.ch/v1/items', lang, null, { shown: single ? 'X-Note: abc' : 'Accept: application/json; X-Note: abc', one: single }, true));
     const de = (what: string, which: string): string => `Seite auf „api.example.ch“ lesen? ${what} Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Anfragen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. Die Adresse, Zugangsdaten verdeckt und lange Werte gekürzt: „api.example.ch/v1/items“. ${which} Ein Ja gilt nur für dieses eine Lesen.`;
     const en = (what: string, which: string): string => `Read the page on "api.example.ch"? ${what} Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. The address, with credentials masked and long values shortened: "api.example.ch/v1/items". ${which} A yes applies to this one read only.`;
     const deOne = 'Der Header, Zugangsdaten verdeckt und lange Werte gekürzt: „X-Note: abc“.';

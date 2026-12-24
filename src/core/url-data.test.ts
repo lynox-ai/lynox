@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ADDRESS_PART_MAX_CHARS, addressCarriesData, headersCarryData, shownAddress, shownHeaders } from './url-data.js';
+import { maskSecretPatterns } from './secret-store.js';
 
 // A 71-character run, as base64 of real data looks.
 const RUN = 'QmFzZTY0IGVuY29kZWQgZGF0YSB0aGF0IGlzIGxvbmcgZW5vdWdoIHRvIGJlIGZsYWdnZWQ';
@@ -83,7 +84,7 @@ describe('shownAddress', () => {
 });
 
 describe('headersCarryData', () => {
-  it('flags headers that together run past the bound, and not ones at it', () => {
+  it('flags headers past the bound, and not ones at it', () => {
     const half = 'a'.repeat(ADDRESS_PART_MAX_CHARS / 2 - 2);
     expect(headersCarryData({ XA: half, XB: half })).toBeNull();
     expect(headersCarryData({ XA: half, XB: `${half}b` })).toBe('long');
@@ -104,6 +105,10 @@ describe('headersCarryData', () => {
     expect(headersCarryData({ 'X-Shopify-API-Version': '2024-10', Authorization: 'Bearer secret:SHOP_TOKEN' })).toBeNull();
     expect(headersCarryData({})).toBeNull();
   });
+
+  it('reads a value that is not text as text', () => {
+    expect(headersCarryData({ 'X-Note': [RUN] as unknown as string })).toBe('encoded');
+  });
 });
 
 describe('shownHeaders', () => {
@@ -111,8 +116,20 @@ describe('shownHeaders', () => {
 
   it('shows each header as name and value, a credential masked and a long value cut', () => {
     expect(shownHeaders({ Accept: 'application/json', 'X-Key': 'sk-test-abc123', 'X-Note': RUN }, mask, 'en')).toBe(
-      `Accept: application/json; X-Key: ***; X-Note: ${RUN.slice(0, 12)}…(${String(RUN.length)} characters)`);
+      `Accept: application/json; X-Key: ***…(14 characters); X-Note: ${RUN.slice(0, 12)}…(${String(RUN.length)} characters)`);
     expect(shownHeaders({ 'X-Note': RUN }, mask, 'de')).toBe(`X-Note: ${RUN.slice(0, 12)}…(${String(RUN.length)} Zeichen)`);
+  });
+
+  it('a value the credential mask hides still shows how long it is, with the real mask', () => {
+    const value = `Bearer ${RUN}`;
+    const shown = shownHeaders({ Authorization: value }, (text) => maskSecretPatterns(text), 'de')!;
+    expect(shown).not.toContain(RUN);
+    expect(shown.startsWith('Authorization: ')).toBe(true);
+    expect(shown.endsWith(`…(${String(value.length)} Zeichen)`)).toBe(true);
+  });
+
+  it('shows the same entries the check reads, a value that is not text included', () => {
+    expect(shownHeaders({ 'X-Count': 3 as unknown as string }, mask, 'en')).toBe('X-Count: 3');
   });
 
   it('cuts a long name as it cuts a long value', () => {
@@ -128,9 +145,11 @@ describe('shownHeaders', () => {
   });
 
   it('at the cap a shortened value is shown whole or not at all, never with its mark cut', () => {
-    const lead = 'a '.repeat(115);
-    const sent = `X-A: ${lead}; X-B: ${RUN}`;
-    expect(shownHeaders({ 'X-A': lead, 'X-B': RUN }, mask, 'en')).toBe(`${sent.slice(0, 240)}…(${String(sent.length)} characters)`);
+    const lead = 'a '.repeat(110);
+    const before = `X-A: ${lead}; X-B: `;
+    const sent = `${before}${RUN}`;
+    expect(before.length).toBeLessThan(240);
+    expect(shownHeaders({ 'X-A': lead, 'X-B': RUN }, mask, 'en')).toBe(`${before}…(${String(sent.length)} characters)`);
   });
 
   it('no headers show nothing', () => {

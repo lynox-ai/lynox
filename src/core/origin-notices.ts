@@ -612,9 +612,10 @@ function guardedReadAsk(head: PromptText, whole: PromptText, shown: PromptText, 
  * reason is said, and it has no way out: naming the host does not make it pass, because the
  * question is about where a service sends the read on, not about the host.
  */
-export function originCarriedAsk(targets: OriginTargets, lang: NoticeLanguage, every: number | null = null, address: string | null = null): PromptText {
+export function originCarriedAsk(targets: OriginTargets, lang: NoticeLanguage, every: number | null = null, address: string | null = null, headers?: SentHeaders): PromptText {
   const list = targetListText(targets, lang, true);
-  const { head, yes, shown } = readHead(list, countOf(targets) > 1, lang, every, address);
+  const { head, yes, shown: addressShown } = readHead(list, countOf(targets) > 1, lang, every, address);
+  const shown = pv`${addressShown}${headersLine(headers, lang)}`;
   if (lang === 'de') {
     return pv`${head} In dieser Adresse steckt eine weitere Adresse (ein „http:“ oder „https:“ im Pfad oder nach dem „?“). Der Dienst kann die Anfrage mit allem, was die Adresse enthält, dorthin weiterschicken. Weil im Gespräch Inhalt von ausserhalb steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt hast. ${shown}${yes}`;
   }
@@ -627,10 +628,11 @@ export function originCarriedAsk(targets: OriginTargets, lang: NoticeLanguage, e
  * knows, because the host is not the point: whoever sees its requests sees the address. It shows
  * the address, masked, and has no way out but the answer.
  */
-export function originDataAsk(targets: OriginTargets, data: AddressData, address: string | null, lang: NoticeLanguage, every: number | null = null, inHeaders?: { readonly headers: string | null; readonly one: boolean }): PromptText {
+export function originDataAsk(targets: OriginTargets, data: AddressData, address: string | null, lang: NoticeLanguage, every: number | null = null, headers?: SentHeaders, inHeaders = false): PromptText {
   const list = targetListText(targets, lang, true);
-  const { head, yes, shown } = readHead(list, countOf(targets) > 1, lang, every, address);
-  if (inHeaders !== undefined) return headerDataAsk(head, data, shown, inHeaders, yes, lang);
+  const { head, yes, shown: addressShown } = readHead(list, countOf(targets) > 1, lang, every, address);
+  const shown = pv`${addressShown}${headersLine(headers, lang)}`;
+  if (inHeaders) return headerDataAsk(head, data, shown, yes, lang);
   // Wording U-840.
   if (lang === 'de') {
     const what = promptFrame(data === 'long' ? 'Der Pfad oder der Teil nach dem „?“ dieser Adresse ist auffällig lang.' : 'Im Pfad oder nach dem „?“ dieser Adresse steht eine lange Folge codierter Zeichen.');
@@ -644,16 +646,28 @@ export function originDataAsk(targets: OriginTargets, data: AddressData, address
  * {@link originDataAsk} for a read whose headers carry data (`headersCarryData`): the same question,
  * said of a header, with the headers shown after the address, masked and shortened (`shownHeaders`).
  */
-function headerDataAsk(head: PromptText, data: AddressData, shown: PromptText, { headers, one }: { readonly headers: string | null; readonly one: boolean }, yes: PromptText, lang: NoticeLanguage): PromptText {
+function headerDataAsk(head: PromptText, data: AddressData, shown: PromptText, yes: PromptText, lang: NoticeLanguage): PromptText {
   // Wording U-847.
   if (lang === 'de') {
     const what = promptFrame(data === 'long' ? 'Ein Header dieser Anfrage ist auffällig lang.' : 'In einem Header dieser Anfrage steht eine lange Folge codierter Zeichen.');
-    const sent = headers === null ? promptFrame('') : pv`${promptFrame(one ? 'Der Header' : 'Die Header')}, Zugangsdaten verdeckt und lange Werte gekürzt: „${q(headers)}“. `;
-    return pv`${head} ${what} Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Anfragen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. ${shown}${sent}${yes}`;
+    return pv`${head} ${what} Darin können Daten aus dem Gespräch mitgehen, und wer die Anfragen an diesen Host sieht, liest sie mit. Weil im Gespräch Inhalt von aussen steht, fragt lynox bei solchen Anfragen jedes Mal, auch bei einem Host, den du genannt oder für dieses Gespräch erlaubt hast. ${shown}${yes}`;
   }
   const what = promptFrame(data === 'long' ? 'A header of this request is unusually long.' : 'A header of this request holds a long run of encoded characters.');
-  const sent = headers === null ? promptFrame('') : pv`${promptFrame(one ? 'The header' : 'The headers')}, with credentials masked and long values shortened: "${q(headers)}". `;
-  return pv`${head} ${what} Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. ${shown}${sent}${yes}`;
+  return pv`${head} ${what} Data from this chat can go along in it, and whoever sees the requests to this host reads it too. Because this chat contains content from outside, lynox asks about such requests every time, even for a host you named or allowed for this chat. ${shown}${yes}`;
+}
+
+/** The headers a read sends, as its question shows them (`shownHeaders`), and whether it is one. */
+export interface SentHeaders {
+  readonly shown: string;
+  readonly one: boolean;
+}
+
+/** {@link SentHeaders} as a sentence after the address, ending with a space; nothing without headers. */
+function headersLine(headers: SentHeaders | undefined, lang: NoticeLanguage): PromptText {
+  if (headers === undefined) return promptFrame('');
+  return lang === 'de'
+    ? pv`${promptFrame(headers.one ? 'Der Header' : 'Die Header')}, Zugangsdaten verdeckt und lange Werte gekürzt: „${q(headers.shown)}“. `
+    : pv`${promptFrame(headers.one ? 'The header' : 'The headers')}, with credentials masked and long values shortened: "${q(headers.shown)}". `;
 }
 
 /** The question for a reply that goes only to the sender of the mail it answers. */
