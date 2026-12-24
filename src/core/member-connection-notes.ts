@@ -20,6 +20,13 @@ import type { RequestPrincipal } from './request-principal.js';
 export const MEMBER_CONNECTION_PREFIX = 'Connection not used:';
 
 /**
+ * `triggers.last_run_member_notes` when a result may hold member-connection lines that were never
+ * stored apart (`last_run_withheld`): set by the v110 migration and by a store erasure that removes
+ * the lines. Carries nothing of the lines themselves; the next run end writes the column anew.
+ */
+export const MEMBER_LINES_WITHHELD = '{"withheld":true}';
+
+/**
  * A run's collector. `notes`: the lines as recorded under its result (English, the owner's
  * wording where there is one, UX-065); `said`: each line in German, for a push in the owner's
  * language. `plan`: the trigger's title, which the owner's line names.
@@ -76,21 +83,31 @@ export function memberNotesRepeat(last: { last_run_status?: string | null | unde
   return notes.length > 0 && last.last_run_status === 'halted' && notes.every((l) => last.last_run_member_notes?.includes(l) === true);
 }
 
+/** Whether {@link lastRunResultFor} can read a run's end otherwise than its result: it has lines, or a mark that it may hold some. */
+export function hasMemberEnd(row: { last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined }): boolean {
+  return (row.last_run_member_notes ?? []).length > 0 || row.last_run_withheld === true;
+}
+
 /**
  * A run's end as `reader` reads it. The lines are stored apart from the result
  * (`last_run_member_notes`): the owner reads the result with its lines under it, as the run ended.
  * Anyone else reads, for an end with lines, `forMandates` in place of the result: the lines name
  * another member, their provider and profile, and the result is the model's reply, which the
- * refusal it read tells to say the same (`memberRefusalText`). An end without lines is the result.
+ * refusal it read tells to say the same (`memberRefusalText`). The same for a result with the mark
+ * that it may hold lines (`last_run_withheld`), where the caller passes the sentence that claims no
+ * refused connection (`runEndForMandates`): the owner reads that result as stored. An end with
+ * neither is the result, for every reader.
  */
 export function lastRunResultFor(
-  row: { last_run_result?: string | null | undefined; last_run_member_notes?: readonly string[] | undefined },
+  row: { last_run_result?: string | null | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined },
   owner: boolean,
   forMandates: string,
 ): string | undefined {
   const notes = row.last_run_member_notes ?? [];
   const result = row.last_run_result ?? undefined;
-  if (notes.length === 0) return result;
+  // A result that may still hold lines never stored apart (`last_run_withheld`): the owner reads it
+  // as stored, with nothing added; anyone else the sentence.
+  if (notes.length === 0) return owner || row.last_run_withheld !== true ? result : forMandates;
   if (!owner) return forMandates;
   return withMemberNotes(result ?? '', 'other', notes).result;
 }

@@ -123,7 +123,7 @@ describe('the plans move from the erasures\' records into their own table (v106)
     expect(planIsErased(d, 'p-1')).toBe(true);
     expect(planIsErased(d, 'p-4')).toBe(true);
     expect(() => planIsErased(d, 'p-9')).toThrow('does not read (erasure f-non-string)');
-    expect((d.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(109);
+    expect((d.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(110);
     expect(d.prepare("SELECT name FROM sqlite_temp_master WHERE name = 'erased_plans_v106'").get()).toBeUndefined();
   });
 

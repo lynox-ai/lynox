@@ -188,6 +188,21 @@ export function memberEndOfStatus(status: string | null | undefined): MemberEnd 
   }
 }
 
+/**
+ * What anyone but the owner reads in place of a last run's result that has member-connection lines,
+ * or the mark that it may hold some (`lastRunResultFor`). With lines the sentence says a connection
+ * was refused; with only the mark it does not. The mark has two sources: the v110 migration, where
+ * the result may hold a list of its own in the same form (a failed workflow's grant notes, a bulk
+ * halt's counts) and no refusal at all; and a store erasure that took the lines (`clearTriggers`),
+ * where a refusal was certain. Both read the sentence that only says the result is the owner's: for
+ * the second it says less than it could, never something false, and the mark carries nothing to
+ * tell the two apart.
+ */
+export function endForMandates(n: WorkerNotices, t: { last_run_status?: string | null | undefined; last_run_member_notes?: readonly string[] | undefined }): string {
+  const end = memberEndOfStatus(t.last_run_status);
+  return (t.last_run_member_notes ?? []).length > 0 ? n.memberEndForMandates(end) : n.runEndForMandates(end);
+}
+
 /** A moment as a notice says it ({@link resetAt}): today, tomorrow or on a date, at a time with its zone. */
 export type ResetAt =
   | { readonly day: 'today'; readonly time: string }
@@ -242,7 +257,8 @@ export interface WorkerNotices {
   /**
    * Every grant's push of a run's end without member-connection lines: the same fixed beginning
    * (`MemberEnd`) in place of the run's result, which the model words after what the run read, and
-   * that only the owner's devices read.
+   * that only the owner's devices read. Also what a grant reads in the listing and on the trigger
+   * routes in place of a result with only the mark that it may hold such lines (`endForMandates`).
    */
   runEndForMandates(end: MemberEnd): string;
   /**
