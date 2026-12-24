@@ -3184,7 +3184,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
 describe('every start of a saved workflow carries what the chat that wrote it had read', () => {
   const dirs: string[] = [];
   const opened: Array<{ history: RunHistory; engine: EngineDb }> = [];
-  const historyWith = (id: string, takenIn: 'none' | 'marker' | undefined, task = 'Write the report'): RunHistory => {
+  const historyWith = (id: string, takenIn: 'none' | 'marker' | undefined, task = 'Write the report', author: RequestPrincipal = OWNER_PRINCIPAL): RunHistory => {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-wf-author-'));
     dirs.push(dir);
     const history = new RunHistory(join(dir, 'h.db'));
@@ -3194,7 +3194,7 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
     history.insertPlannedPipeline({
       id, name: 'Weekly report', goal: 'g', steps: [{ id: 's1', task }],
       reasoning: 'r', estimatedCost: 0, createdAt: new Date().toISOString(), template: true,
-    }, OWNER_PRINCIPAL, undefined, undefined, takenIn);
+    }, author, undefined, undefined, takenIn);
     return history;
   };
   const agentWith = (history: RunHistory, set: ConversationGrants): IAgent => {
@@ -3360,6 +3360,40 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
       const result = await start(true);
       expect(result.grantWithheldUnrecorded).toBe(true);
       expect(result.grantNote).toBe(UNRECORDED_GRANT_NOTE);
+    });
+  });
+
+  describe('a run for a person the owner let in, of a workflow without a recorded origin', () => {
+    const EVA: RequestPrincipal = { kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-eva' };
+    // The two refusals a step's guard reports without asking anyone, for the run's owner: neither
+    // carries `asksNoOne`, so only the run's own check keeps the owner's way out of them.
+    const REFUSALS: OriginRefusal[] = [
+      { targets: { values: ['news.example.org'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, plainHostRead: true },
+      { targets: { values: ['news.example.org'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' }, grantWithheldUnrecorded: true },
+    ];
+    const reports = async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint }) => {
+      for (const r of REFUSALS) opts.runTaint.onOriginRefused?.(r);
+      return makeRunState();
+    };
+
+    it('started on its own, gives no refusal the unrecorded reason', async () => {
+      const history = historyWith('wf-eva-headless', undefined, 'Read https://news.example.org/today');
+      mockRunManifest.mockImplementationOnce(reports);
+      const result = await runSavedWorkflow('wf-eva-headless', history, mockConfig, undefined, { principal: EVA, tools: mockTools, startedVia: 'schedule:t1' });
+      expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.unrecordedOrigin).toBeUndefined();
+      expect((result.originRefusals ?? []).map((r) => r.reason)).toEqual([undefined, undefined]);
+    });
+
+    it('started by run_workflow, gives no refusal the unrecorded reason', async () => {
+      const history = historyWith('wf-eva-chat', undefined, 'Read https://news.example.org/today', EVA);
+      const told: OriginRefusal[] = [];
+      const agent = agentWith(history, ConversationGrants.detached());
+      (agent as unknown as { onOriginRefused: (r: OriginRefusal) => void }).onOriginRefused = (r) => { told.push(r); };
+      mockRunManifest.mockImplementationOnce(reports);
+      (agent.toolContext as Record<string, unknown>)['auditLog'] = { record: vi.fn() };
+      await runWorkflowTool.handler({ workflow_id: 'wf-eva-chat' }, agent);
+      expect(mockRunManifest).toHaveBeenCalled();
+      expect(told.map((r) => r.reason)).toEqual([undefined, undefined]);
     });
   });
 
