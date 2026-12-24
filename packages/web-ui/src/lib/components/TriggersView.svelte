@@ -284,9 +284,10 @@
 	function showsAwaitingHint(trigger: Trigger): boolean {
 		return ownerActs || !pausedOpen(trigger) || (trigger.effect ?? '').startsWith('bulk_');
 	}
-	// The person with access a run of this plan is for, as the worker picks it (`planMandate`): the
-	// last mandate that changed it unless the owner took that mark over, else the mandate that set it
-	// up unless taken over too. None: the run is the owner's alone.
+	// The person with access a run of this plan is for, by the plan's own marks as the worker reads
+	// them (`planMandate`): the last mandate that changed it unless the owner took that mark over, else
+	// the mandate that set it up unless taken over too. None: the run is the owner's alone. A
+	// workflow's run also weighs the workflow's own mark (`planMembers`), which this list does not carry.
 	function runsFor(trigger: Trigger): string | null {
 		const editor = trigger.mandate_editor;
 		if (editor?.startsWith('mandate:') && trigger.covered_edited_by !== editor) return editor;

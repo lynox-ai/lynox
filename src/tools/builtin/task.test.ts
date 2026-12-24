@@ -363,7 +363,6 @@ describe('Task Tools', () => {
       expect(taskCreateFailure(out)).toBeNull();
     });
 
-
     it('task_update of a plan that waits for the owner names no run time to someone the owner let in', async () => {
       const out = await create({ title: 'Sched', description: 'Summarise unread mail', schedule: '0 9 * * 1' }, MANDATE, 'en');
       expect(taskCreateFailure(out), 'positive control: the plan was created').toBeNull();
