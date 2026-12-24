@@ -722,6 +722,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.hidden.legend': { de: 'Markiert sind Zeichen, die man nicht sieht, die aber mitgeschrieben werden. Macht dieser Lauf ein solches Zeichen in einem Feld häufiger, ist jedes Vorkommen markiert.', en: 'Marked characters cannot be seen but will be written. When this run adds more of such a character to a field, every occurrence is marked.' },
 	'bulk.unsourced.chip': { de: '{n} ohne Quelle', en: '{n} without a source' },
 	'bulk.no_data.chip': { de: 'Daten reichen nicht', en: 'Not enough data' },
+	'bulk.discuss.button': { de: 'Im Chat besprechen', en: 'Discuss in chat' },
+	'bulk.discuss.prompt': { de: 'Lass uns für dieses Ziel aus dem Massenlauf einen neuen Wert finden.', en: 'Let\'s find a new value for this target from the bulk run.' },
 	'bulk.no_data.missing': { de: 'Kein neuer Wert. Laut KI-Modell fehlt: {missing}', en: 'No new value. The AI model says this is missing: {missing}' },
 	'bulk.no_data.count': { de: '{k} von {y} Zielen haben keinen neuen Wert, weil die Daten nicht reichten. Sie werden nicht geschrieben.', en: '{k} of {y} targets have no new value because the data was not enough. They will not be written.' },
 	'bulk.no_data.count_one': { de: '1 von {y} Zielen hat keinen neuen Wert, weil die Daten nicht reichten. Es wird nicht geschrieben.', en: '1 of {y} targets has no new value because the data was not enough. It will not be written.' },

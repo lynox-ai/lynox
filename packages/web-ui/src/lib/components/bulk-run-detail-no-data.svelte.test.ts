@@ -3,7 +3,12 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
-import { bulkUnwrittenReasonKey, bulkNoDataCountText, bulkNoDataFilteredText, bulkNoDataMissing, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { bulkUnwrittenReasonKey, bulkNoDataCountText, bulkNoDataFilteredText, bulkNoDataMissing, bulkDiscussable, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { goto } from '$app/navigation';
+import { newChat, sendMessage } from '../stores/chat.svelte.js';
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('../stores/chat.svelte.js', () => ({ newChat: vi.fn(), sendMessage: vi.fn(async () => {}) }));
 
 // A judged target the judge gave no new value because the data were not enough (U-543): a
 // neutral chip, the value it holds with the judge's line under it, a line at the approval and a filter.
@@ -55,6 +60,9 @@ beforeEach(() => {
 	target = document.createElement('div');
 	document.body.appendChild(target);
 	viewerOf = 'owner';
+	vi.mocked(newChat).mockClear();
+	vi.mocked(sendMessage).mockClear();
+	vi.mocked(goto).mockClear();
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 		const u = String(url);
 		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -99,6 +107,8 @@ describe('the words (U-543), exactly, in both languages', () => {
 		['bulk.no_data.filtered', 'Gezeigt werden nur die {n} Ziele, bei denen die Daten nicht reichen.', 'Showing only the {n} targets without enough data.'],
 		['bulk.no_data.filtered_one', 'Gezeigt wird nur das Ziel, bei dem die Daten nicht reichen.', 'Showing only the target without enough data.'],
 		['bulk.preview.unwritten.no_data', 'die Daten reichen nicht', 'not enough data'],
+		['bulk.discuss.button', 'Im Chat besprechen', 'Discuss in chat'],
+		['bulk.discuss.prompt', 'Lass uns für dieses Ziel aus dem Massenlauf einen neuen Wert finden.', 'Let\'s find a new value for this target from the bulk run.'],
 	];
 	for (const [key, de, en] of words) {
 		it(key, () => {
@@ -177,10 +187,37 @@ describe('the preview of a judged run with a target the data were not enough for
 		expect(target.querySelector('[data-testid="bulk-no-data-filtered"]')).toBeNull();
 	});
 
-	it('offers no chat at any target: the page only shows them', async () => {
+	it('offers the chat at a target without enough data, one taken out and one with claims without a source; never at a refused or a plain one', async () => {
+		await render();
+		const withButton = rows().filter((r) => r.querySelector('[data-testid="bulk-discuss"]') !== null).map(nameOf);
+		expect(withButton.sort()).toEqual(['Becher', 'Kanne', 'Teller']);
+		expect(all('bulk-discuss').map((b) => b.textContent?.trim())).toEqual(['Im Chat besprechen', 'Im Chat besprechen', 'Im Chat besprechen']);
+	});
+
+	it('the button sends only a reference to the target and the fixed line: no name, no field, no line of the judge', async () => {
+		await render();
+		rows().find((r) => nameOf(r) === 'Kanne')!.querySelector<HTMLButtonElement>('[data-testid="bulk-discuss"]')!.click();
+		expect(vi.mocked(newChat)).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(sendMessage).mock.calls).toEqual([
+			['Lass uns für dieses Ziel aus dem Massenlauf einen neuen Wert finden.', undefined, undefined, { context: { kind: 'bulk-target', runId: 'r1', seq: 1 } }],
+		]);
+		expect(JSON.stringify(vi.mocked(sendMessage).mock.calls)).not.toMatch(/Kanne|Material|seo_description|System/);
+		expect(vi.mocked(goto)).toHaveBeenCalledWith('/app');
+	});
+
+	it('a mandate is offered no chat', async () => {
+		viewerOf = 'mandate';
 		await render();
 		expect(all('bulk-discuss')).toEqual([]);
-		expect(target.querySelector('button[data-testid^="bulk-discuss"]')).toBeNull();
+	});
+
+	it('which targets the page offers the chat for, as the server loads them', () => {
+		const [kanne, becher, teller, glas, schale] = TARGETS();
+		expect([kanne, becher, teller, glas, schale].map((x) => bulkDiscussable(x!))).toEqual([true, true, true, false, false]);
+		// Written: the run sent it, so there is nothing left to find a value for.
+		expect(bulkDiscussable({ ...becher!, written: true })).toBe(false);
+		// Refused wins over every other mark.
+		expect(bulkDiscussable({ ...glas!, deselected: true, unsourcedCount: 2 })).toBe(false);
 	});
 
 	it('in English too', async () => {
@@ -188,6 +225,7 @@ describe('the preview of a judged run with a target the data were not enough for
 		await render();
 		expect(text('bulk-no-data-chip')).toBe('Not enough data');
 		expect(text('bulk-no-data-count')).toBe('1 of 5 targets has no new value because the data was not enough. It will not be written.');
+		expect(text('bulk-discuss')).toBe('Discuss in chat');
 	});
 
 	it('a mandate sees the target as the owner does', async () => {

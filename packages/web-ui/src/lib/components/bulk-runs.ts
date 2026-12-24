@@ -3702,6 +3702,14 @@ export function bulkNoDataMissing(target: Pick<BulkTarget, 'unwritten'>): string
 	return typeof line === 'string' && line !== '' ? line : null;
 }
 
+/** Whether a target can be taken to the chat (U-543): one the run does not write and did not refuse,
+ *  whose data were not enough, that the owner took out, or that states claims without a source. The
+ *  server checks the same (`chatTargetOf`) and loads it; the page only decides whether to offer it. */
+export function bulkDiscussable(target: Pick<BulkTarget, 'change' | 'written' | 'deselected' | 'unwritten' | 'unsourcedCount'>): boolean {
+	if (target.change === 'invalid' || target.written === true) return false;
+	return bulkNoDataMissing(target) !== null || target.deselected === true || (target.unsourcedCount ?? 0) > 0;
+}
+
 /** Over the table while it shows only the targets without enough data (U-417: the reader must not
  *  take it for the whole run). */
 export function bulkNoDataFilteredText(n: number, i18n: BulkI18n): string {

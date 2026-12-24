@@ -1144,11 +1144,13 @@ export interface RunOptions {
 	 * a fresh chat referencing the object(s) being worked on. The server resolves
 	 * the ref into a context preamble it prepends to this first message, so the
 	 * agent has the object(s) loaded without the user pasting them. Kind
-	 * 'approval' is a queued mail the owner moved to chat to change it.
+	 * 'approval' is a queued mail the owner moved to chat to change it; kind 'bulk-target' is one
+	 * target of a bulk run the run does not write, taken to chat from the run's page.
 	 */
 	context?:
 		| { kind: 'workflow' | 'run' | 'mail' | 'approval'; id: string }
-		| { kind: 'mail-batch'; ids: string[] };
+		| { kind: 'mail-batch'; ids: string[] }
+		| { kind: 'bulk-target'; runId: string; seq: number };
 	/** The text is what the user typed or dictated in the composer. Client-only, never sent:
 	 *  it marks the message `typed` (see `ChatMessage.typed`). */
 	typed?: boolean;
