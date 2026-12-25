@@ -4349,7 +4349,7 @@ export class WorkerLoop {
     } catch (err: unknown) {
       // A run that fails, times out or is stopped after a send was refused still says so in its
       // recorded result: the owner learns of the refusal from the result, not from the model.
-      // The person the run is for reads its refused sends with plan and target, as its push gives them.
+      // Its failure push carries no refusal lines, so nobody else reads plan or target from them either.
       this.#carryOriginNotice(err, task, () => session.getOriginRefusals?.() ?? []);
       // A page the run was refused before it threw: booked with its cause and not tried again, as below.
       try {

@@ -3332,6 +3332,28 @@ describe('WorkerLoop', () => {
     expect(record?.refused?.named).not.toContain('x@evil.example');
   });
 
+  it('a run for the grant on a plan hidden from them records the nameless lines for that person, as its push names neither plan nor target', async () => {
+    const task = grantTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [refusal];
+    const engine = makeEngine({ taskManager: tm, session });
+    // No history to read: the plan counts as hidden from the grant (`planChatUnreadable` fails closed).
+    (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => null;
+    const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, , , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const hidden = grantRunNotice(null, refusal, 'en');
+    // Positive control: the run is for the grant and not contained, so only the hidden plan takes the names.
+    expect(record?.refused?.forMandate).toBe('TEST-GRANT-EVA');
+    expect(record?.refused?.hidden).toBe(hidden);
+    expect(record?.refused?.named).toBe(hidden);
+    expect(record?.refused?.named).not.toContain('x@evil.example');
+    expect(record?.refused?.named).not.toContain(task.title);
+  });
+
   it('a page the run was refused is recorded as read, with the lines of its other refusals only', async () => {
     const task = grantTask();
     const tm = makeTaskManager([task]);
