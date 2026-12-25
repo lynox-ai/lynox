@@ -227,7 +227,8 @@ const LEASE_HEARTBEAT_MS = 30_000;
 /**
  * How long before the end it wrote the gate before a tool call stops trusting a lease without
  * asking the store (`#leaseGate`): another process takes the lease by its own clock, and the two
- * clocks may differ.
+ * clocks may differ. It covers a difference below this margin only; processes sharing one store
+ * file usually share a clock. Nor does it cover a call that stalls after the gate let it go.
  */
 const LEASE_CLOCK_MARGIN_MS = 5_000;
 const LEASE_TTL_MS = 15 * 60_000;
@@ -667,8 +668,10 @@ export interface ActiveTask {
   displaced?: boolean | undefined;
   /**
    * Until when this loop knows the run's lease to be its own (epoch ms): the end it wrote with
-   * the last renewal that succeeded. Before it no other process can take the run, so the gate
-   * before a tool call reads nothing then (`#leaseGate`).
+   * the last renewal that succeeded. Up to {@link LEASE_CLOCK_MARGIN_MS} before it no other process
+   * can take the run, so the gate before a tool call reads nothing then (`#leaseGate`). Unset until
+   * the first renewal, and again once the frame gave the lease back; infinite once a renewal found
+   * the plan gone, so the gate does not ask again.
    */
   leaseUntil?: number | undefined;
   /**

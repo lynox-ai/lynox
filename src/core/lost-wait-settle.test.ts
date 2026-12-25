@@ -1544,6 +1544,35 @@ describe('a tool call of a run whose lease may have gone', () => {
     await until(() => !active(a).has('p'), 'the run ended');
   });
 
+  it('the first refusal says so once in the log, naming the run; later refusals add nothing', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    const s = asker(a);
+    const lines: string[] = [];
+    const realWrite = process.stderr.write.bind(process.stderr);
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array, ...rest: unknown[]) => {
+      if (typeof chunk === 'string' && chunk.includes('[lynox:worker]')) { lines.push(chunk); return true; }
+      return (realWrite as (c: string | Uint8Array, ...r: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof process.stderr.write);
+    try {
+      await a.loop.tick();
+      await until(() => s.asked() === 1, 'the run reached its first call');
+      active(a).get('p')!.leaseUntil = Date.now() - 1;
+      vi.spyOn(a.tm, 'renewLease').mockImplementationOnce(() => { throw new Error('SQLITE_BUSY'); });
+      for (let i = 1; i <= 3; i++) {
+        s.ask();
+        await until(() => s.answers.length === i, `call ${i} asked`);
+      }
+      s.finish();
+      await until(() => !active(a).has('p'), 'the run ended');
+    } finally { spy.mockRestore(); }
+    expect(s.answers).toEqual([false, false, false]);
+    const refusals = lines.filter((l) => l.includes('the call is not made'));
+    expect(refusals, 'one line for the run').toHaveLength(1);
+    expect(refusals[0], 'naming it').toContain('Hourly report');
+  });
+
   it('the lease is renewed before a call once its end is nearer than the clock margin', async () => {
     const dir = newDir();
     const a = boot(dir);
@@ -1572,6 +1601,8 @@ describe('a tool call of a run whose lease may have gone', () => {
       a.turns.push(text);
       // A promise the run leaves behind: its callback runs in the run's async context, later.
       late = new Promise<void>((r) => { release = r; }).then(() => runLeaseHeld());
+      // The lease known alive well past the run's end, so only the frame's close can refuse it.
+      active(a).get('p')!.leaseUntil = Date.now() + 60_000;
       return 'done';
     };
     await a.loop.tick();
