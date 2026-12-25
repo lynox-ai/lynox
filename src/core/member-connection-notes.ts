@@ -204,7 +204,12 @@ function runEndRead(row: Parameters<typeof runEndFor>[0], reader: RunEndReader):
     return lynox(hidden === null ? reader.forMandates : `${reader.forMandates}\n${hidden}`);
   }
   const theirs = reader.runFor ? refused.named : refused.hidden;
-  if (refused.read === true) return lynox(theirs === null ? reader.readRefusedReport : `${reader.readRefusedReport}\n\n${theirs}`);
+  // The person the run is for reads `named`, which carries a recipient lynox found in what the run
+  // read: text from outside, so not lynox's alone. Only the nameless lines are.
+  if (refused.read === true) {
+    const text = theirs === null ? reader.readRefusedReport : `${reader.readRefusedReport}\n\n${theirs}`;
+    return theirs === null || theirs === refused.hidden ? lynox(text) : { text, own: false };
+  }
   const result = row.last_run_result ?? '';
   const at = result.indexOf(refused.owner);
   if (at < 0 || result.indexOf(refused.owner, at + 1) >= 0) return lynox(reader.forMandates);

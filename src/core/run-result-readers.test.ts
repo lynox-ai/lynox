@@ -7,10 +7,10 @@ import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager } from './task-manager.js';
 import { taskListTool, taskUpdateTool } from '../tools/builtin/task.js';
-import type { IAgent } from '../types/index.js';
+import type { IAgent, RunRefusedLines } from '../types/index.js';
 import { createToolContext } from './tool-context.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
-import { MEMBER_LINES_WITHHELD, lastRunResultFor, memberNotesRepeat, withMemberNotes } from './member-connection-notes.js';
+import { MEMBER_LINES_WITHHELD, lastRunResultFor, memberNotesRepeat, runEndShownAs, withMemberNotes } from './member-connection-notes.js';
 import { WORKER_NOTICES, endForMandates, type MemberEnd } from './worker-notices.js';
 import { grantRunNotice, originRunNotice, type OriginRefusal } from './origin-notices.js';
 import { noticeLanguage } from './notice-language.js';
@@ -639,6 +639,26 @@ describe("a run's end with refused steps, by reader", () => {
       expect(route(OTHER), why).toBe(hereNotices().runEndForMandates('finished'));
       expect(route(OWNER_PRINCIPAL), why).toBe(stored);
     }
+  });
+
+  it('runEndShownAs says whose text it gives: lynox\'s sentence and nameless lines are its own; the result with the block replaced, and a named line after a refused page, are not', () => {
+    const block = owner([SEND]);
+    const named = grant('Plan a', [SEND]);
+    const hidden = grant(null, [SEND]);
+    expect(named).toContain('eve@evil.example');
+    const sentences = { forMandates: 'FIXED SENTENCE', readRefusedReport: 'READ REPORT' };
+    const shown = (result: string, refused: RunRefusedLines, p: RequestPrincipal): { text: string | undefined; own: boolean } => runEndShownAs({ last_run_result: result, last_run_refused: refused }, p, sentences);
+    // The owner's block not found once: the fixed sentence, lynox's own.
+    expect(shown('cut short', { owner: block, named, hidden, forMandate: 'G-1' }, FOR)).toEqual({ text: 'FIXED SENTENCE', own: true });
+    // The block found once and replaced: the run's text, not lynox's.
+    expect(shown(`${block}\n\nReport done.`, { owner: block, named, hidden, forMandate: 'G-1' }, OTHER)).toEqual({ text: `${hidden}\n\nReport done.`, own: false });
+    // A refused page: the person the run is for reads `named`, a recipient from what the run read, not lynox's alone.
+    const page: RunRefusedLines = { owner: block, named, hidden, read: true, forMandate: 'G-1' };
+    expect(shown('run text', page, FOR)).toEqual({ text: `READ REPORT\n\n${named}`, own: false });
+    // Anyone else reads the nameless line: lynox's own.
+    expect(shown('run text', page, OTHER)).toEqual({ text: `READ REPORT\n\n${hidden}`, own: true });
+    // No line for them at all (a nameless line for others only): the sentence alone, lynox's own.
+    expect(shown('run text', { owner: block, named: null, hidden, read: true, forMandate: 'G-1' }, FOR)).toEqual({ text: 'READ REPORT', own: true });
   });
 
   it('with member-connection lines too: anyone but the owner reads the fixed sentence and the nameless lines', () => {

@@ -128,6 +128,28 @@ describe('task_list shows a mandate another mandate\'s schedules without their v
       expect(line).not.toContain('run text of t-ida');
     });
 
+    it('after a refused page, the person the run is for: their named line carries a recipient from what the run read, withheld; another person with access reads the nameless line', async () => {
+      const RECIPIENT = 'recipient-from-page@far.example.invalid';
+      const NAMED = `named line for t-ida naming ${RECIPIENT}`;
+      history.updateTriggerRunResult('t-ida', {
+        lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: `run text of t-ida ${BLOCK}`, lastRunStatus: 'halted', lastRunCause: null, lastRunMemberNotes: [],
+        lastRunRefused: { owner: BLOCK, named: NAMED, hidden: HIDDEN, read: true, forMandate: 'G-IDA' },
+      });
+      const lineAs = async (p: RequestPrincipal): Promise<string> => (await taskListTool.handler({}, agent(p))).split(/\n(?=\S)/).find((l) => l.startsWith('t-ida ')) ?? '';
+      // Ida's own plan, the run was for her grant: her line would read `named`.
+      const ida = await lineAs(IDA);
+      expect(ida).toContain('it recorded text that lynox does not repeat here, see the note below');
+      expect(ida).not.toContain(RECIPIENT);
+      expect(ida).not.toContain('run text of t-ida');
+      // Control: a grant the run was not for reads the sentence and the nameless line, shown as lynox's.
+      const ole = await lineAs(OLE);
+      expect(ole).toContain(n.taskReadRefusedOwnerReport.slice(0, 40));
+      expect(ole).toContain(HIDDEN);
+      expect(ole).not.toContain(RECIPIENT);
+      expect(ole).not.toContain('does not repeat that text');
+      expect(ole).not.toContain('lynox does not repeat here');
+    });
+
     it('the owner\'s block not found once: the fixed sentence, not withheld', async () => {
       ended({ owner: BLOCK, named: null, hidden: HIDDEN }, 'run text of t-ida, cut short');
       const line = await listed();
