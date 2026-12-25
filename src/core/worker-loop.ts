@@ -3395,6 +3395,26 @@ export class WorkerLoop {
   }
 
   /**
+   * Renew this loop's run lease of `task` in one write, so the run holds it from here on: a
+   * process that would take the run for lost or claim its trigger reads the lease's end in the
+   * same transaction as its own write, and finds it alive. False when another holder has it or
+   * nobody does. `failed` when the write or the read after it throws: most likely another
+   * process holds the write lock, which is exactly when the run may be taken for lost, so the
+   * caller does not go on as if it held the lease. Undefined when there is nothing to renew (no
+   * task manager, the trigger is gone): the run goes on as before.
+   */
+  #keepLease(task: Pick<TriggerRecord, 'id' | 'effect'>): boolean | 'failed' | undefined {
+    const tm = this.engine.getTaskManager();
+    if (!tm) return undefined;
+    try {
+      if (tm.renewLease(task.id, this.leaseHolder, new Date(Date.now() + this.#leaseTtl(task.effect)).toISOString())) return true;
+      return tm.getTrigger(task.id) ? false : undefined;
+    } catch {
+      return 'failed';
+    }
+  }
+
+  /**
    * Whether this loop no longer holds the run lease of `id`: nobody holds it, or another holder
    * does. False when the trigger is gone or the lease cannot be read.
    */
@@ -4126,6 +4146,8 @@ export class WorkerLoop {
     // Set from every path that fabricates an answer, not just the expiry: an
     // aborted wait and a missing prompt store produce the same fiction.
     let questionWentUnanswered = false;
+    // The question was answered but the run did not act on the answer (a lease renewal that failed).
+    let answerNotTaken = false;
 
     // Wire promptUser through the PROMPT STORE — the same surface the HTTP path
     // uses (`insertAskUser` -> `waitForSettled`). It used to be a bare Promise
@@ -4316,10 +4338,35 @@ export class WorkerLoop {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
         const outcome = await promptStore.waitForSettled(promptId, waitSignal);
-        // An answer is taken only while the run still holds its lease, parked or not: once the lease
-        // is gone or another holder's, the run is no longer this loop's, and the answer not its to act on.
+        // An answer is taken only by a run that still holds its lease, parked or not, and holds it
+        // on: it renews the lease before it goes on (`#keepLease`). A lease that ran out but was
+        // not yet taken over is this run's again then, and no other process takes the run for lost
+        // or claims its trigger after it. Once the lease is gone or another holder's, the answer is
+        // not its to act on (the lost path below).
         const answered = outcome.status === 'answered';
-        if (answered && !this.#leaseLostAt(task.id)) return outcome.row.answer ?? DISMISSED_ANSWER;
+        const kept = answered ? this.#keepLease(task) : undefined;
+        if (answered && (kept === true || kept === undefined)) return outcome.row.answer ?? DISMISSED_ANSWER;
+        // The renewal failed, so whether the run still holds its lease is unknown. It does not act
+        // on the answer, since another process may be taking it for lost right now; it ends here
+        // and books its own end under its lease (`leaseFenced`): failed if the lease is still its
+        // own, nothing if another process recorded it meanwhile. Told as a run that failed, not as
+        // one whose question went unanswered (`answerNotTaken`): its question was answered.
+        if (kept === 'failed') {
+          process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} could not renew its run lease when its answer came; it does not act on the answer and ends here\n`);
+          try {
+            promptStore.releaseTrigger(promptId);
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox:worker] detaching the answer of ${task.id} failed: ${processErrorText(err)}\n`);
+          }
+          if (active) {
+            active.leaseFenced = true;
+            try { active.session?.abort(); } catch { /* the controller abort below still ends the run */ }
+            active.controller.abort();
+          }
+          questionWentUnanswered = true;
+          answerNotTaken = true;
+          return DISMISSED_ANSWER;
+        }
         // Taken for lost while it waited: another process recorded the run and closed its question
         // as a lost run, or the lease it parked under is gone. The run ends here as on a park that
         // finds its lease gone: no further step, aborted as a stop aborts it (but not recorded as
@@ -4815,7 +4862,7 @@ export class WorkerLoop {
       // why the run ended as the title tells it, by its class only.
       const memberEnd: MemberEnd = endedByOwner ? 'stopped'
         : capStop !== null ? (stop?.cause === 'budget_cap' ? 'cost' : 'turns')
-          : questionWentUnanswered ? 'unanswered' : readRefused !== null ? 'failed' : 'finished';
+          : questionWentUnanswered ? (answerNotTaken ? 'failed' : 'unanswered') : readRefused !== null ? 'failed' : 'finished';
       if (memberSaid.length > 0) {
         // A send the run refused is part of how it ended, as on a workflow's end: under the fixed
         // sentence, never by plan or target. The target comes from what the run read, which every

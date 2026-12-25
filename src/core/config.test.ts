@@ -1023,6 +1023,19 @@ describe('Config', () => {
       expect(merged.max_session_cost_usd).toBe(5);
     });
 
+    it('backup_schedule in a PROJECT config is IGNORED — the backup plan is set on the Backups page only', async () => {
+      const projectDir = join(fakeProject, '.lynox');
+      mkdirSync(projectDir, { recursive: true });
+      writeFileSync(
+        join(projectDir, 'config.json'),
+        JSON.stringify({ backup_schedule: '* * * * *', max_session_cost_usd: 5 }),
+      );
+      const { loadConfig } = await import('./config.js');
+      const merged = loadConfig();
+      expect(merged.backup_schedule).toBeUndefined();
+      expect(merged.max_session_cost_usd).toBe(5);
+    });
+
     it('bugsink_dsn in a PROJECT config is IGNORED — the error-reporting endpoint is a user-config decision', async () => {
       // Taken off the allowlist on 2026-10-01. The key names an OUTBOUND
       // destination: error events are sent there, and `beforeSend` masks

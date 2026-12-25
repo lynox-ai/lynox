@@ -38,22 +38,24 @@ access token is the one you log in with; an instance without one needs no header
 
 ## Scheduled Backups
 
-⚠ **`backup_schedule` does not schedule anything, and there is no longer a control for it.** The key
-is still accepted by the config schema, but nothing in the engine reads it, so no backup is ever
-created because of it. The "Backup schedule" select that used to sit in the Backups view was
-**removed** rather than wired up: a control that writes a key nobody reads is not a missing feature,
-it is a promise the product does not keep.
+On a self-hosted instance the owner sets the schedule under **Settings → Backups**: off, daily or
+weekly. lynox then makes the backup by itself at 03:00 UTC, every day or every Sunday, and applies
+the retention after each one. The page asks once more before it saves a change, and
+only the owner's own browser session can save one: an access token, a run of lynox or a person you
+gave access to cannot. The schedule shows under Automation › Triggers as well, where it cannot be
+changed. A scheduled backup that fails is reported like any failed run, on the notification channels
+you have set up.
 
-The key is still *settable* — by hand in `~/.lynox/config.json`, through `PUT /api/config`, or from a
-project `.lynox/config.json` (it is on the project-override allowlist). None of those do anything
-either. It is kept in the schema rather than deleted because the schema is strict and a config file
-it rejects is discarded **whole**: dropping the key would cost everyone who has it their entire
-config file, so retiring it properly needs a migration that strips it, not a one-line deletion.
+On an instance lynox hosts for you, the page offers no schedule: the hosting makes the backups.
 
-A self-hosted instance has no schedule for backups today. lynox makes one by itself when it first
-starts on a new version, after the database migrations have run, so it is not a way back to the
-version before. For regular backups, call `POST /api/backups` from a scheduler of your own, such as
-cron:
+`backup_schedule` in a config file does not schedule anything. The key is still accepted by the
+config schema, but nothing in the engine reads it, and a project `.lynox/config.json` can no longer
+set it. It is kept in the schema rather than deleted because the schema is strict and a config file
+it rejects is discarded **whole**.
+
+lynox also makes a backup by itself when it first starts on a new version, after the database
+migrations have run, so it is not a way back to the version before. To back up from a scheduler of
+your own instead, such as cron, call `POST /api/backups`:
 
 ```bash
 curl -fsS -o /dev/null -X POST -H @<file> http://localhost:3000/api/backups

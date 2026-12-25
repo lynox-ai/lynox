@@ -18,10 +18,10 @@ import type { WayOut } from './stores/integrations/managed.svelte.js';
  * config so partial updates don't lose other fields"); only an explicit
  * `null` deletes. So a key left out is simply not touched — but a key sent
  * back is **re-asserted at the value this view read when it mounted**. The
- * view has no control for `backup_schedule` (the select was removed
- * because nothing in the engine reads the value), so including it would
- * mean every save silently reverts a `backup_schedule` edited in the
- * config file, or set by a project `config.json`, since this view loaded.
+ * view does not own `backup_schedule`: nothing in the engine reads it, and
+ * the backup plan is its own trigger behind `/api/backups/schedule`
+ * (`backup-plan.ts`). Including it would mean every save silently reverts a
+ * `backup_schedule` edited in the config file since this view loaded.
  * A view may re-assert what it owns; it must not re-assert what it only
  * happened to read.
  *

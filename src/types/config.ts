@@ -821,7 +821,8 @@ export interface LynoxUserConfig {
   disabled_tools?: string[] | undefined;
   /** Directory for backup storage. Default: ~/.lynox/backups */
   backup_dir?: string | undefined;
-  /** Cron schedule for automatic backups. Default: '0 3 * * *' (daily 3 AM). */
+  /** Read by nothing. The backup plan is the trigger the Backups page writes (`backup-schedule.ts`);
+   *  the key stays only so a config file that still carries it loads. */
   backup_schedule?: string | undefined;
   /** Days to retain old backups. Default: 30. Set 0 to disable auto-deletion. */
   backup_retention_days?: number | undefined;

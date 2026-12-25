@@ -466,12 +466,14 @@ const UNHELD_SQL = `enabled != 0
 
 /**
  * Every term of {@link ARMED_SQL} except its time term: the owner's switch, the status, and
- * the consent of an unconfirmed agent or mandate. The webhook receiver reads it as "accepts a
- * delivery" ({@link TriggerStore.findWebhookReceiver}), because a webhook trigger never has a
- * `next_run_at`. Binds the same three parameters as {@link ARMED_SQL}, in the same order.
+ * the consent of an unconfirmed agent, backup plan or mandate. The webhook receiver reads it as
+ * "accepts a delivery" ({@link TriggerStore.findWebhookReceiver}), because a webhook trigger
+ * never has a `next_run_at`. Binds the same three parameters as {@link ARMED_SQL}, in the same
+ * order. A backup trigger runs only with the stamp of the Backups page's save
+ * (`backup-schedule.ts`): nothing else writes one, and a row without it is not the owner's plan.
  */
 const ACCEPTS_SQL = `${UNHELD_SQL}
-         AND NOT (effect = 'run_agent' AND COALESCE(confirmed_at, '') = '')
+         AND NOT (effect IN ('run_agent', 'backup') AND COALESCE(confirmed_at, '') = '')
          AND NOT (COALESCE(confirmed_at, '') = '' AND COALESCE(edited_by, created_by, '') LIKE ?)`;
 
 /**
