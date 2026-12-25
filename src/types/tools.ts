@@ -322,8 +322,9 @@ export interface ToolEntry<TInput = unknown> {
   readUrl?: ((input: TInput) => string | null) | undefined;
   /**
    * Set on a tool whose handler checks a read's query for data itself, for every GET and HEAD on
-   * every host, with its own question: the origin check then reads only the path, so the query is not
-   * asked about twice.
+   * every host, with its own question: in an owner's run that can ask them, the origin check then reads
+   * only the path, so the query is not asked about twice. In a run of someone the owner let in, or one
+   * that cannot ask anyone, the origin check reads the query too.
    */
   readQueryCheckedByHandler?: true | undefined;
   /**
