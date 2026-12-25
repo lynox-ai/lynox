@@ -54,7 +54,8 @@ const chatMarked = new Marked({
 			}
 		},
 		def() {
-			// `undefined` is "no definition here", so the line falls through to a paragraph.
+			// `undefined` is "no definition here": the line stays text in the quote (paragraph, text,
+			// table or heading), all rendered through the escaping `text` renderer.
 			return lexQuoteDepth > 0 ? undefined : false;
 		},
 	},

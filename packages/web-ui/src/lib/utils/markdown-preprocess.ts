@@ -3,8 +3,9 @@ const QUOTE_LINE = / {0,3}>/y;
 
 /**
  * Kept whole: `[text](target)` or `[text]` (`\x5B` is `[`), `<autolink>`, a bare URL. Then the
- * split point. A target may hold one level of parentheses. The repeats are capped: a long line
- * of `[` or `<` without a closer costs a bounded scan per position, not one to the line's end.
+ * split point. A target may hold one level of parentheses. The repeats are capped so a long line
+ * of `[` or `<` without a closer is not scanned to its end from every position; link text over
+ * 500 characters is therefore no longer kept whole and may be split.
  */
 const SENTENCE_SPLIT =
 	/(\x5B[^\]\n]{0,500}\](?:\((?:[^()\n]|\([^()\n]{0,500}\)){0,2000}\))?|<[^>\s]{0,500}>|\b(?:https?:\/\/|www\.)\S+)|(?<!\b[a-zäöüA-ZÄÖÜ]{1,2})(?<![A-ZÄÖÜ][a-zäöü]+)([.!?])([A-ZÄÖÜ])/g;
