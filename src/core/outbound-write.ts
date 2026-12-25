@@ -2525,8 +2525,9 @@ export function carriesInlineBinary(body: string): boolean {
  * VISIBLE as `⟨U+XXXX⟩` rather than removed: the display must show what is sent, and a body
  * whose `ad\u200bmin` is shown as `admin` shows something else. Line breaks and tabs stay.
  * Every `⟨` is printed the same way, wherever it stands, so each one left starts a mark and a
- * typed `⟨U+200B⟩` never reads as the character it spells. Printed by the one printer of this
- * form (`printCodePoint`), as the mail confirmation and the web UI print it.
+ * typed `⟨U+200B⟩` never reads as the character it spells. The marks come from the one printer
+ * of this form (`printCodePoint`); which characters get one is this function's own class, which
+ * is narrower than the hidden class the mail confirmation prints (`hiddenCharIndexes`).
  */
 function visible(text: string): string {
   return text.replace(/[\p{Cf}\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u27e8]/gu, (c) => printCodePoint(c, true));
