@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -87,15 +87,20 @@ describe('api_setup: a new store connection is saved under an id the store does 
     expect(onHost(store, 'acme-goods.myshopify.com').map((p) => p.id)).toEqual([expect.stringMatching(NEUTRAL)]);
   });
 
-  it('a second create of the same store, under the store name again, updates the one connection', async () => {
+  it('a second create of the same store is refused, names the stored id and the way out, and leaves no second profile', async () => {
     const store = new ApiStore();
     await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods') }, agentFor(store));
     const first = onHost(store, 'acme-goods.myshopify.com')[0]!.id;
-    const again = await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods', 'acme-goods', { description: 'edited' }) }, agentFor(store)) as string;
-    const saved = onHost(store, 'acme-goods.myshopify.com');
-    expect(saved.map((p) => p.id)).toEqual([first]);
-    expect(saved[0]!.description).toBe('edited');
-    expect(again).toContain(`saved as "${first}"`);
+    for (const written of ['acme-goods', 'acme-goods-shop']) {
+      const again = await apiSetupTool.handler({ action: 'create', profile: storeProfile(written, 'acme-goods', { description: 'edited' }) }, agentFor(store)) as string;
+      expect(again, written).toContain(`api_profile "${first}" already maps to acme-goods.myshopify.com.`);
+      expect(again, written).toContain(`Nothing was saved. Ask the user whether "${first}" should be updated instead.`);
+    }
+    expect(store.knownProfiles().map((p) => [p.id, p.description])).toEqual([[first, 'The admin API of one store']]);
+    expect(readdirSync(join(lynoxDir, 'apis')).filter((f) => f.endsWith('.json'))).toEqual([`${first}.json`]);
+    // The way out the refusal names: an update of the stored id.
+    await apiSetupTool.handler({ action: 'update', profile: storeProfile(first, 'acme-goods', { description: 'edited' }) }, agentFor(store));
+    expect(store.knownProfiles().map((p) => [p.id, p.description])).toEqual([[first, 'edited']]);
   });
 
   it('a store already stored under the written id keeps it', async () => {
@@ -139,22 +144,21 @@ describe('storeConnectionId', () => {
 
   it('draws again when the id is taken, and refuses after eight draws', () => {
     const draws = ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'];
-    expect(storeConnectionId(storeProfile('acme-goods'), undefined, known, () => draws.shift()!)).toBe('store-bbbbbbbbbbbb');
-    expect(() => storeConnectionId(storeProfile('acme-goods'), undefined, known, () => 'aaaaaaaaaaaa')).toThrow('no free id');
+    expect(storeConnectionId(storeProfile('acme-goods'), known, () => draws.shift()!)).toBe('store-bbbbbbbbbbbb');
+    expect(() => storeConnectionId(storeProfile('acme-goods'), known, () => 'aaaaaaaaaaaa')).toThrow('no free id');
   });
 
-  it('takes the stored store on the same host only from the same author', () => {
-    const mine = storeProfile('store-cccccccccccc');
-    expect(storeConnectionId(storeProfile('acme-goods'), undefined, [mine], () => 'dddddddddddd')).toBe('store-cccccccccccc');
-    expect(storeConnectionId(storeProfile('acme-goods'), 'mandate:helper@example.org', [mine], () => 'dddddddddddd')).toBe('store-dddddddddddd');
+  it('gives a store on a host another store already holds a new id of its own, never the stored one', () => {
+    const stored = storeProfile('store-cccccccccccc');
+    expect(storeConnectionId(storeProfile('acme-goods'), [stored], () => 'dddddddddddd')).toBe('store-dddddddddddd');
   });
 
   it('keeps an id already stored, also when the stored profile is no store connection yet', () => {
     const stored: ApiProfile = { id: 'acme-goods', name: 'n', base_url: 'https://acme-goods.myshopify.com/admin', description: 'd', auth: { type: 'bearer' } };
-    expect(storeConnectionId(storeProfile('acme-goods'), undefined, [stored], () => 'eeeeeeeeeeee')).toBeUndefined();
+    expect(storeConnectionId(storeProfile('acme-goods'), [stored], () => 'eeeeeeeeeeee')).toBeUndefined();
   });
 
   it('leaves a profile that is no store connection alone', () => {
-    expect(storeConnectionId({ id: 'acme-crm', name: 'n', base_url: 'https://api.acme-crm.example.com', description: 'd' }, undefined, known)).toBeUndefined();
+    expect(storeConnectionId({ id: 'acme-crm', name: 'n', base_url: 'https://api.acme-crm.example.com', description: 'd' }, known)).toBeUndefined();
   });
 });

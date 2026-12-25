@@ -179,22 +179,16 @@ const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
  *
  * The model picks a profile's id, and for a store it tends to pick one from the shop's name. The
  * id stays in the rows that outlive the connection's removal, so a store connection's id comes
- * from nothing the shop names: `store-` and 12 random hex digits. A store connected on the same
- * host keeps its id, as a save under that id did before, so a repeated create updates it rather
- * than meeting the refusal of a second profile on one host. A profile already stored under the
- * written id keeps it, whatever it is: an existing id is not renamed here.
+ * from nothing the shop names: `store-` and 12 random hex digits. A profile already stored under
+ * the written id keeps it, whatever it is: an existing id is not renamed here. A second create of
+ * a store already connected gets a new id too, and the save then refuses it as a second profile
+ * on one host, naming the stored one: the model asks the user and updates that one.
  */
-export function storeConnectionId(profile: ApiProfile, author: string | undefined, known: readonly ApiProfile[], draw: () => string = () => randomBytes(6).toString('hex')): string | undefined {
-  const host = presetStoreHost(profile);
-  if (host === null) return undefined;
+export function storeConnectionId(profile: ApiProfile, known: readonly ApiProfile[], draw: () => string = () => randomBytes(6).toString('hex')): string | undefined {
+  if (presetStoreHost(profile) === null) return undefined;
   // An id already stored is an update of that profile, whatever it was: a stored file whose
   // store is written in capitals, or a profile updated into a store connection, keeps its id.
   if (known.some((p) => p.id === profile.id)) return undefined;
-  // Only the author's own store: a mandate's create on the owner's store, or the owner's on a
-  // store only a mandate connected, gets a new id and meets the refusal of a second profile on
-  // one host, never a silent update of the other's connection.
-  const holder = known.find((p) => presetStoreHost(p) === host && p.created_by === author);
-  if (holder !== undefined) return holder.id;
   const taken = new Set(known.map((p) => vaultSlotBase(p.id)));
   for (let attempt = 0; attempt < 8; attempt++) {
     const id = `store-${draw()}`;
@@ -2798,7 +2792,7 @@ ${draftJson}
       // before anything below reads the id: the questions, the checks and the save all see it.
       const storeKnown = agent.toolContext?.apiStore ? [...agent.toolContext.apiStore.knownProfiles(), ...agent.toolContext.apiStore.waitingProfiles()] : [];
       const writtenId = profile.id;
-      const storeId = storeConnectionId(profile, isOwnerPrincipal(agent.principal) ? undefined : principalTag(agent.principal), storeKnown);
+      const storeId = storeConnectionId(profile, storeKnown);
       if (storeId !== undefined) profile.id = storeId;
       // `create` overwrites an existing id as well, so both ask. The author is the engine's
       // to record, never the input's: a mandate's save records the mandate.
