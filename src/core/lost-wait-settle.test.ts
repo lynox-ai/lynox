@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkerLoop, type ActiveTask } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
+import { RunAbortedError } from './agent.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager } from './task-manager.js';
@@ -1049,6 +1050,177 @@ describe('the follow-ups', () => {
     expect(records.mock.results.every((r) => r.value === false), 'nothing booked by the stopped run').toBe(true);
     expect(row(a).last_run_status, 'no end on the row').toBeNull();
     expect(a.notify.mock.calls.length, 'and no push').toBe(pushed);
+  });
+  it('a run that takes its answer after its lease ran out holds the lease on: a tick of another process right after it takes nothing for lost', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    await askAndPark(a);
+    expect(b.prompts.answerUser(question(b).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    // The lease ran out and nobody took the run over yet: the run still holds it by name.
+    lapse(a);
+    // The other process ticks in the gap between the run taking its answer and un-parking:
+    // inside the detach of its question, which comes first. Its sweep runs to its commit
+    // before the tick's first await, so the order is forced.
+    const detach = a.prompts.releaseTrigger.bind(a.prompts);
+    let otherTick: Promise<void> | undefined;
+    vi.spyOn(a.prompts, 'releaseTrigger').mockImplementation((id) => {
+      otherTick ??= b.loop.tick();
+      return detach(id);
+    });
+    const bRecords = vi.spyOn(b.tm, 'recordTaskRun');
+    await poll();
+    expect(otherTick, 'the other process ticked in the gap').toBeDefined();
+    await otherTick;
+    await until(() => a.finished === 1, 'the run finished');
+    await settle();
+    expect(a.answers, 'it took the answer').toEqual([ANSWER]);
+    expect(bRecords, 'the other process recorded nothing').not.toHaveBeenCalled();
+    expect(told(b), 'and told nothing').toEqual([]);
+    expect(row(a).last_run_status, 'the run recorded its own end').toBe('success');
+  });
+  it('a run whose lease renewal fails when its answer comes does not take the answer, books its own end once as failed, and tells it as failed, not as unanswered', async () => {
+    const { noteMemberConnection } = await import('./member-connection-notes.js');
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    // A run that met a member's connection is told to every grant by the fixed sentence of how it ended.
+    a.script = async (text) => {
+      a.turns.push(text);
+      noteMemberConnection('Connection not used: setup@example.org set up this connection with their own login, so lynox does not use it for you.');
+      a.answers.push(await a.ask('Which week?'));
+      return 'done';
+    };
+    await askAndPark(a);
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    expect(a.prompts.answerUser(question(a).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    const records = vi.spyOn(a.tm, 'recordTaskRun');
+    const pushed = a.notify.mock.calls.length;
+    await poll();
+    await until(() => a.finished === 1, 'the run\'s turn returned');
+    await settle();
+    expect(a.answers, 'the answer was not taken').toEqual([DISMISSED]);
+    expect(entry!.controller.signal.aborted, 'its run was aborted').toBe(true);
+    expect(entry!.displaced, 'not displaced: the lease was still its own').not.toBe(true);
+    expect(records, 'its end booked once').toHaveBeenCalledTimes(1);
+    expect(row(a).last_run_status, 'as failed').toBe('failed');
+    const told = a.notify.mock.calls.slice(pushed).map(([m]) => m as NotificationMessage);
+    expect(told.map((m) => [m.audience, m.title]), 'told once to the owner and once to every grant').toEqual([
+      ['owner', '\u2717 Hourly report'],
+      ['all_mandates', '\u2717 Hourly report'],
+    ]);
+    expect(told[1]!.body, 'every grant reads that it failed').toBe(WORKER_NOTICES.en.memberEndForMandates('failed'));
+    const unanswered = [WORKER_NOTICES.en.memberEndForMandates('unanswered'), WORKER_NOTICES.de.memberEndForMandates('unanswered')];
+    expect(told.some((m) => unanswered.some((u) => m.body.includes(u))), 'nobody reads that the question went unanswered').toBe(false);
+  });
+  it('a run that could not park, whose lease renewal fails while another process holds its lease, books nothing and tells nothing', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    // The question's row cannot be read back at the park, so the run waits without parking and unfenced.
+    const read = a.prompts.getById.bind(a.prompts);
+    let parkRead = true;
+    vi.spyOn(a.prompts, 'getById').mockImplementation((id) => {
+      if (parkRead) { parkRead = false; return undefined; }
+      return read(id);
+    });
+    await a.loop.tick();
+    await until(() => question(a)?.status === 'pending', 'the run asked');
+    expect(row(a).status, 'not parked').not.toBe('waiting');
+    expect(a.prompts.answerUser(question(a).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    a.db.prepare('UPDATE triggers SET lease_holder = ? WHERE id = ?').run('another-process', 'p');
+    const pushed = a.notify.mock.calls.length;
+    await poll();
+    await until(() => a.finished === 1, 'the run\'s turn returned');
+    await settle();
+    expect(a.answers, 'the answer was not taken').toEqual([DISMISSED]);
+    expect(row(a).last_run_status, 'no end booked over the other holder').toBeNull();
+    expect(a.notify.mock.calls.length, 'and no push').toBe(pushed);
+  });
+  // A real session aborted mid-turn does not return a result: it throws `RunAbortedError`, and the
+  // run ends through the error path. The same promise holds there.
+  const throwingOnAbort = (p: Proc): Script => async (text) => {
+    p.turns.push(text);
+    p.answers.push(await p.ask('Which week?'));
+    throw new RunAbortedError();
+  };
+
+  it('a run whose lease renewal fails when its answer comes and whose session throws on the abort books its own end once as failed, told as failed, never as unanswered', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    a.script = throwingOnAbort(a);
+    await askAndPark(a);
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    expect(a.prompts.answerUser(question(a).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    const records = vi.spyOn(a.tm, 'recordTaskRun');
+    const pushed = a.notify.mock.calls.length;
+    await poll();
+    await until(() => records.mock.calls.length > 0, 'the run\'s end was booked');
+    await settle();
+    expect(a.answers, 'the answer was not taken').toEqual([DISMISSED]);
+    expect(a.finished, 'its turn threw, it returned no result').toBe(0);
+    expect(entry!.displaced, 'not displaced: the lease was still its own').not.toBe(true);
+    expect(records, 'its end booked once').toHaveBeenCalledTimes(1);
+    expect(row(a).last_run_status, 'as failed').toBe('failed');
+    const told = a.notify.mock.calls.slice(pushed).map(([m]) => m as NotificationMessage);
+    expect(told.map((m) => [m.audience, m.title]), 'told once, to the owner, as failed').toEqual([['owner', '\u2717 Hourly report']]);
+    expect(told[0]!.body, 'with the failed sentence').toBe(WORKER_NOTICES.en.failed(new RunAbortedError().message));
+    const unanswered = [WORKER_NOTICES.en.memberEndForMandates('unanswered'), WORKER_NOTICES.de.memberEndForMandates('unanswered')];
+    expect(told.some((m) => unanswered.some((u) => m.body.includes(u))), 'nobody reads that the question went unanswered').toBe(false);
+  });
+
+  it('a run that could not park, whose lease renewal fails while another process holds its lease and whose session throws on the abort, books nothing and tells nothing', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    a.script = throwingOnAbort(a);
+    const read = a.prompts.getById.bind(a.prompts);
+    let parkRead = true;
+    vi.spyOn(a.prompts, 'getById').mockImplementation((id) => {
+      if (parkRead) { parkRead = false; return undefined; }
+      return read(id);
+    });
+    await a.loop.tick();
+    await until(() => question(a)?.status === 'pending', 'the run asked');
+    expect(row(a).status, 'not parked').not.toBe('waiting');
+    expect(a.prompts.answerUser(question(a).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    a.db.prepare('UPDATE triggers SET lease_holder = ? WHERE id = ?').run('another-process', 'p');
+    const records = vi.spyOn(a.tm, 'recordTaskRun');
+    const pushed = a.notify.mock.calls.length;
+    await poll();
+    await until(() => a.answers.length === 1, 'the run\'s wait ended');
+    await settle();
+    expect(a.answers, 'the answer was not taken').toEqual([DISMISSED]);
+    expect(records, 'its end was offered once, under the lease').toHaveBeenCalledTimes(1);
+    expect(records.mock.calls[0]![3], 'fenced on its own holder').toEqual(expect.objectContaining({ leaseHolder: expect.any(String) }));
+    expect(row(a).last_run_status, 'no end booked over the other holder').toBeNull();
+    expect(a.notify.mock.calls.length, 'and no push').toBe(pushed);
+  });
+  // A plan deleted while its run waits has no lease left to renew: the run takes the answer and
+  // goes on as it did before the renewal (`#keepLease` undefined), it is not taken for lost.
+  it('a run whose plan was deleted while it waited takes the answer that comes after, as before', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    await askAndPark(a);
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    expect(a.prompts.answerUser(question(a).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    expect(a.tm.deleteSchedule('p'), 'the plan is deleted').toBe(true);
+    const pushed = a.notify.mock.calls.length;
+    await poll();
+    await until(() => a.finished === 1, 'the run\'s turn returned');
+    await settle();
+    expect(a.answers, 'the answer was taken').toEqual([ANSWER]);
+    expect(entry!.controller.signal.aborted, 'its run was not aborted').toBe(false);
+    expect(a.tm.getTrigger('p'), 'nothing brought the plan back').toBeUndefined();
+    expect(a.notify.mock.calls.length, 'a deleted plan\'s end is not pushed').toBe(pushed);
   });
 });
 
