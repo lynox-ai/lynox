@@ -42,6 +42,17 @@ describe('when the plan runs, where the owner is', () => {
 		expect(planConfirmVars('weekly', NOW, 'en-US', 'America/New_York')).toEqual({ time: '10:00 PM', weekday: 'Saturday' });
 	});
 
+	it('without a zone given, names the time where the browser is, not UTC', () => {
+		const before = process.env['TZ'];
+		process.env['TZ'] = 'America/New_York';
+		try {
+			expect(planConfirmVars('weekly', NOW, 'en-US')).toEqual({ time: '10:00 PM', weekday: 'Saturday' });
+		} finally {
+			if (before === undefined) delete process.env['TZ'];
+			else process.env['TZ'] = before;
+		}
+	});
+
 	it('fills the question in both languages', () => {
 		setLocale('de');
 		expect(tf('backups.plan_confirm_weekly', planConfirmVars('weekly', NOW, 'de-CH', 'Europe/Zurich'))).toBe('lynox erstellt dann jeden Sonntag um 04:00 ein Backup.');
