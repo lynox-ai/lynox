@@ -253,10 +253,17 @@ export function isContestedName(apiStore: Pick<ApiStore, 'knownProfiles'>, name:
  */
 export function migrateVaultNameBindings(
   bindings: VaultNameBindings,
-  apiStore: Pick<ApiStore, 'knownProfiles' | 'unreadableHolds' | 'importWaitsOn'>,
+  apiStore: Pick<ApiStore, 'knownProfiles' | 'unreadableHolds' | 'importWaitsOn' | 'waitingProfiles'>,
   log: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
 ): void {
   if (bindings.migrated()) return;
+  // The import read profiles it could not write (its transaction failed): they are not stored yet,
+  // so who names a name cannot be counted. A run now would settle every name without them, once:
+  // put off, not recorded, until a start writes them.
+  if (apiStore.waitingProfiles().length > 0) {
+    log('[lynox:vault-bindings] put off to the next start: some API profiles read from files are not stored yet');
+    return;
+  }
   // This start could not look for profile files at all, so which profiles there are is not known. It
   // runs once, and a run now would settle every name over an incomplete set: put off, not recorded.
   if (apiStore.importWaitsOn().some((w) => w.reason === 'undetermined')) {
