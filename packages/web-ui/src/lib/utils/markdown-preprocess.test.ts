@@ -189,10 +189,21 @@ describe('fixMarkdownPreprocessing leaves quotes and links whole', () => {
 		expect(fixMarkdownPreprocessing('> quoted.Text\nmine test.This')).toBe('> quoted.Text\nmine test.\n\nThis');
 	});
 
-	it('never splits inside a link text or target', () => {
+	it('never splits inside a link text or a target with at most one level of parentheses', () => {
 		const link = '[GOLD.DE – Goldpreis](https://www.gold.de/kurse/goldpreis.Html)';
 		expect(fixMarkdownPreprocessing(link)).toBe(link);
 		expect(fixMarkdownPreprocessing(`see ${link} now`)).toBe(`see ${link} now`);
+		const paren = '[wiki](https://en.example.org/wiki/Gold_(metal).Html)';
+		expect(fixMarkdownPreprocessing(`see ${paren} now`)).toBe(`see ${paren} now`);
+	});
+
+	it('handles a long line of unclosed `[` and `<` and still splits after it', () => {
+		const brackets = '['.repeat(20_000);
+		expect(fixMarkdownPreprocessing(`${brackets} test.This`)).toBe(`${brackets} test.\n\nThis`);
+		const angles = '<'.repeat(20_000);
+		expect(fixMarkdownPreprocessing(`${angles} test.This`)).toBe(`${angles} test.\n\nThis`);
+		const parens = `[a](${'('.repeat(20_000)}`;
+		expect(fixMarkdownPreprocessing(`${parens} test.This`)).toBe(`${parens} test.\n\nThis`);
 	});
 
 	it('never splits inside an autolink or a bare URL', () => {

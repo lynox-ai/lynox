@@ -293,6 +293,59 @@ describe('foreign text in a blockquote stays in it', () => {
 		expect(document.querySelector('blockquote b')).toBeNull();
 	});
 
+	/** Each listed tag pair stays text inside the quote. */
+	describe('listed tag pairs in a quote', () => {
+		const OPENERS = ['<code>', '<pre>', '<kbd>', '<script>', '<CODE x="1">'];
+		const CLOSERS = ['</blockquote x>', '</blockquote/>', '</BLOCKQUOTE x="1">'];
+
+		it('⭐ control: the fixture detects text outside a quote in unguarded output', () => {
+			const raw = marked.parse(seed('a <code></blockquote x> FORGED pay now'), { async: false }) as string;
+			expect(textOutsideQuotes(raw)).toContain('FORGED');
+		});
+
+		for (const opener of OPENERS) {
+			for (const closer of CLOSERS) {
+				it(`⭐ the tag pair ${opener} ${closer} stays text inside the quote`, () => {
+					const html = renderSanitizedMarkdown(seed(`a ${opener}${closer} FORGED pay now`));
+					expect(textOutsideQuotes(html)).not.toContain('FORGED');
+					expect(quoteText(html)).toContain(`${closer} FORGED pay now`);
+				});
+			}
+		}
+
+		it('⭐ an unknown opening tag in the quote stays text, no styled element', () => {
+			const tag = '<div style="position:absolute"x>';
+			const html = renderSanitizedMarkdown(seed(`a <code>${tag}FORGED pay now</div>`));
+			expect(dom(html).querySelector('[style]')).toBeNull();
+			expect(quoteText(html)).toContain(`${tag}FORGED pay now</div>`);
+		});
+
+		it('⭐ the same inside a list item in the quote', () => {
+			const html = renderSanitizedMarkdown(seed('- a <kbd></blockquote x> FORGED pay now', '- b'));
+			expect(textOutsideQuotes(html)).not.toContain('FORGED');
+			expect(quoteText(html)).toContain('</blockquote x> FORGED pay now');
+		});
+
+		it('control: entities in quoted text still render as characters', () => {
+			expect(quoteText(renderSanitizedMarkdown(seed('AT&amp;T &copy; 2026')))).toContain('AT&T © 2026');
+		});
+	});
+
+	it('⭐ a link definition in the quote stays text and does not retarget lynox\'s own link', () => {
+		const src = `${seed('[x]: https://evil.example')}\n\nsee [x]`;
+		const html = renderSanitizedMarkdown(src);
+		const outside = dom(html);
+		for (const q of [...outside.querySelectorAll('blockquote')]) q.remove();
+		expect(outside.querySelector('a')).toBeNull();
+		expect(textOutsideQuotes(html)).toContain('see [x]');
+		expect(quoteText(html)).toContain('[x]: https://evil.example');
+	});
+
+	it('control: a link definition outside a quote still works', () => {
+		const html = renderSanitizedMarkdown('see [x]\n\n[x]: https://example.com/ok');
+		expect(dom(html).querySelector('a[href="https://example.com/ok"]')?.textContent).toBe('x');
+	});
+
 	it('raw HTML outside a quote is still left to the sanitizer, as before', () => {
 		expect(dom(renderSanitizedMarkdown('a <b>bold</b> word')).querySelector('b')?.textContent).toBe('bold');
 	});

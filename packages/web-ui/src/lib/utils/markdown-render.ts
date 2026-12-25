@@ -1,4 +1,4 @@
-import { Marked } from 'marked';
+import { Marked, Tokenizer } from 'marked';
 import DOMPurify from 'dompurify';
 
 import { fixMarkdownPreprocessing, repairCodeFences } from './markdown-preprocess.js';
@@ -16,8 +16,19 @@ function escapeAll(value: string): string {
 	return value.replace(/[&<>"']/g, (char) => HTML_ESCAPES[char] ?? char);
 }
 
+/** Escapes like marked's own text escaping: an entity already in the text stays an entity. */
+function escapeText(value: string): string {
+	return value.replace(
+		/[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g,
+		(char) => HTML_ESCAPES[char] ?? char,
+	);
+}
+
 /** How many blockquotes the renderer is inside right now. Rendering is synchronous. */
 let quoteDepth = 0;
+
+/** How many blockquotes the lexer is inside right now. Lexing is synchronous. */
+let lexQuoteDepth = 0;
 
 /**
  * The chat's own marked instance: `marked.use()` would reconfigure the shared singleton.
@@ -26,8 +37,27 @@ let quoteDepth = 0;
  * `watchChangedSeed` in core). Everything inside it renders as text, so the quoted text
  * can neither end the quote nor add markup. Done on tokens, at render time: every `html`
  * token (block and inline) rendered while the depth is above zero is escaped.
+ *
+ * Every text token in a quote is rendered escaped too, whatever marked's `escaped` flag says.
+ *
+ * A link definition in a quote does not register: definitions are document-wide, so one
+ * there would retarget a `[x]` in lynox's own text. The line stays as text in the quote.
  */
 const chatMarked = new Marked({
+	tokenizer: {
+		blockquote(src) {
+			lexQuoteDepth++;
+			try {
+				return Tokenizer.prototype.blockquote.call(this, src);
+			} finally {
+				lexQuoteDepth--;
+			}
+		},
+		def() {
+			// `undefined` is "no definition here", so the line falls through to a paragraph.
+			return lexQuoteDepth > 0 ? undefined : false;
+		},
+	},
 	renderer: {
 		blockquote({ tokens }) {
 			quoteDepth++;
@@ -40,6 +70,11 @@ const chatMarked = new Marked({
 		},
 		html({ text }) {
 			return quoteDepth > 0 ? escapeAll(text) : false;
+		},
+		text(token) {
+			if (quoteDepth === 0) return false;
+			if ('tokens' in token && token.tokens) return this.parser.parseInline(token.tokens);
+			return escapeText(token.text);
 		},
 	},
 });
