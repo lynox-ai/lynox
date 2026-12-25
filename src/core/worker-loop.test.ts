@@ -2661,6 +2661,17 @@ describe('WorkerLoop', () => {
       expect(call?.[1], 'and not the constant it would have had unbudgeted').not.toContain('$15.00');
     });
 
+    it('a run a cap ended after it was refused a page is booked with the page, not as refused alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 });
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
+    });
+
     it('keeps the reason when the result is long enough to be truncated', async () => {
       // The reason is composed BEFORE the truncation so it survives a long result rather
       // than being the thing that gets cut. A mutant that truncates first and prefixes
@@ -3174,6 +3185,8 @@ describe('WorkerLoop', () => {
     expect(sent[0]!.body.startsWith(WORKER_NOTICES.en.taskReadRefused(false))).toBe(true);
     expect(sent[1]!.body).toBe(WORKER_NOTICES.en.taskReadRefusedOwnerReport);
     for (const { body } of sent) expect(body).not.toContain('source.example');
+    // Its cause promises no question in the chat either: the run was not the owner's.
+    expect((vi.mocked(tm.recordTaskRun).mock.calls[0]![3] as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], only: true });
   });
 
   it('the push to the person a mandate\'s plan runs for leads with the sentence, keeps a refused send and has no line for the page', async () => {
@@ -3255,6 +3268,22 @@ describe('WorkerLoop', () => {
     // It also failed for something else: not the refused page alone.
     expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
     expect(String(recorded)).toContain('provider down');
+  });
+
+  it.each([
+    ['a run for a person with access, whom no one asks', {}, { asksNoOne: true, reader: true }],
+    ['a mandate\'s plan', { id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' }, {}],
+  ] as const)('a run that throws after it was refused a page (%s) promises no question in the chat', async (_who, over, mark) => {
+    const task = makeTask(over);
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, ...mark }];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(status).toBe('failed');
+    expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'] });
   });
 
   it('CONTROL: a run that throws after only a refused send keeps its retry and no cause', async () => {
