@@ -8,9 +8,10 @@
  * second profile naming the owner's secret on a host of its choosing took the secret there. A
  * binding says where the value goes, and only a person widens it:
  *
- * - once, at the first boot with this table, every name exactly one kind of destination is named
- *   for is bound to it ({@link migrateVaultNameBindings}); a name two profiles send to different
- *   places stays unbound, since which one the owner meant cannot be told;
+ * - once, at the first boot at which every stored profile is known, every name exactly one kind
+ *   of destination is named for is bound to it ({@link migrateVaultNameBindings}); a name two
+ *   profiles send to different places stays unbound, since which one the owner meant cannot be
+ *   told;
  * - after that, only the owner's interactive save of a profile adds to it, after a question that
  *   names the vault name and the new destinations ({@link VaultNameBindings.extend}).
  *
