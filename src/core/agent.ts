@@ -6240,6 +6240,11 @@ export class Agent implements IAgent {
     return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(refusal.text), is_error: true };
   }
 
+  /** The result of a call the run's lease gate did not let go (`run-lease-gate.ts`). */
+  private static _leaseLostResult(tc: BetaToolUseBlock): BetaToolResultBlockParam {
+    return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(RUN_LEASE_LOST_RESULT), is_error: true };
+  }
+
   private async _executeOneInner(tc: BetaToolUseBlock): Promise<BetaToolResultBlockParam> {
     // Defense-in-depth: even if a prompt-injected tool_use block names an
     // excluded tool, refuse here. The LLM-facing tool list already strips
@@ -6264,17 +6269,10 @@ export class Agent implements IAgent {
       };
     }
     // A scheduled run that no longer holds its run lease makes no further call: another process
-    // may have taken the run for lost and started the next one (`run-lease-gate.ts`). Asked before
-    // every call, so a step after a stall does not go out twice. A call already running is not
-    // torn down by this.
-    if (!runLeaseHeld()) {
-      return {
-        type: 'tool_result',
-        tool_use_id: tc.id,
-        content: annotateNonRetryable(RUN_LEASE_LOST_RESULT),
-        is_error: true,
-      };
-    }
+    // may have taken the run for lost and started the next one (`run-lease-gate.ts`). Asked here,
+    // before any check that asks or reads, and again after the last wait below, so a step after a
+    // stall does not go out twice. A call already running is not torn down by this.
+    if (!runLeaseHeld()) return Agent._leaseLostResult(tc);
     // A chat that read data through a store connection keeps it (`containment.ts`): only the
     // calls on its list run, read from the record on every call, since a child agent or a
     // workflow step of this chat may have contained it a moment ago. Before any prompt, so the
@@ -6694,6 +6692,9 @@ export class Agent implements IAgent {
     // handler starts under the answer read now.
     const containedNow = this._containedRefusalOf(tc, lockEntry);
     if (containedNow !== null) return this._refuseContained(tc, containedNow);
+    // The run's lease, asked again after the same last wait: the checks above may have waited on
+    // the owner or the network for longer than the lease lasts.
+    if (!runLeaseHeld()) return Agent._leaseLostResult(tc);
 
     // Saved for the review after every gate above, so a write that is refused or denied leaves
     // nothing in it, and what is saved is the file as it was just before this write, not before

@@ -1503,4 +1503,102 @@ describe('a tool call of a run whose lease may have gone', () => {
     expect(row(a).last_run_status, 'its own end, booked under its lease').toBe('failed');
     expect(a.notify.mock.calls.slice(pushed).map(([m]) => (m as NotificationMessage).title), 'told as failed').toEqual(['\u2717 Hourly report']);
   });
+
+  // A script that asks the gate at each of the steps it is handed, and keeps asking whatever the
+  // gate says or the run's abort: what the gate answers is all the test reads.
+  function asker(p: Proc): { answers: boolean[]; ask: () => void; asked: () => number; finish: () => void } {
+    const answers: boolean[] = [];
+    const steps: Array<() => void> = [];
+    let waiting = 0;
+    let finish: () => void = () => {};
+    p.script = async (text) => {
+      p.turns.push(text);
+      const done = new Promise<void>((r) => { finish = r; });
+      for (;;) {
+        waiting += 1;
+        const go = await Promise.race([new Promise<boolean>((r) => { steps.push(() => r(true)); }), done.then(() => false)]);
+        if (!go) return 'done';
+        answers.push(runLeaseHeld());
+      }
+    };
+    return { answers, ask: () => { steps.shift()?.(); }, asked: () => waiting, finish: () => { finish(); } };
+  }
+
+  it('once the gate refused a call, every later call of the run is refused, though the lease could be renewed again', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    const s = asker(a);
+    await a.loop.tick();
+    await until(() => s.asked() === 1, 'the run reached its first call');
+    const entry = active(a).get('p')!;
+    entry.leaseUntil = Date.now() - 1;
+    const renew = vi.spyOn(a.tm, 'renewLease').mockImplementationOnce(() => { throw new Error('SQLITE_BUSY'); });
+    s.ask();
+    await until(() => s.answers.length === 1 && s.asked() === 2, 'the first call asked');
+    s.ask();
+    await until(() => s.answers.length === 2, 'the second call asked');
+    expect(s.answers).toEqual([false, false]);
+    expect(renew, 'not asked again').toHaveBeenCalledTimes(1);
+    s.finish();
+    await until(() => !active(a).has('p'), 'the run ended');
+  });
+
+  it('the lease is renewed before a call once its end is nearer than the clock margin', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    const s = asker(a);
+    await a.loop.tick();
+    await until(() => s.asked() === 1, 'the run reached its first call');
+    const entry = active(a).get('p')!;
+    entry.leaseUntil = Date.now() + 1_000;
+    const renew = vi.spyOn(a.tm, 'renewLease');
+    s.ask();
+    await until(() => s.answers.length === 1, 'the call asked');
+    expect(s.answers).toEqual([true]);
+    expect(renew).toHaveBeenCalledTimes(1);
+    s.finish();
+    await until(() => !active(a).has('p'), 'the run ended');
+  });
+
+  it('a call made in the run\'s context after its frame ended is refused, though the lease\'s old end has not come', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    let release: () => void = () => {};
+    let late: Promise<boolean> | undefined;
+    a.script = async (text) => {
+      a.turns.push(text);
+      // A promise the run leaves behind: its callback runs in the run's async context, later.
+      late = new Promise<void>((r) => { release = r; }).then(() => runLeaseHeld());
+      return 'done';
+    };
+    await a.loop.tick();
+    await until(() => late !== undefined && !active(a).has('p'), 'the run ended');
+    await settle();
+    release();
+    expect(await late!).toBe(false);
+  });
+
+  it('a plan deleted while its run goes on: the gate asks the store once and then lets its calls go without asking', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    const s = asker(a);
+    await a.loop.tick();
+    await until(() => s.asked() === 1, 'the run reached its first call');
+    const entry = active(a).get('p')!;
+    entry.leaseUntil = Date.now() - 1;
+    a.history.deleteTrigger('p');
+    const renew = vi.spyOn(a.tm, 'renewLease');
+    s.ask();
+    await until(() => s.answers.length === 1 && s.asked() === 2, 'the first call asked');
+    s.ask();
+    await until(() => s.answers.length === 2, 'the second call asked');
+    expect(s.answers).toEqual([true, true]);
+    expect(renew, 'asked once').toHaveBeenCalledTimes(1);
+    s.finish();
+    await until(() => !active(a).has('p'), 'the run ended');
+  });
 });

@@ -224,6 +224,12 @@ const SHORT_LEASE_EFFECTS: ReadonlySet<string> = new Set(Object.keys(SHORT_LEASE
  * nobody taking it over still holds it, and writes on.
  */
 const LEASE_HEARTBEAT_MS = 30_000;
+/**
+ * How long before the end it wrote the gate before a tool call stops trusting a lease without
+ * asking the store (`#leaseGate`): another process takes the lease by its own clock, and the two
+ * clocks may differ.
+ */
+const LEASE_CLOCK_MARGIN_MS = 5_000;
 const LEASE_TTL_MS = 15 * 60_000;
 /**
  * The run lease of a bulk write ({@link SHORT_LEASE_EFFECTS}: apply and undo): four heartbeats,
@@ -665,6 +671,11 @@ export interface ActiveTask {
    * before a tool call reads nothing then (`#leaseGate`).
    */
   leaseUntil?: number | undefined;
+  /**
+   * The gate before a tool call refused once (`#leaseGate`), or the run's frame gave its lease back:
+   * every further call of the run is refused too. Never cleared for the rest of the run.
+   */
+  leaseGateClosed?: boolean | undefined;
   /**
    * Aborted by `stopTask` and by nothing else — the owner's stop as a signal of its own.
    *
@@ -3422,6 +3433,10 @@ export class WorkerLoop {
         }
       } finally {
         try {
+          // Before the lease goes: a call still made in the run's context after its frame ended
+          // (a promise it left behind) is refused, not let through on the lease's old end.
+          entry.leaseGateClosed = true;
+          entry.leaseUntil = undefined;
           this.engine.getTaskManager()?.releaseLease(task.id, this.leaseHolder);
         } catch { /* a lease left behind lapses on its own */ }
       }
@@ -3471,7 +3486,7 @@ export class WorkerLoop {
    * (`leaseFenced`), so nothing over a new holder's record. One that lost it (`lost`) does not tell
    * its own end either (`displaced`); one whose renewal failed may still hold it, and then books and
    * tells its end as a run that failed. A model run (`stopsOnLostLease`) is stopped as well; any
-   * other run goes on, and its further tool calls ask again (`#leaseGate`).
+   * other run goes on, and every further tool call of it is refused (`leaseGateClosed`).
    */
   #endForLostLease(task: Pick<TriggerRecord, 'effect' | 'source'>, entry: ActiveTask, lost: boolean): void {
     if (lost) entry.displaced = true;
@@ -3488,14 +3503,19 @@ export class WorkerLoop {
    * written: before that end no other process can take the run. After it the lease is renewed
    * first, by the same step as before an answer is taken (`#keepLease`). Renewed, or the trigger
    * gone (the run goes on as before): the call goes. Another holder, nobody, or a renewal that
-   * failed: the call does not go, and the run ends as one that lost its lease or cannot tell
-   * (`#endForLostLease`). A call already running when the lease went is not torn down.
+   * failed: the call does not go, nor any later one of the run (`leaseGateClosed`), and the run
+   * ends as one that lost its lease or cannot tell (`#endForLostLease`). The local end is trusted
+   * only up to {@link LEASE_CLOCK_MARGIN_MS} before it, for processes whose clocks differ. A call
+   * already running when the lease went is not torn down.
    */
   #leaseGate(task: TriggerRecord, entry: ActiveTask): boolean {
-    if (entry.displaced === true) return false;
-    if (entry.leaseUntil !== undefined && Date.now() < entry.leaseUntil) return true;
+    if (entry.displaced === true || entry.leaseGateClosed === true) return false;
+    if (entry.leaseUntil !== undefined && Date.now() < entry.leaseUntil - LEASE_CLOCK_MARGIN_MS) return true;
     const kept = this.#keepLease(task);
-    if (kept === true || kept === undefined) return true;
+    if (kept === true) return true;
+    // The trigger is gone (or there is no store): nothing can take the run, so it is not asked again.
+    if (kept === undefined) { entry.leaseUntil = Number.POSITIVE_INFINITY; return true; }
+    entry.leaseGateClosed = true;
     const stops = stopsOnLostLease(task);
     if (kept === 'failed') {
       process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} could not renew its run lease before a tool call; the call is not made${stops ? ' and the run stops here' : ''}\n`);

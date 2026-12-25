@@ -31,5 +31,8 @@ export function runLeaseHeld(): boolean {
   }
 }
 
-/** The tool result of a call the gate did not let go. The model reads it; the run ends at once. */
-export const RUN_LEASE_LOST_RESULT = 'Not run: this scheduled run no longer holds its run lease, so it takes no further step.';
+/**
+ * The tool result of a call the gate did not let go. The model reads it. A model run is stopped
+ * with it; any other run goes on, and every further call of it is refused the same way.
+ */
+export const RUN_LEASE_LOST_RESULT = 'Not run: this scheduled run could not confirm it still holds its run lease, so it makes no further tool call.';

@@ -31,7 +31,7 @@ describe('the run lease gate before a tool call', () => {
     const handler = vi.fn(async () => 'noted');
     const gate = vi.fn(() => true);
     await runWithLeaseGate(gate, () => call(agentWith(handler)));
-    expect(gate).toHaveBeenCalledTimes(1);
+    expect(gate, 'asked before the checks and again before the handler').toHaveBeenCalledTimes(2);
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
@@ -57,5 +57,15 @@ describe('the run lease gate before a tool call', () => {
     allowed = false;
     await later;
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('is asked again right before the handler: a gate that lets the call in but not out of the checks stops it', async () => {
+    const handler = vi.fn(async () => 'noted');
+    const answers = [true, false];
+    const gate = vi.fn(() => answers.shift() ?? false);
+    const r = await runWithLeaseGate(gate, () => call(agentWith(handler)));
+    expect(gate).toHaveBeenCalledTimes(2);
+    expect(handler).not.toHaveBeenCalled();
+    expect(r.is_error).toBe(true);
   });
 });
