@@ -15,9 +15,11 @@
  *   names the vault name and the new destinations ({@link VaultNameBindings.extend}).
  *
  * Writing a new value under a name (`PUT /api/secrets/:name`, `ask_secret`) leaves a binding as it
- * is: a new value is not a new destination. Only one thing shrinks a binding: the erasure of a store
- * connection removes the erased shop's destinations, so its address does not outlive the shop's
- * data (`store-host-remains.ts`). A name it leaves with no destination is not unbound: it keeps
+ * is: a new value is not a new destination. Two things shrink a binding: a profile that is deleted
+ * or moves to other destinations takes the destinations no other profile of the owner still sends
+ * the name to ({@link VaultNameBindings.narrowAfterChange}), and the erasure of a store connection
+ * removes the erased shop's destinations, so its address does not outlive the shop's data
+ * (`store-host-remains.ts`). A name either leaves with no destination is not unbound: it keeps
  * {@link ERASED_DESTINATION}, so it stays bound elsewhere. No profile sends it (`nameMayGo` finds
  * no destination of a profile among its bindings), and a `secret:` reference to it is refused at
  * every origin without a question, as before the erasure (`agent.ts`); an unbound name would be
@@ -50,6 +52,7 @@ export class VaultNameBindings {
   private readonly selectOne: Database.Statement;
   private readonly upsert: Database.Statement;
   private readonly insertIfAbsent: Database.Statement;
+  private readonly narrow: Database.Statement;
   private readonly selectMarker: Database.Statement;
   private readonly insertMarker: Database.Statement;
 
@@ -63,6 +66,7 @@ export class VaultNameBindings {
     this.insertIfAbsent = db.prepare(
       'INSERT OR IGNORE INTO vault_name_bindings (name, endpoints, origin, bound_at) VALUES (?, ?, ?, ?)',
     );
+    this.narrow = db.prepare('UPDATE vault_name_bindings SET endpoints = ? WHERE name = ?');
     this.selectMarker = db.prepare('SELECT 1 FROM vault_name_binding_migration LIMIT 1');
     this.insertMarker = db.prepare('INSERT INTO vault_name_binding_migration (migrated_at) VALUES (?)');
   }
@@ -86,6 +90,57 @@ export class VaultNameBindings {
       const merged = (all.some((e) => e !== ERASED_DESTINATION) ? all.filter((e) => e !== ERASED_DESTINATION) : all).sort();
       this.upsert.run(name, JSON.stringify(merged), 'confirmed' satisfies BindingOrigin, new Date().toISOString());
     })();
+  }
+
+  /**
+   * A stored profile is about to change where it sends (`after`, saved with other destinations or
+   * other names) or to go (`after` null): each name it bound loses the destinations of `before` that
+   * no profile of the owner among `remaining` still sends that name to, so a later profile on the
+   * old host asks again instead of inheriting the yes. A name that keeps no destination is not
+   * unbound: it keeps {@link ERASED_DESTINATION}, as after a store erasure. Only narrows, never
+   * widens, and leaves an unbound name unbound. A writing value is not a destination: rotating a
+   * value changes nothing here.
+   *
+   * Called by the store BEFORE the change is written (`ApiStore.narrowBindings`): a change that
+   * fails afterwards leaves the binding narrower than the profile, which refuses and asks, never
+   * the old wide binding beside a profile that moved. Where `remaining` cannot be read, the
+   * destinations of `before` go from each of its names regardless of who else sends there.
+   */
+  narrowAfterChange(before: ApiProfile, after: ApiProfile | null, remaining: () => readonly ApiProfile[]): void {
+    const names = secretBearingNames(before);
+    if (names.length === 0) return;
+    const keptNames = new Set(after === null ? [] : secretBearingNames(after));
+    const keptEndpoints = new Set(after === null ? [] : credentialEndpoints(after));
+    let others: readonly ApiProfile[] | null;
+    try {
+      others = remaining().filter((p) => p.id !== before.id && !isMandateAuthored(p));
+    } catch {
+      others = null;
+    }
+    this.db.transaction(() => {
+      for (const name of names) {
+        const bound = this.boundOf(name);
+        if (bound.length === 0) continue;
+        const going = new Set(credentialEndpoints(before).filter((e) => !keptNames.has(name) || !keptEndpoints.has(e)));
+        if (going.size === 0) continue;
+        const still = new Set(others === null ? [] : others.filter((p) => secretBearingNames(p).includes(name)).flatMap((p) => credentialEndpoints(p)));
+        const kept = bound.filter((e) => !going.has(e) || still.has(e));
+        if (kept.length === bound.length) continue;
+        // How it came about stays: a narrowing is no answer of the owner's.
+        this.narrow.run(JSON.stringify(kept.length === 0 ? [ERASED_DESTINATION] : kept), name);
+      }
+    })();
+  }
+
+  /** Every bound name with its destinations, sorted by name. */
+  allBound(): Array<{ name: string; endpoints: string[] }> {
+    const rows = this.db.prepare('SELECT name FROM vault_name_bindings ORDER BY name').all() as Array<{ name: string }>;
+    return rows.map((r) => ({ name: r.name, endpoints: this.boundOf(r.name) }));
+  }
+
+  /** Narrows `name` to `endpoints`, or to {@link ERASED_DESTINATION} when none is left. */
+  narrowTo(name: string, endpoints: readonly string[]): void {
+    this.narrow.run(JSON.stringify(endpoints.length === 0 ? [ERASED_DESTINATION] : [...endpoints].sort()), name);
   }
 
   /** Whether the boot migration ran on this database. */
@@ -132,7 +187,8 @@ export function namerDestinations(profiles: readonly ApiProfile[], name: string)
 
 /**
  * Why the boot migration must not bind `name`, or null. The migration binds silently, once, and
- * only an erasure shrinks a binding, so it binds only what it can attribute to the owner:
+ * a binding only shrinks with the profiles that send the name, so it binds only what it can
+ * attribute to the owner:
  * - while the import of stored profile files waits on an unreadable file, the profiles it would
  *   import are not in the store yet, so who names a name cannot be counted: nothing is bound;
  * - a name a stored entry the boot could not read names ({@link ApiStore.unreadableHolds}): whose
@@ -231,6 +287,39 @@ export function migrateVaultNameBindings(
 }
 
 /**
+ * At each start after the migration: every bound name keeps only the destinations a stored profile
+ * of the owner still sends it to, as {@link VaultNameBindings.narrowAfterChange} keeps them at each
+ * change. It catches what changed before that narrowing existed, and an entry the boot could not
+ * read that was deleted since. Only narrows: a destination no binding holds is never added, and a
+ * name left with none keeps {@link ERASED_DESTINATION}.
+ *
+ * Not while some profiles are not known: the import still waits on a file, a profile waits to be
+ * imported, or an entry that could not be read names the name. Those may still send it there.
+ */
+export function reconcileVaultNameBindings(
+  bindings: VaultNameBindings,
+  apiStore: Pick<ApiStore, 'knownProfiles' | 'unreadableHolds' | 'importWaitsOn' | 'waitingProfiles'>,
+  log: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
+): void {
+  if (!bindings.migrated()) return;
+  if (apiStore.importWaitsOn().length > 0 || apiStore.waitingProfiles().length > 0) {
+    log('[lynox:vault-bindings] not narrowed at this start: some stored API profiles are not imported yet');
+    return;
+  }
+  const profiles = apiStore.knownProfiles().filter((p) => !isMandateAuthored(p));
+  let narrowed = 0;
+  for (const { name, endpoints } of bindings.allBound()) {
+    if (endpoints.every((e) => e === ERASED_DESTINATION) || apiStore.unreadableHolds(name)) continue;
+    const sent = new Set(profiles.filter((p) => secretBearingNames(p).includes(name)).flatMap((p) => credentialEndpoints(p)));
+    const kept = endpoints.filter((e) => e !== ERASED_DESTINATION && sent.has(e));
+    if (kept.length === endpoints.length) continue;
+    bindings.narrowTo(name, kept);
+    narrowed += 1;
+  }
+  if (narrowed > 0) log(`[lynox:vault-bindings] ${String(narrowed)} binding(s) narrowed to the destinations stored profiles still send to`);
+}
+
+/**
  * Characters a person cannot see, or that reorder what they see: format characters (zero-width,
  * bidi controls, the tag block U+E0000–U+E007F) and control characters. A binding question
  * holding one is not asked: the person would approve something other than what is stored.
@@ -249,5 +338,8 @@ export function hasInvisibleCharacters(value: string): boolean {
  * (`language`, from the agent's `dialogLanguage`, never from the profile or the model).
  */
 export function bindingQuestion(name: string, bound: readonly string[], added: readonly string[], language: DialogLanguage): PromptText {
-  return BINDING_DIALOG[language].question(name, bound, added);
+  // The placeholder of a name whose every destination went is no address to show: it says the
+  // name goes nowhere now.
+  const shown = bound.filter((e) => e !== ERASED_DESTINATION);
+  return shown.length === 0 && bound.length > 0 ? BINDING_DIALOG[language].questionNowhere(name, added) : BINDING_DIALOG[language].question(name, shown, added);
 }

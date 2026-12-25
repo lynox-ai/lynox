@@ -27,6 +27,18 @@ describe('the vault-binding question', () => {
       .toBe('CRM_KEY is sent only to: api.crm.example.\n\nThis connection would also send it to: eu.crm.example, x.example.\n\nAllow CRM_KEY to be sent there as well?');
   });
 
+  it('names no placeholder for a secret whose every address went, in both languages', () => {
+    const erased = 'https://erased.invalid:443';
+    expect(flattenPrompt(bindingQuestion('CRM_KEY', [erased], ['https://api.crm.example'], 'en')))
+      .toBe('CRM_KEY is not sent anywhere now, because the connections it was allowed for were deleted or changed.\n\nThis connection would send it to: https://api.crm.example.\n\nAllow CRM_KEY to be sent there? From then on it goes only to the addresses you have allowed.');
+    expect(flattenPrompt(bindingQuestion('CRM_KEY', [erased], ['https://api.crm.example'], 'de')))
+      .toBe('CRM_KEY wird zurzeit nirgendwohin gesendet, weil die Verbindungen, für die der Wert erlaubt war, gelöscht oder geändert wurden.\n\nDiese Verbindung würde den Wert senden an: https://api.crm.example.\n\nDarf CRM_KEY dorthin gesendet werden? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.');
+    // Beside a real address the placeholder is left out, and the usual question asks.
+    expect(flattenPrompt(bindingQuestion('CRM_KEY', [erased, 'https://api.crm.example'], ['https://x.example'], 'en')))
+      .toBe('CRM_KEY is sent only to: https://api.crm.example.\n\nThis connection would also send it to: https://x.example.\n\nAllow CRM_KEY to be sent there as well?');
+    expect(values(bindingQuestion('CRM_KEY', [erased], ['https://api.crm.example'], 'en'))).toEqual(['CRM_KEY', 'https://api.crm.example', 'CRM_KEY']);
+  });
+
   it('keeps the English segments as they were, frame and value alike', () => {
     expect(bindingQuestion('K', [], ['a.example'], 'en').segments).toEqual([
       { kind: 'value', text: 'K' },

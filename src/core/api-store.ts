@@ -2026,6 +2026,16 @@ export class ApiStore {
    */
   onProfileRemoved: ((profile: ApiProfile) => void) | null = null;
   /**
+   * Told of each stored profile that is about to go or to be saved anew, with the profile as it is
+   * stored, the one that replaces it (null for a removal) and the stored profiles once it has: the
+   * vault-name bindings (`VaultNameBindings.narrowAfterChange`), set by the engine where engine.db
+   * is. Runs BEFORE the change is written (inside the save's transaction where the save opens one,
+   * so a write that rolls back takes the narrowing with it; elsewhere a write that fails later
+   * leaves the binding narrower). A throw stops the change, so a profile never moves while its
+   * names stay bound to where it was.
+   */
+  narrowBindings: ((before: ApiProfile, after: ApiProfile | null, remaining: () => readonly ApiProfile[]) => void) | null = null;
+  /**
    * Profiles the boot read but did not register: refused by `_admit`, or registered and then
    * unregistered by a profile loaded after them. They stay stored ("Nothing was deleted"), and
    * their names come back the moment they are corrected and admitted. The checks whether another
@@ -3473,7 +3483,7 @@ export class ApiStore {
         for (const name of exchange.wrote) if (Object.hasOwn(moved, name)) moved[name] = keyedOf(f, name);
         kept = { ...kept, fingerprints: moved };
       }
-      const persist = (): ReturnType<ApiStore['save']> => this._persist(withGrant(profile, stored?.oauth_grant?.grant_id, kept), apisDir, isNew, options?.trailId);
+      const persist = (): ReturnType<ApiStore['save']> => this._persist(withGrant(profile, stored?.oauth_grant?.grant_id, kept), apisDir, isNew, options?.trailId, prev ?? heldBefore);
       // A save that clears a revocation from the grant it keeps (an exchange that worked again with
       // the same token) lifts it: a provider's erasure of that grant still held is cancelled with it,
       // whoever saves, since the same grant works again. A save that names no actor cancels nothing.
@@ -3520,7 +3530,7 @@ export class ApiStore {
           consentRefresh: options?.newConsent === true ? options.consentRefresh : undefined,
           adopt: mintReason === 'exchange' ? exchange?.presentedRefreshTokenFp ?? undefined : undefined,
         }));
-        const result = this._persist(minted, apisDir, isNew, options?.trailId);
+        const result = this._persist(minted, apisDir, isNew, options?.trailId, prev ?? heldBefore);
         // A refused save must not leave a ledger row behind for a grant nothing carries:
         // throwing rolls the mint back with it.
         if (!result.ok) throw new SaveRefused(result.reason);
@@ -3553,9 +3563,12 @@ export class ApiStore {
     }
   }
 
-  private _persist(profile: ApiProfile, apisDir: string | undefined, isNew: boolean, trailId: string | undefined): { ok: true; isNew: boolean } | { ok: false; reason: string } {
+  private _persist(profile: ApiProfile, apisDir: string | undefined, isNew: boolean, trailId: string | undefined, before: ApiProfile | undefined): { ok: true; isNew: boolean } | { ok: false; reason: string } {
     const refusal = this._saveAdmit(profile, false);
     if (refusal !== null) return { ok: false, reason: refusal };
+    // Admitted, so registered, and not yet written: what the profile no longer sends where goes
+    // from its names' bindings first (see `narrowBindings`).
+    if (before !== undefined) this.narrowBindings?.(before, profile, () => this.knownProfiles());
     if (this.connStore) {
       this._writeRow(profile, trailId);
     } else if (apisDir) {
@@ -3611,6 +3624,9 @@ export class ApiStore {
     if (this.connStore && options?.record === undefined) throw new Error(REMOVE_NEEDS_RECORD);
     // Before the profile goes, while it still names its slots. A write that throws keeps it in place.
     this._markLapsedReaders(id, apisDir);
+    // Before it goes, too: a removal that then fails leaves the bindings narrower, never wider.
+    const leaving = this.narrowBindings === null ? undefined : this.knownProfiles().find((p) => p.id === id) ?? this.heldBack.get(id);
+    if (leaving !== undefined) this.narrowBindings?.(leaving, null, () => this.knownProfiles());
     const gone = this.onProfileRemoved === null ? undefined : this.knownProfiles().find((p) => p.id === id);
     const removed = this._removeStored(id, apisDir, options?.record);
     // Gone from the store, so no longer a profile any check has to see. Not before: a removal

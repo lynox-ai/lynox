@@ -2328,10 +2328,10 @@ export function grantListed(next: ApiProfile, language: DialogLanguage = 'en'): 
  * A create that reads a secret already bound to some address: the save question has nothing stored
  * to compare with, and the binding question names only addresses a name does not have yet, never
  * the grant. It happens when a profile is deleted and saved again (the record of where a name may
- * go outlives the profile) or when a second profile reads a name the first one bound. Any binding
- * counts, not only one that covers this profile's addresses: an address spelled a little
- * differently (a trailing `#` or `?`) would otherwise read as new and keep the list away. Only the
- * owner's save, as with the binding question: a mandate's sends wait for the owner's release.
+ * go stays, narrowed to nowhere once no profile sends it there) or when a second profile reads a
+ * name the first one bound. Any binding counts, not only one that covers this profile's addresses:
+ * an address spelled a little differently (a trailing `#` or `?`) would otherwise read as new and
+ * keep the list away. Only the owner's save, as with the binding question: a mandate's sends wait for the owner's release.
  */
 function createsOnBoundSecrets(agent: IAgent, prior: ApiProfile | undefined, profile: ApiProfile): boolean {
   if (prior !== undefined || !isOwnerPrincipal(agent.principal)) return false;

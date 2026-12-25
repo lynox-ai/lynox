@@ -611,6 +611,8 @@ export const SECRET_DIALOG: Readonly<Record<DialogLanguage, SecretDialog>> = {
  */
 export interface BindingDialog {
   readonly question: (name: string, bound: readonly string[], added: readonly string[]) => PromptText;
+  /** The same question for a secret whose every allowed address went with its connections, deleted or moved. */
+  readonly questionNowhere: (name: string, added: readonly string[]) => PromptText;
 }
 
 export const BINDING_DIALOG: Readonly<Record<DialogLanguage, BindingDialog>> = {
@@ -618,11 +620,13 @@ export const BINDING_DIALOG: Readonly<Record<DialogLanguage, BindingDialog>> = {
     question: (name, bound, added) => bound.length === 0
       ? pv`${name} is stored in your vault and is not yet limited to any address.\n\nThis connection would send it to: ${added.join(', ')}.\n\nAllow ${name} to be sent there? From then on it goes only to the addresses you have allowed.`
       : pv`${name} is sent only to: ${bound.join(', ')}.\n\nThis connection would also send it to: ${added.join(', ')}.\n\nAllow ${name} to be sent there as well?`,
+    questionNowhere: (name, added) => pv`${name} is not sent anywhere now, because the connections it was allowed for were deleted or changed.\n\nThis connection would send it to: ${added.join(', ')}.\n\nAllow ${name} to be sent there? From then on it goes only to the addresses you have allowed.`,
   },
   de: {
     question: (name, bound, added) => bound.length === 0
       ? pv`${name} liegt in deinem Vault und ist noch an keine Adresse gebunden.\n\nDiese Verbindung würde den Wert senden an: ${added.join(', ')}.\n\nDarf ${name} dorthin gesendet werden? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.`
       : pv`${name} wird nur gesendet an: ${bound.join(', ')}.\n\nDiese Verbindung würde den Wert auch senden an: ${added.join(', ')}.\n\nDarf ${name} auch dorthin gesendet werden?`,
+    questionNowhere: (name, added) => pv`${name} wird zurzeit nirgendwohin gesendet, weil die Verbindungen, für die der Wert erlaubt war, gelöscht oder geändert wurden.\n\nDiese Verbindung würde den Wert senden an: ${added.join(', ')}.\n\nDarf ${name} dorthin gesendet werden? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.`,
   },
 };
 
