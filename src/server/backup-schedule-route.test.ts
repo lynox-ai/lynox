@@ -134,13 +134,40 @@ describe('backup plan routes (real engine)', () => {
     expect(backupRows()).toEqual([]);
   });
 
-  it('the plan\'s trigger cannot be edited, confirmed, paused or deleted through the task routes', async () => {
+  it('the plan\'s trigger cannot be edited or deleted through the task routes', async () => {
     await asOwner('PUT', '/api/backups/schedule', { plan: 'daily' });
     const id = backupRows()[0]!.id;
     expect((await withToken('PATCH', `/api/tasks/${id}`, { scheduleCron: '* * * * *' })).status).toBe(409);
     expect((await withToken('DELETE', `/api/tasks/${id}`)).status).toBe(409);
     expect(backupRows().map((r) => r.id)).toEqual([id]);
     await asOwner('PUT', '/api/backups/schedule', { plan: 'off' });
+  });
+
+  it('is the owner\'s alone: a helper\'s session is refused by the route\'s owner-only stance', () => {
+    const route = (api as unknown as { routeStancesForTesting: () => Array<{ method: string; path: string; scope: string; stance?: { kind: string } }> })
+      .routeStancesForTesting().find((r) => `${r.method} ${r.path}` === 'PUT /api/backups/schedule');
+    expect(route?.stance?.kind).toBe('owner-only');
+    expect(route?.scope).toBe('user');
+  });
+
+  it('with an admin secret set, the owner\'s session still sets the plan, and the admin token does not', async () => {
+    const before = process.env['LYNOX_HTTP_ADMIN_SECRET'];
+    const ADMIN = `a-${randomBytes(12).toString('hex')}`;
+    process.env['LYNOX_HTTP_ADMIN_SECRET'] = ADMIN;
+    try {
+      const byAdminToken = await fetch(`${baseUrl}/api/backups/schedule`, {
+        method: 'PUT', headers: { Authorization: `Bearer ${ADMIN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ plan: 'daily' }),
+      });
+      expect(byAdminToken.status).toBe(403);
+      expect(backupRows()).toEqual([]);
+      const res = await asOwner('PUT', '/api/backups/schedule', { plan: 'daily' });
+      expect(res.status).toBe(200);
+      expect(backupRows()).toHaveLength(1);
+      expect((await asOwner('PUT', '/api/backups/schedule', { plan: 'off' })).status).toBe(200);
+    } finally {
+      if (before === undefined) delete process.env['LYNOX_HTTP_ADMIN_SECRET'];
+      else process.env['LYNOX_HTTP_ADMIN_SECRET'] = before;
+    }
   });
 
   it('on an instance the hosting provider runs: no plan is offered and none can be set', async () => {

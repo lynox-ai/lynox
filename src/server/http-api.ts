@@ -16807,9 +16807,11 @@ export class LynoxHTTPApi {
 
     // The one route that writes the backup plan. Its save is the owner's confirmation of the plan,
     // so it is taken only from the owner's browser session, like a schedule's confirm: a token (a
-    // run's own HTTP call, an MCP client) could otherwise set a plan nobody confirmed. Refused on an
-    // instance the hosting provider runs, whose backups are the provider's.
-    this.addStatic('admin', 'PUT /api/backups/schedule', async (req, res, _params, body) => {
+    // run's own HTTP call, an MCP client) could otherwise set a plan nobody confirmed, and a
+    // helper's session is refused by `ownerOnly`. Scope `user` like that confirm: with an admin
+    // secret set, the owner's session is `user`. Refused on an instance the hosting provider runs,
+    // whose backups are the provider's.
+    this.addStatic('user', 'PUT /api/backups/schedule', async (req, res, _params, body) => {
       if (isProvisionedInstance()) { errorResponse(res, 403, 'Backups on this instance are made by the hosting provider.'); return; }
       if (this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
         errorResponse(res, 403, 'The backup plan is set only in the owner\'s browser session, not with a token.', 'session_only');

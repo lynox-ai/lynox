@@ -13,7 +13,10 @@ export const BACKUP_PLANS: readonly BackupPlan[] = ['off', 'daily', 'weekly'];
 export type BackupPlanView =
 	| { readonly kind: 'none' }
 	| { readonly kind: 'managed' }
-	| { readonly kind: 'plan'; readonly plan: BackupPlan; readonly nextRunAt: string | null };
+	| { readonly kind: 'plan'; readonly plan: BackupPlan; readonly nextRunAt: string | null;
+	    /** False for a backup trigger no save of this page wrote: it does not run, and the page
+	     *  offers to replace or remove it. */
+	    readonly confirmed: boolean };
 
 function isPlan(value: unknown): value is BackupPlan {
 	return value === 'off' || value === 'daily' || value === 'weekly';
@@ -23,10 +26,10 @@ function isPlan(value: unknown): value is BackupPlan {
  *  from a guess would let a save replace a plan the page never read. */
 export function readBackupPlan(body: unknown): BackupPlanView {
 	if (body === null || typeof body !== 'object') return { kind: 'none' };
-	const b = body as { managed?: unknown; plan?: unknown; nextRunAt?: unknown };
+	const b = body as { managed?: unknown; plan?: unknown; nextRunAt?: unknown; confirmed?: unknown };
 	if (b.managed === true) return { kind: 'managed' };
 	if (b.managed !== false || !isPlan(b.plan)) return { kind: 'none' };
-	return { kind: 'plan', plan: b.plan, nextRunAt: typeof b.nextRunAt === 'string' ? b.nextRunAt : null };
+	return { kind: 'plan', plan: b.plan, nextRunAt: typeof b.nextRunAt === 'string' ? b.nextRunAt : null, confirmed: b.confirmed !== false };
 }
 
 /** The label of each plan. */

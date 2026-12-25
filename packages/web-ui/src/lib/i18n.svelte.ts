@@ -1923,6 +1923,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'backups.plan_confirm_weekly': { de: 'lynox erstellt dann jeden Sonntag um 03:00 UTC ein Backup.', en: 'lynox then makes a backup every Sunday at 03:00 UTC.' },
 	'backups.plan_save': { de: 'Zeitplan speichern', en: 'Save schedule' },
 	'backups.plan_saved': { de: 'Zeitplan gespeichert', en: 'Schedule saved' },
+	'backups.plan_unconfirmed': { de: 'Ein früher angelegter Backup-Zeitplan läuft nicht, weil ihn niemand hier bestätigt hat. Speichere einen Zeitplan, um ihn zu ersetzen, oder «Aus», um ihn zu entfernen.', en: 'A backup schedule set up earlier does not run because nobody confirmed it here. Save a schedule to replace it, or Off to remove it.' },
 
 	// API Store
 	'apis.title': { de: 'API-Verbindungen', en: 'API connections' },
@@ -3834,6 +3835,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.type_reminder': { de: 'Erinnerung', en: 'Reminder' },
 	'triggers.type_backup': { de: 'Backup', en: 'Backup' },
 	'triggers.managed_by_backups': { de: 'Wird auf der Seite Backups verwaltet.', en: 'Managed on the Backups page.' },
+	'triggers.awaiting_hint_backup': { de: 'Läuft erst, wenn du auf der Seite Backups einen Zeitplan speicherst.', en: 'Runs only once you save a schedule on the Backups page.' },
 	'triggers.type_scheduled': { de: 'Zeitplan', en: 'Schedule' },
 
 	// Saved Workflows library (PRD-WORKFLOW-UX D13)

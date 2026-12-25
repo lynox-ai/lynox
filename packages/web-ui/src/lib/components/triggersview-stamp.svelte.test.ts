@@ -331,6 +331,9 @@ describe('the backup plan', () => {
 		expect(confirmButton()).toBeNull();
 		expect(q('[data-trigger-toggle]')).toBeNull();
 		expect(q('[data-trigger-delete]')).toBeNull();
+		expect(q(`[aria-label="${t('triggers.manage_in_chat')}"]`)).toBeNull();
+		// Unstamped, it does not run, and the line names the way: the Backups page.
+		expect(target.textContent).toContain(t('triggers.awaiting_hint_backup'));
 		expect(previews).toBe(0);
 	});
 
@@ -340,6 +343,7 @@ describe('the backup plan', () => {
 		expect(q('[data-trigger-backup-plan]')).toBeNull();
 		expect(q('[data-trigger-toggle]')).not.toBeNull();
 		expect(q('[data-trigger-delete]')).not.toBeNull();
+		expect(q(`[aria-label="${t('triggers.manage_in_chat')}"]`)).not.toBeNull();
 	});
 });
 

@@ -65,7 +65,8 @@
 	/** The plan the owner chose and saved, awaiting the yes; the save is the plan's confirmation. */
 	let confirmPlan = $state<BackupPlan | null>(null);
 	let savingPlan = $state(false);
-	const storedPlan = $derived(planView.kind === 'plan' ? planView.plan : null);
+	// An unconfirmed row counts as no stored plan: every choice, Off included, can be saved over it.
+	const storedPlan = $derived(planView.kind === 'plan' && planView.confirmed ? planView.plan : null);
 
 	function showPlan(view: BackupPlanView): void {
 		planView = view;
@@ -379,6 +380,9 @@
 		<h2 class="text-xs font-mono uppercase tracking-widest text-text-subtle mt-8 mb-3">{t('backups.plan')}</h2>
 		<div class={cardClass} data-testid="backup-plan">
 			<p id="backup-plan-desc" class="text-xs text-text-muted mb-3">{t('backups.plan_desc')}</p>
+			{#if !planView.confirmed}
+				<p class="text-xs text-warning mb-3" data-testid="backup-plan-unconfirmed">{t('backups.plan_unconfirmed')}</p>
+			{/if}
 			<div role="radiogroup" aria-label={t('backups.plan')} aria-describedby="backup-plan-desc" class="flex flex-wrap gap-2">
 				{#each BACKUP_PLANS as plan (plan)}
 					<button

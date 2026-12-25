@@ -273,6 +273,7 @@
 		if (!ownerActs) return 'triggers.confirm_owner_only_notice';
 		if (stampable(trigger)) return 'triggers.awaiting_hint';
 		if ((trigger.effect ?? '').startsWith('bulk_')) return 'triggers.awaiting_hint_bulk';
+		if (managedOnBackupsPage(trigger)) return 'triggers.awaiting_hint_backup';
 		return 'triggers.awaiting_hint_paused';
 	}
 	// A helper at an open paused plan is told who lets it run again by the paused line above

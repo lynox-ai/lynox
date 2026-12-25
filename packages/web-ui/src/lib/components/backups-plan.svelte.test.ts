@@ -147,6 +147,27 @@ describe('the backup plan on the Backups page', () => {
 		await settle();
 		expect(getToasts().some((x) => x.type === 'error')).toBe(true);
 		expect(getToasts().map((x) => x.message)).not.toContain(t('backups.plan_saved'));
+		// The question stays open to try again or cancel, and the stored plan is still daily.
+		expect(button(t('backups.retention_apply'))).toBeDefined();
+		expect(target.querySelector('[data-testid="backup-plan-next"]')?.textContent).toContain('26');
+		button(t('backups.cancel'))!.click();
+		await settle();
+		expect(button(t('backups.plan_save'))?.disabled).toBe(false);
+	});
+
+	it('an earlier plan nobody confirmed: says it does not run, and Off can be saved to remove it', async () => {
+		plan = { managed: false, plan: 'off', confirmed: false, nextRunAt: null };
+		await render();
+		expect(target.querySelector('[data-testid="backup-plan-unconfirmed"]')?.textContent?.trim()).toBe(t('backups.plan_unconfirmed'));
+		expect(radio(t('backups.plan_off')).getAttribute('aria-checked')).toBe('true');
+		button(t('backups.plan_save'))!.click();
+		await settle();
+		expect(statusText()).toBe(t('backups.plan_confirm_off'));
+	});
+
+	it('control: a confirmed plan shows no such line', async () => {
+		await render();
+		expect(target.querySelector('[data-testid="backup-plan-unconfirmed"]')).toBeNull();
 	});
 
 	it('shows no plan on a hosted instance', async () => {
