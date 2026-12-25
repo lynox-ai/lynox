@@ -2793,7 +2793,13 @@ ${draftJson}
       const storeKnown = agent.toolContext?.apiStore ? [...agent.toolContext.apiStore.knownProfiles(), ...agent.toolContext.apiStore.waitingProfiles()] : [];
       const writtenId = profile.id;
       const storeId = storeConnectionId(profile, storeKnown);
-      if (storeId !== undefined) profile.id = storeId;
+      if (storeId !== undefined) {
+        profile.id = storeId;
+        // A second store on a host already connected is refused by the save; asked now, so the
+        // user is not asked first to accept a connection that is then not saved.
+        const refusal = agent.toolContext?.apiStore?.saveRefusal(profile) ?? null;
+        if (refusal !== null) return `Error: ${refusal}`;
+      }
       // `create` overwrites an existing id as well, so both ask. The author is the engine's
       // to record, never the input's: a mandate's save records the mandate.
       // The stored version, registered or held back by the boot: an update of a held-back profile is

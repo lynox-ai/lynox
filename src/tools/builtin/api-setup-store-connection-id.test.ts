@@ -17,11 +17,11 @@ import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-princ
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
 
-function agentFor(store: ApiStore, principal: RequestPrincipal = OWNER_PRINCIPAL) {
+function agentFor(store: ApiStore, principal: RequestPrincipal = OWNER_PRINCIPAL, asked: string[] = []) {
   return {
     principal,
     sessionCounters: { httpRequests: 0 },
-    promptUser: async (): Promise<string> => 'allow',
+    promptUser: async (q: unknown): Promise<string> => { asked.push(String(q)); return 'allow'; },
     secretStore: { resolve: (): string | null => null, listNames: (): string[] => [] },
     toolContext: {
       auditLog: testAuditLog().log,
@@ -89,10 +89,16 @@ describe('api_setup: a new store connection is saved under an id the store does 
 
   it('a second create of the same store is refused, names the stored id and the way out, and leaves no second profile', async () => {
     const store = new ApiStore();
-    await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods') }, agentFor(store));
+    const firstAsked: string[] = [];
+    await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods') }, agentFor(store, OWNER_PRINCIPAL, firstAsked));
     const first = onHost(store, 'acme-goods.myshopify.com')[0]!.id;
+    // Control: the first create of the store is asked about, so an empty list below means something.
+    expect(firstAsked.length).toBeGreaterThan(0);
     for (const written of ['acme-goods', 'acme-goods-shop']) {
-      const again = await apiSetupTool.handler({ action: 'create', profile: storeProfile(written, 'acme-goods', { description: 'edited' }) }, agentFor(store)) as string;
+      const asked: string[] = [];
+      const again = await apiSetupTool.handler({ action: 'create', profile: storeProfile(written, 'acme-goods', { description: 'edited' }) }, agentFor(store, OWNER_PRINCIPAL, asked)) as string;
+      // Refused before any question: the user is not asked to accept a connection that is not saved.
+      expect(asked, written).toEqual([]);
       expect(again, written).toContain(`api_profile "${first}" already maps to acme-goods.myshopify.com.`);
       expect(again, written).toContain(`Nothing was saved. Ask the user whether "${first}" should be updated instead.`);
     }
