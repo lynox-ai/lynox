@@ -375,6 +375,12 @@ describe('the backup plan', () => {
 		expect(q('[data-trigger-title]')?.textContent).toContain('Hourly copy');
 	});
 
+	it('control: a backup row on another schedule that a person with access wrote keeps its marked title', async () => {
+		rows = [{ ...HELD, effect: 'backup', title: 'Hourly copy', schedule_cron: '0 * * * *', confirmed_at: '2026-12-25T05:00:00.000Z' }];
+		await render();
+		expect(q('[data-trigger-title] [data-foreign-value]')?.textContent).toContain('Hourly copy');
+	});
+
 	it('control: another effect from the same row keeps its pause and delete', async () => {
 		rows = [{ ...HELD, effect: 'notify', edited_by: 'owner', confirmed_at: '2026-01-01T00:00:00.000Z' }];
 		await render();

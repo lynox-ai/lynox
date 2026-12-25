@@ -677,6 +677,11 @@
 	function managedOnBackupsPage(trigger: Trigger): boolean {
 		return trigger.effect === 'backup';
 	}
+	// The plan the Backups page wrote: titled by its kind (`shownTitle`), so its stored title is never shown.
+	// A backup row on any other schedule keeps its stored title, set apart when someone else wrote it.
+	function isBackupPlan(trigger: Trigger): boolean {
+		return trigger.effect === 'backup' && planOfBackupCron(trigger.schedule_cron) !== undefined;
+	}
 
 	function typeLabel(trigger: Trigger): string {
 		// Label from the clean effect·source axes (S3-behaviour-a). effect='run_workflow'
@@ -795,7 +800,7 @@
 								<!-- A plan to take over, or, in the owner's view, one a person with access set up or changed:
 								     its title is someone else's value, as in the notice above (`pausedTitleLine`). A bulk run's trigger is named by its
 								     stage instead (`shownTitle`), its host on a line of its own below; it offers no takeover. -->
-								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if trigger.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-trigger-unreadable>{t('triggers.unreadable_chat_title')}</span>{:else if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_') && !managedOnBackupsPage(trigger)}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
+								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if trigger.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-trigger-unreadable>{t('triggers.unreadable_chat_title')}</span>{:else if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_') && !isBackupPlan(trigger)}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
 								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted">{typeLabel(trigger)}</span>
 								<!-- The backup plan: only the Backups page writes it, so it has no pause, chat or delete here. -->
 								{#if managedOnBackupsPage(trigger)}
