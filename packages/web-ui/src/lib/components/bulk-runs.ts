@@ -37,6 +37,8 @@ export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
 	'bulk.invalid.before_has_shop_markup', 'bulk.invalid.before_has_shop_markup_undated',
 	// Bulk runs on again after the lynox team turned them off: a mandate reads only that, the owner goes on.
 	'bulk.halt.bulkRunsOff_before', 'bulk.halt.atomicOff_step', 'bulk.halt.atomicOff_step_undo',
+	// Only the owner starts the judge again, with the model now: a mandate reads that the owner can.
+	'bulk.halt.judgeModelChanged', 'bulk.halt.judgeModelChanged_unknown',
 ]);
 
 /** `i18n` as a mandate's session reads it: the keys above in their `_mandate` form, a key's
@@ -258,6 +260,9 @@ export interface BulkRunDetailData extends BulkRun {
 	judgeRuleHash: string | null;
 	/** Who would judge the run now: the provider serving the call and the model's catalog name. */
 	judgeServedBy: { provider: string; label: string } | null;
+	/** The judge the owner's latest start was shown, in the same form, or null where none was kept
+	 *  (never started, or started before it was kept): a halt on a changed model names both. */
+	judgeServedAtStart?: { provider: string; label: string } | null | undefined;
 	/** An instance with its own model key: the engine refuses every start of a judged run there. */
 	judgeOwnKey: boolean;
 	/** The link domains the owner allowed at the start of a judged list run, besides the store's
@@ -340,7 +345,7 @@ export function bulkStartKind(run: Pick<BulkRunDetailData, 'phase' | 'haltKey' |
 const BULK_RESTART_AS_IS = new Set([
 	'unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized',
 	'forbiddenRead',
-	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'judgeProvider', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
+	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'judgeProvider', 'judgeModelChanged', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
 	'storeAccessEnded', 'storeClientMisnamed',
 	// Turned off by the lynox team: the page opens only once bulk runs are on again, so going on helps.
 	'bulkRunsOff',
@@ -440,7 +445,7 @@ export function bulkEveryPhaseCause(
  *  plan: a write run halts on some of the same keys for other reasons (three failed writes,
  *  not reads), so it keeps the engine's reason. */
 export function bulkHaltText(
-	run: Pick<BulkRunDetailData, 'phase' | 'haltKey' | 'targetSystem' | 'costUsd' | 'costCapUsd' | 'judge' | 'listFirstPage' | 'judgeServedBy' | 'judgeOwnKey'> & { listForm?: string | null | undefined; listFilters?: BulkRunDetailData['listFilters'] | undefined },
+	run: Pick<BulkRunDetailData, 'phase' | 'haltKey' | 'targetSystem' | 'costUsd' | 'costCapUsd' | 'judge' | 'listFirstPage' | 'judgeServedBy' | 'judgeOwnKey'> & { listForm?: string | null | undefined; listFilters?: BulkRunDetailData['listFilters'] | undefined; judgeServedAtStart?: BulkRunDetailData['judgeServedAtStart'] },
 	managed: boolean | null,
 	i18n: BulkI18n,
 	/** Whether the preview marks a target with a failure ({@link bulkShowsFailure}). */
@@ -449,6 +454,17 @@ export function bulkHaltText(
 	const key = run.haltKey;
 	if (run.phase !== 'planned' || key === null || !(BULK_RESTART_AS_IS.has(key) || BULK_RESTART_NONE.has(key))) return null;
 	if (key === 'judgeModel' || key === 'judgeProvider') return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
+	// The model changed since the start: both named as the start showed them (U-826). Where the
+	// judge has no model now, the run cannot go on with one, and the page says that instead.
+	if (key === 'judgeModelChanged') {
+		if (run.judgeServedBy === null) return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
+		const now = bulkJudgeServedText(run.judgeServedBy);
+		const atStart = run.judgeServedAtStart ?? null;
+		return {
+			cause: atStart === null ? i18n.tf('bulk.halt.judgeModelChanged_unknown', { now }) : i18n.tf('bulk.halt.judgeModelChanged', { before: bulkJudgeServedText(atStart), now }),
+			before: null,
+		};
+	}
 	// A run over a few products named by title that listed more than five: its own sentence says
 	// what happened and what to do (U-672).
 	if (key === 'listTooLarge' && run.listFilters?.['title'] !== undefined) return { cause: i18n.t('bulk.halt.listTooLarge_title'), before: null };
@@ -1239,6 +1255,11 @@ function bulkStatusName(status: string, i18n: BulkI18n): string {
 export function bulkJudgeProviderName(provider: string): string {
 	const names: Record<string, string> = { anthropic: 'Anthropic', vertex: 'Google Vertex', mistral: 'Mistral', fireworks: 'Fireworks' };
 	return names[provider] ?? provider;
+}
+
+/** A judge as the start names it: „Anbieter · Modell“. */
+export function bulkJudgeServedText(served: { provider: string; label: string }): string {
+	return `${bulkJudgeProviderName(served.provider)} · ${served.label}`;
 }
 
 /** The spend limit the owner typed, in US dollars, or null when it is not an amount above zero
@@ -3700,6 +3721,22 @@ export function bulkNoDataMissing(target: Pick<BulkTarget, 'unwritten'>): string
 	if (u.length === 0 || !u.every((x) => x.reason === 'no_data')) return null;
 	const line = u[0]?.missing;
 	return typeof line === 'string' && line !== '' ? line : null;
+}
+
+/** Whether a target can be taken to the chat (U-543): one the run has not written and did not refuse,
+ *  whose data were not enough for at least one field, that the owner took out, or that states claims without a source. The
+ *  server checks the same (`chatTargetOf`) and loads it; the page only decides whether to offer it. */
+export function bulkDiscussable(target: Pick<BulkTarget, 'change' | 'written' | 'deselected' | 'unwritten' | 'unsourcedCount'>): boolean {
+	if (target.change === 'invalid' || target.written === true) return false;
+	return (target.unwritten ?? []).some((u) => u.reason === 'no_data') || target.deselected === true || (target.unsourcedCount ?? 0) > 0;
+}
+
+/** The target's name as the chat's reference line shows it (U-843): its title, every hidden
+ *  character shown, else its label as the target list shows it („Produkt 8841“, else the key). Shown
+ *  only, never sent. */
+export function bulkDiscussName(targetSystem: string, target: Pick<BulkTarget, 'key' | 'title'>, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
+	const title = target.title?.trim() ?? '';
+	return title !== '' ? bulkVisibleText(title) : bulkTargetLabel(targetSystem, target, i18n, uiLang);
 }
 
 /** Over the table while it shows only the targets without enough data (U-417: the reader must not

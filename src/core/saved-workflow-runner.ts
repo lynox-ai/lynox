@@ -5,7 +5,7 @@ import { lockedTierSlots, LockedSlotError } from './config.js';
 import type { UntrustedCause } from './untrusted-signals.js';
 
 import type { Engine, RunContext } from './engine.js';
-import { checkPersistentBudget, budgetRefusal, getSessionCostCeiling } from './session-budget.js';
+import { checkPersistentBudget, budgetRefusal, budgetNoteRef, getSessionCostCeiling } from './session-budget.js';
 import { formatUsdAmount } from './utils.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
 import { noticeLanguage, RUN_BLOCKED_PREFIX } from './notice-language.js';
@@ -151,7 +151,7 @@ export async function runGuardedSavedWorkflow(
   const budgetCheck = checkPersistentBudget();
   if (!budgetCheck.allowed) {
     // Read by a person, in the instance's language, as a chat's refusal is.
-    return { ok: false, error: budgetRefusal(budgetCheck, noticeLanguage(engine.config.language)) };
+    return { ok: false, error: budgetRefusal(budgetCheck, noticeLanguage(engine.config.language)), notStarted: { kind: 'cap', ref: budgetNoteRef(budgetCheck) } };
   }
 
   const config = engine.getUserConfig();
@@ -199,7 +199,7 @@ export async function runGuardedSavedWorkflow(
     }
     const reason = err instanceof Error ? err.message : String(err);
     // The hook words its reason in the instance's language; the prefix follows it.
-    return { ok: false, error: `${RUN_BLOCKED_PREFIX[noticeLanguage(engine.config.language)]}${reason}` };
+    return { ok: false, error: `${RUN_BLOCKED_PREFIX[noticeLanguage(engine.config.language)]}${reason}`, notStarted: { kind: 'hook' } };
   }
   try {
     // Its steps are the workflow's words: outside a plan's run, what they write records the chats

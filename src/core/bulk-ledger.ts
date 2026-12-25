@@ -9,6 +9,9 @@
  * - {@link BulkLedger.getPreview} returns decrypted before/after/diff per target. It is
  *   the owner's view of a run and must never be wired to a model-facing tool:
  *   before-images are customer data, and a target file may be externally authored.
+ * - {@link BulkLedger.chatTargetOf} is the one narrow way from a target to a chat: the owner opens
+ *   it on one target. The target's title is the before value where the rule writes `title`; it goes
+ *   along on purpose: owner-only, on click, in the untrusted frame.
  *
  * Nothing here writes to a target system either. Approval ({@link BulkLedger.approve}),
  * the per-target claim and outcome, and planning an undo are ledger writes; the effect
@@ -724,6 +727,9 @@ export const BULK_HALT_REASONS = {
   judgeModel: 'the provider or endpoint that serves this run has no judge model, or the operator does not allow it',
   // Since 2026-12-10 `judgeModel` stands for the operator's refusal only; its stored words stay.
   judgeProvider: 'the provider or endpoint that serves this run has no judge model',
+  // The model the judge would call is not the one the owner's start was shown: nothing was
+  // sent to it.
+  judgeModelChanged: 'the model for the verdicts is not the one shown at the start, so lynox sent nothing to it',
 } as const;
 
 /** How far up `source_run_id` an undo's confirmation of an unmeasured form is looked for: a chain
@@ -1154,6 +1160,10 @@ export interface BulkJudgeRun {
   listForm: BulkListSourceForm | null;
   /** The link domains the owner gave at the start (`startDomainsOf`). */
   startDomains: string[];
+  /** The judge the owner's latest start was shown and may be called, provider and model
+   *  (`judgeBindingOf`), '' for a run started before it was kept, null where no start bound one:
+   *  the judge halts on any other. */
+  judgeModel: string | null;
 }
 
 export type TargetDiff =
@@ -1304,6 +1314,25 @@ export interface PreviewTarget {
   sendUnclear?: boolean | undefined;
 }
 
+/**
+ * What a chat opened on one target of a run reads of it (`chat-context.ts`, kind `bulk-target`): a
+ * third surface beside the counters the model sees and the owner's preview, opened only by the owner
+ * from the run's page: the target's title or key, the fields it concerns, why it is offered,
+ * and the judge's own line on what the data do not give. The target's title (the before value where the rule writes `title`) goes along on purpose: owner-only, on click, in the untrusted frame.
+ */
+export interface BulkChatTarget {
+  seq: number;
+  /** The title the preview shows, else the target's key. Store text: the chat frames it as untrusted. */
+  name: string;
+  why: 'no_data' | 'deselected' | 'unsourced';
+  /** The fields it concerns, by the rule's names. */
+  fields: string[];
+  /** With `no_data`: the judge's line on what the data do not give (model text, one line); else null. */
+  missing: string | null;
+  /** With `unsourced`: how many claims without a source; else 0. */
+  claims: number;
+}
+
 interface RunRow {
   id: string; created_at: string; target_system: string; phase: BulkPhase; undo: UndoKind | 'mixed';
   targets_total: number; targets_applied: number; targets_failed: number; halt_reason: string | null;
@@ -1320,6 +1349,9 @@ interface RunRow {
   list_last_id: number;
   cost_usd: number; cost_cap_usd: number | null;
   judge_rule: string | null; judge_rule_hash: string | null; judge_started_at: string | null;
+  /** The judge the owner's latest judged start was shown, `<provider>:<model>` (v110); '' for a
+   *  run started before it. */
+  judge_model: string | null;
   start_domains: string | null; planner_grants: string | null; planner_untrusted: number | null; planning_thread_id: string | null;
   /** When the run's contents were emptied (v91); NULL: never. */
   purged_at: string | null;
@@ -2735,17 +2767,43 @@ export class BulkLedger {
   }
 
   /**
+   * One target of a run as a chat opened on it may read it ({@link BulkChatTarget}), by its number
+   * in the run: only in a run that waits for its approval (an apply run, previewed), as the run's page
+   * offers it, and only a target the run has not written and did not refuse, whose verdict found the
+   * data not enough for at least one field, that the owner took out, or that states claims without a source. Null for any
+   * other target, a target the run does not have, any other run, and an emptied one.
+   */
+  chatTargetOf(runId: string, seq: number): BulkChatTarget | null {
+    const run = this.runRow(runId);
+    if (run === undefined || run.phase !== 'previewed' || run.kind !== 'apply') return null;
+    const t = this.getPreview(runId, { seq, limit: 1 })[0];
+    if (t === undefined || t.seq !== seq || t.change === 'invalid' || t.written) return null;
+    const name = t.title !== undefined && t.title !== '' ? t.title : t.key;
+    const unwritten = t.unwritten ?? [];
+    const noData = unwritten.filter((u) => u.reason === 'no_data');
+    if (noData.length > 0) {
+      const lines = [...new Set(noData.map((u) => u.missing).filter((m): m is string => typeof m === 'string' && m !== ''))];
+      return { seq, name, why: 'no_data', fields: noData.map((u) => u.field), missing: lines.length > 0 ? lines.join(' / ') : null, claims: 0 };
+    }
+    const diffFields = t.diff.kind === 'fields' ? t.diff.fields.map((f) => f.field) : [];
+    if (t.deselected) return { seq, name, why: 'deselected', fields: unwritten.length > 0 ? unwritten.map((u) => u.field) : diffFields, missing: null, claims: 0 };
+    const claims = t.unsourcedCount ?? 0;
+    if (claims > 0) return { seq, name, why: 'unsourced', fields: [...new Set((t.unsourced ?? []).map((u) => u.field))], missing: null, claims };
+    return null;
+  }
+
+  /**
    * The owner's view of a run: per target the before-image, the planned after-state and
    * their diff, in plan order; with `changed`, only the targets the plan changes (every one
    * but `unchanged`) and the unchanged ones a field was left unwritten on for a reason of its own
    * ({@link PreviewTarget.unwritten}: the page shows them, as it shows a change), the written ones first, then the ones with an error from the run (not a
    * reason the plan left a target out for, except a read that failed), so a page can name what a
    * run wrote and what failed in it without loading what it left alone or the plan before it.
-   * Its one caller is the human-facing route
-   * `GET /api/bulk/runs/:id/targets`. NEVER wire this to a model-facing tool (see the
-   * module comment).
+   * Its caller is the human-facing route
+   * `GET /api/bulk/runs/:id/targets`; {@link chatTargetOf} reads one row through it for a chat the owner
+   * opens on it. NEVER wire this to a model-facing tool (see the module comment).
    */
-  getPreview(runId: string, opts: { offset?: number | undefined; limit?: number | undefined; changed?: boolean | undefined } = {}): PreviewTarget[] {
+  getPreview(runId: string, opts: { offset?: number | undefined; limit?: number | undefined; changed?: boolean | undefined; seq?: number | undefined } = {}): PreviewTarget[] {
     // An emptied run has no target left to show: its route refuses before it asks.
     if (this.isPurged(runId)) return [];
     const rows = this.engineDb.getDb().prepare(
@@ -2757,8 +2815,8 @@ export class BulkLedger {
          undone_at IS NOT NULL AS undone, applied_at IS NOT NULL AS applied, unknown_sends > 0 AS send_unclear,
          shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, target_handle, refusal_detail, source_numbers,
          unwritten_fields
-       FROM bulk_targets WHERE run_id = ?${opts.changed === true ? " AND (change != 'unchanged' OR unwritten_fields IS NOT NULL) ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
-    ).all(runId, Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
+       FROM bulk_targets WHERE run_id = ?${opts.seq !== undefined ? ' AND seq = ?' : ''}${opts.changed === true ? " AND (change != 'unchanged' OR unwritten_fields IS NOT NULL) ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
+    ).all(runId, ...(opts.seq !== undefined ? [opts.seq] : []), Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
       seq: number; target_key: string; change: BulkChange; undo: UndoKind | null;
       before: string | null; after_planned: string | null; error: string | null; judged_at: string | null;
       deselected_at: string | null; written: number; undone: number; applied: number; send_unclear: number; shop_added_markup: number; host_rewrote: number;
@@ -5729,6 +5787,10 @@ export class BulkLedger {
      *  begins it is the one the owner approves the text with, and from then on the run judges by
      *  the stored text alone, a resume after a halt included. */
     ruleSourceChanged?: ((rule: JudgeRule) => JudgeRuleSourceRefusal | null) | undefined;
+    /** The judge the owner was shown, provider and model (`judgeBindingOf`), checked by the route
+     *  against the one the judge would call now: a start that begins or resumes judging keeps it,
+     *  and the judge halts as `judgeModelChanged` rather than call another. */
+    judgeModel?: string | undefined;
   } = {}):
     { ok: true; status: BulkRunStatus; triggerId: string }
     | { ok: false; reason: 'not_found' | 'wrong_phase' | 'external_in_progress' | 'checksum' | 'cost_cap' | 'not_at_this_start' | 'start_domains_not_here' | 'start_domains_invalid' | 'start_domains_frozen' | 'purged' }
@@ -5830,9 +5892,13 @@ export class BulkLedger {
       }
       const res = db.prepare(
         `UPDATE bulk_runs SET halt_reason = NULL, cost_cap_usd = COALESCE(?, cost_cap_usd),
-           judge_started_at = CASE WHEN ? = 1 THEN COALESCE(judge_started_at, ?) ELSE judge_started_at END, started_at = ?
+           judge_started_at = CASE WHEN ? = 1 THEN COALESCE(judge_started_at, ?) ELSE judge_started_at END, started_at = ?,
+           judge_model = CASE WHEN ? = 1 THEN ? ELSE judge_model END
          WHERE id = ? AND phase = 'planned' AND halt_reason IS NOT NULL`,
-      ).run(judging ? opts.costCapUsd ?? null : null, judging ? 1 : 0, new Date(now).toISOString(), new Date(now).toISOString(), runId);
+      ).run(
+        judging ? opts.costCapUsd ?? null : null, judging ? 1 : 0, new Date(now).toISOString(), new Date(now).toISOString(),
+        judging && opts.judgeModel !== undefined ? 1 : 0, opts.judgeModel ?? null, runId,
+      );
       // Held by the check above under the write lock; kept so a later change to either condition
       // still cannot report a start that moved nothing.
       if (res.changes !== 1) return 'gone';
@@ -5867,6 +5933,7 @@ export class BulkLedger {
       listPending: r.list_state === 'pending',
       listForm: r.list_source === null ? null : (JSON.parse(this.engineDb.dec(r.list_source)) as BulkListSource).form,
       startDomains: this.startDomainsOfRow(r) ?? [],
+      judgeModel: r.judge_model,
     };
   }
 
@@ -5876,6 +5943,13 @@ export class BulkLedger {
     const r = this.runRow(runId);
     if (!r || r.judge_rule === null || r.judge_rule_hash === null) return null;
     return { ...this.judgeRuleOf(r), hash: r.judge_rule_hash };
+  }
+
+  /** The judge the owner's latest judged start was shown, as kept (`judgeBindingOf`), or null where
+   *  none was kept: a run never started, one started before it was kept (''), or one without a judge. */
+  judgeModelAtStart(runId: string): string | null {
+    const m = this.runRow(runId)?.judge_model ?? null;
+    return m === null || m === '' ? null : m;
   }
 
   /** Targets read and without a verdict, in seq order. */

@@ -5,6 +5,7 @@
 	import { isGuardConsent } from '../utils/consent-buttons.js';
 	import { barPieces, promptBarSegments } from '../utils/prompt-bar.js';
 	import { VALUE_MARK_CLASS, pieceParts, type BoxedSegment } from '../utils/value-box.js';
+	import { valueDirection } from '../utils/value-breaks.js';
 	import type { PendingPromptHead } from '../stores/chat.svelte.js';
 	import { findPromptFormByKind, formatRunElapsed, prefersReducedMotion, promptAnchorShown, promptFormInView, promptQuestionElement, scrollBehaviorForMotion, type PromptFormSight } from '../utils/pipeline-status.js';
 
@@ -155,7 +156,7 @@
 
 <!-- A value in its box: the frame's marks moved into it and its escapes are read only by a
      screen reader and kept in a copy (as on the card, PromptQuestionField). -->
-{#snippet value(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir="ltr" class={BAR_VALUE_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}
+{#snippet value(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir={valueDirection(seg.text)} class={BAR_VALUE_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}
 
 {#if shown}
 <div

@@ -4,6 +4,7 @@
 	import { ANSWERED_STATE_KEY } from '../utils/answered-state.js';
 	import { answeredLine } from '../utils/answered-line.js';
 	import { VALUE_MARK_CLASS, boxedSegments, pieceParts, type BoxedSegment } from '../utils/value-box.js';
+	import { valueDirection } from '../utils/value-breaks.js';
 
 	interface Props {
 		question: string;
@@ -18,7 +19,7 @@
 	const whole = $derived(segments !== undefined && segments.length > 0 ? boxedSegments(segments) : [{ kind: 'frame' as const, text: question }]);
 </script>
 
-{#snippet value(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir="ltr" class={VALUE_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}
+{#snippet value(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir={valueDirection(seg.text)} class={VALUE_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}
 {#snippet words(segs: readonly BoxedSegment[])}{#each segs as seg, i (i)}{#if seg.kind === 'value'}{@render value(seg)}{:else}{seg.text}{/if}{/each}{/snippet}
 
 <!-- Four rows at most, so the next question below stays in reach; the whole text on a click, in a

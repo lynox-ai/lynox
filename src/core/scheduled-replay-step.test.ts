@@ -71,7 +71,7 @@ function run(sent: string[]) {
     id: 'wf', name: 'Orders', goal: 'g', reasoning: '', estimatedCost: 0, createdAt: new Date().toISOString(), executed: false,
     steps: [{ id: 'fetch', task: 'Fetch the orders', tool: 'http_request', input_template: { url: RECORDED } }],
     executionMode: 'orchestrated', template: true, mode: 'autonomous', parameters: [], on_failure: 'stop',
-  } as never, OWNER_PRINCIPAL);
+  } as never, OWNER_PRINCIPAL, undefined, undefined, 'none');
   const tool = { ...(httpRequestTool as unknown as ToolEntry), handler: async (input: { url: string }) => { sent.push(input.url); return 'orders'; } } as unknown as ToolEntry;
   return runSavedWorkflow('wf', history, CONFIG, undefined, {
     principal: OWNER_PRINCIPAL, tools: [tool], toolContext: Object.assign(createToolContext(CONFIG), { auditLog: new AuditLog(db.getDb()) }),

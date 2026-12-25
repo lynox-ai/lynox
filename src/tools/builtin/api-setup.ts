@@ -2379,6 +2379,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
     return url !== null && carriesAddress(url);
   },
   readAddress: (input) => bootstrapUrl(input),
+  readUrl: (input) => bootstrapUrl(input),
   // `delete` removes a profile and the tokens its sign-in stored. Under `autonomous` the guard
   // raises `[BLOCKED]`, which no contract lifts; `refusesUnasked` below refuses such a call before
   // that question is reached, and the handler refuses it too. Interactively the handler asks its

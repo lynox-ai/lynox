@@ -16,7 +16,7 @@
 	import { runNowRefusalText } from '../utils/run-now-refusal.js';
 	import { refreshPausedPlans } from '../stores/paused-plans.svelte.js';
 	import { failedRunLink } from '../stores/trigger-run-link.js';
-	import { blockedReasonParts, holdsNextRun, hostLabels, type BlockedReason } from '../utils/blocked-reason.js';
+	import { blockedReasonParts, holdsNextRun, hostLabels, withShownRetry, type BlockedReason } from '../utils/blocked-reason.js';
 	import { awaitsOwnerStamp, listedLine, listedNote, stampable, usesConnections, type StampListed } from '../utils/stamp-confirm.js';
 	import StampConfirm from './StampConfirm.svelte';
 	import MarkedLine from './MarkedLine.svelte';
@@ -70,6 +70,9 @@
 		setup?: ApprovalSetupLine[];
 		// The last mandate that changed the trigger, kept after the owner changes it again.
 		mandate_editor?: string;
+		// The owner's takeover of a mandate's mark: a copy of the mark it covers (`planMandate` in the engine).
+		covered_created_by?: string;
+		covered_edited_by?: string;
 		// What the owner's stamp of a confirmed plan lists, entry by entry (owner only; B3).
 		stamp_listed?: StampListed | null;
 		// Whether the last escalation of this trigger (a failed scheduled run, a watch
@@ -257,6 +260,11 @@
 	function held(trigger: Trigger): boolean {
 		return awaitsConfirmation(trigger) || awaitsOwnerStamp(trigger);
 	}
+	// Whether the card shows a next run: the worker would start the trigger at its next_run_at (the
+	// cases it would not are listed where the line is drawn).
+	function showsNextRun(trigger: Trigger): trigger is Trigger & { next_run_at: string } {
+		return !!trigger.next_run_at && trigger.enabled !== 0 && !held(trigger) && trigger.running !== true && trigger.status !== 'waiting' && trigger.status !== 'completed' && trigger.status !== 'stopped' && !(trigger.status === 'failed' && !trigger.schedule_cron) && trigger.paused !== true;
+	}
 	// The stamp is the owner's (the route is ownerOnly); a helper sees what waits, not a button.
 	function ownerStamps(trigger: Trigger): boolean {
 		return ownerActs && stampable(trigger);
@@ -275,6 +283,31 @@
 	// refused there.
 	function showsAwaitingHint(trigger: Trigger): boolean {
 		return ownerActs || !pausedOpen(trigger) || (trigger.effect ?? '').startsWith('bulk_');
+	}
+	// The person with access a run of this plan is for, by the plan's own marks as the worker reads
+	// them (`planMandate`): the last mandate that changed it unless the owner took that mark over, else
+	// the mandate that set it up unless taken over too. None: the run is the owner's alone. A
+	// workflow's run also weighs the workflow's own mark (`planMembers`), which this list does not carry.
+	function runsFor(trigger: Trigger): string | null {
+		const editor = trigger.mandate_editor;
+		if (editor?.startsWith('mandate:') && trigger.covered_edited_by !== editor) return editor;
+		const creator = trigger.created_by;
+		if (creator?.startsWith('mandate:') && trigger.covered_created_by !== creator) return creator;
+		return null;
+	}
+	// What the person a plan runs for gets when it runs, in lynox's fixed words per kind (U-837, U-853):
+	// told here, not by the model, which shortened it into a promise. Only to that person; after the
+	// owner's takeover or another mandate's change the push goes elsewhere, so this reader reads none,
+	// and the owner never does. A workflow says how it ended, except one an event starts, whose
+	// success pushes nothing; a watch says it changed. An agent run whose words this reader cannot read
+	// (its chat is gone, and with it the watch address) cannot be told from a watch: it says only who
+	// gets the result.
+	function grantEndKey(trigger: Trigger): string | null {
+		if (ownerActs || viewerTag === null || runsFor(trigger) !== viewerTag) return null;
+		if (trigger.effect === 'run_workflow') return trigger.source === 'webhook' || trigger.source === 'inbox_event' ? null : 'triggers.grant_end.workflow';
+		if (trigger.effect !== 'run_agent') return null;
+		if (trigger.watch_config) return 'triggers.grant_end.watch';
+		return trigger.chat_unreadable === true ? 'triggers.grant_end.unknown' : 'triggers.grant_end.run';
 	}
 	// "Check connections": a confirmed schedule whose run can use a connection, opened on demand,
 	// so the preview is not asked for on every refresh (ux U-058, ii-c-min).
@@ -837,7 +870,7 @@
 								     trigger leaves its next_run_at as it was), and a failed one without a
 								     schedule. Nor one that is running: its next_run_at moves only once the run
 								     has ended, and the running badge says what happens. -->
-								{#if trigger.next_run_at && trigger.enabled !== 0 && !held(trigger) && trigger.running !== true && trigger.status !== 'waiting' && trigger.status !== 'completed' && trigger.status !== 'stopped' && !(trigger.status === 'failed' && !trigger.schedule_cron) && trigger.paused !== true}
+								{#if showsNextRun(trigger)}
 									<!-- A next_run_at in the past is due since then (until the worker takes it, or
 									     when it could not start it), not a next run before the last one. -->
 									{@const due = isDue(trigger.next_run_at)}
@@ -865,7 +898,7 @@
 							     lynox's own sentences; the run's result text is never shown here. The host is set
 							     apart as a value, as the plan views set apart what someone else wrote. -->
 							{#if trigger.blocked_reason}
-								{@const parts = blockedReasonParts(trigger.blocked_reason, t, { now: new Date(), lang: getLocale() })}
+								{@const parts = blockedReasonParts(withShownRetry(trigger.blocked_reason, showsNextRun(trigger) ? Date.parse(trigger.next_run_at) : null), t, { now: new Date(), lang: getLocale() })}
 								{#if parts.before !== '' || parts.hosts.length > 0}
 								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#each parts.hosts as host, h (h)}{h > 0 ? ' ' : ''}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/each}{parts.after}</p>
 								{/if}
@@ -884,6 +917,10 @@
 									<span class="font-medium">{t('triggers.watch_url')}:</span>
 									<WatchAddress host={watchOf(trigger)?.host ?? ''} rest={watchOf(trigger)?.rest ?? ''} testid="trigger-watch-address" />
 								</p>
+							{/if}
+							<!-- What the person it runs for gets when it runs, for every run, held or not (U-853). -->
+							{#if grantEndKey(trigger)}
+								<p class="mt-1 text-xs text-text-muted break-words" data-trigger-grant-end={grantEndKey(trigger)}>{t(grantEndKey(trigger)!)}</p>
 							{/if}
 							<!-- A completed plan that keeps its pause has one way, a new plan (U-275, its line above):
 							     no confirmation is offered or named there. -->

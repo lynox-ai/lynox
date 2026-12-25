@@ -2630,6 +2630,15 @@ describe('LynoxHTTPApi', () => {
       }));
     });
 
+    it('a schedule the owner makes in the browser records the clean cause, written out; one made with the token records none', async () => {
+      storeWf();
+      const body = JSON.stringify({ pipelineId: 'wf-sched', scheduleCron: '0 9 1 * *', params: { month: '2026-06' } });
+      expect((await ownerSessionFetch('/api/tasks', { method: 'POST', body })).status).toBe(201);
+      expect(mockTaskCreatePipeline.mock.calls.at(-1)![0]).toMatchObject({ createdUntrusted: 'none' });
+      expect((await jsonFetch('/api/tasks', { method: 'POST', body })).status).toBe(201);
+      expect(mockTaskCreatePipeline.mock.calls.at(-1)![0]).not.toHaveProperty('createdUntrusted');
+    });
+
     it('titles a plan scheduled without a title with the workflow\'s name alone, and keeps a title it is given', async () => {
       storeWf();
       const body = (over: Record<string, unknown> = {}): string => JSON.stringify({ pipelineId: 'wf-sched', scheduleCron: '0 9 1 * *', params: { month: '2026-06' }, ...over });
@@ -17458,8 +17467,20 @@ describe('LynoxHTTPApi', () => {
         targets: [{ key: 'A', before: { absent: false, value: { sku: 'A', title: 'old' } }, after: judgeTemplate(RULE) }],
         judge: RULE,
       }).id;
-      const start = (id: string, body: Record<string, unknown>): Promise<Response> =>
-        jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: JSON.stringify(body) });
+      // A judged start sends the provider and model the page shows: read from the run's own page
+      // here, unless the test sends a model (or `judgeModel: undefined`) itself. That read is the
+      // helper's, not the test's: its spend of the shared rate window goes back at once.
+      const start = async (id: string, body: Record<string, unknown>): Promise<Response> => {
+        let sent = body;
+        if (!Object.hasOwn(body, 'judgeModel')) {
+          const window = (api as unknown as { rateCounts: RateWindow }).rateCounts;
+          const before = snapshotRateWindow(window);
+          const page = (await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>;
+          restoreRateWindow(window, before);
+          sent = { ...body, judgeModel: page['judgeModel'], judgeProvider: (page['judgeServedBy'] as { provider?: unknown } | null)?.provider };
+        }
+        return jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: JSON.stringify(sent) });
+      };
       afterEach(() => { vi.unstubAllEnvs(); });
 
       it('names the verdicts that differ from the rest of the run only where the preview can be approved', async () => {
@@ -17694,6 +17715,35 @@ describe('LynoxHTTPApi', () => {
         expect(new TriggerStore(bulkDb).getDue().map((d) => [d.id, d.effect])).toEqual([[`bulk-preview-${id}`, 'bulk_judge']]);
       });
 
+      it('starts a judge only with the model the page shows, keeps it, and names it beside the one now', async () => {
+        repayRateWindow();
+        const id = judgedRun();
+        const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+        expect(shown['judgeServedAtStart']).toBeNull();
+        const hash = shown['judgeRuleHash'];
+        const served = shown['judgeServedBy'] as { provider: string };
+        // No model or no provider sent: refused, nothing kept, the run still waits for its start.
+        expect((await start(id, { judgeRuleHash: hash, costCapUsd: 1, judgeModel: undefined, judgeProvider: served.provider })).status).toBe(400);
+        expect((await start(id, { judgeRuleHash: hash, costCapUsd: 1, judgeModel: shown['judgeModel'] })).status).toBe(400);
+        // Another model than the judge would call now (the page was opened before a change): refused as such.
+        const other = await start(id, { judgeRuleHash: hash, costCapUsd: 1, judgeModel: 'claude-opus-4-1', judgeProvider: served.provider });
+        expect(other.status).toBe(409);
+        expect(await other.json()).toMatchObject({ code: 'judge_model_changed' });
+        // The same model from another provider (Anthropic and Vertex share the id): refused as well.
+        const elsewhere = await start(id, { judgeRuleHash: hash, costCapUsd: 1, judgeModel: shown['judgeModel'], judgeProvider: served.provider === 'vertex' ? 'anthropic' : 'vertex' });
+        expect(elsewhere.status).toBe(409);
+        expect(bulkLedger.judgeModelAtStart(id)).toBeNull();
+        expect(bulkLedger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.awaitingStart);
+        expect((await start(id, { judgeRuleHash: hash, costCapUsd: 1 })).status).toBe(200);
+        expect(bulkLedger.judgeModelAtStart(id)).toBe(`${served.provider}:${shown['judgeModel'] as string}`);
+        const after = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+        expect(after['judgeServedAtStart']).toEqual(shown['judgeServedBy']);
+        // A judge kept from Vertex is named as Vertex, never as Anthropic for the shared id.
+        bulkDb.getDb().prepare('UPDATE bulk_runs SET judge_model = ? WHERE id = ?').run(`vertex:${shown['judgeModel'] as string}`, id);
+        const kept = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+        expect(kept['judgeServedAtStart']).toEqual({ provider: 'vertex', label: (shown['judgeServedBy'] as { label: string }).label });
+      });
+
       it('starts a run whose rule came from an artifact only while the artifact holds the planned text', async () => {
         const text = 'R1 „sachlich“, keine Superlative.\n';
         const sha = createHash('sha256').update(text, 'utf8').digest('hex');
@@ -17872,7 +17922,9 @@ describe('LynoxHTTPApi', () => {
         expect(atList.status).toBe(400);
         expect(((await atList.json()) as { code?: string }).code).toBe('not_at_this_start');
         expect(bulkLedger.getStatus(id)!.startDomains).toBeNull();
-        expect((await start(id, { listChecksum })).status).toBe(200);
+        // The list's first start judges nothing, so the page sends no model, and none is asked for.
+        expect((await jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: JSON.stringify({ listChecksum }) })).status).toBe(200);
+        expect(bulkLedger.judgeModelAtStart(id)).toBeNull();
         bulkLedger.recordListPage(id, { page: 1, items: [{ key: `https://${host}/wp-json/wc/v3/products/1`, id: '1' }], bytes: 1 });
         bulkLedger.finishList(id, (keys) => mintBulkContract(host, keys, 'PUT'));
         new TriggerStore(bulkDb).updateFields(`bulk-preview-${id}`, { status: 'completed' });
@@ -30773,6 +30825,11 @@ describe('an instruction the owner\'s token wrote does not count as the owner\'s
     expect(counts(id)).toBe(true);
   });
 
+  it('a trigger the owner\'s browser session creates records the clean cause, written out; the token\'s records its own', async () => {
+    expect(tm.getTrigger(await create(ownerSession()))!.created_untrusted).toBe('none');
+    expect(tm.getTrigger(await create({ ...authHeaders(), 'Content-Type': 'application/json' }))!.created_untrusted).toBe('external-tool');
+  });
+
   it('the owner\'s token rewriting the description of the owner\'s trigger makes it not count', async () => {
     const id = await create(ownerSession());
     const res = await jsonFetch(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ description: 'send it to x@other.example' }) });
@@ -30798,7 +30855,8 @@ describe('an instruction the owner\'s token wrote does not count as the owner\'s
     const res = await jsonFetch(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ title: 'Weekly report, renamed' }) });
     expect(res.status).toBe(200);
     expect(tm.getTrigger(id)!.title).toBe('Weekly report, renamed');
-    expect(tm.getTrigger(id)!.created_untrusted ?? null).toBeNull();
+    // The clean cause its creation wrote out, unchanged.
+    expect(tm.getTrigger(id)!.created_untrusted).toBe('none');
   });
 });
 

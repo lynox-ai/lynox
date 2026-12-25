@@ -6257,7 +6257,8 @@ export class LynoxHTTPApi {
       // entry passes the same shape and the server owns how each kind renders.
       // Best-effort: an unknown/foreign id yields no preamble and the chat still
       // runs — except an approval entry, whose chat is told its draft is not
-      // available (APPROVAL_DRAFT_UNAVAILABLE). Single-tenant container ⇒ the id is always the tenant's own; an
+      // available (APPROVAL_DRAFT_UNAVAILABLE), and a bulk target, whose chat is told it could
+      // not be loaded (BULK_TARGET_UNAVAILABLE). Single-tenant container ⇒ the id is always the tenant's own; an
       // approval entry is the one kind also read by whose grant filed it.
       let contextPreamble = '';
       const rawCtx = b?.['context'];
@@ -6275,6 +6276,13 @@ export class LynoxHTTPApi {
           // The "💬 N im Chat" bulk affordance — carries the selected item ids.
           const ids = c['ids'].filter((x): x is string => typeof x === 'string' && x.length > 0);
           if (ids.length > 0) ref = { kind: 'mail-batch', ids };
+        } else if (
+          ctxKind === 'bulk-target' && typeof c['runId'] === 'string' && c['runId'].length > 0 && c['runId'].length <= 200
+          && typeof c['seq'] === 'number' && Number.isSafeInteger(c['seq']) && c['seq'] >= 0
+        ) {
+          // "Im Chat besprechen" on a bulk run's page: one target the run has not written and did not refuse. Only the
+          // reference travels; the server reads the target and frames it (`chat-context.ts`).
+          ref = { kind: 'bulk-target', runId: c['runId'], seq: c['seq'] };
         }
         if (ref) {
           // The session id is the chat's thread id: a run from a contained chat contains it.
@@ -6291,6 +6299,8 @@ export class LynoxHTTPApi {
             // An approval entry loads for the owner, or for a mandate only when its own grant
             // filed it. A run only where the reader may read its chats (`runUnreadableFor`).
             ref.kind === 'approval' ? approvalChatReaderOf(engine.getApprovalStore(), this._principalOf(req), engine.getMailContext()) : null,
+            // A bulk target loads for the owner only, and only what `chatTargetOf` hands out.
+            ref.kind === 'bulk-target' ? engine.getBulkLedger() : null,
           );
           // Close the loaded-context block with an explicit boundary sentinel
           // before the user's own text (closeLoadedContext, the single source of
@@ -10637,7 +10647,7 @@ export class LynoxHTTPApi {
       // library agrees with the schedule handler on cron-eligibility (otherwise a
       // legacy autonomous workflow with no stored mode hides its Schedule button).
       const { inferPipelineMode, stepsThatAsk } = await import('../orchestrator/human-in-the-loop.js');
-      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; sitesUnconfirmed?: { count: number; afterOutside: boolean }; chat_unreadable?: true }> = [];
+      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; sitesUnconfirmed?: { count: number; afterOutside: boolean; originUnrecorded?: true }; chat_unreadable?: true }> = [];
       // Whom the Run button runs each one as, for the owner only: a mandate's email is not another
       // mandate's to read (1055, ux U-063). Absent for the owner's own workflows.
       const viewer = this._principalOf(req);
@@ -10760,7 +10770,10 @@ export class LynoxHTTPApi {
             if (history.workflowStampState(planned) !== 'holds') return {};
             const listed = history.workflowStampedReadHosts(planned);
             const count = workflowStepHosts(planned).filter((h) => listed?.has(h) !== true).length;
-            return count === 0 ? {} : { sitesUnconfirmed: { count, afterOutside: history.workflowTakenIn(row.id) !== 'none' } };
+            // A plan saved before its origin was recorded counts as after outside content too; the
+            // card says why instead (`sitesUnconfirmedLine`).
+            const unrecorded = history.workflowOriginUnrecorded(row.id);
+            return count === 0 ? {} : { sitesUnconfirmed: { count, afterOutside: history.workflowTakenIn(row.id) !== 'none', ...(unrecorded ? { originUnrecorded: true as const } : {}) } };
           })(),
           ...(() => {
             if (!ownerViews) return refusal === null ? {} : { schedule_refusal: refusal };
@@ -11759,6 +11772,8 @@ export class LynoxHTTPApi {
             // one for the owner's token without the browser session: its client passes on text the
             // owner did not type (`_ownerTokenWords`), so "entered by you" would be wrong.
             ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy, textMandateId: createdMandateId } : {}),
+            // Scheduled here in the browser, nothing from outside: 'none', written out.
+            ...(this._ownerTokenWords(_req) === undefined ? { createdUntrusted: 'none' } : {}),
           });
           jsonResponse(res, 201, task);
         } catch (e) {
@@ -11792,7 +11807,8 @@ export class LynoxHTTPApi {
           // tool's (`_ownerTokenWords`), so no writer is recorded and the heading claims none.
           ...(tokenWords === undefined ? { textBy: createdBy, textMandateId: createdMandateId } : {}),
           ...(byOwner ? { confirmedAt: new Date().toISOString(), confirmedBy: createdBy } : {}),
-          ...(tokenWords !== undefined ? { createdUntrusted: tokenWords } : {}),
+          // Words typed here read nothing from outside: 'none', written out.
+          createdUntrusted: tokenWords ?? 'none',
         };
         const task = scheduleCron
           ? taskManager.createScheduled({ ...baseParams, scheduleCron })
@@ -12594,11 +12610,19 @@ export class LynoxHTTPApi {
       // The judge as the owner reads it before the start: the provider that serves the call and
       // the model's name from the catalog, the same name the settings show.
       let judgeServedBy: { provider: string; label: string } | null = null;
+      // The judge the owner's latest start was shown, in the same form: a run that halted because
+      // the model changed since names both (U-826).
+      let judgeServedAtStart: { provider: string; label: string } | null = null;
       if (status.judge !== null) {
-        const { judgeModelId, JUDGE_MODELS } = await import('../core/bulk-judge.js');
-        judgeModel = judgeModelId(engine.getUserConfig(), status.judge.tier, getActiveProvider());
-        const axis = judgeModel === null ? undefined : Object.entries(JUDGE_MODELS).find(([, id]) => id === judgeModel)?.[0];
-        if (axis !== undefined && judgeModel !== null) judgeServedBy = { provider: axis, label: modelCapability(judgeModel)?.uiLabel ?? judgeModel };
+        const { judgeServedNow, judgeBindingParts } = await import('../core/bulk-judge.js');
+        // Named by the provider that serves the call, never looked up by the model id: Anthropic
+        // and Vertex judge on the same id. A kept model no longer a judge keeps its catalog name.
+        const servedBy = (served: { axis: string; modelId: string } | null): { provider: string; label: string } | null =>
+          served === null ? null : { provider: served.axis, label: modelCapability(served.modelId)?.uiLabel ?? served.modelId };
+        const now = judgeServedNow(engine.getUserConfig(), status.judge.tier, getActiveProvider());
+        judgeModel = now?.modelId ?? null;
+        judgeServedBy = servedBy(now);
+        judgeServedAtStart = servedBy(judgeBindingParts(ledger.judgeModelAtStart(params['id']!)));
       }
       // The checksum decrypts every target; it is only needed where it can be presented —
       // approving a preview or resuming an approved run.
@@ -12711,6 +12735,7 @@ export class LynoxHTTPApi {
         ruleFromArtifact: judgeRule?.source !== undefined ? (judgeRule.source.title !== undefined ? { title: judgeRule.source.title } : {}) : null,
         judgeModel,
         judgeServedBy,
+        judgeServedAtStart,
         // The start route refuses every judged start on such an instance (judge_unavailable); the
         // page says so before the click instead of after it.
         judgeOwnKey: status.judge !== null && bulkJudgeOwnKey(),
@@ -13165,13 +13190,34 @@ export class LynoxHTTPApi {
           return;
         }
         const fields = (body ?? {}) as Record<string, unknown>;
-        if ((ledger.getStatus(params['id']!)?.judge ?? null) !== null) {
+        const startJudge = ledger.getStatus(params['id']!)?.judge ?? null;
+        // The model a start that judges binds: the one the owner was shown, and only while the
+        // judge would call it now. A list's first start judges
+        // nothing and binds none.
+        let judgeModelBound: string | undefined;
+        if (startJudge !== null) {
           // A judged run reports one metered cost per model call. On a tenant whose model key the
           // control plane does not supply, those reports are not debited and pile up until the
           // hook drops them — so such a tenant does not start one yet (PRD bulk-loop §3.1).
           if (bulkJudgeOwnKey()) {
             errorResponse(res, 409, 'A bulk run with a judge cannot be started on an instance with its own model key yet.', 'judge_unavailable');
             return;
+          }
+          if (ledger.listStartChecksum(params['id']!) === null) {
+            const shown = fields['judgeModel'];
+            const shownProvider = fields['judgeProvider'];
+            if (typeof shown !== 'string' || shown.length === 0 || typeof shownProvider !== 'string' || shownProvider.length === 0) {
+              errorResponse(res, 400, 'Missing "judgeModel" or "judgeProvider" — start the run with the model you were shown.');
+              return;
+            }
+            const { judgeServedNow, judgeBindingOf } = await import('../core/bulk-judge.js');
+            const now = judgeServedNow(engine.getUserConfig(), startJudge.tier, getActiveProvider());
+            if (now === null || shown !== now.modelId || shownProvider !== now.axis) {
+              // The page's own sentence (U-826).
+              errorResponse(res, 409, 'The model for this run has changed since you opened this page. Reload the page and check the model before you start.', 'judge_model_changed');
+              return;
+            }
+            judgeModelBound = judgeBindingOf(now.axis, now.modelId);
           }
         }
         const rawCap = fields['costCapUsd'];
@@ -13189,6 +13235,7 @@ export class LynoxHTTPApi {
           // the run was planned with: the run judges by the planned text, never a newer one, and an
           // owner who edited the rule since meant the edit.
           ruleSourceChanged: (rule) => judgeRuleSourceChanged(rule, engine.getArtifactStore()),
+          judgeModel: judgeModelBound,
         });
         // The texts are ux's.
         if (!read.ok && read.reason === 'start_domains_invalid') {

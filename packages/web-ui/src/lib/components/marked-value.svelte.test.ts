@@ -51,6 +51,11 @@ describe('one value in its box, broken by the value rule', () => {
 		expect(valueSegments('a<U+202E>b', 'account')).toEqual(['a<U+202E>b']);
 	});
 
+	it('reads a right-to-left name of two words right to left, so its words stand in their order', async () => {
+		const el = await draw('value', shownValue('\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd'));
+		expect(el.querySelector<HTMLElement>('bdi[data-foreign-value]')!.getAttribute('dir')).toBe('rtl');
+	});
+
 	it('reads left to right, so a value led by a right-to-left letter keeps its pieces in order', async () => {
 		const aleph = String.fromCharCode(0x05d0);
 		const el = await draw('value', shownValue(`${aleph}@com.paypal.attacker.io`));

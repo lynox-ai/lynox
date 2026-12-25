@@ -3917,6 +3917,12 @@ export class RunHistory {
     return this._workflowStore?.takenIn(id) ?? 'none';
   }
 
+  /** Whether nothing records where the workflow with exactly this id came from
+   *  (`WorkflowStore.originUnrecorded`); false without engine.db or without the row. */
+  workflowOriginUnrecorded(id: string): boolean {
+    return this._workflowStore?.originUnrecorded(id) ?? false;
+  }
+
   /** Whether the stored text of the workflow with exactly this id may have come from outside
    *  (`WorkflowStore.readsForeign`); true without engine.db, where nothing records it. */
   workflowReadsForeign(id: string): boolean {
@@ -4136,7 +4142,8 @@ export class RunHistory {
      *  (fail-closed) — only the human HTTP create route supplies it, never the agent
      *  `task_create` tool. */
     confirmedAt?: string | undefined;
-    /** The creating session's untrusted-content cause; absent when it had taken in none. */
+    /** The creating session's untrusted-content cause, 'none' when it had taken in none; absent
+     *  where the creator records no answer, which reads as 'none'. */
     createdUntrusted?: string | undefined;
     /** Principal tag of the creating request (request-principal.ts). */
     createdBy?: string | undefined;
