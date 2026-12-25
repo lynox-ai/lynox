@@ -648,7 +648,6 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
   // hold some, nor its refused steps: the owner reads the lines under the result, anyone else a fixed
   // sentence in place of a result that has or may hold them, and their own lines in place of the
   // owner's on refused steps (`runEndFor`, as `task_list` reads it).
-  const owner = isOwnerPrincipal(principal);
   const notices = WORKER_NOTICES[noticeLanguage(loadConfig().language)];
   const lastRunResult = !hasMemberEnd(trigger) ? shaped.last_run_result
     : runEndAs(trigger, principal, { forMandates: endForMandates(notices, trigger), readRefusedReport: notices.taskReadRefusedOwnerReport });
