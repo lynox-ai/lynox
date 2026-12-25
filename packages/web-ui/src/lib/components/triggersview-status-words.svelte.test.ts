@@ -164,6 +164,7 @@ describe('a run that refused a read', () => {
 		const src = readFileSync(join(dirname(new URL(import.meta.url).pathname), '../i18n.svelte.ts'), 'utf8');
 		for (const line of [
 			"'tasks.run_page_not_read': { de: 'Seite nicht gelesen', en: 'page not read' },",
+			"'triggers.run_cause.read_refused_only': { de: 'Zum Lesen war ein Ja nötig: {hosts}', en: 'Reading needed a yes: {hosts}' },",
 			"'triggers.run_cause.read_refused_way': { de: 'Soll die Seite gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.', en: 'If the page should be read, ask lynox in the chat, and lynox will ask you.' },",
 		]) expect(src).toContain(line);
 	});
