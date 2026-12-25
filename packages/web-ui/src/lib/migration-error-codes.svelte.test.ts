@@ -24,6 +24,11 @@ const CASES: Record<string, 'none' | 'check' | 'later' | 'now' | 'state'> = {
 	vault_key_missing: 'none',
 	data_too_large: 'none',
 	folder_too_large: 'none',
+	// API profile files not transferred: the owner confirms their number in the preview.
+	apis_not_carried: 'none',
+	apis_changed: 'none',
+	apis_unlisted: 'none',
+	apis_no_db: 'none',
 	export_failed: 'state',
 	// Setting up the connection: not reachable, not sent, no lynox instance that takes a migration.
 	handshake_unreachable: 'state',

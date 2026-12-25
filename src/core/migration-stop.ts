@@ -30,6 +30,12 @@ export const MIGRATION_STOP_RETRY = {
   vault_key_missing: 'none',
   data_too_large: 'none',
   folder_too_large: 'none',
+  // API profile files that are not transferred: the
+  // owner confirms their number in the preview; the folder or the database is checked on this instance.
+  apis_not_carried: 'none',
+  apis_changed: 'none',
+  apis_unlisted: 'none',
+  apis_no_db: 'none',
   export_failed: 'state',
   // Setting up the connection.
   handshake_unreachable: 'state',

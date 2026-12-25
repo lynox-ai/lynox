@@ -23,6 +23,7 @@ What does **not** get migrated:
 - The `LYNOX_VAULT_KEY` itself (the destination generates a fresh one — your secrets are re-encrypted on arrival)
 - Active sessions (you'll need to log into the destination once)
 - Local backups (`backups/` is regenerated on the destination from the new data)
+- Files in the API connections folder (`apis/`) from versions before the profiles moved into the database. Your API Store profiles travel with the database; a file that no profile names stays on the source. The preview lists each such file with the reason, and the export starts only once you have confirmed their number. The destination's report states how many files were not transferred.
 
 ## Wizard steps
 

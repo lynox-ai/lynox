@@ -38,8 +38,8 @@ describe('a migration session that expires releases the parts it received', () =
   /** A session on `importer` that has taken a manifest and all its parts, and its id. */
   const receive = (importer: MigrationImporter): string => {
     const src = tmp();
-    mkdirSync(join(src, 'apis'), { recursive: true });
-    writeFileSync(join(src, 'apis', 'shop.json'), '{"id":"shop"}');
+    mkdirSync(join(src, 'workspace'), { recursive: true });
+    writeFileSync(join(src, 'workspace', 'shop.txt'), 'shop');
     const exporter = new MigrationExporter({ lynoxDir: src, vaultKey: SRC_VAULT });
     const sh = importer.startHandshake(TOKEN);
     const kp = generateEphemeralKeypair();

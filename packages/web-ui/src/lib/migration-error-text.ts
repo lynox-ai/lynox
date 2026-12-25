@@ -157,9 +157,27 @@ export function migrationErrorView(code: string, params: MigrationErrorParams = 
 	// A code this UI does not know says nothing certain about what was sent.
 	if (!knownMigrationCode(code)) return unreadable({});
 	if (code === 'unknown') return unreadable(params);
-	const template = t(migrationStopSentenceKey(code, retry));
+	const count = int(params['count']);
+	// The sentences about API profile files have their own form for one file.
+	const one = count === 1 && (code === 'apis_not_carried' || code === 'apis_changed' || code === 'apis_no_db');
+	const template = t(`${migrationStopSentenceKey(code, retry)}${one ? '_one' : ''}`);
 	const vars: Record<string, MigrationErrorSegment> = {};
 	switch (code) {
+		case 'apis_not_carried':
+		case 'apis_no_db':
+			if (count === null || count < 1) return unreadable({ nothingSent: true });
+			vars['n'] = text(num(count));
+			break;
+		case 'apis_changed': {
+			const names = str(params['names']);
+			if (count === null || count < 1 || names === null) return unreadable({ nothingSent: true });
+			vars['n'] = text(num(count));
+			vars['names'] = value(names);
+			// More files than the stop names: the rest is worded here, in the UI's language.
+			const more = int(params['more']);
+			vars['more'] = text(more !== null && more > 0 ? ` ${tf('migration.stop.apis_names_more', { m: num(more) })}` : '');
+			break;
+		}
 		case 'start_not_public':
 			vars['example'] = nowrap(t('migration.stop.start_not_public_example'));
 			break;

@@ -24,6 +24,7 @@ import { existsSync, readFileSync, unlinkSync, readdirSync, statSync, lstatSync 
 import { join } from 'node:path';
 import { snapshotSqlite } from './sqlite-snapshot.js';
 import { MigrationStop } from './migration-stop.js';
+import { classifyFlatFiles, type FlatFileClass, type FlatFileReason } from './api-store.js';
 import { getLynoxDir } from './config.js';
 import { SecretVault } from './secret-vault.js';
 import Database from 'better-sqlite3';
@@ -118,6 +119,59 @@ export interface ExportOptions {
    * Absent: every store travels raw.
    */
   plain?: { ceiling: MigrationCeiling } | undefined;
+  /**
+   * The number of API profile files the owner was shown as not transferred and acknowledged. The
+   * export counts them again itself and refuses when they differ, or when there are any and this is
+   * absent. As the request carried it: anything but a
+   * whole number stops the export.
+   */
+  apisNotCarriedAck?: unknown;
+  /**
+   * Records the acknowledgement on this instance (its audit trail), before anything is encrypted.
+   * Called only when files are not transferred; a throw refuses the export. Required then: without
+   * it an export that leaves files out refuses.
+   */
+  recordApisNotCarried?: ((count: number) => void) | undefined;
+}
+
+/** An API profile file the export does not transfer, and why; the name as `JSON.stringify` writes it. */
+export interface ApiFileNotCarried { name: string; reason: FlatFileReason }
+
+/** How many names a refusal lists; the count says how many there are. */
+const NAMES_SHOWN = 20;
+
+/** The names of files not transferred, quoted: the first {@link NAMES_SHOWN}; the UI words the rest from `more`. */
+function namesShown(left: readonly ApiFileNotCarried[]): string {
+  return left.slice(0, NAMES_SHOWN).map((f) => f.name).join(', ');
+}
+
+/** The names for the English message: those shown, then how many more. */
+function namesText(left: readonly ApiFileNotCarried[]): string {
+  const shown = namesShown(left);
+  return left.length > NAMES_SHOWN ? `${shown} and ${String(left.length - NAMES_SHOWN)} more` : shown;
+}
+
+/** "1 file" / "n files". */
+function filesText(n: number): string {
+  return n === 1 ? '1 file' : `${String(n)} files`;
+}
+
+/** What engine.db says about the ids in the profile directory, read from the export's own snapshot. */
+interface FlatLookup { live: Set<string>; removed: Set<string>; hasImportState: boolean }
+
+/** The ids engine.db holds as live API connections and as removed ones, and whether it holds the import state. */
+function readFlatLookup(path: string): FlatLookup {
+  const db = new Database(path, { readonly: true, fileMustExist: true });
+  try {
+    const ids = (sql: string): Set<string> => new Set((db.prepare(sql).all() as Array<{ id: string }>).map((r) => r.id));
+    return {
+      live: ids("SELECT id FROM connections WHERE kind = 'api'"),
+      removed: ids('SELECT id FROM api_removed_ids'),
+      hasImportState: db.prepare('SELECT 1 FROM api_flat_import WHERE id = 1').get() !== undefined,
+    };
+  } finally {
+    db.close();
+  }
 }
 
 /** The merge ledgers' cap at the destination (`MAX_MEMORY_BUNDLE_BYTES` in the importer). */
@@ -284,12 +338,18 @@ export class MigrationExporter {
 
       // 2. SQLite databases — VACUUM INTO temp copies. On the plaintext path a store's plaintext form
       //    is built only after everything else is collected (step 6), when its size can be judged.
+      let lookup: FlatLookup | null = null;
       for (const dbName of SQLITE_DBS) {
         onProgress?.({ phase: 'collecting', currentChunk: plaintextChunks.length, totalChunks: 0, currentName: dbName });
-        const snapshot = this.snapshotDatabase(dbName);
+        const snapshot = this.snapshotDatabase(dbName, dbName === 'engine.db' ? (path) => { lookup = this.lookupIn(path); } : undefined);
         if (!snapshot) continue;
         databases.push({ name: dbName, at: plaintextChunks.length, raw: splitIntoChunks(snapshot, 'sqlite_db', dbName, false), image: plan && isPlainStore(dbName) ? snapshot : null, plain: null });
       }
+
+      // 2b. The API profile files: they do not travel (their profiles are rows of engine.db). Those
+      //     no row and no removal of this snapshot names are counted and checked against the count
+      //     the owner acknowledged; the count is recorded once nothing else can stop the export.
+      const notCarried = this.judgeApis(this.notCarriedIn(lookup), options?.apisNotCarriedAck, databases.some((d) => d.name === 'engine.db'));
 
       // 3. Artifacts
       onProgress?.({ phase: 'collecting', currentChunk: plaintextChunks.length, totalChunks: 0, currentName: 'artifacts' });
@@ -322,6 +382,13 @@ export class MigrationExporter {
       if (plan) this.formPlain(plaintextChunks, databases, sweeps, ledgerFiles, plan.ceiling);
       const report = plan ? this.placeDatabases(plaintextChunks, databases, sweeps, plan.ceiling) : this.placeRaw(plaintextChunks, databases, sweeps);
 
+      // The count goes on the first part of engine.db in the form it travels, so the manifest hash covers it.
+      if (notCarried > 0) {
+        const first = plaintextChunks.find((c) => (c.meta.type === 'sqlite_db' || c.meta.type === 'sqlite_db_plain') && (c.meta.name === 'engine.db' || c.meta.name === 'engine.db:part0'));
+        if (!first) throw this.noDatabase(notCarried);
+        first.meta = { ...first.meta, apisNotCarried: { count: notCarried } };
+      }
+
       // Assign sequence numbers
       const chunkMetas: MigrationChunkMeta[] = plaintextChunks.map((c, i) => ({
         ...c.meta,
@@ -344,6 +411,17 @@ export class MigrationExporter {
           ...(chunkMetas.length > this.bounds.maxChunks ? { parts: chunkMetas.length, maxParts: this.bounds.maxChunks } : {}),
           ...(totalBytes > this.bounds.maxTotalBytes ? { bytes: totalBytes, maxBytes: this.bounds.maxTotalBytes } : {}),
         });
+      }
+
+      // Nothing above can stop the export any more: record the acknowledged count, before anything
+      // is encrypted. A record that fails stops it.
+      if (notCarried > 0) {
+        try {
+          this.recordApisNotCarried(notCarried, options);
+        } catch (err: unknown) {
+          for (const pc of plaintextChunks) pc.data.fill(0);
+          throw err;
+        }
       }
 
       // Build manifest (without hash first, then compute)
@@ -577,7 +655,7 @@ export class MigrationExporter {
    * Get a summary of what will be exported (without actually exporting).
    * Useful for the wizard UI to show the user what data will be migrated.
    */
-  preview(): { secrets: number; databases: string[]; artifacts: number; memoryFiles: number; hasConfig: boolean } {
+  preview(): { secrets: number; databases: string[]; artifacts: number; memoryFiles: number; hasConfig: boolean; apisNotCarried: ApiFileNotCarried[] | null } {
     let secrets = 0;
     try {
       const vault = new SecretVault({ path: join(this.lynoxDir, 'vault.db'), masterKey: this.vaultKey });
@@ -617,7 +695,89 @@ export class MigrationExporter {
 
     const hasConfig = existsSync(join(this.lynoxDir, 'config.json'));
 
-    return { secrets, databases, artifacts, memoryFiles, hasConfig };
+    // For display only: `export()` counts again against its own snapshot. `null`: the folder cannot be listed.
+    let lookup: FlatLookup | null = null;
+    const engineDb = join(this.lynoxDir, 'engine.db');
+    if (existsSync(engineDb)) {
+      try { lookup = readFlatLookup(engineDb); } catch { lookup = null; }
+    }
+    const apisNotCarried = this.notCarriedIn(lookup);
+
+    return { secrets, databases, artifacts, memoryFiles, hasConfig, apisNotCarried };
+  }
+
+  /** The lookup from a snapshot of engine.db; one it cannot read judges every file as unknown. */
+  private lookupIn(path: string): FlatLookup | null {
+    try { return readFlatLookup(path); } catch { return null; }
+  }
+
+  /** The API profile files that are not transferred, against `lookup`; `null` when the folder cannot be listed. */
+  private notCarriedIn(lookup: FlatLookup | null): ApiFileNotCarried[] | null {
+    const classes = classifyFlatFiles(
+      join(this.lynoxDir, 'apis'),
+      (id) => lookup?.live.has(id) ?? false,
+      (id) => lookup?.removed.has(id) ?? false,
+      lookup?.hasImportState ?? false,
+    );
+    if (classes === null) return null;
+    return classes
+      .filter((c): c is Extract<FlatFileClass, { kind: 'left' }> => c.kind === 'left')
+      .map((c) => ({ name: JSON.stringify(c.name), reason: c.reason }));
+  }
+
+  /**
+   * The same judgement as `export()` makes, against engine.db as it is now, before anything is set
+   * up with the target: refused when the folder cannot be listed, when files are left out and the
+   * acknowledged count is absent or differs, and when there is no engine.db to record it in.
+   * Nothing is recorded; `export()` judges again against its own snapshot.
+   */
+  checkApisNotCarried(ack: unknown): void {
+    const engineDb = join(this.lynoxDir, 'engine.db');
+    let lookup: FlatLookup | null = null;
+    if (existsSync(engineDb)) lookup = this.lookupIn(engineDb);
+    this.judgeApis(this.notCarriedIn(lookup), ack, existsSync(engineDb));
+  }
+
+  /** Record on this instance that the owner acknowledged `n` files not transferred; a record that fails stops the export. */
+  private recordApisNotCarried(n: number, options: ExportOptions | undefined): void {
+    const unrecorded = (): MigrationStop => new MigrationStop('export_failed', `The export stopped: lynox could not record on this instance that ${filesText(n)} ${n === 1 ? 'is' : 'are'} not transferred. Nothing was transferred.`);
+    if (!options?.recordApisNotCarried) throw unrecorded();
+    try {
+      options.recordApisNotCarried(n);
+    } catch {
+      throw unrecorded();
+    }
+  }
+
+  /**
+   * Refused when the folder cannot be listed (`left` null), when the acknowledgement is not a whole
+   * number, when files are left out and no count was acknowledged, when the acknowledged count
+   * differs, and when there is no engine.db to record the count in. The count.
+   *
+   * With nothing left out, an acknowledged count is not compared: nothing is left behind that it
+   * could misstate, and the wizard sends it only while its preview lists files.
+   */
+  private judgeApis(left: ApiFileNotCarried[] | null, ack: unknown, hasEngineDb: boolean): number {
+    if (ack !== undefined && (typeof ack !== 'number' || !Number.isSafeInteger(ack) || ack < 0)) {
+      throw new MigrationStop('apis_changed', 'The export stopped: the confirmed number of files from the API connections folder is not a whole number. Look at them in the preview and confirm again.');
+    }
+    if (left === null) {
+      throw new MigrationStop('apis_unlisted', 'The export stopped: the API connections folder cannot be read in full, so lynox cannot say what is transferred. Check the folder\'s permissions and that it holds no more than 1000 files and 16 MiB in all, then start the export again.');
+    }
+    const n = left.length;
+    if (n === 0) return 0;
+    if (ack === undefined) {
+      throw new MigrationStop('apis_not_carried', `The export stopped: ${filesText(n)} from the API connections folder ${n === 1 ? 'is' : 'are'} not transferred. Confirm the number in the preview, then start the export again.`, { count: n });
+    }
+    if (ack !== n) {
+      throw new MigrationStop('apis_changed', `The export stopped: the files in the API connections folder changed since the preview. ${n === 1 ? 'This file is' : `These ${String(n)} files are`} now not transferred: ${namesText(left)}. Look at them in the preview and confirm again.`, { count: n, names: namesShown(left), ...(n > NAMES_SHOWN ? { more: n - NAMES_SHOWN } : {}) });
+    }
+    if (!hasEngineDb) throw this.noDatabase(n);
+    return n;
+  }
+
+  private noDatabase(n: number): MigrationStop {
+    return new MigrationStop('apis_no_db', `The export stopped: without a database it cannot record that ${filesText(n)} ${n === 1 ? 'is' : 'are'} not transferred. Restart the instance, then export again.`, { count: n });
   }
 
   // ── Private collectors ──
@@ -689,7 +849,7 @@ export class MigrationExporter {
    * file left at the snapshot's path by an export that was killed is removed first: `VACUUM INTO`
    * refuses an existing file, which would block every later export.
    */
-  private snapshotDatabase(dbName: string): Buffer | null {
+  private snapshotDatabase(dbName: string, inspect?: (path: string) => void): Buffer | null {
     const srcPath = join(this.lynoxDir, dbName);
     if (!existsSync(srcPath)) return null;
 
@@ -698,6 +858,8 @@ export class MigrationExporter {
     snapshotSqlite(srcPath, tmpPath);
 
     try {
+      // Read from the copy that travels, before it is removed: what is judged is what the bundle carries.
+      inspect?.(tmpPath);
       return readFileSync(tmpPath);
     } finally {
       try { unlinkSync(tmpPath); } catch { /* ok */ }
@@ -825,70 +987,13 @@ export class MigrationExporter {
   }
 
   /**
-   * A portable directory whose contents are opaque to us — `apis/` holds connection
-   * definitions, `workspace/` is the file area the fs tools write into. Both can contain
-   * BINARY payloads (a measured instance had a .docx in its file area), so entries are
-   * base64, not utf-8: decoding a .docx as text and re-encoding it destroys the file while
-   * every test that only round-trips ASCII stays green.
-   *
-   * Symlinks are skipped rather than followed — the same reason as `readSweeps`: a link
-   * planted here would otherwise carry whatever it points at out inside the bundle.
+   * A generic portable directory: only `workspace/` is one (`GENERIC_PORTABLE_DIRS`), read by
+   * `collectWorkspace`. `apis/` left the list: its
+   * profiles travel as rows of engine.db. Any other name is refused rather than walked.
    */
   private collectPortableDir(dirName: string): PlaintextChunk[] {
     if (dirName === 'workspace') return this.collectWorkspace();
-    const root = join(this.lynoxDir, dirName);
-    if (!existsSync(root)) return [];
-
-    const maxEntries = this.portableDirLimits?.maxEntries ?? MAX_PORTABLE_DIR_ENTRIES;
-    const maxBytes = this.portableDirLimits?.maxBytes ?? MAX_PORTABLE_DIR_BYTES;
-    const files: Record<string, string> = {};
-    let total = 0;
-    let truncated = false;
-
-    const walk = (rel: string): void => {
-      if (truncated) return;
-      const abs = rel === '' ? root : join(root, rel);
-      let entries: string[];
-      try { entries = readdirSync(abs); } catch { return; }
-      for (const name of entries) {
-        const childRel = rel === '' ? name : `${rel}/${name}`;
-        const childAbs = join(abs, name);
-        let st;
-        try { st = lstatSync(childAbs); } catch { continue; }
-        if (st.isSymbolicLink()) continue;
-        if (st.isDirectory()) { walk(childRel); continue; }
-        if (!st.isFile()) continue;
-        if (!isPortableDirEntryName(childRel)) continue;
-        // Both caps enforced HERE as well as on import. Without the entry cap the exporter
-        // happily builds a 20 001-file bundle the importer then rejects — after it has
-        // already restored the databases. `break`, not `continue`: skipping past a cap and
-        // admitting whatever smaller files come next is a silent, order-dependent partial
-        // export, which is worse than stopping.
-        if (Object.keys(files).length >= maxEntries) { truncated = true; break; }
-        if (total + st.size > maxBytes) { truncated = true; break; }
-        try {
-          files[childRel] = readFileSync(childAbs).toString('base64');
-          total += st.size;
-        } catch { continue; } // vanished between lstat and read
-      }
-    };
-    walk('');
-
-    if (Object.keys(files).length === 0) return [];
-    if (truncated) {
-      // Loud, not silent. A bounded export that says nothing reads exactly like a complete
-      // one — the shape this whole change exists to remove from the coverage lists.
-      throw new MigrationStop(
-        'folder_too_large',
-        `${dirName}/ exceeds the migration limits (${String(maxEntries)} entries / ${String(maxBytes)} bytes) — refusing to ship a partial copy of it`,
-        { dir: dirName, entries: maxEntries, bytes: maxBytes },
-      );
-    }
-    return splitIntoChunks(
-      Buffer.from(JSON.stringify({ dir: dirName, files }), 'utf-8'),
-      'portable_dir',
-      dirName,
-    );
+    throw new Error(`${dirName}/ is not a portable directory`);
   }
 
   /**

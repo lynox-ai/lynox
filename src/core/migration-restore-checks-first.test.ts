@@ -60,7 +60,7 @@ describe('migration restore — what can refuse is refused before the swap', { t
   }
 
   /** Every part after the databases, one witness each. */
-  function seedRest(src: string, withApis = true): void {
+  function seedRest(src: string): void {
     mkdirSync(join(src, 'memory', 'global'), { recursive: true });
     writeFileSync(join(src, 'memory', 'global', 'knowledge.txt'), 'restored memory\n');
     mkdirSync(join(src, 'sweeps'));
@@ -70,10 +70,6 @@ describe('migration restore — what can refuse is refused before the swap', { t
     writeFileSync(join(src, 'artifacts', `${ARTIFACT_ID}.html`), '<p>restored</p>');
     mkdirSync(join(src, 'workspace'));
     writeFileSync(join(src, 'workspace', 'notes.txt'), 'restored workspace');
-    if (withApis) {
-      mkdirSync(join(src, 'apis', 'sub'), { recursive: true });
-      writeFileSync(join(src, 'apis', 'sub', 'notes.json'), JSON.stringify({ restored: true }));
-    }
     const vault = new SecretVault({ path: join(src, 'vault.db'), masterKey: VAULT_KEY });
     try { vault.set(SECRET_NAME, ['restored', 'witness'].join('-')); } finally { vault.close(); }
   }
@@ -99,11 +95,10 @@ describe('migration restore — what can refuse is refused before the swap', { t
     memory: existsSync(join(dst, 'memory', 'global', 'knowledge.txt')),
     ledger: existsSync(join(dst, 'sweeps', LEDGER)),
     artifact: existsSync(join(dst, 'artifacts', `${ARTIFACT_ID}.html`)),
-    apis: existsSync(join(dst, 'apis', 'sub', 'notes.json')),
     workspace: existsSync(join(dst, 'workspace', 'notes.txt')),
     secret: secretOf(dst) !== null,
   });
-  const nothingLanded = { memory: false, ledger: false, artifact: false, apis: false, workspace: false, secret: false };
+  const nothingLanded = { memory: false, ledger: false, artifact: false, workspace: false, secret: false };
 
   /** A full bundle from `src`, received by an importer on `dst`; `damage` may alter a chunk before the restore. */
   function receive(src: string, dst: string, damage?: (chunkOf: (name: string) => Buffer) => void): MigrationImporter {
@@ -127,9 +122,9 @@ describe('migration restore — what can refuse is refused before the swap', { t
   }
 
   /** Source and destination seeded, the destination prepared by `prep`. */
-  function pair(prep: (dst: string, outside: string) => void, withApis = true): { src: string; dst: string; outside: string } {
+  function pair(prep: (dst: string, outside: string) => void): { src: string; dst: string; outside: string } {
     const src = tmp(); const dst = tmp(); const outside = tmp();
-    seed(src, 'new'); seedRest(src, withApis);
+    seed(src, 'new'); seedRest(src);
     seed(dst, 'old');
     prep(dst, outside);
     return { src, dst, outside };
@@ -151,12 +146,12 @@ describe('migration restore — what can refuse is refused before the swap', { t
 
     expect(marks(dst)).toEqual({ 'engine.db': 'new', 'history.db': 'new', 'datastore.db': 'new', 'agent-memory.db': 'new' });
     expect(halfLife(dst)).toBe(NEW_HALF_LIFE);
-    expect(landed(dst)).toEqual({ memory: true, ledger: true, artifact: true, apis: true, workspace: true, secret: true });
+    expect(landed(dst)).toEqual({ memory: true, ledger: true, artifact: true, workspace: true, secret: true });
   });
 
   // Each part after the databases, damaged two ways: bytes that do not parse, and a payload that
   // parses to `null` (padded with spaces to the chunk's length), which every later step read as an object.
-  const PARTS = ['config', 'artifacts', 'memory', 'sweeps', 'apis', 'workspace', 'vault_secrets'] as const;
+  const PARTS = ['config', 'artifacts', 'memory', 'sweeps', 'workspace', 'vault_secrets'] as const;
   it.each(PARTS)('a %s part that does not parse stops the restore before the swap', (part) => {
     delete process.env['LYNOX_BILLING_TIER'];
     const { src, dst } = pair(() => { /* nothing */ });
@@ -195,13 +190,13 @@ describe('migration restore — what can refuse is refused before the swap', { t
     expect(readdirSync(outside), 'nothing written through the link').toEqual([]);
   });
 
-  it('apis/ a link on the destination stops the restore before the swap', () => {
+  it('apis/ a link on the destination is not written: the bundle carries no API profile files', () => {
     delete process.env['LYNOX_BILLING_TIER'];
     const { src, dst, outside } = pair((d, o) => { symlinkSync(o, join(d, 'apis')); });
 
-    expect(() => receive(src, dst).restore()).toThrow(/Refusing to restore apis: it is not a real directory/);
+    receive(src, dst).restore();
 
-    expectUntouched(dst);
+    expect(marks(dst)['engine.db']).toBe('new');
     expect(readdirSync(outside), 'nothing written through the link').toEqual([]);
   });
 
@@ -251,34 +246,16 @@ describe('migration restore — what can refuse is refused before the swap', { t
       mkdirSync(join(d, 'apis'));
       writeFileSync(join(o, 'linked.json'), JSON.stringify({ id: 'linked', custom_endpoint_ack: true }));
       symlinkSync(join(o, 'linked.json'), join(d, 'apis', 'linked.json'));
-    }, false);
+    });
 
     expect(() => receive(src, dst).restore()).toThrow(/apis\/linked\.json is not a regular file/);
 
     expectUntouched(dst);
   });
 
-  it('managed: an entry the bundle replaces is not refused by the check', () => {
-    process.env['LYNOX_BILLING_TIER'] = 'starter';
-    const src = tmp(); const dst = tmp(); const outside = tmp();
-    seed(src, 'new'); seed(dst, 'old');
-    mkdirSync(join(src, 'apis'));
-    writeFileSync(join(src, 'apis', 'shared.json'), JSON.stringify({ id: 'shared', from: 'bundle' }));
-    mkdirSync(join(dst, 'apis'));
-    writeFileSync(join(outside, 'shared.json'), JSON.stringify({ id: 'shared', custom_endpoint_ack: true }));
-    symlinkSync(join(outside, 'shared.json'), join(dst, 'apis', 'shared.json'));
-
-    receive(src, dst).restore();
-
-    expect(marks(dst)['engine.db']).toBe('new');
-    expect(JSON.parse(readFileSync(join(dst, 'apis', 'shared.json'), 'utf-8'))).toEqual({ id: 'shared', from: 'bundle' });
-    expect(JSON.parse(readFileSync(join(outside, 'shared.json'), 'utf-8')), 'the link target untouched').toEqual({ id: 'shared', custom_endpoint_ack: true });
-  });
-
   // The write steps ask the directory checks again: a link planted after phase 1 is refused there.
   it.each([
     ['sweeps', /sweeps is not a real directory/],
-    ['apis', /Refusing to restore apis: it is not a real directory/],
   ])('%s/ turned into a link after phase 1 is refused by the step that writes it', (part, refusal) => {
     delete process.env['LYNOX_BILLING_TIER'];
     const { src, dst, outside } = pair(() => { /* nothing */ });
