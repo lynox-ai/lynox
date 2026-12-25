@@ -2160,8 +2160,9 @@ export type ChatTurnKeyState = {
   clientKey: string;
   /** Who sends it, as a digest (`LynoxHTTPApi._turnAuthorOf`): a key counts only with its sender. */
   author: string;
-  /** The keyed request that holds the thread while it prepares its run, or null. */
-  reservation: { clientKey: string; author: string } | null;
+  /** The request that holds the thread while it prepares its run, or null: a keyed one, or one
+   *  without a key (`clientKey` undefined), which never matches this message. */
+  reservation: { clientKey: string | undefined; author: string } | null;
   /** The thread's run slot, or null. `stale` is the route's own takeover condition. */
   slot: { stale: boolean; clientKey: string | undefined; author: string | undefined; runId: string | undefined } | null;
   /** The status of the thread's newest run with this key and this sender, null when it has none,
@@ -2646,11 +2647,13 @@ export class LynoxHTTPApi {
    * drain), before the run takes the slot. Set in the same tick as the decision, so a repeat of
    * the message that arrives meanwhile is answered from here and never starts a second run. One
    * entry per thread; it is freed only by the request that set it (`token`), when its run takes
-   * the slot or when the request ends without one. A message without a key neither reads nor
-   * sets it. `stopped` is set by a stop (`/abort`) that comes while the message is held here: the
-   * request then starts no run (`_turnStartRefused`).
+   * the slot or when the request ends without one. A message without a key holds it too, with no
+   * `clientKey`, from its busy check on: its uploads are awaited before the run takes the slot,
+   * and a second message that came meanwhile would pass the same check. `stopped` is set by a
+   * stop (`/abort`) that comes while a keyed message is held here: the request then starts no run
+   * (`_turnStartRefused`).
    */
-  private readonly turnReservations = new Map<string, { token: symbol; clientKey: string; author: string; stopped: boolean }>();
+  private readonly turnReservations = new Map<string, { token: symbol; clientKey: string | undefined; author: string; stopped: boolean }>();
   /** The key the in-memory author digests of `turnReservations` and the slots are made with
    *  (`_turnAuthorOf`): per process, as those entries are. */
   private readonly turnAuthorKey = randomBytes(32);
@@ -3862,7 +3865,9 @@ export class LynoxHTTPApi {
    */
   private _stopTurnReservation(sessionId: string, req: IncomingMessage, clientKey: string | undefined): boolean {
     const reservation = this.turnReservations.get(sessionId);
-    if (reservation === undefined) return false;
+    // A message without a key is held only against a second message, and a stop ends it once its
+    // run holds the slot, as before.
+    if (reservation === undefined || reservation.clientKey === undefined) return false;
     if (clientKey !== undefined && reservation.clientKey !== clientKey) return false;
     if (!isOwnerPrincipal(this._principalOf(req)) && reservation.author !== this._turnAuthorOf(req)) return false;
     reservation.stopped = true;
@@ -6137,7 +6142,7 @@ export class LynoxHTTPApi {
       const turnAuthor = clientKey !== undefined ? this._turnAuthorOf(req) : undefined;
       // This request's own reservation, once it holds one: a stop marks it, and the check before the
       // start reads it.
-      let ownReservation: { token: symbol; clientKey: string; author: string; stopped: boolean } | undefined;
+      let ownReservation: { token: symbol; clientKey: string | undefined; author: string; stopped: boolean } | undefined;
       if (clientKey !== undefined && turnAuthor !== undefined) {
         const reservation = this.turnReservations.get(sessionId);
         let latestRun: string | null | 'no-history' = null;
@@ -6190,10 +6195,22 @@ export class LynoxHTTPApi {
         }
       }
 
-      // Guard: reject concurrent runs on the same session
-      if (this.runningSessions.has(sessionId)) {
+      // Guard: reject concurrent runs on the same session, and a message that comes while another
+      // one is still being prepared (it holds the thread in `turnReservations`, with or without
+      // its key): neither has taken the slot yet.
+      const heldByOther = this.turnReservations.get(sessionId);
+      if (this.runningSessions.has(sessionId) || (heldByOther !== undefined && heldByOther !== ownReservation)) {
         errorResponse(res, 409, CHAT_RUN_BUSY);
         return;
+      }
+      // A message without a key holds the thread from here, in the tick of the check above, until
+      // its run takes the slot or the request ends without one: the uploads below are awaited.
+      if (ownReservation === undefined) {
+        const token = Symbol('turn-reservation');
+        this.turnReservations.set(sessionId, { token, clientKey: undefined, author: this._turnAuthorOf(req), stopped: false });
+        this.turnReservationRelease.set(res, () => {
+          if (this.turnReservations.get(sessionId)?.token === token) this.turnReservations.delete(sessionId);
+        });
       }
 
       // A client that shows the review card after a run (it says so with
