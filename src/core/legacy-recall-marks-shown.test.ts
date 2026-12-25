@@ -57,8 +57,9 @@ describe('a turn without durable memory that retrieves a memory stored from outs
     if (dataDir) await rm(dataDir, { recursive: true, force: true });
   });
 
-  /** A turn whose retrieval returns `memories`, of which the formatting keeps all but `cut`. */
-  async function turnWith(id: string, memories: Memory[], cut: string[] = [], task = 'Compare the prices of the two vendors from last week.'): Promise<{ s: S; formatted: number }> {
+  /** A turn whose retrieval returns `memories`, of which the formatting keeps all but `cut`, and
+   *  whose text holds the knowledge graph's entity names when `graph` is set. */
+  async function turnWith(id: string, memories: Memory[], cut: string[] = [], task = 'Compare the prices of the two vendors from last week.', graph = false): Promise<{ s: S; formatted: number }> {
     const { Engine } = await import('./engine.js');
     const engine = new Engine({ model: 'balanced', context: { id, name: id, source: 'cli', workspaceDir: '' } });
     await engine.init();
@@ -69,7 +70,8 @@ describe('a turn without durable memory that retrieves a memory stored from outs
       formatRetrievalContextShown: (result: { memories: Memory[] }) => {
         formatted++;
         const shown = result.memories.filter((m) => !cut.includes(m.id));
-        return { text: shown.map((m) => `fact ${m.id}`).join('\n'), shown };
+        const facts = shown.map((m) => `fact ${m.id}`).join('\n');
+        return { text: graph ? `${facts}\nEntities: Vendor A` : facts, shown, showsGraph: graph };
       },
       feedbackOnRetrieval: () => undefined,
     } as unknown as ReturnType<typeof engine.getKnowledgeLayer>);
@@ -81,6 +83,16 @@ describe('a turn without durable memory that retrieves a memory stored from outs
   it('one the formatting cuts to fit does not mark the turn', async () => {
     const { s, formatted } = await turnWith('legacy-recall-cut', [{ id: 'm1', sourceType: 'external_unverified' }, { id: 'm2', sourceType: 'user_asserted' }], ['m1']);
     expect(formatted, 'the turn formatted what it retrieved').toBeGreaterThan(0);
+    expect(s.agent!.conversationSawUntrusted).toBe(false);
+  });
+
+  it('one the formatting cuts, beside the entity names of the knowledge graph, marks the turn', async () => {
+    const { s } = await turnWith('legacy-recall-cut-graph', [{ id: 'm1', sourceType: 'external_unverified' }, { id: 'm2', sourceType: 'user_asserted' }], ['m1'], undefined, true);
+    expect(s.agent!.conversationSawUntrusted).toBe(true);
+  });
+
+  it('memories the owner stated, beside the entity names of the knowledge graph, leave the turn clean', async () => {
+    const { s } = await turnWith('legacy-recall-clean-graph', [{ id: 'm2', sourceType: 'user_asserted' }], [], undefined, true);
     expect(s.agent!.conversationSawUntrusted).toBe(false);
   });
 

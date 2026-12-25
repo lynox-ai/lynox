@@ -317,5 +317,18 @@ describe('RetrievalEngine.formatContext — a stored tier it does not know', () 
     expect(cut.text).not.toContain('x'.repeat(400));
     expect(engine.formatContext({ memories: [low, high], entities: [], contextGraph: '' }, whole.text.length - 1)).toBe(cut.text);
   });
+
+  it('says whether the text holds the knowledge graph, which no trimming drops', () => {
+    const low = { ...memory('low', 'external_unverified'), text: 'x'.repeat(400), finalScore: 0.1 };
+    const high = memory('high', 'user_asserted');
+    const graph = '<knowledge_graph>Entities: Vendor A</knowledge_graph>';
+    expect(engine.formatContextShown({ memories: [low, high], entities: [], contextGraph: '' }).showsGraph).toBe(false);
+    const whole = engine.formatContextShown({ memories: [low, high], entities: [], contextGraph: graph });
+    expect(whole.showsGraph).toBe(true);
+    const cut = engine.formatContextShown({ memories: [low, high], entities: [], contextGraph: graph }, whole.text.length - 1);
+    expect(cut.shown.map(m => m.id), 'positive control: the low memory is cut').toEqual(['high']);
+    expect(cut.showsGraph).toBe(true);
+    expect(cut.text).toContain('Entities: Vendor A');
+  });
 });
 
