@@ -332,7 +332,9 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     const owner = lineOf(ownerList, 't-wf');
     expect(owner).toContain('t-wf Words of t-wf');
     expect(owner).toContain('wf-value');
-    expect(ownerList).toContain('result of t-wf');
+    // The completion made it a plan ida changed: its run's result is withheld from the owner too,
+    // and the owner still reads the run's connection lines, in a block of their own.
+    expect(ownerList).not.toContain('result of t-wf');
     expect(ownerList).toContain('member line of t-wf');
   });
 

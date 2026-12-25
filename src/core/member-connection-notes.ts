@@ -15,7 +15,7 @@ import type { MandateEnds } from './mandate-ends.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { memberRefusalCase, memberRefusalOwnerNote, memberRefusalText, sharedRefreshOwnerNote, sharedRefreshRefusal, type OwnerNote } from './profile-secret-view.js';
 import { isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
-import type { RunRefusedLines } from '../types/pipeline.js';
+import type { RecordedRunOf, RunRefusedLines } from '../types/pipeline.js';
 
 /** Start of the line a member connection's refusal is written as. */
 export const MEMBER_CONNECTION_PREFIX = 'Connection not used:';
@@ -92,17 +92,38 @@ export function hasMemberEnd(row: { last_run_member_notes?: readonly string[] | 
 /**
  * `triggers.last_run_member_notes` for a run end: its lines as an array, or, with refused steps, an
  * object that holds both (`{"lines": […], "owner": …, "named": …, "hidden": …, "read": true,
- * "forMandate": …}`); null for neither. No migration. The object is read whole only by an engine that
+ * "forMandate": …, "runOf": …}`); null for neither. No migration. The object is read whole only by an engine that
  * knows it. With lines it also holds them joined as `migrated`, the key every engine from before
  * reads as lines (`memberNotesOf`): a release without the mark reads any other object as no line, so
  * after a rollback anyone but the owner would read the result whole, the owner's block included;
  * with the lines read, they read the sentence.
  */
-export function memberNotesColumn(lines: readonly string[], refused: RunRefusedLines | undefined): string | null {
+export function memberNotesColumn(lines: readonly string[], refused: RunRefusedLines | undefined, runOf?: RecordedRunOf): string | null {
+  // Whose workflow the run ran (`RecordedRunOf`) rides in the same object; without refused steps as
+  // `{"lines": […], "migrated": …, "runOf": …}`: every engine from before reads its lines from
+  // `migrated`; with no line an engine with the mark reads it as the mark.
+  const of = runOf !== undefined ? { runOf } : {};
+  const migrated = lines.length > 0 ? { migrated: lines.join('\n\u2022 ') } : {};
   if (refused !== undefined) {
-    return JSON.stringify({ lines, ...(lines.length > 0 ? { migrated: lines.join('\n\u2022 ') } : {}), owner: refused.owner, named: refused.named, hidden: refused.hidden, ...(refused.read === true ? { read: true } : {}), ...(refused.forMandate !== undefined ? { forMandate: refused.forMandate } : {}) });
+    return JSON.stringify({ lines, ...migrated, owner: refused.owner, named: refused.named, hidden: refused.hidden, ...(refused.read === true ? { read: true } : {}), ...(refused.forMandate !== undefined ? { forMandate: refused.forMandate } : {}), ...of });
   }
+  if (runOf !== undefined) return JSON.stringify({ lines, ...migrated, ...of });
   return lines.length > 0 ? JSON.stringify(lines) : null;
+}
+
+/** The mark (`MEMBER_LINES_WITHHELD`), keeping whose workflow the run ran where one was recorded. */
+export function withheldColumn(runOf: RecordedRunOf | undefined): string {
+  return runOf === undefined ? MEMBER_LINES_WITHHELD : JSON.stringify({ withheld: true, runOf });
+}
+
+/**
+ * Whose workflow a stored run end records (`memberNotesColumn`); undefined where none is. A value
+ * that is there but not one of the known ones reads as `unreadable`: fail-closed.
+ */
+export function runOfColumn(parsed: object): RecordedRunOf | undefined {
+  if (!('runOf' in parsed)) return undefined;
+  const v = (parsed as { runOf?: unknown }).runOf;
+  return v === 'workflow' ? 'workflow' : 'unreadable';
 }
 
 /**

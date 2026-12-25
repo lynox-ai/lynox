@@ -1,6 +1,6 @@
 import { escalationRecordFor, type EscalationRecord } from '../../core/escalation-reader.js';
 import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerRecord, TriggerStatus, MemoryScopeRef } from '../../types/index.js';
-import type { RunRefusedLines } from '../../types/pipeline.js';
+import type { RecordedRunOf, RunRefusedLines } from '../../types/pipeline.js';
 import { newPlanRefusalKind, workflowStampState } from '../../core/workflow-stamp.js';
 import { parseScopeString } from '../../core/scope-resolver.js';
 import { detectInjectionAttempt } from '../../core/data-boundary.js';
@@ -162,9 +162,9 @@ export function triggerDetailLine(t: {
 reader?: PausedDoneWorkflowReader | null,
 // Set when someone else set up or changed the plan (`otherRunOf`), with the language of the note
 // that stands in for the stored result: that result is not shown at all (`withheldRunTextNote`).
-// `fence`: the run also left lynox's lines on a connection it could not use. Then the stored result
-// and its lines stay in the fenced block as before, so the owner still reads the lines.
-otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefined): string {
+// `lines`: lynox's lines on a connection the run could not use, which the owner reads in a fenced
+// block of their own; `last_run_result` is then the bare result, without them.
+otherRun?: { run: OtherRun; language: NoticeLanguage; lines: readonly string[] } | undefined): string {
   let withheld = false;
   let fenced: string | undefined;
   const parts: string[] = [];
@@ -220,16 +220,15 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefin
     // the model. A fence around it named whose it was and still drew offers to do what it asked;
     // what the context holds gets offered. The line says there is text and the note below says
     // whose and where the owner reads it. A sentence lynox itself stores stays here.
-    // Not yet for a run that also left lynox's lines on a connection it could not use (`fence`):
-    // the result and its lines stay in the fenced block, so the owner still reads the lines.
+    // Decided on the bare result, lines or not: lynox's lines on a connection the run could not use
+    // go in the fenced block below, without the result, so the owner still reads them.
     // A plan whose words are kept from this reader says only how its last run ended and when.
     const hiddenText = t.words_hidden === true;
-    const foreign = !hiddenText && otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '');
-    withheld = foreign && otherRun !== undefined && !otherRun.fence;
+    withheld = !hiddenText && otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '');
     const reason = raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
-    if (foreign && !withheld) fenced = reason;
-    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}${hiddenText ? '' : `: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below'
-      : fenced !== undefined ? 'its text is in the block below' : reason}`}`);
+    const lines = hiddenText || otherRun === undefined ? [] : otherRun.lines;
+    if (lines.length > 0) fenced = cut(clean(lines.map((l) => `• ${l}`).join('\n')).split(FIELD_SEPARATOR).join(' - ').trim(), FAILURE_REASON_CHARS);
+    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}${hiddenText ? '' : `: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below' : reason}`}${fenced !== undefined ? '; its lines on a connection it could not use are in the block below' : ''}`);
     // …and whether that failure was the last word. `last run FAILED` alone does
     // not say: a cron row keeps its next run through a failure and tries again, a
     // one-shot loses it (`task-manager.ts` nulls the column) and does not. That is
@@ -296,8 +295,7 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefin
   if (t.pipeline_params) parts.push(`params ${cut(clean(t.pipeline_params), PARAMS_CHARS)}`);
   if (parts.length === 0) return '';
   const below = otherRun === undefined ? ''
-    : withheld ? `\n    ${withheldRunTextNote(otherRun.language, otherRun.run)}`
-      : fenced !== undefined ? `\n${otherRunTextBlock(otherRunPhrase(otherRun.run), fenced)}` : '';
+    : `${withheld ? `\n    ${withheldRunTextNote(otherRun.language, otherRun.run)}` : ''}${fenced !== undefined ? `\n${otherRunTextBlock(otherRunPhrase(otherRun.run), fenced)}` : ''}`;
   return `\n    ↳ ${parts.join(FIELD_SEPARATOR)}${below}`;
 }
 
@@ -391,25 +389,32 @@ export function engineRunResults(): ReadonlySet<string> {
 /**
  * Which run a trigger's stored result comes from, when someone other than the owner set up or
  * changed the plan: the trigger itself (`setUpByOther`, the test the failure escalation applies),
- * else the workflow it runs (`planMakerOf`, the test the diagnosis applies; a record that cannot
- * be read counts too, without a person). `undefined` for the owner's plan, whose line stays as it is.
+ * else the workflow it ran: first as the run's end recorded it (`last_run_of`, `runOfAtEnd`), then
+ * as its record reads now (`planMakerOf`, the test the diagnosis applies). A workflow whose maker
+ * cannot be read (no link left, no record, no reader, a read that failed) counts too, without a
+ * person. `undefined` for the owner's plan, whose line stays as it is.
  */
 export function otherRunOf(
-  t: { created_by?: string | null | undefined; mandate_editor?: string | null | undefined; pipeline_id?: string | undefined; effect?: string | undefined },
+  t: { created_by?: string | null | undefined; mandate_editor?: string | null | undefined; pipeline_id?: string | undefined; effect?: string | undefined; last_run_of?: RecordedRunOf | undefined },
   workflowAuthorship?: ((id: string) => { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined) | undefined,
   // The reader's own tag: a plan they set up or last changed is their own (`own`).
   self?: string | undefined,
 ): OtherRun | undefined {
   // Where the owner reads the text: a trigger that runs a workflow records it there. Its effect says
-  // so also after the workflow was deleted, when the link to it is gone.
-  const runsWorkflow = t.effect === 'run_workflow' || (t.pipeline_id !== undefined && t.pipeline_id !== '');
+  // so also after the workflow was deleted, when the link to it is gone, and so does its run's end.
+  const runsWorkflow = t.effect === 'run_workflow' || (t.pipeline_id !== undefined && t.pipeline_id !== '') || t.last_run_of !== undefined;
   if (setUpByOther(t)) return { of: 'trigger', by: shownMandate(t), runsWorkflow, own: self !== undefined && (t.mandate_editor ?? t.created_by) === self };
-  if (t.pipeline_id === undefined || workflowAuthorship === undefined) return undefined;
-  const id = t.pipeline_id;
+  if (!runsWorkflow) return undefined;
+  // The run's end could not read its workflow's maker: whatever the record says now, it is not shown.
+  if (t.last_run_of === 'unreadable') return { of: 'unreadable', runsWorkflow };
+  const id = t.pipeline_id ?? '';
   let read: { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined;
-  const maker = planMakerOf(() => (read = workflowAuthorship(id)));
+  const maker = id === '' || workflowAuthorship === undefined ? { kind: 'unknown' as const } : planMakerOf(() => (read = workflowAuthorship(id)));
   if (maker.kind === 'other') return { of: 'workflow', by: maker.by, runsWorkflow, own: self !== undefined && (read?.mandateEditor ?? read?.createdBy) === self };
-  if (maker.kind === 'unknown') return { of: 'unreadable', runsWorkflow };
+  // Someone else's workflow when it ran, the owner's or unknown now (taken over, deleted): nobody named.
+  if (t.last_run_of === 'workflow') return { of: 'workflow', runsWorkflow };
+  // No end recorded whose it was, and no record to read: a workflow gone, missing or unread.
+  if (maker.kind === 'unknown' || read === undefined) return { of: 'unreadable', runsWorkflow };
   return undefined;
 }
 
@@ -517,7 +522,7 @@ function notePlanBeforeWrite(agent: IAgent, t: TriggerRecord | undefined): void 
 // (TriggerRecord: neither) since v42 split them — priority/due_date are optional
 // so a trigger renders without them.
 function formatTaskLine(
-  t: EscalationRecord & { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined; last_run_refused?: RunRefusedLines | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined; words_hidden?: boolean | undefined },
+  t: EscalationRecord & { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined; last_run_refused?: RunRefusedLines | undefined; last_run_of?: RecordedRunOf | undefined; last_run_notes_migrated?: true | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined; words_hidden?: boolean | undefined },
   // Callers used to append their own suffix to the RESULT of this function.
   // That was harmless while the result was one line; with a detail line it put
   // "— next run: …" underneath "workflow <id>", where it reads as a property of
@@ -538,7 +543,11 @@ function formatTaskLine(
   // Whose plan the run's text comes from is read only for a run whose result the line shows.
   const ended = t.last_run_status !== undefined && t.last_run_status !== 'success';
   const delivery = t.effect === 'notify' ? reminderDeliveryLine(reader.escalation(t)) : undefined;
-  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, ...(delivery !== undefined ? { reminder_delivery: delivery } : {}), last_run_result: !hasMemberEnd(t) ? t.last_run_result : runEndAs(t, reader.principal, { forMandates: reader.forMandates(t), readRefusedReport: WORKER_NOTICES[reader.language].taskReadRefusedOwnerReport }) }, workflowReader, otherRunFor(t, reader, ended))}`;
+  const other = otherRunFor(t, reader, ended);
+  // Someone else's run, read by the owner: its result bare, decided on alone; the lines a run end
+  // wrote go in a block of their own (`otherRunFor`).
+  const ownerOfOther = other !== undefined && reader.owner();
+  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, ...(delivery !== undefined ? { reminder_delivery: delivery } : {}), last_run_result: ownerOfOther || !hasMemberEnd(t) ? t.last_run_result : runEndAs(t, reader.principal, { forMandates: reader.forMandates(t), readRefusedReport: WORKER_NOTICES[reader.language].taskReadRefusedOwnerReport }) }, workflowReader, other)}`;
 }
 
 /**
@@ -562,9 +571,16 @@ export function reminderDeliveryLine(record: EscalationRecord | undefined): stri
   }
 }
 
-function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_notes?: readonly string[] | undefined }, reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefined {
+/**
+ * Someone else's run as `triggerDetailLine` reads it. `lines`: the member-connection lines its end
+ * wrote, for the owner alone (anyone else reads them through `runEndAs`); never v80's split, whose
+ * entry may hold the run's own text.
+ */
+function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_notes?: readonly string[] | undefined; last_run_notes_migrated?: true | undefined }, reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage; lines: readonly string[] } | undefined {
   const run = ended ? otherRunOf(t, reader.workflowAuthorship, reader.self) : undefined;
-  return run === undefined ? undefined : { run, language: reader.language, fence: (t.last_run_member_notes ?? []).length > 0 };
+  if (run === undefined) return undefined;
+  const lines = reader.owner() && t.last_run_notes_migrated !== true ? t.last_run_member_notes ?? [] : [];
+  return { run, language: reader.language, lines };
 }
 
 /**

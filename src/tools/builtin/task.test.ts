@@ -1980,47 +1980,62 @@ describe('Task Tools', () => {
       });
 
       describe('a run that also left lynox\'s lines on a connection it could not use', () => {
-        // Such a run keeps the fenced block it had: the owner reads the result with the lines under
-        // it, as before. A run without lines is the one whose text is withheld.
+        // Withheld on its bare result, lines or not: the owner reads lynox's lines in a fenced block
+        // of their own, without any of the result.
         const LINE = 'The plan "Weekly" did not use Shopify (profile shop-jo). jo@kanzlei.example set it up with their own login.';
+        const LINES_POINTER = `${POINTER}; its lines on a connection it could not use are in the block below`;
         const withLines = (id: string, lines: string[]): void => {
           history.updateTriggerRunResult(id, { lastRunAt: '2026-09-21T08:00:00.000Z', lastRunResult: NOTE, lastRunStatus: 'halted', lastRunCause: null, lastRunMemberNotes: lines });
         };
+        const HALTED_POINTER = LINES_POINTER.replace('last run FAILED', 'last run HALTED AS PLANNED, waiting for the owner to continue it');
 
-        it('reads for the owner as it did before: the result and the lines in the fence, and no note', async () => {
+        it('passes the owner none of the result: the note, then the lines alone in the fence', async () => {
           const id = await mkSchedule('Lines check');
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           withLines(id, [LINE]);
           const out = await taskListTool.handler({}, makeAgent());
           const rest = after(out, 'Lines check');
-          expect(rest[0]).toMatch(/: its text is in the block below$/);
-          expect(rest[1]).toBe('<other_run_text>');
-          expect(rest[2]).toMatch(/^Recorded by the last run of a trigger set up by eva@firm\.example\. The owner did not write it/);
-          expect(rest[3]).toBe(`${NOTE} • ${LINE}`);
-          expect(rest[4]).toBe('</other_run_text>');
-          expect(out).not.toContain('does not repeat that text');
+          expect(rest[0]).toBe(HALTED_POINTER);
+          expect(rest[1]).toBe(NOTE_EN('eva@firm.example'));
+          expect(rest[2]).toBe('<other_run_text>');
+          expect(rest[3]).toMatch(/^Recorded by the last run of a trigger set up by eva@firm\.example\. The owner did not write it/);
+          expect(rest[4]).toBe(`• ${LINE}`);
+          expect(rest[5]).toBe('</other_run_text>');
+          noByteOf(out, NOTE);
         });
 
         it.each([
           ['set up by eva@firm.example', 'other'],
           ['whose author cannot be read', 'unreadable'],
-        ] as const)('on the owner\'s trigger running a workflow %s, the fence names that workflow as before', async (_name, kind) => {
+        ] as const)('on the owner\'s trigger running a workflow %s, the fence names that workflow and holds only the lines', async (_name, kind) => {
           history.insertPlannedPipeline({ id: `wf-lines-${kind}`, name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal);
           const id = await mkSchedule(`Lines workflow ${kind}`);
           setTrigger(id, 'target_workflow_id', `wf-lines-${kind}`);
           withLines(id, [LINE]);
           const spy = kind === 'unreadable' ? vi.spyOn(history, 'getWorkflowAuthorship').mockImplementation(() => { throw new Error('unreadable'); }) : undefined;
           try {
-            const rest = after(await taskListTool.handler({}, makeAgent()), `Lines workflow ${kind}`);
-            expect(rest[1]).toBe('<other_run_text>');
-            expect(rest[2]).toMatch(kind === 'other'
+            const out = await taskListTool.handler({}, makeAgent());
+            const rest = after(out, `Lines workflow ${kind}`);
+            expect(rest[2]).toBe('<other_run_text>');
+            expect(rest[3]).toMatch(kind === 'other'
               ? /^Recorded by the last run of a trigger whose workflow was set up by eva@firm\.example\. /
               : /^Recorded by the last run of a trigger whose workflow's author cannot be read\. /);
-            expect(rest[3]).toBe(`${NOTE} • ${LINE}`);
+            expect(rest[4]).toBe(`• ${LINE}`);
+            noByteOf(out, NOTE);
           } finally { spy?.mockRestore(); }
         });
 
-        it('the same run without lines is withheld: the control that the lines decide it', async () => {
+        it('a sentence lynox stores stays on the line, and its lines go in the block', async () => {
+          const id = await mkSchedule('Own sentence lines check');
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          history.updateTriggerRunResult(id, { lastRunAt: '2026-09-21T08:00:00.000Z', lastRunResult: MANDATE_UNSTAMPED_RESULT, lastRunStatus: 'failed', lastRunCause: null, lastRunMemberNotes: [LINE] });
+          const rest = after(await taskListTool.handler({}, makeAgent()), 'Own sentence lines check');
+          expect(rest[0]).toBe(`    ↳ last run FAILED (2026-09-21T08:00): ${MANDATE_UNSTAMPED_RESULT}; its lines on a connection it could not use are in the block below`);
+          expect(rest[1]).toBe('<other_run_text>');
+          expect(rest[3]).toBe(`• ${LINE}`);
+        });
+
+        it('the same run without lines is withheld, with no block', async () => {
           const id = await mkSchedule('No lines check');
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           withLines(id, []);
@@ -2030,12 +2045,131 @@ describe('Task Tools', () => {
           expect(out).not.toContain('other_run_text');
         });
 
-        it('the owner\'s own trigger with lines reads exactly as before', async () => {
+        it('a v80 split entry on someone else\'s trigger is never shown: it may hold the run\'s own text', async () => {
+          const id = await mkSchedule('Migrated lines check');
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          withLines(id, []);
+          engine.getDb().prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(JSON.stringify({ migrated: `${LINE}\n• ${NOTE}` }), id);
+          expect(tm.getTrigger(id)?.last_run_member_notes, 'positive control: read as lines').toEqual([LINE, NOTE]);
+          const out = await taskListTool.handler({}, makeAgent());
+          expect(after(out, 'Migrated lines check')[1]).toBe(NOTE_EN('eva@firm.example'));
+          noByteOf(out, NOTE);
+          expect(out).not.toContain(LINE);
+          expect(out).not.toContain('other_run_text');
+        });
+
+        it('the owner\'s own trigger with lines reads exactly as before, a v80 split entry too', async () => {
           const id = await mkSchedule('Own lines check');
           withLines(id, [LINE]);
           const out = await taskListTool.handler({}, makeAgent());
           expect(after(out, 'Own lines check')[0]).toBe(`    ↳ last run HALTED AS PLANNED, waiting for the owner to continue it (2026-09-21T08:00): ${NOTE} • ${LINE}`);
           expect(out).not.toContain('other_run_text');
+          expect(out).not.toContain('does not repeat that text');
+          engine.getDb().prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(JSON.stringify({ migrated: LINE }), id);
+          expect(after(await taskListTool.handler({}, makeAgent()), 'Own lines check')[0]).toBe(`    ↳ last run HALTED AS PLANNED, waiting for the owner to continue it (2026-09-21T08:00): ${NOTE} • ${LINE}`);
+        });
+      });
+
+      // Whose workflow a run ran is recorded at its end (`runOfAtEnd`), and read before the record
+      // as it stands: a workflow deleted, its record missing, taken over, or no run history to read.
+      describe('the run of a workflow someone with access made, read after the fact', () => {
+        const EVA = { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal;
+        const NOBODY = NOTE_EN('Someone with access', "this trigger's workflow", 'Workflows');
+        const UNREADABLE = '    The last run of this trigger recorded text. lynox cannot tell who set up or changed this trigger\'s workflow, so it does not repeat that text here. You can read it under Activity & Cost → Workflows.';
+        /** The owner's trigger running a workflow `by` made, whose run ended as the task manager records it. */
+        const ranWorkflow = async (title: string, by: RequestPrincipal, recorded = true): Promise<string> => {
+          const wf = `wf-${title.replace(/\W+/g, '-').toLowerCase()}`;
+          history.insertPlannedPipeline({ id: wf, name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, by);
+          const id = await mkSchedule(title);
+          engine.getDb().prepare("UPDATE triggers SET effect = 'run_workflow', target_workflow_id = ? WHERE id = ?").run(wf, id);
+          if (recorded) tm.recordTaskRun(id, NOTE, 'failed');
+          else failWith(id, NOTE);
+          return wf;
+        };
+        const column = (title: string): unknown => (engine.getDb().prepare('SELECT last_run_member_notes AS c FROM triggers WHERE title = ?').get(title) as { c: unknown }).c;
+
+        it('records at the run\'s end that it ran another\'s workflow, and nothing for the owner\'s', async () => {
+          await ranWorkflow('Recorded other', EVA);
+          await ranWorkflow('Recorded own', OWNER_PRINCIPAL);
+          expect(JSON.parse(String(column('Recorded other')))).toEqual({ lines: [], runOf: 'workflow' });
+          expect(column('Recorded own')).toBeNull();
+        });
+
+        it.each(['run_workflow', 'run_agent'] as const)('the workflow deleted after the run (effect %s): not one byte of the run\'s text', async (effect) => {
+          const title = `Deleted after run ${effect}`;
+          const wf = await ranWorkflow(title, EVA);
+          engine.getDb().prepare('UPDATE triggers SET effect = ? WHERE title = ?').run(effect, title);
+          engine.getDb().prepare('DELETE FROM workflows WHERE id = ?').run(wf);
+          expect(tm.listTriggers().find((x) => x.title === title)?.pipeline_id, 'positive control: the link is gone').toBeUndefined();
+          const out = await taskListTool.handler({}, makeAgent());
+          expect(after(out, title)[1]).toBe(NOBODY);
+          noByteOf(out, NOTE);
+        });
+
+        it('the workflow\'s record missing at the listing: not one byte of the run\'s text', async () => {
+          await ranWorkflow('Record missing', EVA);
+          const spy = vi.spyOn(history, 'getWorkflowAuthorship').mockReturnValue(undefined);
+          try {
+            const out = await taskListTool.handler({}, makeAgent());
+            expect(after(out, 'Record missing')[1]).toBe(NOBODY);
+            noByteOf(out, NOTE);
+          } finally { spy.mockRestore(); }
+        });
+
+        it('the workflow taken over by the owner after the run: not one byte of the run\'s text', async () => {
+          const wf = await ranWorkflow('Taken over', EVA);
+          engine.getDb().prepare("UPDATE workflows SET created_by = 'owner', created_mandate_id = NULL, mandate_editor = NULL, mandate_editor_id = NULL WHERE id = ?").run(wf);
+          expect(history.getWorkflowAuthorship(wf)?.createdBy, 'positive control: the owner\'s now').toBe('owner');
+          const out = await taskListTool.handler({}, makeAgent());
+          expect(after(out, 'Taken over')[1]).toBe(NOBODY);
+          noByteOf(out, NOTE);
+        });
+
+        it('no run history in the listing\'s context: not one byte of the run\'s text', async () => {
+          await ranWorkflow('No history', EVA);
+          const agent = makeAgent();
+          agent.toolContext.runHistory = null;
+          const out = await taskListTool.handler({}, agent);
+          expect(after(out, 'No history')[1]).toBe(NOBODY);
+          noByteOf(out, NOTE);
+        });
+
+        it.each([
+          ['deleted', (wf: string) => { engine.getDb().prepare('DELETE FROM workflows WHERE id = ?').run(wf); }],
+          ['missing', () => { vi.spyOn(history, 'getWorkflowAuthorship').mockReturnValue(undefined); }],
+          ['without a run history', () => undefined],
+        ] as const)('a run whose end recorded nothing, its workflow %s: withheld, nobody named', async (kind, change) => {
+          const wf = await ranWorkflow(`Unrecorded ${kind}`, OWNER_PRINCIPAL, false);
+          change(wf);
+          const agent = makeAgent();
+          if (kind === 'without a run history') agent.toolContext.runHistory = null;
+          try {
+            const out = await taskListTool.handler({}, agent);
+            expect(after(out, `Unrecorded ${kind}`)[1]).toBe(UNREADABLE);
+            noByteOf(out, NOTE);
+          } finally { vi.restoreAllMocks(); }
+        });
+
+        it.each(['threw', 'found no record'] as const)('the end could not read the workflow\'s maker (its read %s): withheld, whatever the record says now', async (kind) => {
+          const title = `Unread at end ${kind}`;
+          const wf = await ranWorkflow(title, OWNER_PRINCIPAL, false);
+          const id = tm.listTriggers().find((x) => x.title === title)!.id;
+          const spy = vi.spyOn(history, 'getWorkflowAuthorship').mockImplementation(() => { if (kind === 'threw') throw new Error('unreadable'); return undefined; });
+          try { tm.recordTaskRun(id, NOTE, 'failed'); } finally { spy.mockRestore(); }
+          expect(history.getWorkflowAuthorship(wf), 'positive control: readable now, the owner\'s').toEqual(expect.objectContaining({ createdBy: null, mandateEditor: null }));
+          const out = await taskListTool.handler({}, makeAgent());
+          expect(after(out, title)[1]).toBe(UNREADABLE);
+          noByteOf(out, NOTE);
+        });
+
+        it('the owner\'s own workflow, recorded or not: the line shows its text, with no note', async () => {
+          await ranWorkflow('Own recorded', OWNER_PRINCIPAL);
+          await ranWorkflow('Own unrecorded', OWNER_PRINCIPAL, false);
+          const out = await taskListTool.handler({}, makeAgent());
+          for (const title of ['Own recorded', 'Own unrecorded']) {
+            expect(after(out, title)[0], title).toMatch(/^ {4}↳ last run FAILED \(/);
+            expect(after(out, title)[0], title).toContain(`: ${NOTE} · workflow wf-own-`);
+          }
           expect(out).not.toContain('does not repeat that text');
         });
       });

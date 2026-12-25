@@ -337,6 +337,13 @@ export type BulkWriteEffect = Exclude<BulkTriggerEffect, 'bulk_preview' | 'bulk_
  * `forMandate`: the grant the run was for, as its push went (`questionMandate`), recorded at the run's
  * end: only that grant reads `named`, whoever edits the plan later; absent: nobody does.
  */
+/**
+ * Whose workflow a trigger's last run ran, recorded at its end where it was not the owner's
+ * (`last_run_member_notes`, as `runOf`): `workflow`, one someone with access set up or last changed;
+ * `unreadable`, one whose maker could not be read then (gone, no record, a read that failed).
+ */
+export type RecordedRunOf = 'workflow' | 'unreadable';
+
 export interface RunRefusedLines {
   readonly owner: string;
   readonly named: string | null;
@@ -378,6 +385,11 @@ export interface TriggerRecord {
   /** The last run's refused steps as its result holds them (`RunRefusedLines`), stored beside its
    *  member-connection lines; absent: none. Read only through `runEndFor`, never shown. */
   last_run_refused?: RunRefusedLines | undefined;
+  /** Whose workflow the last run ran, as its end recorded it (`RecordedRunOf`); absent: the owner's,
+   *  or a run ended before it was recorded. Read only by `otherRunOf`, never shown. */
+  last_run_of?: RecordedRunOf | undefined;
+  /** The lines are the v80 split of an older result (`{"migrated": …}`), not lines a run end wrote. */
+  last_run_notes_migrated?: true | undefined;
   /** The `pipeline_runs` id of the last run a `run_workflow` trigger started; absent for every
    *  other effect and a run refused before it started. Leaves the engine only as `last_run_link`,
    *  for a reader who may read that run (`GET /api/triggers`). */

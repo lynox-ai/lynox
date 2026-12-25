@@ -1,8 +1,8 @@
 import type Database from 'better-sqlite3';
 import { MANDATE_TAG_PREFIX, TRIGGER_AUTHOR_PREFIX, UNKNOWN_RUN_TAG, WORKFLOW_AUTHOR_PREFIX, isMandateTag, principalTag, type RequestPrincipal } from './request-principal.js';
 import type { EngineDb } from './engine-db.js';
-import type { RunRefusedLines, TriggerRecord, TriggerSource, TriggerEffect, TriggerStatus, BulkTriggerEffect } from '../types/pipeline.js';
-import { memberNotesColumn, refusedOfColumn } from './member-connection-notes.js';
+import type { RecordedRunOf, RunRefusedLines, TriggerRecord, TriggerSource, TriggerEffect, TriggerStatus, BulkTriggerEffect } from '../types/pipeline.js';
+import { memberNotesColumn, refusedOfColumn, runOfColumn } from './member-connection-notes.js';
 import type { DeliveryCase, DeliveryDetail, DeliverySummary } from './notification-router.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { PLAN_PAUSE_SQL_FN, planPauseOn } from './plan-pause.js';
@@ -324,24 +324,35 @@ function parseConfirmedHosts(raw: string | null): string[] | null {
  * line after the first, joined as recorded: it alone is read as those lines, so a repeat compares
  * line by line, and read back joined it is the same text.
  */
-function memberNotesOf(raw: string | null): { last_run_member_notes?: string[]; last_run_withheld?: true; last_run_refused?: RunRefusedLines } {
+function memberNotesOf(raw: string | null): { last_run_member_notes?: string[]; last_run_withheld?: true; last_run_refused?: RunRefusedLines; last_run_of?: RecordedRunOf; last_run_notes_migrated?: true } {
   if (raw === null) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
+    const object = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : undefined;
+    // Whose workflow the run ran, kept by every object form (`memberNotesColumn`, `withheldColumn`).
+    const runOf = object !== undefined ? runOfColumn(object) : undefined;
+    const of = runOf !== undefined ? { last_run_of: runOf } : {};
     // The mark (`{"withheld": true}`, MEMBER_LINES_WITHHELD) is no line: it only says the result may
     // hold some, so no repeat and no owner's reading counts it as one.
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && (parsed as { withheld?: unknown }).withheld === true) return { last_run_withheld: true };
+    if (object !== undefined && (object as { withheld?: unknown }).withheld === true) return { last_run_withheld: true, ...of };
     // A run end's refused steps with its lines (`memberNotesColumn`), read only whole: any other
     // object reads as the mark below, as an engine from before reads this one.
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && 'owner' in parsed) {
-      const form = refusedOfColumn(parsed);
-      if (form === undefined) return { last_run_withheld: true };
-      return { ...(form.lines.length > 0 ? { last_run_member_notes: form.lines } : {}), last_run_refused: form.refused };
+    if (object !== undefined && 'owner' in object) {
+      const form = refusedOfColumn(object);
+      if (form === undefined) return { last_run_withheld: true, ...of };
+      return { ...(form.lines.length > 0 ? { last_run_member_notes: form.lines } : {}), last_run_refused: form.refused, ...of };
     }
-    const migrated = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { migrated?: unknown }).migrated : undefined;
+    // A run end's lines with whose workflow it ran (`{"lines": […], "runOf": …}`): no lines is none.
+    if (object !== undefined && runOf !== undefined) {
+      const recorded = (object as { lines?: unknown }).lines;
+      if (!Array.isArray(recorded) || !recorded.every((l): l is string => typeof l === 'string')) return { last_run_withheld: true, ...of };
+      return { ...(recorded.length > 0 ? { last_run_member_notes: recorded } : {}), ...of };
+    }
+    const migrated = object !== undefined ? (object as { migrated?: unknown }).migrated : undefined;
     const lines = typeof migrated === 'string' ? migrated.split('\n• ')
       : Array.isArray(parsed) ? parsed.filter((l): l is string => typeof l === 'string') : [];
-    return lines.length > 0 ? { last_run_member_notes: lines } : { last_run_withheld: true };
+    // v80's split is marked as such: its entry may hold text of the run's own (`task_list`).
+    return lines.length > 0 ? { last_run_member_notes: lines, ...(typeof migrated === 'string' ? { last_run_notes_migrated: true as const } : {}) } : { last_run_withheld: true };
   } catch { return { last_run_withheld: true }; }
 }
 
@@ -1301,6 +1312,8 @@ export class TriggerStore {
     lastRunMemberNotes?: readonly string[] | undefined;
     /** The run's refused steps as its result holds them, stored with the lines; none clears the last run's. */
     lastRunRefused?: RunRefusedLines | undefined;
+    /** Whose workflow the run ran, where not the owner's (`RecordedRunOf`); none records none. */
+    lastRunOf?: RecordedRunOf | undefined;
     /** `last_run_id`, ONE meaning: the `pipeline_runs` id of a `run_workflow` trigger's run, the id
      *  `diagnose_workflow_run` reads. Never a `runs` id: a `run_agent` or watch run, and a run
      *  refused before it started, record none, which clears the last one. */
@@ -1310,7 +1323,7 @@ export class TriggerStore {
   }): void {
     const notes = update.lastRunMemberNotes ?? [];
     const sets: string[] = ['last_run_at = ?', 'last_run_result = ?', 'last_run_status = ?', 'last_run_cause = ?', 'last_run_member_notes = ?', 'last_run_id = ?'];
-    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, memberNotesColumn(notes, update.lastRunRefused), update.lastRunId ?? null];
+    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, memberNotesColumn(notes, update.lastRunRefused, update.lastRunOf), update.lastRunId ?? null];
     if (update.nextRunAt !== undefined) { sets.push('next_run_at = ?'); values.push(update.nextRunAt); }
     if (update.retryCount !== undefined) { sets.push('retry_count = ?'); values.push(update.retryCount); }
     sets.push("updated_at = datetime('now')");

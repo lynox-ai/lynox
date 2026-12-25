@@ -49,7 +49,7 @@ import type Database from 'better-sqlite3';
 import type { ApiProfile } from './api-store.js';
 import { dropContentChats } from './content-chats.js';
 import { presetStoreHost } from './oauth-presets.js';
-import { MEMBER_LINES_WITHHELD, memberNotesColumn, refusedOfColumn } from './member-connection-notes.js';
+import { memberNotesColumn, refusedOfColumn, runOfColumn, withheldColumn } from './member-connection-notes.js';
 import { credentialHosts } from './profile-secret-view.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
 import { normalizeHostForMatch } from './shopify-host.js';
@@ -320,13 +320,17 @@ function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): numbe
     // mark, which no longer says a connection was refused (`endForMandates`); the mark names no host.
     // No result left: nothing to read, so no mark either, also where the mark stood before.
     // Whether the lines go is read off the lines alone: the refused steps stored beside them
-    // (`memberNotesColumn`) are judged on their own below.
+    // (`memberNotesColumn`) are judged on their own below. Whose workflow the run ran (`runOf`) names
+    // no host and stays with every value written back.
+    const notes = r.last_run_member_notes === null ? undefined : parsed(r.last_run_member_notes);
+    const object = typeof notes === 'object' && notes !== null && !Array.isArray(notes) ? notes : undefined;
+    const runOf = object !== undefined ? runOfColumn(object) : undefined;
     const form = r.last_run_member_notes !== null ? refusedFormOf(r.last_run_member_notes) : undefined;
     const linesGo = r.last_run_member_notes !== null && mentionsHost(form !== undefined ? JSON.stringify(form.lines) : r.last_run_member_notes, hosts);
-    const markGoes = r.last_run_member_notes === MEMBER_LINES_WITHHELD && resultGoes;
+    const markGoes = (object as { withheld?: unknown } | undefined)?.withheld === true && resultGoes;
     const resultStays = r.last_run_result !== null && !resultGoes;
     if (linesGo || markGoes) {
-      const kept = resultStays ? MEMBER_LINES_WITHHELD : null;
+      const kept = resultStays ? withheldColumn(runOf) : memberNotesColumn([], undefined, runOf);
       db.prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(kept, r.id);
       changed = true;
     } else if (form !== undefined && (resultGoes || mentionsHost(r.last_run_member_notes ?? '', hosts))) {
@@ -334,7 +338,7 @@ function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): numbe
       // for nothing, and naming the shop they go as the lines would. The lines stay. A result that
       // stays with no line left keeps the mark, so anyone but the owner still reads a fixed sentence
       // in place of the block it holds.
-      const kept = form.lines.length > 0 ? memberNotesColumn(form.lines, undefined) : resultStays ? MEMBER_LINES_WITHHELD : null;
+      const kept = form.lines.length > 0 ? memberNotesColumn(form.lines, undefined, runOf) : resultStays ? withheldColumn(runOf) : memberNotesColumn([], undefined, runOf);
       db.prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(kept, r.id);
       changed = true;
     }

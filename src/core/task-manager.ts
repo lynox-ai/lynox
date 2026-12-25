@@ -42,6 +42,7 @@ import { PAUSED_MODEL_TEXT, isPaused } from './plan-pause.js';
 import { STORE_ERASED_RESULT } from './trigger-store.js';
 import { LYNOX_END_SENTENCES } from './worker-notices.js';
 import { stripHidden } from './hidden-text.js';
+import { runOfAtEnd } from './other-run-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
 import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
@@ -1480,6 +1481,9 @@ export class TaskManager {
     // the branches below would read it as a one-shot and set it `completed` or `failed` — and a
     // trigger in either state accepts no further delivery.
     const scheduleKept = isHandRunOf(task.id) || task.source === 'webhook' || opts?.keepSchedule === true;
+    // Whose workflow this run ran, read now and kept with its end: a reader after the workflow is
+    // deleted, loses its record or is taken over still withholds its text (`otherRunOf`).
+    const lastRunOf = runOfAtEnd(task, (wf) => this.history.getWorkflowAuthorship(wf));
     // A one-shot that did not start and is not to start again by itself (`opts.endOneShot`): done,
     // and out of the due list. Not a trigger still waiting for an answer: its wait is not ended here.
     // Nor one the owner stopped while its run was going: its status stays as the owner left it.
@@ -1492,6 +1496,7 @@ export class TaskManager {
         lastRunCause,
         lastRunMemberNotes: opts?.memberNotes,
         lastRunRefused: opts?.refused,
+        lastRunOf,
         lastRunId: opts?.runId,
         nextRunAt: !scheduleKept && oneShotNotRun ? (ends ? null : opts?.retryAt) : undefined,
         retryCount: undefined,
@@ -1594,6 +1599,7 @@ export class TaskManager {
       lastRunCause,
       lastRunMemberNotes: opts?.memberNotes,
       lastRunRefused: opts?.refused,
+      lastRunOf,
       lastRunId: opts?.runId,
       nextRunAt,
       retryCount,

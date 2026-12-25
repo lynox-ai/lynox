@@ -396,6 +396,86 @@ describe("a run's end with member lines, by reader", () => {
     expect(stored('marked')).toEqual({ last_run_result: null, last_run_member_notes: null });
     expect((triggerForRoute(history.getTrigger('marked')!, MANDATE) as Record<string, unknown>)['last_run_result']).toBeUndefined();
   });
+
+  /** A trigger running a workflow a person with access made: its run's end records whose it ran (`runOf`). */
+  const seedForeignWorkflow = (id: string): void => {
+    history.insertPlannedPipeline({ id: `wf-${id}`, name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, MANDATE);
+    history.insertTrigger({ id, title: `Plan ${id}`, source: 'cron', effect: 'run_workflow', pipelineId: `wf-${id}`, scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', confirmedAt: '2026-01-01T00:00:00.000Z' });
+  };
+
+  it('whose workflow a run ran rides with its lines: read back, repeated, and an end without lines reads as none', () => {
+    seedForeignWorkflow('w');
+    tm.recordTaskRun('w', REPLY, 'halted', { memberNotes: [LINE] });
+    const raw: unknown = JSON.parse(stored('w').last_run_member_notes!);
+    expect(raw).toEqual({ lines: [LINE], runOf: 'workflow' });
+    // An engine from before reads an object with none of these keys as the mark: fail-closed.
+    for (const key of ['withheld', 'migrated', 'owner']) expect(raw).not.toHaveProperty(key);
+    const row = history.getTrigger('w')!;
+    expect(row.last_run_member_notes).toEqual([LINE]);
+    expect(row.last_run_of).toBe('workflow');
+    expect(row.last_run_withheld).toBeUndefined();
+    expect(memberNotesRepeat(row, [LINE])).toBe(true);
+    expect(endForMandates(WORKER_NOTICES.en, row)).toBe(endForMandates(WORKER_NOTICES.en, { last_run_status: 'halted', last_run_member_notes: [LINE] }));
+    tm.recordTaskRun('w', 'Failed.', 'failed');
+    expect(JSON.parse(stored('w').last_run_member_notes!)).toEqual({ lines: [], runOf: 'workflow' });
+    const plain = history.getTrigger('w')!;
+    expect(plain.last_run_member_notes).toBeUndefined();
+    expect(plain.last_run_withheld).toBeUndefined();
+    expect(plain.last_run_of).toBe('workflow');
+    expect((triggerForRoute(plain, MANDATE) as Record<string, unknown>)['last_run_result']).toBe('Failed.');
+    expect(triggerForRoute(plain, OWNER_PRINCIPAL)).not.toHaveProperty('last_run_of');
+  });
+
+  it('every object form keeps whose workflow the run ran; an unknown value reads as unreadable; v80\'s split is marked as such', () => {
+    seed('f');
+    tm.recordTaskRun('f', REPLY, 'failed');
+    const read = (raw: string) => {
+      engine.getDb().prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(raw, 'f');
+      return history.getTrigger('f')!;
+    };
+    const refused = read('{"owner":"x","lines":[],"named":null,"hidden":null,"runOf":"workflow"}');
+    expect(refused.last_run_refused).toBeDefined();
+    expect(refused.last_run_of).toBe('workflow');
+    const mark = read('{"withheld":true,"runOf":"workflow"}');
+    expect(mark.last_run_withheld).toBe(true);
+    expect(mark.last_run_of).toBe('workflow');
+    const broken = read('{"lines":[1],"runOf":"workflow"}');
+    expect(broken.last_run_withheld).toBe(true);
+    expect(broken.last_run_of).toBe('workflow');
+    expect(read('{"lines":[],"runOf":"someone"}').last_run_of).toBe('unreadable');
+    expect(read(JSON.stringify([LINE])).last_run_of).toBeUndefined();
+    const migrated = read(JSON.stringify({ migrated: `${LINE}\n• more` }));
+    expect(migrated.last_run_member_notes).toEqual([LINE, 'more']);
+    expect(migrated.last_run_notes_migrated).toBe(true);
+    expect(read(JSON.stringify([LINE])).last_run_notes_migrated).toBeUndefined();
+  });
+
+  it('a store erasure keeps whose workflow the run ran in every value it writes back', () => {
+    const host = 'acme.myshopify.com';
+    const named = `Connection not used: Shopify (https://${host}) was connected by jo@kanzlei.example with their own login.`;
+    seedForeignWorkflow('kept');
+    seedForeignWorkflow('gone');
+    tm.recordTaskRun('kept', REPLY, 'halted', { memberNotes: [named] });
+    tm.recordTaskRun('gone', `${REPLY} on ${host}`, 'halted', { memberNotes: [named] });
+    clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
+    expect(JSON.parse(stored('kept').last_run_member_notes!)).toEqual({ withheld: true, runOf: 'workflow' });
+    expect(JSON.parse(stored('gone').last_run_member_notes!)).toEqual({ lines: [], runOf: 'workflow' });
+    const kept = history.getTrigger('kept')!;
+    expect(kept.last_run_withheld).toBe(true);
+    expect(kept.last_run_of).toBe('workflow');
+    expect((triggerForRoute(kept, MANDATE) as Record<string, unknown>)['last_run_result']).toBe(markedHere());
+    // The marked result naming the shop goes; the record of whose workflow stays.
+    engine.getDb().prepare('UPDATE triggers SET last_run_result = ? WHERE id = ?').run(`${REPLY} on ${host}`, 'kept');
+    clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
+    expect(JSON.parse(stored('kept').last_run_member_notes!)).toEqual({ lines: [], runOf: 'workflow' });
+    // Refused steps that go with the result leave the lines, and the record with them.
+    seedForeignWorkflow('refused');
+    const block = 'The trigger "Plan refused" did not send.';
+    tm.recordTaskRun('refused', `${block}\n\nUpdated ${host}.`, 'halted', { memberNotes: [LINE], refused: { owner: block, named: null, hidden: null } });
+    expect(JSON.parse(stored('refused').last_run_member_notes!)).toHaveProperty('runOf', 'workflow');
+    clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
+    expect(JSON.parse(stored('refused').last_run_member_notes!)).toEqual({ lines: [LINE], runOf: 'workflow' });
+  });
 });
 
 /**
