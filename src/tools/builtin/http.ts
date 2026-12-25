@@ -3444,8 +3444,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
   sendIsOwnerRead: (input) => shopifyGraphqlRead(input),
   // Only a read reaches this (a write declares its own `sendTargets`), with or without headers.
   readCarriesAddress: (input) => carriesAddress(input.url),
-  // The origin check reads the path for data; the query is checked by the handler, for every GET
-  // and HEAD on every host, with its own question (`detectGetExfiltration`), so it is not asked about twice.
+  // The origin check reads the path for data. In a run the owner watches, the query is checked by the
+  // handler, for every GET and HEAD on every host, with its own question (`detectGetExfiltration`), so
+  // it is not asked about twice; in any other run the origin check reads the query too.
   readUrl: (input) => input.url,
   readQueryCheckedByHandler: true,
   readHeaders: (input) => input.headers ?? null,
