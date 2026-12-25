@@ -142,6 +142,8 @@ const serviceOf = (at: string): Record<string, Kind> => ({
 const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
   // `created_by` stays state here, as on every route but the API profiles.
   'GET /api/threads': { title: 'title', summary: 'summary' },
+  // The backup plan: which of off, daily or weekly, whether its save stamped it, and its next run.
+  'GET /api/backups/schedule': { plan: 'state', confirmed: 'state', nextRunAt: 'state' },
   // A failed run's error stands where its answer would; it is kept encrypted because it can echo the request.
   'GET /api/history/runs': { error_text: 'answer' },
   'GET /api/history/runs/:id': { error_text: 'answer' },

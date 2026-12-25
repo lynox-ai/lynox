@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { setLocale, getLocale } from '../i18n.svelte.js';
+import { setLocale, getLocale, t } from '../i18n.svelte.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
 // for the client, so it is mounted with the client entry, loaded by path.
@@ -304,19 +304,90 @@ describe('a schedule a mandate set up', () => {
 	});
 
 	it('held for a mandate\'s change only: once the owner changed it last, it no longer waits', async () => {
-		// A backup has no confirmation of its own (`awaitsConfirmation` is the agent run's), so only
+		// A reminder has no confirmation of its own (`awaitsConfirmation` is the agent run's), so only
 		// the mandate's authorship holds it.
-		rows = [{ ...HELD, effect: 'backup' }];
+		rows = [{ ...HELD, effect: 'notify' }];
 		await render();
 		expect(q('[data-trigger-held]')).not.toBeNull();
 		expect(confirmButton()).not.toBeNull();
 		unmount(component!);
 		component = undefined;
-		rows = [{ ...HELD, effect: 'backup', edited_by: 'owner' }];
+		rows = [{ ...HELD, effect: 'notify', edited_by: 'owner' }];
 		previews = 0;
 		await render();
 		expect(q('[data-trigger-held]')).toBeNull();
 		expect(previews).toBe(0);
+	});
+});
+
+describe('the backup plan', () => {
+	it('offers no confirmation, pause, chat or delete, and says where it is set', async () => {
+		// Even a row a mandate wrote: only the Backups page's save stamps a backup plan, and the
+		// engine refuses every task write to it.
+		rows = [{ ...HELD, effect: 'backup' }];
+		await render();
+		expect(q('[data-trigger-backup-plan]')?.textContent?.trim()).toBe(t('triggers.managed_by_backups'));
+		expect(q('[data-trigger-held]')).toBeNull();
+		expect(confirmButton()).toBeNull();
+		expect(q('[data-trigger-toggle]')).toBeNull();
+		expect(q('[data-trigger-delete]')).toBeNull();
+		expect(q(`[aria-label="${t('triggers.manage_in_chat')}"]`)).toBeNull();
+		// Unstamped, it does not run, and the line names the way: the Backups page.
+		expect(target.textContent).toContain(t('triggers.awaiting_hint_backup'));
+		expect(previews).toBe(0);
+	});
+
+	it('an earlier plan nobody confirmed shows no instruction to agree to, only where it is set', async () => {
+		rows = [{ ...HELD, effect: 'backup', title: 'Daily backup', created_by: null }];
+		await render();
+		expect(q('[data-consent-instruction]')).toBeNull();
+		expect(confirmButton()).toBeNull();
+		expect(target.textContent).toContain(t('triggers.awaiting_hint_backup'));
+		expect(q('[data-trigger-backup-plan]')).not.toBeNull();
+	});
+
+	it('the same to a person with access, and control: a waiting agent run shows its instruction there', async () => {
+		viewer = 'mandate';
+		rows = [{ ...HELD, effect: 'backup', title: 'Daily backup', created_by: null }];
+		await render();
+		expect(q('[data-consent-instruction]')).toBeNull();
+		unmount(component!);
+		component = undefined;
+		rows = [{ ...HELD, created_by: null }];
+		await render();
+		expect(q('[data-consent-instruction]')).not.toBeNull();
+	});
+
+	it('is titled by its kind in the viewer\'s language, not by the stored title', async () => {
+		rows = [
+			{ ...HELD, id: 'b1', effect: 'backup', title: 'Daily backup', schedule_cron: '0 3 * * 0', created_by: 'owner', confirmed_at: '2026-12-25T05:00:00.000Z' },
+			{ ...HELD, id: 'b2', effect: 'backup', title: 'stored words', schedule_cron: '0 3 * * *', confirmed_at: '2026-12-25T05:00:00.000Z' },
+		];
+		await render();
+		const titles = [...target.querySelectorAll('[data-trigger-title]')].map((e) => e.textContent?.trim());
+		expect(titles).toEqual([t('triggers.backup_title_weekly'), t('triggers.backup_title_daily')]);
+		expect(target.textContent).not.toContain('stored words');
+	});
+
+	it('control: a backup trigger on another schedule keeps its stored title', async () => {
+		rows = [{ ...HELD, effect: 'backup', title: 'Hourly copy', schedule_cron: '0 * * * *', created_by: 'owner', confirmed_at: '2026-12-25T05:00:00.000Z' }];
+		await render();
+		expect(q('[data-trigger-title]')?.textContent).toContain('Hourly copy');
+	});
+
+	it('control: a backup row on another schedule that a person with access wrote keeps its marked title', async () => {
+		rows = [{ ...HELD, effect: 'backup', title: 'Hourly copy', schedule_cron: '0 * * * *', confirmed_at: '2026-12-25T05:00:00.000Z' }];
+		await render();
+		expect(q('[data-trigger-title] [data-foreign-value]')?.textContent).toContain('Hourly copy');
+	});
+
+	it('control: another effect from the same row keeps its pause and delete', async () => {
+		rows = [{ ...HELD, effect: 'notify', edited_by: 'owner', confirmed_at: '2026-01-01T00:00:00.000Z' }];
+		await render();
+		expect(q('[data-trigger-backup-plan]')).toBeNull();
+		expect(q('[data-trigger-toggle]')).not.toBeNull();
+		expect(q('[data-trigger-delete]')).not.toBeNull();
+		expect(q(`[aria-label="${t('triggers.manage_in_chat')}"]`)).not.toBeNull();
 	});
 });
 

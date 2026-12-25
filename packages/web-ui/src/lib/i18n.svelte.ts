@@ -1912,6 +1912,18 @@ const translations: Record<string, Record<Locale, string>> = {
 	'backups.retention_confirm_managed': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind, schon beim nächsten Start. Das letzte Backup vor einer neuen Version bleibt bis zu 30 Tage.', en: 'From now on lynox deletes local backups older than {days} days, starting with its next start. The last backup before a new version stays for up to 30 days.' },
 	'backups.retention_confirm_unknown': { de: 'Künftig löscht lynox lokale Backups, die älter als {days} Tage sind. Backups der vorigen lynox-Version können länger bleiben.', en: 'In future, lynox deletes local backups older than {days} days. Backups from the previous lynox version can stay longer.' },
 	'backups.retention_apply': { de: 'Übernehmen', en: 'Apply' },
+	'backups.plan': { de: 'Zeitplan', en: 'Schedule' },
+	'backups.plan_desc': { de: 'lynox erstellt das Backup von selbst, so oft, wie du hier wählst.', en: 'lynox makes the backup on its own, as often as you choose here.' },
+	'backups.plan_off': { de: 'Aus', en: 'Off' },
+	'backups.plan_daily': { de: 'Täglich', en: 'Daily' },
+	'backups.plan_weekly': { de: 'Wöchentlich', en: 'Weekly' },
+	'backups.plan_next': { de: 'Nächstes Backup: {when}', en: 'Next backup: {when}' },
+	'backups.plan_confirm_off': { de: 'lynox erstellt dann keine Backups mehr von selbst. Bestehende Backups bleiben.', en: 'lynox then makes no more backups on its own. Existing backups stay.' },
+	'backups.plan_confirm_daily': { de: 'lynox erstellt dann jeden Tag um {time} ein Backup.', en: 'lynox then makes a backup every day at {time}.' },
+	'backups.plan_confirm_weekly': { de: 'lynox erstellt dann jeden {weekday} um {time} ein Backup.', en: 'lynox then makes a backup every {weekday} at {time}.' },
+	'backups.plan_save': { de: 'Zeitplan speichern', en: 'Save schedule' },
+	'backups.plan_saved': { de: 'Zeitplan gespeichert', en: 'Schedule saved' },
+	'backups.plan_unconfirmed': { de: 'Ein früher angelegter Backup-Zeitplan läuft nicht, weil ihn niemand hier bestätigt hat. Speichere einen Zeitplan, um ihn zu ersetzen, oder „Aus“, um ihn zu entfernen.', en: 'A backup schedule set up earlier does not run because nobody confirmed it here. Save a schedule to replace it, or “Off” to remove it.' },
 
 	// API Store
 	'apis.title': { de: 'API-Verbindungen', en: 'API connections' },
@@ -3830,6 +3842,10 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.type_watch': { de: 'Beobachtung', en: 'Watch' },
 	'triggers.type_reminder': { de: 'Erinnerung', en: 'Reminder' },
 	'triggers.type_backup': { de: 'Backup', en: 'Backup' },
+	'triggers.backup_title_daily': { de: 'Tägliches Backup', en: 'Daily backup' },
+	'triggers.backup_title_weekly': { de: 'Wöchentliches Backup', en: 'Weekly backup' },
+	'triggers.managed_by_backups': { de: 'Wird unter Einstellungen → Backups verwaltet.', en: 'Managed under Settings → Backups.' },
+	'triggers.awaiting_hint_backup': { de: 'Läuft erst, wenn du unter Einstellungen → Backups einen Zeitplan speicherst.', en: 'Runs only once you save a schedule under Settings → Backups.' },
 	'triggers.type_scheduled': { de: 'Zeitplan', en: 'Schedule' },
 
 	// Saved Workflows library (PRD-WORKFLOW-UX D13)

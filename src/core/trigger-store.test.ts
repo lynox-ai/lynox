@@ -492,13 +492,23 @@ describe('TriggerStore — run_agent consent gate (triggers-consent)', () => {
     expect(due.find(t => t.id === 'conf')?.confirmed_at).toBe(CONFIRMED);
   });
 
-  it('getDue does NOT gate non-run_agent effects on confirmed_at (run_workflow / backup / notify)', () => {
+  it('getDue does NOT gate run_workflow / notify on confirmed_at', () => {
     const { store, engine } = make();
     engine.getDb().prepare("INSERT INTO workflows (id, name, definition_json) VALUES ('wf', 'W', '{}')").run();
     store.upsert(dueRow({ id: 'wf1', effect: 'run_workflow', targetWorkflowId: 'wf', confirmedAt: null }));
-    store.upsert(dueRow({ id: 'bk', effect: 'backup', confirmedAt: null }));
     store.upsert(dueRow({ id: 'nt', effect: 'notify', confirmedAt: null }));
-    expect(store.getDue().map(t => t.id)).toEqual(expect.arrayContaining(['wf1', 'bk', 'nt']));
+    expect(store.getDue().map(t => t.id)).toEqual(expect.arrayContaining(['wf1', 'nt']));
+  });
+
+  it('getDue gates a backup trigger on confirmed_at: only the Backups page\'s save stamps one', () => {
+    const { store } = make();
+    store.upsert(dueRow({ id: 'bk', effect: 'backup', confirmedAt: null }));
+    store.upsert(dueRow({ id: 'bk-empty', effect: 'backup', confirmedAt: '' }));
+    store.upsert(dueRow({ id: 'bk-ok', effect: 'backup', confirmedAt: CONFIRMED }));
+    const due = store.getDue().map(t => t.id);
+    expect(due).not.toContain('bk');
+    expect(due).not.toContain('bk-empty');
+    expect(due).toContain('bk-ok');
   });
 
   it('setConfirmedAt makes an unconfirmed trigger due in place (next_run_at preserved)', () => {

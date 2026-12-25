@@ -6,6 +6,7 @@
 	import { addToast } from '../stores/toast.svelte.js';
 	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
 	import { backupCoverageNotice, type BackupCoverageFields } from '../backup-coverage.js';
+	import { BACKUP_PLANS, readBackupPlan, planLabelKey, planConfirmKey, planConfirmVars, type BackupPlan, type BackupPlanView } from '../backup-plan.js';
 	import { isManaged, managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
@@ -56,6 +57,56 @@
 	/** Days the user entered from "never delete", awaiting the yes that older backups go. */
 	let confirmDays = $state<number | null>(null);
 	let retentionInput = $state<HTMLInputElement>();
+
+	// The backup plan (`backup-plan.ts`). No control until the engine's answer was read: a control
+	// drawn from a guess would let a save replace a plan the page never saw.
+	let planView = $state<BackupPlanView>({ kind: 'none' });
+	let chosenPlan = $state<BackupPlan>('off');
+	/** The plan the owner chose and saved, awaiting the yes; the save is the plan's confirmation. */
+	let confirmPlan = $state<BackupPlan | null>(null);
+	let savingPlan = $state(false);
+	// An unconfirmed row counts as no stored plan: every choice, Off included, can be saved over it.
+	const storedPlan = $derived(planView.kind === 'plan' && planView.confirmed ? planView.plan : null);
+
+	function showPlan(view: BackupPlanView): void {
+		planView = view;
+		if (view.kind === 'plan') chosenPlan = view.plan;
+	}
+
+	async function loadPlan() {
+		try {
+			const res = await fetch(`${getApiBase()}/backups/schedule`);
+			showPlan(res.ok ? readBackupPlan(await res.json()) : { kind: 'none' });
+		} catch { showPlan({ kind: 'none' }); }
+	}
+
+	async function applyPlan() {
+		if (confirmPlan === null) return;
+		savingPlan = true;
+		try {
+			const res = await fetch(`${getApiBase()}/backups/schedule`, {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ plan: confirmPlan })
+			});
+			await throwIfRefused(res);
+			showPlan(readBackupPlan(await res.json()));
+			confirmPlan = null;
+			addToast(t('backups.plan_saved'), 'success');
+		} catch (e) {
+			addToast(saveFailedText(e, t('common.save_failed')), 'error');
+		}
+		savingPlan = false;
+	}
+
+	const dateLocale = (): string => (getLocale() === 'de' ? 'de-CH' : 'en-US');
+	function formatWhen(iso: string): string {
+		return new Date(iso).toLocaleString(dateLocale(), { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+	}
+	// The question names the time, and for a weekly plan the day, where the owner is.
+	function confirmText(plan: BackupPlan): string {
+		return plan === 'off' ? t(planConfirmKey(plan)) : tf(planConfirmKey(plan), planConfirmVars(plan, new Date(), dateLocale()));
+	}
 
 	async function loadBackups() {
 		loading = true; error = '';
@@ -193,7 +244,7 @@
 		return `${(bytes / 1048576).toFixed(1)} MB`;
 	}
 
-	$effect(() => { void loadBackups(); /* catches and sets its error */ void loadConfig(); /* never rejects; a failed read hides the settings and shows an error */ void loadManagedStatus(); /* never rejects; picks the way out a coverage notice names */ void loadSettingsViewer(); /* never rejects; a mandate gets the settings as text */ });
+	$effect(() => { void loadBackups(); /* catches and sets its error */ void loadConfig(); /* never rejects; a failed read hides the settings and shows an error */ void loadPlan(); /* never rejects; no answer it reads shows no plan control */ void loadManagedStatus(); /* never rejects; picks the way out a coverage notice names */ void loadSettingsViewer(); /* never rejects; a mandate gets the settings as text */ });
 
 	const inputClass = 'w-full rounded-[var(--radius-md)] border border-border bg-bg px-3 py-2 text-sm focus:border-accent focus:outline-none';
 	const cardClass = 'rounded-[var(--radius-md)] border border-border bg-bg-subtle p-4';
@@ -329,6 +380,60 @@
 		</div>
 	{/if}
 
+	<!-- Backup plan: the owner sets it here and nowhere else; a hosted instance has none -->
+	{#if planView.kind === 'plan' && isOwnerSession()}
+		<h2 class="text-xs font-mono uppercase tracking-widest text-text-subtle mt-8 mb-3">{t('backups.plan')}</h2>
+		<div class={cardClass} data-testid="backup-plan">
+			<p id="backup-plan-desc" class="text-xs text-text-muted mb-3">{t('backups.plan_desc')}</p>
+			{#if !planView.confirmed}
+				<p class="text-xs text-warning mb-3" data-testid="backup-plan-unconfirmed">{t('backups.plan_unconfirmed')}</p>
+			{/if}
+			<div role="radiogroup" aria-label={t('backups.plan')} aria-describedby="backup-plan-desc" class="flex flex-wrap gap-2">
+				{#each BACKUP_PLANS as plan (plan)}
+					<button
+						role="radio"
+						aria-checked={chosenPlan === plan}
+						onclick={() => { chosenPlan = plan; confirmPlan = null; }}
+						class="rounded-[var(--radius-sm)] border px-3 py-1 text-sm {chosenPlan === plan ? 'border-accent bg-accent/10 text-text' : 'border-border text-text-muted hover:text-text'}"
+					>
+						{t(planLabelKey(plan))}
+					</button>
+				{/each}
+			</div>
+			{#if planView.nextRunAt}
+				<p class="mt-3 text-xs text-text-muted" data-testid="backup-plan-next">{tf('backups.plan_next', { when: formatWhen(planView.nextRunAt) })}</p>
+			{/if}
+			<!-- Present for as long as the card is, so the question is announced when its text appears. -->
+			<!-- The warning colour only where backups end: switching off. -->
+			<span role="status" class="block text-xs {confirmPlan === 'off' ? 'text-warning' : 'text-text'}">{#if confirmPlan !== null}<span class="block mt-3">{confirmText(confirmPlan)}</span>{/if}</span>
+			<div class="mt-3 flex items-center gap-2">
+				{#if confirmPlan !== null}
+					<button
+						onclick={applyPlan}
+						disabled={savingPlan}
+						class="rounded-[var(--radius-sm)] px-2 py-0.5 text-xs disabled:opacity-50 {confirmPlan === 'off' ? 'bg-warning/15 border border-warning/30 text-warning hover:bg-warning/25' : 'border border-border text-text hover:bg-bg-muted'}"
+					>
+						{t('backups.retention_apply')}
+					</button>
+					<button
+						onclick={() => (confirmPlan = null)}
+						class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text"
+					>
+						{t('backups.cancel')}
+					</button>
+				{:else}
+					<button
+						onclick={() => (confirmPlan = chosenPlan)}
+						disabled={chosenPlan === storedPlan}
+						class="rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
+					>
+						{t('backups.plan_save')}
+					</button>
+				{/if}
+			</div>
+		</div>
+	{/if}
+
 	<!-- Backup Settings -->
 	{#if configError}
 		<p role="alert" class="mt-8 text-sm text-danger">{configError}</p>
@@ -337,6 +442,7 @@
 
 		{#if isMandateSession()}
 			<ReadOnlyRows rows={[
+				...(planView.kind === 'plan' ? [{ label: t('backups.plan'), value: t(planLabelKey(planView.plan)) }] : []),
 				{ label: t('config.backup_retention'), value: shownRetention() },
 				{ label: t('config.backup_encrypt'), value: onOff(config.backup_encrypt) },
 			]} />

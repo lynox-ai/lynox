@@ -6245,6 +6245,30 @@ describe('WorkerLoop', () => {
     }
   });
 
+  it('a failed backup of the backup plan reaches the owner, and a successful one does not', async () => {
+    for (const success of [false, true]) {
+      const task = makeTask({ id: `plan-${String(success)}`, title: 'Daily backup', description: undefined, effect: 'backup', schedule_cron: '0 3 * * *' });
+      const manager = {
+        createBackup: vi.fn(async () => (success ? { success: true, path: '/b', duration_ms: 1 } : { success: false, error: 'disk full', duration_ms: 1 })),
+        pruneBackups: vi.fn(() => 0),
+      };
+      const engine = makeEngine({ taskManager: makeTaskManager([task]) });
+      Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 30 })) });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await (loop as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+      const sent = (router.notify as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as NotificationMessage);
+      if (success) {
+        expect(sent.filter((m) => m.title.includes('\u2717'))).toEqual([]);
+      } else {
+        const toOwner = sent.filter((m) => m.audience === 'owner');
+        expect(toOwner).toHaveLength(1);
+        expect(toOwner[0]!.title).toContain('Daily backup');
+        expect(toOwner[0]!.body).toContain('disk full');
+      }
+    }
+  });
+
   // ---- run-now (manual off-schedule dispatch, the Triggers-home control) ----
 
   it('runTriggerNow dispatches a trigger via the same execute path', async () => {

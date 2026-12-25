@@ -117,6 +117,7 @@ const SETTINGS_PAGES: Readonly<Record<string, string>> = {
 	'GET /api/google/status': 'settings.channels.google',
 	'GET /api/search/reranker/capability': 'settings.channels.search',
 	'GET /api/backups': 'settings.workspace.backups',
+	'GET /api/backups/schedule': 'settings.workspace.backups',
 	'GET /api/migration/preview': 'settings.account.migration',
 };
 
@@ -289,6 +290,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/inbox/notification-prefs': ['names', 'address'],
 	'GET /api/api-profiles': ['task', 'address', 'host'],
 	'GET /api/backups': ['state'],
+	'GET /api/backups/schedule': ['state'],
 	'GET /api/migration/preview': ['state'],
 };
 
