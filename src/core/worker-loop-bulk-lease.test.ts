@@ -102,7 +102,7 @@ async function routeWriter(writer: TargetWriter): Promise<void> {
   restores.push(() => { spy.mockRestore(); });
 }
 
-function makeLoop(opts: { ledger?: BulkLedger; switchedOff?: boolean; backup?: () => Promise<unknown> } = {}): { loop: WorkerLoop; notify: ReturnType<typeof vi.fn> } {
+function makeLoop(opts: { ledger?: BulkLedger; switchedOff?: boolean; backup?: () => Promise<unknown>; lease?: { heartbeatMs: number; ttlMs: number } } = {}): { loop: WorkerLoop; notify: ReturnType<typeof vi.fn> } {
   const notify = vi.fn(async () => {});
   const l = opts.ledger ?? ledger;
   const engine = {
@@ -118,7 +118,8 @@ function makeLoop(opts: { ledger?: BulkLedger; switchedOff?: boolean; backup?: (
     getPromptStore: () => null,
     getBackupManager: () => (opts.backup ? { createBackup: opts.backup, pruneBackups: () => {} } : null),
   } as unknown as Engine;
-  const loop = new WorkerLoop(engine, { hasChannels: () => true, notify } as unknown as NotificationRouter, 60_000);
+  const router = { hasChannels: () => true, notify } as unknown as NotificationRouter;
+  const loop = opts.lease === undefined ? new WorkerLoop(engine, router, 60_000) : new WorkerLoop(engine, router, 60_000, 300_000, opts.lease);
   loops.push(loop);
   return { loop, notify };
 }
@@ -308,6 +309,31 @@ describe('a run of another effect books as before, whoever holds its lease at it
     });
     await loop.tick();
     await vi.waitFor(() => expect(trig('bk').last_run_status).toBe('success'), { timeout: 10_000 });
+  });
+
+  // A heartbeat that finds the lease gone stops only a run whose steps the model takes: a backup
+  // writes a local file and is booked, as above, even when the heartbeat came round meanwhile.
+  it('a backup whose heartbeat finds its lease taken during the run is not stopped and is still booked', async () => {
+    triggers.upsert({
+      id: 'bk', title: 'Backup', description: '', source: 'cron', effect: 'backup',
+      conditionJson: JSON.stringify({ schedule_cron: '0 3 * * *', watch_config: null }),
+      paramsJson: '{}', status: 'open', enabled: true, retryCount: 0, confirmedAt: '2026-01-01T00:00:00.000Z',
+      nextRunAt: '2000-01-01T00:00:00.000Z',
+    });
+    let aborted: boolean | undefined;
+    const { loop } = makeLoop({
+      lease: { heartbeatMs: 20, ttlMs: 60_000 },
+      backup: async () => {
+        anotherProcessTakesOver('bk');
+        // Several heartbeats pass with the lease another process's.
+        await new Promise((r) => setTimeout(r, 150));
+        aborted = (loop as unknown as { activeTasks: Map<string, { controller: AbortController }> }).activeTasks.get('bk')?.controller.signal.aborted;
+        return { success: true, path: '/tmp/none.db', duration_ms: 1 };
+      },
+    });
+    await loop.tick();
+    await vi.waitFor(() => expect(trig('bk').last_run_status).toBe('success'), { timeout: 10_000 });
+    expect(aborted, 'the heartbeat did not stop it').toBe(false);
   });
 });
 

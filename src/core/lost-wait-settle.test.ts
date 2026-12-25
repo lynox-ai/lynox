@@ -1280,3 +1280,43 @@ describe('the re-arm and the end of a wait, one condition each', () => {
     expect(a.abort, 'its session too').toHaveBeenCalled();
   });
 });
+
+describe('a run that does not ask and loses its lease while it runs', () => {
+  // The first process stalls past its lease while its run works without asking; the second takes the
+  // run for lost. When the first process's heartbeat comes round again it finds the lease gone, and
+  // the run takes no further step: a real session throws at its next turn or tool call once aborted.
+  it('takes no further step after another process took it for lost, books nothing over that record and tells nothing', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    const steps: string[] = [];
+    let release!: () => void;
+    const stalled = new Promise<void>((r) => { release = r; });
+    a.script = async (text) => {
+      a.turns.push(text);
+      steps.push('first');
+      await stalled;
+      if (a.abort.mock.calls.length > 0) throw new RunAbortedError();
+      steps.push('second');
+      return 'done';
+    };
+    await a.loop.tick();
+    await until(() => steps.length === 1, 'the run took its first step');
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    lapse(a, Date.now() - 2 * H);
+    await tick(b);
+    expect(row(b).last_run_status, 'the other process took it for lost').toBe('interrupted');
+    const pushedByA = a.notify.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    expect(entry!.controller.signal.aborted, 'its heartbeat stopped the run').toBe(true);
+    release();
+    await until(() => !(a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.has('p'), 'the run ended');
+    await settle();
+    expect(steps, 'no step after the lease was gone').toEqual(['first']);
+    expect(row(b).last_run_status, 'the other process\'s record stands').toBe('interrupted');
+    expect(a.notify.mock.calls.length, 'and the stalled run told nothing').toBe(pushedByA);
+  });
+});

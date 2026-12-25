@@ -349,6 +349,24 @@ const RESUMES_AFTER_LOSS = {
   bulk_preview: true,
   bulk_judge: true,
 } as const satisfies Record<TriggerEffect, boolean>;
+/**
+ * Per effect: does a run stop when its heartbeat finds its lease held by another process or by
+ * nobody? Only a run whose steps the model takes can repeat an outward step beside the run that
+ * comes after it, so only those stop. A bulk run's sends and records hold the lease themselves,
+ * per target (`BulkLedger`), and it may be resumed beside this one ({@link RESUMES_AFTER_LOSS}); a
+ * backup writes a local file and is booked even when another process took its lease; a notice is
+ * one push. Every effect has to answer, as in {@link RESUMES_AFTER_LOSS}.
+ */
+const STOPS_ON_LOST_LEASE = {
+  run_workflow: true,
+  run_agent: true,
+  backup: false,
+  notify: false,
+  bulk_apply: false,
+  bulk_undo: false,
+  bulk_preview: false,
+  bulk_judge: false,
+} as const satisfies Record<TriggerEffect, boolean>;
 const MAX_TASK_RESULT_CHARS = 4000; // truncate for notifications
 const DEFAULT_TASK_TIMEOUT_MS = 5 * 60_000; // 5 minutes per task execution
 // Per-run ceiling on a watch's change-analysis session — it is a single
@@ -2942,11 +2960,25 @@ export class WorkerLoop {
           if (!tm.getTrigger(task.id)) {
             scheduleGone = true;
             process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was deleted while it ran; the run continues and its end is not recorded on the schedule\n`);
-          } else {
+          } else if (!STOPS_ON_LOST_LEASE[task.effect]) {
             process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} lost its run lease to another engine process\n`);
+          } else {
+            // Another process holds the lease, or nobody does: it may have taken the run for lost,
+            // recorded it and started the next one. The run stops here, as a run that finds its lease
+            // gone while it waits for an answer does: its end is booked only under its lease
+            // (`leaseFenced`), so nothing over the new holder's, and nothing is told (`displaced`).
+            // A step it already started when the lease went is not torn down; the abort ends the run
+            // at its next turn or tool call. Only an effect whose steps the model takes stops here
+            // (`STOPS_ON_LOST_LEASE`).
+            process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} lost its run lease to another engine process; the run stops here\n`);
+            entry.displaced = true;
+            entry.leaseFenced = true;
+            try { entry.session?.abort(); } catch { /* the controller abort below still ends the run */ }
+            entry.controller.abort();
+            clearInterval(heartbeat);
           }
         }
-      } catch { /* best-effort: a missed renewal only shortens the lease */ }
+      } catch { /* best-effort: a missed renewal only shortens the lease, and the next one tries again */ }
     }, this.lease.heartbeatMs);
     heartbeat.unref();
 
