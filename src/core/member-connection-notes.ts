@@ -182,7 +182,8 @@ export function runEndFor(
 
 /**
  * {@link runEndFor} with whose text it gives. `own`: lynox's alone, a fixed sentence and lynox's
- * lines, with nothing of the run's result; false wherever any of the result is in it.
+ * lines, with nothing of the run's result; false wherever any of the result is in it, and for the
+ * named line after a refused page, which carries a recipient from what the run read.
  */
 export interface RunEndText {
   readonly text: string | undefined;

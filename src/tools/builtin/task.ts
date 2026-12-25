@@ -564,7 +564,8 @@ function formatTaskLine(
   // Someone else's run, read by the owner: its result bare, decided on alone; the lines a run end
   // wrote go in a block of their own (`otherRunFor`). Anyone else reads the end as `runEndShownAs`
   // gives it: where that is lynox's sentence and lines in place of the result, it is not withheld;
-  // where it is the result with the owner's block replaced, it is the run's text and is.
+  // where it is the result with the owner's block replaced, or holds the named line after a refused
+  // page (a recipient from what the run read), it is the run's text and is.
   const ownerOfOther = other !== undefined && reader.owner();
   const end = ownerOfOther || !hasMemberEnd(t) ? { text: t.last_run_result, own: false }
     : runEndShownAs(t, reader.principal, { forMandates: reader.forMandates(t), readRefusedReport: WORKER_NOTICES[reader.language].taskReadRefusedOwnerReport });
