@@ -14,6 +14,7 @@
  */
 import { createHash } from 'node:crypto';
 import { singleLine } from './prompt-value.js';
+import { printCodePoint } from './hidden-chars.js';
 import { normalizeApprovalHost } from './untrusted-epoch.js';
 
 /**
@@ -2523,10 +2524,12 @@ export function carriesInlineBinary(body: string): boolean {
  * Characters a reader cannot see, or that break a line where the display shows none, made
  * VISIBLE as `⟨U+XXXX⟩` rather than removed: the display must show what is sent, and a body
  * whose `ad\u200bmin` is shown as `admin` shows something else. Line breaks and tabs stay.
+ * Every `⟨` is printed the same way, wherever it stands, so each one left starts a mark and a
+ * typed `⟨U+200B⟩` never reads as the character it spells. Printed by the one printer of this
+ * form (`printCodePoint`), as the mail confirmation and the web UI print it.
  */
 function visible(text: string): string {
-  return text.replace(/[\p{Cf}\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/gu,
-    (c) => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`);
+  return text.replace(/[\p{Cf}\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u27e8]/gu, (c) => printCodePoint(c, true));
 }
 
 /** A JSON text with the whitespace between tokens removed (strings left as they are). */
