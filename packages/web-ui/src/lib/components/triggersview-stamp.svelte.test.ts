@@ -337,6 +337,27 @@ describe('the backup plan', () => {
 		expect(previews).toBe(0);
 	});
 
+	it('an earlier plan nobody confirmed shows no instruction to agree to, only where it is set', async () => {
+		rows = [{ ...HELD, effect: 'backup', title: 'Daily backup', created_by: null }];
+		await render();
+		expect(q('[data-consent-instruction]')).toBeNull();
+		expect(confirmButton()).toBeNull();
+		expect(target.textContent).toContain(t('triggers.awaiting_hint_backup'));
+		expect(q('[data-trigger-backup-plan]')).not.toBeNull();
+	});
+
+	it('the same to a person with access, and control: a waiting agent run shows its instruction there', async () => {
+		viewer = 'mandate';
+		rows = [{ ...HELD, effect: 'backup', title: 'Daily backup', created_by: null }];
+		await render();
+		expect(q('[data-consent-instruction]')).toBeNull();
+		unmount(component!);
+		component = undefined;
+		rows = [{ ...HELD, created_by: null }];
+		await render();
+		expect(q('[data-consent-instruction]')).not.toBeNull();
+	});
+
 	it('control: another effect from the same row keeps its pause and delete', async () => {
 		rows = [{ ...HELD, effect: 'notify', edited_by: 'owner', confirmed_at: '2026-01-01T00:00:00.000Z' }];
 		await render();

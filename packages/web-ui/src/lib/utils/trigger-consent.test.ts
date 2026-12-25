@@ -40,6 +40,7 @@ describe('showsInstruction — only where the run carries out the text', () => {
 
 	it('is false for a watch, which runs on its page and never receives this text', () => {
 		expect(showsInstruction({ effect: 'run_agent', source: 'watch' })).toBe(false);
+		expect(showsInstruction({ effect: 'backup', source: 'cron' })).toBe(false);
 	});
 
 	it('is false once confirmed, and false for the effects that never wait', () => {
