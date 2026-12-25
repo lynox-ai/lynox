@@ -50,7 +50,7 @@ function writeKeyOf(method: string, url: string, body = '{}', headers: Array<[st
   return writeApprovalKey(method, approvalOrigin(u), u, body, headers);
 }
 import { OUTBOUND_EFFECT_PATHS, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, sentBytes } from '../../core/outbound-write.js';
-import { UNREAD_OVERRIDE_NOTE, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+import { UNREAD_OVERRIDE_NOTE, UNRECORDED_ORIGIN_WITHHELD, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 /** What the question says when the body may name a method that cannot be read. */
 const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so the request counts as the strongest write.';
 import { collectWriteNotes } from './pipeline.js';
@@ -135,15 +135,16 @@ let testCounters: SessionCounters;
 const accepted = (contract: CapabilityContract): CapabilityContract => approvedRunContract({ ...contract, origin: 'reviewed' });
 
 /** An agent governed by `capabilityContract`, accepted; `unaccepted` hands it over as it is written. */
-function makeAgent(extras: { promptUser?: ReturnType<typeof vi.fn>; capabilityContract?: CapabilityContract; unaccepted?: true; withheld?: 'untrusted'; principal?: RequestPrincipal; batch?: object } = {}): never {
+function makeAgent(extras: { promptUser?: ReturnType<typeof vi.fn>; capabilityContract?: CapabilityContract; unaccepted?: true; withheld?: 'untrusted'; unrecordedOrigin?: true; noteUnrecordedWithheld?: () => void; principal?: RequestPrincipal; batch?: object } = {}): never {
   const given = extras.capabilityContract;
   const c = given === undefined || extras.unaccepted === true ? given : accepted(given);
   return {
     promptUser: extras.promptUser,
     ...(extras.batch !== undefined ? { approvalBatch: () => extras.batch } : {}),
+    ...(extras.noteUnrecordedWithheld !== undefined ? { noteUnrecordedWithheld: extras.noteUnrecordedWithheld } : {}),
     governingContract: () => (c !== undefined && extras.withheld === undefined
       ? { contract: c, withheld: null }
-      : { contract: undefined, withheld: extras.withheld ?? 'none' }),
+      : extras.withheld === 'untrusted' ? { contract: undefined, withheld: 'untrusted', ...(extras.unrecordedOrigin === true ? { unrecordedOrigin: true } : {}) } : { contract: undefined, withheld: 'none' }),
     toolContext: testCtx,
     sessionCounters: testCounters,
     principal: extras.principal ?? OWNER_PRINCIPAL,
@@ -1067,6 +1068,21 @@ describe('httpRequestTool', () => {
           makeAgent({ capabilityContract: contract, withheld: 'untrusted' }),
         );
         expect(res).toContain('read external content before this call');
+      });
+
+      it('says the origin is not recorded when only that withheld the grant, not that the run read', async () => {
+        mockDnsPublic();
+        const noted = vi.fn();
+        const res = await visible(
+          { url: 'https://example.com/v1/report', method: 'POST', body: '{}' },
+          makeAgent({ capabilityContract: contract, withheld: 'untrusted', unrecordedOrigin: true, noteUnrecordedWithheld: noted }),
+        );
+        expect(res).toContain(`Not granted for an unattended run: POST https://example.com/v1/report.${UNRECORDED_ORIGIN_WITHHELD}`);
+        expect(res).not.toContain('read external content before this call');
+        // The refusal records it on the run itself: the report reads that, never this text.
+        expect(noted).toHaveBeenCalledTimes(1);
+        await visible({ url: 'https://example.com/v1/report', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract, withheld: 'untrusted', noteUnrecordedWithheld: noted }));
+        expect(noted).toHaveBeenCalledTimes(1);
       });
 
       // PRD customer-granted-operator-access §3.13: a mandate answers its own session's

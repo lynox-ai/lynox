@@ -400,6 +400,48 @@ describe('a reviewed contract\'s hosts, for that run only', () => {
   });
 });
 
+describe('a send refused while the grant is withheld only for the workflow\'s unrecorded origin', () => {
+  const contract = (host: string): CapabilityContract => ({
+    version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: [host], pathPatterns: ['/*'], paramConstraints: {},
+  });
+  /** A step of a run that counts as after outside content only for that, with a reviewed grant. */
+  /** `guardedPost`: the send is an `http_request` POST the permission guard refuses, not one the
+   *  origin check refuses for lack of anyone to ask. */
+  const step = (o: { grant?: boolean; holds?: boolean; ownerKnown?: OwnerKnownTargets; guardedPost?: boolean } = {}): { agent: Agent; refused: Array<Record<string, unknown>> } => {
+    const refused: Array<Record<string, unknown>> = [];
+    const agent = agentOf({
+      tools: [o.guardedPost === true ? sender('http_request', { requiresConfirmation: false }) : sender('http_write')], autonomy: 'autonomous',
+      ...(o.grant !== false ? { capabilityContract: acceptedWorkflowContract(contract('api.firma.ch')) } : {}),
+      ...(o.ownerKnown !== undefined ? { ownerKnown: o.ownerKnown } : {}),
+      unrecordedOrigin: { holds: () => o.holds !== false, withheld: () => {} },
+      onOriginRefused: (r: Record<string, unknown>) => refused.push(r),
+    });
+    (agent as unknown as { _conversationSawUntrusted: boolean })._conversationSawUntrusted = true;
+    // As a batch takes it when it starts: `http_request` is an outside-content tool, and outside a
+    // batch its own dispatch would count as a read of this step before the grant is read.
+    Object.assign(agent as unknown as Record<string, unknown>, { _taintBeforeBatch: true, _ownReadBeforeBatch: false });
+    return { agent, refused };
+  };
+
+  it.each([['the origin check refuses with no one to ask', false], ['the permission guard refuses', true]] as const)('says so on a send %s', async (_how, guardedPost) => {
+    const { agent, refused } = step({ guardedPost });
+    await call(agent, guardedPost ? 'http_request' : 'http_write', { url: 'https://api.firma.ch/v1', method: 'POST', body: '{}' });
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!['grantWithheldUnrecorded']).toBe(true);
+  });
+
+  it.each([
+    ['with no grant at all', { grant: false }],
+    ['once the run counts as after outside content for more than that', { holds: false }],
+    ['whose source could not be read', { ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => { throw new Error('closed'); } }) }],
+  ] as const)('does not say so for a send %s', async (_label, o) => {
+    const { agent, refused } = step(o);
+    await call(agent, 'http_write', { url: 'https://api.firma.ch/v1', method: 'POST', body: '{}' });
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!['grantWithheldUnrecorded']).toBeUndefined();
+  });
+});
+
 describe('a call filed for its owner\'s approval goes on, with where its target comes from', () => {
   it('is not refused, and the slot names the foreign target and its origin', async () => {
     const tool = sender();

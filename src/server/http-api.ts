@@ -10646,7 +10646,7 @@ export class LynoxHTTPApi {
       // library agrees with the schedule handler on cron-eligibility (otherwise a
       // legacy autonomous workflow with no stored mode hides its Schedule button).
       const { inferPipelineMode, stepsThatAsk } = await import('../orchestrator/human-in-the-loop.js');
-      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; sitesUnconfirmed?: { count: number; afterOutside: boolean }; chat_unreadable?: true }> = [];
+      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; sitesUnconfirmed?: { count: number; afterOutside: boolean; originUnrecorded?: true }; chat_unreadable?: true }> = [];
       // Whom the Run button runs each one as, for the owner only: a mandate's email is not another
       // mandate's to read (1055, ux U-063). Absent for the owner's own workflows.
       const viewer = this._principalOf(req);
@@ -10769,7 +10769,10 @@ export class LynoxHTTPApi {
             if (history.workflowStampState(planned) !== 'holds') return {};
             const listed = history.workflowStampedReadHosts(planned);
             const count = workflowStepHosts(planned).filter((h) => listed?.has(h) !== true).length;
-            return count === 0 ? {} : { sitesUnconfirmed: { count, afterOutside: history.workflowTakenIn(row.id) !== 'none' } };
+            // A plan saved before its origin was recorded counts as after outside content too; the
+            // card says why instead (`sitesUnconfirmedLine`).
+            const unrecorded = history.workflowOriginUnrecorded(row.id);
+            return count === 0 ? {} : { sitesUnconfirmed: { count, afterOutside: history.workflowTakenIn(row.id) !== 'none', ...(unrecorded ? { originUnrecorded: true as const } : {}) } };
           })(),
           ...(() => {
             if (!ownerViews) return refusal === null ? {} : { schedule_refusal: refusal };
@@ -11768,6 +11771,8 @@ export class LynoxHTTPApi {
             // one for the owner's token without the browser session: its client passes on text the
             // owner did not type (`_ownerTokenWords`), so "entered by you" would be wrong.
             ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy, textMandateId: createdMandateId } : {}),
+            // Scheduled here in the browser, nothing from outside: 'none', written out.
+            ...(this._ownerTokenWords(_req) === undefined ? { createdUntrusted: 'none' } : {}),
           });
           jsonResponse(res, 201, task);
         } catch (e) {
@@ -11801,7 +11806,8 @@ export class LynoxHTTPApi {
           // tool's (`_ownerTokenWords`), so no writer is recorded and the heading claims none.
           ...(tokenWords === undefined ? { textBy: createdBy, textMandateId: createdMandateId } : {}),
           ...(byOwner ? { confirmedAt: new Date().toISOString(), confirmedBy: createdBy } : {}),
-          ...(tokenWords !== undefined ? { createdUntrusted: tokenWords } : {}),
+          // Words typed here read nothing from outside: 'none', written out.
+          createdUntrusted: tokenWords ?? 'none',
         };
         const task = scheduleCron
           ? taskManager.createScheduled({ ...baseParams, scheduleCron })

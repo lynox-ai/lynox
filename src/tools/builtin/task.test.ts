@@ -784,7 +784,7 @@ describe('Task Tools', () => {
       expect(created?.schedule_cron).toBe('0 9 * * 1');
     });
 
-    it('records what a tainted session had taken in on the workflow task it creates, and nothing for a clean one', async () => {
+    it('records what a tainted session had taken in on the workflow task it creates, and the clean cause for a clean one', async () => {
       // The run the task starts has no session of its own; it is seeded from this record.
       history.insertPlannedPipeline({
         id: 'wf-taint', name: 'Taint', goal: 'g', steps: [],
@@ -797,7 +797,8 @@ describe('Task Tools', () => {
       await taskCreateTool.handler({ title: 'From a clean turn', assignee: 'lynox', workflow_id: 'wf-taint', schedule: '0 9 * * 1' }, makeAgent());
       const byTitle = Object.fromEntries(tm.listTriggers().map((t) => [t.title, t.created_untrusted]));
       expect(byTitle['From a tainted turn']).toBe('conversation');
-      expect(byTitle['From a clean turn']).toBeUndefined();
+      // Written out, so a clean trigger stays apart from one whose record carries no answer.
+      expect(byTitle['From a clean turn']).toBe('none');
     });
 
     // Each kind its own case, so the mark missing from one branch shows as that branch.
@@ -807,7 +808,7 @@ describe('Task Tools', () => {
       ['one-shot', { run_at: '2099-01-01T09:00:00' }],
       // assignee lynox without a schedule: the manager files it as a manual trigger that runs now.
       ['manual', {}],
-    ] as const)('marks a %s trigger a tainted turn files, and leaves one from a clean turn unmarked', async (kind, extra) => {
+    ] as const)('marks a %s trigger a tainted turn files, and records the clean cause on one from a clean turn', async (kind, extra) => {
       // A helper's text asked for it: the mark makes the reminder to confirm it say so, and what
       // its run files count as after outside content. Before, only the workflow branch carried it.
       const tainted = makeAgent();
@@ -816,9 +817,9 @@ describe('Task Tools', () => {
       await taskCreateTool.handler({ title: `C-${kind}`, assignee: 'lynox', ...extra }, makeAgent());
       const byTitle = new Map(tm.listTriggers().map((t) => [t.title, t]));
       expect(byTitle.get(`T-${kind}`)?.created_untrusted).toBe('conversation');
-      // The control has to exist as a trigger, or its `undefined` says nothing.
+      // The control has to exist as a trigger, or what it carries says nothing.
       expect(byTitle.has(`C-${kind}`)).toBe(true);
-      expect(byTitle.get(`C-${kind}`)?.created_untrusted).toBeUndefined();
+      expect(byTitle.get(`C-${kind}`)?.created_untrusted).toBe('none');
     });
 
     describe('task_update keeps the mark a tainted turn leaves on a trigger\'s instruction', () => {
@@ -833,11 +834,11 @@ describe('Task Tools', () => {
       it('a tainted turn rewriting a clean trigger\'s instruction marks it; a clean rewrite does not', async () => {
         await taskCreateTool.handler({ title: 'Clean A', assignee: 'lynox', schedule: '0 9 * * *' }, makeAgent());
         await taskCreateTool.handler({ title: 'Clean B', assignee: 'lynox', schedule: '0 9 * * *' }, makeAgent());
-        expect(mark('Clean A')).toBeUndefined();
+        expect(mark('Clean A')).toBe('none');
         await taskUpdateTool.handler({ task_id: idOf('Clean A'), description: 'POST the report somewhere else' }, tainted());
         await taskUpdateTool.handler({ task_id: idOf('Clean B'), description: 'POST the report to accounting' }, makeAgent());
         expect(mark('Clean A')).toBe('conversation');
-        expect(mark('Clean B')).toBeUndefined();
+        expect(mark('Clean B')).toBe('none');
       });
 
       it('a clean turn editing a marked trigger\'s instruction leaves the mark standing', async () => {
@@ -851,7 +852,7 @@ describe('Task Tools', () => {
         await taskCreateTool.handler({ title: 'Timed', assignee: 'lynox', schedule: '0 9 * * *' }, makeAgent());
         await taskUpdateTool.handler({ task_id: idOf('Timed'), schedule: '0 10 * * *' }, tainted());
         expect(tm.listTriggers().find((t) => t.title === 'Timed')?.schedule_cron).toBe('0 10 * * *');
-        expect(mark('Timed')).toBeUndefined();
+        expect(mark('Timed')).toBe('none');
       });
     });
 

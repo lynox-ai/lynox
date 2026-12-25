@@ -177,8 +177,19 @@ export interface OriginRefusal {
   readonly reader?: true | undefined;
   /** The read was refused for the data its address (`data`) or its headers (`headerData`) may carry,
    *  not for where its host comes from: the notice says so, and does not say the owner did not name
-   *  the host (`runNoticeText`). */
-  readonly reason?: 'data' | 'headerData' | undefined;
+   *  the host (`runNoticeText`). `originUnrecorded`: a page read, or a send, in a run that counts
+   *  as after outside content only because nothing records where its saved workflow came from
+   *  (`WorkflowStore.originUnrecorded`): the notice says so, and for a page names the owner's way
+   *  to the sites it may read without asking. */
+  readonly reason?: 'data' | 'headerData' | 'originUnrecorded' | undefined;
+  /** A read of hosts in the one form a workflow's stamp lets through (`Agent._ownerKnownVerdict`):
+   *  its address read, not carried on, and nothing in it that may carry data. Set by the agent, so a
+   *  run's reason is said only where the stamp would help. */
+  readonly plainHostRead?: true | undefined;
+  /** A send refused while the run's grant was withheld only because nothing records where its
+   *  workflow came from (`GoverningContract.unrecordedOrigin`), and whose source could be read. Set
+   *  by the agent, so a send's notice says the origin is unrecorded only then. */
+  readonly grantWithheldUnrecorded?: true | undefined;
 }
 
 /**
@@ -187,6 +198,17 @@ export interface OriginRefusal {
  */
 export function isRefusedRead(refusal: OriginRefusal): boolean {
   return refusal.noun === 'page' && !refusal.targets.unreadable;
+}
+
+/**
+ * Whether a refused send's run notice can say that the run counts as after outside content only
+ * because nothing records where its workflow came from (`OriginRefusal.reason`): a send to targets
+ * it names, told in the send wording (`runNoticeText`). Not a page, a token address, a document or
+ * an item, whose notices say where the target comes from in words of their own.
+ */
+export function takesUnrecordedSendReason(refusal: OriginRefusal): boolean {
+  return refusal.noun !== 'page' && refusal.noun !== 'tokenUrl' && !isWriteNoun(refusal.noun) && !isItemNoun(refusal.noun)
+    && !refusal.targets.unreadable && refusal.targets.values.length > 0;
 }
 
 /** Every character that reads as a quote mark: the initial and final quote punctuation of every
@@ -1285,7 +1307,10 @@ function leftOutRunNotice(refusal: OriginRefusal, lang: NoticeLanguage): string 
   // The targets too: they can come from the chat the reader may not read. Built with stand-ins, then
   // named by their kind (a recipient, an address) or left out where the sentence names the kind.
   const targets: OriginTargets = { values: refusal.targets.values.map((_, i) => `${LEFT_OUT_TARGET}${String(i + 1)}`), unreadable: refusal.targets.unreadable };
-  let out = namedRunNotice(null, { ...refusal, origin, targets }, lang);
+  // A workflow whose origin nothing records is said as any other: the way that text names is the
+  // owner's, not this reader's.
+  const reason = refusal.reason === 'originUnrecorded' ? undefined : refusal.reason;
+  let out = namedRunNotice(null, { ...refusal, origin, targets, reason }, lang);
   for (const [from, to] of LEFT_OUT_WORDS[lang]) out = out.split(from).join(to);
   const worded = targets.values.length === 0 ? out : withTargetKind(out, targets, refusal.noun, lang);
   if (worded === null) return leftOutBare(lang);
@@ -1602,10 +1627,26 @@ function runNoticeText(name: string | null, refusal: OriginRefusal, lang: Notice
       ? `${trigger} hat nicht an ${list} gesendet: ${many ? 'Diese Adressen können' : 'Diese Adresse kann'} Daten aus diesem Lauf an alle tragen, die die Anfragen an ${many ? 'diese Hosts' : 'diesen Host'} sehen. ${tail}`
       : `${trigger} did not send to ${list}: ${many ? 'these addresses' : 'this address'} may carry data from this run to whoever sees the requests to ${many ? 'these hosts' : 'its host'}. ${tail}`;
   }
+  // Before the workflow's unrecorded origin: the trigger's own way comes first, and a run of it
+  // after that names the workflow's way if that still holds.
   if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
     return lang === 'de'
       ? `${trigger} hat nicht an ${list} gesendet: Der Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“, danach sendet er wieder.`
       : `${trigger} did not send to ${list}: the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it sends again.`;
+  }
+  // The owner's way is the workflow's stamp preview, whose confirm lists the sites its steps name.
+  if (refusal.reason === 'originUnrecorded' && noun === 'page') {
+    return lang === 'de'
+      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${many ? 'gelten diese Adressen' : 'gilt diese Adresse'} als nicht von dir genannt. Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, gelten danach als von dir genannt. ${tail}`
+      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${many ? 'these addresses count' : 'this address counts'} as not named by you. Open the workflow under Automation → Workflows and choose “Review sites”. Sites you confirm there then count as named by you. ${tail}`;
+  }
+  // A send: the stamp lists only sites a run reads from, so no way is named here; a write a grant
+  // withheld has its own line with the way (`unrecordedGrantNotice`).
+  if (refusal.reason === 'originUnrecorded') {
+    const recipient = isRecipientNoun(noun);
+    return lang === 'de'
+      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${recipient ? (many ? 'gelten diese Empfänger' : 'gilt dieser Empfänger') : (many ? 'gelten diese Adressen' : 'gilt diese Adresse')} als nicht von dir genannt. ${tail}`
+      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${recipient ? (many ? 'these recipients count' : 'this recipient counts') : (many ? 'these addresses count' : 'this address counts')} as not named by you. ${tail}`;
   }
   const from = fromText(origin, lang);
   if (lang === 'de') {

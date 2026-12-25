@@ -51,6 +51,7 @@ import {
   storePipeline,
   getPipeline,
   runSavedWorkflow,
+  seedFromAuthor,
   collectWriteNotes,
   forgetPipeline,
   getPipelineStore,
@@ -62,10 +63,12 @@ import {
   WORKFLOW_RUN_UNRECORDED_RESULT,
 } from './pipeline.js';
 import { targetPairs } from '../../core/audit-trail-view.js';
+import { UNRECORDED_GRANT_NOTE, UNRECORDED_ORIGIN_WITHHELD } from '../../core/write-notes.js';
 import { ConversationGrants, UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import { CreatedDocuments } from '../../core/created-documents.js';
 import { AllowedTargets } from '../../core/allowed-targets.js';
 import type { RunTaint } from '../../orchestrator/runtime-adapter.js';
+import type { OriginRefusal } from '../../core/origin-notices.js';
 import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { RunHistory } from '../../core/run-history.js';
@@ -3181,7 +3184,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
 describe('every start of a saved workflow carries what the chat that wrote it had read', () => {
   const dirs: string[] = [];
   const opened: Array<{ history: RunHistory; engine: EngineDb }> = [];
-  const historyWith = (id: string, takenIn: 'none' | 'marker'): RunHistory => {
+  const historyWith = (id: string, takenIn: 'none' | 'marker' | undefined, task = 'Write the report', author: RequestPrincipal = OWNER_PRINCIPAL): RunHistory => {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-wf-author-'));
     dirs.push(dir);
     const history = new RunHistory(join(dir, 'h.db'));
@@ -3189,9 +3192,9 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
     history.setVerbGraph(engine);
     opened.push({ history, engine });
     history.insertPlannedPipeline({
-      id, name: 'Weekly report', goal: 'g', steps: [{ id: 's1', task: 'Write the report' }],
+      id, name: 'Weekly report', goal: 'g', steps: [{ id: 's1', task }],
       reasoning: 'r', estimatedCost: 0, createdAt: new Date().toISOString(), template: true,
-    }, OWNER_PRINCIPAL, undefined, undefined, takenIn);
+    }, author, undefined, undefined, takenIn);
     return history;
   };
   const agentWith = (history: RunHistory, set: ConversationGrants): IAgent => {
@@ -3240,6 +3243,158 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
     const retryOpts = mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint };
     expect(retryOpts.runTaint.seeded).toBe('marker');
     expect(other.members()).toContain(UNKNOWN_GRANT);
+  });
+
+  it.each([
+    ['nothing records where it came from, a page the run is refused tells the calling chat so', undefined, 'conversation', 'originUnrecorded'],
+    ['a save marked it as after outside content, a page the run is refused carries no reason of its own', 'marker', 'marker', undefined],
+  ] as const)('started by run_workflow from a clean chat where %s', async (_label, takenIn, seeded, reason) => {
+    const history = historyWith('wf-author-origin', takenIn, 'Read https://news.example.org/today');
+    const told: OriginRefusal[] = [];
+    const agent = agentWith(history, ConversationGrants.detached());
+    (agent as unknown as { onOriginRefused: (r: OriginRefusal) => void }).onOriginRefused = (r) => { told.push(r); };
+    mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint }) => {
+      opts.runTaint.onOriginRefused?.({ targets: { values: ['news.example.org'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, plainHostRead: true });
+      return makeRunState();
+    });
+    await runWorkflowTool.handler({ workflow_id: 'wf-author-origin' }, agent);
+    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.seeded).toBe(seeded);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.reason).toBe(reason);
+  });
+
+  describe('the reason a run whose workflow has no recorded origin gives a refused page', () => {
+    const HOSTS: ReadonlySet<string> = new Set(['news.example.org']);
+    const page = (extra: Partial<OriginRefusal> = {}): OriginRefusal => ({ targets: { values: ['news.example.org'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, plainHostRead: true, ...extra });
+    const seeded = (): { taint: RunTaint; told: OriginRefusal[] } => {
+      const told: OriginRefusal[] = [];
+      const taint: RunTaint = { seeded: 'none', earned: 'none', onOriginRefused: (r) => { told.push(r); } };
+      seedFromAuthor(taint, 'conversation', HOSTS);
+      return { taint, told };
+    };
+
+    it('is given to a plain read of a host the steps name while the run has read nothing itself', () => {
+      const { taint, told } = seeded();
+      taint.onOriginRefused!(page());
+      expect(told.map((r) => r.reason)).toEqual(['originUnrecorded']);
+    });
+
+    it('is not given once the run has read outside content of its own, though it had not when it started', () => {
+      const { taint, told } = seeded();
+      taint.earned = 'external-tool';
+      taint.onOriginRefused!(page());
+      expect(told.map((r) => r.reason)).toEqual([undefined]);
+    });
+
+    it.each(['data', 'headerData'] as const)('leaves a refusal for %s its own reason', (reason) => {
+      const { taint, told } = seeded();
+      taint.onOriginRefused!(page({ reason }));
+      expect(told.map((r) => r.reason)).toEqual([reason]);
+    });
+
+    it('leaves a refusal nobody can be asked about untagged', () => {
+      const { taint, told } = seeded();
+      taint.onOriginRefused!(page({ asksNoOne: true }));
+      expect(told.map((r) => r.reason)).toEqual([undefined]);
+    });
+
+    it('leaves a read the stamp would not let through, or a host the steps do not name, untagged', () => {
+      const { taint, told } = seeded();
+      const { plainHostRead: _plain, ...notPlain } = page();
+      taint.onOriginRefused!(notPlain);
+      taint.onOriginRefused!(page({ targets: { values: ['news.example.org', 'other.example.org'], unreadable: false } }));
+      expect(told.map((r) => r.reason)).toEqual([undefined, undefined]);
+    });
+
+    it('is given to a refused send to a target, without the stamp form, and not once the run has read itself', () => {
+      const { taint, told } = seeded();
+      const send: OriginRefusal = { targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' }, grantWithheldUnrecorded: true };
+      taint.onOriginRefused!(send);
+      taint.earned = 'marker';
+      taint.onOriginRefused!(send);
+      expect(told.map((r) => r.reason)).toEqual(['originUnrecorded', undefined]);
+    });
+
+    it('leaves a send the agent did not refuse for the withheld grant untagged, as one with no grant or an unread source', () => {
+      const { taint, told } = seeded();
+      taint.onOriginRefused!({ targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' } });
+      taint.onOriginRefused!({ targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'unknown' } });
+      expect(told.map((r) => r.reason)).toEqual([undefined, undefined]);
+    });
+
+    it('is not given without the host list, as for a run not for the owner', () => {
+      const told: OriginRefusal[] = [];
+      const taint: RunTaint = { seeded: 'none', earned: 'none', onOriginRefused: (r) => { told.push(r); } };
+      seedFromAuthor(taint, 'conversation');
+      taint.onOriginRefused!(page());
+      expect(told.map((r) => r.reason)).toEqual([undefined]);
+    });
+  });
+
+  describe('the owner\'s way to the grant, for a workflow without a recorded origin', () => {
+    const contract = {
+      version: 1, grantedTools: ['http_request'], httpMethods: ['POST' as const],
+      hostPatterns: ['api.example.test'], pathPatterns: ['/*'], paramConstraints: {},
+    };
+    // The write line as text in collected output, without the refusal's record.
+    const LINE = `Not granted for an unattended run: POST https://api.example.test/v1.${UNRECORDED_ORIGIN_WITHHELD}`;
+    const start = async (recorded: boolean) => {
+      const history = historyWith('wf-grant-way', undefined);
+      mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint; observeToolCall?: (c: { toolName: string; outputJson: string }) => void }) => {
+        opts.observeToolCall?.({ toolName: 'http_request', outputJson: `Permission denied (non-interactive): http_request\n${LINE}` });
+        if (recorded) opts.runTaint.unrecordedWithheld = true;
+        return makeRunState();
+      });
+      return runSavedWorkflow('wf-grant-way', history, mockConfig, undefined, {
+        principal: OWNER_PRINCIPAL, tools: mockTools, decideGrant: () => ({ contract, note: null, boundParams: {} }), startedVia: 'schedule:t1',
+      });
+    };
+
+    it('is never given for the write line\'s text in what the run collected, without the refusal\'s own record', async () => {
+      const result = await start(false);
+      expect(result.grantWithheldUnrecorded).toBeUndefined();
+      expect(result.grantNote).toBeUndefined();
+    });
+
+    it('is given when a step\'s refusal recorded it on the run', async () => {
+      const result = await start(true);
+      expect(result.grantWithheldUnrecorded).toBe(true);
+      expect(result.grantNote).toBe(UNRECORDED_GRANT_NOTE);
+    });
+  });
+
+  describe('a run for a person the owner let in, of a workflow without a recorded origin', () => {
+    const EVA: RequestPrincipal = { kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-eva' };
+    // The two refusals a step's guard reports without asking anyone, for the run's owner: neither
+    // carries `asksNoOne`, so only the run's own check keeps the owner's way out of them.
+    const REFUSALS: OriginRefusal[] = [
+      { targets: { values: ['news.example.org'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, plainHostRead: true },
+      { targets: { values: ['news.example.org'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' }, grantWithheldUnrecorded: true },
+    ];
+    const reports = async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint }) => {
+      for (const r of REFUSALS) opts.runTaint.onOriginRefused?.(r);
+      return makeRunState();
+    };
+
+    it('started on its own, gives no refusal the unrecorded reason', async () => {
+      const history = historyWith('wf-eva-headless', undefined, 'Read https://news.example.org/today');
+      mockRunManifest.mockImplementationOnce(reports);
+      const result = await runSavedWorkflow('wf-eva-headless', history, mockConfig, undefined, { principal: EVA, tools: mockTools, startedVia: 'schedule:t1' });
+      expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.unrecordedOrigin).toBeUndefined();
+      expect((result.originRefusals ?? []).map((r) => r.reason)).toEqual([undefined, undefined]);
+    });
+
+    it('started by run_workflow, gives no refusal the unrecorded reason', async () => {
+      const history = historyWith('wf-eva-chat', undefined, 'Read https://news.example.org/today', EVA);
+      const told: OriginRefusal[] = [];
+      const agent = agentWith(history, ConversationGrants.detached());
+      (agent as unknown as { onOriginRefused: (r: OriginRefusal) => void }).onOriginRefused = (r) => { told.push(r); };
+      mockRunManifest.mockImplementationOnce(reports);
+      (agent.toolContext as Record<string, unknown>)['auditLog'] = { record: vi.fn() };
+      await runWorkflowTool.handler({ workflow_id: 'wf-eva-chat' }, agent);
+      expect(mockRunManifest).toHaveBeenCalled();
+      expect(told.map((r) => r.reason)).toEqual([undefined, undefined]);
+    });
   });
 
   it('written in a chat that read nothing, every start stays as clean as before', async () => {

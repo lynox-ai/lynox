@@ -498,13 +498,26 @@ describe('WorkflowStore: what the chat that wrote a workflow had read', () => {
     expect(store.takenIn('wf')).toBe('marker');
   });
 
-  it('reads none for a workflow saved from a clean chat, for one saved before the mark existed, and for a missing one', () => {
+  it('reads none for a workflow saved from a clean chat and for a missing one', () => {
     const store = open();
     store.upsert(row('clean'), null, undefined, undefined, 'none');
-    store.upsert(row('old'), null);
     expect(store.takenIn('clean')).toBe('none');
-    expect(store.takenIn('old')).toBe('none');
     expect(store.takenIn('missing')).toBe('none');
+    expect([store.originUnrecorded('clean'), store.originUnrecorded('missing')]).toEqual([false, false]);
+  });
+
+  it('reads a workflow whose origin nothing records as having read outside content, for a run of it, as its edit reads it', () => {
+    const store = open();
+    store.upsert(row('old'), null);
+    expect(store.takenIn('old')).toBe('conversation');
+    expect(store.originUnrecorded('old')).toBe(true);
+    expect(store.readsForeign('old')).toBe(true);
+    // A clean save does not vouch for its old text: it still reads so.
+    store.upsert(row('old'), null, undefined, undefined, 'none');
+    expect([store.takenIn('old'), store.originUnrecorded('old')]).toEqual(['conversation', true]);
+    // A mark a save brings is recorded: the origin is no longer unknown, and the mark stays.
+    store.upsert(row('old'), null, undefined, undefined, 'marker');
+    expect([store.takenIn('old'), store.originUnrecorded('old')]).toEqual(['marker', false]);
   });
 
   it('gives a copy the mark of the workflow it copies, even when the chat that copies it read nothing', () => {
@@ -514,7 +527,11 @@ describe('WorkflowStore: what the chat that wrote a workflow had read', () => {
     expect(store.takenIn('copy')).toBe('external-tool');
     store.upsert(row('plain'), null);
     store.upsertCopy(row('copy2'), null, 'plain', undefined, 'none');
-    expect(store.takenIn('copy2')).toBe('none');
+    // A copy of a workflow whose origin nothing records records none either.
+    expect([store.takenIn('copy2'), store.originUnrecorded('copy2')]).toEqual(['conversation', true]);
+    store.upsert(row('own'), null, undefined, undefined, 'none');
+    store.upsertCopy(row('copy3'), null, 'own', undefined, 'none');
+    expect(store.takenIn('copy3')).toBe('none');
   });
 
   const stored = (store: WorkflowStore, id: string): unknown =>

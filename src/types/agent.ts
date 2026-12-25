@@ -548,6 +548,10 @@ export interface IAgent {
    * See `types/capability-contract.ts`.
    */
   governingContract(): import('./capability-contract.js').GoverningContract;
+  /** Records on the run that a write was refused because its grant was withheld only for the
+   *  workflow's unrecorded origin (`GoverningContract.unrecordedOrigin`). Called by the refusal
+   *  itself, never from a result's text. */
+  noteUnrecordedWithheld?(): void;
   readonly toolContext: import('../core/tool-context.js').ToolContext;
   /**
    * Mutable session-scoped counters shared with sub-agents. See

@@ -808,6 +808,8 @@ export class Agent implements IAgent {
   sendOrigin?: SendOrigin | undefined;
   /** See `IAgent.confirmedReadHosts`. Set per run by the session. */
   confirmedReadHosts?: ReadonlySet<string> | undefined;
+  /** See `AgentConfig.unrecordedOrigin`. Set per run by the session. */
+  private readonly _unrecordedOrigin: { holds: () => boolean; withheld: () => void } | undefined;
   /** See `IAgent.noticeLanguage`. */
   noticeLanguage?: NoticeLanguage | undefined;
   /** See `IAgent.conversationLatch`. */
@@ -1308,6 +1310,9 @@ export class Agent implements IAgent {
   private _conversationSawUntrusted = false;
   /** The taint state when the current tool batch started; read by the secret gate. */
   private _taintBeforeBatch: boolean | undefined;
+  /** Whether this agent had taken in content of its own when the current tool batch started: the
+   *  marker, or a tool that reads from outside (`sawExternalContentTool`). Read by `governingContract`. */
+  private _ownReadBeforeBatch: boolean | undefined;
   /** Whether this conversation holds a server tool the provider ran itself, such as its web
    *  search (`web_search_20250305`; any but the lazy tools' tool search, {@link holdsProviderSearch}):
    *  its results reach the model inside the response, past every tool dispatch. Set when such a
@@ -1347,7 +1352,11 @@ export class Agent implements IAgent {
     if (contract === undefined) return { contract: undefined, withheld: 'none' };
     if (liftsAfterUntrusted(contract)) return { contract, withheld: null };
     const taintedBefore = this._taintBeforeBatch ?? (this._sawUntrustedData || this._conversationSawUntrusted);
-    return taintedBefore ? { contract: undefined, withheld: 'untrusted' } : { contract, withheld: null };
+    if (!taintedBefore) return { contract, withheld: null };
+    // Only while this agent had read nothing itself either: the note then says why, not that the run read.
+    const ownRead = this._ownReadBeforeBatch ?? (this._sawUntrustedData || this.sawExternalContentTool);
+    const unrecorded = !ownRead && this._unrecordedOrigin?.holds() === true;
+    return { contract: undefined, withheld: 'untrusted', ...(unrecorded ? { unrecordedOrigin: true as const } : {}) };
   }
 
   /**
@@ -1429,6 +1438,8 @@ export class Agent implements IAgent {
   /** Wave 1.2: mark this run tainted (spawn propagates a shared-Memory child's taint here).
    *  Also arms the sticky conversation latch (DK.1 F5). */
   noteUntrustedData(): void { this._sawUntrustedData = true; this._armConversationLatch(); }
+  /** See `IAgent.noteUnrecordedWithheld`. */
+  noteUnrecordedWithheld(): void { this._unrecordedOrigin?.withheld(); }
   /**
    * Re-arm ONLY the sticky conversation latch, without touching the run-scoped
    * marker.
@@ -1964,6 +1975,7 @@ export class Agent implements IAgent {
     this.ownerKnown = config.ownerKnown;
     this.sendOrigin = config.sendOrigin;
     this.confirmedReadHosts = config.confirmedReadHosts;
+    this._unrecordedOrigin = config.unrecordedOrigin;
     this.noticeLanguage = config.noticeLanguage;
     this.conversationLatch = config.conversationLatch;
     this.onOriginRefused = config.onOriginRefused;
@@ -5260,6 +5272,7 @@ export class Agent implements IAgent {
     // sibling's dispatch as content already taken in (the secret gate asks about the past).
     // Cleared in `finally`, so no reader after the batch can find this batch's answer.
     this._taintBeforeBatch = this._sawUntrustedData || this._conversationSawUntrusted;
+    this._ownReadBeforeBatch = this._sawUntrustedData || this.sawExternalContentTool;
     let settled: PromiseSettledResult<BetaToolResultBlockParam>[];
     try {
       settled = await Promise.allSettled(
@@ -5267,6 +5280,7 @@ export class Agent implements IAgent {
       );
     } finally {
       this._taintBeforeBatch = undefined;
+      this._ownReadBeforeBatch = undefined;
     }
     this._batch = undefined;
     this._batchTwins = undefined;
@@ -6006,10 +6020,17 @@ export class Agent implements IAgent {
     // A read refused for the data its address carries says so in the run's notice, not that the owner
     // did not name its host: they may have.
     const why: { reason?: 'data' | 'headerData' } = !carried && data !== null && !saving ? { reason: dataInHeaders ? 'headerData' : 'data' } : {};
+    // A read the stamp's host list would let through (`_ownerKnownVerdict`): the run's notice may
+    // name the stamp as the way (`seedFromAuthor`), and only for such a read.
+    const stampForm: { plainHostRead?: true } = asRead && plainRead && !saving && !carried && data === null && foreign.every((v) => v.target.kind === 'host') ? { plainHostRead: true } : {};
+    // A send refused while the grant is withheld only for the workflow's unrecorded origin: its notice
+    // may say that is why (`seedFromAuthor`). Not one whose source could not be read: that notice says so.
+    const governingNow = !asRead && !saving && !lookupFailed ? this.governingContract() : undefined;
+    const grantForm: { grantWithheldUnrecorded?: true } = governingNow?.withheld === 'untrusted' && governingNow.unrecordedOrigin === true ? { grantWithheldUnrecorded: true } : {};
     // The guard refuses this call without asking anyone, with its own text; the run's owner still
     // learns that a target came from elsewhere.
     if (guardRefuses) {
-      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why }); } catch { /* the refusal stands */ }
+      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why, ...stampForm, ...grantForm }); } catch { /* the refusal stands */ }
       return {};
     }
     if (filingCall) return { origin: passed };
@@ -6020,7 +6041,7 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
     };
     const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => {
-      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why }); } catch { /* the refusal stands */ }
+      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why, ...stampForm, ...grantForm }); } catch { /* the refusal stands */ }
       if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
       return refuse(carried ? originCarriedUnattended(shown) : data !== null ? (dataInHeaders ? originHeaderDataUnattended(shown) : originDataUnattended(shown)) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets), this._guardedNamed(noun, saving, foreign)));
     };
@@ -6399,7 +6420,11 @@ export class Agent implements IAgent {
         }
       } else {
         const governing = this.governingContract();
-        const refusal = `Permission denied (non-interactive): ${tc.name}${effectiveSignal.afterForeign === true ? `\n${BASH_AFTER_FOREIGN_REFUSED}` : headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted', governing.contract)}`;
+        const writeNote = effectiveSignal.afterForeign === true ? '' : headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted' ? (governing.unrecordedOrigin === true ? 'unrecorded' : true) : false, governing.contract);
+        const refusal = `Permission denied (non-interactive): ${tc.name}${effectiveSignal.afterForeign === true ? `\n${BASH_AFTER_FOREIGN_REFUSED}` : writeNote}`;
+        // A write refused here because the grant was withheld only for the unrecorded origin: the
+        // run's report names the way (`RunTaint.unrecordedWithheld`), read from this fact alone.
+        if (writeNote !== '' && governing.withheld === 'untrusted' && governing.unrecordedOrigin === true) this.noteUnrecordedWithheld();
         // Streamed like every other result, so a step's recorder sees the refusal: a
         // headless run's owner learns of a refused write only through it (the step itself
         // still completes). Same shape as the escalated-skip result above.

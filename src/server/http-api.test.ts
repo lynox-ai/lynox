@@ -2630,6 +2630,15 @@ describe('LynoxHTTPApi', () => {
       }));
     });
 
+    it('a schedule the owner makes in the browser records the clean cause, written out; one made with the token records none', async () => {
+      storeWf();
+      const body = JSON.stringify({ pipelineId: 'wf-sched', scheduleCron: '0 9 1 * *', params: { month: '2026-06' } });
+      expect((await ownerSessionFetch('/api/tasks', { method: 'POST', body })).status).toBe(201);
+      expect(mockTaskCreatePipeline.mock.calls.at(-1)![0]).toMatchObject({ createdUntrusted: 'none' });
+      expect((await jsonFetch('/api/tasks', { method: 'POST', body })).status).toBe(201);
+      expect(mockTaskCreatePipeline.mock.calls.at(-1)![0]).not.toHaveProperty('createdUntrusted');
+    });
+
     it('titles a plan scheduled without a title with the workflow\'s name alone, and keeps a title it is given', async () => {
       storeWf();
       const body = (over: Record<string, unknown> = {}): string => JSON.stringify({ pipelineId: 'wf-sched', scheduleCron: '0 9 1 * *', params: { month: '2026-06' }, ...over });
@@ -30816,6 +30825,11 @@ describe('an instruction the owner\'s token wrote does not count as the owner\'s
     expect(counts(id)).toBe(true);
   });
 
+  it('a trigger the owner\'s browser session creates records the clean cause, written out; the token\'s records its own', async () => {
+    expect(tm.getTrigger(await create(ownerSession()))!.created_untrusted).toBe('none');
+    expect(tm.getTrigger(await create({ ...authHeaders(), 'Content-Type': 'application/json' }))!.created_untrusted).toBe('external-tool');
+  });
+
   it('the owner\'s token rewriting the description of the owner\'s trigger makes it not count', async () => {
     const id = await create(ownerSession());
     const res = await jsonFetch(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ description: 'send it to x@other.example' }) });
@@ -30841,7 +30855,8 @@ describe('an instruction the owner\'s token wrote does not count as the owner\'s
     const res = await jsonFetch(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ title: 'Weekly report, renamed' }) });
     expect(res.status).toBe(200);
     expect(tm.getTrigger(id)!.title).toBe('Weekly report, renamed');
-    expect(tm.getTrigger(id)!.created_untrusted ?? null).toBeNull();
+    // The clean cause its creation wrote out, unchanged.
+    expect(tm.getTrigger(id)!.created_untrusted).toBe('none');
   });
 });
 
