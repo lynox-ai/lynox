@@ -1050,6 +1050,36 @@ describe('the follow-ups', () => {
     expect(row(a).last_run_status, 'no end on the row').toBeNull();
     expect(a.notify.mock.calls.length, 'and no push').toBe(pushed);
   });
+  it('a run that takes its answer after its lease ran out holds the lease on: a tick of another process right after it takes nothing for lost', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    await askAndPark(a);
+    expect(b.prompts.answerUser(question(b).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    // The lease ran out and nobody took the run over yet: the run still holds it by name.
+    lapse(a);
+    // The other process ticks in the gap between the run taking its answer and un-parking:
+    // inside the detach of its question, which comes first. Its sweep runs to its commit
+    // before the tick's first await, so the order is forced.
+    const detach = a.prompts.releaseTrigger.bind(a.prompts);
+    let otherTick: Promise<void> | undefined;
+    vi.spyOn(a.prompts, 'releaseTrigger').mockImplementation((id) => {
+      otherTick ??= b.loop.tick();
+      return detach(id);
+    });
+    const bRecords = vi.spyOn(b.tm, 'recordTaskRun');
+    await poll();
+    expect(otherTick, 'the other process ticked in the gap').toBeDefined();
+    await otherTick;
+    await until(() => a.finished === 1, 'the run finished');
+    await settle();
+    expect(a.answers, 'it took the answer').toEqual([ANSWER]);
+    expect(bRecords, 'the other process recorded nothing').not.toHaveBeenCalled();
+    expect(told(b), 'and told nothing').toEqual([]);
+    expect(row(a).last_run_status, 'the run recorded its own end').toBe('success');
+  });
 });
 
 describe('the re-arm and the end of a wait, one condition each', () => {

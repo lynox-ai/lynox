@@ -3398,6 +3398,24 @@ export class WorkerLoop {
    * Whether this loop no longer holds the run lease of `id`: nobody holds it, or another holder
    * does. False when the trigger is gone or the lease cannot be read.
    */
+  /**
+   * Renew this loop's run lease of `task` in one write, so the run holds it from here on: a
+   * process that would take the run for lost or claim its trigger reads the lease's end in the
+   * same transaction as its own write, and finds it alive. False when another holder has it or
+   * nobody does. Undefined when there is nothing to renew (no task manager, the trigger is gone)
+   * or the store cannot say: the run goes on as before.
+   */
+  #keepLease(task: Pick<TriggerRecord, 'id' | 'effect'>): boolean | undefined {
+    try {
+      const tm = this.engine.getTaskManager();
+      if (!tm) return undefined;
+      if (tm.renewLease(task.id, this.leaseHolder, new Date(Date.now() + this.#leaseTtl(task.effect)).toISOString())) return true;
+      return tm.getTrigger(task.id) ? false : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   #leaseLostAt(id: string): boolean {
     try {
       const lease = this.engine.getTaskManager()?.leaseOf(id) ?? null;
@@ -4316,10 +4334,12 @@ export class WorkerLoop {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
         const outcome = await promptStore.waitForSettled(promptId, waitSignal);
-        // An answer is taken only while the run still holds its lease, parked or not: once the lease
-        // is gone or another holder's, the run is no longer this loop's, and the answer not its to act on.
+        // An answer is taken only by a run that still holds its lease, parked or not, and holds it
+        // on: it renews the lease before it goes on (`#keepLease`). A lease that ran out but was
+        // not yet taken over is this run's again then, and no other process takes the run for lost
+        // after it. Once the lease is gone or another holder's, the answer is not its to act on.
         const answered = outcome.status === 'answered';
-        if (answered && !this.#leaseLostAt(task.id)) return outcome.row.answer ?? DISMISSED_ANSWER;
+        if (answered && this.#keepLease(task) !== false) return outcome.row.answer ?? DISMISSED_ANSWER;
         // Taken for lost while it waited: another process recorded the run and closed its question
         // as a lost run, or the lease it parked under is gone. The run ends here as on a park that
         // finds its lease gone: no further step, aborted as a stop aborts it (but not recorded as
