@@ -358,6 +358,23 @@ describe('the backup plan', () => {
 		expect(q('[data-consent-instruction]')).not.toBeNull();
 	});
 
+	it('is titled by its kind in the viewer\'s language, not by the stored title', async () => {
+		rows = [
+			{ ...HELD, id: 'b1', effect: 'backup', title: 'Daily backup', schedule_cron: '0 3 * * 0', created_by: 'owner', confirmed_at: '2026-12-25T05:00:00.000Z' },
+			{ ...HELD, id: 'b2', effect: 'backup', title: 'stored words', schedule_cron: '0 3 * * *', confirmed_at: '2026-12-25T05:00:00.000Z' },
+		];
+		await render();
+		const titles = [...target.querySelectorAll('[data-trigger-title]')].map((e) => e.textContent?.trim());
+		expect(titles).toEqual([t('triggers.backup_title_weekly'), t('triggers.backup_title_daily')]);
+		expect(target.textContent).not.toContain('stored words');
+	});
+
+	it('control: a backup trigger on another schedule keeps its stored title', async () => {
+		rows = [{ ...HELD, effect: 'backup', title: 'Hourly copy', schedule_cron: '0 * * * *', created_by: 'owner', confirmed_at: '2026-12-25T05:00:00.000Z' }];
+		await render();
+		expect(q('[data-trigger-title]')?.textContent).toContain('Hourly copy');
+	});
+
 	it('control: another effect from the same row keeps its pause and delete', async () => {
 		rows = [{ ...HELD, effect: 'notify', edited_by: 'owner', confirmed_at: '2026-01-01T00:00:00.000Z' }];
 		await render();

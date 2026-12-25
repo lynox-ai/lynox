@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { t } from '../i18n.svelte.js';
+import { t, tf, getLocale } from '../i18n.svelte.js';
+import { planConfirmVars } from '../backup-plan.js';
 import { _resetManagedStatus } from '../stores/integrations/managed.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 import { getToasts, dismissToast } from '../stores/toast.svelte.js';
@@ -27,6 +28,8 @@ let planStatus: number;
 let puts: unknown[];
 let putAnswer: { status: number; body: unknown };
 
+/** The page's own choice of date locale (BackupsView.svelte `dateLocale`). */
+const dateLocale = (): string => (getLocale() === 'de' ? 'de-CH' : 'en-US');
 const clearToasts = (): void => { for (const toast of [...getToasts()]) dismissToast(toast.id); };
 
 beforeEach(() => {
@@ -100,7 +103,13 @@ describe('the backup plan on the Backups page', () => {
 		await settle();
 		button(t('backups.plan_save'))!.click();
 		await settle();
-		expect(statusText()).toBe(t('backups.plan_confirm_weekly'));
+		// The sentence names the day and time where the browser is, filled in.
+		const vars = planConfirmVars('weekly', new Date(), dateLocale());
+		expect(statusText()).toBe(tf('backups.plan_confirm_weekly', vars));
+		expect(statusText()).toContain(vars.weekday);
+		expect(statusText()).not.toContain('{');
+		// Neutral, since backups go on; the warning colour is for switching off.
+		expect(card()!.querySelector('[role="status"]')!.className).not.toContain('text-warning');
 		expect(puts).toEqual([]);
 		button(t('backups.retention_apply'))!.click();
 		await settle();
@@ -117,6 +126,18 @@ describe('the backup plan on the Backups page', () => {
 		button(t('backups.plan_save'))!.click();
 		await settle();
 		expect(statusText()).toBe(t('backups.plan_confirm_off'));
+		expect(card()!.querySelector('[role="status"]')!.className).toContain('text-warning');
+	});
+
+	it('names the time of a daily plan, filled in', async () => {
+		plan = { managed: false, plan: 'weekly', confirmed: true, nextRunAt: null };
+		await render();
+		radio(t('backups.plan_daily')).click();
+		await settle();
+		button(t('backups.plan_save'))!.click();
+		await settle();
+		expect(statusText()).toBe(tf('backups.plan_confirm_daily', planConfirmVars('daily', new Date(), dateLocale())));
+		expect(statusText()).not.toContain('{');
 	});
 
 	it('cancel sends nothing, and choosing again withdraws the question', async () => {

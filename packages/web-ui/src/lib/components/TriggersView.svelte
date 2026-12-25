@@ -11,6 +11,7 @@
 	import { escalationNotice, escalationChatLink } from '../utils/trigger-escalation.js';
 	import WatchAddress from './WatchAddress.svelte';
 	import HyphenGlue from './HyphenGlue.svelte';
+	import { planOfBackupCron } from '../backup-plan.js';
 	import { awaitsConfirmation, displaySafe, instructionOf, markHidden, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf } from '../utils/trigger-consent.js';
 	import { endedNotices, pausedTitleLine, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
 	import { runNowRefusalText } from '../utils/run-now-refusal.js';
@@ -132,6 +133,10 @@
 	// The host is the planner's, so it stands boxed as code on its own line under the stage, never as
 	// part of the title.
 	function shownTitle(trigger: Trigger): string {
+		// The backup plan by its kind, in the viewer's language, not by the title it was stored under;
+		// a backup trigger with any other schedule keeps its stored title.
+		const plan = trigger.effect === 'backup' ? planOfBackupCron(trigger.schedule_cron) : undefined;
+		if (plan !== undefined) return t(plan === 'daily' ? 'triggers.backup_title_daily' : 'triggers.backup_title_weekly');
 		const key = trigger.effect === undefined ? undefined : BULK_STAGE_KEYS[trigger.effect];
 		return key === undefined ? planTitle(trigger) : t(key);
 	}
@@ -790,7 +795,7 @@
 								<!-- A plan to take over, or, in the owner's view, one a person with access set up or changed:
 								     its title is someone else's value, as in the notice above (`pausedTitleLine`). A bulk run's trigger is named by its
 								     stage instead (`shownTitle`), its host on a line of its own below; it offers no takeover. -->
-								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if trigger.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-trigger-unreadable>{t('triggers.unreadable_chat_title')}</span>{:else if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_')}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
+								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if trigger.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-trigger-unreadable>{t('triggers.unreadable_chat_title')}</span>{:else if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_') && !managedOnBackupsPage(trigger)}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
 								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted">{typeLabel(trigger)}</span>
 								<!-- The backup plan: only the Backups page writes it, so it has no pause, chat or delete here. -->
 								{#if managedOnBackupsPage(trigger)}

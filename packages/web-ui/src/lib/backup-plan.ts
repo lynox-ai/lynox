@@ -41,3 +41,34 @@ export function planLabelKey(plan: BackupPlan): string {
 export function planConfirmKey(plan: BackupPlan): string {
 	return `backups.plan_confirm_${plan}`;
 }
+
+/** The engine's schedule for each plan (`BACKUP_PLAN_CRON` in the engine's backup-schedule.ts):
+ *  03:00 UTC, every day or on Sunday. */
+const PLAN_UTC_HOUR = 3;
+const PLAN_UTC_WEEKDAY = 0;
+
+/** The next run of `plan` after `now`, as the engine's cron would take it. */
+export function nextPlanRun(plan: 'daily' | 'weekly', now: Date): Date {
+	const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), PLAN_UTC_HOUR));
+	if (next.getTime() <= now.getTime()) next.setUTCDate(next.getUTCDate() + 1);
+	if (plan === 'weekly') next.setUTCDate(next.getUTCDate() + ((PLAN_UTC_WEEKDAY - next.getUTCDay() + 7) % 7));
+	return next;
+}
+
+/** The time and weekday the question names, in the browser's own time zone: 03:00 UTC is neither
+ *  night nor Sunday everywhere, so the sentence says when that is where the owner is. */
+export function planConfirmVars(plan: 'daily' | 'weekly', now: Date, locale: string, timeZone?: string): { time: string; weekday: string } {
+	const at = nextPlanRun(plan, now);
+	const zone = timeZone === undefined ? {} : { timeZone };
+	return {
+		time: at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', ...zone }),
+		weekday: at.toLocaleDateString(locale, { weekday: 'long', ...zone }),
+	};
+}
+
+/** The cron of the plan a backup trigger holds, read back to the plan; anything else is not a plan. */
+export function planOfBackupCron(cron: string | null | undefined): 'daily' | 'weekly' | undefined {
+	if (cron === '0 3 * * *') return 'daily';
+	if (cron === '0 3 * * 0') return 'weekly';
+	return undefined;
+}

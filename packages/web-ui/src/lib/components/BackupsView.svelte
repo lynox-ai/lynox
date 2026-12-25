@@ -6,7 +6,7 @@
 	import { addToast } from '../stores/toast.svelte.js';
 	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
 	import { backupCoverageNotice, type BackupCoverageFields } from '../backup-coverage.js';
-	import { BACKUP_PLANS, readBackupPlan, planLabelKey, planConfirmKey, type BackupPlan, type BackupPlanView } from '../backup-plan.js';
+	import { BACKUP_PLANS, readBackupPlan, planLabelKey, planConfirmKey, planConfirmVars, type BackupPlan, type BackupPlanView } from '../backup-plan.js';
 	import { isManaged, managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
@@ -99,8 +99,13 @@
 		savingPlan = false;
 	}
 
+	const dateLocale = (): string => (getLocale() === 'de' ? 'de-CH' : 'en-US');
 	function formatWhen(iso: string): string {
-		return new Date(iso).toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+		return new Date(iso).toLocaleString(dateLocale(), { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+	}
+	// The question names the time, and for a weekly plan the day, where the owner is.
+	function confirmText(plan: BackupPlan): string {
+		return plan === 'off' ? t(planConfirmKey(plan)) : tf(planConfirmKey(plan), planConfirmVars(plan, new Date(), dateLocale()));
 	}
 
 	async function loadBackups() {
@@ -399,13 +404,14 @@
 				<p class="mt-3 text-xs text-text-muted" data-testid="backup-plan-next">{tf('backups.plan_next', { when: formatWhen(planView.nextRunAt) })}</p>
 			{/if}
 			<!-- Present for as long as the card is, so the question is announced when its text appears. -->
-			<span role="status" class="block text-xs text-warning">{#if confirmPlan !== null}<span class="block mt-3">{t(planConfirmKey(confirmPlan))}</span>{/if}</span>
+			<!-- The warning colour only where backups end: switching off. -->
+			<span role="status" class="block text-xs {confirmPlan === 'off' ? 'text-warning' : 'text-text'}">{#if confirmPlan !== null}<span class="block mt-3">{confirmText(confirmPlan)}</span>{/if}</span>
 			<div class="mt-3 flex items-center gap-2">
 				{#if confirmPlan !== null}
 					<button
 						onclick={applyPlan}
 						disabled={savingPlan}
-						class="rounded-[var(--radius-sm)] bg-warning/15 border border-warning/30 px-2 py-0.5 text-xs text-warning hover:bg-warning/25 disabled:opacity-50"
+						class="rounded-[var(--radius-sm)] px-2 py-0.5 text-xs disabled:opacity-50 {confirmPlan === 'off' ? 'bg-warning/15 border border-warning/30 text-warning hover:bg-warning/25' : 'border border-border text-text hover:bg-bg-muted'}"
 					>
 						{t('backups.retention_apply')}
 					</button>
