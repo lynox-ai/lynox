@@ -1,8 +1,48 @@
-import { marked } from 'marked';
+import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 
 import { fixMarkdownPreprocessing, repairCodeFences } from './markdown-preprocess.js';
 import { externalizeLinksInDom, wrapTablesInDom } from './external-links.js';
+
+const HTML_ESCAPES: Readonly<Record<string, string>> = {
+	'&': '&amp;',
+	'<': '&lt;',
+	'>': '&gt;',
+	'"': '&quot;',
+	"'": '&#39;',
+};
+
+function escapeAll(value: string): string {
+	return value.replace(/[&<>"']/g, (char) => HTML_ESCAPES[char] ?? char);
+}
+
+/** How many blockquotes the renderer is inside right now. Rendering is synchronous. */
+let quoteDepth = 0;
+
+/**
+ * The chat's own marked instance: `marked.use()` would reconfigure the shared singleton.
+ *
+ * A blockquote is where lynox shows text someone else wrote (a watch's page summary,
+ * `watchChangedSeed` in core). Everything inside it renders as text, so the quoted text
+ * can neither end the quote nor add markup. Done on tokens, at render time: every `html`
+ * token (block and inline) rendered while the depth is above zero is escaped.
+ */
+const chatMarked = new Marked({
+	renderer: {
+		blockquote({ tokens }) {
+			quoteDepth++;
+			try {
+				// Same output as marked's own blockquote renderer.
+				return `<blockquote>\n${this.parser.parse(tokens)}</blockquote>\n`;
+			} finally {
+				quoteDepth--;
+			}
+		},
+		html({ text }) {
+			return quoteDepth > 0 ? escapeAll(text) : false;
+		},
+	},
+});
 
 /**
  * The sanitized markdown pipeline for chat messages.
@@ -65,7 +105,7 @@ import { externalizeLinksInDom, wrapTablesInDom } from './external-links.js';
  * is exactly what it should be.
  */
 export function renderSanitizedMarkdown(src: string): string {
-	const html = marked.parse(repairCodeFences(fixMarkdownPreprocessing(src)), { async: false }) as string;
+	const html = chatMarked.parse(repairCodeFences(fixMarkdownPreprocessing(src)), { async: false }) as string;
 	const fragment = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true });
 	// DOMPurify answers null for input it cannot parse. Nothing of it is rendered: the raw text
 	// would carry its markup, and this module has no escaped plain-text fallback to show instead.

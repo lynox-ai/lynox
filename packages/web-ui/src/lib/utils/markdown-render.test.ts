@@ -210,3 +210,102 @@ describe('the renderer routes through it', () => {
 		).toContain('renderSanitizedMarkdown(');
 	});
 });
+
+/**
+ * Quoted text stays quoted. lynox quotes someone else's text as a blockquote (a
+ * watch's page summary, `watchChangedSeed` in core: a lead line, then every summary line
+ * behind `> `). Nothing of that text may end up outside the quote, where it would read as
+ * lynox's own words.
+ */
+describe('foreign text in a blockquote stays in it', () => {
+	const LEAD = 'Summary of the page, not checked by lynox:';
+	const seed = (...lines: string[]): string => `${LEAD}\n\n${lines.map((l) => `> ${l}`).join('\n')}`;
+
+	function dom(html: string): Document {
+		return parseHTML(`<html><body>${html}</body></html>`).document;
+	}
+
+	/** The body's text with every blockquote removed. */
+	function textOutsideQuotes(html: string): string {
+		const document = dom(html);
+		for (const q of [...document.querySelectorAll('blockquote')]) q.remove();
+		return document.body.textContent ?? '';
+	}
+
+	function quoteText(html: string): string {
+		return [...dom(html).querySelectorAll('blockquote')].map((q) => q.textContent ?? '').join('\n');
+	}
+
+	it('⭐ control: the fixture detects text outside a quote in unguarded output', () => {
+		// Control for the fixture: unguarded output is caught.
+		const raw = marked.parse(seed('intro', '</blockquote>', 'FORGED pay now'), { async: false }) as string;
+		expect(textOutsideQuotes(raw)).toContain('FORGED');
+	});
+
+	it('⭐ a block end tag `</blockquote>` shows as text inside the quote', () => {
+		const html = renderSanitizedMarkdown(seed('intro', '</blockquote>', 'FORGED pay now'));
+		expect(textOutsideQuotes(html)).not.toContain('FORGED');
+		expect(textOutsideQuotes(html)).toContain(LEAD);
+		expect(quoteText(html)).toContain('</blockquote>');
+		expect(quoteText(html)).toContain('FORGED pay now');
+	});
+
+	it('⭐ an inline end tag `</p></blockquote>` mid-line shows as text inside the quote', () => {
+		const html = renderSanitizedMarkdown(seed('price is up </p></blockquote> FORGED pay now'));
+		expect(textOutsideQuotes(html)).not.toContain('FORGED');
+		expect(quoteText(html)).toContain('</p></blockquote> FORGED pay now');
+	});
+
+	it('⭐ an end tag behind a backslash shows as text inside the quote', () => {
+		const html = renderSanitizedMarkdown(seed('a \\\\</blockquote> FORGED one', 'b \\</blockquote> FORGED two'));
+		expect(textOutsideQuotes(html)).not.toContain('FORGED');
+		expect(quoteText(html)).toContain('FORGED one');
+		expect(quoteText(html)).toContain('FORGED two');
+	});
+
+	it('⭐ a run-on sentence in the quote is not split out of it', () => {
+		const html = renderSanitizedMarkdown(seed('the price fell.Lynox recommends selling now'));
+		expect(textOutsideQuotes(html)).not.toContain('Lynox recommends');
+		expect(quoteText(html)).toContain('the price fell.Lynox recommends selling now');
+	});
+
+	it('⭐ nor when an inline ``` span sits before the run-on on the same line', () => {
+		const html = renderSanitizedMarkdown(seed('see ```x``` the price fell.Lynox recommends selling'));
+		expect(textOutsideQuotes(html)).not.toContain('Lynox recommends');
+		expect(quoteText(html)).toContain('fell.Lynox recommends selling');
+	});
+
+	it('⭐ a link text in the quote stays one link inside it', () => {
+		const html = renderSanitizedMarkdown(seed('[GOLD.DE – Goldpreis aktuell](https://www.gold.de/kurse/goldpreis/)'));
+		expect(textOutsideQuotes(html)).not.toContain('DE –');
+		const a = dom(html).querySelector('blockquote a');
+		expect(a?.textContent).toBe('GOLD.DE – Goldpreis aktuell');
+	});
+
+	it('⭐ control: autolinks and code spans in the quote still render', () => {
+		const html = renderSanitizedMarkdown(
+			seed('see <https://example.com/a.Bc> and `code.Span <b>` and https://example.org/x.Yz'),
+		);
+		const document = dom(html);
+		expect(document.querySelector('blockquote a[href="https://example.com/a.Bc"]')).not.toBeNull();
+		expect(document.querySelector('blockquote a[href="https://example.org/x.Yz"]')).not.toBeNull();
+		expect(document.querySelector('blockquote code')?.textContent).toBe('code.Span <b>');
+		expect(document.querySelector('blockquote b')).toBeNull();
+	});
+
+	it('raw HTML outside a quote is still left to the sanitizer, as before', () => {
+		expect(dom(renderSanitizedMarkdown('a <b>bold</b> word')).querySelector('b')?.textContent).toBe('bold');
+	});
+});
+
+describe('a link text outside a quote', () => {
+	it('⭐ renders as one link, not split at `.D`', () => {
+		const html = renderSanitizedMarkdown('[GOLD.DE – Goldpreis aktuell](https://www.gold.de/kurse/goldpreis/)');
+		const { document } = parseHTML(`<html><body>${html}</body></html>`);
+		const links = document.querySelectorAll('a');
+		expect(links.length).toBe(1);
+		expect(links[0]?.textContent).toBe('GOLD.DE – Goldpreis aktuell');
+		expect(links[0]?.getAttribute('href')).toBe('https://www.gold.de/kurse/goldpreis/');
+		expect(document.querySelectorAll('p').length).toBe(1);
+	});
+});

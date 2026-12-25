@@ -1,3 +1,10 @@
+/** A blockquote line: `>` after up to 3 spaces. Sticky: tested at a line's start offset. */
+const QUOTE_LINE = / {0,3}>/y;
+
+/** Kept whole: `[text](target)` or `[text]` (`\x5B` is `[`), `<autolink>`, a bare URL. Then the split point. */
+const SENTENCE_SPLIT =
+	/(\x5B[^\]\n]*\](?:\([^)\n]*\))?|<[^>\s]*>|\b(?:https?:\/\/|www\.)\S+)|(?<!\b[a-zäöüA-ZÄÖÜ]{1,2})(?<![A-ZÄÖÜ][a-zäöü]+)([.!?])([A-ZÄÖÜ])/g;
+
 /**
  * Pre-processing for raw markdown before marked.parse, to undo two patterns
  * that LLM streamed output regularly produces but CommonMark won't render:
@@ -15,6 +22,11 @@
  *
  * Code fences (``` … ```) are preserved verbatim. Table rows (lines with `|`)
  * are skipped to avoid breaking aligned columns.
+ *
+ * Quote lines (`>` after up to 3 spaces) are left exactly as they are: a quote
+ * carries someone else's text, and a blank line inserted into it ends the quote,
+ * so the rest would stand as lynox's own words. A link text, a link target and
+ * an autolink are never split either.
  */
 export function fixMarkdownPreprocessing(md: string): string {
 	// Bare numeric-period replies ("4.", "42.", potentially with trailing
@@ -27,9 +39,18 @@ export function fixMarkdownPreprocessing(md: string): string {
 		return md.replace(/^(\s*)(\d+)\.(\s*)$/, '$1$2\\.$3');
 	}
 	const parts = md.split(/(```[\s\S]*?```)/g);
+	let offset = 0;
 	return parts.map((part, i) => {
+		const start = offset;
+		offset += part.length;
 		if (i % 2 !== 0) return part; // inside code block — leave alone
+		let lineStart = start;
 		return part.split('\n').map((line) => {
+			// A part can begin mid-line (after an inline ``` span): judge the whole line.
+			const realStart = md.lastIndexOf('\n', lineStart - 1) + 1;
+			lineStart += line.length + 1;
+			QUOTE_LINE.lastIndex = realStart;
+			if (QUOTE_LINE.test(md)) return line;
 			if (line.includes('|')) return line; // table row
 			let fixed = line.replace(/^(#{1,6})(?=[^#\s])/, '$1 ');
 			fixed = fixed.replace(/^ {1,3}(#{1,6} )/, '$1');
@@ -42,7 +63,13 @@ export function fixMarkdownPreprocessing(md: string): string {
 			//      sentence-end + capital sentence-start) now also stays as one
 			//      token. Acceptable because run-ons typically start with
 			//      lowercase or non-CamelCase capitalized words anyway.
-			return fixed.replace(/(?<!\b[a-zäöüA-ZÄÖÜ]{1,2})(?<![A-ZÄÖÜ][a-zäöü]+)([.!?])([A-ZÄÖÜ])/g, '$1\n\n$2');
+			// The first alternative of SENTENCE_SPLIT consumes a link, a link target or an
+			// autolink whole, so no split point inside one is ever reached.
+			return fixed.replace(
+				SENTENCE_SPLIT,
+				(_m: string, keep: string | undefined, mark: string | undefined, cap: string | undefined) =>
+					keep ?? `${mark ?? ''}\n\n${cap ?? ''}`,
+			);
 		}).join('\n');
 	}).join('');
 }
