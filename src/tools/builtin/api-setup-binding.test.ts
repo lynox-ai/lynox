@@ -773,7 +773,7 @@ describe('W-901B: a profile that goes or moves takes the destinations only it he
   it('a narrowing that fails stops the removal: the profile stays where its binding is', async () => {
     const store = boot(reports());
     store.narrowBindings = () => { throw new Error('engine.db locked'); };
-    expect(await del(store, 'reports')).toMatch(/^Error: /);
+    expect(await del(store, 'reports')).toBe('Error: API profile "reports" was not deleted (engine.db locked).');
     expect(store.storedProfile('reports')).toBeDefined();
     expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
   });
@@ -795,9 +795,81 @@ describe('W-901B: a profile that goes or moves takes the destinations only it he
   });
 });
 
+describe('W-901B-boot: each start narrows what profiles that went or moved earlier left bound', () => {
+  type Store = Parameters<NonNullable<typeof bindingsModule>['reconcileVaultNameBindings']>[1];
+  const view = (store: ApiStore, over: Partial<Store> = {}): Store => ({
+    knownProfiles: () => store.knownProfiles(), unreadableHolds: () => false, importWaitsOn: () => [], waitingProfiles: () => [], ...over,
+  });
+  const lines: string[] = [];
+  const reconcile = (st: Store): void => { bindingsModule!.reconcileVaultNameBindings(bindings()!, st, (l) => { lines.push(l); }); };
+  beforeEach(() => { lines.length = 0; });
+
+  it('an address no stored profile sends the name to goes, the rest stays', () => {
+    const store = boot(reports());
+    confirm('REPORT_KEY', ['https://old.example']);
+    reconcile(view(store));
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
+    expect(lines).toEqual(['[lynox:vault-bindings] 1 binding(s) narrowed to the destinations stored profiles still send to']);
+  });
+
+  it('a name no stored profile sends keeps the placeholder, so it stays bound', () => {
+    const store = boot(reports());
+    store.narrowBindings = null;
+    expect(store.remove('reports', undefined, { record: 'closing' })).toBe(true);
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
+    reconcile(view(store));
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://erased.invalid:443']);
+  });
+
+  it('a profile of a person the owner let in keeps no address', () => {
+    const store = boot(reports(), bearerOn('theirs', 'theirs.example', 'REPORT_KEY', { created_by: 'mandate:eva@kanzlei.example' } as Partial<ApiProfile>));
+    confirm('REPORT_KEY', ['https://theirs.example']);
+    reconcile(view(store));
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
+  });
+
+  it('nothing narrows while profiles wait to be imported, or before the migration', () => {
+    const store = boot(reports());
+    confirm('REPORT_KEY', ['https://old.example']);
+    reconcile(view(store, { waitingProfiles: () => [bearerOn('w', 'old.example', 'REPORT_KEY')] }));
+    reconcile(view(store, { importWaitsOn: () => [{ reason: 'undetermined' }] as never }));
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://old.example', 'https://reports.example']);
+    expect(lines).toEqual(Array(2).fill('[lynox:vault-bindings] not narrowed at this start: some stored API profiles are not imported yet'));
+  });
+
+  it('nothing narrows on a database the migration has not run on: what binds there is its to decide', () => {
+    const store = boot(reports());
+    const otherDb = new EngineDb(join(dir, 'unmigrated.db'));
+    try {
+      const other = new bindingsModule!.VaultNameBindings(otherDb.getDb());
+      other.extend({ kind: 'owner' }, 'REPORT_KEY', ['https://old.example']);
+      expect(other.migrated()).toBe(false);
+      bindingsModule!.reconcileVaultNameBindings(other, view(store), () => {});
+      expect(other.boundOf('REPORT_KEY')).toEqual(['https://old.example']);
+    } finally {
+      otherDb.close();
+    }
+  });
+
+  it('a name an unreadable entry names is left as it is', () => {
+    const store = boot(reports());
+    confirm('REPORT_KEY', ['https://old.example']);
+    reconcile(view(store, { unreadableHolds: (n: string) => n === 'REPORT_KEY' }));
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://old.example', 'https://reports.example']);
+  });
+
+  it('an unbound name and a placeholder stay as they are', () => {
+    vault['SHARED_KEY'] = value('shared');
+    const store = boot(bearerOn('a', 'a.example', 'SHARED_KEY'), bearerOn('b', 'b.example', 'SHARED_KEY'));
+    reconcile(view(store));
+    expect(bindings()?.boundOf('SHARED_KEY')).toEqual([]);
+    expect(lines).toEqual([]);
+  });
+});
+
 describe('W-Recreate: a profile deleted and saved again under the same id is asked about its whole grant', () => {
-  // The record of where a vault secret may go outlives the profile, and it binds destinations, not
-  // grants. A new profile on those secrets has nothing stored to be compared with and no binding to
+  // The record of where a vault secret may go stays with the name, narrowed to nowhere once its
+  // only profile went, and it binds destinations, not grants. A new profile on those secrets has nothing stored to be compared with and no binding to
   // ask about, so the save question lists everything it may do.
   const svc = (scope: string): ApiProfile => ({
     id: 'svc', name: 'Service', base_url: 'https://api.openai.com/v1', description: 'd', ...extra,

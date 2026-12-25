@@ -26,7 +26,7 @@ import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStop
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
-import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
+import { ApiProfileUnlinkError, SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
@@ -2328,10 +2328,10 @@ export function grantListed(next: ApiProfile, language: DialogLanguage = 'en'): 
  * A create that reads a secret already bound to some address: the save question has nothing stored
  * to compare with, and the binding question names only addresses a name does not have yet, never
  * the grant. It happens when a profile is deleted and saved again (the record of where a name may
- * go outlives the profile) or when a second profile reads a name the first one bound. Any binding
- * counts, not only one that covers this profile's addresses: an address spelled a little
- * differently (a trailing `#` or `?`) would otherwise read as new and keep the list away. Only the
- * owner's save, as with the binding question: a mandate's sends wait for the owner's release.
+ * go stays, narrowed to nowhere once no profile sends it there) or when a second profile reads a
+ * name the first one bound. Any binding counts, not only one that covers this profile's addresses:
+ * an address spelled a little differently (a trailing `#` or `?`) would otherwise read as new and
+ * keep the list away. Only the owner's save, as with the binding question: a mandate's sends wait for the owner's release.
  */
 function createsOnBoundSecrets(agent: IAgent, prior: ApiProfile | undefined, profile: ApiProfile): boolean {
   if (prior !== undefined || !isOwnerPrincipal(agent.principal)) return false;
@@ -3610,7 +3610,8 @@ ${draftJson}
           // waits on that has no row. Surface it so the agent doesn't retry blindly.
           // The tokens stay: a profile that comes back from the file should come
           // back working.
-          return `Error: deleted "${id}" from memory but on-disk file removal failed (${err instanceof Error ? err.message : String(err)}). Restart may resurrect the profile.`;
+          if (!(err instanceof ApiProfileUnlinkError)) return `Error: API profile "${id}" was not deleted (${err instanceof Error ? err.message : String(err)}).`;
+          return `Error: deleted "${id}" from memory but on-disk file removal failed (${err.message}). Restart may resurrect the profile.`;
         }
         if (!removed) return `API profile "${id}" not found.`;
         // The first pass of the erasure the delete just recorded; boot and the interval repeat it.

@@ -78,6 +78,20 @@ describe('the settings delete narrows a vault name\'s binding', { timeout: 60_00
     expect(boundOf(dir, 'REPORT_KEY')).toEqual(['https://erased.invalid:443']);
   });
 
+  it('a start narrows an address an earlier change left bound, as on an instance updated to this', async () => {
+    const first = await boot('reports');
+    await booted!.api.shutdown();
+    booted = null;
+    const db = new Database(join(first.dir, 'engine.db'));
+    db.prepare('UPDATE vault_name_bindings SET endpoints = ? WHERE name = ?').run(JSON.stringify(['https://old.example', 'https://reports.example']), 'REPORT_KEY');
+    db.close();
+    reloadConfig();
+    const api = new LynoxHTTPApi();
+    booted = { api, dir: first.dir };
+    await api.init();
+    expect(boundOf(first.dir, 'REPORT_KEY')).toEqual(['https://reports.example']);
+  });
+
   it('control: an address another profile still sends the name to stays', async () => {
     const { base, dir } = await boot('reports', 'twin');
     expect(boundOf(dir, 'REPORT_KEY')).toEqual(['https://reports.example']);

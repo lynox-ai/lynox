@@ -58,7 +58,7 @@ import { fireBeforeRunGate } from './metered-request.js';
 import type { RunAdmission } from './run-admission.js';
 export type { RunAdmission } from './run-admission.js';
 import { SecretReleases } from './secret-releases.js';
-import { migrateVaultNameBindings, VaultNameBindings } from './vault-name-bindings.js';
+import { migrateVaultNameBindings, reconcileVaultNameBindings, VaultNameBindings } from './vault-name-bindings.js';
 import { connectionTokenHolders, resolveGuardAllows } from './profile-secret-view.js';
 import { initDebugSubscriber, shutdownDebugSubscriber } from './debug-subscriber.js';
 import { saveManifest } from './project.js';
@@ -2186,6 +2186,13 @@ export class Engine {
           migrateVaultNameBindings(bindings, this._apiStore);
         } catch (err: unknown) {
           process.stderr.write(`[lynox:vault-bindings] Migration failed, retried next boot: ${err instanceof Error ? err.message : String(err)}\n`);
+        }
+        // Each start: what profiles that went or moved before a change narrowed its bindings left
+        // bound. A failure leaves them as they were, and the next start tries again.
+        try {
+          reconcileVaultNameBindings(bindings, this._apiStore);
+        } catch (err: unknown) {
+          process.stderr.write(`[lynox:vault-bindings] Narrowing failed, retried next boot: ${processErrorText(err)}\n`);
         }
       }
       // The stored profiles are loaded: the guard set with the secret store answers by them, and by

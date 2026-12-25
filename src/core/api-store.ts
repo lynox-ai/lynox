@@ -2029,8 +2029,10 @@ export class ApiStore {
    * Told of each stored profile that is about to go or to be saved anew, with the profile as it is
    * stored, the one that replaces it (null for a removal) and the stored profiles once it has: the
    * vault-name bindings (`VaultNameBindings.narrowAfterChange`), set by the engine where engine.db
-   * is. Runs BEFORE the change is written, inside a save's transaction; a throw stops the change, so
-   * a profile never moves while its names stay bound to where it was.
+   * is. Runs BEFORE the change is written (inside the save's transaction where the save opens one,
+   * so a write that rolls back takes the narrowing with it; elsewhere a write that fails later
+   * leaves the binding narrower). A throw stops the change, so a profile never moves while its
+   * names stay bound to where it was.
    */
   narrowBindings: ((before: ApiProfile, after: ApiProfile | null, remaining: () => readonly ApiProfile[]) => void) | null = null;
   /**

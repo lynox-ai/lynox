@@ -132,6 +132,17 @@ export class VaultNameBindings {
     })();
   }
 
+  /** Every bound name with its destinations, sorted by name. */
+  allBound(): Array<{ name: string; endpoints: string[] }> {
+    const rows = this.db.prepare('SELECT name FROM vault_name_bindings ORDER BY name').all() as Array<{ name: string }>;
+    return rows.map((r) => ({ name: r.name, endpoints: this.boundOf(r.name) }));
+  }
+
+  /** Narrows `name` to `endpoints`, or to {@link ERASED_DESTINATION} when none is left. */
+  narrowTo(name: string, endpoints: readonly string[]): void {
+    this.narrow.run(JSON.stringify(endpoints.length === 0 ? [ERASED_DESTINATION] : [...endpoints].sort()), name);
+  }
+
   /** Whether the boot migration ran on this database. */
   migrated(): boolean {
     return this.selectMarker.get() !== undefined;
@@ -176,7 +187,8 @@ export function namerDestinations(profiles: readonly ApiProfile[], name: string)
 
 /**
  * Why the boot migration must not bind `name`, or null. The migration binds silently, once, and
- * only an erasure shrinks a binding, so it binds only what it can attribute to the owner:
+ * a binding only shrinks with the profiles that send the name, so it binds only what it can
+ * attribute to the owner:
  * - while the import of stored profile files waits on an unreadable file, the profiles it would
  *   import are not in the store yet, so who names a name cannot be counted: nothing is bound;
  * - a name a stored entry the boot could not read names ({@link ApiStore.unreadableHolds}): whose
@@ -272,6 +284,39 @@ export function migrateVaultNameBindings(
     }
   }
   bindings.recordMigration(binds);
+}
+
+/**
+ * At each start after the migration: every bound name keeps only the destinations a stored profile
+ * of the owner still sends it to, as {@link VaultNameBindings.narrowAfterChange} keeps them at each
+ * change. It catches what changed before that narrowing existed, and an entry the boot could not
+ * read that was deleted since. Only narrows: a destination no binding holds is never added, and a
+ * name left with none keeps {@link ERASED_DESTINATION}.
+ *
+ * Not while some profiles are not known: the import still waits on a file, a profile waits to be
+ * imported, or an entry that could not be read names the name. Those may still send it there.
+ */
+export function reconcileVaultNameBindings(
+  bindings: VaultNameBindings,
+  apiStore: Pick<ApiStore, 'knownProfiles' | 'unreadableHolds' | 'importWaitsOn' | 'waitingProfiles'>,
+  log: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
+): void {
+  if (!bindings.migrated()) return;
+  if (apiStore.importWaitsOn().length > 0 || apiStore.waitingProfiles().length > 0) {
+    log('[lynox:vault-bindings] not narrowed at this start: some stored API profiles are not imported yet');
+    return;
+  }
+  const profiles = apiStore.knownProfiles().filter((p) => !isMandateAuthored(p));
+  let narrowed = 0;
+  for (const { name, endpoints } of bindings.allBound()) {
+    if (endpoints.every((e) => e === ERASED_DESTINATION) || apiStore.unreadableHolds(name)) continue;
+    const sent = new Set(profiles.filter((p) => secretBearingNames(p).includes(name)).flatMap((p) => credentialEndpoints(p)));
+    const kept = endpoints.filter((e) => e !== ERASED_DESTINATION && sent.has(e));
+    if (kept.length === endpoints.length) continue;
+    bindings.narrowTo(name, kept);
+    narrowed += 1;
+  }
+  if (narrowed > 0) log(`[lynox:vault-bindings] ${String(narrowed)} binding(s) narrowed to the destinations stored profiles still send to`);
 }
 
 /**
