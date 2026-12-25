@@ -159,6 +159,7 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
     ...listOf('list'), 'listFilters.product_type': 'values', 'listFilters.vendor': 'values', 'listFilters.status': 'values',
     'listFilters.title': 'values', listTitlesNotFound: 'values', targetCollection: 'names',
     'unsourced.of': 'state', 'unsourced.read': 'state', 'unsourced.products': 'state', 'unsourced.seen': 'state',
+    'unsourced.sameValue': 'state',
   },
   // A mailbox's address and display name, and the tone instruction its owner wrote for it.
   'GET /api/mail/accounts': { 'accounts.displayName': 'names', 'accounts.address': 'address', 'accounts.persona': 'task' },

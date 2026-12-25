@@ -172,6 +172,27 @@ describe('the counts', () => {
 		expect(bulkUnsourcedManyText(null, i18n)).toBeNull();
 	});
 
+	it('asks to check one value written to every target, not to tighten a rule the run has not', () => {
+		expect(bulkUnsourcedManyText({ targets: 5, of: 9, read: true, sameValue: true }, i18n)).toBe(t('bulk.unsourced.same_value'));
+		// Below half too: the value is the same in every target, so one marked is every target's question.
+		expect(bulkUnsourcedManyText({ targets: 1, of: 9, read: true, sameValue: true }, i18n)).toBe(t('bulk.unsourced.same_value'));
+		// Counter: nothing marked, or one target on its own, says nothing.
+		expect(bulkUnsourcedManyText({ targets: 0, of: 9, read: true, sameValue: true }, i18n)).toBeNull();
+		expect(bulkUnsourcedManyText({ targets: 1, of: 1, read: true, sameValue: true }, i18n)).toBeNull();
+		// Counter: a run whose rows bring their own values keeps the hint past half.
+		expect(bulkUnsourcedManyText({ targets: 5, of: 9, read: true, sameValue: false }, i18n)).toBe(t('bulk.unsourced.many'));
+		expect(bulkUnsourcedManyText({ targets: 1, of: 9, read: true, sameValue: false }, i18n)).toBeNull();
+	});
+
+	it('words the same-value hint as U-806 set it, German and English', () => {
+		const before = getLocale();
+		setLocale('de');
+		onTestFinished(() => setLocale(before));
+		expect(bulkUnsourcedManyText({ targets: 5, of: 5, read: true, sameValue: true }, i18n)).toBe('Dieser Lauf schreibt denselben Wert in alle Ziele, und darin stehen Angaben ohne Quelle. Prüf, ob sie für jedes Ziel stimmen. Wenn nicht, bitte lynox im Chat, den Wert zu ändern und den Lauf neu zu planen.');
+		setLocale('en');
+		expect(bulkUnsourcedManyText({ targets: 5, of: 5, read: true, sameValue: true }, i18n)).toBe('This run writes the same value to every target, and it contains claims without a source. Check that they are true for every target. If not, ask lynox in the chat to change the value and to plan the run again.');
+	});
+
 	it('names the button with the sentence\'s count, and one target on its own', () => {
 		expect(bulkUnsourcedDeselectText({ targets: 4, of: 9, read: true }, i18n)).toBe(tf('bulk.unsourced.deselect', { x: '4' }));
 		expect(bulkUnsourcedDeselectText({ targets: 1, of: 9, read: true }, i18n)).toBe(t('bulk.unsourced.deselect_one'));
@@ -365,6 +386,12 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		run = makeRun({ unsourced: { targets: 1, of: 2, read: true, seen: 0 } });
 		await render();
 		expect(byId('bulk-unsourced-many')).toBeNull();
+	});
+
+	it('asks a run writing one value to every target to check it, without the rule hint', async () => {
+		run = makeRun({ unsourced: { targets: 1, of: 2, read: true, seen: 0, sameValue: true } });
+		await render();
+		expect(byId('bulk-unsourced-many')!.textContent).toBe(t('bulk.unsourced.same_value'));
 	});
 
 	it('takes every marked target out in one act, against the checksum shown, and loads the run anew', async () => {
@@ -593,6 +620,24 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 		return { row, posts, again };
 	}
 
+	const U806_LIST = { unsourced: [{ field: 'seo_description', spans: [[6, 7], [9, 14]] as [number, number][], claims: ['2|', '100|%'] }], unsourcedCount: 2,
+		unsourcedList: [{ ids: ['2|'], excerpt: '2' }, { ids: ['100|%'], excerpt: '100 %' }], unsourcedHash: HASH };
+	it.each([
+		['de', 'Angaben ohne Quelle: „2“, „100 %“'],
+		['en', 'Claims without a source: “2”, “100 %”'],
+	] as const)('words the list in %s as U-806 set it: each claim in its own quotes', async (locale, line) => {
+		const before = getLocale();
+		onTestFinished(() => setLocale(before));
+		setLocale(locale);
+		const { row } = await shown('Titel 2, 100 %', U806_LIST);
+		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')!.textContent).toBe(line);
+	});
+
+	it('quotes only what the text shows: a claim it shows no words for stands as its key, unquoted', async () => {
+		const { row } = await shown('Titel 2', { ...U806_LIST, unsourcedList: [{ ids: ['2|'], excerpt: '2' }, { ids: ['1.5|l'], excerpt: '1.5|l' }] });
+		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')!.textContent).toBe(`${t('bulk.unsourced.list')} ${tf('bulk.list.value', { value: '2' })}, 1.5|l`);
+	});
+
 	it('shows every claim in words in the row, and reports the list with the hash shown beside it', async () => {
 		// A word holding a number: the marks overlap, the list has both claims.
 		const list = [{ ids: ['oekotex|#w'], excerpt: 'Oeko-Tex-Standard-100' }, { ids: ['100|'], excerpt: '100' }];
@@ -601,7 +646,7 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 			unsourcedCount: 2, unsourcedList: list, unsourcedHash: HASH,
 		});
 		const text = row.querySelector('[data-testid="bulk-unsourced-list"]')!.textContent;
-		expect(text).toBe(`${t('bulk.unsourced.list')} Oeko-Tex-Standard-100 · 100`);
+		expect(text).toBe(`${t('bulk.unsourced.list')} ${tf('bulk.list.value', { value: 'Oeko-Tex-Standard-100' })}, ${tf('bulk.list.value', { value: '100' })}`);
 		expect([...row.querySelectorAll('[data-testid="bulk-unsourced-entry"]')].map((e) => e.getAttribute('data-ids'))).toEqual(['oekotex|#w', '100|']);
 		expect(row.querySelector('[data-testid="bulk-unsourced-chip"]')!.textContent).toContain('2');
 		// A run without verdicts reports no row: the list alone.

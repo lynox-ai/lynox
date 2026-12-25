@@ -1800,7 +1800,7 @@
 												{#if target.unsourcedOver === true}
 													<p class="mt-1 text-sm" data-testid="bulk-unsourced-over">{view.t('bulk.unsourced.over')}</p>
 												{:else if target.unsourcedList !== undefined}
-													<p class="mt-1 text-sm [overflow-wrap:anywhere]" data-testid="bulk-unsourced-list"><span class="text-warning">{t('bulk.unsourced.list')}</span>{#each target.unsourcedList as entry, i (entry.ids.join(' '))}{i > 0 ? ' · ' : ' '}<span data-testid="bulk-unsourced-entry" data-ids={entry.ids.join(' ')}>{entry.excerpt}</span>{/each}</p>
+													<p class="mt-1 text-sm [overflow-wrap:anywhere]" data-testid="bulk-unsourced-list"><span class="text-warning">{t('bulk.unsourced.list')}</span>{#each target.unsourcedList as entry, i (entry.ids.join(' '))}{i > 0 ? ', ' : ' '}<span data-testid="bulk-unsourced-entry" data-ids={entry.ids.join(' ')}>{entry.ids.includes(entry.excerpt) ? entry.excerpt : tf('bulk.list.value', { value: entry.excerpt })}</span>{/each}</p>
 													{#if target.unsourcedHash !== undefined}<span aria-hidden="true" class="block h-px" data-testid="bulk-unsourced-list-mark" data-seq={target.seq} data-seen-mark="unsourced-list" data-unsourced-hash={target.unsourcedHash} use:seenMark></span>{/if}
 												{/if}
 											{/if}
