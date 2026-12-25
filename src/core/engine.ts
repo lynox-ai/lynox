@@ -4127,6 +4127,8 @@ export class Engine {
   /** Start the background worker loop. Call from long-lived server modes (HTTP API). */
   startWorkerLoop(intervalMs?: number | undefined): void {
     if (this._workerLoop) return; // already started
+    // At most one backup plan before the loop reads due triggers (`backup-schedule.ts`).
+    this._taskManager?.reconcileBackupPlan();
     this._workerLoop = new WorkerLoop(this, this._notificationRouter, intervalMs);
     this._workerLoop.start();
   }

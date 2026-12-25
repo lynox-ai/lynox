@@ -76,6 +76,7 @@ import { shellIsolation, type ShellIsolation } from '../core/shell-isolation.js'
 import { billingTierSet, eraseRefusal, importRefusal } from '../core/sidecar-refusals.js';
 import { RESTORE_STAMPED_REFUSAL } from '../core/stamped-presence.js';
 import { isProvisionedInstance } from '../core/wire-capture.js';
+import { isBackupPlan } from '../core/backup-schedule.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, type ChatApprovalReader, type ChatContextRef, type ContainedWayOutState } from '../core/chat-context.js';
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
@@ -195,7 +196,7 @@ import { EngineLessRefused } from '../core/engine-less-refusal.js';
 import type { ContractTargets } from '../types/capability-contract.js';
 import { boundSheetId } from '../types/capability-contract.js';
 import type { ResolvedTarget } from '../integrations/google/contract-targets.js';
-import { BulkTriggerLockedError, ForeignTodoError, InvalidDueDateError, TodoHasForeignSubtasksError, TriggerFieldsNotCarriedError, TriggerTierUnsupportedError, titleIsWorkflowName, isTriggerModelTierUpdate, triggerTakesModelTier, type BeforeTriggerWrite, type TaskManager, watchRefusedNow, storedRunCause, type BlockedReason } from '../core/task-manager.js';
+import { TriggerLockedError, ForeignTodoError, InvalidDueDateError, TodoHasForeignSubtasksError, TriggerFieldsNotCarriedError, TriggerTierUnsupportedError, titleIsWorkflowName, isTriggerModelTierUpdate, triggerTakesModelTier, type BeforeTriggerWrite, type TaskManager, watchRefusedNow, storedRunCause, type BlockedReason } from '../core/task-manager.js';
 import { redactConfigForResponse } from '../core/secret-fields.js';
 import { cpFetch } from '../core/connector-egress.js';
 import { computeScopeMode, FULL_SCOPES, STANDARD_SCOPES } from '../integrations/google/google-auth.js';
@@ -4271,7 +4272,7 @@ export class LynoxHTTPApi {
     try {
       taskManager.markEditedBy(id, principal, true);
     } catch (err: unknown) {
-      if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return true; }
+      if (err instanceof TriggerLockedError) { errorResponse(res, 409, err.message); return true; }
       throw err;
     }
     return false;
@@ -11864,7 +11865,7 @@ export class LynoxHTTPApi {
         try {
           found = taskManager.setEnabled(params['id']!, b['enabled']);
         } catch (err: unknown) {
-          if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
+          if (err instanceof TriggerLockedError) { errorResponse(res, 409, err.message); return; }
           throw err;
         }
         if (!found) { errorResponse(res, 404, 'Task not found'); return; }
@@ -11902,7 +11903,7 @@ export class LynoxHTTPApi {
         task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}), ...(byToken ? {} : { textBy: principalTag(this._principalOf(_req)) }) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
       } catch (err: unknown) {
         if (this._answerTodoRefusal(res, err)) return;
-        if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
+        if (err instanceof TriggerLockedError) { errorResponse(res, 409, err.message); return; }
         if (err instanceof TriggerTierUnsupportedError || err instanceof InvalidDueDateError || err instanceof TriggerFieldsNotCarriedError) { errorResponse(res, 400, err.message); return; }
         throw err;
       }
@@ -11929,7 +11930,7 @@ export class LynoxHTTPApi {
         if (!deleted) scheduleDeleted = deleted = taskManager.deleteSchedule(params['id']!);
       } catch (err: unknown) {
         if (this._answerTodoRefusal(res, err)) return;
-        if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
+        if (err instanceof TriggerLockedError) { errorResponse(res, 409, err.message); return; }
         throw err;
       }
       // Set only when the delete took a schedule's row: what it did to the run in flight. The
@@ -11959,7 +11960,7 @@ export class LynoxHTTPApi {
         task = taskManager.complete(params['id']!, undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
       } catch (err: unknown) {
         if (this._answerTodoRefusal(res, err)) return;
-        if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
+        if (err instanceof TriggerLockedError) { errorResponse(res, 409, err.message); return; }
         throw err;
       }
       if (!task) { errorResponse(res, 404, 'Task not found'); return; }
@@ -12157,7 +12158,7 @@ export class LynoxHTTPApi {
       try {
         trigger = taskManager.confirmTrigger(params['id']!, undefined, principalTag(this._principalOf(_req)), connections, hosts);
       } catch (err: unknown) {
-        if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
+        if (err instanceof TriggerLockedError) { errorResponse(res, 409, err.message); return; }
         throw err;
       }
       if (!trigger) { errorResponse(res, 404, 'Trigger not found'); return; }
@@ -16794,6 +16795,32 @@ export class LynoxHTTPApi {
         errorResponse(res, 500, err instanceof Error ? err.message : 'Backup failed');
       }
     }, ownerOnly('create a backup'));
+
+    // The backup plan (`backup-schedule.ts`). Read by the Backups page; on an instance the hosting
+    // provider runs, the page shows no plan, so the answer says so instead of offering one.
+    this.addStatic('user', 'GET /api/backups/schedule', async (_req, res) => {
+      if (isProvisionedInstance()) { jsonResponse(res, 200, { managed: true }); return; }
+      const taskManager = engine.getTaskManager();
+      if (!requireService(res, taskManager, 'Task manager')) return;
+      jsonResponse(res, 200, { managed: false, ...taskManager.getBackupPlan() });
+    }, READS);
+
+    // The one route that writes the backup plan. Its save is the owner's confirmation of the plan,
+    // so it is taken only from the owner's browser session, like a schedule's confirm: a token (a
+    // run's own HTTP call, an MCP client) could otherwise set a plan nobody confirmed. Refused on an
+    // instance the hosting provider runs, whose backups are the provider's.
+    this.addStatic('admin', 'PUT /api/backups/schedule', async (req, res, _params, body) => {
+      if (isProvisionedInstance()) { errorResponse(res, 403, 'Backups on this instance are made by the hosting provider.'); return; }
+      if (this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
+        errorResponse(res, 403, 'The backup plan is set only in the owner\'s browser session, not with a token.', 'session_only');
+        return;
+      }
+      const plan = (body as { plan?: unknown } | null)?.plan;
+      if (!isBackupPlan(plan)) { errorResponse(res, 400, 'plan must be off, daily or weekly'); return; }
+      const taskManager = engine.getTaskManager();
+      if (!requireService(res, taskManager, 'Task manager')) return;
+      jsonResponse(res, 200, { managed: false, ...taskManager.setBackupPlan(plan) });
+    }, ownerOnly('set the backup plan'));
 
     this.dynamicRoutes.push(parseDynamicRoute('admin', 'POST', '/api/backups/:id/restore', async (_req, res, params, body) => {
       if (denyOnManagedInstance(res, 'backup restore')) return;

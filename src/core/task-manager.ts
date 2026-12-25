@@ -6,6 +6,8 @@ import type { DeliveryDetail, DeliverySummary } from './notification-router.js';
 import type { BulkTriggerEffect } from '../types/pipeline.js';
 import { isValidCron, nextOccurrence } from './cron-parser.js';
 import { readEnvAlias } from './env.js';
+import { isProvisionedInstance } from './wire-capture.js';
+import { BACKUP_PLAN_CRON, BackupPlanManagedError, planOfCron, type BackupPlan, type BackupPlanState } from './backup-schedule.js';
 import { cpSuppliesLLMKey } from '../contract/vocab.js';
 import { compose, renderFence } from '../core/data-boundary.js';
 import { assertHostPolicy, type HostPolicyContext } from './network-guard.js';
@@ -66,13 +68,27 @@ export function titleIsWorkflowName(title: string, workflowName: string): boolea
  *  before it compiles, so it cannot slip past {@link BulkTriggerLockedError}. */
 const BULK_EFFECTS: Record<BulkTriggerEffect, true> = { bulk_apply: true, bulk_undo: true, bulk_preview: true, bulk_judge: true };
 
+/** Thrown when a task path would edit, confirm, pause or delete a trigger that only its own
+ *  surface writes (a bulk run's, or the backup plan's). The HTTP routes answer it with 409. */
+export class TriggerLockedError extends Error {}
+
 /** Thrown when a task path would edit a bulk run's trigger. That trigger is armed,
  *  re-armed and ended only by the bulk run's own approval and effect; a status or
  *  schedule set from a task tool would stall an approved run or re-fire a finished one. */
-export class BulkTriggerLockedError extends Error {
+export class BulkTriggerLockedError extends TriggerLockedError {
   constructor() {
     super('This trigger belongs to a bulk run. It is started, resumed and ended only through the bulk run itself, not through task tools.');
     this.name = 'BulkTriggerLockedError';
+  }
+}
+
+/** Thrown when a task path would touch the backup plan's trigger. Only a save on the Backups
+ *  page writes it, and that save is the owner's confirmation (`backup-schedule.ts`); a schedule,
+ *  stamp or pause set anywhere else would run backups the owner never confirmed. */
+export class BackupTriggerLockedError extends TriggerLockedError {
+  constructor() {
+    super('This trigger is the backup plan. It is managed on the Backups page, not through task tools.');
+    this.name = 'BackupTriggerLockedError';
   }
 }
 
@@ -119,8 +135,10 @@ function refuseForeignTodo(task: TaskRecord, by: RequestPrincipal | undefined, w
   if (by !== undefined && !ownedBy(task, by)) throw new ForeignTodoError(what);
 }
 
+/** Refuses a trigger that only its own surface writes: a bulk run's, or the backup plan's. */
 function refuseBulkTrigger(trigger: TriggerRecord): void {
   if (Object.hasOwn(BULK_EFFECTS, trigger.effect)) throw new BulkTriggerLockedError();
+  if (trigger.effect === 'backup') throw new BackupTriggerLockedError();
 }
 
 /** The `task_update` fields a scheduled plan can change, by the names the tool takes. A test
@@ -1009,6 +1027,63 @@ export class TaskManager {
     const trigger = this.history.getTrigger(id);
     if (trigger?.id === id) refuseBulkTrigger(trigger);
     return this.history.deleteTrigger(id);
+  }
+
+  /** The backup triggers, the latest save first: by the stamp, which carries milliseconds (two
+   *  saves in one second still order), then by creation for rows without one. Read by effect
+   *  alone: a row the old `source = 'backup'` migrated still carries the effect. */
+  #backupTriggers(): TriggerRecord[] {
+    return this.history.getTriggers({ taskType: 'backup' })
+      .filter((t) => t.effect === 'backup')
+      .sort((a, b) => (b.confirmed_at ?? '').localeCompare(a.confirmed_at ?? '') || b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+  }
+
+  /** The backup plan the Backups page shows (`backup-schedule.ts`). */
+  getBackupPlan(): BackupPlanState {
+    const [trigger] = this.#backupTriggers();
+    if (trigger === undefined) return { plan: 'off', confirmed: true, nextRunAt: null };
+    const plan = planOfCron(trigger.schedule_cron);
+    const confirmed = (trigger.confirmed_at ?? '') !== '' && plan !== undefined;
+    // A row no save wrote shows as off: the page offers a plan, and saving one replaces it.
+    return { plan: confirmed ? plan : 'off', confirmed, nextRunAt: confirmed ? (trigger.next_run_at ?? null) : null };
+  }
+
+  /** The one writer of the backup plan, called by the Backups page's save, which is the owner's
+   *  confirmation: the new trigger is stamped with it, and every backup trigger that was there
+   *  before is removed. The new one is written first, so a crash in between leaves two, which the
+   *  start keeps to one ({@link reconcileBackupPlan}), never none that the owner did not choose.
+   *  Refused on an instance the hosting provider runs. */
+  setBackupPlan(plan: BackupPlan, now: Date = new Date()): BackupPlanState {
+    if (isProvisionedInstance()) throw new BackupPlanManagedError();
+    const before = this.#backupTriggers();
+    if (plan !== 'off') {
+      const cron = BACKUP_PLAN_CRON[plan];
+      const owner = principalTag(OWNER_PRINCIPAL);
+      this.history.insertTrigger({
+        id: randomUUID().slice(0, 8),
+        title: plan === 'daily' ? 'Daily backup' : 'Weekly backup',
+        assignee: 'lynox',
+        scheduleCron: cron,
+        nextRunAt: nextOccurrence(cron, now).toISOString(),
+        source: 'cron',
+        effect: 'backup',
+        confirmedAt: now.toISOString(),
+        confirmedBy: owner,
+        createdBy: owner,
+      });
+    }
+    for (const t of before) this.history.deleteTrigger(t.id);
+    return this.getBackupPlan();
+  }
+
+  /** At start: at most one backup trigger. Keeps the newest one a save confirmed and removes the
+   *  others; an unconfirmed one is kept only when no confirmed one exists (it does not run, and
+   *  the page shows the plan as off). Writes nothing on an instance the hosting provider runs. */
+  reconcileBackupPlan(): void {
+    if (isProvisionedInstance()) return;
+    const all = this.#backupTriggers();
+    const keep = all.find((t) => (t.confirmed_at ?? '') !== '' && planOfCron(t.schedule_cron) !== undefined) ?? all[0];
+    for (const t of all) if (t !== keep) this.history.deleteTrigger(t.id);
   }
 
   /** Slice B2: cron kill-switch — disable/enable a scheduled trigger without
