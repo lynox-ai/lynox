@@ -3271,7 +3271,9 @@ describe('WorkerLoop', () => {
   });
 
   it.each([
-    ['a run for a person with access, whom no one asks', {}, { asksNoOne: true, reader: true }],
+    // The owner's run never has a page refused without a question (only a run for someone else does);
+    // the shape pins the second half of the condition on its own.
+    ['a refusal marked as asking no one', {}, { asksNoOne: true, reader: true }],
     ['a mandate\'s plan', { id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' }, {}],
   ] as const)('a run that throws after it was refused a page (%s) promises no question in the chat', async (_who, over, mark) => {
     const task = makeTask(over);

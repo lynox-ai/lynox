@@ -13,15 +13,16 @@ export interface ReadRefusedReason {
   readonly more?: number;
   /** Set when the refused page is all that kept the run from its work; absent when it also failed. */
   readonly only?: true;
-  /** Set when lynox would ask the owner in the chat for the page; absent when a yes would not help. */
+  /** Set for the owner's run that was not refused its pages without a question to anyone (for a workflow:
+   *  one that runs for the owner when started in the chat); absent otherwise. */
   readonly asks?: true;
 }
 
 const isHost = (h: unknown): h is string => typeof h === 'string' && h.length <= 253 && normalizeHostTarget(`https://${h}`)?.value === h;
 
 /** The cause of a workflow run that was refused a page, or null when it was refused none. `only` and
- *  `asks` are stored only when true; a cause without them reads as a run that failed and a yes that would
- *  not help. */
+ *  `asks` are stored only when true; a cause without them reads as a run that failed and names no
+ *  question in the chat. */
 export function readRefusedCause(refusals: readonly OriginRefusal[] | undefined, at: { readonly only?: boolean; readonly asks?: boolean } = {}): ReadRefusedReason | null {
   const reads = (refusals ?? []).filter(isRefusedRead);
   if (reads.length === 0) return null;
