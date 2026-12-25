@@ -2080,6 +2080,9 @@ export class Engine {
     try {
       const { ApiStore } = await import('./api-store.js');
       this._apiStore = new ApiStore();
+      // A profile that goes or moves takes the destinations it alone held from its names' bindings.
+      const nameBindings = this._toolContext.vaultNameBindings;
+      if (nameBindings) this._apiStore.narrowBindings = (before, after, remaining) => { nameBindings.narrowAfterChange(before, after, remaining); };
       // A shop is not connected under an id whose earlier store connection's data is still held.
       const containment = this._toolContext.containment;
       if (containment) this._apiStore.setContainedNames((id) => containment.namesConnection({ kind: 'api', connectionId: id }));

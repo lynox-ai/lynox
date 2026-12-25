@@ -98,6 +98,8 @@ function boot(...profiles: ApiProfile[]): ApiStore {
   for (const p of profiles) expect(store.register(p)).toBe(true);
   const b = bindings();
   if (bindingsModule && b) bindingsModule.migrateVaultNameBindings(b, store, () => {});
+  // As the engine wires it: a profile that goes or moves narrows its names' bindings.
+  if (b && 'narrowAfterChange' in b) store.narrowBindings = (before, after, remaining) => { b.narrowAfterChange(before, after, remaining); };
   return store;
 }
 
@@ -694,6 +696,105 @@ describe('W-901D-switch: a profile switched from oauth2 by a save signs in with 
   });
 });
 
+describe('W-901B: a profile that goes or moves takes the destinations only it held from its names', () => {
+  const del = async (store: ApiStore, id: string): Promise<string> =>
+    String(await apiSetupTool.handler({ action: 'delete', id } as never, agentOf(store, { promptUser: async () => 'allow' })));
+  const allowAll: Ask = async () => 'allow';
+  const asked: string[] = [];
+  const denySecrets: Ask = async (q) => { asked.push(flattenPrompt(q)); return /to be sent there/.test(flattenPrompt(q)) ? 'deny' : 'allow'; };
+  beforeEach(() => { asked.length = 0; });
+
+  it('api_setup delete: the name keeps no address, and a later profile on the old host is asked again and sends nothing on a no', async () => {
+    const store = boot(reports());
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
+    expect(await del(store, 'reports')).toMatch(/^Deleted API profile "reports"/);
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://erased.invalid:443']);
+    const out = String(await apiSetupTool.handler({ action: 'create', profile: bearerOn('later', 'reports.example', 'REPORT_KEY', extra) } as never, agentOf(store, { promptUser: denySecrets })));
+    expect(out).toContain('not saved');
+    expect(asked.some((q) => q.startsWith('REPORT_KEY is not sent anywhere now, because'))).toBe(true);
+    expect(store.storedProfile('later')).toBeUndefined();
+    await get(store, 'https://reports.example/v1/items');
+    expect(carried(vault['REPORT_KEY']!)).toBe(false);
+  });
+
+  it('control: another profile of the owner that still sends the name there keeps the address', async () => {
+    const store = boot(reports(), bearerOn('twin', 'reports.example', 'REPORT_KEY'));
+    expect(await del(store, 'twin')).toMatch(/^Deleted API profile "twin"/);
+    // reports still sends it there: the address stays.
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
+  });
+
+  it('a profile of a person the owner let in does not keep the address', async () => {
+    const store = boot(reports(), bearerOn('theirs', 'reports.example', 'REPORT_KEY', { created_by: 'mandate:eva@kanzlei.example' } as Partial<ApiProfile>));
+    expect(await del(store, 'reports')).toMatch(/^Deleted API profile "reports"/);
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://erased.invalid:443']);
+  });
+
+  it('api_setup update that moves the base: the old address goes, the new one only after the yes', async () => {
+    const store = boot(reports());
+    const moved = { ...reports(), ...extra, base_url: 'https://reports2.example/v1', custom_endpoint_ack: ack('reports2.example') };
+    const out = String(await apiSetupTool.handler({ action: 'update', id: 'reports', profile: moved } as never, agentOf(store, { promptUser: allowAll })));
+    expect(out).not.toMatch(/^(Error|Blocked)/);
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports2.example']);
+  });
+
+  it('a save that keeps where it sends narrows nothing', async () => {
+    const store = boot(reports());
+    const out = String(await apiSetupTool.handler({ action: 'update', id: 'reports', profile: { ...reports(), ...extra, description: 'other' } } as never, agentOf(store, { promptUser: allowAll })));
+    expect(out).not.toMatch(/^(Error|Blocked)/);
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
+  });
+
+  it('a name the profile stops naming loses the address it alone held', async () => {
+    vault['OTHER_KEY'] = value('ok');
+    const store = boot(reports());
+    const renamed = { ...reports(), ...extra, auth: { type: 'bearer', vault_keys: ['OTHER_KEY'] } } as ApiProfile;
+    const out = String(await apiSetupTool.handler({ action: 'update', id: 'reports', profile: renamed } as never, agentOf(store, { promptUser: allowAll })));
+    expect(out).not.toMatch(/^(Error|Blocked)/);
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://erased.invalid:443']);
+  });
+
+  it('an unbound name stays unbound', async () => {
+    vault['SHARED_KEY'] = value('shared');
+    const store = boot(bearerOn('a', 'a.example', 'SHARED_KEY'), bearerOn('b', 'b.example', 'SHARED_KEY'));
+    expect(bindings()?.boundOf('SHARED_KEY')).toEqual([]);
+    expect(await del(store, 'a')).toMatch(/^Deleted API profile "a"/);
+    expect(bindings()?.boundOf('SHARED_KEY')).toEqual([]);
+  });
+
+  it('a removal that fails after the narrowing leaves the binding narrower, never the old one', async () => {
+    const store = boot(reports());
+    vi.spyOn(store as unknown as { _removeStored: () => boolean }, '_removeStored').mockImplementation(() => { throw new Error('disk gone'); });
+    expect(await del(store, 'reports')).toMatch(/^Error: /);
+    expect(store.storedProfile('reports')).toBeDefined();
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://erased.invalid:443']);
+  });
+
+  it('a narrowing that fails stops the removal: the profile stays where its binding is', async () => {
+    const store = boot(reports());
+    store.narrowBindings = () => { throw new Error('engine.db locked'); };
+    expect(await del(store, 'reports')).toMatch(/^Error: /);
+    expect(store.storedProfile('reports')).toBeDefined();
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
+  });
+
+  it('a narrowing that fails stops the move: the profile does not move while its binding stays', async () => {
+    const store = boot(reports());
+    store.narrowBindings = () => { throw new Error('engine.db locked'); };
+    const moved = { ...reports(), ...extra, base_url: 'https://reports2.example/v1', custom_endpoint_ack: ack('reports2.example') };
+    try { await apiSetupTool.handler({ action: 'update', id: 'reports', profile: moved } as never, agentOf(store, { promptUser: allowAll })); } catch { /* the save threw */ }
+    expect(store.storedProfile('reports')?.base_url).toBe('https://reports.example/v1');
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
+  });
+
+  it('where the other profiles cannot be read, the address goes regardless', () => {
+    const b = bindings()!;
+    boot(reports(), bearerOn('twin', 'reports.example', 'REPORT_KEY'));
+    b.narrowAfterChange(bearerOn('twin', 'reports.example', 'REPORT_KEY'), null, () => { throw new Error('unreadable'); });
+    expect(b.boundOf('REPORT_KEY')).toEqual(['https://erased.invalid:443']);
+  });
+});
+
 describe('W-Recreate: a profile deleted and saved again under the same id is asked about its whole grant', () => {
   // The record of where a vault secret may go outlives the profile, and it binds destinations, not
   // grants. A new profile on those secrets has nothing stored to be compared with and no binding to
@@ -785,19 +886,20 @@ describe('W-Recreate: a profile deleted and saved again under the same id is ask
     expect(store.storedProfile('svc')).toBeUndefined();
   });
 
-  it('a new profile that reads one bound secret and one fresh one lists everything, then asks only about the fresh one', async () => {
+  it('a new profile that reads the deleted one\'s secret and a fresh one lists everything, then asks about both: the yes went with the deleted profile', async () => {
     const store = boot(svc('read'));
     await del(store);
     const p = svc('read admin');
     p.auth!.oauth!.refresh_token_key = 'FRESH_RT';
     const asked: string[] = [];
     await create(store, p, { promptUser: async (q) => { asked.push(flattenPrompt(q)); return 'allow'; } });
-    expect(asked).toHaveLength(2);
+    expect(asked).toHaveLength(3);
     expect(asked[0]).toContain(LEAD);
     expect(asked[0]).toContain('- scopes: read admin');
-    expect(asked[1]).toMatch(/to be sent there/);
-    expect(asked[1]).toContain('FRESH_RT');
-    expect(asked[1]).not.toContain('OWN_CSECRET');
+    expect(asked[1]).toBe('OWN_CSECRET is not sent anywhere now, because the connections it was allowed for were deleted or changed.\n\nThis connection would send it to: https://api.openai.com, https://api.openai.com/oauth/token.\n\nAllow OWN_CSECRET to be sent there? From then on it goes only to the addresses you have allowed.');
+    expect(asked[2]).toMatch(/to be sent there/);
+    expect(asked[2]).toContain('FRESH_RT');
+    expect(asked.join('\n')).not.toContain('erased.invalid');
   });
 
   it('a second profile on a secret another profile bound lists everything it may do', async () => {
