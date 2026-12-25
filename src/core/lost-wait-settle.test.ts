@@ -252,6 +252,24 @@ describe('a run that asked and lost its process', () => {
     expect(sent.every((m) => m.taskId === 'p'), 'both of this run').toBe(true);
   });
 
+  it('a lost run a store erasure overlapped is booked as erased and told to nobody', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    await askAndPark(a);
+    lapse(a);
+    // An erasure that overlaps the run holding the lease, read as the real check reads it: from
+    // the lease's start, so it says no once the lease is cleared.
+    const leaseSince = (): unknown => (b.db.prepare('SELECT lease_since FROM triggers WHERE id = ?').get('p') as { lease_since: string | null }).lease_since;
+    vi.spyOn(b.history, 'erasureOverlapsRun').mockImplementation(() => leaseSince() !== null);
+    await tick(b);
+    expect(row(b).last_run_status, 'recorded interrupted').toBe('interrupted');
+    expect(row(b).lease_holder, 'its lease cleared').toBeNull();
+    expect(b.notify.mock.calls, 'no push, to anyone').toEqual([]);
+  });
+
   it('a cron without an answer: its question is closed as a lost run of a schedule', async () => {
     const dir = newDir();
     const a = boot(dir);

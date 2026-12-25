@@ -1659,14 +1659,23 @@ export class WorkerLoop {
     if (!tm) return false;
     const paused = this.#pauseForStop(task.id);
     const interrupted = this.#notices().interrupted;
-    const settled = tm.settleLostWait(task.id, now, (lost) => (paused
-      ? this.#recordRun(tm, task.id, PLAN_ENDED_RESULT, 'stopped', null, { keepSchedule: true })
-      : this.#recordRun(tm, task.id, interrupted, 'interrupted', null, lost.nextRunAt !== null && lost.nextRunAt > lost.leaseSince
-        ? { noRetry: true, keepSchedule: true }
-        : { noRetry: true, scheduleFrom: lost.leaseSince })));
+    // Whether a store erasure overlapped the lost run (`#erasedDuring`), read inside the
+    // transaction, before its lease is cleared: the check reads the run's start from the lease, so
+    // after the commit it would always say no. The booking reads the same check (STORE_ERASED_RESULT).
+    let erased = false;
+    const settled = tm.settleLostWait(task.id, now, (lost) => {
+      erased = this.#erasedDuring(task.id);
+      return paused
+        ? this.#recordRun(tm, task.id, PLAN_ENDED_RESULT, 'stopped', null, { keepSchedule: true })
+        : this.#recordRun(tm, task.id, interrupted, 'interrupted', null, lost.nextRunAt !== null && lost.nextRunAt > lost.leaseSince
+          ? { noRetry: true, keepSchedule: true }
+          : { noRetry: true, scheduleFrom: lost.leaseSince });
+    });
     if (!settled.settled) return false;
-    process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} lost the run that asked its question; recorded ${paused ? 'as paused' : 'interrupted'}\n`);
-    if (!paused) {
+    process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} lost the run that asked its question; recorded ${paused ? 'as paused' : 'interrupted'}\n`);
+    // Told as any run's end whose run an erasure overlapped is: not at all (`#pushOut`). Its push
+    // names the plan by its title, which can name the shop the erasure clears.
+    if (!paused && !erased) {
       try {
         this.recordAndNotify(task, this.#notices().interrupted, 'interrupted', this.#notices().interrupted, { booked: settled.value });
       } catch (err: unknown) {
@@ -4219,7 +4228,7 @@ export class WorkerLoop {
           );
         }
         if (parkedRow === false && this.#leaseLostAt(task.id)) {
-          process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease while it asks; the run ends here\n`);
+          process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} no longer holds its run lease while it asks; the run ends here\n`);
           try {
             promptStore.expirePrompt(promptId, lostRunReason(task));
             promptStore.releaseTrigger(promptId);
@@ -4313,7 +4322,7 @@ export class WorkerLoop {
         // finds its lease gone: no further step, aborted as a stop aborts it (but not recorded as
         // one), and it tells nobody, because its end was recorded and told where it was taken for lost.
         if (this.#lostWhileWaiting(task.id, promptId, active)) {
-          process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} was taken for lost while it waited; the run ends here\n`);
+          process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was taken for lost while it waited; the run ends here\n`);
           try {
             promptStore.expirePrompt(promptId, lostRunReason(task));
             promptStore.releaseTrigger(promptId);
