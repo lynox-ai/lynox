@@ -5751,8 +5751,8 @@ export class Agent implements IAgent {
    * Whether the owner's yes for further reads of a host in this chat (`ReadHostYes`) may cover a read
    * of `address`: one without a query, whatever its path, or one the owner wrote out in full in this
    * chat or in the instruction of their trigger. For the path, the data check (`addressCarriesData`)
-   * decides before the verdict; its named limit is in url-data.ts. The query is left out because in the
-   * owner's own chat the origin check of `http_request` does not read it (`readQueryCheckedByHandler`). An address
+   * decides before the verdict; its named limit is in url-data.ts. The query is left out because in an
+   * owner's run that can ask them the origin check of `http_request` does not read it (`readQueryCheckedByHandler`). An address
    * a search listed never reaches here. One that does not parse is not covered.
    */
   private _yesCoversAddress(address: string | null): boolean {
