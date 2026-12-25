@@ -122,7 +122,9 @@ describe('every mint of a store pass has its containment rule', () => {
 const FUNNEL_CALLERS: Record<string, string> = {
   'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(agent)': 'http_request: the calling chat',
   'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(deps.agent)': 'a write question\'s context read: the calling chat',
+  'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(toolAgent)': 'attachToolCredential (keyword_lookup): the calling chat',
   'tools/builtin/http.ts|attachEngineManagedAuth|{ bulkRunId: container.bulkRunId }': 'attachStoredCredential: the bulk run it is given',
+  'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(chat)': 'attachChatReadCredential: the chat a catalog read is made for',
   'core/worker-loop.ts|attachStoredCredential|{ bulkRunId: run.id }': 'the bulk worker: the run it reads or writes for',
   'server/http-api.ts|attachStoredCredential|{ bulkRunId: runId }': 'the bulk reach check: the run it checks',
 };
@@ -147,6 +149,34 @@ describe('every caller of the credential funnel names its container', () => {
       expect(FUNNEL_CALLERS[f], `${f}: a new caller of the credential funnel (attachEngineManagedAuth / attachStoredCredential) must pass the container its request is contained under, and be listed here with its rule`).toBeDefined();
     }
     expect(found.sort()).toEqual(Object.keys(FUNNEL_CALLERS).sort());
+  });
+
+  it('lists each call of the chat read funnel and of the catalog read built on it, with its rule', () => {
+    // A read the engine sends itself for a chat goes through `attachChatReadCredential`, which
+    // contains it under the reader's chat (`containerOf`). The catalog read is built once, in
+    // catalog-read.ts; the proposal and the owner's typed terms both call it.
+    const CALLERS: Record<string, string> = {
+      'tools/builtin/catalog-read.ts|attachChatReadCredential|reader as IAgent': 'the catalog read: the chat of its reader',
+      'tools/builtin/keyword-card-propose.ts|readCatalogTerms|agent, toolContext, connection, threadId': 'keyword_card_propose: the calling chat',
+      'server/keyword-card-typed.ts|readCatalogTerms|reader, ctx, connection, card.threadId': 'typed terms: the person on the owner-only route, in the card\'s chat',
+      'server/keyword-card-typed.ts|ownerCatalogReader|card.threadId, req.principal': 'typed terms: the reader is built for the card\'s chat',
+      'tools/builtin/catalog-read.ts|createCatalogMatcher|': 'the one catalog read',
+    };
+    const found: string[] = [];
+    for (const p of sources(SRC)) {
+      const src = readFileSync(p, 'utf-8');
+      const rel = relative(SRC, p).replace(/\\/g, '/');
+      for (const name of ['attachChatReadCredential', 'readCatalogTerms', 'ownerCatalogReader', 'createCatalogMatcher']) {
+        for (const args of callArgs(src, name)) {
+          const key = Object.keys(CALLERS)
+            .filter((k) => k.startsWith(`${rel}|${name}|`))
+            .find((k) => args.replace(/\s+/g, ' ').includes(k.split('|')[2]!));
+          found.push(key ?? `${rel}|${name}|(not listed) ${args.replace(/\s+/g, ' ').slice(0, 80)}`);
+        }
+      }
+    }
+    for (const f of found) expect(CALLERS[f], `${f}: a new caller of the chat read funnel or the catalog read must be listed here with the chat its read is contained under`).toBeDefined();
+    expect(found.sort()).toEqual(Object.keys(CALLERS).sort());
   });
 
   it('bulk_plan hands the planning chat to every ledger insert, read through chatThreadOf and not created_by', () => {
@@ -203,7 +233,11 @@ describe('the exchange pass is minted in one place, for the connect callback alo
     // The refresh of an expiring store connection (`store-token-refresh.ts`) asks it before its pass.
     expect(callers).toEqual(['core/contained-providers.ts', 'core/session.ts', 'core/store-token-refresh.ts', 'tools/builtin/http.ts']);
     const session = readFileSync(join(SRC, 'core/session.ts'), 'utf-8');
-    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\)\)/g) ?? []).toHaveLength(2);
+    // The second argument is the plan lock, true when the turn's model may not plan a bulk run: the run
+    // mirror's and the agent's, by name.
+    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), mirrorPlanLocked, mirrorBulkOn\)/g) ?? []).toHaveLength(1);
+    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), bulkPlanLocked, bulkRunsOn\)/g) ?? []).toHaveLength(1);
+    expect(session.match(/shopifyPresetSuffix\(/g) ?? []).toHaveLength(2);
   });
 
   it('the cause a store connect ends in is asked by the profile list and the callback\'s page alone, and decides nothing there', () => {

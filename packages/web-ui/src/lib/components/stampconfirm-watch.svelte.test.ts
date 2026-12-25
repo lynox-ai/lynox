@@ -195,6 +195,119 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 		expect([...target.querySelector('[data-stamp-asks]')!.querySelectorAll('[data-foreign-value]')].map((b) => b.textContent)).toEqual([asks]);
 	});
 
+	it('marks a hidden character in the name as the other boxes do, tells a typed mark from it, and still offers the confirm', async () => {
+		watchUrl = 'https://shop.example/preise';
+		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;
+		asks = 'lena\u202E@kanzlei.example';
+		await open();
+		expect(boxOf()).toBe('lena⟨U+202E⟩@kanzlei.example');
+		// The person's own account name: marked, but it neither stops the confirm nor needs the note.
+		expect(target.querySelector('[data-stamp-confirm-button]')).not.toBeNull();
+		expect(target.querySelector('[data-stamp-hidden-text]')).toBeNull();
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = 'lena⟨U+202E⟩@kanzlei.example';
+		await open();
+		expect(boxOf()).toBe('lena⟨U+27E8⟩U+202E⟩@kanzlei.example');
+	});
+
+	it('shows a name of combining marks alone by its code points, so two such names read apart', async () => {
+		watchUrl = 'https://shop.example/preise';
+		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;
+		const mark = (hex: string): string => String.fromCodePoint(parseInt(hex, 16));
+		asks = mark('0300');
+		await open();
+		expect(boxOf()).toBe('⟨U+0300⟩');
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = `${mark('0300')} ${mark('0301')}`;
+		await open();
+		expect(boxOf()).toBe('⟨U+0300⟩ ⟨U+0301⟩');
+		// A control among the marks draws nothing either: the marks still show by their code points.
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = `${mark('0300')}${mark('0300')}${mark('001B')}`;
+		await open();
+		expect(boxOf()).toBe('⟨U+0300⟩⟨U+0300⟩⟨U+001B⟩');
+		// With a base the mark draws on it, and the name stays as written.
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = `Le${mark('0300')}na`;
+		await open();
+		expect(boxOf()).toBe(`Le${mark('0300')}na`);
+	});
+
+	it.each([
+		['at the start', ['0301', 'Lena'], ['⟨U+0301⟩', 'Lena']],
+		['after a space', ['Lena ', '0301', 'Meier'], ['Lena ', '⟨U+0301⟩', 'Meier']],
+		['after a character shown by its code point', ['Lena', '200D', '0301'], ['Lena', '⟨U+200D⟩', '⟨U+0301⟩']],
+		['after a typed opening mark of the notation', ['Lena', '27E8', '0301'], ['Lena', '⟨U+27E8⟩', '⟨U+0301⟩']],
+		['after a typed mark of the box (E000)', ['Lena', 'E000', '0301'], ['Lena', '⟨U+E000⟩', '⟨U+0301⟩']],
+		['after a typed mark of the box (E001)', ['Lena', 'E001', '0301'], ['Lena', '⟨U+E001⟩', '⟨U+0301⟩']],
+		['after a typed mark of the box (E002)', ['Lena', 'E002', '0301'], ['Lena', '⟨U+E002⟩', '⟨U+0301⟩']],
+		['after a typed mark of the box (E003)', ['Lena', 'E003', '0301'], ['Lena', '⟨U+E003⟩', '⟨U+0301⟩']],
+	])('shows a mark with nothing to draw on %s by its code point, in a name with a visible character', async (_where, parts, shown) => {
+		watchUrl = 'https://shop.example/preise';
+		const mark = (part: string): string => (/^[0-9A-F]{4}$/.test(part) ? String.fromCodePoint(parseInt(part, 16)) : part);
+		asks = parts.map(mark).join('');
+		await open();
+		expect(target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent).toBe(shown.join(''));
+	});
+
+	it('keeps up to four marks on one character as written and shows each one past them by its code point', async () => {
+		watchUrl = 'https://shop.example/preise';
+		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;
+		const acute = String.fromCodePoint(0x301);
+		asks = `Nguye${String.fromCodePoint(0x302)}${String.fromCodePoint(0x303)}n a${acute.repeat(4)}`;
+		await open();
+		expect(boxOf()).toBe(asks);
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = `Lena a${acute.repeat(6)}b`;
+		await open();
+		expect(boxOf()).toBe(`Lena a${acute.repeat(4)}⟨U+0301⟩⟨U+0301⟩b`);
+	});
+
+	it.each([['200D'], ['200E'], ['FE0F'], ['034F'], ['115F'], ['2800'], ['FFFE'], ['000D'], ['001B'], ['0085'], ['D800'], ['DC00']])('marks U+%s in the name, a character that draws nothing or turns how it reads', async (hex) => {
+		watchUrl = 'https://shop.example/preise';
+		asks = `lena${String.fromCodePoint(parseInt(hex, 16))}@kanzlei.example`;
+		await open();
+		expect(target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent).toBe(`lena⟨U+${hex}⟩@kanzlei.example`);
+	});
+
+	it('shows two names that differ only by a joiner apart', async () => {
+		watchUrl = 'https://shop.example/preise';
+		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;
+		asks = 'anna@firma.example';
+		await open();
+		const plain = boxOf();
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = 'anna\u200D@firma.example';
+		await open();
+		expect(boxOf()).not.toBe(plain);
+	});
+
+	it('shows whitespace in the name as written: a run of spaces or a no-break space does not read as one space', async () => {
+		watchUrl = 'https://shop.example/preise';
+		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;
+		asks = 'Lena  Meier';
+		await open();
+		expect(boxOf()).toBe('Lena ⟨U+0020⟩Meier');
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = 'Lena\u00A0Meier';
+		await open();
+		expect(boxOf()).toBe('Lena⟨U+00A0⟩Meier');
+	});
+
 	it('says nothing for a plan that asks only the owner, and the preview stands', async () => {
 		watchUrl = 'https://shop.example/preise';
 		for (const value of [undefined, null]) {

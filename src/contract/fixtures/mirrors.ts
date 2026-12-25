@@ -21,6 +21,8 @@ import type {
   UsageStatusResponse,
   UsageStatusRequestHeaders,
   UsageSummaryResponse,
+  SetupPotFlushRequest,
+  SetupPotFlushResponse,
   HealthBody,
   MagicLinkVerifyRequest,
   MandateRenewRequest,
@@ -62,6 +64,17 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
       { run_id: 'TEST-RUN-0003', model: 'deep', cost_cents: 12 },
     ],
   } satisfies UsageFlushRequest,
+  // Calls lynox pays for, on the setup pot's own route; a helper of the first run in its group.
+  'setup-pot-flush-request.json': {
+    runs: [
+      { run_id: 'TEST-RUN-0001', model: 'fast', cost_cents: 7 },
+      { run_id: 'TEST-RUN-0002', model: 'fast', cost_cents: 4, run_group_id: 'TEST-RUN-0001' },
+    ],
+  } satisfies SetupPotFlushRequest,
+  'setup-pot-flush-response.json': {
+    accepted: 2,
+    setup_pot_remaining_cents: 7639,
+  } satisfies SetupPotFlushResponse,
   'usage-flush-response.json': {
     accepted: 2,
     balance_cents: 2985,
@@ -81,6 +94,7 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     spend_gate: 'balance',
     tier: 'managed',
     exact_held: false,
+    setup_pot_remaining_cents: 7650,
   } satisfies UsageStatusResponse,
   // A comp account: metered (the balance is a real, here negative, number) but
   // never refused for money — `spend_gate: 'none'` is what tells the engine
@@ -92,6 +106,7 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     spend_gate: 'none',
     tier: 'managed',
     exact_held: false,
+    setup_pot_remaining_cents: 7650,
   } satisfies UsageStatusResponse,
   'usage-status-response.hosted.json': {
     balance_cents: null,
@@ -112,6 +127,26 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
       start_iso: '2026-01-01T00:00:00.000Z',
       end_iso: '2026-02-01T00:00:00.000Z',
       source: 'stripe-billing',
+    },
+  } satisfies UsageSummaryResponse,
+  'usage-summary-response.managed.plan-switch.json': {
+    managed: true,
+    tier: 'managed_pro',
+    budget_cents: 3000,
+    topup_cents: 500,
+    available_cents: 7000,
+    used_cents: 1800,
+    balance_cents: 5200,
+    period: {
+      start_iso: '2026-01-01T00:00:00.000Z',
+      end_iso: '2026-02-01T00:00:00.000Z',
+      source: 'stripe-billing',
+    },
+    plan_switch_credit: {
+      credit_cents: 3500,
+      tier: 'managed_pro',
+      full_budget_cents: 10000,
+      full_from_iso: '2026-02-01T00:00:00.000Z',
     },
   } satisfies UsageSummaryResponse,
   'usage-summary-response.not-managed.json': {
@@ -184,5 +219,9 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     retryAfterMs: 2000,
     error: 'TEST-ERROR',
     code: 'turn_unknown',
+  } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-stopped.json': {
+    error: 'TEST-ERROR',
+    code: 'turn_stopped',
   } satisfies ChatRunConflictBody,
 };

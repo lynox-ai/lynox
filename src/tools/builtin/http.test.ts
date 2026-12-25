@@ -28,7 +28,7 @@ import dns from 'node:dns/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS } from './http.js';
+import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS, SHOPIFY_TRANSLATION_WRITE_REFUSAL, SHOPIFY_UNREADABLE_WRITE_REFUSAL } from './http.js';
 import { applyHttpRateLimits, createToolContext, applyNetworkPolicy } from '../../core/tool-context.js';
 import type { ToolCallCountProvider, ToolContext } from '../../core/tool-context.js';
 import type { LynoxUserConfig, SessionCounters } from '../../types/index.js';
@@ -39,8 +39,10 @@ import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import { currentCallSignal, runInCallSlot, type CallSlot } from '../../core/call-connection.js';
 import { CROSS_HOST_REFUSAL } from '../../core/read-hops.js';
+import { contractGrants } from '../permission-guard.js';
 import type { PinnedTransportInput } from '../../core/network-guard.js';
 import { approvalOrigin, writeApprovalKey } from '../../core/untrusted-epoch.js';
+import { approvedRunContract } from '../../../tests/helpers/contract-brands.js';
 
 /** The key a remembered approval of this write is stored under: what its question showed. */
 function writeKeyOf(method: string, url: string, body = '{}', headers: Array<[string, string]> = []): string {
@@ -48,7 +50,9 @@ function writeKeyOf(method: string, url: string, body = '{}', headers: Array<[st
   return writeApprovalKey(method, approvalOrigin(u), u, body, headers);
 }
 import { OUTBOUND_EFFECT_PATHS, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, sentBytes } from '../../core/outbound-write.js';
-import { WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+import { UNREAD_OVERRIDE_NOTE, UNRECORDED_ORIGIN_WITHHELD, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+/** What the question says when the body may name a method that cannot be read. */
+const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so the request counts as the strongest write.';
 import { collectWriteNotes } from './pipeline.js';
 import { DEFAULT_MAX_TOOL_RESULT_CHARS } from '../../types/index.js';
 import { flattenPrompt, offBoxPrompt } from '../../core/prompt-value.js';
@@ -124,14 +128,23 @@ const TEST_USER_CONFIG = {} as LynoxUserConfig;
 let testCtx: ToolContext;
 let testCounters: SessionCounters;
 
-function makeAgent(extras: { promptUser?: ReturnType<typeof vi.fn>; capabilityContract?: CapabilityContract; withheld?: 'untrusted'; principal?: RequestPrincipal; batch?: object } = {}): never {
-  const c = extras.capabilityContract;
+/**
+ * `contract` as an approved run holds it. A write is granted only on a contract a person accepted,
+ * so a test about another rule hands its contract over accepted: what refuses is then that rule.
+ */
+const accepted = (contract: CapabilityContract): CapabilityContract => approvedRunContract({ ...contract, origin: 'reviewed' });
+
+/** An agent governed by `capabilityContract`, accepted; `unaccepted` hands it over as it is written. */
+function makeAgent(extras: { promptUser?: ReturnType<typeof vi.fn>; capabilityContract?: CapabilityContract; unaccepted?: true; withheld?: 'untrusted'; unrecordedOrigin?: true; noteUnrecordedWithheld?: () => void; principal?: RequestPrincipal; batch?: object } = {}): never {
+  const given = extras.capabilityContract;
+  const c = given === undefined || extras.unaccepted === true ? given : accepted(given);
   return {
     promptUser: extras.promptUser,
     ...(extras.batch !== undefined ? { approvalBatch: () => extras.batch } : {}),
+    ...(extras.noteUnrecordedWithheld !== undefined ? { noteUnrecordedWithheld: extras.noteUnrecordedWithheld } : {}),
     governingContract: () => (c !== undefined && extras.withheld === undefined
       ? { contract: c, withheld: null }
-      : { contract: undefined, withheld: extras.withheld ?? 'none' }),
+      : extras.withheld === 'untrusted' ? { contract: undefined, withheld: 'untrusted', ...(extras.unrecordedOrigin === true ? { unrecordedOrigin: true } : {}) } : { contract: undefined, withheld: 'none' }),
     toolContext: testCtx,
     sessionCounters: testCounters,
     principal: extras.principal ?? OWNER_PRINCIPAL,
@@ -921,7 +934,22 @@ describe('httpRequestTool', () => {
         expect(fetchMock).toHaveBeenCalled();
       });
 
-      it('a contract that grants PATCH does not grant a POST that carries a PATCH override', async () => {
+      it('the same contract without a person\'s acceptance does not stand in for the consent, though it says reviewed', async () => {
+        mockDnsPublic();
+        const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
+        vi.stubGlobal('fetch', fetchMock);
+        const post = { url: 'https://example.com/v1/report', method: 'POST', body: '{}' };
+        const reviewed: CapabilityContract = { ...contract, origin: 'reviewed' };
+        for (const given of [contract, reviewed, { ...accepted(contract) }]) {
+          const res = await visible(post, makeAgent({ capabilityContract: given, unaccepted: true }));
+          expect(res).toContain('requires user consent but no interactive prompt is available');
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      // An override header is refused under every accepted contract, whatever methods it grants, so the
+      // override in these three rides in the body, where the methods are what decides.
+      it('a contract that grants PATCH does not grant a POST whose body carries a PATCH override', async () => {
         mockDnsPublic();
         const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
         vi.stubGlobal('fetch', fetchMock);
@@ -933,19 +961,19 @@ describe('httpRequestTool', () => {
         expect(plain).not.toContain('requires user consent');
         expect(fetchMock).toHaveBeenCalledTimes(1);
         const res = await visible(
-          { url: 'https://example.com/v1/report', method: 'POST', headers: { 'X-HTTP-Method-Override': 'PATCH' }, body: '{}' },
+          { url: 'https://example.com/v1/report', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'note=x&_method=PATCH' },
           makeAgent({ capabilityContract: patchOnly }),
         );
         expect(res).toContain('requires user consent');
         expect(fetchMock).toHaveBeenCalledTimes(1);
       });
 
-      it('a contract that grants POST and PATCH grants a POST that carries a PATCH override', async () => {
+      it('a contract that grants POST and PATCH grants a POST whose body carries a PATCH override', async () => {
         mockDnsPublic();
         const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
         vi.stubGlobal('fetch', fetchMock);
         const res = await handler(
-          { url: 'https://example.com/v1/report', method: 'POST', headers: { 'X-HTTP-Method-Override': 'PATCH' }, body: '{}' },
+          { url: 'https://example.com/v1/report', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'note=x&_method=PATCH' },
           makeAgent({ capabilityContract: { ...contract, httpMethods: ['POST', 'PATCH'] } }),
         );
         expect(res).not.toContain('requires user consent');
@@ -957,23 +985,44 @@ describe('httpRequestTool', () => {
         const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
         vi.stubGlobal('fetch', fetchMock);
         const res = await visible(
-          { url: 'https://example.com/v1/report?_method=PUT', method: 'POST', headers: { 'X-HTTP-Method-Override': 'PATCH' }, body: '{}' },
+          { url: 'https://example.com/v1/report', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'note=x&_method=PATCH' },
           makeAgent({ capabilityContract: { ...contract, httpMethods: ['POST', 'PUT'] } }),
         );
         expect(res).toContain('requires user consent');
         expect(fetchMock).not.toHaveBeenCalled();
       });
 
-      it('a GET that carries a POST override needs only the POST grant: what is sent reads', async () => {
+      it('a GET that carries a POST override header is not granted, though both methods are: no accepted contract takes that header', async () => {
         mockDnsPublic();
         const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
         vi.stubGlobal('fetch', fetchMock);
-        const res = await handler(
+        const res = await visible(
           { url: 'https://example.com/v1/report', method: 'GET', headers: { 'X-HTTP-Method-Override': 'POST' } },
-          makeAgent({ capabilityContract: contract }),
+          makeAgent({ capabilityContract: { ...contract, httpMethods: ['GET', 'POST'] } }),
         );
-        expect(res).not.toContain('requires user consent');
-        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(res).toContain('requires user consent');
+        expect(res).toContain('sets a header "X-HTTP-Method-Override"');
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      // The danger check asks the contract about the method as sent, so on a contract nobody
+      // accepted it lifts the GET itself (the first assertion). This gate asks about every write
+      // the request names, so the PATCH needs consent, and a run with no one to ask is refused:
+      // no reviewed rule applies to such a contract.
+      it('a contract nobody accepted grants the GET as sent but no write that rides on it, by header or by query', async () => {
+        mockDnsPublic();
+        const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
+        vi.stubGlobal('fetch', fetchMock);
+        const both: CapabilityContract = { ...contract, httpMethods: ['GET', 'PATCH'] };
+        for (const get of [
+          { url: 'https://example.com/v1/report', method: 'GET', headers: { 'X-HTTP-Method-Override': 'PATCH' } },
+          { url: 'https://example.com/v1/report?_method=PATCH', method: 'GET' },
+        ]) {
+          expect(contractGrants('http_request', get, both)).toBe(true);
+          const res = await visible(get, makeAgent({ capabilityContract: both, unaccepted: true }));
+          expect(res).toContain('requires user consent');
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
       });
 
       it('a POST outside the contract is still blocked headless (the grant is call-specific)', async () => {
@@ -1019,6 +1068,21 @@ describe('httpRequestTool', () => {
           makeAgent({ capabilityContract: contract, withheld: 'untrusted' }),
         );
         expect(res).toContain('read external content before this call');
+      });
+
+      it('says the origin is not recorded when only that withheld the grant, not that the run read', async () => {
+        mockDnsPublic();
+        const noted = vi.fn();
+        const res = await visible(
+          { url: 'https://example.com/v1/report', method: 'POST', body: '{}' },
+          makeAgent({ capabilityContract: contract, withheld: 'untrusted', unrecordedOrigin: true, noteUnrecordedWithheld: noted }),
+        );
+        expect(res).toContain(`Not granted for an unattended run: POST https://example.com/v1/report.${UNRECORDED_ORIGIN_WITHHELD}`);
+        expect(res).not.toContain('read external content before this call');
+        // The refusal records it on the run itself: the report reads that, never this text.
+        expect(noted).toHaveBeenCalledTimes(1);
+        await visible({ url: 'https://example.com/v1/report', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract, withheld: 'untrusted', noteUnrecordedWithheld: noted }));
+        expect(noted).toHaveBeenCalledTimes(1);
       });
 
       // PRD customer-granted-operator-access §3.13: a mandate answers its own session's
@@ -1711,26 +1775,23 @@ describe('httpRequestTool', () => {
           expect((fetchMock.mock.calls.at(-1)![1] as RequestInit).method).toBe('DELETE');
         });
 
-        // A 303 turns the hop into a GET, and its target raises it back to a DELETE: the account
-        // check reads the hop's own method, not the method the redirect left it with.
+        // A 303 turns the hop into a GET, and its target raises it back to a DELETE. An accepted
+        // contract covers no address with a query, so that hop is not followed, and the query rule
+        // refuses it before anything asks about a connected account; without the query the GET goes on.
         it.each([
-          ['example-shop', 1],
-          [undefined, 2],
-        ] as const)('a contract hop that its target raises to a DELETE follows onto the account only without a preset (preset %s: %i requests)', async (presetId, calls) => {
+          [undefined, '?_method=DELETE', 1],
+          [undefined, '', 2],
+        ] as const)('a contract hop that its target raises to a DELETE is not followed (preset %s, query "%s": %i requests)', async (presetId, query, calls) => {
           await withProfile(presetId);
           mockDnsPublic();
           const fetchMock = vi.fn()
-            .mockResolvedValueOnce(createMockResponse({ status: 303, headers: { location: 'https://example.com/v1/report?_method=DELETE' } }))
+            .mockResolvedValueOnce(createMockResponse({ status: 303, headers: { location: `https://example.com/v1/report${query}` } }))
             .mockResolvedValue(createMockResponse({ status: 204, body: '' }));
           vi.stubGlobal('fetch', fetchMock);
-          const both: CapabilityContract = { ...withDelete, hostPatterns: ['other.example', 'example.com'] };
+          const both: CapabilityContract = { ...withDelete, httpMethods: ['GET', 'DELETE'], hostPatterns: ['other.example', 'example.com'] };
           await handler({ url: 'https://other.example/v1/report', method: 'DELETE' }, makeAgent({ capabilityContract: both })).catch(() => undefined);
           expect(fetchMock).toHaveBeenCalledTimes(calls);
-          // The hop that is followed is the one the target raises: a GET that names the DELETE.
-          if (calls === 2) {
-            expect(String(fetchMock.mock.calls[1]![0])).toContain('_method=DELETE');
-            expect((fetchMock.mock.calls[1]![1] as RequestInit).method).toBe('GET');
-          }
+          if (calls === 2) expect((fetchMock.mock.calls[1]![1] as RequestInit).method).toBe('GET');
         });
 
         it('control: the same contract grants the DELETE on an account without a preset', async () => {
@@ -2606,6 +2667,17 @@ describe('httpRequestTool', () => {
       // Next should be blocked (counter is at 100, >= MAX)
       const result = await visible({ url: 'http://example.com' }, makeAgent());
       expect(result).toBe(U010_REQUEST_LIMIT);
+    });
+
+    it('at the limit, a turn whose model may not plan a bulk run is not told to plan one', async () => {
+      mockDnsPublic();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ body: 'ok' })));
+      testCounters.httpRequests = MAX_REQUESTS_PER_SESSION;
+      const agent = Object.assign(makeAgent() as object, { bulkPlanModelLocked: true }) as never;
+      const result = await visible({ url: 'http://example.com' }, agent);
+      expect(result).not.toBe(U010_REQUEST_LIMIT);
+      expect(result).not.toContain('plan a bulk run');
+      expect(result).toContain('they can start a new chat for the rest of the work.');
     });
 
     it('two calls of one turn at 99 send one request between them; the other gets the limit text', async () => {
@@ -4020,6 +4092,17 @@ describe('httpRequestTool', () => {
         expect(message).not.toContain('being sent');
       }, 5000);
 
+      // A body whose method cannot be read is gated as the strongest write; the second sending
+      // is named by the write the request names, never as a delete it does not name.
+      it('a timeout on a multipart write names both sendings as the POST they are', async () => {
+        mockDnsPublic();
+        vi.stubGlobal('fetch', chain(abortableHang()));
+        const multipart = '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--b--';
+        const message = await handler({ url: 'https://hung.example.com/x', method: 'POST', headers: { 'Content-Type': 'multipart/form-data; boundary=b' }, body: multipart, timeout_ms: 100 }, agentWithPromptFn()).then(() => '', (e: unknown) => (e as Error).message);
+        expect(message).toContain(`The POST may still have reached the server and taken effect${SECOND}`);
+        expect(message).not.toMatch(/DELETE/);
+      }, 5000);
+
       it('a timeout names the second sending', async () => {
         mockDnsPublic();
         vi.stubGlobal('fetch', chain(abortableHang()));
@@ -4178,10 +4261,10 @@ describe('httpRequestTool', () => {
     it('takes the answer\'s own figure, read before a response_shape that drops it', async () => {
       process.env.LYNOX_FEATURE_API_COST_DISPLAY = '1';
       const store = await costStore({ model: 'per_call', rate_usd: 0.001, response_field: 'cost' }, { kind: 'reduce', include: ['tasks'] });
-      const { slot, events, result } = await call(store, { cost: 0.09, tasks: [{ keyword: 'aquarium' }] });
+      const { slot, events, result } = await call(store, { cost: 0.09, tasks: [{ keyword: 'tischlampe' }] });
       expect(slot.apiCost).toEqual({ usd: 0.09, source: 'response' });
       // The model's copy no longer holds the field the figure came from.
-      expect(result).toContain('aquarium');
+      expect(result).toContain('tischlampe');
       expect(result).not.toContain('0.09');
       const event = events.find(e => e['type'] === 'api_cost');
       expect(event?.['costUsd']).toBe(0.09);
@@ -5915,7 +5998,7 @@ describe('httpRequestTool', () => {
         secretStore: { resolve: (k: string) => (k === 'BEXIO_API_TOKEN' ? 'PUT' : null) },
         sessionCounters: testCounters,
         principal: OWNER_PRINCIPAL,
-        governingContract: () => ({ contract, withheld: null }),
+        governingContract: () => ({ contract: accepted(contract), withheld: null }),
       } as never;
       const out = await visible({ url: 'https://api.crm.example/3.0/items', method: 'POST', body: '{}' }, agent);
       expect(fetchMock).not.toHaveBeenCalled();
@@ -7978,7 +8061,7 @@ describe('the connection a call went through is stamped by the resolver, not the
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ body: 'ok' })));
       const before = (await stampOf({ url: 'https://api.shop.example/v1/orders' }))?.grantId;
       expect(before).toEqual(expect.any(String));
-      expect(store.remove('shop')).toBeTruthy();
+      expect(store.remove('shop', undefined, { record: 'closing' })).toBeTruthy();
       store.save(profile('shop'));
       const after = (await stampOf({ url: 'https://api.shop.example/v1/orders' }))?.grantId;
       expect(after).toEqual(expect.any(String));
@@ -8056,7 +8139,7 @@ describe('write approvals for the write the question showed (270)', () => {
     it('a contract with POST on the path sends a read unattended and no mutation', async () => {
       const fetchMock = vi.fn().mockImplementation(async () => ok());
       vi.stubGlobal('fetch', fetchMock);
-      const contract = { version: 1, grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: ['api.board.example'], pathPatterns: ['/v2'], paramConstraints: {} };
+      const contract = accepted({ version: 1, grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: ['api.board.example'], pathPatterns: ['/v2'], paramConstraints: {} });
       const agent = { governingContract: () => ({ contract, withheld: 'none' }), toolContext: testCtx, sessionCounters: testCounters, principal: OWNER_PRINCIPAL, approvalBatch: () => ({}) } as never;
       expect(await visible({ url: V2, method: 'POST', headers: JSON_CT, body: READ }, agent)).not.toContain('Blocked');
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -8222,7 +8305,7 @@ describe('write approvals for the write the question showed (270)', () => {
     const twin = (): CallSlot => ({ abort: new AbortController(), twins: 2 });
     const agent = makeAgent({ capabilityContract: contract, batch });
     expect(await runInCallSlot(twin(), () => handler({ url: 'https://h.example/v1/a', method: 'POST', body: '{"n":1}' }, agent))).not.toContain('requires user consent');
-    expect(await handler({ url: 'https://h.example/v1/b', method: 'POST', headers: { 'Stripe-Account': 'acct_x' }, body: '{"n":2}' }, agent)).not.toContain('requires user consent');
+    expect(await handler({ url: 'https://h.example/v1/b', method: 'POST', headers: { 'Idempotency-Key': 'k-1' }, body: '{"n":2}' }, agent)).not.toContain('requires user consent');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     // Nothing was left to send for them: the same write without the contract, in the same batch, asks.
     const promptUser = vi.fn().mockResolvedValue('allow');
@@ -8519,11 +8602,12 @@ describe('write approvals for the write the question showed (270)', () => {
     expect([...notes][0]).toMatch(/^Write possibly landed: POST https:\/\/h\.example\/items was sent/);
   });
 
-  // The GET on the other origin keeps an override that rides along: it is a write there, and "the
-  // write was not sent there" would be false. And a write sent again on its own origin first: the
-  // redirect off the origin is the second address's answer.
-  it('(3ac) the note names a write the GET carried, and a second sending before the change of origin', async () => {
-    // Asked interactively, such a hop needs its own approval; a contract that grants it follows it.
+  // An override that rides along in the target would make the GET on the other origin a write there:
+  // an accepted contract covers no address with a query, so it is not followed, on the first hop or a
+  // later one. And a write sent again on its own origin first: the redirect off the origin is the
+  // second address's answer.
+  it('(3ac) a contract hop whose target carries a write is not followed, and the note names a second sending before the change of origin', async () => {
+    // The contract lists every method the targets name, so the address is what refuses.
     const contract: CapabilityContract = {
       version: 1, grantedTools: ['http_request'], httpMethods: ['GET', 'POST', 'PATCH', 'DELETE'],
       hostPatterns: ['h.example', 'other.example'], pathPatterns: ['/items', '/done', '/next'], paramConstraints: {},
@@ -8533,18 +8617,19 @@ describe('write approvals for the write the question showed (270)', () => {
       .mockImplementation(async () => ok());
     vi.stubGlobal('fetch', carriedFetch);
     const carried = await visible({ url: 'https://h.example/items', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract }));
-    expect(carriedFetch).toHaveBeenCalledTimes(2);
-    expect(carried).toMatch(/^Write possibly landed: POST https:\/\/h\.example\/items was sent and answered with a redirect to https:\/\/other\.example\/done, another origin, where it was followed as a GET without the body: that GET carried PATCH as a method override, which a server there may have acted on as a write/);
-    expect(carried).not.toContain('not sent there');
-    // On a later hop of the other origin: told after the change of origin, where it went.
+    expect(carriedFetch).toHaveBeenCalledTimes(1);
+    expect(carried).toMatch(/^Write possibly landed: POST https:\/\/h\.example\/items was sent and answered with a redirect to https:\/\/other\.example\/done/);
+    expect(carried).toContain("this run's grant does not cover");
+    // On a later hop of the other origin, after the change of origin itself was followed.
     const laterFetch = vi.fn()
       .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://other.example/done' } }))
       .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://other.example/next?_method=DELETE' } }))
       .mockImplementation(async () => ok());
     vi.stubGlobal('fetch', laterFetch);
     const later = await visible({ url: 'https://h.example/items', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract }));
-    expect(laterFetch).toHaveBeenCalledTimes(3);
-    expect(later).toMatch(/^Write possibly landed: POST https:\/\/h\.example\/items was sent and answered with a redirect to https:\/\/other\.example\/done, another origin, where it was followed as a GET without the body: a redirect after it carried, to https:\/\/other\.example\/next, DELETE as a method override, which a server there may have acted on as a write, and the response below answers the last GET, not the first write\./);
+    expect(laterFetch).toHaveBeenCalledTimes(2);
+    expect(later).toMatch(/^Write possibly landed: POST https:\/\/h\.example\/items was sent/);
+    expect(later).toContain("this run's grant does not cover");
     const twice = vi.fn()
       .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://h.example/items/' } }))
       .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://other.example/done' } }))
@@ -9151,11 +9236,51 @@ describe('write approvals for the write the question showed (270)', () => {
     expect(out).toContain('HTTP 200');
   });
 
-  it('a POST whose JSON body cannot be parsed and mentions `_method` is asked as a DELETE', async () => {
+  it('a POST whose JSON body cannot be parsed and mentions `_method` is asked every time, saying its method was not read', async () => {
     const { agent, prompt } = agent270();
     await visible({ url: 'https://h.example/a', method: 'POST', body: '{"_method":"DELETE",', headers: { 'Content-Type': 'application/json' } }, agent);
     expect(prompt).toHaveBeenCalledTimes(1);
-    expect(question(prompt, 0)).toContain('DELETE to h.example');
+    expect(question(prompt, 0)).toContain('POST to h.example');
+    expect(question(prompt, 0)).toContain(UNREAD_NOTE_SAID);
+    expect(question(prompt, 0)).not.toContain('DELETE to h.example');
+  });
+
+  // Every body under a multipart type counts as one a server may read a method override from: the
+  // question and the refusal say the method was not read and never name a delete the request does
+  // not name. CONTROL: the same text as a form is asked as the POST it is.
+  it('a multipart POST is asked every time as the strongest write, and the question says its method was not read', async () => {
+    const multipart = '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhello\r\n--b--';
+    const { agent, prompt } = agent270();
+    await visible({ url: 'https://h.example/a', method: 'POST', body: multipart, headers: { 'Content-Type': 'multipart/form-data; boundary=b' } }, agent);
+    await visible({ url: 'https://h.example/a', method: 'POST', body: multipart, headers: { 'Content-Type': 'multipart/form-data; boundary=b' } }, agent);
+    // Asked again: the Allow is not remembered, as the question says.
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(question(prompt, 0)).toContain('POST to h.example');
+    expect(question(prompt, 0)).toContain(`${UNREAD_NOTE_SAID} It is asked every time.`);
+    expect(question(prompt, 0)).not.toMatch(/DELETE/);
+    const control = agent270();
+    await visible({ url: 'https://h.example/a', method: 'POST', body: 'note=hello', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, control.agent);
+    await visible({ url: 'https://h.example/a', method: 'POST', body: 'note=hello', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, control.agent);
+    expect(control.prompt).toHaveBeenCalledTimes(1);
+    expect(question(control.prompt, 0)).not.toContain(UNREAD_NOTE_SAID);
+  });
+
+  it('a multipart POST under a contract that grants POST is refused, naming the unread method and no delete', async () => {
+    const contract: CapabilityContract = {
+      version: 7, grantedTools: ['http_request'], httpMethods: ['POST'],
+      hostPatterns: ['h.example'], pathPatterns: ['/v1/*'], paramConstraints: {},
+    };
+    const fetchMock = vi.fn().mockImplementation(async () => ok());
+    vi.stubGlobal('fetch', fetchMock);
+    const multipart = '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhello\r\n--b--';
+    const refused = await visible({ url: 'https://h.example/v1/a', method: 'POST', body: multipart, headers: { 'Content-Type': 'multipart/form-data; boundary=b' } }, makeAgent({ capabilityContract: contract }));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(refused).toContain('Not granted for an unattended run');
+    expect(refused).toContain(`POST${UNREAD_OVERRIDE_NOTE}`);
+    expect(refused).not.toMatch(/DELETE/);
+    // CONTROL: the same text as a form is the POST the contract grants, and goes out.
+    await visible({ url: 'https://h.example/v1/a', method: 'POST', body: 'note=hello', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, makeAgent({ capabilityContract: contract }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   // The tool repairs a JSON body with a stray close tag before sending it. Unrepaired, the body
@@ -9177,13 +9302,16 @@ describe('write approvals for the write the question showed (270)', () => {
     expect(String(lastPinnedInputs[0]?.body)).toBe('{"_method":"DELETE"}');
   });
 
-  it('(390) a body that names PUT once repaired is still asked as the DELETE its unreadable form reads as', async () => {
+  it('(390) a body that names PUT once repaired is still asked every time, as the strongest write its unreadable form counts as', async () => {
     const { agent, prompt } = agent270();
     await visible({ url: 'https://h.example/a', method: 'POST', body: '{"_method":"PUT"}</parameter>', headers: { 'Content-Type': 'application/json' } }, agent);
     expect(prompt).toHaveBeenCalledTimes(1);
-    expect(question(prompt, 0)).toContain('DELETE to h.example');
-    // The repaired body is what goes out, and the PUT it names is shown with the question.
-    expect(question(prompt, 0)).toContain('also names DELETE, PUT');
+    // The repaired body is what goes out, and the PUT it names is shown with the question; the
+    // unrepaired form is not read, and the question says so rather than naming a DELETE.
+    expect(question(prompt, 0)).toContain('PUT to h.example');
+    expect(question(prompt, 0)).toContain('also names PUT');
+    expect(question(prompt, 0)).toContain(UNREAD_NOTE_SAID);
+    expect(question(prompt, 0)).not.toMatch(/DELETE/);
   });
 
   it('(390) a body whose repaired form names an override that is not a method is refused, not asked', async () => {
@@ -9296,7 +9424,9 @@ describe('write approvals for the write the question showed (270)', () => {
     expect(plain).toContain('HTTP 200');
   });
 
-  it('(F2) a contract hop is checked with the method its target raises it to', async () => {
+  // An override in the target is refused twice over under an accepted contract: for its method and
+  // for the query that carries it. The same hop without it is followed.
+  it('(F2) a contract hop whose target raises it to a method the contract lacks is not followed', async () => {
     const contract: CapabilityContract = {
       version: 7, grantedTools: ['http_request'], httpMethods: ['POST'],
       hostPatterns: ['h.example'], pathPatterns: ['/v1/*'], paramConstraints: {},
@@ -9308,6 +9438,13 @@ describe('write approvals for the write the question showed (270)', () => {
     const out = await visible({ url: 'https://h.example/v1/a', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract }));
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(out).toContain("this run's grant does not cover");
+
+    const plain = vi.fn()
+      .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://h.example/v1/b' } }))
+      .mockImplementation(async () => ok());
+    vi.stubGlobal('fetch', plain);
+    expect(await visible({ url: 'https://h.example/v1/a', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract }))).toContain('HTTP 200');
+    expect(plain).toHaveBeenCalledTimes(2);
   });
 
   // A hop gated as the method that was asked can still name a write the question did not:
@@ -9365,7 +9502,9 @@ describe('write approvals for the write the question showed (270)', () => {
     expect(refused).toContain("this run's grant does not cover");
   });
 
-  it('(325) a contract hop must have every write it names granted, not only the gated one', async () => {
+  // The override the body carries rides along to the hop and is granted there; one the target adds
+  // is not, whichever of the two is read last.
+  it('(325) a contract hop keeps the write its body names and takes none from its target', async () => {
     const contract: CapabilityContract = {
       version: 7, grantedTools: ['http_request'], httpMethods: ['POST', 'PATCH'],
       hostPatterns: ['h.example'], pathPatterns: ['/v1/*'], paramConstraints: {},
@@ -9373,14 +9512,14 @@ describe('write approvals for the write the question showed (270)', () => {
     const hop = (location: string) => vi.fn()
       .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location } }))
       .mockImplementation(async () => ok());
-    const request = { url: 'https://h.example/v1/a', method: 'POST', body: '{}', headers: { 'X-HTTP-Method-Override': 'PATCH' } };
+    const request = { url: 'https://h.example/v1/a', method: 'POST', body: 'note=x&_method=PATCH', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } };
     const widened = hop('https://h.example/v1/b?_method=PUT&_method=PATCH');
     vi.stubGlobal('fetch', widened);
     const out = await visible(request, makeAgent({ capabilityContract: contract }));
     expect(widened).toHaveBeenCalledTimes(1);
     expect(out).toContain("this run's grant does not cover");
 
-    const same = hop('https://h.example/v1/b?_method=PATCH');
+    const same = hop('https://h.example/v1/b');
     vi.stubGlobal('fetch', same);
     const kept = await visible(request, makeAgent({ capabilityContract: contract }));
     expect(same).toHaveBeenCalledTimes(2);
@@ -10124,6 +10263,99 @@ describe('write approvals for the write the question showed (270)', () => {
     const JSON_CT = { 'Content-Type': 'application/json' };
     const doc = (query: string, extra: Record<string, unknown> = {}): string => JSON.stringify({ query, ...extra });
 
+    describe('a Shopify translation write is never sent from here', () => {
+      const STORE_GQL = 'https://acme.myshopify.com/admin/api/2026-10/graphql.json';
+      const REGISTER = 'translationsRegister(resourceId: "gid://shopify/Product/1", translations: [{ locale: "fr", key: "title", value: "Titre", translatableContentDigest: "d" }]) { userErrors { message } }';
+
+      const RUN = (mutation: string): string => `mutation { bulkOperationRunMutation(mutation: "${mutation}", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`;
+      // Each decoding turns one link into a backslash that starts the next escape: more links than
+      // the layers the check decodes (16) leave an escape standing.
+      const UNSETTLED = '\\u005C' + 'u005C'.repeat(30) + 'u0041';
+
+      it.each([
+        ['an alias in front of the field', doc(`mutation { a: ${REGISTER} }`)],
+        ['the remove field', doc('mutation { translationsRemove(resourceId: "gid://shopify/Product/1", translationKeys: ["title"], locales: ["fr"]) { userErrors { message } } }')],
+        ['the market localization register field', doc('mutation { marketLocalizationsRegister(resourceId: "x", marketLocalizations: []) { userErrors { message } } }')],
+        ['the market localization remove field', doc('mutation { marketLocalizationsRemove(resourceId: "x", marketLocalizationKeys: ["title"], marketIds: ["m"]) { userErrors { message } } }')],
+        ['a fragment on the mutation type', doc(`mutation M { ...F } fragment F on Mutation { ${REGISTER} }`)],
+        ['a second operation picked by operationName', doc(`query A { shop { name } } mutation B { ${REGISTER} }`, { operationName: 'B' })],
+        ['the field name written with a JSON escape', `{"query":"mutation { \\u0074ranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }"}`],
+        ['the field name in other letter case', doc('mutation { TranslationsRemove(resourceId: "x") { userErrors { message } } }')],
+        ['a mutation passed on in the variables', doc('mutation Run($m: String!) { bulkOperationRunMutation(mutation: $m, stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }', { variables: { m: `mutation call { ${REGISTER} }` } })],
+        ['a mutation passed on with a GraphQL escape in its string', doc(RUN('mutation { \\u0074ranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
+        ['a mutation passed on with a braced escape in its string', doc(RUN('mutation { \\u{0074}ranslationsRemove(resourceId: \\"x\\") { userErrors { message } } }'))],
+        ['a mutation passed on with a line break escaped right before the field', doc(RUN('mutation {\\ntranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
+        // As sent: an escaped backslash, then `\u0075`. JSON makes that `\u0074`, the literal makes it a `t`.
+        ['an escaped backslash before an escape that writes the u of the next one', String.raw`{"query":"mutation { bulkOperationRunMutation(mutation: \"mutation { transla\\\u00750074ionsRegister(resourceId: \\\"x\\\") { userErrors { message } } }\", stagedUploadPath: \"tmp/1/x.jsonl\") { bulkOperation { id } } }"}`],
+        // Read as a substring, not as a whole name: a name glued to a letter, a digit or an underscore is refused too.
+        ['the field name glued to an underscore', doc('mutation { x_translationsRegister(resourceId: "x") { userErrors { message } } }')],
+        ['the field name glued to a digit', doc('mutation { a: 9translationsRemove(resourceId: "x") { userErrors { message } } }')],
+        // The store may read a backslash before a letter that starts no escape by dropping it.
+        ['a mutation passed on with a backslash a lenient decoder drops inside the field name', doc(RUN('mutation { tran\\slationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
+        // A found word wins over a block string this check cannot read: the refusal names it.
+        ['a mutation passed on in a block string with an escape in the field name', doc(String.raw`mutation { bulkOperationRunMutation(mutation: """mutation { a: \u0074ranslationsRegister(resourceId: "x") { userErrors { message } } }""", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`)],
+      ] as const)('refuses %s before the question, and nothing is sent', async (_k, body) => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
+        expect(out).toBe(`Blocked: POST to acme.myshopify.com ${SHOPIFY_TRANSLATION_WRITE_REFUSAL}`);
+        expect(prompt).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['escapes that do not settle', doc(`{ shop { name(note: "${UNSETTLED}") } }`)],
+        ['a mutation passed on in a block string with a backslash in it', doc(String.raw`mutation { bulkOperationRunMutation(mutation: """mutation call($p: ProductUpdateInput!) { productUpdate(product: $p) { userErrors { message } } } # x\y""", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`)],
+      ] as const)('refuses %s as unreadable before the question, and nothing is sent', async (_k, body) => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
+        expect(out).toBe(`Blocked: POST to acme.myshopify.com ${SHOPIFY_UNREADABLE_WRITE_REFUSAL}`);
+        expect(prompt).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('words the refusal as reviewed: no field name, no other way, stop and tell the user (U-709)', () => {
+        expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL).toBe('may write or remove a translation in the store, in its document, its variables or a mutation it passes on. lynox does not send such a request, with or without a yes, so nothing was sent. Stop here and do not try another way to write translations. Tell the user that lynox cannot write translations to their store.');
+        for (const name of ['translationsRegister', 'translationsRemove', 'marketLocalizationsRegister', 'marketLocalizationsRemove']) {
+          expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL.toLowerCase()).not.toContain(name.toLowerCase());
+        }
+        expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL).not.toContain(';');
+        expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL.toLowerCase()).not.toContain('this way');
+      });
+
+      it('CONTROL: a product mutation to the store is not refused for a translation', async () => {
+        const { agent } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "T" }) { userErrors { message } } }') }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(out).not.toContain(SHOPIFY_UNREADABLE_WRITE_REFUSAL);
+      });
+
+      it('CONTROL: a product mutation to the store with an ordinary escape in its text is not refused for a translation', async () => {
+        const { agent } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "Caf\\u00e9" }) { userErrors { message } } }') }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(out).not.toContain(SHOPIFY_UNREADABLE_WRITE_REFUSAL);
+      });
+
+      it('CONTROL: a product mutation to the store with a backslash path and a long backslash run in its variables is not refused for a translation', async () => {
+        const { agent } = agent270();
+        const body = doc('mutation($t: String!) { productUpdate(product: { id: "gid://shopify/Product/1", descriptionHtml: $t }) { userErrors { message } } }', { variables: { t: `C:\\users\\x and ${'\\'.repeat(100_000)}` } });
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(out).not.toContain(SHOPIFY_UNREADABLE_WRITE_REFUSAL);
+      });
+
+      it('CONTROL: the same document to a host that is not a Shopify store is asked, not refused', async () => {
+        const { agent, prompt } = agent270();
+        const out = await visible({ url: GQL, method: 'POST', headers: JSON_CT, body: doc(`mutation { ${REGISTER} }`) }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(prompt).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('an approved read does not cover a mutation on the same host; the mutation is asked', async () => {
       const { agent, prompt } = agent270();
       await visible({ url: GQL, method: 'POST', headers: JSON_CT, body: doc('{ viewer { login } }') }, agent);
@@ -10641,9 +10873,81 @@ describe('write approvals for the write the question showed (270)', () => {
     const grantFor = (method: string, path: string) => ({
       version: 1, grantedTools: ['http_request'], httpMethods: [method], hostPatterns: ['shop.example'], pathPatterns: [path], paramConstraints: {},
     });
-    const unattended = (contract: object) =>
-      ({ governingContract: () => ({ contract, withheld: 'none' }), toolContext: testCtx, sessionCounters: testCounters, principal: OWNER_PRINCIPAL, approvalBatch: () => ({}) }) as never;
+    const unattended = (contract: CapabilityContract) =>
+      ({ governingContract: () => ({ contract: accepted(contract), withheld: 'none' }), toolContext: testCtx, sessionCounters: testCounters, principal: OWNER_PRINCIPAL, approvalBatch: () => ({}) }) as never;
     const REFUSED = 'requires user consent but no interactive prompt is available';
+    const STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
+    const STATUS_SAYS = 'WooCommerce emails the customer and the shop when an order changes status';
+    const PAID_SAYS = 'WooCommerce completes the payment, reduces stock and emails the customer';
+    const ROUTE_SAYS = 'WordPress may route this request to another resource than its address names';
+
+    // A reason never points away from where the write lands: a request that may reach another
+    // route than its path names is told that, never the reason of the path's own entry.
+    it('asks for a write that names a second route by the route reason, never by its path\'s', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const { agent, prompt } = agent270({ answer: 'deny' });
+      const refused = await visible({ url: `${SHOP}/orders/1?rest_route=/wp/v2/users/1`, method: 'POST', headers: JSON_CT, body: '{"status":"pending","roles":["administrator"]}' }, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${ROUTE_SAYS}. It is asked every time.`);
+      expect(question(prompt, 0)).not.toContain(STATUS_SAYS);
+      expect(refused).toContain(`Why it is held: ${ROUTE_SAYS}.`);
+      expect(refused).not.toContain(STATUS_SAYS);
+    });
+
+    it('names every entry a write meets, an entry two of its fields meet once, and above three the general note', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const { agent, prompt } = agent270();
+      await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed","set_paid":true}' }, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${STATUS_SAYS}. Why: ${PAID_SAYS}. It is asked every time.`);
+      // Two stock fields of one entry: its reason once.
+      await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"stock_status":"instock","manage_stock":true}' }, agent);
+      expect(question(prompt, 1).split(STOCK_SAYS).length).toBe(2);
+      // Four reasons: the general note, no list.
+      await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed","set_paid":true,"customer_id":3,"meta_data":[{"key":"_order_key","value":"x"}]}' }, agent);
+      expect(question(prompt, 2)).toContain('This sends or issues something and is asked every time.');
+      expect(question(prompt, 2)).not.toContain(' Why: ');
+    });
+    const german = (agent: never): never => Object.assign(agent as object, { dialogLanguage: 'de' }) as never;
+
+    // The entry the write meets says why it is held: in the owner's question, in the instance's
+    // language, and to the model when the write is refused, unattended or by the owner.
+    it('asks for an order status change saying why, in English and in German', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const status = { url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' };
+      const { agent, prompt } = agent270();
+      await visible(status, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${STATUS_SAYS}. It is asked every time.`);
+      const { agent: de, prompt: gefragt } = agent270();
+      await visible(status, german(de));
+      expect(question(gefragt, 0)).toContain(' Grund: WooCommerce schickt dem Kunden und dem Shop eine E-Mail, wenn sich der Status einer Bestellung ändert. Darum fragt lynox jedes Mal.');
+      expect(question(gefragt, 0)).not.toContain(STATUS_SAYS);
+    });
+
+    it('tells the model why a held write was refused, unattended and when the owner declines', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const status = { url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' };
+      const refused = await visible(status, unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*')));
+      expect(refused).toContain(REFUSED);
+      expect(refused).toContain(`Why it is held: ${STATUS_SAYS}.`);
+      const { agent } = agent270({ answer: 'deny' });
+      const denied = await visible(status, agent);
+      expect(denied).toContain('denied by user.');
+      expect(denied).toContain(`Why it is held: ${STATUS_SAYS}.`);
+      expect(fetchMock).not.toHaveBeenCalled();
+      // CONTROL: an ordinary field the owner declines names no reason.
+      const plain = await visible({ ...status, body: '{"customer_note":"x"}' }, agent270({ answer: 'deny' }).agent);
+      expect(plain).toContain('denied by user.');
+      expect(plain).not.toContain('Why it is held');
+    });
+
+    it('names the payments settings by their own reason; CONTROL: another settings group keeps the settings reason', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const { agent, prompt } = agent270();
+      await visible({ url: 'https://shop.example/wp-json/wc-admin/settings/payments/providers/order', method: 'POST', headers: JSON_CT, body: '{"order_map":{}}' }, agent);
+      expect(question(prompt, 0)).toContain('WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account.');
+      await visible({ url: `${SHOP}/settings/email_new_order/recipient`, method: 'PUT', headers: JSON_CT, body: '{"value":"x@example.org"}' }, agent);
+      expect(question(prompt, 1)).toContain('WooCommerce\'s settings decide, among other things, where the shop sends its order mail');
+    });
 
     it('a grant sends no order status change; CONTROL: it sends an ordinary field of the same order', async () => {
       const fetchMock = vi.fn().mockImplementation(async () => ok());
@@ -10746,13 +11050,26 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(followed).toHaveBeenCalledTimes(2);
     });
 
+    // A multipart body on a host whose fields set something off is held for both reasons: the
+    // question says the method cannot be read and what the field it sets sets off, and names no delete.
+    it('a multipart write to an effect host says its method cannot be read, and what it sets off', async () => {
+      const { agent, prompt } = agent270();
+      const multipart = '--b\r\nContent-Disposition: form-data; name="stock_status"\r\n\r\ninstock\r\n--b--';
+      await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'multipart/form-data; boundary=b' }, body: multipart }, agent);
+      expect(prompt).toHaveBeenCalledTimes(1);
+      expect(question(prompt, 0)).toContain(`${UNREAD_NOTE_SAID} Why: ${STOCK_SAYS}. It is asked every time.`);
+      expect(question(prompt, 0)).toContain('PUT to');
+      expect(question(prompt, 0)).not.toMatch(/DELETE/);
+    });
+
     it('an Allow for a stock change is not remembered and says why; CONTROL: an Allow for an ordinary field is', async () => {
       const { agent, prompt } = agent270();
       const stock = { url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"stock_status":"instock"}' };
       await visible(stock, agent);
       await visible(stock, agent);
       expect(prompt).toHaveBeenCalledTimes(2);
-      expect(question(prompt, 0)).toContain('This sends or issues something and is asked every time.');
+      expect(question(prompt, 0)).toContain(` Why: ${STOCK_SAYS}. It is asked every time.`);
+      expect(question(prompt, 0)).not.toContain('This sends or issues something');
       const { agent: other, prompt: asked } = agent270();
       const name = { url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' };
       await visible(name, other);
@@ -11423,7 +11740,7 @@ describe('a JSON response near and past the read ceiling', () => {
   async function fetchJson(body: string, userConfig?: Record<string, unknown>): Promise<string> {
     mockDnsPublic();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ headers: { 'content-type': 'application/json' }, body })));
-    return handler({ url: 'https://api.example.com/v3/keywords?seed=wasserfilter' }, agentWith(userConfig));
+    return handler({ url: 'https://api.example.com/v3/keywords?seed=glaskaraffe' }, agentWith(userConfig));
   }
 
   const READ_LIMIT_NOTE =
@@ -11453,7 +11770,7 @@ describe('a JSON response near and past the read ceiling', () => {
     expect(front).toBe(`${READ_LIMIT_NOTE}\n[note: this result is over ${DEFAULT_MAX_TOOL_RESULT_CHARS} characters, the most that reaches you; anything past that, notes after the data included, is cut. `
       + 'To get less, make the request return less (fewer items, a limit or page parameter), or use `spawn_agent` with role=\'collector\' to work it in an isolated context.]\n\n');
     expect(front).not.toContain('example.com');
-    expect(front).not.toContain('wasserfilter');
+    expect(front).not.toContain('glaskaraffe');
     expect(front).not.toContain(MARKER);
     expect(result.indexOf(MARKER)).toBeGreaterThan(wrapAt);
     // After the agent's cut the note is still there: the cut keeps the start.

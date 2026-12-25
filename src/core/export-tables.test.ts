@@ -93,10 +93,10 @@ describe('the export decides every store and every table', () => {
     const { dir, tables } = migratedStores();
     try {
       const store = new DataStore(join(dir, 'datastore.db'));
-      store.createCollection({ name: 'leads', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] });
+      store.createCollection({ name: 'leads', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
       store.close();
       const names = [...tables('datastore.db').keys()].sort();
-      expect(names).toEqual([DATASTORE_EXPORT.registry, `${DATASTORE_EXPORT.tablePrefix}leads`]);
+      expect(names).toEqual([...Object.keys(DATASTORE_EXPORT.name), DATASTORE_EXPORT.registry, `${DATASTORE_EXPORT.tablePrefix}leads`].sort());
       const db = new Database(join(dir, 'datastore.db'), { readonly: true });
       const registered = (db.prepare(`SELECT name FROM ${DATASTORE_EXPORT.registry}`).all() as Array<{ name: string }>).map(r => r.name);
       db.close();
@@ -191,7 +191,7 @@ describe('keyed digests never leave the instance', () => {
  */
 const ENC_WRITERS: Readonly<Record<string, readonly string[]>> = {
   'src/core/approval-store.ts': ['approval_entries.payload_json', 'approval_entries.result_json'],
-  'src/core/bulk-ledger.ts': ['bulk_runs.list_source', 'bulk_runs.judge_rule', 'bulk_runs.start_domains', 'bulk_targets.target_key', 'bulk_targets.before', 'bulk_targets.after_planned', 'bulk_targets.after_actual', 'bulk_targets.result', 'bulk_targets.context', 'bulk_targets.link_domain', 'bulk_targets.target_title', 'bulk_targets.refusal_detail', 'bulk_targets.source_numbers', 'bulk_targets.unsourced_ack'],
+  'src/core/bulk-ledger.ts': ['bulk_runs.list_source', 'bulk_runs.judge_rule', 'bulk_runs.start_domains', 'bulk_targets.target_key', 'bulk_targets.before', 'bulk_targets.after_planned', 'bulk_targets.after_actual', 'bulk_targets.result', 'bulk_targets.context', 'bulk_targets.link_domain', 'bulk_targets.target_title', 'bulk_targets.target_handle', 'bulk_targets.refusal_detail', 'bulk_targets.source_numbers', 'bulk_targets.unsourced_ack', 'bulk_targets.unwritten_fields'],
   'src/core/inbound-events.ts': ['inbound_events.values_json'],
   'src/core/knowledge-store.ts': ['knowledge_entries.text', 'entry_sources.text', 'memory_blocks.content'],
   'src/core/memory-graph-store.ts': ['memories.text'],

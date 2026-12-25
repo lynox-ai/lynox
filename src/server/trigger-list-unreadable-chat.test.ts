@@ -76,8 +76,8 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     threads.createThread('c-open', { title: 'c', created_by: 'owner' });
     // An open chat that is deleted once a plan was written in it.
     threads.createThread('c-gone', { title: 'd', created_by: 'owner' });
-    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' });
-    containment.contain({ kind: 'thread', id: 'c-ida-closed' }, { kind: 'api', connectionId: 'shop-x' });
+    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
+    containment.contain({ kind: 'thread', id: 'c-ida-closed' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
 
     // `chat`: the chat the workflow is written in, as the tools that save one from a chat pass it.
     const workflow = (id: string, template: boolean, chat?: string): void => {
@@ -191,6 +191,27 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     expect(row).toMatchObject({ schedule_cron: '0 9 * * 1', status: 'open' });
   };
 
+  it('the hosts of pages a run was refused go to who may read the plan', async () => {
+    const history = (api as unknown as Inner).engine.getRunHistory()!;
+    const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'] });
+    const end = (status: string, lastRunCause: string | null): void => {
+      for (const id of ['p-scheduled', 'p-scheduled-open']) history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'r', lastRunStatus: status, lastRunCause } as never);
+    };
+    end('failed', cause);
+    try {
+      const reason = { kind: 'read_refused', hosts: ['read.example.invalid'] };
+      const owner = await triggers(asOwner());
+      expect(owner.get('p-scheduled')!['blocked_reason']).toEqual(reason);
+      const mandate = await triggers(asMandate());
+      expect(mandate.get('p-scheduled-open')!['blocked_reason']).toEqual(reason);
+      const closed = mandate.get('p-scheduled')!;
+      hidden(closed);
+      expect(JSON.stringify(closed)).not.toContain('read.example');
+    } finally {
+      end('success', null);
+    }
+  });
+
   it('control: the owner reads every plan whole, by cookie and by bearer', async () => {
     for (const headers of [{ cookie: `lynox_session=${ownerCookie}` }, { authorization: `Bearer ${SECRET}` }]) {
       const rows = await triggers(headers);
@@ -231,8 +252,11 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     shown((await triggers(asMandate())).get('p-rewritten-own')!);
   });
 
-  it('gives a person with access a plan on a saved workflow whole, though it was written in another person\'s contained chat', async () => {
-    shown((await triggers(asMandate())).get('p-saved-wrote')!);
+  it('keeps from a person with access the words of a plan on a saved workflow that was written in another person\'s contained chat; the owner reads them', async () => {
+    const row = (await triggers(asMandate())).get('p-saved-wrote')!;
+    hidden(row);
+    expect(JSON.stringify(row)).not.toContain('Name of wf-saved-wrote');
+    shown((await triggers(asOwner())).get('p-saved-wrote')!);
   });
 
   it('keeps from a person with access the title and words of a plan that runs no workflow, created in another person\'s contained chat', async () => {
@@ -325,6 +349,55 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     shown((await triggers(asMandate())).get('p-reuse-2')!);
   });
 
+  it('links a workflow plan to its failed last run only where the reader may read that run and it is there', async () => {
+    const engine = (api as unknown as Inner).engine;
+    const raw = engine.getEngineDb()!.getDb();
+    const setRun = (id: string, runId: string | null, status: string | null): void => {
+      raw.prepare('UPDATE triggers SET last_run_id = ?, last_run_status = ? WHERE id = ?').run(runId, status, id);
+    };
+    // An open chat's run; a run from another person's contained chat under a plan the reader reads
+    // whole; a readable run under a plan whose words are kept from the reader; a run that is gone; a
+    // run that did not fail; and an agent's plan, which never names a workflow run, given one anyway.
+    const named: Array<[string, string, string]> = [
+      ['p-open', 'r-open', 'failed'], ['p-own', 'r-mixed-closed', 'failed'], ['p-mixed', 'r-open', 'failed'],
+      ['p-scheduled-open', 'r-gone', 'failed'], ['p-saved', 'r-saved', 'success'], ['a-open', 'r-open', 'failed'],
+    ];
+    for (const [id, runId, status] of named) setRun(id, runId, status);
+    try {
+      const owner = await triggers(asOwner());
+      expect(owner.get('p-open')!['last_run_link']).toBe('r-open');
+      expect(owner.get('p-own')!['last_run_link']).toBe('r-mixed-closed');
+      expect(owner.get('p-mixed')!['last_run_link']).toBe('r-open');
+      expect(owner.get('p-scheduled-open')).not.toHaveProperty('last_run_link');
+      expect(owner.get('p-saved')).not.toHaveProperty('last_run_link');
+      expect(owner.get('a-open')).not.toHaveProperty('last_run_link');
+
+      const mandate = await triggers(asMandate());
+      expect(mandate.get('p-open')!['last_run_link']).toBe('r-open');
+      shown(mandate.get('p-own')!);
+      expect(mandate.get('p-own')).not.toHaveProperty('last_run_link');
+      // The run itself is one the reader may open; the plan's words are not, the link goes with them.
+      hidden(mandate.get('p-mixed')!);
+      expect(mandate.get('p-mixed')).not.toHaveProperty('last_run_link');
+
+      // The stored id itself never leaves the engine; only the link does.
+      for (const rows of [owner, mandate]) for (const row of rows.values()) expect(row).not.toHaveProperty('last_run_id');
+
+      // A read of who may read the runs that fails gives a person with access no link at all.
+      const history = engine.getRunHistory()!;
+      const spy = vi.spyOn(history, 'getPipelineRunWorkflows').mockImplementation(() => { throw new Error('read failed'); });
+      try {
+        const failing = await triggers(asMandate());
+        expect(spy, 'positive control: the read was asked').toHaveBeenCalled();
+        for (const row of failing.values()) expect(row).not.toHaveProperty('last_run_link');
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      for (const [id] of named) setRun(id, null, null);
+    }
+  });
+
   describe('a plan whose workflow is deleted', () => {
     // Plans on a workflow carry its name as their title. Once the workflow is gone they name no
     // workflow any more, and keep the chats that wrote it and that it ran from as their own.
@@ -405,18 +478,24 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       hidden((await triggers(asMandate())).get('p-del-once')!);
     });
 
-    it('gives the plans of a deleted saved workflow none of its chats, and a plan of an open chat\'s workflow stays whole', async () => {
+    it('gives the plans of a deleted saved workflow the chats that wrote it and not those it ran from, and a plan of an open chat\'s workflow stays whole', async () => {
       const { history, recorded } = setUp();
       saveOn(history, 'wf-del-saved', true, 'c-owner-closed');
       planOn(history, 'p-del-saved', 'wf-del-saved');
+      saveOn(history, 'wf-del-saved-ran', true, 'c-open');
+      history.insertPipelineRun({ id: 'r-del-saved-ran', manifestName: 'wf-del-saved-ran', status: 'completed', manifestJson: '{}', workflowId: 'wf-del-saved-ran', originThreadId: 'c-owner-closed' });
+      planOn(history, 'p-del-saved-ran', 'wf-del-saved-ran');
       saveOn(history, 'wf-del-open', false, 'c-open');
       planOn(history, 'p-del-open', 'wf-del-open');
       expect(history.deletePlannedPipeline('wf-del-saved')).toBe(true);
+      expect(history.deletePlannedPipeline('wf-del-saved-ran')).toBe(true);
       expect(history.deletePlannedPipeline('wf-del-open')).toBe(true);
-      expect(recorded('p-del-saved')).toEqual([]);
+      expect(recorded('p-del-saved')).toEqual(['c-owner-closed']);
+      expect(recorded('p-del-saved-ran')).toEqual(['c-open']);
       expect(recorded('p-del-open')).toEqual(['c-open']);
       const rows = await triggers(asMandate());
-      readWhole(rows.get('p-del-saved')!, 'wf-del-saved');
+      hidden(rows.get('p-del-saved')!);
+      readWhole(rows.get('p-del-saved-ran')!, 'wf-del-saved-ran');
       readWhole(rows.get('p-del-open')!, 'wf-del-open');
     });
 
@@ -719,5 +798,8 @@ describe('withoutChatWords', () => {
     expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_allow_list' as const, host: 'watched.example.invalid' } })).not.toHaveProperty('blocked_reason');
     expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_deny_all' as const } }).blocked_reason).toEqual({ kind: 'watch_deny_all' });
     expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_https' as const } }).blocked_reason).toEqual({ kind: 'watch_https' });
+    expect(withoutChatWords({ ...row, blocked_reason: { kind: 'read_refused' as const, hosts: ['read.example.invalid'] } })).not.toHaveProperty('blocked_reason');
+    // A kind the list does not know leaves too: it may carry a value.
+    expect(withoutChatWords({ ...row, blocked_reason: { kind: 'later', host: 'later.example.invalid' } as never })).not.toHaveProperty('blocked_reason');
   });
 });

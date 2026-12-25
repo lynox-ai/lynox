@@ -139,6 +139,35 @@ describe('the engine\'s own confirmation', () => {
 			expect(replies.map((r) => r.answer)).toEqual(['allow']);
 		});
 
+		it(`guard-read, ${locale}: the guard's card with a third key for this host in this chat, each sent as itself`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-host', 'deny'], 'guard-read');
+			expect(buttons(bar)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.allow_host_in_chat'), i18n.t('chat.deny')]));
+			expect(buttons(bar)).not.toContain('allow-host');
+			await click(bar, i18n.t('chat.allow_host_in_chat'));
+			expect(replies.map((r) => r.answer)).toEqual(['allow-host']);
+		});
+
+		it(`guard-read, ${locale}: the answer for this chat folds to its own state`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-host', 'deny'], 'guard-read');
+			await click(bar, i18n.t('chat.allow_host_in_chat'));
+			expect(target.textContent).toContain(locale === 'de' ? 'Für dieses Gespräch erlaubt — wird ausgeführt…' : 'Allowed for this chat — running…');
+			run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+			await settle();
+			svelte.flushSync();
+			const answered = target.querySelector<HTMLElement>('[data-answered]');
+			expect(answered?.dataset['answeredState']).toBe('allowed-in-chat');
+			expect(answered?.textContent).toBe(locale === 'de' ? 'Für dieses Gespräch erlaubt' : 'Allowed for this chat');
+			expect(target.querySelector('[data-answered-row-text] [aria-hidden="true"]')?.textContent).toBe('\u2713');
+		});
+
+		it(`guard, ${locale}: the plain question has no key for the host`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'deny'], 'guard');
+			expect(buttons(bar)).not.toContain(i18n.t('chat.allow_host_in_chat'));
+		});
+
 		it(`deep, ${locale}: three keys, each sent as itself`, async () => {
 			i18n.setLocale(locale);
 			const bar = await renderPrompt(['deep', 'balanced', 'cancel'], 'deep');
@@ -205,12 +234,151 @@ describe('the engine\'s own confirmation', () => {
 				expect(answered?.className).not.toContain('accent');
 				expect(answered?.classList.contains('text-text-muted')).toBe(true);
 				// The way back is named for a screen reader too, not only by its tooltip.
-				expect(answered?.parentElement?.querySelector('button')?.getAttribute('aria-label')).toBe(i18n.t('chat.edit_answer'));
+				expect(answered?.closest('[data-answered-row]')?.querySelector('button')?.getAttribute('aria-label')).toBe(i18n.t('chat.edit_answer'));
 				// The open card below still asks with its buttons.
 				expect(buttons(target.querySelector<HTMLElement>('[data-prompt-kind="permission"]')!)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.deny')]));
 			});
 		}
 	}
+
+	it('an answered confirmation folds to one line about what was asked, its whole text to open', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: 'Seite auf „' }, { kind: 'value', text: 'docs.example.ch' }, { kind: 'frame', text: '“ lesen? Ein Ja gilt nur für dieses eine Lesen.' }];
+		const bar = await renderPrompt(['allow', 'deny'], 'guard', undefined, { question: segments.map((g) => g.text).join(''), segments });
+		await click(bar, i18n.t('chat.allow'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const line = target.querySelector<HTMLDetailsElement>('[data-answered-line]');
+		expect(line?.open).toBe(false);
+		expect(line?.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('✓ Erlaubt: Seite auf „docs.example.ch“ lesen');
+		expect(line?.querySelector('[data-answered-about] [data-prompt-value]')?.textContent).toBe('„docs.example.ch“');
+		expect(line?.querySelector('[data-answered-whole]')?.textContent).toBe('Seite auf „docs.example.ch“ lesen? Ein Ja gilt nur für dieses eine Lesen.');
+	});
+
+	it('an answered confirmation whose first line leaves out the address names it all the same', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'value', text: 'API_KEY' }, { kind: 'frame', text: ' wird nur gesendet an: ' }, { kind: 'value', text: 'https://a.example' }, { kind: 'frame', text: '.\n\nDiese Verbindung würde den Wert auch senden an: ' }, { kind: 'value', text: 'https://b.example' }, { kind: 'frame', text: '.\n\nDarf ' }, { kind: 'value', text: 'API_KEY' }, { kind: 'frame', text: ' auch dorthin gesendet werden?' }];
+		const question = segments.map((g) => g.text).join('');
+		const bar = await renderPrompt(['allow', 'deny'], 'guard', undefined, { question, segments });
+		await click(bar, i18n.t('chat.allow'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const row = target.querySelector('[data-answered-line]');
+		expect(row?.querySelector('[data-answered-about]')?.textContent).toBe(question.replaceAll('\n\n', ' '));
+		expect(row?.querySelector('[data-answered-state]')?.getAttribute('data-answered-state')).toBe('allowed');
+		expect(row?.querySelector('[data-answered-whole]')?.textContent).toBe(question);
+	});
+
+	it('the bar shows the sentence a yes/no confirmation asks, another question whole', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: 'Seite auf „' }, { kind: 'value', text: 'docs.example.ch' }, { kind: 'frame', text: '“ lesen? Ein Ja gilt nur für dieses eine Lesen.' }];
+		const question = segments.map((g) => g.text).join('');
+		const bar = (): string | undefined => target.querySelector('[data-prompt-anchor-question]')?.textContent ?? undefined;
+		await renderPrompt(['allow', 'deny'], 'guard', undefined, { question, segments });
+		expect(bar()).toBe('Seite auf „docs.example.ch“ lesen?');
+		run.send('prompt', { question, segments, options: ['send', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'send' });
+		await settle();
+		svelte.flushSync();
+		expect(bar()).toBe(question);
+	});
+
+	it('the thinking line counts only while the model thinks, also when a long tool input follows', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['allow', 'deny'], 'guard');
+		run.send('thinking', { thinking: 'Zuerst die Preise.', agent: 'lynox' });
+		await settle();
+		svelte.flushSync();
+		const live = (): (string | null)[] => [...target.querySelectorAll('[data-thinking]')].map((el) => el.getAttribute('data-thinking'));
+		expect(live()).toEqual(['live']);
+		expect(target.querySelector('[data-thinking-time]')?.textContent).toBe('0s');
+		run.send('thinking_done', { agent: 'child', subAgent: 'child', subAgentId: 'c1' });
+		await settle();
+		svelte.flushSync();
+		expect(live(), 'a sub-agent\'s end is not this one\'s').toEqual(['live']);
+		run.send('thinking_done', { agent: 'lynox' });
+		await settle();
+		svelte.flushSync();
+		expect(live()).toEqual(['done']);
+		expect(target.querySelector('[data-thinking-time]')).toBeNull();
+	});
+
+	it('a workflow step\'s question carries the step\'s task, folded', async () => {
+		await renderPrompt(['allow', 'deny'], 'guard', undefined, { workflow_name: 'Preise', step_id: 'lesen', step_task: 'Lies die Preisseite.' });
+		const task = target.querySelector<HTMLDetailsElement>('[data-step-task]');
+		expect(task?.open).toBe(false);
+		expect(task?.querySelector('summary')?.textContent).toBe('Lies die Preisseite.');
+	});
+
+	// jsdom lays nothing out: every box is 0 high at the top, so the question counts as off screen
+	// and the bar stands (the positive control in each test).
+	const barButtons = (): string[] => [...target.querySelectorAll('[data-prompt-anchor] button')].map((b) => (b.textContent ?? '').trim());
+	const leadToCard = (): void => {
+		// jsdom has no `scrollTo`.
+		target.querySelector<HTMLElement>('[data-chat-stack]')!.scrollTo = vi.fn() as unknown as HTMLElement['scrollTo'];
+		[...target.querySelectorAll<HTMLButtonElement>('[data-prompt-anchor] button')].at(-1)!.click();
+	};
+	const barDeny = (): HTMLButtonElement | null => target.querySelector<HTMLButtonElement>('[data-prompt-anchor-deny]');
+
+	it('the bar refuses a yes/no confirmation with the card\'s own key, and offers no yes', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['allow', 'deny'], 'guard');
+		expect(barButtons()).toEqual(['Ablehnen', 'Ansehen']);
+		barDeny()!.click();
+		await settle();
+		expect(replies).toEqual([{ answer: 'deny', promptId: 'p1' }]);
+		expect(target.querySelector('[data-answered-running]')?.getAttribute('data-answered-running')).toBe('denied');
+	});
+
+	it('the bar\'s refusal is for the question it shows: one that came since is not answered', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['allow', 'deny'], 'guard');
+		const shownFirst = barDeny()!;
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		expect(barDeny()?.dataset['promptId'], 'positive control: the next question is up').toBe('p2');
+		expect(barDeny()).not.toBe(shownFirst);
+		// As when the press lands before the bar is drawn again: the button still holds the first id.
+		barDeny()!.dataset['promptId'] = 'p1';
+		barDeny()!.click();
+		await settle();
+		expect(replies).toEqual([]);
+	});
+
+	for (const [options, consent] of [
+		[['deep', 'balanced', 'cancel'], 'deep'],
+		[['send', 'cancel'], 'send'],
+		[['confirm', 'cancel'], 'google'],
+		[['merge', 'cancel'], 'merge'],
+		[['apply', 'cancel'], 'apply'],
+		[['retire', 'cancel'], 'retire'],
+		[['proceed', 'adjust', 'cancel'], 'plan'],
+		[['as-text', 'as-formulas', 'cancel'], 'formula'],
+		[['as-text', 'cancel'], 'formula-text'],
+		[['Allow', 'Deny'], undefined],
+		[['allow', 'deny'], undefined],
+	] as const) {
+		it(`the bar only leads to the card for ${consent ?? `a question the model wrote (${options.join('/')})`}, and sends nothing`, async () => {
+			i18n.setLocale('de');
+			await renderPrompt([...options], consent);
+			expect(barButtons()).toEqual(['Antworten']);
+			leadToCard();
+			await settle();
+			expect(replies).toEqual([]);
+		});
+	}
+
+	it('"Ansehen" puts the focus on the card, not on its yes, and nothing in the bar takes it by itself', async () => {
+		i18n.setLocale('de');
+		const bar = await renderPrompt(['allow', 'deny'], 'guard');
+		expect(target.querySelector('[data-prompt-anchor]')?.contains(document.activeElement)).toBe(false);
+		leadToCard();
+		await settle();
+		expect(document.activeElement).toBe(bar);
+		expect(replies).toEqual([]);
+	});
 
 	it('de: a deep run on Balanced says so, not "allowed"', async () => {
 		i18n.setLocale('de');

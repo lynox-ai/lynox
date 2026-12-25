@@ -16,9 +16,9 @@ interface SuggestFollowUpsInput {
  *
  * `endsTurn: true` — the agent loop returns the turn's text right after this
  * tool_result instead of making another full-context model call (the tool has
- * nothing more to say). The Web-UI system-prompt suffix is what instructs the
- * model to call it; on other surfaces (CLI/headless) the tool is registered but
- * never prompted, so it stays dormant.
+ * nothing more to say). On the Web UI the turn model is not offered it: the chips
+ * come from one forced call after the run (`Agent.followUpsAfterRun`). On other
+ * surfaces (CLI/headless) the tool is registered but never prompted, so it stays dormant.
  *
  * The handler is a no-op acknowledgement: nothing is persisted or dispatched
  * server-side beyond the tool_use/tool_result pair itself. Input is untrusted
@@ -32,7 +32,7 @@ export const suggestFollowUpsTool: ToolEntry<SuggestFollowUpsInput> = {
     name: FOLLOW_UP_TOOL_NAME,
     description:
       'Web UI only. Emit end-of-turn follow-up chips (2-4). Terminal — ENDS your turn; ' +
-      'call it last. See the Web UI Mode instructions for when and how.',
+      'call it last.',
     input_schema: {
       type: 'object' as const,
       properties: {

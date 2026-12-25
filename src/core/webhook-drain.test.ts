@@ -9,9 +9,10 @@ import { TaskManager } from './task-manager.js';
 import { WorkflowStore } from './workflow-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
-import { TriggerStore } from './trigger-store.js';
-import { EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
+import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
+import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
+import { QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
 import { MANDATE_TAG_PREFIX } from './request-principal.js';
@@ -34,6 +35,11 @@ const runner = vi.hoisted(() => ({
   staleStamp: { value: false },
 }));
 const budget = vi.hoisted(() => ({ refuse: false, released: 0, releasedUSD: 0 }));
+const slots = vi.hoisted(() => ({ locked: [] as Array<{ tier: string }> }));
+vi.mock('./config.js', async (importActual) => ({
+  ...(await importActual<typeof import('./config.js')>()),
+  lockedTierSlots: () => slots.locked,
+}));
 vi.mock('./session-budget.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('./session-budget.js')>();
   return {
@@ -81,6 +87,7 @@ describe('the webhook drain', () => {
     runner.confirmedAt.value = '2026-10-01T00:00:00.000Z';
     runner.staleStamp.value = false;
     budget.refuse = false;
+    slots.locked = [];
     budget.released = 0;
     budget.releasedUSD = 0;
     dir = mkdtempSync(join(tmpdir(), 'lynox-webhook-drain-'));
@@ -345,7 +352,46 @@ describe('the webhook drain', () => {
   });
 
   // ux Rest-P rule 1: a reason is stored in English and said in the owner's language, rows stored
-  // before included; one the table has no sentence for is quoted as stored.
+  // before included; one that is not lynox's own is not quoted: it stays on the event.
+  it.each([
+    ['en', 'nothing else', true, 'An event\'s run failed: it did not read a page that needed a yes (see Automation › Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.'],
+    ['de', 'nothing else', true, 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.'],
+    ['en', 'something else too', undefined, 'An event\'s run failed: it did not read a page that needed a yes (see Automation › Triggers), and it also reported a failure. lynox does not run this event again. Check whether a change is missing.'],
+    ['de', 'something else too', undefined, 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger), und meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.'],
+  ] as const)('tells the owner that an event\'s run did not read a page, without its host (%s, it failed on %s)', async (language, _what, readsRefusedOnly, said) => {
+    const t = sharedTrigger();
+    Object.assign(engine, { config: { language } });
+    const id = deliver(t);
+    // Under `on_failure: continue` the run completes with its failed steps.
+    runner.run.mockResolvedValue({ ok: true, status: 'completed', runId: 'run-1', readsRefusedOnly, originRefusals: [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }] } as never);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    await loop.tick();
+    expect(eventOf(t, id)).toMatchObject({ state: 'failed', reason: readsRefusedOnly === true ? EVENT_READ_REFUSED : EVENT_READ_REFUSED_AND_FAILED });
+    expect(pushes(said)).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain('source.example');
+  });
+
+  it.each([
+    ['en', true, 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.'],
+    ['de', true, 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.'],
+    ['en', undefined, 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers), and the run also reported a failure. lynox does not run this event again. Check whether a change is missing.'],
+    ['de', undefined, 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger), und der Lauf meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.'],
+  ] as const)('an event\'s run for a person with access, whose page no yes would have let through, is told without a yes (%s, refused pages only: %s)', async (language, readsRefusedOnly, said) => {
+    const t = sharedTrigger();
+    Object.assign(engine, { config: { language } });
+    const id = deliver(t);
+    runner.run.mockResolvedValue({ ok: true, status: 'completed', runId: 'run-1', readsRefusedOnly, originRefusals: [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true }] } as never);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    await loop.tick();
+    expect(eventOf(t, id)).toMatchObject({ state: 'failed', reason: readsRefusedOnly === true ? EVENT_READ_LEFT_OUT : EVENT_READ_LEFT_OUT_AND_FAILED });
+    expect(pushes(said)).toBe(1);
+    expect(JSON.stringify(notify.mock.calls)).not.toMatch(/needed a yes|Ja nötig/);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain('source.example');
+  });
+
   it('tells a German owner of dropped events stored in English in German, one reason at a time', async () => {
     (engine as unknown as { config: { language: string } }).config = { language: 'de' };
     const t = sharedTrigger();
@@ -358,8 +404,8 @@ describe('the webhook drain', () => {
     const bodies = notify.mock.calls.map((c) => (c[0] as { body: string }).body).sort();
     expect(bodies).toEqual([
       '2 Ereignisse wurden nicht ausgeführt: Sein Auslöser nimmt keine Ereignisse an, darum laufen sie nicht. Sieh dir den Auslöser unter Automation → Trigger an.',
+      'Ein Ereignis wurde nicht ausgeführt: Diese Meldung zeigt den Grund nicht.',
       'Ein Ereignis wurde nicht ausgeführt: kein Grund festgehalten',
-      'Ein Ereignis wurde nicht ausgeführt: misdelivered',
     ]);
     // What is stored stays as it was.
     expect(ledger.listByTrigger(t).map((e) => e.reason).sort()).toEqual([null, 'misdelivered', stored, stored].sort());
@@ -454,6 +500,233 @@ describe('the webhook drain', () => {
     expect(JSON.parse(ev.valuesJson!)).toEqual({ values: { email: 'kim@example.com' }, unread: {} });
     // The trigger keeps accepting: a one-shot reading would have set it failed.
     expect(tm.getTrigger(t)!.status).toBe('open');
+  });
+
+  it('records the fixed sentence on the event and the trigger, not the run\'s own words, when a store erasure overlapped the run', async () => {
+    runner.run.mockImplementation(async () => {
+      engineDb.getDb().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline)
+        VALUES ('e-1', 'store', 'shop-a', 'owner_remove', 'marked', 0, 'running', ?, ?)`).run(new Date().toISOString(), new Date(Date.now() + 86_400_000).toISOString());
+      return { ok: false, error: `${SHOP} refused the order` };
+    });
+    const t = sharedTrigger();
+    const id = deliver(t);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    expect(eventOf(t, id).reason).toBe(STORE_ERASED_RESULT);
+    expect(tm.getTrigger(t)!.last_run_result).toBe(STORE_ERASED_RESULT);
+    expect(notify.mock.calls.filter((c) => JSON.stringify(c[0]).includes(SHOP))).toEqual([]);
+  });
+
+  describe('lynox\'s own notices while a store erasure is under way', () => {
+    const NEUTRAL = WORKER_NOTICES.en.planNameWithheld;
+    function duePlan(title = `Orders of ${SHOP}`): string {
+      history.insertTrigger({
+        id: 'plan-held', title, source: 'cron', effect: 'run_workflow', pipelineId: 'wf-orders',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(), confirmedAt: '2026-10-01T00:00:00.000Z',
+      });
+      return 'plan-held';
+    }
+    const erasing = (): void => {
+      engineDb.getDb().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline)
+        VALUES ('e-1', 'store', 'shop-a', 'owner_remove', 'marked', 0, 'running', ?, ?)`).run(new Date(Date.now() - 120_000).toISOString(), new Date(Date.now() + 86_400_000).toISOString());
+    };
+    const pushed = (): Array<{ title: string; body: string }> => notify.mock.calls.map((c) => c[0] as { title: string; body: string });
+    const namedShop = (): number => pushed().filter((m) => JSON.stringify(m).includes(SHOP)).length;
+    const shopTrigger = (): string =>
+      tm.createWebhookTrigger({ title: `Orders of ${SHOP}`, pipelineId: 'wf-orders', verifier: 'shared-token', confirmedAt: '2026-10-01T00:00:00.000Z' }).trigger.id;
+
+    for (const [why, arrange, body] of [
+      ['its model tier is locked', () => { slots.locked = [{ tier: 'balanced' }]; }, 'Balanced tier'],
+      ['its steps wait for the owner\'s stamp', () => { runner.staleStamp.value = true; }, 'waits for its owner to review its steps'],
+    ] as const) {
+      it(`tells the owner once that a plan is held back when ${why}, under a neutral name, and not again`, async () => {
+        arrange();
+        erasing();
+        const t = duePlan();
+        await loop.tick();
+        await vi.waitFor(() => expect(tm.getTrigger(t)!.last_run_status).toBe('halted'), { timeout: 5_000 });
+        await vi.waitFor(() => expect(lease(t)).toBeNull(), { timeout: 5_000 });
+        await vi.waitFor(() => expect(pushed()).toHaveLength(1), { timeout: 5_000 });
+        expect(pushed()[0]!.title).toContain(NEUTRAL);
+        expect(pushed()[0]!.body).toContain(body);
+        expect(namedShop()).toBe(0);
+        // Told once: the next due time meets the same hold and pushes nothing.
+        engineDb.getDb().prepare('UPDATE triggers SET next_run_at = ? WHERE id = ?').run(new Date(Date.now() - 1_000).toISOString(), t);
+        await loop.tick();
+        await vi.waitFor(() => expect(lease(t)).toBeNull(), { timeout: 5_000 });
+        expect(pushed()).toHaveLength(1);
+      });
+    }
+
+    // An erasure released while the run still holds its lease: the run read the title before
+    // the erasure rewrote it, so the name stays withheld for that run's notices.
+    const recorded = (state: string, step: string | null, marked: number, released: number): void => {
+      engineDb.getDb().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, failed_step, marked_at, released_at, deadline)
+        VALUES ('e-2', 'store', 'shop-a', 'owner_remove', 'released', 9, ?, ?, ?, ?, ?)`).run(
+        state, step, new Date(Date.now() + marked).toISOString(), new Date(Date.now() + released).toISOString(), new Date(Date.now() + 86_400_000).toISOString());
+    };
+    for (const [what, arrange, withheld] of [
+      ['an erasure released after the run took its lease', () => { recorded('done', null, -120_000, 60_000); }, true],
+      ['an erasure released before the run took its lease', () => { recorded('done', null, -120_000, -60_000); }, false],
+      ['an unreadable-profile record written after the run took its lease', () => { recorded('failed', 'profile_unreadable', 60_000, 60_000); }, false],
+    ] as const) {
+      it(`${withheld ? 'withholds' : 'says'} the plan's name in a hold notice after ${what}`, async () => {
+        slots.locked = [{ tier: 'balanced' }];
+        arrange();
+        duePlan();
+        await loop.tick();
+        await vi.waitFor(() => expect(pushed()).toHaveLength(1), { timeout: 5_000 });
+        expect(namedShop()).toBe(withheld ? 0 : 1);
+        expect(pushed()[0]!.title.includes(NEUTRAL)).toBe(withheld);
+      });
+    }
+
+    it('CONTROL: with no erasure the same hold names the plan by its title', async () => {
+      slots.locked = [{ tier: 'balanced' }];
+      duePlan();
+      await loop.tick();
+      await vi.waitFor(() => expect(namedShop()).toBe(1), { timeout: 5_000 });
+    });
+
+    it('withholds the plan\'s name in a hold notice when the check for an erasure cannot be read', async () => {
+      slots.locked = [{ tier: 'balanced' }];
+      const check = vi.spyOn(history, 'erasureWithholdsName').mockImplementation(() => { throw new Error('database is locked'); });
+      duePlan();
+      await loop.tick();
+      await vi.waitFor(() => expect(pushed()).toHaveLength(1), { timeout: 5_000 });
+      expect(check).toHaveBeenCalled();
+      expect(pushed()[0]!.title).toContain(NEUTRAL);
+      expect(namedShop()).toBe(0);
+    });
+
+    it('tells events the receiver did not keep, of an idle trigger, under a neutral name', async () => {
+      erasing();
+      const t = shopTrigger();
+      ledger.record({ triggerId: t, dedupKey: 'full-1', headers: {}, state: 'dropped', reason: QUEUE_FULL_REASON });
+      await loop.tick();
+      expect(pushed()).toHaveLength(1);
+      expect(pushed()[0]!.title).toBe(`\u26a0 ${NEUTRAL}`);
+      expect(pushed()[0]!.body).toContain(QUEUE_FULL_REASON);
+      expect(namedShop()).toBe(0);
+      await loop.tick();
+      expect(pushed()).toHaveLength(1);
+    });
+
+    it('tells events the receiver did not keep while a run of the trigger holds a lease the erasure overlapped', async () => {
+      let finish: (r: { ok: boolean; status: string }) => void = () => undefined;
+      runner.run.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      const t = shopTrigger();
+      const id = deliver(t);
+      await loop.tick();
+      await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+      erasing();
+      ledger.record({ triggerId: t, dedupKey: 'full-2', headers: {}, state: 'dropped', reason: QUEUE_FULL_REASON });
+      await loop.tick();
+      expect(pushed().filter((m) => m.body.includes(QUEUE_FULL_REASON))).toHaveLength(1);
+      expect(namedShop()).toBe(0);
+      finish({ ok: true, status: 'completed' });
+      await settled(t, id, 'done');
+    });
+
+    it('tells an event whose delivery named another shop while a store is erased', async () => {
+      erasing();
+      const t = shopTrigger();
+      ledger.record({ triggerId: t, dedupKey: 'moved-1', headers: {}, state: 'dropped', reason: EVENT_SHOP_MOVED });
+      await loop.tick();
+      expect(pushed().filter((m) => m.body.includes(EVENT_SHOP_MOVED))).toHaveLength(1);
+      expect(namedShop()).toBe(0);
+    });
+
+    it('reminds the owner of a plan waiting for confirmation under the neutral name, without quotes around it', async () => {
+      erasing();
+      history.insertTrigger({
+        id: 'plan-unconfirmed', title: `Orders of ${SHOP}`, source: 'cron', effect: 'run_agent',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await loop.tick();
+      const reminded = pushed().filter((m) => m.body.includes(WORKER_NOTICES.en.planNameWithheldInSentence));
+      expect(reminded.map((m) => m.body)).toEqual(['It came due and has not run. Review the plan (name hidden for now) under Automation \u203a Triggers before you confirm it.']);
+      expect(namedShop()).toBe(0);
+    });
+
+    it('says nothing of outside content under the neutral name for a plan whose record carries the clean cause', async () => {
+      erasing();
+      history.insertTrigger({
+        id: 'plan-clean', title: `Orders of ${SHOP}`, source: 'cron', effect: 'run_agent', createdUntrusted: 'none',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await loop.tick();
+      const reminded = pushed().filter((m) => m.body.includes(WORKER_NOTICES.en.planNameWithheldInSentence));
+      expect(reminded.map((m) => m.body)).toEqual(['It came due and has not run. Review the plan (name hidden for now) under Automation \u203a Triggers before you confirm it.']);
+    });
+
+    it('keeps lynox\'s own sentence whole when the plan\'s title is a word of it', async () => {
+      erasing();
+      const t = tm.createWebhookTrigger({ title: 'shop', pipelineId: 'wf-orders', verifier: 'shared-token', confirmedAt: '2026-10-01T00:00:00.000Z' }).trigger.id;
+      ledger.record({ triggerId: t, dedupKey: 'moved-2', headers: {}, state: 'dropped', reason: EVENT_SHOP_MOVED });
+      await loop.tick();
+      expect(pushed()).toEqual([expect.objectContaining({ title: `\u26a0 ${NEUTRAL}`, body: `An event was not run: ${EVENT_SHOP_MOVED}` })]);
+    });
+
+    it('reminds a German owner in the German form', async () => {
+      (engine as unknown as { config: { language: string } }).config = { language: 'de' };
+      erasing();
+      history.insertTrigger({
+        id: 'plan-unconfirmed-de', title: `Bestellungen von ${SHOP}`, source: 'cron', effect: 'run_agent',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await loop.tick();
+      expect(pushed().filter((m) => m.body.includes('den Plan')).map((m) => m.body)).toEqual(
+        ['F\u00e4llig, aber nicht gelaufen. Pr\u00fcf den Plan (Name vorerst verborgen) unter Automation \u2192 Trigger, bevor du best\u00e4tigst.'],
+      );
+      expect(namedShop()).toBe(0);
+    });
+
+    it('keeps the reminder\'s own title whole when the plan\'s title is a word of it', async () => {
+      erasing();
+      history.insertTrigger({
+        id: 'plan-action', title: 'action', source: 'cron', effect: 'run_agent',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await loop.tick();
+      expect(pushed()).toEqual([{
+        title: WORKER_NOTICES.en.consentOneTitle,
+        body: WORKER_NOTICES.en.consentOneBody(null, false),
+        taskId: 'plan-action', priority: 'normal', audience: 'owner',
+      }]);
+    });
+
+    it('keeps a German hold sentence whole when the plan\'s title is a word quoted in it', async () => {
+      (engine as unknown as { config: { language: string } }).config = { language: 'de' };
+      slots.locked = [{ tier: 'balanced' }];
+      erasing();
+      const t = duePlan('Eigene');
+      await loop.tick();
+      await vi.waitFor(() => expect(pushed()).toHaveLength(1), { timeout: 5_000 });
+      expect(pushed()[0]!.title).toBe(`${pushed()[0]!.title.slice(0, 2)}${WORKER_NOTICES.de.planNameWithheld}`);
+      expect(pushed()[0]!.body).toContain('\u201eEigene\u201c');
+      await vi.waitFor(() => expect(lease(t)).toBeNull(), { timeout: 5_000 });
+    });
+
+    it('says a neutral notice to exactly the audience its caller named, the owner and the mandate', async () => {
+      runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'run-f', error: 'boom' });
+      erasing();
+      const t = mandateTrigger();
+      const id = deliver(t);
+      await loop.tick();
+      await reported(t, id);
+      expect(sentTo()).toEqual([['owner', undefined, `\u26a0 ${NEUTRAL}`], ['mandates', 'TEST-GRANT-EVA', `\u26a0 ${NEUTRAL}`]]);
+    });
+
+    it('tells an event a lost process left running, under a neutral name', async () => {
+      erasing();
+      const t = shopTrigger();
+      const id = deliver(t);
+      expect(ledger.begin(id, 'attempt-of-a-lost-process')).toBe(true);
+      await loop.tick();
+      expect(pushed().filter((m) => m.body === EVENT_OUTCOME_UNKNOWN)).toHaveLength(1);
+      expect(namedShop()).toBe(0);
+    });
   });
 
   // G2: a question in a webhook run would carry a third party's text to the owner for consent.
@@ -643,6 +916,123 @@ describe('the webhook drain', () => {
     } finally {
       resetPersistentBudget();
     }
+  });
+
+  // The runner's own admission refused the workflow for nothing of the AI budget free
+  // (`runGuardedSavedWorkflow`, the managed hold): no step ran, so the owner is not told to look
+  // for a missing change. Each event is told, in the frame of events not run.
+  const holdRefuses = (): void => {
+    runner.run.mockResolvedValue({ ok: false, error: 'Run blocked: held', refusal: { code: 'hold_exhausted', cap: '$5.00' } } as never);
+  };
+  /** Ended as the hold ends an event, before any drain told it: so one pass finds them together. */
+  const endedByHold = (t: string, ...ids: string[]): void => {
+    for (const id of ids) {
+      engineDb.getDb().prepare("UPDATE inbound_events SET state = 'failed', reason = ? WHERE id = ?").run(EVENT_HOLD_NOT_STARTED, id);
+    }
+    expect(ledger.listByTrigger(t).filter((e) => e.state === 'failed')).toHaveLength(ids.length);
+  };
+
+  it('records an event whose workflow the hold refused as not started, and tells every such event', async () => {
+    holdRefuses();
+    const t = sharedTrigger();
+    const first = deliver(t);
+    const second = deliver(t);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await loop.tick();
+    await settled(t, first, 'failed');
+    await loop.tick();
+    await settled(t, second, 'failed');
+    await loop.tick();
+    // One log line, however many events the hold stops.
+    expect(stderr.mock.calls.filter((c) => String(c[0]).includes('Did not run') && String(c[0]).includes('stopped by hold'))).toHaveLength(1);
+    expect(eventOf(t, first).reason).toBe(EVENT_HOLD_NOT_STARTED);
+    expect(eventOf(t, second).reason).toBe(EVENT_HOLD_NOT_STARTED);
+    const en = WORKER_NOTICES.en;
+    expect(tm.getTrigger(t)!.last_run_status).toBe('not_run');
+    expect(tm.getTrigger(t)!.last_run_result).toBe(`${en.holdExhausted} ${en.notRunEventNotAgain}`);
+    // Not its not-run notice, which is told once a day: the second event would go untold.
+    expect(notRunPushes()).toBe(0);
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([
+      en.eventsNotRun(1, EVENT_HOLD_NOT_STARTED),
+      en.eventsNotRun(1, EVENT_HOLD_NOT_STARTED),
+    ]);
+    expect(pushes(EVENT_RUN_FAILED), 'never as a run that did not complete').toBe(0);
+    expect(engine.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['en', 1, 'An event was not run: none of the AI budget was free. lynox does not make up for it. Make any change by hand or in a chat. Budget frees up when another task ends, with a credit pack or in the next billing period.'],
+    ['en', 2, '2 events were not run: none of the AI budget was free. lynox does not make up for it. Make any change by hand or in a chat. Budget frees up when another task ends, with a credit pack or in the next billing period.'],
+    ['de', 1, 'Ein Ereignis wurde nicht ausgeführt: Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.'],
+    ['de', 2, '2 Ereignisse wurden nicht ausgeführt: Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.'],
+  ] as const)('tells events the hold stopped in %s, %i together in one push', async (language, count, body) => {
+    (engine as unknown as { config: { language: string } }).config = { language };
+    const t = sharedTrigger();
+    const ids = Array.from({ length: count }, () => deliver(t));
+    endedByHold(t, ...ids);
+    // Nothing left to run: the pass only tells.
+    await loop.tick();
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([body]);
+  });
+
+  it('tells the owner, and the mandate that set the trigger up, of an event the hold stopped', async () => {
+    const t = mandateTrigger();
+    endedByHold(t, deliver(t));
+    await loop.tick();
+    expect(pushes(WORKER_NOTICES.en.eventsNotRun(1, EVENT_HOLD_NOT_STARTED))).toBe(2);
+    expect(sentTo()).toEqual([['owner', undefined, '\u26a0 Theirs'], ['mandates', 'TEST-GRANT-EVA', '\u26a0 Theirs']]);
+  });
+
+  // The runner's other gates before the first step: the daily or monthly budget, used up after the
+  // worker's admission, and a check before the start that refused for any other reason. No step
+  // ran either, so the event is not run and told so, as for the hold.
+  it.each([
+    ['the daily budget', { kind: 'cap', ref: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } }, EVENT_CAP_NOT_STARTED, 'cap'],
+    ['a check before the start', { kind: 'hook' }, EVENT_HOOK_NOT_STARTED, 'hook'],
+    // Spend that cannot be checked is no budget used up: the event says the check, not a new period.
+    ['a budget whose spend cannot be checked', { kind: 'cap', ref: { cap: 'unknown' } }, EVENT_HOOK_NOT_STARTED, 'unknown'],
+  ] as const)('records an event whose workflow %s did not let start as not started, and tells every such event', async (_what, notStarted, reason, kind) => {
+    runner.run.mockResolvedValue({ ok: false, error: 'Run blocked: the control plane is unreachable', notStarted } as never);
+    const t = sharedTrigger();
+    const first = deliver(t);
+    const second = deliver(t);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await loop.tick();
+    await settled(t, first, 'failed');
+    await loop.tick();
+    await settled(t, second, 'failed');
+    await loop.tick();
+    expect(stderr.mock.calls.filter((c) => String(c[0]).includes('Did not run'))).toHaveLength(1);
+    expect(eventOf(t, first).reason).toBe(reason);
+    expect(eventOf(t, second).reason).toBe(reason);
+    const en = WORKER_NOTICES.en;
+    const trigger = tm.getTrigger(t)!;
+    expect(trigger.last_run_status).toBe('not_run');
+    expect(trigger.last_run_result?.endsWith(` ${en.notRunEventNotAgain}`)).toBe(true);
+    expect(trigger.last_run_result?.startsWith(kind === 'cap' ? en.capReached('daily', '$5.00', '$5.12') : kind === 'unknown' ? en.capUnverifiable : en.hookBlocked(false))).toBe(true);
+    expect(notRunPushes()).toBe(0);
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([
+      en.eventsNotRun(1, reason),
+      en.eventsNotRun(1, reason),
+    ]);
+    expect(pushes(EVENT_RUN_FAILED), 'never as a run that did not complete').toBe(0);
+    expect(engine.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['en', EVENT_CAP_NOT_STARTED, '2 events were not run: the daily or monthly AI budget was used up. lynox does not make up for it. Make any change by hand or in a chat. Later events run again the next day or the next month.'],
+    ['de', EVENT_CAP_NOT_STARTED, '2 Ereignisse wurden nicht ausgeführt: Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.'],
+    ['en', EVENT_HOOK_NOT_STARTED, '2 events were not run: a check before the start did not let the run begin. lynox does not make up for it. Make any change by hand or in a chat.'],
+    ['de', EVENT_HOOK_NOT_STARTED, '2 Ereignisse wurden nicht ausgeführt: Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.'],
+  ] as const)('tells events in %s that did not start, together in one push', async (language, reason, body) => {
+    (engine as unknown as { config: { language: string } }).config = { language };
+    const t = sharedTrigger();
+    const ids = [deliver(t), deliver(t)];
+    for (const id of ids) engineDb.getDb().prepare("UPDATE inbound_events SET state = 'failed', reason = ? WHERE id = ?").run(reason, id);
+    await loop.tick();
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([body]);
   });
 
   it('says nothing of a run that did not start when only a lost run\'s report waits', async () => {
@@ -841,13 +1231,17 @@ describe('the webhook drain', () => {
   // A sender with the route token and many signed bodies gets one notice per reason.
   it('tells drops of one reason together and of different reasons apart', async () => {
     const t = sharedTrigger();
-    for (let i = 0; i < 5; i++) ledger.record({ triggerId: t, dedupKey: `mis-${String(i)}`, headers: {}, state: 'dropped', reason: 'misdelivered' });
-    ledger.record({ triggerId: t, dedupKey: 'other', headers: {}, state: 'dropped', reason: 'another reason' });
+    for (let i = 0; i < 5; i++) ledger.record({ triggerId: t, dedupKey: `mis-${String(i)}`, headers: {}, state: 'dropped', reason: SHOP_MISMATCH_REASON });
+    ledger.record({ triggerId: t, dedupKey: 'other', headers: {}, state: 'dropped', reason: QUEUE_FULL_REASON });
+    // A reason that is not lynox's own is told by lynox's sentence in its place, never quoted.
+    ledger.record({ triggerId: t, dedupKey: 'foreign', headers: {}, state: 'dropped', reason: `misdelivered to ${SHOP}` });
     await loop.tick();
     await loop.tick();
-    expect(notify).toHaveBeenCalledTimes(2);
-    expect(pushes('5 events were not run: misdelivered')).toBe(1);
-    expect(pushes('An event was not run: another reason')).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(3);
+    expect(pushes(`5 events were not run: ${SHOP_MISMATCH_REASON}`)).toBe(1);
+    expect(pushes(`An event was not run: ${QUEUE_FULL_REASON}`)).toBe(1);
+    expect(pushes('An event was not run: this message does not show the reason.')).toBe(1);
+    expect(pushes(SHOP)).toBe(0);
   });
 
   it('gives the budget reservation back when taking the lease throws', async () => {
@@ -1059,7 +1453,7 @@ describe('the webhook drain', () => {
     await loop.tick();
     await loop.tick();
     expect(runner.run).not.toHaveBeenCalled();
-    expect(notify.mock.calls.filter((c) => String((c[0] as { body: string }).body).includes('misdelivered'))).toHaveLength(1);
+    expect(notify.mock.calls.filter((c) => String((c[0] as { body: string }).body).includes('this message does not show the reason'))).toHaveLength(1);
   });
 
   it('reports an event a lost process left running once, as of unknown outcome, and does not run it again', async () => {
@@ -1122,6 +1516,27 @@ describe('the webhook drain', () => {
     expect(stepAbort).toHaveBeenCalledTimes(1);
     expect(eventOf(t, id)).toMatchObject({ reason: EVENT_STOPPED, runId: 'run-s' });
     // The owner asked for the stop; the drain does not tell them of it again.
+    await loop.tick();
+    await loop.tick();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('keeps lynox\'s own reason for the owner\'s stop when a store erasure overlapped the run, and tells nothing of it', async () => {
+    runner.run.mockImplementationOnce((...args: unknown[]) => {
+      const opts = args[3] as { stopSignal: AbortSignal };
+      return new Promise((resolve) => {
+        opts.stopSignal.addEventListener('abort', () => resolve({ ok: true, status: 'failed', error: WORKFLOW_STOPPED_ERROR, runId: 'run-s' }), { once: true });
+      });
+    });
+    const t = sharedTrigger();
+    const id = deliver(t);
+    await loop.tick();
+    await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    engineDb.getDb().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline)
+      VALUES ('e-1', 'store', 'shop-a', 'owner_remove', 'marked', 0, 'running', ?, ?)`).run(new Date().toISOString(), new Date(Date.now() + 86_400_000).toISOString());
+    expect(loop.stopTask(t)).toEqual({ kind: 'requested', via: 'signal' });
+    await settled(t, id, 'failed');
+    expect(eventOf(t, id).reason).toBe(EVENT_STOPPED);
     await loop.tick();
     await loop.tick();
     expect(notify).not.toHaveBeenCalled();
@@ -1246,7 +1661,7 @@ describe('the ledger\'s moves', () => {
   it('gets the index on a database that ran the drain columns before it existed', () => {
     const db = engineDb.getDb();
     // Every later version goes too: the migrations run from the highest one recorded.
-    db.exec('ALTER TABLE triggers DROP COLUMN confirmed_hosts; ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; ALTER TABLE triggers DROP COLUMN text_by; ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; DROP INDEX idx_inbound_events_state_received; DROP INDEX idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; DELETE FROM schema_version WHERE version >= 62; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
+    db.exec('ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json; DROP INDEX IF EXISTS idx_bulk_runs_planning_thread; ALTER TABLE bulk_runs DROP COLUMN planning_thread_id; DROP INDEX IF EXISTS idx_bulk_runs_created_by; DROP TABLE IF EXISTS planner_origin; ALTER TABLE bulk_runs DROP COLUMN target_collection_id; ALTER TABLE bulk_runs DROP COLUMN judge_model; ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; ALTER TABLE bulk_targets DROP COLUMN target_handle; ALTER TABLE triggers DROP COLUMN confirmed_hosts; ALTER TABLE triggers DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; ALTER TABLE triggers DROP COLUMN text_by; ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; DROP INDEX idx_inbound_events_state_received; DROP INDEX idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; DELETE FROM schema_version WHERE version >= 62; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
     engineDb.close();
     engineDb = new EngineDb(join(dir, 'engine.db'));
     expect(engineDb.getDb().prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_inbound_events_state_received'`).get()).toBeDefined();

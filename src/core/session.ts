@@ -8,6 +8,7 @@ import { getErrorMessage } from './utils.js';
 import { extractErrorDetail } from './error-detail.js';
 import { LynoxError } from './errors.js';
 import type {
+  FollowUpSuggestion,
   LynoxUserConfig,
   ToolEntry,
   BatchRequest,
@@ -42,7 +43,7 @@ import { hashPrompt } from './prompt-hash.js';
 import { calculateCost } from './pricing.js';
 import { fireBeforeRunGate, reportMeteredCost } from './metered-request.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
-import { currentRunScopeHandle, openPendingRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup, type RunScopeHandle } from './run-group.js';
+import { currentRunScopeHandle, openPendingRunGroup, openRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup, type RunScopeHandle } from './run-group.js';
 import { channels } from './observability.js';
 import { containsUntrustedMarker, detectInjectionAttempt } from './data-boundary.js';
 import { ToolCallTracker } from './output-guard.js';
@@ -58,6 +59,7 @@ import {
   SYSTEM_PROMPT,
   GOOGLE_PROMPT_SUFFIX,
   shopifyPresetSuffix,
+  bulkRunsPromptSuffix,
   PIPELINE_PROMPT_SUFFIX,
   DATASTORE_PROMPT_SUFFIX,
   CRM_PROMPT_SUFFIX,
@@ -86,7 +88,7 @@ import type { Memory } from './memory.js';
 import type { ToolRegistry } from '../tools/registry.js';
 import { shopifyExchangeSwitchOn } from '../tools/builtin/http.js';
 import type { RunHistory } from './run-history.js';
-import type { LynoxContext, MemoryScopeRef } from '../types/index.js';
+import type { LynoxContext, MemoryScopeRef, TriggerRecord } from '../types/index.js';
 import type { SecretStore } from './secret-store.js';
 import { maskEngineEnvSecrets } from './secret-store.js';
 import type { EmbeddingProvider } from './embedding.js';
@@ -98,15 +100,20 @@ import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, ownedBy, principalTag, runAuthorTa
 import { OwnerKnownTargets } from './owner-known-targets.js';
 import { ConversationLatch } from './conversation-latch.js';
 import type { RequestPrincipal } from './request-principal.js';
+import { planReaderChats } from './plan-chat-words.js';
+import { noteRunReadChats, type WordsRead } from './plan-run-context.js';
 import { turnIsLocked } from './mandate-tool-lock.js';
 import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
-import { CreatedDocuments } from './created-documents.js';
+import { CreatedDocuments, threadReadFilesRecord } from './created-documents.js';
+import { ReadHostYes } from './read-host-yes.js';
+import { ConnectionHostYes } from './connection-host-yes.js';
 import { AllowedTargets, conversationTargetSink } from './allowed-targets.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError, errorText, errorTextReduced } from './error-egress.js';
 import { webSearchPromptSuffixFor } from './web-search-prompt.js';
 import { isProvisionedInstance } from './wire-capture.js';
+import { bulkPlanLocked as bulkPlanLockedFor } from './bulk-plan-model-lock.js';
 
 /** Context-usage % at which auto-compaction fires as a LAST-RESORT safety net.
  *  The primary path is user-triggered "prepare & compact" from COMPACT_PREPARE_PERCENT
@@ -284,6 +291,11 @@ export interface RunOptions {
    *  write (`AgentConfig.changesetReviewedAfterRun`). Anything but `true` means nobody was
    *  shown to read it, so the checks stay. For this run only; the next run says it again. */
   showsChangesetReview?: boolean | undefined;
+  /** The language of the page the person who started this run reads (the Web UI's chat sends
+   *  its own). The run's questions to that person are put in it (`IAgent.runLanguage`); the
+   *  engine's notices and what the model reads are not. Absent: the instance's language. For
+   *  this run only; the next run says it again. */
+  pageLanguage?: NoticeLanguage | undefined;
   /** The run group this run reports in (see `run-group.ts`). Absent: the run's own id. The
    *  HTTP layer passes one when a document uploaded with the turn is archived alongside it, so
    *  the archive's spend and the run's share a group. Ignored on an internal run, which keeps
@@ -390,10 +402,9 @@ export interface SessionOptions {
   tenantId?: string | undefined;
   messages?: BetaMessageParam[] | undefined;
   systemPromptSuffix?: string | undefined;
-  /** Web UI: recover the end-of-turn follow-up chips when the model ignores the
-   *  `suggest_follow_ups` instruction. Set alongside the Web-UI prompt suffix —
-   *  the suffix asks for the chips, this catches the models that do not deliver.
-   *  See `Agent.followUpFallback`. */
+  /** Web UI: the follow-up chips come from a separate call after the run
+   *  ({@link Session.followUpsAfterRun}) and the turn's model is not offered
+   *  `suggest_follow_ups`. See `Agent.followUpFallback`. */
   followUpFallback?: boolean | undefined;
   /** See `Agent.captureFallback` — the turn-end fact recovery. Opt-in for the
    *  same reason: only a surface that can SHOW a proposal should make one. */
@@ -494,6 +505,29 @@ export function applyPluginToolGate(entries: ToolEntry[], pluginManager: PluginM
  * Created via engine.createSession().
  */
 /**
+ * Whether an agent on `tier` (with a profile or a background slot, as a session holds them) may not
+ * plan a bulk run (`bulk-plan-model-lock.ts`): bulk runs on and the endpoint its client gets, which
+ * is a hybrid slot's own where the tier runs on another provider. One reading for the session's
+ * route and for the config answer, so the chat and its lines decide the same way.
+ */
+export function chatBulkPlanLocked(
+  engine: { getBulkLedger(): unknown; getUserConfig(): import('../types/index.js').LynoxUserConfig },
+  tier: ModelTier,
+  profile: import('../types/index.js').ModelProfile | null,
+  backgroundSlot: import('../types/index.js').TierSlot | null,
+): boolean {
+  const baseProvider = getActiveProvider();
+  const slotCfg = profile
+    ? { crossProviderSlot: false as const }
+    : hybridSlotClientConfig(resolveAgentModel({
+      tier, baseProvider, profile, configProvider: engine.getUserConfig().provider, backgroundSlot,
+    }).tierSnap, baseProvider);
+  return bulkPlanLockedFor(engine.getBulkLedger() !== null, slotCfg.crossProviderSlot
+    ? slotCfg.apiBaseURL
+    : (profile?.api_base_url ?? engine.getUserConfig().api_base_url));
+}
+
+/**
  * The tier a new session starts on — the one derivation, shared by the constructor and
  * by a caller that needs the tier before the session exists (`Engine.resolveWorkerRunModel`).
  * A requested tier is CLAMPED to the tenant's ceiling through the run-path chokepoint,
@@ -548,6 +582,12 @@ export class Session {
   /** The tag (`principalTag`) of the person the task overview was built for, or undefined when the
    *  briefing holds none. A turn of anyone else gets the briefing without it (`_turnBriefing`). */
   private briefingTaskFor: string | undefined;
+  /** The chats whose reader decides whether the plans the task overview names whole show their
+   *  words (`planReaderChats`), read when the overview is delivered (`_turnBriefing`). The overview
+   *  never notes words a chat made: it names every due plan, whether or not the run uses them, and a
+   *  mark would hand what the owner's plan creates from its own instruction to the store erasure
+   *  of a chat that only made a plan the overview listed. The chats still hide what it creates. */
+  private briefingPlanWords: () => WordsRead = () => ({ chats: [], madeFromChat: false });
   /** The blocks the engine wrapped into its briefing (`Engine.getBriefingOwnBlocks`). */
   private briefingOwnBlocks: readonly string[] | undefined;
   /** The vault's `<secrets>` listing, consumed with the briefing; the agent gives it to an owner's
@@ -581,6 +621,16 @@ export class Session {
    *  (Tier-2 resumable re-attach uses it as the replay `?since=`). Stashed for
    *  the run's duration; cleared in the run() finally. */
   private _onPersistCheckpoint: (() => void) | null = null;
+  /**
+   * The chip call of the last run while it is out ({@link followUpsAfterRun}). The next run
+   * aborts it and waits for it to clear before it touches the history, so the chips can never
+   * land in the middle of a new turn.
+   */
+  private _lateFollowUps: { abort: AbortController; done: Promise<void> } | null = null;
+  /** The group of the last user run, for the chip call made after it. */
+  private _lastRunGroup: string | null = null;
+  /** The run_history id of the last user run that finished, which the chip call's cost is added to. */
+  private _lastRunId: string | null = null;
   private runToolCallSeq = 0;
   /** Per-run sequence numbers for calls booked onto a run that is NOT this
    *  Session's own — today that means spawned children, each numbering its own
@@ -619,6 +669,8 @@ export class Session {
   private _agentChangeset: ChangesetManager | null = null;
   /** `RunOptions.showsChangesetReview` of the latest user run, set as each one starts. */
   private _runShowsReview = false;
+  /** `RunOptions.pageLanguage` of the latest user run, set as each one starts. */
+  private _runPageLanguage: NoticeLanguage | undefined;
   private _profileOverride: import('../types/index.js').ModelProfile | null = null;
   /**
    * The user's background-task model for this session (WorkerLoop runs only), set
@@ -674,7 +726,16 @@ export class Session {
    * (or, in the Set/Map's case, leaked) for the lifetime of the process.
    */
   private readonly _searchResultAddresses = new SearchResultAddresses();
-  private readonly _createdDocuments = new CreatedDocuments();
+  // The files this conversation read are kept in its thread too, so a reload still asks before a
+  // write to one of them (`threadReadFilesRecord`).
+  private readonly _createdDocuments = new CreatedDocuments(threadReadFilesRecord(
+    () => this.engine.getThreadStore(),
+    () => this.sessionId,
+  ));
+  /** The hosts the owner allowed for further reads with the read question's button (`ReadHostYes`). */
+  private readonly _readHostYes = new ReadHostYes(() => this.engine.getThreadStore());
+  /** The hosts of saved connections the owner allowed for further reads with that button (`ConnectionHostYes`). */
+  private readonly _connectionHostYes = new ConnectionHostYes(() => this.engine.getThreadStore());
   /** The conversation's allowed link targets, written to its thread as they are noted. */
   // The live chat learns each target as it happens, so the answer that cites it renders it as a link.
   private readonly _allowedTargets = new AllowedTargets(conversationTargetSink(
@@ -797,7 +858,13 @@ export class Session {
       // not read is named without them (`Engine.getTaskBriefing`). Only that person's turn gets it
       // (`_turnBriefing`): the principal is per run, and a session is reused across runs.
       const taskReader = opts?.principal ?? OWNER_PRINCIPAL;
-      const task = engine.getTaskBriefing(undefined, taskReader);
+      const named: TriggerRecord[] = [];
+      const task = engine.getTaskBriefing(undefined, taskReader, (t) => { named.push(t); });
+      const history = engine.getRunHistory();
+      this.briefingPlanWords = () => {
+        if (!history) throw new Error('the plans the task overview names cannot be judged');
+        return { chats: [...new Set(named.flatMap((t) => planReaderChats(t, history)))], madeFromChat: false };
+      };
       this.briefing = cutBriefing(base && task ? `${base}\n\n${task}` : (task ?? base));
       this.briefingWithoutTask = cutBriefing(base);
       this.briefingTaskFor = task === undefined ? undefined : principalTag(taskReader);
@@ -1051,6 +1118,62 @@ export class Session {
     if (this.agent) this.agent.userTimezone = tz ?? undefined;
   }
 
+  /**
+   * The follow-up chips for the run that just ended, fetched after it (`Agent.followUpsAfterRun`)
+   * and persisted as their own message pair. `signal` cancels the call (a closed connection);
+   * the next {@link run} on this session cancels it as well and waits until it has cleared.
+   * Returns `null` when there are no chips, which is also the outcome of every failure.
+   */
+  async followUpsAfterRun(signal?: AbortSignal): Promise<{ suggestions: FollowUpSuggestion[] } | null> {
+    const agent = this.agent;
+    if (!agent || this._lateFollowUps !== null) return null;
+    // A compaction started at the end of the run is rebuilding the history: a pair appended now
+    // would not be persisted, and the compaction drops it.
+    if (this._isCompacting || this._compactionInFlight !== null) return null;
+    const abort = new AbortController();
+    let cleared!: () => void;
+    const entry = { abort, done: new Promise<void>((resolve) => { cleared = resolve; }) };
+    this._lateFollowUps = entry;
+    try {
+      const chipSignal = signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
+      // In the group of the run the chips belong to: their spend is that run's, and is reported
+      // as such, although the call starts after the run's own scope has closed.
+      const group = this._lastRunGroup;
+      const helperBefore = agent.getHelperCostUsd();
+      try {
+        const out = await (group !== null
+          ? openRunGroup(group, () => agent.followUpsAfterRun(chipSignal))
+          : agent.followUpsAfterRun(chipSignal));
+        if (out !== null) this._persistMessages();
+        return out;
+      } finally {
+        // What the call cost (also when it failed or was cancelled) goes onto the run's stored
+        // cost, the number the run list and the thread total read: the tenant is debited for it
+        // in the run's group, and the run's record was written before the call started.
+        this._addChipCostToRun(agent.getHelperCostUsd() - helperBefore);
+      }
+    } catch {
+      return null;
+    } finally {
+      if (this._lateFollowUps === entry) this._lateFollowUps = null;
+      cleared();
+    }
+  }
+
+  /** Add the chip call's cost to the last run's row and refresh the thread total. Best-effort. */
+  private _addChipCostToRun(usd: number): void {
+    const runId = this._lastRunId;
+    if (runId === null || !(usd > 0)) return;
+    try {
+      const runHistory = this.engine.getRunHistory();
+      if (!runHistory?.addRunCost(runId, usd)) return;
+      const threadStore = this.engine.getThreadStore();
+      threadStore?.updateThread(this.sessionId, { total_cost_usd: runHistory.getThreadTotals(this.sessionId).cost_usd });
+    } catch {
+      // A cost line must never be the reason anything fails.
+    }
+  }
+
   // ── Core execution ──
 
   /**
@@ -1156,6 +1279,9 @@ export class Session {
     // Before anything that could rebuild the agent below, like the principal: every rebuild
     // of this run marks its agent by what this run's client said, never by an earlier run.
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
+    // The page language the same way: a run started without one (an API call, a later run of
+    // another client) asks in the instance's language, never in an earlier run's.
+    if (runOptions?.internal !== true) this._runPageLanguage = runOptions?.pageLanguage;
     // The chat client's key of this turn's message: only a turn a person sent carries one.
     const runClientKey = runOptions?.internal === true ? undefined : runOptions?.clientKey;
 
@@ -1167,6 +1293,29 @@ export class Session {
     if (!runOptions?.internal && this._compactionInFlight) {
       await this._compactionInFlight.catch(() => {});
     }
+    // The previous run's chips are still being fetched (`followUpsAfterRun`): stop that call and
+    // go on once it has cleared, so it cannot append to the history this run is building. After
+    // the `_stopBeforeSend` reset above, like the wait before it: a stop that lands while this
+    // run waits is still seen before the first send.
+    const lateChips = this._lateFollowUps;
+    if (lateChips !== null) {
+      lateChips.abort.abort();
+      await lateChips.done;
+    }
+    // The agent's helper total as this run finds it. It is zeroed only when the agent gets the
+    // turn (`Agent.send`), so until then it still holds the last run's helper spend, chip call
+    // included, which is already on that run's row. A run stopped before the send records only
+    // what was added since (`helperCostOfRun`).
+    const helperAgentAtStart = this.agent;
+    const helperUsdAtStart = this.agent?.getHelperCostUsd?.() ?? 0;
+    /** This run's own helper spend, for its row. */
+    const helperCostOfRun = (sent: boolean): number => {
+      const now = this.agent?.getHelperCostUsd?.() ?? 0;
+      // Sent: the agent zeroed its total at the send, so all of it is this run's. Rebuilt since
+      // (`_recreateAgent`): the new agent's total is this run's too.
+      if (sent || this.agent !== helperAgentAtStart) return now;
+      return Math.max(0, now - helperUsdAtStart);
+    };
 
     // A config change may have moved the cost ceiling: clamp the session's tier again,
     // through the same chokepoint the constructor uses and from what the session was asked
@@ -1337,13 +1486,15 @@ export class Session {
         return msg;
       }
       if (inputCheck.action === 'flag' && this.agent.promptUser) {
-        const language = noticeLanguage(this.engine.config.language);
+        // A question to the person who sent the message: in the language of their page.
+        const language = this._runPageLanguage ?? noticeLanguage(this.engine.config.language);
         let answer: string;
         try {
           answer = await this.agent.promptUser(
             CONTENT_FLAG_DIALOG[language].question(contentFlagFound(language, inputCheck.reason)),
             consentOptions('guard'),
-            consentMeta('guard'),
+            // Before this run's language is on the agent (below): the card says which it is in.
+            consentMeta('guard', { consentLanguage: language }),
           );
         } catch (err: unknown) {
           // A prompt path that cannot reach anyone (an HTTP engine without its prompt store)
@@ -1487,7 +1638,10 @@ export class Session {
     // Compute prompt hash from the system prompt the agent uses
     let basePrompt = this._systemPrompt ?? SYSTEM_PROMPT;
     basePrompt += languageOverrideSuffix(this.engine.config.language);
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn());
+    const mirrorBulkOn = this.engine.getBulkLedger() !== null;
+    const mirrorPlanLocked = this.agent?.bulkPlanModelLocked === true;
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), mirrorPlanLocked, mirrorBulkOn);
+    basePrompt += bulkRunsPromptSuffix(mirrorBulkOn, mirrorPlanLocked);
     // Mirror the prompt-assembly that _createAgent uses so the hash and the
     // recorded snapshot reflect what the Agent actually sees (Fix C, v1.5.2).
     // Both the tier map and the identity provider come from the SAME helpers
@@ -1557,6 +1711,9 @@ export class Session {
     // (a manual compaction) has none. Held in a local for the two reports below, so a second
     // run on this session cannot change what this one reports.
     const runGroup = settleRunGroup(runOptions?.runGroupId ?? this.currentRunId ?? randomUUID());
+    // The chip call after a user run reports in that run's group (`followUpsAfterRun`), and its
+    // cost goes onto that run's row.
+    if (runOptions?.internal !== true) { this._lastRunGroup = runGroup; this._lastRunId = this.currentRunId; }
 
     // Thread run ID and session ID to agent so spawn tool and memory extraction can use them
     this.agent.currentRunId = this.currentRunId ?? undefined;
@@ -1585,6 +1742,8 @@ export class Session {
     this.agent.ownerKnown = this._runOwnerKnown();
     this.agent.sendOrigin = this._runSendOrigin;
     this.agent.confirmedReadHosts = this._runConfirmedReadHosts;
+    // The language of this run's questions to a person, on the agent that will send.
+    this.agent.runLanguage = this._runPageLanguage;
 
     const usageBefore = { ...this.usage };
 
@@ -2135,7 +2294,7 @@ export class Session {
           tokensCacheWrite: failedCacheWrite,
           // Display, like the success path: the helper already debited itself, so this
           // number must include it while `onAfterRun` below must not.
-          costUsd: failedCostUsd + (this.agent?.getHelperCostUsd?.() ?? 0),
+          costUsd: failedCostUsd + helperCostOfRun(sentToAgent),
           // The tool calls this run made before it failed. The success path has
           // always stamped this; the failure path did not, so a failed run
           // reported 0 tools no matter how much work it had done. That reads as
@@ -2360,6 +2519,7 @@ export class Session {
    */
   abort(): void {
     this._stopBeforeSend = true;
+    this._lateFollowUps?.abort.abort();
     this.agent?.abort();
     // `?.members`, not `.members`: the chain guards the agent and the scope is only
     // guaranteed for `Agent` itself. This method runs inside a bare `setTimeout` callback
@@ -2374,6 +2534,8 @@ export class Session {
   }
 
   reset(): void {
+    // The chips of the conversation being dropped must not land in the new one.
+    this._lateFollowUps?.abort.abort();
     if (this.agent) {
       this.agent.reset();
     }
@@ -2434,6 +2596,9 @@ export class Session {
    * Used by CLI /compact command and auto-compaction.
    */
   async compact(focus?: string, opts?: { confirmScope?: boolean; trigger?: 'auto' | 'manual' }): Promise<CompactionResult> {
+    // The last run's chips must not land in the middle of a compaction: stop the call and let it clear.
+    const late = this._lateFollowUps;
+    if (late !== null) { late.abort.abort(); await late.done; }
     // Phase 2 Context Hygiene: do NOT clear the blob store here. Blobs retained
     // at earlier compactions are CARRIED FORWARD so a `recall_tool_result` still
     // works two+ compactions later (the old clear-on-every-compaction hard-
@@ -2767,6 +2932,8 @@ export class Session {
   }
 
   loadMessages(messages: BetaMessageParam[]): void {
+    // The chips of the history being replaced must not land in the loaded one.
+    this._lateFollowUps?.abort.abort();
     if (this.agent) {
       this.agent.loadMessages(messages);
     }
@@ -3281,8 +3448,17 @@ export class Session {
    * gets the briefing without it rather than another person's view of the plans.
    */
   private _turnBriefing(): string | undefined {
-    if (this.briefingTaskFor === undefined || principalTag(this._principal) === this.briefingTaskFor) return this.briefing;
-    return this.briefingWithoutTask;
+    if (this.briefingTaskFor === undefined) return this.briefing;
+    if (principalTag(this._principal) !== this.briefingTaskFor) return this.briefingWithoutTask;
+    // Within the run of a plan, the overview gives the run the plans it names whole: noted for the
+    // run it is delivered to, not when it was built, since a session is reused across runs. A note
+    // that fails leaves the overview out of the turn (`noteRunReadChats`).
+    try {
+      noteRunReadChats(this.briefingPlanWords);
+    } catch {
+      return this.briefingWithoutTask;
+    }
+    return this.briefing;
   }
 
   private _createAgent(): void {
@@ -3380,9 +3556,18 @@ export class Session {
     if (engine.getGoogleAuth()?.isAuthenticated() === true) {
       basePrompt += GOOGLE_PROMPT_SUFFIX;
     }
+    // The endpoint the agent's client uses (passed as `apiBaseURL` below): on an endpoint on the lock
+    // list (`PLAN_LOCKED_ENDPOINTS`), bulk_plan is withheld; the bulk suffix says so, and the Shopify
+    // preset leaves out its planning steps rather than contradict that.
+    const agentApiBaseURL = slotCfg.crossProviderSlot ? slotCfg.apiBaseURL : (this._profileOverride?.api_base_url ?? userConfig.api_base_url);
+    const bulkRunsOn = engine.getBulkLedger() !== null;
+    const bulkPlanLocked = bulkPlanLockedFor(bulkRunsOn, agentApiBaseURL);
     // The Shopify preset, named only while the token exchange is switched on. Read here, at
     // each agent build, not at import: the switch is the exchange's own predicate.
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn());
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), bulkPlanLocked, bulkRunsOn);
+    // What a bulk run is, and whether it is off: the switch moves the registry's version, so the
+    // agent is rebuilt with the other sentence on the next turn.
+    basePrompt += bulkRunsPromptSuffix(bulkRunsOn, bulkPlanLocked);
     // Append pipeline docs only when pipeline tools are registered
     if (engine.getPipelinesEnabled()) {
       basePrompt += PIPELINE_PROMPT_SUFFIX;
@@ -3467,6 +3652,8 @@ export class Session {
       abortScope: this.agent?.abortScope,
       name: 'lynox',
       language: this.engine.config.language,
+      // A rebuild in the middle of a run keeps that run's page language.
+      runLanguage: this._runPageLanguage,
       model,
       // A background slot on another endpoint pins the pair the same way a profile does.
       modelPinnedByProfile: this._profileOverride !== null || (this._backgroundSlot !== null && slotCfg.crossProviderSlot),
@@ -3561,7 +3748,7 @@ export class Session {
             secretStore: engine.getSecretStore(),
             userConfig,
           })),
-      apiBaseURL: slotCfg.crossProviderSlot ? slotCfg.apiBaseURL : (this._profileOverride?.api_base_url ?? userConfig.api_base_url),
+      apiBaseURL: agentApiBaseURL,
       provider: effectiveProvider,
       gcpProjectId: userConfig.gcp_project_id,
       gcpRegion: userConfig.gcp_region,
@@ -3585,6 +3772,9 @@ export class Session {
       searchResultAddresses: this._searchResultAddresses,
       // The same record of the files this conversation's create calls made.
       createdDocuments: this._createdDocuments,
+      // The hosts the owner allowed for further reads in a chat, kept in its thread.
+      readHostYes: this._readHostYes,
+      connectionHostYes: this._connectionHostYes,
       allowedTargets: this._allowedTargets,
       // Phase 2: same blob-store reference across every Agent recreation so
       // `recall_tool_result` resolves handles minted by a prior `compact()`.
@@ -3636,6 +3826,17 @@ export class Session {
   getApiConfig(): ReturnType<import('./engine.js').Engine['getApiConfig']> { return this.engine.getApiConfig(); }
   getBatchIndex(): BatchIndex { return this.engine.getBatchIndex(); }
   getBriefing(): string | undefined { return this.briefing; }
+  /**
+   * Whether the agent this session runs its next turn on may not plan a bulk run
+   * (`bulk-plan-model-lock.ts`), decided from whether bulk runs are on and the endpoint
+   * `_createAgent` gives its client. Read by
+   * the run route before the agent is built, so a chat's loaded context does not tell a locked
+   * model to plan one.
+   */
+  bulkPlanLocked(): boolean {
+    return chatBulkPlanLocked(this.engine, this._model, this._profileOverride, this._backgroundSlot);
+  }
+
   getAgent(): Agent | null { return this.agent; }
 
   /**

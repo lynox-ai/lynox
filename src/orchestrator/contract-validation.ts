@@ -333,6 +333,31 @@ export function targetsShapeError(targets: ContractTargets): string | null {
     if (!isLiteralCalendarId(id)) return `${place} is not a literal calendar ID in its normal form.`;
     if (targets.calendars.indexOf(id) !== at) return `${place} is named twice.`;
   }
+  return sheetsShapeError(targets);
+}
+
+/**
+ * Why the sheets a contract binds are not what the grant dialog writes, or `null`. Absent is
+ * valid (a contract from before sheets were bound). Present: a plain object whose own keys are
+ * each a file of `documents` and whose values are sheet IDs, a whole number from 0 up. A key
+ * the object prototype carries is refused, so no lookup can fall through to it.
+ */
+function sheetsShapeError(targets: ContractTargets): string | null {
+  const sheets: unknown = (targets as { sheets?: unknown }).sheets;
+  if (sheets === undefined) return null;
+  if (sheets === null || typeof sheets !== 'object' || Array.isArray(sheets)) return 'the sheets of the fixed targets are not a list by file.';
+  const proto: unknown = Object.getPrototypeOf(sheets);
+  if (proto !== Object.prototype && proto !== null) return 'the sheets of the fixed targets are not a list by file.';
+  // Only own, enumerable string keys count; anything else in the object is refused as well.
+  if (Reflect.ownKeys(sheets).length !== Object.keys(sheets).length) return 'the sheets of the fixed targets are not a list by file.';
+  for (const key of Object.keys(sheets)) {
+    // Named by place, never quoted: a key that names no listed file has no place, so it is counted.
+    const at = targets.documents.indexOf(key);
+    if (at === -1 || key === '__proto__' || Object.hasOwn(Object.prototype, key)) return 'a sheet is bound to a file the grant does not name.';
+    const place = `file #${String(at + 1)}`;
+    const value: unknown = (sheets as Record<string, unknown>)[key];
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return `the sheet of ${place} is not a sheet ID.`;
+  }
   return null;
 }
 
@@ -471,6 +496,16 @@ function reviewedHeaderError(step: InlinePipelineStep, index: number): string | 
 }
 
 /**
+ * The sheets of an entry as a fresh object of its own keys. Anything that is not an object is
+ * returned as it came, so the shape check that follows refuses it rather than seeing an empty list.
+ */
+function copySheets(sheets: Record<string, number>): Record<string, number> {
+  const raw: unknown = sheets;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return sheets;
+  return Object.fromEntries(Object.entries(raw)) as Record<string, number>;
+}
+
+/**
  * The contract a person's entry grants, with every parameter that reaches a tool call
  * pinned to the value bound for this schedule. Built from the dialog, never from the
  * steps: a recorded step may be a call the consent gate refused, and its template was
@@ -514,7 +549,14 @@ export function buildReviewedContract(
     hostPatterns: host === null ? [] : [host],
     pathPatterns: paths,
     paramConstraints,
-    ...(targets === undefined ? {} : { targets: { documents: [...targets.documents], calendars: [...targets.calendars] } }),
+    ...(targets === undefined ? {} : {
+      targets: {
+        documents: [...targets.documents],
+        calendars: [...targets.calendars],
+        // Copied key by key onto a fresh object, so the stored contract carries own keys only.
+        ...(targets.sheets === undefined ? {} : { sheets: copySheets(targets.sheets) }),
+      },
+    }),
   };
   const shapeError = reviewedContractShapeError(contract, steps);
   if (shapeError !== null) return { error: shapeError.charAt(0).toUpperCase() + shapeError.slice(1) };

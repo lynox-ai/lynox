@@ -22,6 +22,14 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...orig, homedir: () => fakeHome };
 });
 
+// The catalog's held-back list is empty; the hold-back tests below inject their own ids
+// through this mutable set, so every other test sees the real (empty) list.
+const heldIds = vi.hoisted(() => ({ ids: new Set<string>() as ReadonlySet<string> }));
+vi.mock(import('./llm/catalog.js'), async (importOriginal) => {
+  const orig = await importOriginal();
+  return { ...orig, heldBackModelOf: (id: string) => orig.heldBackModelOf(id, heldIds.ids) };
+});
+
 const originalCwd = process.cwd;
 
 describe('Config', () => {
@@ -1876,6 +1884,133 @@ describe('Config', () => {
     process.env['LYNOX_MODEL_PROFILES_JSON'] = JSON.stringify(['not', 'a', 'map']);
     const { loadConfig } = await import('./config.js');
     expect(loadConfig().model_profiles).toBeUndefined();
+  });
+
+  it('runs a stored 5.5 tier slot and background model as stored, since nothing is held back', async () => {
+    writeUserConfig({
+      routing_mode: 'hybrid',
+      tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } },
+      background_model: { provider: 'anthropic', model_id: 'claude-sonnet-5-5' },
+    });
+    const { loadConfig, replacedTierSlots } = await import('./config.js');
+    const loaded = loadConfig();
+    expect(loaded.tier_set?.deep?.model_id).toBe('claude-opus-5-5');
+    expect(loaded.background_model?.model_id).toBe('claude-sonnet-5-5');
+    expect(replacedTierSlots()).toEqual([]);
+  });
+
+  describe('a held-back model stored before it was held back', () => {
+    beforeEach(() => { heldIds.ids = new Set(['claude-sonnet-5-5', 'claude-opus-5-5']); });
+    afterEach(() => { heldIds.ids = new Set(); });
+
+    it('runs the band\'s default Anthropic model for a held-back Anthropic tier slot, and reports the replacement', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        writeUserConfig({
+          routing_mode: 'hybrid',
+          tier_set: {
+            deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' },
+            balanced: { provider: 'anthropic', model_id: 'claude-sonnet-5-5' },
+            fast: { provider: 'anthropic', model_id: 'claude-haiku-4-5-20251001' },
+          },
+        });
+        const { loadConfig, replacedTierSlots } = await import('./config.js');
+        const loaded = loadConfig();
+        expect(loaded.tier_set?.deep?.model_id).toBe('claude-opus-4-6');
+        expect(loaded.tier_set?.balanced?.model_id).toBe('claude-sonnet-4-6');
+        expect(loaded.tier_set?.fast?.model_id).toBe('claude-haiku-4-5-20251001');
+        expect(replacedTierSlots()).toEqual([
+          { tier: 'balanced', model_id: 'claude-sonnet-5-5', runs: 'claude-sonnet-4-6' },
+          { tier: 'deep', model_id: 'claude-opus-5-5', runs: 'claude-opus-4-6' },
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('drops a held-back background model, so background tasks use the default model', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        writeUserConfig({ background_model: { provider: 'anthropic', model_id: 'claude-sonnet-5-5' } });
+        const { loadConfig } = await import('./config.js');
+        expect(loadConfig().background_model).toBeUndefined();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it.each(['claude-opus-5-5[1m]', 'claude-opus-5-5@20261201', 'claude-opus-5-5-20261201'])('reads %s, a spelling the registry resolves to a held-back model, as that model', async (spelling) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        writeUserConfig({ routing_mode: 'hybrid', tier_set: { deep: { provider: 'anthropic', model_id: spelling } } });
+        const { loadConfig, replacedTierSlots } = await import('./config.js');
+        expect(loadConfig().tier_set?.deep?.model_id).toBe('claude-opus-4-6');
+        expect(replacedTierSlots()).toEqual([{ tier: 'deep', model_id: spelling, runs: 'claude-opus-4-6' }]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('leaves a held-back slot from the environment as the operator set it, and reports nothing', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      process.env['LYNOX_TIER_SET_JSON'] = JSON.stringify({ deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } });
+      try {
+        writeUserConfig({});
+        const { loadConfig, replacedTierSlots, checkCandidateConfig } = await import('./config.js');
+        expect(loadConfig().tier_set?.deep?.model_id).toBe('claude-opus-5-5');
+        expect(replacedTierSlots()).toEqual([]);
+        expect(checkCandidateConfig({ thinking_mode: 'disabled' })).toEqual({ replacedSlots: [] });
+      } finally {
+        delete process.env['LYNOX_TIER_SET_JSON'];
+        warn.mockRestore();
+      }
+    });
+
+    it('reports a held-back file slot the environment overrides as nothing, since that band runs the environment\'s model', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      process.env['LYNOX_TIER_SET_JSON'] = JSON.stringify({ deep: { provider: 'anthropic', model_id: 'claude-opus-5' } });
+      try {
+        writeUserConfig({ routing_mode: 'hybrid', tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } } });
+        const { loadConfig, replacedTierSlots } = await import('./config.js');
+        expect(loadConfig().tier_set?.deep?.model_id).toBe('claude-opus-5');
+        expect(replacedTierSlots()).toEqual([]);
+      } finally {
+        delete process.env['LYNOX_TIER_SET_JSON'];
+        warn.mockRestore();
+      }
+    });
+
+    it('replaces a held-back Anthropic slot under a strategy with the band\'s default Anthropic model', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        writeUserConfig({ tier_preset: 'max-quality', tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } } });
+        const { loadConfig, replacedTierSlots } = await import('./config.js');
+        expect(loadConfig().tier_set?.deep?.model_id).toBe('claude-opus-4-6');
+        expect(replacedTierSlots()).toEqual([{ tier: 'deep', model_id: 'claude-opus-5-5', runs: 'claude-opus-4-6' }]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('drops a held-back background model in a resolved spelling too', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        writeUserConfig({ background_model: { provider: 'anthropic', model_id: 'claude-sonnet-5-5[1m]' } });
+        const { loadConfig } = await import('./config.js');
+        expect(loadConfig().background_model).toBeUndefined();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('checkCandidateConfig reports a held-back slot as replaced, and writes nothing', async () => {
+      writeUserConfig({});
+      const { checkCandidateConfig } = await import('./config.js');
+      expect(checkCandidateConfig({
+        routing_mode: 'hybrid',
+        tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } },
+      })).toEqual({ replacedSlots: [{ tier: 'deep', model_id: 'claude-opus-5-5', runs: 'claude-opus-4-6' }] });
+    });
   });
 
   // On a pool tier the CP's key is the only LLM credential. A profile in config.json carries

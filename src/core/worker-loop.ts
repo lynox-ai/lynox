@@ -19,23 +19,19 @@ import { containThreadFrom, threadIsContained } from './containment.js';
 import { chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
+import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import {
-  EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
-  MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED,
-  FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT,
-  WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, capResetAt, resetWhen, type MemberEnd, type NotRunCause, type WorkerNotices,
-} from './worker-notices.js';
+import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
 import { BULK_NOTICES, bulkHaltForReaders, bulkPushTitle, isDiscardReason, type BulkNotices, type BulkPushEnd } from './bulk-notices.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { storedUntrustedCause } from './untrusted-signals.js';
-import { originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
+import { grantRunNotice, isRefusedRead, originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
 import { isFeatureEnabled } from './features.js';
 import { InboundEventStore, type EventOutcome, type InboundEventRecord } from './inbound-events.js';
-import { TriggerStore, type WebhookReceiverRow } from './trigger-store.js';
+import { STORE_ERASED_RESULT, TriggerStore, type WebhookReceiverRow } from './trigger-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { SHOPIFY_SHOP_HEADER, connectionShopHost, mappedValueOutsideTaskText, parseWebhookSpec } from './webhook-verifiers.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
@@ -43,13 +39,15 @@ import { OWNER_PRINCIPAL, eventMandate, isMandateTag, isOwnerPrincipal, mandateN
 import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwardReadRecorder } from './audit-log.js';
 import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER, type PromptClosedReason } from './prompt-store.js';
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
-import { runAsPlanOf, type StampEntry } from './plan-run-context.js';
+import { runAsPlanOf, runAsRunOfPlan, type StampEntry } from './plan-run-context.js';
 import { authorshipMovedRefusal, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
+import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, planIsErased } from './erased-plans.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
 import { HAND_TEST_EFFECTS, HandRunDoor, inAnyTestRun, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, runAsTestRun, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerRunScope } from './detached-context.js';
 import { fetchPinned } from './network-guard.js';
 import { RunAbortedError } from './agent.js';
 import { readBodyCapped, stripUntrustedSeparators, collapseToSingleLine } from './sanitize.js';
@@ -62,7 +60,8 @@ import { stripHidden } from './hidden-text.js';
 import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './run-task-turn.js';
 import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptText, PromptMeta, BulkWriteEffect, BulkTriggerEffect } from '../types/index.js';
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
-import { storedNotRunCause } from './not-run-cause.js';
+import { storedNotRunCause, type NotRunNext } from './not-run-cause.js';
+import { readRefusedCause, readsAskedNoOne, type ReadRefusedReason } from './read-refused-cause.js';
 import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
@@ -76,7 +75,7 @@ import { WallClockBudget } from '../server/wall-clock-budget.js';
 import type { AbortScope } from '../types/config.js';
 import { lockedTierSlots } from './config.js';
 import { WORKFLOW_STOPPED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR } from '../orchestrator/workflow-stop.js';
-import { WORKFLOW_ENDED_MID_RUN_ERROR } from '../orchestrator/run-source.js';
+import { WORKFLOW_ENDED_MID_RUN_ERROR, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runStepIds, stepRunNames, storedStepOrder } from '../orchestrator/step-id.js';
 import { failedRunBody } from './escalation-failure.js';
 import { asksOnlyViaAskUser } from '../orchestrator/human-in-the-loop.js';
@@ -127,7 +126,7 @@ export function consentReminderMessages(
   return triggers.map((t) => {
     return {
       title: notices.consentOneTitle,
-      body: notices.consentOneBody(reminderTitle(t.title), Boolean(t.created_untrusted)),
+      body: notices.consentOneBody(reminderTitle(t.title), storedUntrustedCause(t.created_untrusted) !== 'none'),
       taskId: t.id,
       priority: 'normal' as const,
     };
@@ -244,7 +243,7 @@ const EVENT_VALUES_KEPT_MS = 30 * 24 * 60 * 60_000;
 /** What the owner is told of an event that was not run, or whose run did not complete: lynox's own sentences. */
 // The stored English sentences live with their German ones (`worker-notices.ts`); exported here as before.
 export {
-  EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN,
+  EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN,
   WEBHOOK_ASKS_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, resumedRunNotContained,
 };
 export const EVENT_RUN_FAILED = EVENT_RUN_FAILED_EN;
@@ -258,7 +257,7 @@ export const CONTAINED_RESULT_PUSH = WORKER_NOTICES.en.containedResult;
 export const CONTAINED_QUESTION_PUSH = WORKER_NOTICES.en.containedQuestion;
 /** The question a mail lists under the body, which already gives the reason. */
 export const CONTAINED_QUESTION_INQUIRY = WORKER_NOTICES.en.containedQuestionInquiry;
-export const EVENT_STOPPED = 'An event\'s run was stopped on your instruction. It does not run again.';
+export { EVENT_STOPPED } from './worker-notices.js';
 
 /** The mapped values the ledger kept for an event, or none. */
 function eventValues(valuesJson: string | null): Record<string, string | number | boolean> {
@@ -283,9 +282,35 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
 }
 
 /** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
-export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
+export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
 /** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
+/**
+ * A failed event's reasons for a plan an erasure recorded (`erased-plans.ts`), told to no one: the
+ * drain's push carries the plan's title, which is among the words the erasure deletes.
+ */
+const UNTOLD_ERASED: ReadonlySet<string> = new Set([ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT]);
+/**
+ * Marks a push that is not a run's end and so leaves while a store erasure overlaps the trigger's
+ * run (`#pushOut`): a reminder, a question asked while the run goes on. Every other push is held
+ * back by default; a source guard lists the calls that carry this mark.
+ */
+const NOT_RUN_END = 'not-run-end' as const;
+/** How a notice of lynox's own names a plan: by `title`, or, `withheld`, neutrally. */
+interface Said { readonly title: string; readonly withheld: boolean }
+type SayNotice = (plan: Said) => Pick<NotificationMessage, 'title' | 'body'>;
+/**
+ * Marks a notice of lynox's own about a plan: the plan's name (`name`) and how the notice says it
+ * (`say`). Never held back (`#pushOut`), so a notice the loop marks as told goes out; while a store
+ * erasure may still find the shop in the plan's title, `#pushOut` has the notice said again with
+ * the name withheld ({@link WorkerNotices.planNameWithheld}). Nothing in a notice is replaced, so
+ * lynox's fixed sentences stay whole whatever the title is.
+ */
+interface OwnSentence { readonly ownSentence: string; readonly say: SayNotice }
+const saidAs = (title: string): Said => ({ title, withheld: false });
+/** A dropped event's reason that is not lynox's own, counted apart in the drain's summary. */
+const WITHHELD_REASON = '';
+const ownSentence = (name: string, say: SayNotice): OwnSentence => ({ ownSentence: name, say });
 /** How each end of a run is recorded and announced (`recordAndNotify`). */
 const RUN_END_LOOK = {
   success: { status: 'success', mark: '\u2713', priority: 'normal' },
@@ -487,14 +512,14 @@ export interface RunStarterSlot {
 /** What recording a run's end did (`WorkerLoop.#recordRun`). */
 interface RunBooked { readonly retry: boolean; readonly displaced: boolean }
 
-/**
- * A bulk loop that no longer holds its run lease stops here, in one log line. `failedWith`: the
- * error the loop ended on, reduced (`errorText`): its class and HTTP status, or the fixed text
- * lynox wrote for it, never what it carries. Its record was refused, so this line is the one
- * local trace of it besides the error tracker.
- */
-function logDisplaced(task: TriggerRecord, failedWith?: unknown): void {
-  process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${failedWith === undefined ? '' : ` (ended on ${errorText(failedWith, true)})`}\n`);
+/** A grant's fixed run-end sentence, with each send the run refused as a line under it. */
+function withRefusedLines(sentence: string, refused: string | null): string {
+  return refused === null ? sentence : `${sentence}\n${refused.split('\n').map((l) => `\u2022 ${l}`).join('\n')}`;
+}
+
+/** A pass's halt reason for `recordAndNotify`, so its end is told by the reason it was said with. */
+function haltOf(outcome: { readonly haltReason?: string }): { readonly haltReason: string } | undefined {
+  return outcome.haltReason === undefined ? undefined : { haltReason: outcome.haltReason };
 }
 
 /**
@@ -795,6 +820,7 @@ export function keepsQuestionForNextProcess(active: ActiveTask | undefined): boo
 
 /** Access the current worker task context from anywhere in the async call chain. */
 export const workerTaskStorage = new AsyncLocalStorage<WorkerTaskContext>();
+registerRunScope(workerTaskStorage);
 
 function startedByOther(run: RunStarterSlot | undefined): boolean {
   return run?.starter !== undefined && !isOwnerPrincipal(run.starter);
@@ -850,6 +876,9 @@ function consentInquiryOptions(kind: ConsentKind, language: 'de' | 'en', action?
 
 /** The refusal notice of a run that ended by throwing, carried from the run to where the failure is recorded. */
 const ORIGIN_NOTICE_OF_ERROR = new WeakMap<object, string>();
+/** The error of a workflow run that threw after a step was refused a page, with that cause: recorded
+ *  with it and not tried again, since the retry would meet the same refusal and repeat the rest. */
+const READ_REFUSED_OF_ERROR = new WeakMap<object, ReadRefusedReason>();
 
 export class WorkerLoop {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -882,7 +911,7 @@ export class WorkerLoop {
    * after a restart it is told once more.
    */
   readonly #notRunTold = new Map<string, string>();
-  /** Per trigger, when a run stopped before the model was last said in the log (`#runBlocked`). */
+  /** Per trigger, when a run that did not start was last said in the log (`#logDidNotRun`): an agent run stopped before the model, or a workflow run the runner's gates refused before its first step. */
   readonly #blockedSaidAt = new Map<string, number>();
   /**
    * Per trigger, since when only other runs in flight have held it back at admission, and when
@@ -941,6 +970,16 @@ export class WorkerLoop {
     const lang = noticeLanguage(this.engine.config?.language);
     // One line per target and origin: a run that tried the same send again refused one thing, not two.
     return [...new Set(refusals.map((r) => originRunNotice(name, r, lang)))].join('\n');
+  }
+
+  /**
+   * The same lines as someone the owner let in reads them (`grantRunNotice`): never the owner's
+   * wording, its way out or who set the trigger up. `name` null leaves the plan and the target out.
+   */
+  #grantRefusedNotice(refusals: readonly OriginRefusal[], name: string | null): string | null {
+    if (refusals.length === 0) return null;
+    const lang = noticeLanguage(this.engine.config?.language);
+    return [...new Set(refusals.map((r) => grantRunNotice(name, r, lang)))].join('\n');
   }
 
   /**
@@ -1056,7 +1095,7 @@ export class WorkerLoop {
     result: string,
     status: RunEndStatus,
     run?: RunStarterSlot | null,
-    opts?: { readonly keepSchedule?: true; readonly noRetry?: true; readonly cause?: RunCause; readonly retryAt?: string; readonly scheduleFrom?: string },
+    opts?: { readonly keepSchedule?: true; readonly noRetry?: true; readonly cause?: RunCause; readonly retryAt?: string; readonly endOneShot?: true; readonly runId?: string | undefined; readonly scheduleFrom?: string },
   ): RunBooked {
     // A request of this run that would have carried someone else's own login was refused: what
     // ends as a success halts (`withMemberNotes`), and its lines are recorded apart from the
@@ -1086,7 +1125,8 @@ export class WorkerLoop {
       // as it is, not the sentence for an end with lines.
       memberNotes = [];
       if (paused) {
-        opts = { keepSchedule: true };
+        // The workflow run's id stays: the run did start, and its trigger names it (`last_run_id`).
+        opts = { keepSchedule: true, ...(opts?.runId !== undefined ? { runId: opts.runId } : {}) };
         slot.endedPaused = true;
       }
     }
@@ -1116,6 +1156,10 @@ export class WorkerLoop {
       ...(fenced ? { leaseHolder: this.leaseHolder, onLeaseLost } : {}),
       ...(opts?.retryAt !== undefined ? { retryAt: opts.retryAt } : {}),
       ...(opts?.scheduleFrom !== undefined ? { scheduleFrom: opts.scheduleFrom } : {}),
+      ...(opts?.endOneShot === true ? { endOneShot: true } : {}),
+      // A workflow run's `pipeline_runs` id, the one `diagnose_workflow_run` reads; every other end
+      // records none, which clears the trigger's last one (`last_run_id`).
+      ...(opts?.runId !== undefined ? { runId: opts.runId } : {}),
     };
     const retry = tm?.recordTaskRun(id, result, status, ...(Object.keys(record).length > 0 ? [record] : [])) ?? false;
     return { retry, displaced };
@@ -1167,25 +1211,33 @@ export class WorkerLoop {
    * A run that never started, recorded `not_run` and told to the owner: the spending cap refused
    * it at admission (`at: 'admission'`), or the cap or a check before the run (`'hook'`) stopped
    * it inside `Session.run` before the model was called, or the content check refused its task
-   * there (`at: 'run'`).
+   * there, or the runner refused a workflow's run before its first step: nothing of the AI budget
+   * free (the hold), the daily or monthly budget used up, spend that could not be checked, or a
+   * check before the start (`at: 'run'`).
    *
    * Told at most once per trigger, cause and period — the cap's day or month, else the day —
    * because the admission refuses again at every tick. The admission's refusal is recorded only
    * when it is told, so its time stays the first refusal's; a refusal inside a run is recorded
    * each time, since the run was started and its schedule moves on (`recordTaskRun`).
    *
-   * A one-shot stopped inside its run does not come here: `executeStandard` records it as a
-   * success that ends it ({@link #isOneShot}). The retry time below is kept for such a record
-   * should one arrive: due again when the cap opens, or after {@link NOT_RUN_RETRY_MS}. A run
-   * started by hand keeps its schedule as it was.
+   * A one-shot stopped inside its run — an agent run inside `Session.run`, or a workflow the
+   * runner refused before its first step — is due again when the cap opens, or after
+   * {@link NOT_RUN_RETRY_MS}. It ends instead, with a sentence that says why, when a new start
+   * would not help: it had picked up an answer to its question (`answered`), which was released
+   * before the run and would not reach a new start — that start would repeat the steps before the
+   * question — or the content check refused it, which the same text meets again. A run started by
+   * hand keeps its schedule as it was.
    *
    * The notice names no thread (the run wrote none) and offers no follow-up: there is nothing to
    * show in detail and nothing to run again by hand while the cause holds.
    *
    * @param runAs Whom the run was for, inside a run; `null` at admission, where there is no run yet.
    * @param firstCheck A watch without a baseline yet: there is no last check to compare against.
+   * @param byDrain Recorded only: the webhook drain tells the event's end, together with the other
+   *   events of the trigger that ended the same way, so a hold that lasts is told for every event.
+   * @param answered The run had picked up an answer to its question.
    */
-  #recordNotRun(task: TriggerRecord, cause: NotRunCause, at: 'admission' | 'run', runAs: RequestPrincipal | null, firstCheck = false): void {
+  #recordNotRun(task: TriggerRecord, cause: NotRunCause, at: 'admission' | 'run', runAs: RequestPrincipal | null, firstCheck = false, byDrain = false, answered = false): void {
     const now = new Date();
     const cap = cause.kind === 'cap' ? cause.ref.cap : cause.kind === 'too_small' ? cause.cap : undefined;
     const period = now.toISOString().slice(0, cap === 'monthly' ? 7 : 10);
@@ -1200,12 +1252,25 @@ export class WorkerLoop {
     // Stored with the run, so the Triggers view says the same reason (`blocked_reason`).
     const runCause = storedNotRunCause(cause, { ...ctx, resetAt: (c) => capResetAt(c, now) });
     const byHand = at === 'run' && (isHandRunOf(task.id) || isStartedByHand(task.id));
-    // A webhook trigger always runs a workflow, which never ends here: the store makes no other.
-    // Kept so that such a record, made by hand, is not given a one-shot's retry time.
-    const oneShot = !task.schedule_cron && !task.watch_config && task.source !== 'webhook';
-    const retryAt = at === 'run' && oneShot && !byHand
+    // A webhook trigger's run is for one event, which has ended: it is not given a one-shot's retry time.
+    const oneShot = at === 'run' && WorkerLoop.#isOneShot(task) && !byHand;
+    // Stopped by its owner meanwhile, or parked on a question, a one-shot is neither ended nor due
+    // again here (`recordTaskRun` leaves both as they are), so nothing is said of what comes next.
+    const live = oneShot ? (this.engine.getTaskManager()?.getTrigger(task.id)?.status ?? task.status) : undefined;
+    const held = live === 'stopped' || live === 'waiting';
+    // An answer would not reach a new start, and the content check refuses the same text again.
+    // A run a person other than the owner started is that person's and is not retried: a retry
+    // would run as the plan's own. Outside a run by hand that is the person whose answer was picked
+    // up, so it ends as with that answer.
+    const pickedUp = answered || (oneShot && startedByOther(this.#runSlotOf(task.id)));
+    const ends = oneShot && !held && (pickedUp || cause.kind === 'content');
+    // An end is told even after the same cause was told today: the owner last heard of a new try.
+    const tellKey = ends ? `${key}:end` : key;
+    const retryAt = oneShot && !held && !ends
       ? (cap === 'daily' || cap === 'monthly' ? capResetAt(cap, now) : new Date(now.getTime() + NOT_RUN_RETRY_MS))
       : undefined;
+    const next: NotRunNext | undefined = ends ? { kind: 'ends', why: pickedUp ? 'answer' : 'content' }
+      : retryAt !== undefined ? { kind: 'retry', atMs: retryAt.getTime() } : undefined;
     // What becomes of the trigger, as `recordTaskRun` schedules it: a run by hand leaves the
     // schedule as it was; refused at admission it stays due; a one-shot is due again at
     // `retryAt`; a watch checks again at its next time; a cron's missed time is missed.
@@ -1218,12 +1283,14 @@ export class WorkerLoop {
       : at === 'admission' ? waits
       // Stopped inside its run, a webhook event has ended: it does not stay due.
       : task.source === 'webhook' ? n.notRunEventNotAgain
-      : retryAt !== undefined ? n.notRunRetryAt(resetWhen(retryAt, now, lang))
+      : held ? undefined
+      : next !== undefined ? notRunNextSentence(lang, next, now)
       : task.watch_config ? (firstCheck ? n.notRunWatchFirst : n.notRunWatchNext)
       : task.schedule_cron ? n.notRunSkipped : waits;
     const result = then === undefined ? reason : `${reason} ${then}`;
     if (at === 'run') {
-      this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', undefined, { cause: runCause, ...(retryAt === undefined ? {} : { retryAt: retryAt.toISOString() }) });
+      // The card says the same next step from the stored cause (`notRunNextSentence`).
+      this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', undefined, { cause: next === undefined ? runCause : { ...runCause, next }, ...(retryAt === undefined ? {} : { retryAt: retryAt.toISOString() }), ...(ends ? { endOneShot: true } : {}) });
     } else {
       // Inside the tick's loop over due triggers: a store error here must not keep the
       // triggers after this one from their admission.
@@ -1233,26 +1300,27 @@ export class WorkerLoop {
         process.stderr.write(`[lynox:worker] recording the refused run of ${task.id} failed: ${processErrorText(err)}\n`);
       }
     }
-    if (told) return;
+    if (this.#notRunTold.get(task.id) === tellKey || byDrain) return;
     // Bounded, and only a new trigger can grow it: a trigger told again replaces its own key.
     if (!this.#notRunTold.has(task.id) && this.#notRunTold.size >= NOT_RUN_KEYS_MAX) this.#notRunTold.clear();
     // Not marked told from inside a test run by hand: its push to the owner is dropped there
     // (`#notify`), and the owner who stamps the proposal must still hear of the same refusal.
-    if (!inAnyTestRun()) this.#notRunTold.set(task.id, key);
+    if (!inAnyTestRun()) this.#notRunTold.set(task.id, tellKey);
     if (!this.notificationRouter.hasChannels()) return;
+    const say: SayNotice = (plan) => ({ title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(plan.title)}`, body: result });
     const notice = {
-      title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(task.title)}`,
-      body: result,
+      ...say(saidAs(task.title)),
       taskId: task.id,
       priority: RUN_END_LOOK.not_run.priority,
     };
     // To the owner, and inside a run to the mandate it ran for (`questionMandate`). Refused at
     // admission there is no run yet, so no mandate it was for: the owner alone.
-    void this.#notify({ ...notice, audience: 'owner' });
+    void this.#notify({ ...notice, audience: 'owner' }, ownSentence(task.title, say));
     const forMandate = runAs === null ? null : questionMandate(runAs);
     // That person reads the plan by the name it has for them (`#planNameFor`).
     if (runAs !== null && forMandate !== null) {
-      void this.#notify({ ...notice, title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(this.#planNameFor(task, runAs))}`, ...forMandate });
+      const name = this.#planNameFor(task, runAs);
+      void this.#notify({ ...notice, ...say(saidAs(name)), ...forMandate }, ownSentence(name, say));
     }
   }
 
@@ -1278,24 +1346,28 @@ export class WorkerLoop {
    * says it in the owner's language. On an instance with an exact connection the log carries the
    * cause's kind instead of the sentence, as the title beside it is reduced to the id.
    */
-  #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false): void {
+  #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false, answered = false): void {
     const budget = session.getLastRunBudget?.();
     // The session sets at most one of these per run: the budget check returns before the run's
     // admission, where nothing of the AI budget being free is found; the content check comes after.
     const cause: NotRunCause = session.getLastRunNotice?.() === CONTENT_REFUSED_NOTE ? { kind: 'content' }
       : session.getLastRunHoldExhausted?.() === true ? { kind: 'hold' }
       : budget !== undefined ? { kind: 'cap', ref: budget } : { kind: 'hook' };
-    // Throttled like `sayBudgetDeferred`: a watch or a cron the same cause stops at every run
-    // would otherwise write the same line each time.
+    this.#logDidNotRun(task, isErrorTextReducedForProcess() ? `stopped by ${cause.kind}` : said);
+    this.#recordNotRun(task, cause, 'run', runAs, firstCheck, false, answered);
+  }
+
+  /**
+   * The log line of a run that did not start. Throttled like `sayBudgetDeferred`: a watch, a cron
+   * or a webhook trigger the same cause stops at every run would otherwise write it each time.
+   */
+  #logDidNotRun(task: TriggerRecord, why: string): void {
     const now = Date.now();
     const saidAt = this.#blockedSaidAt.get(task.id);
-    if (saidAt === undefined || now - saidAt >= DEFER_RELOG_MS) {
-      if (saidAt === undefined && this.#blockedSaidAt.size >= NOT_RUN_KEYS_MAX) this.#blockedSaidAt.clear();
-      this.#blockedSaidAt.set(task.id, now);
-      const why = isErrorTextReducedForProcess() ? `stopped by ${cause.kind}` : said;
-      process.stderr.write(`[lynox:worker] Did not run: ${scheduleInLog(task.title, task.id)} — ${why}\n`);
-    }
-    this.#recordNotRun(task, cause, 'run', runAs, firstCheck);
+    if (saidAt !== undefined && now - saidAt < DEFER_RELOG_MS) return;
+    if (saidAt === undefined && this.#blockedSaidAt.size >= NOT_RUN_KEYS_MAX) this.#blockedSaidAt.clear();
+    this.#blockedSaidAt.set(task.id, now);
+    process.stderr.write(`[lynox:worker] Did not run: ${this.#planInLog(task.title, task.id)} — ${why}\n`);
   }
 
   /**
@@ -1319,11 +1391,15 @@ export class WorkerLoop {
       this.#recordRun(tm, task.id, notice, 'halted');
     }
     if (this.#slotLockedTold.get(task.id) === tier) return;
+    // Not marked told while `#notify` holds the notice back (`#erasedNow`): marked, it would not be
+    // sent once the record reads again and the plan is not one an erasure deletes.
+    if (this.#erasedNow(task.id) !== false) return;
     if (this.#slotLockedTold.size >= 1024) this.#slotLockedTold.clear();
     this.#slotLockedTold.set(task.id, tier);
     if (!this.notificationRouter.hasChannels()) return;
     // Only the owner can pick the tier's model, so only the owner's devices are told.
-    void this.notificationRouter.notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: notice, taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' });
+    const say: SayNotice = (plan) => ({ title: `${RUN_END_LOOK.halted.mark} ${plan.title}`, body: notice });
+    void this.#pushOut({ ...say(saidAs(task.title)), taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' }, ownSentence(task.title, say));
   }
 
   /**
@@ -1338,7 +1414,8 @@ export class WorkerLoop {
     this.#awaitsStampTold.set(task.id, key);
     if (!this.notificationRouter.hasChannels()) return;
     // Only the owner stamps a workflow (the stamp routes are the owner's): no other device is told.
-    void this.#notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: workflowAwaitsStampResult(planned.id), taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' });
+    const say: SayNotice = (plan) => ({ title: `${RUN_END_LOOK.halted.mark} ${plan.title}`, body: workflowAwaitsStampResult(planned.id) });
+    void this.#notify({ ...say(saidAs(task.title)), taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' }, ownSentence(task.title, say));
   }
 
   /**
@@ -1350,6 +1427,32 @@ export class WorkerLoop {
     const ctx = workerTaskStorage.getStore();
     return ctx?.taskId === id && ctx.run !== undefined ? ctx.run : this.activeTasks.get(id);
   }
+
+  /**
+   * Whether a store erasure overlapped the run of `id` that holds the trigger's lease now
+   * (`TriggerStore.erasureOverlapsRun`), read now. The run's end is booked against the same check
+   * (`TaskManager.recordTaskRun`), which writes STORE_ERASED_RESULT in its place; this is read
+   * again right before the end opens a chat, pushes or keeps a baseline, since an erasure marked
+   * after the booking can still clear the shop before anyone reads it. A check that throws counts
+   * as overlapped. An engine whose run history has no such check (a store-less boot) has no
+   * erasure either.
+   */
+  #erasedDuring(id: string): boolean {
+    try {
+      return this.engine.getRunHistory?.()?.erasureOverlapsRun?.(id) ?? false;
+    } catch {
+      return true;
+    }
+  }
+  /** Whether a notice of lynox's own names plan `id` neutrally (`RunHistory.erasureWithholdsName`); a check that throws withholds it. */
+  #nameWithheld(id: string): boolean {
+    try {
+      return this.engine.getRunHistory?.()?.erasureWithholdsName?.(id) ?? false;
+    } catch {
+      return true;
+    }
+  }
+
 
   /**
    * Stop a RUNNING task on its owner's explicit instruction.
@@ -1449,7 +1552,7 @@ export class WorkerLoop {
     try {
       if (pausePlanNow(db, task.id, (id) => ends.endRow(id), this.#closedPromptOf(task.id)) !== true) return false;
     } catch (err: unknown) {
-      process.stderr.write(`[lynox:worker] could not pause ${scheduleInLog(task.title, task.id)}, refused without it: ${processErrorText(err)}\n`);
+      process.stderr.write(`[lynox:worker] could not pause ${this.#planInLog(task.title, task.id)}, refused without it: ${processErrorText(err)}\n`);
       return false;
     }
     this.#recordRun(tm, task.id, PLAN_ENDED_RESULT, 'stopped', undefined, { keepSchedule: true });
@@ -1662,6 +1765,28 @@ export class WorkerLoop {
     return stopped;
   }
 
+  /**
+   * Stop the running task of each plan in `planIds`: a store connection's erasure recorded them
+   * (`erased-plans.ts`), and their runs have chats of their own, which its stop of the store's
+   * chats does not reach. Through {@link stopTask}; a run whose stop was requested already is
+   * not asked again, a later run of the same plan is. Returns the ids a stop was requested for
+   * now; a task in a phase that reads no abort is left for the caller to ask again.
+   */
+  stopPlanRuns(planIds: readonly string[]): string[] {
+    const stopped: string[] = [];
+    for (const taskId of planIds) {
+      const active = this.activeTasks.get(taskId);
+      if (active === undefined || active.stopRequested === true) continue;
+      if (this.stopTask(taskId).kind === 'requested') stopped.push(taskId);
+    }
+    return stopped;
+  }
+
+  /** Whether a run of the plan `planId` is in flight in this process. */
+  isPlanRunning(planId: string): boolean {
+    return this.activeTasks.has(planId);
+  }
+
   stop(): void {
     if (this.timer) {
       clearInterval(this.timer);
@@ -1775,6 +1900,10 @@ export class WorkerLoop {
     if (!taskManager) return { ok: false, reason: 'not_found' };
     let trigger = taskManager.getTrigger(triggerId);
     if (!trigger) return { ok: false, reason: 'not_found' };
+    // A plan an erasure recorded is being deleted (`erased-plans.ts`): to the person starting it,
+    // already gone. Refused before any lease or run record, so nothing of it is written again; a
+    // record that cannot be read refuses the same way, as the dispatch would refuse the run.
+    if (this.#erasedNow(trigger.id) !== false) return { ok: false, reason: 'not_found' };
     // A paused plan (`plan-pause.ts`) waits for its takeover, by hand as well: refused before
     // anything is recorded, read fresh.
     if (this.#pausedNow(trigger.id)) return { ok: false, reason: 'paused' };
@@ -1989,7 +2118,7 @@ export class WorkerLoop {
               else this.#dueOnlyByAnswer.delete(parked.id);
             }
             process.stderr.write(
-              `[lynox:worker] ${scheduleInLog(parked.title, parked.id)} got its answer — due again\n`,
+              `[lynox:worker] ${this.#planInLog(parked.title, parked.id)} got its answer — due again\n`,
             );
           }
         }
@@ -2109,7 +2238,7 @@ export class WorkerLoop {
               );
             }
             process.stderr.write(
-              `[lynox:worker] ${scheduleInLog(parked.title, parked.id)} waited past ${parked.waiting_until ?? '?'} without an answer — ended\n`,
+              `[lynox:worker] ${this.#planInLog(parked.title, parked.id)} waited past ${parked.waiting_until ?? '?'} without an answer — ended\n`,
             );
           }
         }
@@ -2131,11 +2260,20 @@ export class WorkerLoop {
       // dispatch below.
       try {
         if (this.notificationRouter.hasChannels()) {
+          // Claimed only for a plan no erasure recorded and whose record reads (`#erasedNow`): the
+          // reminder of any other is not sent (`#notify`), and claimed it would never be sent at all.
           const claimed = taskManager.getAwaitingConsentUnreminded()
-            .filter((waiting) => taskManager.markConsentReminded(waiting.id));
+            .filter((waiting) => this.#erasedNow(waiting.id) === false && taskManager.markConsentReminded(waiting.id));
           // Only the owner confirms a plan: a person with access cannot, so is not reminded.
-          for (const message of consentReminderMessages(claimed, this.#notices())) {
-            void this.#notify({ ...message, audience: 'owner' });
+          const notices = this.#notices();
+          const messages = consentReminderMessages(claimed, notices);
+          for (const [i, message] of messages.entries()) {
+            // One message per plan names it in its body; the batch's summary names none.
+            const named = messages.length === claimed.length ? claimed[i] : undefined;
+            const say: SayNotice = named === undefined
+              ? () => ({ title: message.title, body: message.body })
+              : (plan) => ({ title: message.title, body: notices.consentOneBody(plan.withheld ? null : plan.title, storedUntrustedCause(named.created_untrusted) !== 'none') });
+            void this.#notify({ ...message, audience: 'owner' }, ownSentence(named === undefined ? '' : reminderTitle(named.title), say));
           }
         }
       } catch (err: unknown) {
@@ -2208,7 +2346,7 @@ export class WorkerLoop {
           if (delayMs > 10 * 60_000) {
             const delayMin = Math.round(delayMs / 60_000);
             process.stderr.write(
-              `[lynox:worker] Missed run: ${scheduleInLog(task.title, task.id)} was due ${String(delayMin)}min ago\n`,
+              `[lynox:worker] Missed run: ${this.#planInLog(task.title, task.id)} was due ${String(delayMin)}min ago\n`,
             );
           }
         }
@@ -2217,6 +2355,11 @@ export class WorkerLoop {
       for (const task of dueTasks) {
         // Skip if already executing
         if (this.activeTasks.has(task.id)) continue;
+        // An erasure record that cannot be read now leaves the plan due and untouched: nothing
+        // reserved, leased or recorded, so a one-shot without retries is not spent on a refusal,
+        // and the next tick reads again. The run frame's gate reads once more and refuses a plan
+        // the record names.
+        if (this.#erasedNow(task.id) === 'unreadable') continue;
         // Admission control against the daily/monthly cap. This loop is fully
         // synchronous and reservePersistentBudget is synchronous, so every
         // due-task's reservation lands before any executeTask body runs — that
@@ -2413,15 +2556,18 @@ export class WorkerLoop {
         // A report for each event that did not end done; a done one is not told. Dropped
         // events are told together per reason, with their number: a trigger switched off with a
         // queue, or a sender with the route token and many signed bodies, would otherwise push
-        // once per event. A failed one is told on its own.
+        // once per event. So are events whose run did not start (nothing of the AI budget free,
+        // the daily or monthly budget used up, a check before the start): a cause that lasts
+        // stops every event that comes. Any other failed one is told on its own.
         const dropped = new Map<string, number>();
         // The summaries go out even when a later claim throws: a dropped event already marked
         // reported is told by nothing else.
         try {
           for (const ended of ledger.unreportedEnds(triggerId)) {
             if (!ledger.markReported(ended.id)) continue;
-            if (ended.state === 'dropped') {
-              const why = ended.reason ?? NO_REASON_RECORDED;
+            if (ended.state === 'dropped' || (ended.reason !== null && EVENT_NOT_STARTED_REASONS.has(ended.reason))) {
+              // Only lynox's own sentences are told; any other text stays on the event.
+              const why = ended.reason === null ? NO_REASON_RECORDED : isOwnEventReason(ended.reason) ? ended.reason : WITHHELD_REASON;
               dropped.set(why, (dropped.get(why) ?? 0) + 1);
               continue;
             }
@@ -2436,20 +2582,26 @@ export class WorkerLoop {
               : EVENT_RUN_FAILED;
             // The owner who stopped the run asked for it, and is not told of it again; nor of a run
             // its paused plan ended, which the pause's notice tells. The reason stays on the event.
-            if (said === EVENT_STOPPED || TOLD_BY_PAUSE.has(ended.reason ?? '')) continue;
+            if (said === EVENT_STOPPED || TOLD_BY_PAUSE.has(ended.reason ?? '') || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
             // Stored in English, said in the owner's language (ux Rest-P rule 1).
             this.#sayEvent(triggerId, title, this.#notices().eventReason(said), record);
           }
         } finally {
           for (const [why, count] of dropped) {
             const n = this.#notices();
-            this.#sayEvent(triggerId, title, n.eventsNotRun(count, n.eventReason(why)), record);
+            this.#sayEvent(triggerId, title, n.eventsNotRun(count, why === WITHHELD_REASON ? n.eventReasonWithheld : n.eventReason(why)), record);
           }
         }
         if (this.activeTasks.has(triggerId)) continue;
         const event = ledger.oldestReceived(triggerId);
         const accepting = triggers.findAcceptingWebhook(triggerId);
         const trigger = taskManager.getTrigger(triggerId);
+        // As in the tick: an erasure record that cannot be read now leaves the events of a plan
+        // that is still there received and a lost run unreported, and the next pass reads again.
+        // Begun and refused, an event would end failed and never run; dropped as not live or moved,
+        // the next pass would report it under the plan's title. A plan that is gone has no title to
+        // report under, so its events are dropped below as before.
+        if (trigger !== undefined && this.#erasedNow(triggerId) === 'unreadable') continue;
         if (accepting === undefined || trigger === undefined || trigger.id !== triggerId) {
           // All at once, and reported by the next pass, like every drop.
           if (event !== undefined) ledger.dropWaiting(triggerId, EVENT_TRIGGER_NOT_LIVE);
@@ -2483,7 +2635,7 @@ export class WorkerLoop {
           releaseReservation(reservation);
           if (lease === 'interrupted') {
             // Fails closed: never read as `claimed`. The lease is ours now; give it back.
-            process.stderr.write(`[lynox:worker] ${scheduleInLog(trigger.title, triggerId)} webhook trigger reported a lost run on its lease; no event run\n`);
+            process.stderr.write(`[lynox:worker] ${this.#planInLog(trigger.title, triggerId)} webhook trigger reported a lost run on its lease; no event run\n`);
             try { taskManager.releaseLease(triggerId, this.leaseHolder); } catch { /* it lapses on its own */ }
           }
           continue;
@@ -2553,14 +2705,16 @@ export class WorkerLoop {
    * trigger read, or a mark that does not name that person whole, and the owner alone hears it.
    */
   #sayEvent(triggerId: string, title: string, sentence: string, trigger: TriggerRecord | undefined): void {
-    process.stderr.write(`[lynox:worker] ${scheduleInLog(title, triggerId)} ${sentence}\n`);
+    process.stderr.write(`[lynox:worker] ${this.#planInLog(title, triggerId)} ${sentence}\n`);
     if (!this.notificationRouter.hasChannels()) return;
-    const message = { title: `\u26a0 ${title}`, body: sentence, taskId: triggerId, priority: 'normal' as const };
-    void this.#notify({ ...message, audience: 'owner' });
+    const say: SayNotice = (plan) => ({ title: `\u26a0 ${plan.title}`, body: sentence });
+    const message = { ...say(saidAs(title)), taskId: triggerId, priority: 'normal' as const };
+    void this.#notify({ ...message, audience: 'owner' }, ownSentence(title, say));
     const setter = trigger === undefined ? undefined : eventMandate(planAuthorshipOf(trigger));
     const to = setter === undefined ? null : questionMandate(setter);
     if (trigger === undefined || setter === undefined || to === null) return;
-    void this.#notify({ ...message, title: `\u26a0 ${this.#planNameFor(trigger, setter)}`, ...to });
+    const name = this.#planNameFor(trigger, setter);
+    void this.#notify({ ...message, ...say(saidAs(name)), ...to }, ownSentence(name, say));
   }
 
   /**
@@ -2618,7 +2772,7 @@ export class WorkerLoop {
     const again = saidAt === undefined ? '' : ' (still)';
     this.deferredSaidAt.set(task.id, now);
     process.stderr.write(
-      `[lynox:worker] Not started${again}: ${scheduleInLog(task.title, task.id)} — ${reason}\n`,
+      `[lynox:worker] Not started${again}: ${this.#planInLog(task.title, task.id)} — ${reason}\n`,
     );
   }
 
@@ -2631,7 +2785,7 @@ export class WorkerLoop {
   private sayBudgetAdmitted(task: TriggerRecord): void {
     if (!this.deferredSaidAt.delete(task.id)) return;
     process.stderr.write(
-      `[lynox:worker] Budget freed: ${scheduleInLog(task.title, task.id)} is admitted again\n`,
+      `[lynox:worker] Budget freed: ${this.#planInLog(task.title, task.id)} is admitted again\n`,
     );
   }
 
@@ -2669,7 +2823,7 @@ export class WorkerLoop {
     const starter = grant?.principal;
     if (!handRun || !grant) return this.#executeTask(task, capUSD, false, starter, hold, capBy);
     // One line per hand start, naming who started it. A process log, not a record.
-    process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} test run by hand by ${principalTag(grant.principal)}\n`);
+    process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} test run by hand by ${principalTag(grant.principal)}\n`);
     return runAsHandRun(task.id, () => runAsTestRun(task.id, () => this.#executeTask(task, capUSD, true, grant.principal, hold, capBy)));
   }
 
@@ -2778,9 +2932,9 @@ export class WorkerLoop {
         if (tm?.renewLease(task.id, this.leaseHolder, until) === false) {
           if (!tm.getTrigger(task.id)) {
             scheduleGone = true;
-            process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} was deleted while it ran; the run continues and its end is not recorded on the schedule\n`);
+            process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was deleted while it ran; the run continues and its end is not recorded on the schedule\n`);
           } else {
-            process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} lost its run lease to another engine process\n`);
+            process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} lost its run lease to another engine process\n`);
           }
         }
       } catch { /* best-effort: a missed renewal only shortens the lease */ }
@@ -2798,7 +2952,9 @@ export class WorkerLoop {
 
     let trail: PlanRunTrail | undefined;
     try {
-      await workerTaskStorage.run(taskCtx, async () => {
+      // Within the run of this plan, so what the run writes records the chats that wrote the plan
+      // (`sourceChatsOf`).
+      await runAsRunOfPlan(task.id, () => workerTaskStorage.run(taskCtx, async () => {
         // Dispatch on the EFFECT axis (S3-behaviour-a). This switch IS the
         // money-vs-deterministic boundary: run_workflow/run_agent may mint a Run
         // (→ managed onBeforeRun gate / onAfterRun debit); backup/notify never do. The one
@@ -2808,6 +2964,16 @@ export class WorkerLoop {
         // so a value the union doesn't know — a newer schema, a synced/corrupt row —
         // is possible at runtime) → the default fails CLOSED, never a money run.
         const effect: string = task.effect;
+        // Erasure gate, before every other: a plan a store connection's erasure recorded
+        // (`erased-plans.ts`) is about to be deleted, and its row stays until the erasure's sinks
+        // run. A due time, an event or a hand start in that gap, here or in another engine process,
+        // would run it after `stopPlanRuns` looked, so neither refused nor stopped. Read fresh from
+        // engine.db, where the erasure writes its record and the approval queue reads it.
+        const erased = this.#erasedNow(task.id);
+        if (erased !== false) {
+          await this.#refuseErased(task, entry, erased);
+          return;
+        }
         // Mandate gate — DEFENSE-IN-DEPTH backstop to the getDueTriggers exclusion (PRD
         // customer-granted-operator-access §3.12, §3.13). A trigger a mandate created or
         // last changed runs only after the OWNER stamped it, whatever its effect: a
@@ -2998,7 +3164,7 @@ export class WorkerLoop {
         const collected = runCollectingMemberNotes(() => (entry.planOf !== undefined ? runAsPlanOf(entry.planOf, dispatch, stamp, trail?.key) : dispatch()), task.title);
         entry.memberNotes = collected.notes;
         await collected.done;
-      });
+      }));
     } catch (err: unknown) {
       // Bugsink capture for background task failures
       void import('./error-reporting.js').then(({ captureError }) => {
@@ -3095,8 +3261,10 @@ export class WorkerLoop {
       // A watch that could not read its page failed for a cause lynox told: stored with the run, so
       // the trigger list can say it (`blocked_reason`). Any other error stores none.
       const runCause: RunCause | undefined = status === 'failed' && err instanceof WatchFetchFailure ? { kind: 'watch_fetch', cause: err.watchCause } : undefined;
-      const { retry: willRetry, displaced } = this.#recordRun(taskManager, task.id, recordedError, status, entry, runCause === undefined ? undefined : { cause: runCause });
-      if (displaced) logDisplaced(task, err);
+      const readRefused = status === 'failed' && typeof err === 'object' && err !== null ? READ_REFUSED_OF_ERROR.get(err) : undefined;
+      const { retry: willRetry, displaced } = this.#recordRun(taskManager, task.id, recordedError, status, entry,
+        readRefused !== undefined ? { cause: readRefused, noRetry: true } : runCause === undefined ? undefined : { cause: runCause });
+      if (displaced) this.#logDisplaced(task, err);
 
       // If the task was parked on a human it was interrupted while waiting.
       // It used to be RESOLVED with 'Task failed while waiting for your
@@ -3191,9 +3359,9 @@ export class WorkerLoop {
         // it never keeps the lease.
         if (event !== undefined) {
           try {
-            event.settle(entry);
+            this.#settleEvent(task.id, event, entry);
           } catch (err: unknown) {
-            process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} could not record the outcome of event ${event.eventId}: ${processErrorText(err)}\n`);
+            process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} could not record the outcome of event ${event.eventId}: ${processErrorText(err)}\n`);
           }
         }
       } finally {
@@ -3286,19 +3454,21 @@ export class WorkerLoop {
    */
   #endOperatorStop(task: TriggerRecord, result: string): void {
     if (this.#recordRun(this.engine.getTaskManager(), task.id, result, 'stopped').displaced) {
-      logDisplaced(task);
+      this.#logDisplaced(task);
       return;
     }
     if (this.#operatorOffTold || !this.notificationRouter.hasChannels()) return;
     this.#operatorOffTold = true;
     const look = RUN_END_LOOK.stopped;
+    const name = this.#pushTitleOf(task, 'stopped');
+    const body = this.#bulkNotices().bulkRunsOffPush;
+    const say: SayNotice = (plan) => ({ title: `${look.mark} ${plan.title}`, body });
     void this.#notify({
-      title: `${look.mark} ${this.#pushTitleOf(task, 'stopped')}`,
-      body: this.#bulkNotices().bulkRunsOffPush,
+      ...say(saidAs(name)),
       taskId: task.id,
       priority: look.priority,
       audience: 'owner',
-    });
+    }, ownSentence(name, say));
   }
 
   /**
@@ -3339,7 +3509,7 @@ export class WorkerLoop {
     const dataStore = this.engine.getDataStore();
     // Built only for an external run: a local run needs none of the stores it reads.
     const external = ledger.getRunForApply(task.bulk_run_id)?.targetSystem.startsWith('http:') === true;
-    const clientFor = external ? await this.bulkClientFactory() : (): null => null;
+    const clientFor = external ? await this.bulkClientFactory('write', ledger) : (): null => null;
     const { namedTarget, newCorrelationId } = await import('./audit-log.js');
     const { externalHostOf } = await import('./bulk-ledger.js');
     const trailTools = { namedTarget, newCorrelationId, externalHostOf };
@@ -3377,7 +3547,7 @@ export class WorkerLoop {
       // The run's lease is no longer this loop's: a loop of another engine process holds it and
       // carries the run on, or the lease was released, or the schedule was deleted. This one
       // neither books the trigger nor tells the owner, since the run's end is not this loop's.
-      logDisplaced(task);
+      this.#logDisplaced(task);
       return;
     }
     if (outcome.status === 'stopped' && stopCause === 'operator') {
@@ -3392,7 +3562,7 @@ export class WorkerLoop {
       return;
     }
     if (outcome.status === 'pending') {
-      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) this.#logDisplaced(task);
       this.engine.getRunHistory()?.updateTrigger(task.id, {
         status: 'open',
         nextRunAt: new Date(Date.now() + BULK_RETRY_DELAY_MS).toISOString(),
@@ -3403,7 +3573,7 @@ export class WorkerLoop {
     // not as the failure every other halt is.
     // A halt whose summary is too long for a push is pushed in its short version; the run result
     // keeps the summary with the way.
-    this.recordAndNotify(task, outcome.summary, outcome.status === 'done' ? true : outcome.planned === true ? 'halted' : false, outcome.pushSummary);
+    this.recordAndNotify(task, outcome.summary, outcome.status === 'done' ? true : outcome.planned === true ? 'halted' : false, outcome.pushSummary, haltOf(outcome));
   }
 
   /**
@@ -3423,7 +3593,7 @@ export class WorkerLoop {
     let outcome: Awaited<ReturnType<typeof import('./bulk-preview.js').runBulkPreview>>;
     try {
       const { runBulkPreview } = await import('./bulk-preview.js');
-      const clientFor = await this.bulkClientFactory();
+      const clientFor = await this.bulkClientFactory('read', ledger);
       const apiStore = this.engine.getApiStore();
       const run = ledger.getRunForPreview(task.bulk_run_id);
       const host = run ? externalHostOf(run.targetSystem) : null;
@@ -3453,9 +3623,9 @@ export class WorkerLoop {
       } catch (haltErr: unknown) {
         void import('./error-reporting.js').then(({ captureError }) => captureError(haltErr)).catch(() => {});
       }
-      if (displaced) { logDisplaced(task, err); return; }
+      if (displaced) { this.#logDisplaced(task, err); return; }
       const say = this.#bulkNotices();
-      this.recordAndNotify(task, reason ? say.halted('preview', reason) : say.previewEnded, false);
+      this.recordAndNotify(task, reason ? say.halted('preview', reason) : say.previewEnded, false, undefined, reason ? { haltReason: reason } : undefined);
       return;
     }
     if (outcome.status === 'pending') {
@@ -3503,11 +3673,11 @@ export class WorkerLoop {
       }
       if (signal.aborted && ownerStopped()) {
         halt(BULK_HALT_REASONS.stoppedByOwner);
-        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
+        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped').displaced) this.#logDisplaced(task);
         return;
       }
       // A loop another engine process took the trigger over from books nothing and says so once.
-      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) this.#logDisplaced(task);
       // Under this loop's lease, as `executeBulk` re-arms: a loop another engine process took
       // the trigger over from does not set the trigger that loop runs under.
       this.engine.getRunHistory()?.updateTrigger(task.id, {
@@ -3517,9 +3687,9 @@ export class WorkerLoop {
       return;
     }
     // A halt the pass did not write: another engine process holds the trigger and reads the run on.
-    if (outcome.displaced === true) { logDisplaced(task); return; }
-    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff); return; }
-    this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
+    if (outcome.displaced === true) { this.#logDisplaced(task); return; }
+    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff, outcome.haltReason); return; }
+    this.recordAndNotify(task, outcome.summary, outcome.status === 'done', undefined, haltOf(outcome));
   }
 
   /**
@@ -3543,12 +3713,12 @@ export class WorkerLoop {
     try {
       const { runBulkJudge, resolveJudgeModel } = await import('./bulk-judge.js');
       const { runBulkPreview } = await import('./bulk-preview.js');
-      const { dataStoreColumns } = await import('./bulk-plan.js');
+      const { dataStoreJudgeColumns } = await import('./bulk-apply.js');
       const { fireBeforeRunGate, reportMeteredCost } = await import('./metered-request.js');
       const { checkPersistentBudget } = await import('./session-budget.js');
       const { getActiveProvider } = await import('./llm-client.js');
       const { detectSecretInContent } = await import('../tools/builtin/http.js');
-      const clientFor = await this.bulkClientFactory();
+      const clientFor = await this.bulkClientFactory('read', ledger);
       const apiStore = this.engine.getApiStore();
       const secretStore = this.engine.getSecretStore();
       const dataStore = this.engine.getDataStore();
@@ -3579,14 +3749,7 @@ export class WorkerLoop {
         budgetAllows: () => checkPersistentBudget().allowed,
         scanSecret: detectSecretInContent,
         maskVault: (text) => secretStore ? secretStore.maskSecrets(text) : maskEngineEnvSecrets(text),
-        columns: (collection) => {
-          if (!dataStore) return null;
-          try {
-            return dataStoreColumns(dataStore, collection);
-          } catch {
-            return null;
-          }
-        },
+        columns: (collection, plannedId) => (dataStore ? dataStoreJudgeColumns(dataStore, collection, plannedId) : null),
         captureError: capture,
       }));
     } catch (err: unknown) {
@@ -3606,9 +3769,9 @@ export class WorkerLoop {
       } catch (haltErr: unknown) {
         void import('./bulk-judge.js').then(({ judgeErrorForTracker }) => capture(judgeErrorForTracker(haltErr))).catch(() => {});
       }
-      if (displaced) { logDisplaced(task, err); return; }
+      if (displaced) { this.#logDisplaced(task, err); return; }
       const say = this.#bulkNotices();
-      this.recordAndNotify(task, reason ? say.halted('judge', reason) : say.judgeEnded, false);
+      this.recordAndNotify(task, reason ? say.halted('judge', reason) : say.judgeEnded, false, undefined, reason ? { haltReason: reason } : undefined);
       return;
     }
     if (outcome.status === 'pending') {
@@ -3629,10 +3792,10 @@ export class WorkerLoop {
       }
       if (signal.aborted && ownerStopped()) {
         halt(BULK_HALT_REASONS.stoppedByOwner);
-        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
+        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped').displaced) this.#logDisplaced(task);
         return;
       }
-      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) this.#logDisplaced(task);
       // Under this loop's lease: see `executeBulkPreview`.
       this.engine.getRunHistory()?.updateTrigger(task.id, {
         status: 'open',
@@ -3640,19 +3803,26 @@ export class WorkerLoop {
       }, { leaseHolder: this.leaseHolder });
       return;
     }
-    if (outcome.displaced === true) { logDisplaced(task); return; }
-    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff); return; }
-    this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
+    if (outcome.displaced === true) { this.#logDisplaced(task); return; }
+    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff, outcome.haltReason); return; }
+    this.recordAndNotify(task, outcome.summary, outcome.status === 'done', undefined, haltOf(outcome));
   }
 
   /**
-   * How an external bulk run reaches its host: the run's own contract, the engine's
-   * network policy and profile store, and the credential attach `http_request` uses.
-   * Null when the contract is unreadable or the stores are missing — the run then halts
-   * as unavailable rather than sending anything.
+   * How an external bulk run reaches its host: the run's own contract as the ledger hands it out,
+   * the engine's network policy and profile store, and the credential attach `http_request` uses.
+   * `mode` says which contract: `read` for a preview, a judge's reads and a list page (the stored
+   * contract with its write verb taken out), `write` for an apply or an undo (the stored contract
+   * of an approved run whose checksum still holds). A preview and a write go through the same
+   * phase-less client otherwise, so the mode is the caller's, never read off the arguments.
+   * Null when the contract is unreadable, not approved, or the stores are missing — the run then
+   * halts as unavailable rather than sending anything.
    */
-  private async bulkClientFactory(): Promise<(run: Pick<import('./bulk-ledger.js').BulkRunForPreview, 'id' | 'targetSystem' | 'contractJson' | 'delegatedPlanner'>, listQuery?: import('../tools/permission-guard.js').ListQueryConstraints, shopifyRead?: import('../tools/permission-guard.js').ShopifyReadPhase, shopifyApply?: import('../tools/permission-guard.js').ShopifyApplyPhase) => import('./bulk-external.js').ExternalClient | null> {
-    const { externalClient, parseBulkContract } = await import('./bulk-external.js');
+  private async bulkClientFactory(
+    mode: 'read' | 'write',
+    ledger: Pick<import('./bulk-ledger.js').BulkLedger, 'runReadContract' | 'approvedRunContract'>,
+  ): Promise<(run: Pick<import('./bulk-ledger.js').BulkRunForPreview, 'id' | 'targetSystem' | 'contractJson' | 'delegatedPlanner'>, listQuery?: import('../tools/permission-guard.js').ListQueryConstraints, shopifyRead?: import('../tools/permission-guard.js').ShopifyReadPhase, shopifyApply?: import('../tools/permission-guard.js').ShopifyApplyPhase) => import('./bulk-external.js').ExternalClient | null> {
+    const { externalClient } = await import('./bulk-external.js');
     const { httpTarget, outwardReadRecorder } = await import('./audit-log.js');
     const { bulkRunContract } = await import('./bulk-external-writer.js');
     const { attachStoredCredential, connectedAccountProfiles, detectSecretInContent, isWriteMethod } = await import('../tools/builtin/http.js');
@@ -3662,14 +3832,16 @@ export class WorkerLoop {
     const toolContext = this.engine.getToolContext();
     const auditLog = this.engine.getAuditLog();
     return (run, listQuery, shopifyRead, shopifyApply) => {
-      const stored = parseBulkContract(run.contractJson);
-      if (!stored || !apiStore || !secretStore) return null;
-      // A list page's query is granted only on a copy made here, in memory, from the stored
+      // Read from the run's row by the ledger, never parsed here: only the ledger's copy carries
+      // the brand the grants below ask for (`contract-proof.ts`).
+      const handed = mode === 'write' ? ledger.approvedRunContract(run.id) : ledger.runReadContract(run.id);
+      if (!handed || !apiStore || !secretStore) return null;
+      // A list page's query is granted only on a copy made here, in memory, from the run's
       // read contract: the stored contract itself never carries it (`withListQuery`). A Shopify
       // run's reads likewise, by the exact bodies the engine sends (`withShopifyRead`), from
       // what the preview took from this run's ledger rows. The two copies are never combined:
       // each drops the other's grant.
-      const contract = bulkRunContract(stored, run.targetSystem, { listQuery, shopifyRead, shopifyApply });
+      const contract = bulkRunContract(handed, run.targetSystem, { listQuery, shopifyRead, shopifyApply }, run.id);
       if (contract === null) return null;
       return externalClient({
         contract,
@@ -3717,7 +3889,8 @@ export class WorkerLoop {
     // Auto-prune old backups
     const config = this.engine.getUserConfig();
     const retentionDays = config.backup_retention_days ?? 30;
-    if (retentionDays > 0) {
+    // A retention of 0 keeps every backup, except on a hosted instance: there it counts as the bound.
+    if (retentionDays > 0 || isProvisionedInstance()) {
       backupManager.pruneBackups(retentionDays);
     }
 
@@ -3748,7 +3921,7 @@ export class WorkerLoop {
       taskId: task.id,
       priority: 'normal',
       audience: 'owner',
-    });
+    }, NOT_RUN_END);
     const delivery = summarizeDelivery(report);
     const why = deliveryCase(report);
     // A record that cannot be written must not turn a reminder that was sent into a failed run.
@@ -3808,7 +3981,7 @@ export class WorkerLoop {
       // asker who is a member of the plan paused it above, for the owner's "Run now" too.)
       if (!isStartedByHand(task.id)) {
         this.#recordRun(this.engine.getTaskManager(), task.id, MANDATE_ENDED_RESULT, 'failed', { starter: asker });
-        process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} was answered under an access that has since ended — not run\n`);
+        process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was answered under an access that has since ended — not run\n`);
         return;
       }
       // Without the answer, the run is not the asker's either: the owner's "Run now" would
@@ -3842,7 +4015,7 @@ export class WorkerLoop {
       if (this.activeTasks.get(task.id)?.dueOnlyByAnswer === true) {
         const ownSchedule = Boolean(task.schedule_cron) || Boolean(task.watch_config);
         this.#recordRun(this.engine.getTaskManager(), task.id, ownSchedule ? FOREIGN_ANSWER_STOPPED_SCHEDULED : FOREIGN_ANSWER_STOPPED_ONE_SHOT, 'stopped');
-        process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} was made due only by an answer from another chat, which it does not take — not run\n`);
+        process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was made due only by an answer from another chat, which it does not take — not run\n`);
         return;
       }
       answered = undefined;
@@ -4005,7 +4178,7 @@ export class WorkerLoop {
         promptId = promptStore.insertQuestion({ blocked: meta?.blocked === true, attended: false }, session.sessionId, question, options, undefined, storedSegments, undefined, task.id, {
           principal: runAs,
           handRun: active?.handRun === true,
-        }, meta?.consent, meta?.consentAction);
+        }, meta?.consent, meta?.consentAction, meta?.consentLanguage);
       } catch (err: unknown) {
         if (err instanceof UnattendedBlockError) return UNATTENDED_BLOCK_ANSWER;
         throw err;
@@ -4122,14 +4295,14 @@ export class WorkerLoop {
       // recorded, which on a managed instance would mail the owner that it reached nobody.
       if (active?.handRun !== true) {
         const recordDelivery = this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: session.sessionId, kind: 'question' }), 'question');
-        void this.#notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
+        void this.#notify({ ...asked, audience: 'owner' }, NOT_RUN_END).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
           process.stderr.write(`[lynox:worker] recording a task question's delivery failed: ${processErrorText(err)}\n`);
         });
       }
       // The principal the question's row was stored for: who can answer it is who it goes to.
       const askedOf = questionMandate(runAs);
       // That person reads the plan by the name it has for them (`#planNameFor`).
-      if (askedOf !== null) void this.#notify({ ...asked, title: `\u2753 ${this.#planNameFor(task, runAs)}`, ...askedOf }).catch(() => { /* best effort, as every push */ });
+      if (askedOf !== null) void this.#notify({ ...asked, title: `\u2753 ${this.#planNameFor(task, runAs)}`, ...askedOf }, NOT_RUN_END).catch(() => { /* best effort, as every push */ });
       try {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
@@ -4424,20 +4597,32 @@ export class WorkerLoop {
       // A run that fails, times out or is stopped after a send was refused still says so in its
       // recorded result: the owner learns of the refusal from the result, not from the model.
       this.#carryOriginNotice(err, task, () => session.getOriginRefusals?.() ?? []);
+      // A page the run was refused before it threw: booked with its cause and not tried again, as below.
+      try {
+        const threwAfter = readRefusedCause(session.getOriginRefusals?.() ?? []);
+        if (threwAfter !== null && typeof err === 'object' && err !== null) READ_REFUSED_OF_ERROR.set(err, threwAfter);
+      } catch { /* the run's own error stands */ }
       throw err;
     }
     // A send this run refused because the owner did not name its target is said in the result,
     // with where the target came from and the way through the chat.
-    const originRefused = this.#originRefusedNotice(task, session.getOriginRefusals?.() ?? []);
+    const refusals = session.getOriginRefusals?.() ?? [];
+    const originRefused = this.#originRefusedNotice(task, refusals);
+    // A page the run was refused is named in its stored result and in the Triggers view, and in no
+    // push: its host can come from outside content. The run did not do its work and is booked failed,
+    // as a workflow refused a page is, and not tried again, which would meet the same refusal.
+    const readRefused = readRefusedCause(refusals);
+    const pushedRefusals = readRefused === null ? refusals : refusals.filter((r) => !isRefusedRead(r));
+    const originPushed = readRefused === null ? originRefused : this.#originRefusedNotice(task, pushedRefusals);
 
     // ⛔ A run the spending cap or a check before the run stopped never reached the model: its
     // "result" is lynox's sentence of why. Recorded `success` with a ✓ and a link to its empty
     // thread, it read as a run that worked. It did not run, and is recorded and told so.
-    // A one-shot keeps the record it had, a success that ends it: an answer it picked up is
-    // released by now, and a retry would run it again from the start without that answer,
-    // repeating what it did before its question.
-    if (WorkerLoop.#didNotRun(session) && !WorkerLoop.#isOneShot(task)) {
-      this.#runBlocked(task, session, result, runAs);
+    // A one-shot that picked up an answer ends there (`#recordNotRun`): the answer is released by
+    // now, and a new start would run it from the beginning without it, repeating what it did
+    // before its question.
+    if (WorkerLoop.#didNotRun(session)) {
+      this.#runBlocked(task, session, result, runAs, false, answered !== undefined);
       return;
     }
 
@@ -4494,6 +4679,9 @@ export class WorkerLoop {
       : text;
     const withRefusals = originRefused === null ? result : `${originRefused}\n\n${result}`;
     const truncatedResult = truncate(budgetCut === null ? withRefusals : `${budgetCut}\n\n${withRefusals}`);
+    // The owner's sentence only for the owner's run whose page waited for a yes: a run for someone the
+    // owner let in is refused its pages without a question, whatever the refusal says of itself.
+    const readNote = readRefused === null ? null : notices.taskReadRefused(isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals));
 
     // Who ended the run, when an unanswered question is how it ended (see below).
     const endedByOwner = questionWentUnanswered && active?.stopRequested === true;
@@ -4519,12 +4707,14 @@ export class WorkerLoop {
         taskManager,
         task.id,
         truncatedResult,
-        endedByOwner ? 'stopped' : (questionWentUnanswered || budgetCut !== null ? 'failed' : 'success'),
+        endedByOwner ? 'stopped' : (questionWentUnanswered || budgetCut !== null || readRefused !== null ? 'failed' : 'success'),
+        undefined,
+        readRefused !== null && !endedByOwner ? { cause: readRefused, noRetry: true } : undefined,
       );
       // A run that parked and was taken for lost meanwhile: its end was recorded and told where it
       // was taken for lost, so nothing of it is told from here either.
       if (booked.displaced) {
-        logDisplaced(task);
+        this.#logDisplaced(task);
         return;
       }
     }
@@ -4538,7 +4728,7 @@ export class WorkerLoop {
     const memberNotes = currentMemberNotes();
     const memberSaid = currentMemberNotesIn(noticeLanguage(this.engine.config?.language));
     // An owner's stop of a parked run is one whose question went unanswered (`endedByOwner`).
-    const finishedWithNote = memberSaid.length > 0 && budgetCut === null && !questionWentUnanswered;
+    const finishedWithNote = memberSaid.length > 0 && budgetCut === null && !questionWentUnanswered && readRefused === null;
     // A run whose question was kept for the next process is not over: no push, not ✗ (nothing
     // went wrong, a deploy is internal) and not ⏸ (a second notice of a question already asked).
     // The catch in `#runFramed` holds back its push on the same mark (`ActiveTask.questionKept`).
@@ -4550,13 +4740,32 @@ export class WorkerLoop {
       const resultReduced = errorTextReduced(this.engine.getToolContext().containment, {
         threadId: session.sessionId, bulkRunId: task.bulk_run_id ?? undefined,
       });
-      const pushedText = resultReduced
-        ? (capStop === null ? notices.containedResult : `${capStop}\n\n${notices.containedResult}`)
-        : capStop === null ? truncatedResult : truncate(`${capStop}\n\n${withRefusals}`);
-      const pushed = withMemberNotes(pushedText, 'other', memberSaid).result;
+      // The push's text with the refusal lines a reader reads (`lines`): the owner's own, or the ones
+      // someone the owner let in reads (`#grantRefusedNotice`).
+      // `containedLines` are the lines a contained run's push still carries: none for the owner, whose
+      // lines name the plan and the target; lynox's own nameless line for the person the run is for.
+      // A page the run was refused leads every push with lynox's own sentence (`readNote`), never its host.
+      // `withResult` false leaves the run's own text out: after a refused page it may repeat the host
+      // the refusal named to the model, which only the owner, whose run and refusal it is, reads.
+      // Without it the sentence says that only the owner gets the run's report (`taskReadRefusedOwnerReport`).
+      const bodyWith = (lines: string | null, containedLines: string | null = null, withResult = true): string => {
+        const note = readNote === null || withResult ? readNote : notices.taskReadRefusedOwnerReport;
+        const lead = (rest: string | null): string | null => note === null ? rest : rest === null ? note : `${note}\n\n${rest}`;
+        const leadLines = lead(lines);
+        const told = !withResult && leadLines !== null ? leadLines : leadLines === null ? result : `${leadLines}\n\n${result}`;
+        const leadContained = lead(containedLines);
+        // Without the run's text the contained sentence, which sends the reader to the chat for it, goes too.
+        const contained = !withResult && leadContained !== null ? leadContained
+          : leadContained === null ? notices.containedResult : `${leadContained}\n\n${notices.containedResult}`;
+        const pushedText = resultReduced
+          ? (capStop === null ? contained : `${capStop}\n\n${contained}`)
+          : truncate(capStop === null ? told : `${capStop}\n\n${told}`);
+        const pushed = withMemberNotes(pushedText, 'other', memberSaid).result;
+        return endedByOwner ? `${notices.stopped}\n\n${pushed}` : pushed;
+      };
       // The run's mark before the plan's name: its title for the owner and the person it runs for,
       // the name #planNameForGrants gives it for every live grant.
-      const endTitle = (name: string): string => (endedByOwner ? `\u23F9 ${name}` : budgetCut !== null || questionWentUnanswered ? `\u2717 ${name}`
+      const endTitle = (name: string): string => (endedByOwner ? `\u23F9 ${name}` : budgetCut !== null || questionWentUnanswered || readRefused !== null ? `\u2717 ${name}`
         : finishedWithNote ? `${RUN_END_LOOK.noted.mark} ${notices.titleWithNote(name)}` : `\u2713 ${name}`);
       const message: NotificationMessage = {
         // ⚠ The ceiling exit says so in the title too, because a ✓ beside a result the
@@ -4572,9 +4781,9 @@ export class WorkerLoop {
         // finish) nor ✗ at high priority (nothing went wrong). The budget word stays in
         // the body; the title answers who ended it.
         title: endTitle(task.title),
-        body: endedByOwner ? `${notices.stopped}\n\n${pushed}` : pushed,
+        body: bodyWith(originPushed),
         taskId: task.id,
-        priority: endedByOwner || (budgetCut === null && !questionWentUnanswered) ? 'normal' : 'high',
+        priority: endedByOwner || (budgetCut === null && !questionWentUnanswered && readRefused === null) ? 'normal' : 'high',
         // Deep-link the notification to THIS run's chat thread so a tap opens the
         // result instead of a blank new chat (the service worker routes
         // `data.threadId` \u2192 `/app?thread=\u2026`). session.sessionId is the thread id.
@@ -4588,9 +4797,14 @@ export class WorkerLoop {
       // why the run ended as the title tells it, by its class only.
       const memberEnd: MemberEnd = endedByOwner ? 'stopped'
         : capStop !== null ? (stop?.cause === 'budget_cap' ? 'cost' : 'turns')
-          : questionWentUnanswered ? 'unanswered' : 'finished';
-      if (memberSaid.length > 0) await this.#notifyMemberEnd(message, notices.memberEndForMandates(memberEnd), endTitle(this.#planNameForGrants(task)));
-      else {
+          : questionWentUnanswered ? 'unanswered' : readRefused !== null ? 'failed' : 'finished';
+      if (memberSaid.length > 0) {
+        // A send the run refused is part of how it ended, as on a workflow's end: under the fixed
+        // sentence, never by plan or target. The target comes from what the run read, which every
+        // grant reads only as the fixed sentence. A page it was refused is in no push.
+        const refused = this.#grantRefusedNotice(pushedRefusals, null);
+        await this.#notifyMemberEnd(message, withRefusedLines(notices.memberEndForMandates(memberEnd), refused), endTitle(this.#planNameForGrants(task)));
+      } else {
         // The run's title and result can name what the owner's mail holds: to the owner's devices,
         // and to the mandate the run is for, whose run it is. A push skips the access trail and
         // lands on a lock screen.
@@ -4598,9 +4812,15 @@ export class WorkerLoop {
         const endedFor = questionMandate(runAs);
         if (endedFor !== null) {
           // That person reads the plan by the name it has for them (`#planNameFor`); where that is
-          // not its title, without the follow-ups, which carry its title and instruction.
+          // not its title, without the follow-ups, which carry its title and instruction. A send the
+          // run refused in the lines they read (`#grantRefusedNotice`), with neither name nor target
+          // where the plan is hidden from them or the run is contained, whose push still says it.
           const { followUps: _followUps, ...withoutFollowUps } = message;
-          await this.#notify(!this.#planHiddenFrom(task, runAs) ? { ...message, ...endedFor } : { ...withoutFollowUps, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor });
+          const hiddenFromThem = this.#planHiddenFrom(task, runAs);
+          const theirLines = this.#grantRefusedNotice(pushedRefusals, hiddenFromThem || resultReduced ? null : task.title);
+          // After a refused page they read lynox's lines without the run's text (`bodyWith`).
+          const body = bodyWith(theirLines, theirLines, readRefused === null);
+          await this.#notify(!hiddenFromThem ? { ...message, body, ...endedFor } : { ...withoutFollowUps, body, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor });
         }
       }
     }
@@ -4852,7 +5072,7 @@ export class WorkerLoop {
       if (stopped?.accessEnded !== true) endEvent(stopped, { state: 'failed', reason: EVENT_STOPPED, runId: result.runId });
       else if (!planPauseOn()) endEvent(stopped, { state: 'failed', reason: ACCESS_ENDED_RESULT, runId: result.runId });
       this.#recordRun(this.engine.getTaskManager(), task.id,
-        `Workflow stopped on your instruction (run ${result.runId ?? 'unknown'}).`, 'stopped');
+        `Workflow stopped on your instruction (run ${result.runId ?? 'unknown'}).`, 'stopped', undefined, { runId: result.runId });
       return;
     }
 
@@ -4872,7 +5092,7 @@ export class WorkerLoop {
       const stopped = this.#runSlotOf(task.id);
       if (!planPauseOn()) endEvent(stopped, { state: 'failed', reason: ACCESS_ENDED_RESULT, runId: result.runId });
       this.#recordRun(this.engine.getTaskManager(), task.id,
-        `${ACCESS_ENDED_RESULT} (run ${result.runId ?? 'unknown'}).`, 'stopped');
+        `${ACCESS_ENDED_RESULT} (run ${result.runId ?? 'unknown'}).`, 'stopped', undefined, { runId: result.runId });
       return;
     }
 
@@ -4883,7 +5103,7 @@ export class WorkerLoop {
     // step whose error happens to read the same is still a failure.
     if (result.ok && result.error === WORKFLOW_QUESTION_THREAD_DELETED_ERROR && questions?.channel.unansweredBecause === 'thread_deleted') {
       this.#recordRun(this.engine.getTaskManager(), task.id,
-        `${THREAD_DELETED_RESULT} (run ${result.runId ?? 'unknown'}).`, 'stopped');
+        `${THREAD_DELETED_RESULT} (run ${result.runId ?? 'unknown'}).`, 'stopped', undefined, { runId: result.runId });
       return;
     }
 
@@ -4919,6 +5139,33 @@ export class WorkerLoop {
       return;
     }
 
+    // Nothing of the AI budget was free for the run (`hold_exhausted`, the runner's admission): no
+    // step ran. Recorded and told as a run that did not start, as an agent run's refusal is
+    // (`#runBlocked`), not as a failure whose owner should check for a missing change. A webhook
+    // event ends with it, and the drain tells it with the trigger's other events that ended so.
+    if (!result.ok && result.refusal?.code === 'hold_exhausted') {
+      endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: EVENT_HOLD_NOT_STARTED, runId: result.runId });
+      this.#logDidNotRun(task, 'stopped by hold');
+      this.#recordNotRun(task, { kind: 'hold' }, 'run', runAs, false, task.source === 'webhook');
+      return;
+    }
+
+    // The daily or monthly budget, used up or with spend that could not be checked, or a check before
+    // the start did not let the run begin (the runner's own gates, read again after the worker's
+    // admission): no step ran either, so the run is not started, not failed, as the hold's refusal
+    // above and an agent run's are.
+    if (!result.ok && result.notStarted !== undefined) {
+      const notStarted = result.notStarted;
+      const cause: NotRunCause = notStarted.kind === 'cap' ? { kind: 'cap', ref: notStarted.ref } : { kind: 'hook' };
+      // A budget whose spend could not be checked (`cap: 'unknown'`) was not used up: its event is
+      // told as the check before the start it is, not with the sentence about a new period.
+      const usedUp = notStarted.kind === 'cap' && notStarted.ref.cap !== 'unknown';
+      endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: usedUp ? EVENT_CAP_NOT_STARTED : EVENT_HOOK_NOT_STARTED, runId: result.runId });
+      this.#logDidNotRun(task, isErrorTextReducedForProcess() || result.error === undefined ? `stopped by ${cause.kind}` : result.error);
+      this.#recordNotRun(task, cause, 'run', runAs, false, task.source === 'webhook');
+      return;
+    }
+
     if (!result.ok) {
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: result.error ?? 'The workflow run was refused.', runId: result.runId });
       // Surface conversion / validation / not-found / not-template errors as
@@ -4930,6 +5177,8 @@ export class WorkerLoop {
       const failure = result.fixedError !== undefined ? new FixedTextError(message, result.fixedError) : new Error(message);
       // A send a step refused before the run failed is said before the error, as for a task run.
       this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
+      const threwAfter = readRefusedCause(result.originRefusals);
+      if (threwAfter !== null) READ_REFUSED_OF_ERROR.set(failure, threwAfter);
       throw failure;
     }
 
@@ -4941,24 +5190,37 @@ export class WorkerLoop {
     // also when the run ended for it (a question it could not ask), so the end names the cause.
     // The report for a reader: the origin lines name the plan, or leave its name out (`null`,
     // `resultNamed`).
-    const reportNamed = (name: string | null): { lines: string[]; report: string } => {
-      const originNotice = this.#originRefusedNotice(task, result.originRefusals ?? [], name);
-      const lines = [...(originNotice !== null ? originNotice.split('\n') : []), ...(result.grantNote !== undefined ? [result.grantNote] : []), ...(result.writeNotes ?? [])];
+    const reportNamed = (name: string | null, refusals: readonly OriginRefusal[] = result.originRefusals ?? []): { lines: string[]; report: string } => {
+      const originNotice = this.#originRefusedNotice(task, refusals, name);
+      const lines = [...(originNotice !== null ? originNotice.split('\n') : []), ...(result.grantNote !== undefined ? [result.grantWithheldUnrecorded === true ? unrecordedGrantNotice(noticeLanguage(this.engine.config?.language)) : result.grantNote] : []), ...(result.writeNotes ?? [])];
       return { lines, report: lines.length > 0 ? `\n${lines.map((l) => `\u2022 ${l}`).join('\n')}` : '' };
     };
-    const { lines: grantLines, report: grantReport } = reportNamed(task.title);
-    const success = result.status === 'completed';
+    const { report: grantReport } = reportNamed(task.title);
+    // A page the run was refused is named in its stored result and in the Triggers view, and in no
+    // sentence that leaves for a device, a webhook's report or the owner's next chat turn: its host
+    // can come from outside content.
+    const { lines: grantLines } = reportNamed(task.title, (result.originRefusals ?? []).filter((r) => !isRefusedRead(r)));
+    // A run that went on without a page it was refused did not do its work, whatever its status: under
+    // `on_failure: continue` it completes with the failed step.
+    const readRefused = readRefusedCause(result.originRefusals);
+    const success = result.status === 'completed' && readRefused === null;
     endEvent(this.#runSlotOf(task.id), success
       ? { state: 'done', runId: result.runId }
+      // A run for someone the owner let in was refused its pages without a question to anyone: its
+      // sentence promises no yes that would have helped.
+      : readRefused !== null ? { state: 'failed', reason: readsAskedNoOne(result.originRefusals)
+        ? (result.readsRefusedOnly === true ? EVENT_READ_LEFT_OUT : EVENT_READ_LEFT_OUT_AND_FAILED)
+        : (result.readsRefusedOnly === true ? EVENT_READ_REFUSED : EVENT_READ_REFUSED_AND_FAILED), runId: result.runId }
       : { state: 'failed', reason: `The workflow ended ${result.status ?? 'unknown'}.${result.error ? ` ${result.error}` : ''}`, runId: result.runId });
     if (success) {
       // Still a success: the run completed. Marking it failed would retry the whole run
       // (repeating its other effects) and flip the trigger's status, on every instance.
       this.recordAndNotify(task, `${this.#notices().workflowCompleted(result.runId)}${grantReport}`, true, undefined, {
         resultNamed: () => `${this.#notices().workflowCompleted(result.runId)}${reportNamed(null).report}`,
-        // Every grant reads the refused sends as it reads the plan: by its name with the target where
-        // it may read the plan's chats, with neither where it may not (`hidden`).
-        refusedForGrants: (hidden) => this.#originRefusedNotice(task, result.originRefusals ?? [], hidden ? null : task.title),
+        // Every grant reads the refused sends without plan or target: the target comes from what the
+        // run read, which every grant reads only as the fixed sentence.
+        refusedForGrants: () => this.#grantRefusedNotice(result.originRefusals ?? [], null),
+        runId: result.runId,
       });
       return;
     }
@@ -4967,7 +5229,11 @@ export class WorkerLoop {
     // NOT just push. Record the failure, then open (or bump) an unread chat
     // thread loaded with the run's context — the user opens it + fixes in chat
     // (Slice C adds the retry/diagnose tools that act on the reply).
-    this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${result.status ?? 'unknown'}${grantReport}`, 'failed');
+    // A run refused a page is not tried again: the retry would meet the same refusal, and the steps
+    // before it would run twice. Nor is one whose replaying step did not make its recorded call: the
+    // retry fails at the same step.
+    this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${readRefused !== null ? 'failed' : result.status ?? 'unknown'}${grantReport}`, 'failed', undefined,
+      { runId: result.runId, ...(readRefused !== null ? { cause: readRefused, noRetry: true as const } : result.replayRefused === true ? { noRetry: true as const } : {}) });
     // A webhook run's failure is told by the drain, from its event, and opens no chat thread:
     // its error can carry a third party's text, which a thread would hand the owner's next
     // turn as the assistant's own.
@@ -5003,16 +5269,22 @@ export class WorkerLoop {
     // `#notify`, bumps the owner's chat and records a delivery (hand-run-door.ts, `inAnyTestRun`).
     // The run's own record holds the failure, for the starter to read.
     if (inAnyTestRun()) return;
-    this.engine.escalateToUser({
+    const endedAs = readRefused !== null ? 'failed' : result.status;
+    // The schedule as it is now: the owner can have paused it while the run went on.
+    const refused = readRefused === null ? undefined
+      : { only: result.readsRefusedOnly === true, scheduled: Boolean(task.schedule_cron) && this.#freshRecord(task).enabled !== 0, chatAsks: this.#chatStartAsksOwner(runHistory, planned.id) };
+    this.#escalateEnd(task.id, () => ({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
       opener: notices.reportOpener,
       body: othersPlan
-        ? `${notices.helperWorkflowIncomplete(result.status)}\n\n${notices.workflowReply(ref)}`
-        : failedRunBody(notices, { title: task.title, status: result.status, run: result, grantLines, ref, positionOf }),
+        ? `${notices.helperWorkflowIncomplete(endedAs)}\n\n${refused !== undefined ? `${notices.workflowReadRefused(refused)}\n\n` : ''}${refused?.only === true ? notices.workflowReadRefusedReply(ref) : notices.workflowReply(ref)}`
+        : failedRunBody(notices, { title: task.title, status: endedAs, run: result, grantLines, ref, positionOf, refused }),
+      // A device shows the first 200 characters: the reason, without the frame the title already gives.
+      ...(refused !== undefined ? { pushBody: notices.workflowReadRefused(refused) } : {}),
       data: { taskId: task.id, ...(result.runId ? { runId: result.runId } : {}) },
       onReported: this.#recordEscalation(task.id),
-    });
+    }));
     // The escalation goes to the owner's devices only (`escalateToUser`): its report carries the
     // run's errors, free text no one else reads. The person the run is for (its planner, or who
     // started it) hears it here where they may read the plan: under its title, with no errors and
@@ -5023,11 +5295,22 @@ export class WorkerLoop {
     if (failedForWho !== undefined && failedFor !== null && this.notificationRouter.hasChannels() && !this.#planHiddenFrom(task, failedForWho)) {
       void this.#notify({
         title: `\u2717 ${task.title}`,
-        body: notices.workflowIncomplete(task.title, result.status),
+        body: notices.workflowIncomplete(task.title, endedAs),
         taskId: task.id,
         priority: 'high',
         ...failedFor,
       }).catch(() => { /* best effort, as every push */ });
+    }
+  }
+
+  /** Whether the workflow, started in the owner's chat, runs for the owner, whom a run can ask: one
+   *  another person made or changed runs for that person (`callerWorkflowRunAs`). Unreadable = no. */
+  #chatStartAsksOwner(history: Pick<import('./run-history.js').RunHistory, 'getWorkflowAuthorship'>, workflowId: string): boolean {
+    try {
+      const authorship = history.getWorkflowAuthorship(workflowId);
+      return authorship !== undefined && isOwnerPrincipal(workflowRunsAs(authorship));
+    } catch {
+      return false;
     }
   }
 
@@ -5080,7 +5363,7 @@ export class WorkerLoop {
       // The vault's mask only, as on the task path: the generic pattern fallback mangles text a
       // human has to read and answer.
       maskOffBox: (text) => this.engine.getSecretStore()?.maskAll(text) ?? maskEngineEnvSecrets(text),
-      notify: (msg) => this.#notify(msg),
+      notify: (msg) => this.#notify(msg, NOT_RUN_END),
       // Through the engine, as an escalation's is, so the hooks hear of a question that reached nobody.
       recordDelivery: () => this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: runId, kind: 'question' }), 'question'),
       ownerStop,
@@ -5136,6 +5419,67 @@ export class WorkerLoop {
   }
 
   /**
+   * Whether an erasure recorded the plan `id` (`erased-plans.ts`), read now. `unreadable` when the
+   * read throws: the plan may be one, so the caller does not run it. No engine.db, no record: an
+   * erasure writes there and nowhere else.
+   */
+  #erasedNow(id: string): boolean | 'unreadable' {
+    try {
+      // Inside the try with the read: a failure to reach engine.db is as unknown as a failed
+      // read, and thrown out of here it would reach the frame's catch, whose push names the plan.
+      const engineDb = this.engine.getEngineDb();
+      if (engineDb === null || engineDb === undefined) return false;
+      const erased = planIsErased(engineDb.getDb(), id);
+      this.#unreadSaid.delete(id);
+      return erased;
+    } catch (err: unknown) {
+      // Said once per plan and cause until a read goes through: the tick and the drain ask again
+      // each pass. Another cause for the same plan is said again.
+      const why = processErrorText(err);
+      if (this.#unreadSaid.get(id) !== why) {
+        this.#unreadSaid.set(id, why);
+        process.stderr.write(`[lynox:worker] could not read whether plan ${id} is being deleted, so it does not run until that can be read: ${why}\n`);
+      }
+      return 'unreadable';
+    }
+  }
+
+  /** What {@link WorkerLoop.#erasedNow} last said it could not read for, by plan, until that plan's read goes through. */
+  readonly #unreadSaid = new Map<string, string>();
+
+  /**
+   * Record the refusal of a plan an erasure recorded, or might have (`#erasedNow`), and push
+   * nothing: every push names the plan by its title, and the title is what the erasure deletes.
+   * Recorded as a stop, so a one-shot does not come due again and a schedule waits for its next
+   * time, not the next tick; the erasure deletes the row soon after. A record that could not be
+   * read is a failure instead: a schedule runs again at its next time and a one-shot with retries
+   * left at its retry, while a one-shot without retries and a webhook run's event end there. The
+   * tick, the drain and a start by hand read first and leave such a plan due or unstarted, so this
+   * end needs the read to fail here after it read there. Not telling the owner of those is the
+   * price of not naming a plan that may be one the erasure deletes. Lynox's own sentence either
+   * way; a webhook run's event takes it as its failed reason, and the drain does not tell it
+   * (`UNTOLD_ERASED`). Started by someone other than the owner,
+   * recorded in the hand-run scope, as `#refuseBeforeDispatch` does, so the schedule stays as it
+   * was. A record that throws stays here too: out of here it would reach the frame's catch, whose
+   * push names the plan.
+   */
+  async #refuseErased(task: TriggerRecord, entry: ActiveTask, erased: true | 'unreadable'): Promise<void> {
+    const record = (): void => {
+      try {
+        if (erased === true) this.#recordRun(this.engine.getTaskManager(), task.id, ERASED_PLAN_RESULT, 'stopped');
+        else this.#recordRun(this.engine.getTaskManager(), task.id, ERASED_PLANS_UNREADABLE_RESULT, 'failed');
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox:worker] could not record the refused start of plan ${task.id}: ${processErrorText(err)}\n`);
+      }
+    };
+    if (!startedByOther(entry)) {
+      record();
+      return;
+    }
+    await runAsHandRun(task.id, async () => { record(); });
+  }
+
+  /**
    * A failed run that never started, refused before its dispatch. On a start by hand by someone
    * other than the owner it is recorded in the hand-run scope (hand-run-door.ts), which leaves the
    * schedule as it was: pressing "Run now" must not cost a one-shot its next run, the reason
@@ -5165,24 +5509,27 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: (hidden: boolean) => string | null; readonly toldOnLastAttempt?: true; readonly booked?: RunBooked }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly haltReason?: string; readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: () => string | null; readonly toldOnLastAttempt?: true; readonly runId?: string | undefined; readonly booked?: RunBooked }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
     // resolves it (U-383).
+    // The reason the end was said with (`opts.haltReason`) before the row's: a resume clears the row's
+    // reason and a purge removes the row, while the text still carries the cause.
     const haltRow = this.#bulkRunRow(task);
     const lang = noticeLanguage(this.engine.config?.language);
-    const byReader = haltRow !== null;
-    const recordAs = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, resultSummary, lang);
+    const haltReason = opts?.haltReason ?? haltRow?.haltReason ?? null;
+    const byReader = haltRow !== null || opts?.haltReason !== undefined;
+    const recordAs = !byReader ? null : bulkHaltForReaders(haltReason, resultSummary, lang);
     const taskManager = this.engine.getTaskManager();
     if (taskManager) {
       // A bulk run whose lease this loop lost (`displaced`, see `#recordRun`) is not this loop's to
       // end or to tell: nothing was booked here, and nothing is told from here either.
       // `booked`: the caller recorded the run already, inside a transaction of its own, and only
       // the telling is left for after it committed.
-      const recorded = opts?.booked ?? this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true ? { noRetry: true } : undefined);
+      const recorded = opts?.booked ?? this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true || opts?.runId !== undefined ? { ...(opts?.noRetry === true ? { noRetry: true } : {}), ...(opts?.runId !== undefined ? { runId: opts.runId } : {}) } : undefined);
       if (recorded.displaced) {
-        logDisplaced(task);
+        this.#logDisplaced(task);
         return;
       }
       // `toldOnLastAttempt`: told only when no retry comes, as a thrown failure is (the catch's
@@ -5228,7 +5575,7 @@ export class WorkerLoop {
       const grantsHidden = this.#planHiddenFrom(task, undefined);
       const grants = forReader(undefined, grantsHidden);
       const grantsTitle = grants.title;
-      const readers = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, told.result, lang);
+      const readers = !byReader ? null : bulkHaltForReaders(haltReason, told.result, lang);
       const withLines = notes.length > 0;
       const message = { title, body: told.result, taskId: task.id, priority: toldLook.priority };
       if (readers === null) {
@@ -5240,11 +5587,10 @@ export class WorkerLoop {
         const memberEnd: MemberEnd = finishedWithNote ? 'finished' : told.status === 'halted' ? 'ended' : memberEndOfStatus(told.status);
         const n = WORKER_NOTICES[lang];
         // A send the run refused is part of how it ended: after the fixed sentence, in the lines the
-        // grants read for this plan (`refusedForGrants`), so the way out reaches them too.
-        const refused = opts?.refusedForGrants?.(grantsHidden) ?? null;
+        // grants read (`refusedForGrants`).
+        const refused = opts?.refusedForGrants?.() ?? null;
         const ended = withLines ? n.memberEndForMandates(memberEnd) : n.runEndForMandates(memberEnd);
-        const forGrants = refused === null ? ended : `${ended}\n${refused.split('\n').map((l) => `\u2022 ${l}`).join('\n')}`;
-        void this.#notifyMemberEnd(message, forGrants, grantsTitle);
+        void this.#notifyMemberEnd(message, withRefusedLines(ended, refused), grantsTitle);
         if (withLines) return;
       } else {
         // Only the owner can take the way a reader's sentence names: no other device reads it.
@@ -5264,7 +5610,7 @@ export class WorkerLoop {
       // member's provider and profile and the owner's way to change it. The history keeps them apart
       // from the result, for the owner alone (`lastRunResultFor`). The sentence is where `told.result` starts, so this
       // finds a part only where `readers` found one too.
-      const forMandate = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, said ?? resultSummary, lang);
+      const forMandate = !byReader ? null : bulkHaltForReaders(haltReason, said ?? resultSummary, lang);
       if (forMandate !== null) {
         void this.#notify({
           title: grantsTitle,
@@ -5284,9 +5630,93 @@ export class WorkerLoop {
    * text the owner never confirmed; under lynox's heading on the owner's lock screen, repeatable
    * by the test, it would read as lynox's own (hand-run-door.ts, `inAnyTestRun`).
    */
-  #notify(msg: NotificationMessage): Promise<NotifyReport> {
+  #notify(msg: NotificationMessage, kind?: typeof NOT_RUN_END | OwnSentence): Promise<NotifyReport> {
     if (inAnyTestRun() && msg.audience !== 'mandates') return Promise.resolve([]);
+    return this.#pushOut(msg, kind);
+  }
+
+  /**
+   * The one place a push of this loop leaves. A push for a trigger whose run a store erasure
+   * overlapped (`#erasedDuring`) does not leave, read right before each push, so a second push
+   * after the first one's delivery reads it again: its title and text can be the run's own words,
+   * which can name the shop the erasure clears, and the run's end is booked as STORE_ERASED_RESULT
+   * (`TaskManager.recordTaskRun`). Held back by default. Two marks let a push leave:
+   * {@link NOT_RUN_END} (a reminder, a question asked while the run goes on) and
+   * {@link OwnSentence} (a notice of lynox's own, which says the plan's name neutrally while an
+   * erasure may still find the shop in it). A source guard pins that no other call reaches the
+   * router and reads the mark of every call.
+   */
+  #pushOut(msg: NotificationMessage, kind?: typeof NOT_RUN_END | OwnSentence): Promise<NotifyReport> {
+    // A push about a plan an erasure recorded, or might have (`#erasedNow`), is not sent, to
+    // anyone, whatever its mark: it names the plan by its title or carries its words, which are
+    // what the erasure deletes, and a notice that withholds the name still tells of a plan whose
+    // words are being erased. Here and not at each push, since every push about a plan names it
+    // by `taskId`. Its report names no channel, as a push dropped in a test run.
+    if (msg.taskId !== undefined && this.#erasedNow(msg.taskId) !== false) return Promise.resolve([]);
+    if (typeof kind === 'object') {
+      const name = kind.ownSentence;
+      if (name !== '' && msg.taskId !== undefined && this.#nameWithheld(msg.taskId)) {
+        // Said again by the notice itself with the name withheld; nothing is replaced in it. The
+        // message is the one handed in, so it keeps the audience its caller named.
+        msg = { ...msg, ...kind.say({ title: this.#notices().planNameWithheld, withheld: true }) };
+      }
+    } else if (kind !== NOT_RUN_END && msg.taskId !== undefined && this.#erasedDuring(msg.taskId)) {
+      return Promise.resolve([]);
+    }
     return this.notificationRouter.notify(msg);
+  }
+
+  /**
+   * The one place a run's end opens or bumps a chat (`Engine.escalateToUser`), held back as
+   * {@link #pushOut} holds a push. A question a run asks while it is under way is not a run's end
+   * and opens its chat on its own path. A source guard pins that no other call escalates.
+   * None for a plan an erasure recorded, or might have (`#erasedNow`), as `#pushOut` sends no push
+   * about it: the report carries the plan's title and words, and the thread would keep them past
+   * the erasure. The report is built only once it is sent (`opts`): building it records on the
+   * plan that an escalation started (`#recordEscalation`), which one that is not sent must not
+   * overwrite.
+   */
+  #escalateEnd(key: string, opts: () => Parameters<Engine['escalateToUser']>[0]): void {
+    if (this.#erasedNow(key) !== false) return;
+    if (this.#erasedDuring(key)) return;
+    this.engine.escalateToUser(opts());
+  }
+
+  /**
+   * A plan as the worker names it in the container log: by its id alone when an erasure recorded
+   * it, or might have (`#erasedNow`), as its title is what the erasure deletes; else as
+   * `scheduleInLog` names it. An instance that held a store connection names it by id already,
+   * but not after a restart that came after the connection was removed and before its erasure ended.
+   */
+  #planInLog(title: string, id: string): string {
+    return this.#erasedNow(id) === false ? scheduleInLog(title, id) : id;
+  }
+
+  /**
+   * A bulk loop that no longer holds its run lease stops here, in one log line. `failedWith`: the
+   * error the loop ended on, reduced (`errorText`): its class and HTTP status, or the fixed text
+   * lynox wrote for it, never what it carries. Its record was refused, so this line is the one
+   * local trace of it besides the error tracker.
+   */
+  #logDisplaced(task: TriggerRecord, failedWith?: unknown): void {
+    process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${failedWith === undefined ? '' : ` (ended on ${errorText(failedWith, true)})`}\n`);
+  }
+
+  /**
+   * An event's outcome, written in one transaction with the check {@link #pushOut} reads: a failed
+   * run's reason is its own text, which can name the shop the erasure cleared from the event, so a
+   * run a store erasure overlapped writes STORE_ERASED_RESULT in its place. lynox's own sentences
+   * stay ({@link LYNOX_END_SENTENCES}): the drain tells, or keeps quiet about, an event by them.
+   */
+  #settleEvent(taskId: string, event: SlotEvent, entry: ActiveTask): void {
+    const settle = (overlapped: boolean): void => {
+      const outcome = entry.event?.outcome;
+      if (overlapped && outcome?.state === 'failed' && !LYNOX_END_SENTENCES.has(outcome.reason)) entry.event!.outcome = { ...outcome, reason: STORE_ERASED_RESULT };
+      event.settle(entry);
+    };
+    const history = this.engine.getRunHistory?.();
+    if (history?.underRunErasureFence === undefined) settle(false);
+    else history.underRunErasureFence(taskId, settle);
   }
 
   /**
@@ -5357,10 +5787,11 @@ export class WorkerLoop {
    * recorded and not pushed: the pass that took it on reports for itself. lynox wrote nothing in any of them. A ledger that cannot
    * be read, or a run still planned and unhalted, says nothing of the kind: it is told as before.
    */
-  #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge', stoppedByOwner: string, teamOff: string): void {
+  #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge', stoppedByOwner: string, teamOff: string, haltReason?: string): void {
     const row = this.#readBulkRunRow(task);
+    const told = haltReason === undefined ? undefined : { haltReason };
     if (row === 'unreadable' || (row !== null && row.phase === 'planned' && row.haltReason === null)) {
-      this.recordAndNotify(task, summary, false);
+      this.recordAndNotify(task, summary, false, undefined, told);
       return;
     }
     // Halted because the lynox team turned bulk runs off, by a loop another engine process ran this
@@ -5371,7 +5802,7 @@ export class WorkerLoop {
     if (row !== null && row.phase === 'planned' && row.haltReason === teamOff) {
       const taskManager = this.engine.getTaskManager();
       const said = phase === 'preview' ? 'Bulk preview stopped: bulk runs turned off by the lynox team.' : 'Bulk judge stopped: bulk runs turned off by the lynox team.';
-      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) logDisplaced(task);
+      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) this.#logDisplaced(task);
       return;
     }
     // The owner's stop, written by a loop another engine process ran this run in before this one
@@ -5381,16 +5812,18 @@ export class WorkerLoop {
     if (row !== null && row.phase === 'planned' && row.haltReason === stoppedByOwner) {
       const taskManager = this.engine.getTaskManager();
       const said = phase === 'preview' ? 'Bulk preview stopped on your instruction.' : 'Bulk judge stopped on your instruction.';
-      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) logDisplaced(task);
+      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) this.#logDisplaced(task);
       return;
     }
     if (row !== null && row.haltReason !== null && (row.phase === 'aborted' || row.phase === 'planned')) {
       const sentence = this.#bulkNotices().halted(phase, row.haltReason);
-      this.recordAndNotify(task, sentence, row.phase === 'aborted' ? 'stopped' : false);
+      this.recordAndNotify(task, sentence, row.phase === 'aborted' ? 'stopped' : false, undefined, { haltReason: row.haltReason });
       return;
     }
     const taskManager = this.engine.getTaskManager();
-    if (taskManager && this.#recordRun(taskManager, task.id, summary, 'failed').displaced) logDisplaced(task);
+    // The pass's own halt, told as every recorded halt is: an owner-only cause by its fixed sentence.
+    const recorded = bulkHaltForReaders(haltReason ?? null, summary, noticeLanguage(this.engine.config?.language))?.record ?? summary;
+    if (taskManager && this.#recordRun(taskManager, task.id, recorded, 'failed').displaced) this.#logDisplaced(task);
   }
 
   /**
@@ -5622,10 +6055,15 @@ export class WorkerLoop {
     config.last_summary = truncatedAnalysis.slice(0, WATCH_SUMMARY_CHARS);
     const taskManager = this.engine.getTaskManager();
     if (taskManager) {
+      // A run a store erasure overlapped keeps no baseline and opens no chat: the analysis read
+      // the page, which can be the shop's (`#erasedDuring`).
       this.#recordRun(taskManager, task.id, truncatedAnalysis, 'success');
+      if (this.#erasedDuring(task.id)) return;
       // A test run of a proposal does not move the baseline: the first run after the
       // owner's stamp compares against what the proposal was set up with.
-      if (!isHandRunOf(task.id)) taskManager.updateWatchConfig(task.id, config);
+      // Written only over the settings this run read: changed since (a store erasure takes the
+      // shop out of them), the run's baseline is not stored.
+      if (!isHandRunOf(task.id)) taskManager.updateWatchConfig(task.id, config, task.watch_config ?? null);
     }
 
     // Slice B3 — escalation primitive (consumer #2): a watcher finding opens (or
@@ -5634,23 +6072,26 @@ export class WorkerLoop {
     // in chat. Not on the first run (baseline only). escalateToUser fires its own
     // push-as-wakeup (pointing at the thread).
     // Nor a test run by hand (see the workflow failure's escalation): its finding stays in its record.
+    // Read again right before the chat opens: an erasure marked since the booking clears the shop.
     if (!isFirstRun && !inAnyTestRun()) {
       // A watch someone the owner let in set up: the address and the analysis stay out (PRD B6).
       const othersWatch = setUpByOther(task);
       const notices = this.#notices();
-      this.engine.escalateToUser({
+      // Read before the report is built, where `config.url` is still known to be set.
+      const url = config.url;
+      this.#escalateEnd(task.id, () => ({
         key: task.id,
         title: othersWatch ? notices.helperWatchTitle(shownMandate(task)) : `\uD83D\uDD0D ${task.title}`,
         opener: notices.reportOpener,
         // The helper's case is lynox's own bubble to the owner, so in the owner's language.
-        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(notices, config.url, truncatedAnalysis),
-        pushBody: othersWatch ? notices.helperWatchChangedPush : notices.watchChanged(config.url, truncatedAnalysis),
+        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(notices, url, truncatedAnalysis),
+        pushBody: othersWatch ? notices.helperWatchChangedPush : notices.watchChanged(url, truncatedAnalysis),
         // The analysis is a model's summary of a page someone else controls: the owner's reply in
         // this thread has read outside content. The helper's body is lynox's fixed sentence.
         readOutside: !othersWatch,
         data: { taskId: task.id },
         onReported: this.#recordEscalation(task.id),
-      });
+      }));
       // The escalation is the owner's alone (`escalateToUser`): the address and the analysis are
       // free text. The person with access the watch is for hears only that it found a change.
       const setter = othersWatch ? planMandate(planAuthorshipOf(task))?.principal : undefined;

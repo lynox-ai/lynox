@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { BulkLedger, BULK_MAX_PREVIEWED_RUNS, claimIdsOf, diffTarget, inChangedLines, isWooProductKey, unsourcedHash, unsourcedListOf, UNSOURCED_CLAIMS_MAX } from './bulk-ledger.js';
-import { targetUnsourced, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
+import { targetUnsourced, UNSOURCED_SPANS_MAX, unsourcedPlaces } from './bulk-unsourced.js';
 import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
 import { setPinnedTransportForTests } from './network-guard.js';
@@ -238,10 +238,20 @@ describe('a target that is one text', () => {
     const before = 'Kanne\nAlt.';
     const after = 'Kanne\nNur &#53; l.';
     const diff = diffTarget({ absent: false, value: before }, after);
-    const shown = inChangedLines(targetUnsourced(before, after, []), after, diff);
+    // An HTML field: read as markup only.
+    const shown = inChangedLines(targetUnsourced(before, after, [], ['']), after, diff, ['']);
     expect(shown).toEqual([{ field: '', spans: [[4, 11]], claims: ['5|l'] }]);
     if (diff.kind !== 'text') throw new Error('text');
     expect(diff.added.join('\n').slice(4, 11)).toBe('&#53; l');
+  });
+
+  it('keeps a claim in a changed line that only the plain text of a field held as markup shows', () => {
+    const before = 'Becher\nAlt.';
+    const after = 'Becher\nNeu <Bio>.';
+    const diff = diffTarget({ absent: false, value: before }, after);
+    const shown = inChangedLines(targetUnsourced(before, after, []), after, diff);
+    expect(shown).toEqual([{ field: '', spans: [[5, 8]], words: [[5, 8]], claims: ['organic|#w'] }]);
+    expect(unsourcedListOf(unsourcedPlaces(before, after, []), after)).toEqual([{ ids: ['organic|#w'], excerpt: 'Bio' }]);
   });
 
   it('keeps the whole count of a field whose places were cut at the most it names', () => {
@@ -266,6 +276,30 @@ describe('isWooProductKey', () => {
     expect(isWooProductKey(`https://${HOST}/wp-json/wc/v3/products/11/variations/3`)).toBe(false);
     expect(isWooProductKey(`https://${HOST}/products/11`)).toBe(false);
     expect(isWooProductKey('notes/kanne.txt')).toBe(false);
+  });
+});
+
+describe('the approval\'s word for what a WooCommerce run writes', () => {
+  async function previewedAt(key: string): Promise<string> {
+    const restore = serve(new Map([[new URL(key).pathname, { id: 240, description: '<p>Alt.</p>', regular_price: '29.00', attributes: [{ name: 'Größe', option: 'M' }] }]]));
+    try {
+      // A price: a variation's description is a field the shop rewrites on display, refused at planning.
+      const runId = planRun([{ target: key, after: { regular_price: '31.00' } }]);
+      expect((await runBulkPreview(runId, deps(client([key])))).status).toBe('done');
+      return runId;
+    } finally {
+      restore();
+    }
+  }
+
+  it('says product data for a run over a product\'s variation', async () => {
+    const runId = await previewedAt(`https://${HOST}/wp-json/wc/v3/products/239/variations/240`);
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0 });
+  });
+
+  it('control: says data for a run over an address that is neither a product nor a variation', async () => {
+    const runId = await previewedAt(`https://${HOST}/wp-json/wc/v3/products/239/variations`);
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: false, seen: 0 });
   });
 });
 
@@ -509,7 +543,7 @@ describe('approving a run with marked targets', () => {
       for (const [prior, after, html] of [[before, text, []], [{ d: before }, { d: text }, ['d']], [{ d: before }, { d: `<p>${text}</p>` }, ['d']]] as const) {
         // A read that carries nothing: claim words are read too, and overlap the numbers in them.
         const found = targetUnsourced(prior, after, [], [...html]);
-        const list = unsourcedListOf(found, after, [...html]);
+        const list = unsourcedListOf(unsourcedPlaces(prior, after, [], [...html]), after, [...html]);
         const listed = list.flatMap((e) => e.ids).sort();
         expect(listed).toEqual(claimIdsOf(found));
         expect(new Set(listed).size).toBe(listed.length);
@@ -528,5 +562,63 @@ describe('approving a run with marked targets', () => {
     const runId = await twoTargets();
     expect(ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true, taken: 1 });
     expect(approve(runId).ok).toBe(true);
+  });
+});
+
+describe('what a chat opened on one target reads of it (chatTargetOf)', () => {
+  it('a target with claims without a source: its name, the fields with claims, the count, and not its new text', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const [t] = ledger.getPreview(runId);
+    const out = ledger.chatTargetOf(runId, t!.seq);
+    expect(out).toEqual({ seq: t!.seq, name: 'Teekanne Glas', why: 'unsourced', fields: ['description'], missing: null, claims: 1 });
+    // Neither the new text nor the description's before-image travels.
+    expect(JSON.stringify(out)).not.toContain('1,5');
+    expect(JSON.stringify(out)).not.toContain('Eine Kanne');
+  });
+
+  it('a target the owner took out reads as taken out, with the fields its change names', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const [t] = ledger.getPreview(runId);
+    expect(ledger.deselectTarget(runId, t!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
+    expect(ledger.chatTargetOf(runId, t!.seq)).toEqual({ seq: t!.seq, name: 'Teekanne Glas', why: 'deselected', fields: ['description'], missing: null, claims: 0 });
+  });
+
+  it('refuses a written target, a target that is neither of the three, a seq the run lacks, a foreign run and an emptied one', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const [t] = ledger.getPreview(runId);
+    const seq = t!.seq;
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+    // Another seq of this run, and this seq under a run id that is not there.
+    expect(ledger.chatTargetOf(runId, seq + 1)).toBeNull();
+    expect(ledger.chatTargetOf('no-such-run', seq)).toBeNull();
+    // Written: the run sent it and recorded it, so it is no longer the chat's to find a value for.
+    db().prepare('UPDATE bulk_targets SET applied_at = ? WHERE run_id = ? AND seq = ?').run(new Date().toISOString(), runId, seq);
+    expect(ledger.getPreview(runId)[0]!.written).toBe(true);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+    db().prepare('UPDATE bulk_targets SET applied_at = NULL WHERE run_id = ? AND seq = ?').run(runId, seq);
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+    // Emptied: nothing of it is left to read.
+    db().prepare('UPDATE bulk_runs SET purged_at = ? WHERE id = ?').run(new Date().toISOString(), runId);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+  });
+
+  it('only in a run that waits for its approval, as the page offers it: not once approved, not in a run that is not an apply', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l.</p>' });
+    const seq = ledger.getPreview(runId)[0]!.seq;
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+    db().prepare("UPDATE bulk_runs SET phase = 'approved' WHERE id = ?").run(runId);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+    // Taken out too, so in an undo run the target would be offered on that alone: only the kind refuses it.
+    db().prepare("UPDATE bulk_targets SET deselected_at = '2026-12-24T00:00:00Z' WHERE run_id = ? AND seq = ?").run(runId, seq);
+    db().prepare("UPDATE bulk_runs SET phase = 'previewed', kind = 'undo' WHERE id = ?").run(runId);
+    expect(ledger.chatTargetOf(runId, seq)).toBeNull();
+    db().prepare("UPDATE bulk_runs SET kind = 'apply' WHERE id = ?").run(runId);
+    expect(ledger.chatTargetOf(runId, seq)).not.toBeNull();
+  });
+
+  it('a change with every number sourced is none of the three: null', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1.3 l, 22 cm hoch.</p>' });
+    const [t] = ledger.getPreview(runId);
+    expect(ledger.chatTargetOf(runId, t!.seq)).toBeNull();
   });
 });

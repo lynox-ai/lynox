@@ -26,13 +26,25 @@ vi.mock('./config.js', async (importActual) => ({
 const { runGuardedSavedWorkflow, assertSingleTenantContext, _resetTenantInvariantForTests, workflowHoldRefusal } = await import('./saved-workflow-runner.js');
 const { RunAdmissionRefusedError } = await import('./run-admission.js');
 
+/**
+ * A run history that holds no workflow: the runner notes the words of the workflow it runs before
+ * its first step (`runCarryingWorkflowWords`), and these reads give nothing to note. A history that
+ * cannot answer them refuses the run, which the tests below the lifecycle are not about.
+ */
+const EMPTY_HISTORY = {
+  getContentChats: (): string[] => [],
+  getWorkflowExact: (): undefined => undefined,
+  getWorkflowOriginChats: (): string[] => [],
+  workflowMadeFromChat: (): undefined => undefined,
+};
+
 function makeEngine(hooks: LynoxHooks[], language = 'en'): Engine {
   return {
     config: { language },
     getHooks: () => hooks,
     getContext: () => null,
     getUserConfig: () => ({ default_tier: 'balanced' }),
-    getRunHistory: () => ({} as unknown),
+    getRunHistory: () => EMPTY_HISTORY,
     getToolContext: () => ({ tools: [] }),
     getMemory: () => null,
   } as unknown as Engine;
@@ -85,7 +97,7 @@ describe('runGuardedSavedWorkflow — the headless pool is the engine set, on pu
       getHooks: () => [],
       getContext: () => null,
       getUserConfig: () => ({ default_tier: 'balanced' }),
-      getRunHistory: () => ({} as unknown),
+      getRunHistory: () => EMPTY_HISTORY,
       getToolContext: () => ({ tools: engineTools }),
       getMemory: () => null,
     } as unknown as Engine;
@@ -130,7 +142,7 @@ describe('runGuardedSavedWorkflow — the stop seam', () => {
   // await of this path); the caller's check comes after it and only for a workflow that may run.
   it('asks the owner\'s stamp of the workflow as the runner reads it, then the caller\'s check', async () => {
     const hasher = { keyedHash: (parts: Iterable<string>) => [...parts].join('|'), hashIsKeyed: false };
-    const engine = { ...makeEngine([]), getRunHistory: () => ({ workflowStampState: (p: PlannedPipeline) => workflowStampState(hasher, p, undefined) }) } as unknown as Engine;
+    const engine = { ...makeEngine([]), getRunHistory: () => ({ ...EMPTY_HISTORY, workflowStampState: (p: PlannedPipeline) => workflowStampState(hasher, p, undefined) }) } as unknown as Engine;
     const callerSaw: PlannedPipeline[] = [];
     const checkWorkflow = (p: PlannedPipeline): string | null => { callerSaw.push(p); return 'caller says no'; };
     await runGuardedSavedWorkflow(engine, 'wf-check', undefined, { principal: OWNER_PRINCIPAL, checkWorkflow });
@@ -161,7 +173,7 @@ describe('runGuardedSavedWorkflow — budget + managed-credit lifecycle', () => 
     mockCheckPersistentBudget.mockReturnValue({ allowed: false, reason: 'Daily budget exceeded.' });
     const onBeforeRun = vi.fn();
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun }]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
-    expect(result).toEqual({ ok: false, error: 'Daily budget exceeded.' });
+    expect(result).toEqual({ ok: false, error: 'Daily budget exceeded.', notStarted: { kind: 'cap', ref: { cap: 'unknown' } } });
     expect(onBeforeRun).not.toHaveBeenCalled();
     expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
   });
@@ -172,6 +184,8 @@ describe('runGuardedSavedWorkflow — budget + managed-credit lifecycle', () => 
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun, onAfterRun }]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
     expect(result.ok).toBe(false);
     expect(result.error).toBe('Run blocked: Managed AI budget exhausted');
+    expect(result.notStarted).toEqual({ kind: 'hook' });
+    expect(result.refusal).toBeUndefined();
     expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
     expect(onAfterRun).not.toHaveBeenCalled();
   });
@@ -179,7 +193,7 @@ describe('runGuardedSavedWorkflow — budget + managed-credit lifecycle', () => 
   it('a German instance says the refusal in German: the reached budget and the hook block\'s prefix', async () => {
     mockCheckPersistentBudget.mockReturnValue({ allowed: false, todayCostUSD: 5.12, monthCostUSD: 9, dailyLimitUSD: 5, monthlyLimitUSD: null, cap: 'daily', reason: 'x' });
     expect(await runGuardedSavedWorkflow(makeEngine([], 'de'), 'wf-1', undefined, { principal: OWNER_PRINCIPAL }))
-      .toEqual({ ok: false, error: 'Tagesbudget von $5.00 erreicht, heute $5.12.' });
+      .toEqual({ ok: false, error: 'Tagesbudget von $5.00 erreicht, heute $5.12.', notStarted: { kind: 'cap', ref: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } } });
     mockCheckPersistentBudget.mockReturnValue({ allowed: true });
     const onBeforeRun = vi.fn().mockRejectedValue(new Error('Das KI-Budget für diesen Zeitraum ist aufgebraucht.'));
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun }], 'de'), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
@@ -297,7 +311,7 @@ describe('S6 tenant-isolation invariant', () => {
       getHooks: () => [],
       getContext: () => ({ id }),
       getUserConfig: () => ({ default_tier: 'balanced' }),
-      getRunHistory: () => ({} as unknown),
+      getRunHistory: () => EMPTY_HISTORY,
       getToolContext: () => ({ tools: [] }),
       getMemory: () => null,
     } as unknown as Engine;

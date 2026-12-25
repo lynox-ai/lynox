@@ -9,7 +9,6 @@ import { getErrorMessage } from '../../../core/utils.js';
 import {
   MailError,
   isReceiveOnlyType,
-  personaFor,
   type MailAddress,
   type MailProvider,
   type MailSendInput,
@@ -32,7 +31,7 @@ import { isInputRequired } from '../../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../../core/audit-log.js';
 import { currentCallFiling, currentCallOwnerKnownFor, currentCallTargetOrigin } from '../../../core/call-connection.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../../core/prompt-store.js';
-import { noticeLanguage } from '../../../core/notice-language.js';
+import { questionLanguage } from '../../../core/notice-language.js';
 import { wrapUntrustedData } from '../../../core/data-boundary.js';
 import { heldTargets, originAsk, originDenied, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originUnreadable, type OriginTargets, type SendOrigin } from '../../../core/origin-notices.js';
 import { normalizeMailTarget } from '../../../core/send-target.js';
@@ -149,7 +148,7 @@ export function createMailReplyTool(registry: MailRegistry, ctx?: MailContext): 
         if (unnamed.length > 0 && agent.principal.kind !== 'owner') {
           return refused(withSender(originRefusedMandate(targets, shownOrigin, 'mail')));
         }
-        const lang = agent.noticeLanguage ?? noticeLanguage(undefined);
+        const lang = questionLanguage(agent);
         // A reply whose one unnamed recipient is the address it goes to by default says so in its
         // own words, and only where those words are true:
         //  - that address is the mail's sender: the sender's sentence;
@@ -384,14 +383,10 @@ export async function prepareReply(
   const dedupBlock = checkRecipientDedup([...toAddrs, ...ccAddrs], subject);
   if (dedupBlock) return { ok: false, message: dedupBlock };
 
-  // Persona hint shown in the confirmation prompt so the user knows
-  // what voice will be used. Phase 1 will inject this as a compose-time
-  // system prompt; Phase 0.1 is just the advisory render.
+  // The account's persona is not on the card (see `MailDialog`): it is an
+  // instruction for writing, not a detail of the sender.
   const smartNote = sendProvider.accountId !== readProvider.accountId
     ? said.smartReplyFrom(quotedLineValue(readProvider.accountId)) : pv``;
-  const sendAccountConfig = sendVerdict.accountConfig;
-  const personaNote = sendAccountConfig
-    ? said.replyPersona(truncate(singleLine(personaFor(sendAccountConfig)), 80)) : pv``;
   // Shared with mail_send's preview: an oversized body must state its
   // real size instead of ending in a bare "…". Reply is the likelier
   // injection path of the two — the untrusted inbound mail is already in
@@ -408,7 +403,6 @@ export async function prepareReply(
     singleLine(subject),
     previewSendingAccount(sendProvider, sendingAddress, language),
     smartNote,
-    personaNote,
     bodyPreview,
   );
 
@@ -441,7 +435,6 @@ export async function prepareReply(
       subject: original.envelope.subject,
       date: original.envelope.date instanceof Date && !Number.isNaN(original.envelope.date.getTime()) ? original.envelope.date.toISOString() : '',
     },
-    ...(sendAccountConfig ? { persona: personaFor(sendAccountConfig) } : {}),
   };
 
   return {
@@ -521,9 +514,4 @@ export async function commitReply(
     });
   } catch { /* reconcile is best-effort — never fail an already-sent reply */ }
   return `Reply sent from ${sendProvider.accountId}.\nMessage-ID: ${result.messageId}\nAccepted: ${result.accepted.join(', ') || '(none)'}${result.rejected.length > 0 ? `\nRejected: ${result.rejected.join(', ')}` : ''}`;
-}
-
-function truncate(s: string, max: number): string {
-  if (s.length <= max) return s;
-  return s.slice(0, max - 1) + '…';
 }

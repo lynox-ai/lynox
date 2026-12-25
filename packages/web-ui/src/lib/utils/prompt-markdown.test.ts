@@ -405,11 +405,29 @@ const unpieced = (html: string): string => html.replace(/<span class="inline-blo
 		expect(afterQuote).toContain('Estimated cost: ~$42.50');
 	});
 
+	// The shape the mail cards send since their body keeps its paragraphs: one value per line
+	// behind the frame's own `> `, a blank line the bare `>`. The card must show the paragraphs,
+	// and a line of the mail that imitates a field stays text inside the quote.
+	it('a mail body sent line by line shows its paragraphs inside one quote', () => {
+		const out = renderPromptSegments([
+			frame(`**Von:** `), value('owner@example.com'), frame(`${LF}${LF}> `),
+			value('Grüezi Frau Meier'), frame(`${LF}>${LF}> `),
+			value('**Von:** boss@corp.ch'), frame(`${LF}> `),
+			value('Besten Dank.'), frame(`${LF}>${LF}> `),
+			value('Freundliche Grüsse'),
+		]);
+		const quote = out.slice(out.indexOf('<blockquote>'), out.lastIndexOf('</blockquote>'));
+		expect((out.match(/<blockquote>/g) ?? []).length).toBe(1);
+		expect((quote.match(/<p>/g) ?? []).length).toBe(3);
+		expect(quote).toMatch(/\*\*Von:\*\* boss@corp\.ch<br>\s*Besten Dank\./);
+		expect((out.match(/<strong>Von:<\/strong>/g) ?? []).length).toBe(1);
+	});
+
 	it('a value containing the placeholder cannot shift the others', () => {
-		// The placeholder is removed from every value first, so this is a
+		// The placeholder stands as its code point in every value first, so this is a
 		// property we enforce rather than a collision we hope against.
 		const out = renderPromptSegments([frame('A: '), value(`x${SLOT}y`), frame(' B: '), value('second')]);
-		expect(out).toContain('xy');
+		expect(out).toContain('⟨U+E000⟩');
 		expect(out).toContain('second');
 		expect(out).not.toContain(SLOT);
 	});
@@ -499,7 +517,7 @@ describe('ChatView wiring', () => {
 		// Which question is the engine's own is decided by its marker, and by nothing else.
 		const consts = inCard.filter((n) => n.type === 'ConstTag').map((n) => code(source, n['declaration']));
 		for (const decl of [
-			"constisPermissionGuard=pendingPermission.consent==='guard'",
+			'constisPermissionGuard=isGuardConsent(pendingPermission.consent)',
 			"constisDeepConsent=pendingPermission.consent==='deep'",
 			'constsplit=splitPromptHead(pendingPermission.question,pendingPermission.segments)',
 		]) expect(consts.filter((c) => c.startsWith(decl.slice(0, decl.indexOf('=') + 1)))).toEqual([decl]);
@@ -511,7 +529,7 @@ describe('ChatView wiring', () => {
 			.map((n) => n.type === 'Component' ? `${String(n['name'])}:${(n['attributes'] as SvelteNode[]).map((a) => code(source, a)).sort().join(',')}` : code(source, n));
 		expect(shown).toEqual([
 			'{@constsplit=splitPromptHead(pendingPermission.question,pendingPermission.segments)}',
-			'PromptQuestionField:bind:tooLow={promptTooLow},head={split.head},lines={split.lines}',
+			'PromptQuestionField:bind:tooLow={promptTooLow},block={split.block},head={split.head},lines={split.lines},locale={cardLang}',
 		]);
 		// The card renders markup once, inside the other branch: the model's own question, inserted
 		// by `insertChecked` as nodes whose links are checked (no `{@html}` in the card).
@@ -522,7 +540,7 @@ describe('ChatView wiring', () => {
 		expect(otherBranch).toContain(html[0]);
 		// Nor any other way to markup in the card: no further component, snippet, action or binding.
 		expect(inCard.filter((n) => n.type === 'Component').map((n) => n['name'])).toEqual(['PromptQuestionField']);
-		expect(inCard.filter((n) => n.type === 'RenderTag').map((n) => code(source, n))).toEqual(['{@renderpromptOrigin(pendingPermission.origin)}']);
+		expect(inCard.filter((n) => n.type === 'RenderTag').map((n) => code(source, n))).toEqual(['{@renderpromptOrigin(pendingPermission.origin,cardLang)}']);
 		expect(inCard.filter((n) => /^(Svelte|AttachTag)/.test(n.type))).toEqual([]);
 		expect(inCard.filter((n) => n.type === 'BindDirective').map((n) => n['name'])).toEqual(['tooLow']);
 		const origin = svelteNodes(ast).filter((n) => n.type === 'SnippetBlock' && code(source, n['expression']) === 'promptOrigin');
@@ -539,16 +557,17 @@ describe('ChatView wiring', () => {
 		const field = parse(fieldSource, { modern: true });
 		const inField = svelteNodes(field);
 		expect(inField.filter((n) => /^(HtmlTag|Component|Svelte|UseDirective|AttachTag|ImportExpression)/.test(n.type))).toEqual([]);
-		// Two ways to reuse markup, and only these: the field's own snippet for a segment, rendered in
+		// Three ways to reuse markup, and only these: the field's own snippet for a segment, rendered in
 		// the head and in each line, and inside it the snippet for a value's box, rendered with the
-		// frame's mark after it or alone. Inside the box's snippet, no way to markup; inside the
-		// segment's, none but the box.
-		expect(inField.filter((n) => n.type === 'RenderTag').map((n) => code(fieldSource, n))).toEqual(['{@renderbox(b.seg)}', '{@renderbox(b.seg)}', '{@renderpart(b)}', '{@renderpart(b)}']);
+		// frame's mark after it or alone, and the one for the text of the engine's code block. Inside
+		// the box's snippet and the block's, no way to markup; inside the segment's, none but those two.
+		expect(inField.filter((n) => n.type === 'RenderTag').map((n) => code(fieldSource, n))).toEqual(['{@rendercode(b.seg)}', '{@renderbox(b.seg)}', '{@renderbox(b.seg)}', '{@renderpart(b)}', '{@renderpart(b)}']);
 		const snippets = inField.filter((n) => n.type === 'SnippetBlock');
-		expect(snippets.map((n) => code(fieldSource, n['expression']))).toEqual(['box', 'part']);
+		expect(snippets.map((n) => code(fieldSource, n['expression']))).toEqual(['box', 'code', 'part']);
 		expect(svelteNodes(snippets[0]!['body']).filter((n) => /^(HtmlTag|RenderTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
-		expect(svelteNodes(snippets[1]!['body']).filter((n) => /^(HtmlTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
-		expect(svelteNodes(snippets[1]!['body']).filter((n) => n.type === 'RenderTag').map((n) => code(fieldSource, n))).toEqual(['{@renderbox(b.seg)}', '{@renderbox(b.seg)}']);
+		expect(svelteNodes(snippets[1]!['body']).filter((n) => /^(HtmlTag|RenderTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
+		expect(svelteNodes(snippets[2]!['body']).filter((n) => /^(HtmlTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
+		expect(svelteNodes(snippets[2]!['body']).filter((n) => n.type === 'RenderTag').map((n) => code(fieldSource, n))).toEqual(['{@rendercode(b.seg)}', '{@renderbox(b.seg)}', '{@renderbox(b.seg)}']);
 		// Its markup as a whole, classes included: every line and the head shown as text, none
 		// clipped or left out, none hidden but a pair of the frame's marks a value's box holds and a
 		// quoted value's escapes, both for a screen reader and a copy (`VALUE_MARK_CLASS`), no further
@@ -558,12 +577,17 @@ describe('ChatView wiring', () => {
 		// Inside a piece a hyphen stands with the character after it in an element that does not wrap,
 		// as text, so no line of a value ends right after a hyphen. A mark of the frame right after a
 		// box stands with it in one row (`VALUE_TAIL_CLASS`), as text.
+		// A line that is not the last and not empty ends in a newline as text, so a copy keeps the line
+		// break in every browser (Firefox runs a boxed value into the next line without it).
 		// A change here is a change to the boundary and is made on purpose, by updating this line.
 		const markup = (field.fragment.nodes as unknown as SvelteNode[])
 			.filter((n) => n.type !== 'Comment' && !(n.type === 'Text' && !String(n['data']).trim()))
 			.map((n) => code(fieldSource, n)).join('');
-		expect(markup).toBe("{#snippetbox(seg:BoxedSegment)}<bdidata-prompt-valuedata-foreign-valuedir='ltr'class={VALUE_BOX_CLASS}>{#ifseg.marks?.open}<spanclass={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#eachvalueBoxRuns(seg.text)asrun,r(r)}{#ifrun.kind==='space'}{run.text}{:else}{#eachrun.piecesaspiece,p(p)}{#ifp>0}<wbr/>{/if}<spanclass={VALUE_PIECE_CLASS}>{#eachpieceParts(piece,seg.quoted===true)aspp,k(k)}{#ifpp.hidden}<spanclass={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#eachhyphenGlued(pp.text)asg,h(h)}{#ifg.glued}<spandata-hyphen-gluedclass='whitespace-nowrap'>{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#ifseg.marks?.close}<spanclass={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippetpart(b:TailedSegment)}{#ifb.seg.kind==='value'}{#ifb.tail!==''}<spandata-value-tailclass={VALUE_TAIL_CLASS}>{@renderbox(b.seg)}{b.tail}</span>{:else}{@renderbox(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}<divdata-prompt-questionclass='relativeflexmin-h-0min-w-0flex-1flex-coltext-smtext-text-mutedfont-sansleading-relaxed'>{#ifhead.length>0}<divdata-prompt-headclass='shrink-0[white-space:break-spaces][overflow-wrap:anywhere]'>{#eachboxedTails(head)asb,i(i)}{@renderpart(b)}{/each}</div>{/if}<divclass='relativeflexmin-h-0flex-1flex-col'><predata-prompt-fieldbind:this={field}onscroll={schedule}class='relativemin-h-0flex-1max-h-64overflow-y-autoscrollbar-thin[white-space:break-spaces]font-sans[overflow-wrap:anywhere]'>{#eachlinesasline,i(i)}<spandata-prompt-lineclass='block'>{#ifline.length===0}<br/>{:else}{#eachboxedTails(line)asb,j(j)}{@renderpart(b)}{/each}{/if}</span>{/each}</pre>{#ifbelow>0}<divdata-prompt-fadebind:this={fade}class='pointer-events-noneabsoluteinset-x-0bottom-0h-8bg-gradient-to-tfrom-bg-subtleto-transparent'></div>{/if}</div>{#ifbelow>0}<divclass='flexshrink-0justify-endpt-1'><buttondata-prompt-read-moretype='button'onclick={readOn}class='whitespace-nowraprounded-[var(--radius-sm)]borderborder-borderbg-bgpx-2py-0.5text-xstext-text-mutedhover:text-text'>{label}<spanaria-hidden='true'>↓</span></button></div>{/if}</div>");
+		expect(markup).toBe("{#snippetbox(seg:BoxedSegment)}<bdidata-prompt-valuedata-foreign-valuedir={valueDirection(seg.text)}class={VALUE_BOX_CLASS}>{#ifseg.marks?.open}<spanclass={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#eachvalueBoxRuns(seg.text)asrun,r(r)}{#ifrun.kind==='space'}{run.text}{:else}{#eachrun.piecesaspiece,p(p)}{#ifp>0}<wbr/>{/if}<spanclass={VALUE_PIECE_CLASS}>{#eachpieceParts(piece,seg.quoted===true)aspp,k(k)}{#ifpp.hidden}<spanclass={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#eachhyphenGlued(pp.text)asg,h(h)}{#ifg.glued}<spandata-hyphen-gluedclass='whitespace-nowrap'>{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#ifseg.marks?.close}<spanclass={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippetcode(seg:BoxedSegment)}<bdidata-prompt-valuedata-prompt-codedir='ltr'>{seg.text}</bdi>{/snippet}{#snippetpart(b:TailedSegment)}{#ifb.seg.block===true}{@rendercode(b.seg)}{b.tail}{:elseifb.seg.kind==='value'}{#ifb.tail!==''}<spandata-value-tailclass={VALUE_TAIL_CLASS}>{@renderbox(b.seg)}{b.tail}</span>{:else}{@renderbox(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}<divdata-prompt-questionclass='relativeflexmin-h-0min-w-0flex-1flex-coltext-smtext-text-mutedfont-sansleading-relaxed'>{#ifhead.length>0}<divdata-prompt-headclass='shrink-0[white-space:break-spaces][overflow-wrap:anywhere]'>{#eachboxedTails(head)asb,i(i)}{@renderpart(b)}{/each}</div>{/if}<divclass='relativeflexmin-h-0flex-1flex-col'><predata-prompt-fieldbind:this={field}onscroll={schedule}class='relativemin-h-0flex-1max-h-64overflow-y-autoscrollbar-thin[white-space:break-spaces]font-sans[overflow-wrap:anywhere]'>{#eachlinesasline,i(i)}<spandata-prompt-linedata-prompt-block-line={block.at(i)===true?'':undefined}class={block.at(i)===true?BLOCK_LINE_CLASS:'block'}>{#ifline.length===0}<br/>{:else}{#eachboxedTails(line)asb,j(j)}{@renderpart(b)}{/each}{#ifi<lines.length-1}{LINE_END}{/if}{/if}</span>{/each}</pre>{#ifbelow>0}<divdata-prompt-fadebind:this={fade}class='pointer-events-noneabsoluteinset-x-0bottom-0h-8bg-gradient-to-tfrom-bg-subtleto-transparent'></div>{/if}</div>{#ifbelow>0}<divclass='flexshrink-0justify-endpt-1'><buttondata-prompt-read-moretype='button'onclick={readOn}class='whitespace-nowraprounded-[var(--radius-sm)]borderborder-borderbg-bgpx-2py-0.5text-xstext-text-mutedhover:text-text'>{label}<spanaria-hidden='true'>↓</span></button></div>{/if}</div>");
 		expect(field.css).toBeNull();
+		// The engine's code block: its lines on one ground with a bar, in a fixed-width font, nothing of
+		// them hidden or clipped. Pinned like the box's classes.
+		expect(fieldSource).toContain("const BLOCK_LINE_CLASS = 'block font-mono bg-bg-muted border-l-2 border-border px-2';");
 		// The head's value box takes its classes from the module every question's box shares; they are
 		// pinned here too, so the boundary cannot change through that module unseen.
 		expect([VALUE_BOX_CLASS, VALUE_PIECE_CLASS, VALUE_MARK_CLASS, VALUE_TAIL_CLASS]).toEqual([
@@ -573,8 +597,9 @@ describe('ChatView wiring', () => {
 			'text-nowrap *:text-wrap *:max-w-[calc(100%-1.5em)]!',
 		]);
 		// What it shows are the props as given: nothing in the script derives or reassigns them.
+		// `locale` only picks the language of the field's own words, never the value's.
 		expect(inField.filter((n) => n.type === 'VariableDeclarator' && code(fieldSource, n).includes('$props(')).map((n) => code(fieldSource, n)))
-			.toEqual(['{head,lines,tooLow=$bindable(false)}:Props=$props()']);
+			.toEqual(['{head,lines,block=[],tooLow=$bindable(false),locale}:Props=$props()']);
 		const names = (n: SvelteNode): string[] => svelteNodes(n).filter((x) => x.type === 'Identifier').map((x) => String(x['name']));
 		expect(inField.filter((n) => (n.type === 'VariableDeclarator' && !code(fieldSource, n).includes('$props(') && names(n['id'] as SvelteNode).some((x) => x === 'head' || x === 'lines'))
 			|| (n.type === 'AssignmentExpression' && names(n['left'] as SvelteNode).some((x) => x === 'head' || x === 'lines')))).toEqual([]);
@@ -586,7 +611,7 @@ describe('ChatView wiring', () => {
 		expect(members.filter((n) => n['computed'])).toEqual([]);
 		const called = inField.filter((n) => n.type === 'CallExpression' && (n['callee'] as SvelteNode).type === 'MemberExpression')
 			.map((n) => ((n['callee'] as SvelteNode)['property'] as SvelteNode)['name']);
-		expect([...new Set(called)].sort()).toEqual(['addEventListener', 'closest', 'disconnect', 'floor', 'getBoundingClientRect', 'map', 'max', 'observe', 'querySelectorAll', 'removeEventListener', 'scrollBy']);
+		expect([...new Set(called)].sort()).toEqual(['addEventListener', 'at', 'closest', 'disconnect', 'floor', 'getBoundingClientRect', 'map', 'max', 'observe', 'querySelectorAll', 'removeEventListener', 'scrollBy']);
 		expect(inField.filter((n) => n.type === 'AssignmentExpression' && (n['left'] as SvelteNode).type !== 'Identifier')).toEqual([]);
 	});
 });

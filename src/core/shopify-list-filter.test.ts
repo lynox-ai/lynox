@@ -15,6 +15,7 @@ import { listPageUrl, listQueryParams, parseListSource, type BulkListSource } fr
 import { shopifyInFilter } from './bulk-shopify.js';
 import { contractGrants, withShopifyRead } from '../tools/permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 const HOST = 'acme.myshopify.com';
 const ENDPOINT = `https://${HOST}/admin/api/2026-10/graphql.json`;
@@ -169,13 +170,13 @@ describe('a Shopify list source with filters, as the planner gives it', () => {
     parseListSource(HOST, { form: 'shopify', filters, after: { title: 'x' } }, 'PATCH', scan);
 
   it('refuses empty filters and an empty value instead of reading every product', () => {
-    for (const f of [{}, [], 'Tee', null, 5]) expect(() => parse(f), JSON.stringify(f)).toThrow('source_list.filters for form shopify must name one or more of product_type, vendor, status.');
+    for (const f of [{}, [], 'Tee', null, 5]) expect(() => parse(f), JSON.stringify(f)).toThrow('source_list.filters for form shopify must name one or more of product_type, vendor, status, title.');
     expect(() => parse({ product_type: '' })).toThrow(shopifyFilterRefusal('product_type'));
     expect(() => parse({ vendor: ' ' })).toThrow(shopifyFilterRefusal('vendor'));
   });
 
   it('refuses a key it does not know, and a value that looks like a credential', () => {
-    expect(() => parse({ product_type: 'Tee', tag: 'x' })).toThrow('source_list.filters for form shopify may only use: product_type, vendor, status.');
+    expect(() => parse({ product_type: 'Tee', tag: 'x' })).toThrow('source_list.filters for form shopify may only use: product_type, vendor, status, title.');
     expect(() => parse({ vendor: 'Acme' }, (t) => (t === 'Acme' ? 'token' : null))).toThrow('source_list.filters.vendor holds something that looks like a credential.');
   });
 
@@ -219,11 +220,11 @@ describe('a status filter', () => {
     const base: CapabilityContract = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: [], hostPatterns: [HOST], pathPatterns: [], paramConstraints: {} };
     const post = (contract: CapabilityContract, body: unknown): boolean =>
       contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, contract);
-    const active = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { status: 'active' } });
+    const active = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { status: 'active' } });
     expect(post(active, shopifyListBody(0, { status: 'active' }))).toBe(true);
     expect(post(active, shopifyListBody(0, {}))).toBe(false);
     expect(post(active, shopifyListBody(0, { status: 'draft' }))).toBe(false);
-    expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { status: 'published' } })).toThrow(/filters the value rule takes/);
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { status: 'published' } })).toThrow(/filters the value rule takes/);
   });
 });
 
@@ -300,17 +301,17 @@ describe('the grant of a filtered list page', () => {
     contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, contract);
 
   it('grants the body with its own filters and no other — not the whole store, not another group', () => {
-    const tee = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { product_type: 'Tee' } });
+    const tee = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { product_type: 'Tee' } });
     expect(post(tee, shopifyListBody(0, { product_type: 'Tee' }))).toBe(true);
     expect(post(tee, shopifyListBody(0, {}))).toBe(false);
     expect(post(tee, shopifyListBody(0, { product_type: 'Mug' }))).toBe(false);
     expect(post(tee, shopifyListBody(0, { product_type: 'Tee', vendor: 'Acme' }))).toBe(false);
-    const all = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: {} });
+    const all = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: {} });
     expect(post(all, shopifyListBody(0, { product_type: 'Tee' }))).toBe(false);
   });
 
   it('refuses a body whose $q differs in any part — order, an extra term, a prefix', () => {
-    const tee = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { product_type: 'Tee', vendor: 'Acme' } });
+    const tee = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { product_type: 'Tee', vendor: 'Acme' } });
     const body = (q: string): string => JSON.stringify({ query: SHOPIFY_READ_DOCUMENTS.shopify_products_list, variables: { n: SHOPIFY_LIST_PAGE_SIZE, q } });
     expect(post(tee, body('id:>0 AND product_type:"Tee" AND vendor:"Acme"'))).toBe(true);
     for (const q of ['id:>0 AND vendor:"Acme" AND product_type:"Tee"', 'id:>0 AND product_type:"Tee" AND vendor:"Acme" OR id:>0', 'id:>0 AND product_type:"Tee"', 'id:>0 AND product_type:"Tee" AND vendor:"Acme2"']) {
@@ -319,7 +320,7 @@ describe('the grant of a filtered list page', () => {
   });
 
   it('is not minted for filters the rule refuses', () => {
-    expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { vendor: 'a OR b' } })).toThrow(/filters the value rule takes/);
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { vendor: 'a OR b' } })).toThrow(/filters the value rule takes/);
   });
 });
 
@@ -365,12 +366,12 @@ describe('a filter with a list of values', () => {
     const base: CapabilityContract = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: [], hostPatterns: [HOST], pathPatterns: [], paramConstraints: {} };
     const post = (contract: CapabilityContract, body: unknown): boolean =>
       contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, contract);
-    const g = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { product_type: ['Tee', 'Kaffee'] } });
+    const g = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { product_type: ['Tee', 'Kaffee'] } });
     expect(post(g, shopifyListBody(0, { product_type: ['Tee', 'Kaffee'] }))).toBe(true);
     for (const f of [{ product_type: ['Kaffee', 'Tee'] }, { product_type: 'Tee' }, { product_type: ['Tee', 'Kaffee', 'Mug'] }, {}]) {
       expect(post(g, shopifyListBody(0, f)), JSON.stringify(f)).toBe(false);
     }
-    expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { product_type: ['Tee'] } })).toThrow(/filters the value rule takes/);
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { product_type: ['Tee'] } })).toThrow(/filters the value rule takes/);
   });
 
   it('holds a product whose field equals any one value, by the same rule as one value, and none of an empty list', () => {
@@ -416,6 +417,10 @@ describe('where the stored Shopify list form is read', () => {
   // takes `shopify` and `shopify_media`, never `shopify_filtered`. A new place fails here until
   // it is sorted into one of them.
   const READ = [
+    'core/bulk-judge.ts | if (htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM).incl',
+    'core/bulk-judge.ts | if (run.listForm === SHOPIFY_TRANSLATION_LIST_FORM && html.i',
+    'core/bulk-judge.ts | if (run.listForm === SHOPIFY_TRANSLATION_LIST_FORM) {',
+    'core/bulk-judge.ts | import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescri',
     'core/bulk-list.ts | : isShopifyListForm(form) ? SHOPIFY_LIST_PAGE_SIZE',
     'core/bulk-list.ts | export const SHOPIFY_FILTERED_LIST_FORM = \'shopify_filtered\'',
     'core/bulk-list.ts | export const SHOPIFY_LIST_FORM = \'shopify\';',
@@ -437,6 +442,19 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-list.ts | return isListForm(source.form) && BULK_LIST_FORMS[source.for',
     'core/bulk-list.ts | return isListForm(source.form) && Object.values(source.filte',
     'core/bulk-list.ts | return isShopifyListForm(source.form);',
+    // The translation list: stored only, never named by the planner; a locale only on it. Its
+    // preview makes each product listed a target per text, in that locale.
+    'core/bulk-preview.ts | const items = source.form === SHOPIFY_TRANSLATION_LIST_FORM',
+    'core/bulk-list.ts | case SHOPIFY_TRANSLATION_LIST_FORM: return \'shopify_product_',
+    'core/bulk-list.ts | export const SHOPIFY_TRANSLATION_LIST_FORM = \'shopify_transl',
+    'core/bulk-list.ts | if (source.form === SHOPIFY_TRANSLATION_LIST_FORM) {',
+    // A translation run's HTML field, at its write: its description.
+    'core/bulk-ledger.ts | const html = htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_F',
+    // ... and at its read-back.
+    'core/bulk-external-writer.ts | const fields = htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST',
+    'core/bulk-external-writer.ts | import { SHOPIFY_TRANSLATION_LIST_FORM } from \'./bulk-list.j',
+    'core/bulk-list.ts | if (source.locale !== undefined && source.form !== SHOPIFY_T',
+    'core/bulk-list.ts | || form === SHOPIFY_TRANSLATION_LIST_FORM;',
     // The page's filters: a store's products without a filter are {} (every status), any other list null.
     'core/bulk-list.ts | return list.source.form === SHOPIFY_LIST_FORM ? {} : null;',
     'core/bulk-preview.ts | BULK_LIST_FORMS, SHOPIFY_FILTERED_LIST_FORM, SHOPIFY_MEDIA_L',
@@ -453,12 +471,14 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-judge-rule.ts | if (form === \'shopify_media\') return [];',
     // Whether a judge on this form decides metafields: only the metafield form's does.
     'core/bulk-judge-rule.ts | return form === \'shopify_metafields\';',
-    'core/bulk-ledger.ts | if (this.shopifyFormOfRun(run) === \'shopify_product\') for (c',
+    // Whether a judge on this form translates: only the translation form's does, and it reads a fixed context.
+    'core/bulk-judge-rule.ts | return form === \'shopify_translation\';',
+    'core/bulk-ledger.ts | if (form === \'shopify_product\' || (form === null && this.isS',
     'server/http-api.ts | import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource',
     'server/http-api.ts | listFirstPage: listRun ? (isShopifyListSource(listRun.source',
     // The write form of each stored form: the image list writes images, the metafield list a
     // product's metafields, every other stored form, filtered or not, products.
-    'core/bulk-ledger.ts | import { isShopifyListForm, shopifyWriteFormOfList, type Bul',
+    'core/bulk-ledger.ts | import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, s',
     'core/bulk-ledger.ts | return form !== null && isShopifyListForm(form) ? shopifyWri',
     'core/bulk-list.ts | case SHOPIFY_LIST_FORM: case SHOPIFY_FILTERED_LIST_FORM: ret',
     'core/bulk-list.ts | case SHOPIFY_MEDIA_LIST_FORM: return \'shopify_media_alt\';',
@@ -482,12 +502,18 @@ describe('where the stored Shopify list form is read', () => {
     'tools/builtin/bulk.ts | return form === SHOPIFY_LIST_FORM || form === SHOPIFY_MEDIA_',
     // A judge on the planner's form: the product form and the metafield form take one.
     'tools/builtin/bulk.ts | if (judgeInput !== undefined && form !== \'shopify\' && form !',
+    // The translation form where it names the description: held back on every instance.
+    'tools/builtin/bulk.ts | if (form === SHOPIFY_TRANSLATION_LIST_FORM && namesTranslate',
     // The planner's form on a store whose connection may not run it: the image form where it may
     // not write files, either form where the connection cannot write at all, and the refusal says
     // which; the image form is named after a refused product plan only where it may run.
     'tools/builtin/bulk.ts | if (access.kind !== \'writable\' && (form === \'shopify_media\' ',
     'tools/builtin/bulk.ts | throw new ShopifyAccessRefusal(SHOPIFY_MEDIA_NO_SCOPE[access',
     'tools/builtin/bulk.ts | const images = form !== \'shopify\' ? \'\' : access.kind === \'wr',
+    // The translation form where the connection cannot write translations: refused at plan time.
+    'tools/builtin/bulk.ts | if (form === SHOPIFY_TRANSLATION_LIST_FORM) {',
+    // The translation form held back by who pays the model calls, whatever the connection may do.
+    'tools/builtin/bulk.ts | if ((input.source_list as { form?: unknown } | null | undefi',
     'tools/builtin/bulk.ts | import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY',
     // The planner's own after-state names `shopify`, filtered or not: an empty description is refused.
     'tools/builtin/bulk.ts | const after = judgeInput === undefined && form === SHOPIFY_L',
@@ -502,6 +528,13 @@ describe('where the stored Shopify list form is read', () => {
     // parseShopifyMetafieldListSource: the planner's metafield form and the form it is stored under.
     'core/bulk-list.ts | if (form === SHOPIFY_METAFIELDS_LIST_FORM) return parseShopi',
     'core/bulk-list.ts | return { form: SHOPIFY_METAFIELDS_LIST_FORM, path: \'\', filte',
+    // parseShopifyTranslationListSource: the planner's translation form and the form it is stored under.
+    'core/bulk-list.ts | if (form === SHOPIFY_TRANSLATION_LIST_FORM) return parseShop',
+    'core/bulk-list.ts | return { form: SHOPIFY_TRANSLATION_LIST_FORM, path: \'\', filt',
+    // A translation judge decides text only: the planner's form, before its list is parsed.
+    'tools/builtin/bulk.ts | const translates = raw[\'form\'] === SHOPIFY_TRANSLATION_LIST_',
+    // The translation check names the product form for the SEO fields of a key; it reads no stored form.
+    'core/bulk-translation-checks.ts | const seo = checkSeoText(\'shopify\', SEO_FIELD_OF[key], targe',
   ];
   // Lines that name the provider `shopify` (its OAuth preset), not a list form.
   const NOT_A_LIST_FORM = [
@@ -509,11 +542,18 @@ describe('where the stored Shopify list form is read', () => {
     'core/shopify-graphql.ts | const version = OAUTH_PRESETS.get(\'shopify\')?.adminApiVersio',
     'server/webhook-receiver.ts | const secret = this.deps.secret(presetClientKeys(\'shopify\').',
     'core/webhook-verifiers.ts | return profile.auth?.type === \'oauth2\' && profile.auth.oauth',
+    // The shop report checks the connection's OAuth preset, not a list form.
+    'core/shopify-shop-report.ts | if (profile.auth?.oauth?.preset_id !== \'shopify\') return nul',
+    // The keyword card tool takes only a store connected through the Shopify provider.
+    'tools/builtin/keyword-card-propose.ts | if (profile === undefined || profile.auth?.type !== \'oauth2\'',
+    // The owner's read of a store's GraphQL API needs a store connected through the Shopify provider.
+    'tools/builtin/http.ts | && presetOnHost.some((p) => p.auth?.oauth?.preset_id === \'sh',
     // The instance setting that lets bulk runs read a store: a switch, not a list form.
     'web-ui/lib/components/bulk-runs-setting.ts | && typeof r[\'shopify\'] === \'boolean\';',
     'web-ui/lib/stores/contained-way-out.ts | const shopify = bulk[\'shopify\'] === true;',
+    'web-ui/lib/stores/contained-way-out.ts | return bulk !== null && bulk[\'on\'] === true && bulk[\'shopify',
   ];
-  const PATTERN = /SHOPIFY_(FILTERED_|MEDIA_|METAFIELDS_)?LIST_FORM|isShopifyList(Source|Form)|'shopify(_filtered|_media|_metafields)?'|isListForm\(/;
+  const PATTERN = /SHOPIFY_(FILTERED_|MEDIA_|METAFIELDS_|TRANSLATION_)?LIST_FORM|isShopifyList(Source|Form)|'shopify(_filtered|_media|_metafields|_translation)?'|isListForm\(/;
 
   function places(): string[] {
     const out: string[] = [];
@@ -532,7 +572,7 @@ describe('where the stored Shopify list form is read', () => {
       }
     };
     walk(join(__dirname, '..'), join(__dirname, '..'), '');
-    // The web UI compares no list form today (its two lines above name a setting); a place there would be sorted here too.
+    // The web UI compares no list form today (its lines above read a setting); a place there would be sorted here too.
     const ui = join(__dirname, '..', '..', 'packages', 'web-ui', 'src');
     walk(ui, ui, 'web-ui/');
     return out.filter((p) => !NOT_A_LIST_FORM.includes(p)).sort();

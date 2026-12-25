@@ -14,7 +14,7 @@ import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
 import { runStepIds } from '../../orchestrator/step-id.js';
 import { isShownParamName } from '../../orchestrator/workflow-params.js';
 import { extractionFailureForModel } from '../../core/extraction-failure.js';
-import { chatThreadOf } from './private-thread.js';
+import { madeFromChatOf, sourceChatsOf } from './private-thread.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
 import { containedThreadStates } from '../../core/containment.js';
 import { OWNER_PRINCIPAL, isOwnerPrincipal } from '../../core/request-principal.js';
@@ -194,8 +194,8 @@ export const PROMOTE_CONTAINED_UNKNOWN_REFUSAL = 'Error: lynox cannot check righ
 
 /**
  * Why `existing`, a workflow that is not saved, may not become a saved one for `agent`'s reader,
- * or null. A saved workflow is the tenant's and reads whole (`planChatUnreadable`), so a copy would
- * carry what the chats it ran from held to everyone with access:
+ * or null. The copy carries every chat that hides the source ({@link promoteExistingWorkflow}'s `sourceHides`); still,
+ * a person with access who may not read the source does not save it:
  *  - a person with access who may not read one of those chats is refused, by the rule the trigger
  *    routes and the worker follow; a read that fails refuses (fail-closed);
  *  - a workflow that ran in a contained chat is refused for anyone, the owner too: a contained
@@ -296,9 +296,15 @@ function promoteExistingWorkflow(input: SaveWorkflowInput, agent: IAgent): strin
   // Workflows library reads.
   // The copy holds the source's steps, so it carries the source's mandate mark too.
   const sourceId = existing.id;
+  // Read before the write: a read that fails refuses the save rather than store the copy without them.
+  const sourceHides = [...runHistory.getContentChats('workflow', sourceId), ...runHistory.getWorkflowOriginChats(sourceId)];
   return withInstanceWrite(agent, { site: 'save_workflow#copy', kind: 'create', store: 'workflows', target: () => [['workflow', reusableId], ['from', sourceId]], main: ['pipeline'] }, (w) => {
-    // The chat it is saved from wrote its words (`content-chats.ts`); the source's chats stay the source's.
-    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent), instructionTakenIn(agent, existing)), ifReturned);
+    // The copy holds the source's words, so it records every chat that hides the source as one that
+    // wrote it (`content-chats.ts`): the chats that wrote the source and those its runs started from
+    // (a source is never saved here, and one that is not saved is judged by both,
+    // `planChatUnreadable`), and the chat it is saved from. Otherwise saving would show a person with
+    // access what the source hides from them.
+    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id, [...sourceChatsOf(agent), ...sourceHides], instructionTakenIn(agent, existing), madeFromChatOf(agent)), ifReturned);
     w.created('pipeline', reusableId);
     storePipeline(reusableId, reusable);
 
@@ -452,7 +458,7 @@ async function saveSessionWorkflow(input: SaveWorkflowInput, agent: IAgent): Pro
     // copy was stored. Only `insertProcess` is caught; an error from any write before it,
     // `storePipeline` included, still answers "not saved".
     return withInstanceWrite(agent, { site: 'save_workflow#session', kind: 'create', store: 'workflows', target: () => [['workflow', pipelineId]], main: ['pipeline'] }, (w) => {
-      w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent)), ifReturned);
+      w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, sourceChatsOf(agent), instructionTakenIn(agent), madeFromChatOf(agent)), ifReturned);
       w.created('pipeline', pipelineId);
       storePipeline(pipelineId, planned);
       record.promotedToPipelineId = pipelineId;

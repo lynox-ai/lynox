@@ -47,6 +47,7 @@ const VERDICTS: Record<string, { verdict: Verdict; why: string }> = {
   'src/core/agent.ts::content::2': V('owner-only', 'as content::1'),
   'src/core/api-store.ts::CATALOG_OWNER_STORE_STEP::1': V('swapped', `lockedTurnBriefing, ${SWAP_TEST}`),
   'src/core/engine-db.ts::MIGRATIONS::1': V('name', 'CHECK constraint value'),
+  'src/core/follow-up-fallback.ts::ASKS_THE_USER::1': V('name', 'set of tool names'),
   'src/core/knowledge-store.ts::reason::1': V('answered-by-call', ANSWER),
   'src/core/mandate-tool-lock.ts::MANDATE_TOOL_SURFACE::1': V('name', 'set of tool names'),
   'src/core/oauth-presets.ts::presetClientSecretGuidanceWith::1': V('true-locked', '"not through ask_secret"'),

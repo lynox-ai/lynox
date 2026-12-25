@@ -65,6 +65,34 @@ export interface UsageFlushResponse {
   overrun_hold?: boolean | undefined;
 }
 
+// === Setup pot — POST /internal/usage/:instanceId/setup-pot (engine → CP) ===
+
+/**
+ * The route that books calls lynox pays for (setup and translation runs) on the
+ * instance's setup pot, appended to `/internal/usage/:instanceId`. These reports
+ * never go to the usage route: a control plane books everything there on the
+ * customer's balance. A control plane that predates the pot does not know this
+ * route and answers 404, so a pot report can never land on the balance; the
+ * engine keeps it queued for a bounded time and then drops it as its own cost.
+ */
+export const SETUP_POT_PATH = '/setup-pot';
+
+/**
+ * A batch of pot reports, each shaped as a usage report and booked once per `run_id`. The
+ * batch may be empty: the engine sends one to ask whether the route is back after it did not
+ * take a batch, and the answer states what is left as for any other batch.
+ */
+export interface SetupPotFlushRequest {
+  runs: UsageReportRun[];
+}
+
+export interface SetupPotFlushResponse {
+  /** How many of the batch's runs were newly booked on the pot (dedup skips excluded). */
+  accepted: number;
+  /** What is left of the pot after this batch, as on the status answer. */
+  setup_pot_remaining_cents: number;
+}
+
 // === Provider incident — POST /internal/usage/:instanceId/incident (engine → CP) ===
 
 /**
@@ -190,6 +218,14 @@ export interface UsageStatusResponse {
    * the control plane made none.
    */
   overrun_hold?: boolean | undefined;
+  /**
+   * What is left of this instance's setup pot (see {@link SETUP_POT_PATH})
+   * in the current calendar month (UTC), in whole cents; zero or below means it
+   * is spent. Only a safe integer is a statement ({@link readSetupPotRemaining}).
+   * Absent means the control plane made none, and the engine then admits no run
+   * on the pot: such a run waits, it is never moved onto the customer's balance.
+   */
+  setup_pot_remaining_cents?: number | undefined;
 }
 
 // === Usage status — request headers of GET /internal/usage/:instanceId/status (engine → CP) ===
@@ -302,6 +338,16 @@ export function readOverrunHold(body: unknown): boolean | null {
 }
 
 /**
+ * Reads `setup_pot_remaining_cents` off a parsed usage-status or setup-pot body. Only a
+ * safe integer is a statement; anything else (absent, a string, a fraction, `NaN` sent as
+ * `null`, a body that is not an object) is `null`, no statement.
+ */
+export function readSetupPotRemaining(body: unknown): number | null {
+  const value = ownDataField(body, 'setup_pot_remaining_cents');
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
+}
+
+/**
  * The value of `key` when `body` is a plain (non-array) object that carries it as its
  * OWN data property; otherwise `undefined`. A parsed JSON body always qualifies; what is
  * refused is an inherited value (a polluted `Object.prototype`) or a getter, so neither
@@ -328,17 +374,38 @@ export interface UsageSummaryPeriod {
  */
 export interface UsageSummaryResponse {
   managed: boolean;
-  /** Raw stored tier (not normalized) — same tolerance as UsageStatusResponse.tier. */
+  /** Raw stored tier (not normalized) — same tolerance as UsageStatusResponse.tier. The current plan; after a mid-period upgrade `budget_cents` is still that of the plan the period started on, see `plan_switch_credit`. */
   tier?: string | undefined;
-  /** Included (subscription) budget this period. */
+  /** Included (subscription) budget this period: of the plan the period started on (see `plan_switch_credit`). */
   budget_cents?: number | undefined;
   /** Genuine top-ups (credit packs) granted this period. */
   topup_cents?: number | undefined;
-  /** included budget + top-ups — the denominator the dashboard sizes against. */
+  /** included budget + top-ups (+ a plan-switch credit) — the denominator the dashboard sizes against. */
   available_cents?: number | undefined;
   used_cents?: number | undefined;
   balance_cents?: number | undefined;
   period?: UsageSummaryPeriod | null | undefined;
+  /**
+   * Present only for the rest of a period in which the plan was upgraded: `budget_cents`
+   * stays the budget of the plan the period started on, and the upgrades' prorated
+   * credits count in `available_cents`. After more than one upgrade in a period, `credit_cents`
+   * is their sum, and both `tier` fields and `full_budget_cents` name the current plan. Absent or `null`
+   * otherwise; older clients ignore it. The sums are the producer's; the type does not
+   * enforce them.
+   */
+  plan_switch_credit?: UsagePlanSwitchCredit | null | undefined;
+}
+
+/** The prorated credit of the period's mid-period upgrade(s), and when the new plan's full budget applies. */
+export interface UsagePlanSwitchCredit {
+  /** Sum of the period's upgrade credits. */
+  credit_cents: number;
+  /** Raw stored tier upgraded to (not normalized). */
+  tier: string;
+  /** The new plan's full included budget. */
+  full_budget_cents: number;
+  /** When `full_budget_cents` applies: the start of the next period. */
+  full_from_iso: string;
 }
 
 // === Health — GET /api/health (CP ← engine) ===
@@ -1135,8 +1202,10 @@ export function isChatRunClientKey(value: unknown): value is string {
  *   nothing was started.
  * - `turn_unknown` (503): the engine could not read whether the turn of this `client_key` ran, so
  *   it started nothing. Send the same request again after `retryAfterMs`.
+ * - `turn_stopped` (409): the turn of this `client_key` was stopped (`/abort`) while it was still being
+ *   prepared, so nothing was started. Do not send it again.
  */
-export const CHAT_RUN_CONFLICT_CODES = ['review_pending', 'review_pending_owner', 'turn_in_progress', 'turn_already_ran', 'turn_unknown'] as const;
+export const CHAT_RUN_CONFLICT_CODES = ['review_pending', 'review_pending_owner', 'turn_in_progress', 'turn_already_ran', 'turn_unknown', 'turn_stopped'] as const;
 
 export type ChatRunConflictCode = (typeof CHAT_RUN_CONFLICT_CODES)[number];
 

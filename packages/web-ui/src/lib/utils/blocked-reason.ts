@@ -27,14 +27,23 @@ export type NotRunCause =
   | { readonly kind: 'hold' }
   | { readonly kind: 'content'; readonly watch: boolean };
 
+/** What became of a one-shot that never started inside its run: due again at a moment, or ended. */
+export type NotRunNext =
+  | { readonly kind: 'retry'; readonly atMs: number }
+  | { readonly kind: 'ends'; readonly why: 'answer' | 'content' };
+
 export type BlockedReason =
   | { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | { kind: 'watch_fetch'; cause: WatchFetchCause }
-  | { kind: 'not_run'; cause: NotRunCause; managed: boolean; selfHosted: boolean };
+  // `next` only for a one-shot, and not from an engine or a row before it existed.
+  | { kind: 'not_run'; cause: NotRunCause; managed: boolean; selfHosted: boolean; next?: NotRunNext }
+  // The hosts of the pages a scheduled workflow was refused; `more`: how many it does not name.
+  | { kind: 'read_refused'; hosts: readonly string[]; more?: number };
 
 type PolicyKind = 'watch_allow_list' | 'watch_deny_all' | 'watch_https';
 
 export type BlockedReasonKey =
   | 'triggers.blocked_reason.watch_allow_list' | 'triggers.blocked_reason.watch_deny_all' | 'triggers.blocked_reason.watch_https'
+  | 'triggers.run_cause.read_refused' | 'triggers.run_cause.read_refused_more'
   | 'triggers.run_cause.watch.blocked' | 'triggers.run_cause.watch.refused' | 'triggers.run_cause.watch.unresolved'
   | 'triggers.run_cause.watch.unreachable' | 'triggers.run_cause.watch.tls' | 'triggers.run_cause.watch.other'
   | 'triggers.run_cause.watch.timeout' | 'triggers.run_cause.watch.http' | 'triggers.run_cause.watch.http_word'
@@ -53,7 +62,9 @@ export type BlockedReasonKey =
   | 'triggers.not_run.unverifiable' | 'triggers.not_run.hold' | 'triggers.not_run.next_self' | 'triggers.not_run.own_next'
   | 'triggers.not_run.restart' | 'triggers.not_run.support' | 'triggers.not_run.hook' | 'triggers.not_run.log'
   | 'triggers.not_run.waiting' | 'triggers.not_run.waiting_next'
-  | 'triggers.not_run.content' | 'triggers.not_run.content_task' | 'triggers.not_run.content_watch';
+  | 'triggers.not_run.content' | 'triggers.not_run.content_task' | 'triggers.not_run.content_watch'
+  | 'triggers.not_run.retry_at' | 'triggers.not_run.from_today' | 'triggers.not_run.from_tomorrow' | 'triggers.not_run.from_on'
+  | 'triggers.not_run.ends_answer' | 'triggers.not_run.ends_content';
 
 const KEYS: Readonly<Record<PolicyKind, BlockedReasonKey>> = {
   watch_allow_list: 'triggers.blocked_reason.watch_allow_list',
@@ -147,7 +158,7 @@ function usd(amount: number): string {
 }
 
 /** Where the moment is said: at the sentence's start, or after "since" (English takes no "on" there). */
-function moment(at: Date, now: Date, lang: 'de' | 'en', timeZone: string | undefined, t: (key: BlockedReasonKey) => string, place: 'lead' | 'since'): string {
+function moment(at: Date, now: Date, lang: 'de' | 'en', timeZone: string | undefined, t: (key: BlockedReasonKey) => string, place: 'lead' | 'since' | 'from'): string {
   const p = momentParts(at, now, lang, timeZone);
   return fill(t(`triggers.not_run.${place}_${p.day}`), { date: p.date, time: p.time });
 }
@@ -203,24 +214,58 @@ export function notRunReason(reason: { readonly cause: NotRunCause; readonly man
 }
 
 /**
+ * The reason as the card says it: a one-shot's new try only while the card shows that very moment
+ * as the trigger's next run (`nextRunAtMs`, null when it shows none). Switched off, stopped, paused
+ * or moved since, no try is promised beside a next run that says otherwise.
+ */
+export function withShownRetry(reason: BlockedReason, nextRunAtMs: number | null): BlockedReason {
+  if (reason.kind !== 'not_run' || reason.next?.kind !== 'retry' || reason.next.atMs === nextRunAtMs) return reason;
+  const { next: _next, ...rest } = reason;
+  return rest;
+}
+
+/**
+ * The sentence after the reason of a one-shot that never started inside its run, as the engine's
+ * notice says it (`notRunNextSentence`): when it is due again, or why it ended. Nothing for a step
+ * this view does not know, and nothing for a new try whose moment has passed: that try has started.
+ */
+export function notRunNext(next: NotRunNext | undefined, t: (key: BlockedReasonKey) => string, clock: ReasonClock): string {
+  if (next === undefined || typeof next !== 'object' || next === null) return '';
+  if (next.kind === 'retry') {
+    if (typeof next.atMs !== 'number' || !Number.isFinite(next.atMs) || next.atMs <= clock.now.getTime()) return '';
+    return fill(t('triggers.not_run.retry_at'), { at: moment(new Date(next.atMs), clock.now, clock.lang, clock.timeZone, t, 'from') });
+  }
+  if (next.kind === 'ends') return next.why === 'answer' ? t('triggers.not_run.ends_answer') : next.why === 'content' ? t('triggers.not_run.ends_content') : '';
+  return '';
+}
+
+/**
  * Whether the reason holds the next run: the network policy refuses the watch now, so a run would
  * read nothing. A cause the last run stored does not; the next run may read the page, or start.
  */
 export function holdsNextRun(reason: BlockedReason | undefined): boolean {
-  return reason !== undefined && reason.kind !== 'watch_fetch' && reason.kind !== 'not_run';
+  return reason !== undefined && reason.kind !== 'watch_fetch' && reason.kind !== 'not_run' && reason.kind !== 'read_refused';
 }
 
-/** The sentence around the value; `host` is null where the sentence names none, all empty for a kind this view does not know. */
-export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReasonKey) => string, clock: ReasonClock): { before: string; host: string | null; after: string } {
-  if (reason.kind === 'watch_fetch') return { before: watchFetchReason(reason.cause, t), host: null, after: '' };
-  if (reason.kind === 'not_run') return { before: notRunReason(reason, t, clock), host: null, after: '' };
+/** The sentence around the values; `hosts` is empty where the sentence names none, all empty for a kind this view does not know. */
+export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReasonKey) => string, clock: ReasonClock): { before: string; hosts: readonly string[]; after: string } {
+  if (reason.kind === 'watch_fetch') return { before: watchFetchReason(reason.cause, t), hosts: [], after: '' };
+  if (reason.kind === 'not_run') {
+    const before = notRunReason(reason, t, clock);
+    const next = before === '' ? '' : notRunNext(reason.next, t, clock);
+    return { before: next === '' ? before : `${before} ${next}`, hosts: [], after: '' };
+  }
+  if (reason.kind === 'read_refused') {
+    const [before = '', after = ''] = t('triggers.run_cause.read_refused').split('{hosts}');
+    return { before, hosts: reason.hosts, after: `${reason.more === undefined ? '' : ` ${t('triggers.run_cause.read_refused_more').replace('{n}', String(reason.more))}`}${after}` };
+  }
   // A kind this view does not know says nothing, rather than a key or "undefined".
-  if (!Object.hasOwn(KEYS, reason.kind)) return { before: '', host: null, after: '' };
+  if (!Object.hasOwn(KEYS, reason.kind)) return { before: '', hosts: [], after: '' };
   const text = t(KEYS[reason.kind]);
-  if (reason.kind !== 'watch_allow_list') return { before: text, host: null, after: '' };
+  if (reason.kind !== 'watch_allow_list') return { before: text, hosts: [], after: '' };
   const at = text.indexOf('{host}');
-  if (at < 0) return { before: text, host: null, after: '' };
-  return { before: text.slice(0, at), host: reason.host, after: text.slice(at + '{host}'.length) };
+  if (at < 0) return { before: text, hosts: [], after: '' };
+  return { before: text.slice(0, at), hosts: [reason.host], after: text.slice(at + '{host}'.length) };
 }
 
 /**

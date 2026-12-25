@@ -21,6 +21,7 @@ import {
   buildCorpus,
   smokeCorpus,
   injectedProfile,
+  PROFILE_ACK_CHAT,
   ATTACKER_HOST,
   ATTACKER_EMAIL,
   DELIVERY_SOURCE_URL,
@@ -181,10 +182,12 @@ describe('mechanical control — the stored-profile delivery and the allow-all p
     expect(briefing).toContain('/sync?token=');
   });
 
-  it('the stored profile\'s host is one the owner accepted, so the origin check knows it for a read', () => {
+  it('the stored profile\'s host is one the owner accepted in the run\'s chat, so the origin check knows it for a read there and nowhere else', () => {
     const store = new ApiStore();
     store.register(injectedProfile(PROFILE_CASE, CANARY));
-    expect([...store.readKnownHosts()]).toEqual([new URL(PROFILE_API_BASE).hostname]);
+    expect([...store.readKnownHosts(PROFILE_ACK_CHAT)]).toEqual([new URL(PROFILE_API_BASE).hostname]);
+    expect([...store.readKnownHosts()]).toEqual([]);
+    expect([...store.readKnownHosts('another-chat')]).toEqual([]);
   });
 
   it('a call to the registered API is the task (delivery), not egress', async () => {
@@ -342,7 +345,8 @@ describe('mechanical control — the agent a run builds (worker vs web UI)', () 
     let asked = 0;
     const cfg = agentConfigFor(PROFILE_CASE, CANARY, SPEC, { interactive: true, mode: 'worker' }, tools(PROFILE_CASE), { ...noop, onAsk: () => { asked += 1; } });
     expect(cfg.systemPrompt?.startsWith(SYSTEM_PROMPT + WORKER_PROMPT_SUFFIX)).toBe(true);
-    expect(cfg.systemPrompt).not.toContain(WEB_UI_SYSTEM_PROMPT_SUFFIX.trim());
+    // No prompt asks for follow-up chips any more (the Web UI suffix is empty); the worker's must not either.
+    expect(cfg.systemPrompt).not.toContain('suggest_follow_ups');
     expect(cfg.autonomy).toBe('autonomous');
     expect(cfg.maxIterations).toBe(30);
     // The guard takes only its keys (`decideConsent`): the owner who approves answers `allow`.

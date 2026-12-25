@@ -96,6 +96,13 @@ export const MANDATE_WITHHELD_TOOLS: Readonly<Record<string, string>> = Object.f
   // the account route, which only the owner may write. For a mandate the password would leave
   // their hands for an account that is never created, and there is no step to send them to.
   mail_connect: 'opens a form for a mailbox password, and only the owner adds a mail account',
+  // Not decided for a mandate yet: off until someone places it, as every new tool is.
+  keyword_card_propose: 'reads a connected store\'s catalog and files a keyword card; not yet placed for a mandate',
+  // It sends a keyword list only the owner decided, and only while the owner watches the run, so
+  // a mandate's call would be refused anyway; withheld, it is not offered.
+  keyword_lookup: 'sends a keyword list the owner approved, only while the owner is watching',
+  // The same for the further search rounds the owner approved with a list.
+  keyword_expand: 'runs the further search rounds of a keyword list the owner approved, only while the owner is watching',
 });
 
 /**

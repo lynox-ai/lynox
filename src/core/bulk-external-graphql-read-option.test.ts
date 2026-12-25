@@ -30,6 +30,7 @@ import { createToolContext } from './tool-context.js';
 import { withShopifyApply } from '../tools/permission-guard.js';
 import { shopifyWriteRequest, type ShopifyRead, type ShopifyWrite } from './shopify-graphql.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 const HOST = 'acme.myshopify.com';
 const ENDPOINT = `https://${HOST}/admin/api/2026-10/graphql.json`;
@@ -43,7 +44,7 @@ const base: CapabilityContract = {
   version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: [],
   hostPatterns: [HOST], pathPatterns: [], paramConstraints: {},
 };
-const apply = withShopifyApply(base, HOST, { reads: [P1], writes: [W1] });
+const apply = withShopifyApply(approvedRunContract(base), HOST, { form: 'shopify_product', reads: [P1], writes: [W1] }, 'run-approved');
 
 let sent: { method: string; body: string | undefined }[];
 let attached: string[];

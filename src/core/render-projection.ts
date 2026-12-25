@@ -25,6 +25,26 @@ export const TOOL_RESULT_CONTINUATION_HINT =
   '[The block(s) above are results of your own tool calls — continue the task or briefly confirm. This is not a new user message.]';
 
 /**
+ * Text block the agent adds to a terminal tool's result carrier when no reply text came after the
+ * turn's last step: the model put tool steps (and perhaps remarks between them) and chips out, but
+ * no answer. The agent asks once for the reply (see the `endsTurn` branch in agent.ts). The answer
+ * may also stand in the response that called the last tools; the request says not to repeat it
+ * then, but to close with one short sentence, and says that notes on what was still being checked
+ * are not an answer. Like the
+ * continuation hint it is model-only and must never render as a bubble; shared so the append and
+ * the suppression cannot drift apart.
+ */
+export const MISSING_REPLY_PROMPT =
+  '[Your turn ended with the follow-up suggestions, and no text came after your last step. If your answer to the user is not written yet, write it now, as text. Notes on what you were still checking are not an answer. If the answer already stands above, do not repeat it: write one short closing sentence instead. The suggestions are already shown: do not call suggest_follow_ups again.]';
+
+/**
+ * The earlier wording of {@link MISSING_REPLY_PROMPT}. Stored threads still carry it, so it stays
+ * hidden from rendering the same way; the agent no longer sends it.
+ */
+export const LEGACY_MISSING_REPLY_PROMPT =
+  '[Your turn ended with the follow-up suggestions but without any reply text, so the user sees no answer. Write your reply to the user now, as text. The suggestions are already shown: do not call suggest_follow_ups again.]';
+
+/**
  * Prefix for the model-only extended-tool-guidance carrier block (see
  * `ToolEntry.detailedGuidance`). The agent injects `${TOOL_GUIDANCE_MARKER} <tool>:
  * <guidance>` into the tool-result carrier the first time a tool with detailed
@@ -282,6 +302,48 @@ const UNTRUSTED_DATA_RE =
 const INNER_WARNING_RE =
   /^⚠ WARNING: This content contains text that resembles prompt injection[^\n]*\.\n/;
 
+// One attached file as the chat route stores it in the user's message (http-api.ts,
+// `wrapUntrustedData(…, 'file_upload')`): the envelope, the warning line when the scan flagged
+// the content, then `[File: <name>]` or `[Image: <name>]` and whatever the route put after it.
+// Read with fixed checks on the ends and a bounded head, not a pattern over the whole block, so
+// the cost does not grow with the block, which can be the user's own text of any length.
+const UPLOAD_OPENER = '<untrusted_data source="file_upload">\n';
+const UPLOAD_CLOSER = '\n</untrusted_data>';
+const UPLOAD_WARNING = '⚠ WARNING: This content contains text that resembles prompt injection';
+// sanitizeUploadFilename keeps at most 256 UTF-16 units (`slice(0, 256)`). wrapUntrustedData then
+// escapes the opener of each boundary tag in the name, and nothing else. The largest growth per
+// opener is the one-unit `<` to `&lt;`, four times; an entity opener is at least four units long
+// and grows by four. So a stored name is at most the cap times four.
+const UPLOAD_NAME_SANITIZER_CAP = 256;
+const UPLOAD_ESCAPE_MAX_GROWTH = 4;
+const UPLOAD_NAME_MAX_UNITS = UPLOAD_NAME_SANITIZER_CAP * UPLOAD_ESCAPE_MAX_GROWTH;
+// Room for the warning line, `[Image: ` and the longest name; the cost stays bounded by this.
+const UPLOAD_HEAD_CHARS = 2048;
+
+/** The file's name when `text` is one attached-file block, else null. */
+function uploadNameOf(text: string): string | null {
+  if (!text.startsWith(UPLOAD_OPENER) || !text.endsWith(UPLOAD_CLOSER)) return null;
+  const bodyEnd = text.length - UPLOAD_CLOSER.length;
+  if (bodyEnd < UPLOAD_OPENER.length) return null;
+  let head = text.slice(UPLOAD_OPENER.length, Math.min(bodyEnd, UPLOAD_OPENER.length + UPLOAD_HEAD_CHARS));
+  if (head.startsWith(UPLOAD_WARNING)) {
+    const lineEnd = head.indexOf('\n');
+    if (lineEnd < 0) return null;
+    head = head.slice(lineEnd + 1);
+  }
+  const start = head.startsWith('[File: ') ? '[File: '.length : head.startsWith('[Image: ') ? '[Image: '.length : 0;
+  if (start === 0) return null;
+  // The name ends at the first `]` that the end of the head, a line break or ` — ` follows.
+  let close = head.indexOf(']', start);
+  while (close >= 0 && close - start <= UPLOAD_NAME_MAX_UNITS) {
+    if (close + 1 === head.length || head[close + 1] === '\n' || head.startsWith(' — ', close + 1)) {
+      return head.slice(start, close);
+    }
+    close = head.indexOf(']', close + 1);
+  }
+  return null;
+}
+
 /**
  * Strip server-injected safety wrappers from tool-result text. The wrappers
  * are defense-in-depth for the model's context; they should not bleed into
@@ -458,6 +520,7 @@ export function projectMessages(
       if (Array.isArray(content) && content.length > 0
         && content.every((b) => b.type === 'tool_result'
           || (b.type === 'text' && b.text === TOOL_RESULT_CONTINUATION_HINT)
+          || (b.type === 'text' && (b.text === MISSING_REPLY_PROMPT || b.text === LEGACY_MISSING_REPLY_PROMPT))
           || (b.type === 'text' && b.text !== undefined && b.text.startsWith(TOOL_GUIDANCE_MARKER)))) {
         // Tool-result carrier (incl. a degenerate hint-only turn): merge any
         // tool_results into previously-emitted tool calls; the hint never
@@ -476,10 +539,25 @@ export function projectMessages(
         continue;
       }
 
-      const text = typeof content === 'string'
-        ? content
-        : Array.isArray(content)
-          ? extractTextFromBlocks(content)
+      // In the chat's view an attached file shows as its name, on the line the chat writes when
+      // the message is sent (`\n📎 a.csv, b.png`), not as its content: the stored message keeps
+      // each file as a block of its own, before the words, for the model. The raw view keeps them.
+      const uploads: string[] = [];
+      // The route puts the user's own words last (http-api.ts), so the last text block is never
+      // read as a file, whatever the user typed.
+      const wordsAt = Array.isArray(content) ? content.map((b) => b.type).lastIndexOf('text') : -1;
+      const shown = mergeTurns && Array.isArray(content)
+        ? content.filter((b, i) => {
+            const name = i !== wordsAt && b.type === 'text' && typeof b.text === 'string' ? uploadNameOf(b.text) : null;
+            if (name === null) return true;
+            uploads.push(name);
+            return false;
+          })
+        : content;
+      const text = typeof shown === 'string'
+        ? shown
+        : Array.isArray(shown)
+          ? extractTextFromBlocks(shown)
           : '';
       // The agent's own "please continue" turn: the model reads it, the user
       // never wrote it. The answer before and after it renders as one turn.
@@ -493,7 +571,7 @@ export function projectMessages(
       out.push({
         seq: r.seq,
         role: 'user',
-        content: text,
+        content: uploads.length > 0 ? `${text}\n📎 ${uploads.join(', ')}` : text,
         ...(typeof r.client_key === 'string' ? { client_key: r.client_key } : {}),
         created_at: r.created_at,
       });

@@ -24,13 +24,13 @@ import { getLynoxDir } from '../../core/config.js';
 import { turnIsLocked } from '../../core/mandate-tool-lock.js';
 import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStopSentence, onCallDelivered } from '../../core/call-connection.js';
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
-import { carriesAddress, hostTargets, UnknownSendTargetError } from '../../core/send-target.js';
+import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
-import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isMandateAuthored, isMandateConnection, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
+import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
-import { connectCallText, builtInPresetOf, presetBaseOffApi, retiredPresetIdOf, RETIRED_PRESET_IDS, derivePresetEndpoints, presetIds, presetParamsForModel, type OAuthPreset, presetScopeNeedUnmet, presetScopeRequest, OAUTH_PRESETS, PRESET_ID_PATTERN, presetStoreHost, presetTokenBodyFormat, isPresetClientSecretName, presetClientSecretGuidance, presetClientKeys, normalizedPresetParams, scopesOfAnswer } from '../../core/oauth-presets.js';
+import { connectCallText, builtInPresetOf, presetBaseOffApi, retiredPresetIdOf, RETIRED_PRESET_IDS, derivePresetEndpoints, presetIds, presetParamsForModel, type OAuthPreset, presetConsentNotice, presetHasConsentText, presetScopeNeedUnmet, presetScopeRequest, OAUTH_PRESETS, PRESET_ID_PATTERN, presetStoreHost, presetTokenBodyFormat, isPresetClientSecretName, presetClientSecretGuidance, presetClientKeys, normalizedPresetParams, scopesOfAnswer } from '../../core/oauth-presets.js';
 import { checkRedirectTarget } from '../../core/oauth-redirect-guard.js';
 import { isCountrySecondLevel } from '../../core/public-suffix.js';
 import { delegatedRenewalWay, fetchWithValidatedRedirects, readBodyLimited, MAX_REQUESTS_PER_SESSION, oauthGrantIsUserDelegated, providerNotFollowed } from './http.js';
@@ -2379,6 +2379,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
     return url !== null && carriesAddress(url);
   },
   readAddress: (input) => bootstrapUrl(input),
+  readUrl: (input) => bootstrapUrl(input),
   // `delete` removes a profile and the tokens its sign-in stored. Under `autonomous` the guard
   // raises `[BLOCKED]`, which no contract lifts; `refusesUnasked` below refuses such a call before
   // that question is reached, and the handler refuses it too. Interactively the handler asks its
@@ -2456,14 +2457,18 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
       const apiStore = agent.toolContext?.apiStore;
       // The files the import of the earlier profiles waits on. Their names are the file system's,
       // so they go inside a fence; the notice around them is the engine's.
-      const waits = apiStore?.importWaitsOn() ?? [];
+      const waits = (apiStore?.importWaitsOn() ?? []).filter(isFileWait);
       const waiting = waits.length === 0 ? [] : [
         engineText(importWaitNotice(waits.length)),
         renderFence('api_import_waiting', waits.map(importWaitLine).join('\n'), { preamble: IMPORT_WAIT_PREAMBLE }),
       ];
+      // This start could not tell whether files wait at all: what is held back then is in no list
+      // above or below, so an empty or short list must not read as nothing set up.
+      const undetermined = (apiStore?.importWaitsOn() ?? []).some((w) => !isFileWait(w)) ? [engineText(IMPORT_UNDETERMINED_NOTICE)] : [];
       if (!apiStore || apiStore.size === 0) {
         return compose([
-          engineText('No API profiles registered. Use action "bootstrap" with an OpenAPI URL, or "create" with a profile object.'),
+          ...undetermined,
+          ...(undetermined.length > 0 ? [] : [engineText('No API profiles registered. Use action "bootstrap" with an OpenAPI URL, or "create" with a profile object.')]),
           ...waiting,
         ], '\n');
       }
@@ -2479,6 +2484,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
       // Every name and address here is stored profile text, so it goes inside the same
       // declared fence `view` uses; only the count is the engine's.
       return compose([
+        ...undetermined,
         engineText(`Registered APIs (${String(profiles.length)}):`),
         renderFence('api_profiles_stored', lines.join('\n'), { preamble: STORED_PROFILE_PREAMBLE }),
         ...waiting,
@@ -2799,9 +2805,18 @@ ${draftJson}
       const reserved = reservedAppNameRefusal(profile);
       if (reserved) return `Validation error: ${reserved}`;
       if (!isOwnerPrincipal(agent.principal)) profile.created_by = principalTag(agent.principal);
+      // The owner's save of a mandate's profile makes it the owner's, and the answer says what
+      // the mandate had chosen, so the owner adopts it knowingly rather than by a re-save.
+      const adopted = isOwnerPrincipal(agent.principal) && prior !== undefined && isMandateAuthored(prior) ? prior : undefined;
+      // Whether the profile as this save stores it carries a token endpoint a mandate chose: a
+      // mandate writes it, or the save keeps the mark as the store decides (`keepsEndpointMark`, the
+      // same call `ApiStore.save` makes), which also covers this save adopting a mandate's
+      // connection with its endpoint. `ApiStore.readKnownHosts` counts neither a stamp nor an
+      // acceptance on such a profile, so neither is recorded or said.
+      const endpointStaysMandates = isMandateAuthored(profile) || keepsEndpointMark(prior, profile, adopted !== undefined);
       // The owner chose this host in their own chat, in a tool batch that began before any
       // foreign content: a read from it after foreign content is then not asked about
-      // (`ApiStore.readKnownHosts`). The batch's snapshot, not the turn's: the dispatch counts
+      // (`ApiStore.readKnownHosts`), unless a mandate chose its token endpoint. The batch's snapshot, not the turn's: the dispatch counts
       // this tool's own call as foreign content before the handler runs, so the turn would never
       // be clean here. Only a save in a batch that began before the conversation's first foreign
       // content records its host, and an earlier `api_setup` call counts as such content.
@@ -2814,7 +2829,7 @@ ${draftJson}
       // own; a workflow made in another conversation could otherwise name a host unattended. The
       // engine's to write, never the input's, and bound to the host it was saved with.
       delete profile.owner_clean_host;
-      if (ownersCleanBatch(agent)) {
+      if (ownersCleanBatch(agent) && !endpointStaysMandates) {
         const cleanHost = profileReadHost(profile);
         if (cleanHost !== null) profile.owner_clean_host = cleanHost;
       }
@@ -2848,9 +2863,6 @@ ${draftJson}
             : `Error: ${where}. Nothing was saved. Save the profile under a different id, so its tokens get names of their own.`;
         }
       }
-      // The owner's save of a mandate's profile makes it the owner's, and the answer says what
-      // the mandate had chosen, so the owner adopts it knowingly rather than by a re-save.
-      const adopted = isOwnerPrincipal(agent.principal) && prior !== undefined && isMandateAuthored(prior) ? prior : undefined;
 
       // Wave 5d BYOK liability gate: a profile pointed at a host outside
       // lynox's vetted sub-processor list cannot be saved without explicit
@@ -2927,6 +2939,22 @@ ${draftJson}
       // prompted") that could never be followed — the prompt was unreachable and the
       // else-branch below deleted any ack that did exist.
       const nonVetted = egressUrls.filter((u) => !isVettedEgressHost(u));
+      // Whether an acceptance given at this save is left unmarked (the owner's clean batch, whose
+      // host the stamp above then lets through everywhere), counts in this conversation only, or,
+      // given outside any conversation (a sub-agent's call), in none (`after_foreign_thread`); and
+      // the host the question then names: the `base_url` host, the one a read checks
+      // (`ApiStore.readKnownHosts`), when the acceptance covers it. Read once, so the question and
+      // the record say the same.
+      const ackFromCleanBatch = ownersCleanBatch(agent);
+      const ackThread = agent.currentThreadId ?? '';
+      const ackReadHost = profileReadHost(profile);
+      const ackBound = !ackFromCleanBatch && ackReadHost !== null
+        && nonVetted.some((u) => { try { return normalizeHostName(new URL(u).hostname) === ackReadHost; } catch { return false; } })
+        // `inChat` only for the owner, and only where no mandate chose the token endpoint: such a
+        // profile never counts for a read after outside content (`ApiStore.readKnownHosts` skips
+        // it), so the question then says that no chat reads without asking, as for an acceptance
+        // outside any conversation (U-824).
+        ? { host: ackReadHost, inChat: ackThread !== '' && isOwnerPrincipal(agent.principal) && !endpointStaysMandates } : undefined;
       // What this save changes in the fields that decide where a credential goes and what it may
       // do. Any such change is asked about, on any host and for any kind of profile, and named in
       // the question: a consent to "save this profile" is not a consent to the scope a text in a
@@ -3019,7 +3047,7 @@ ${draftJson}
           }
         } else {
           const answer = await agent.promptUser(
-            API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'].save(toolWordFrame('api_setup', agent.dialogLanguage ?? 'en'), profile.name, changes.map((c) => c.text), disclosureIn(agent.dialogLanguage ?? 'en'), listsAll),
+            API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'].save(toolWordFrame('api_setup', agent.dialogLanguage ?? 'en'), profile.name, changes.map((c) => c.text), disclosureIn(agent.dialogLanguage ?? 'en'), listsAll, ackBound),
             consentOptions('guard'),
             consentMeta('guard'),
           );
@@ -3062,11 +3090,16 @@ ${draftJson}
         // meaning something wider; `redirect_hosts` is fed from the derived
         // authorize URL alone, so an acceptance earned by a `base_url` cannot
         // authorize a redirect even when the two hostnames coincide.
+        // Given outside the owner's clean batch, the acceptance counts for a read after foreign
+        // content in this conversation only (`ApiStore.readKnownHosts`): it is persisted for the
+        // whole engine, and a chat that has read outside content could otherwise widen every
+        // later run with one click. The question said so (`ackBound`).
         profile.custom_endpoint_ack = {
           accepted: true,
           hosts: hostsOf(nonVetted),
           ...(redirectHosts.length > 0 ? { redirect_hosts: redirectHosts } : {}),
           accepted_at: new Date().toISOString(),
+          ...(ackFromCleanBatch ? {} : { after_foreign_thread: ackThread }),
         };
       } else {
         // Every egress host is vetted — no ack should ride along; strip a forged one.
@@ -3163,7 +3196,7 @@ ${draftJson}
           return `Error: connection "${savedId}" was not saved: while the user was being asked, another save allowed one of its secrets to be sent to its addresses, so their answer did not cover everything this new connection may do. Nothing was saved. Save it again; the user is then asked with the whole list.`;
         }
         if (cleared.length > 0) {
-          const refusal = apiStore.saveRefusal(profile);
+          const refusal = apiStore.saveRefusal(profile) ?? apiStore.emptySlotsRefusal(profile, cleared);
           if (refusal !== null) return `Error: ${refusal} No token slot was emptied: ${cleared.join(', ')} ${cleared.length === 1 ? 'is' : 'are'} left as ${cleared.length === 1 ? 'it was' : 'they were'}.`;
           const { left, emptied } = w.run('clear', () => emptyTokenSlots(agent.secretStore, cleared), ifEmptiedAny);
           if (left.length > 0) {
@@ -3365,7 +3398,10 @@ ${draftJson}
         if ('refused' in requested) {
           return `Error: profile "${id}" asks for scopes its provider preset does not allow: ${requested.refused.join(', ')}. Remove them with api_setup update.`;
         }
-        const notice = connectPreset.consentNotice;
+        const notice = presetConsentNotice(connectPreset, requested.scopes);
+        if (presetHasConsentText(connectPreset) && notice === undefined) {
+          return `Error: the built-in provider of profile "${id}" has no customer text for every write scope the profile asks for, so the connect page would refuse this link. This is a defect in lynox, not in the profile.`;
+        }
         pageWrites = notice ? requested.scopes.filter((s) => notice.writeScopes.includes(s)) : [];
       }
       // The same question the start route asks, from the same function — so a
@@ -3569,10 +3605,11 @@ ${draftJson}
             removed = w.run('removal', () => apiStore.remove(id, apisDir, { record: 'closing' }), ifTrue);
           }
         } catch (err) {
-          // remove() throws ApiProfileUnlinkError only on the flat-JSON fallback
-          // when a non-ENOENT unlink fails — the profile is already gone from
-          // memory. Surface it so the agent doesn't retry blindly. The tokens stay:
-          // a profile that resurrects on restart should come back working.
+          // remove() throws ApiProfileUnlinkError when a non-ENOENT unlink of a
+          // profile file fails: on the flat-JSON fallback, or for a file the import
+          // waits on that has no row. Surface it so the agent doesn't retry blindly.
+          // The tokens stay: a profile that comes back from the file should come
+          // back working.
           return `Error: deleted "${id}" from memory but on-disk file removal failed (${err instanceof Error ? err.message : String(err)}). Restart may resurrect the profile.`;
         }
         if (!removed) return `API profile "${id}" not found.`;

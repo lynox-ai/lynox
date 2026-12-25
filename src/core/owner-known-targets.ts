@@ -43,6 +43,11 @@ export interface OwnerKnownReader {
    * nothing.
    */
   namedInInstruction?(target: SendTarget): boolean;
+  /**
+   * Whether the owner wrote the address out in full, as sent, in their own messages or the counted
+   * instruction. A source that throws names nothing.
+   */
+  typedAddress?(address: string): boolean;
 }
 
 export interface OwnerKnownSources {
@@ -137,6 +142,24 @@ function namedIn(texts: readonly string[], target: SendTarget): boolean {
   return false;
 }
 
+/** Punctuation that may close a sentence or a bracket right after an address. */
+const CLOSING = /[)\]>"'.,;:!?»“”]/u;
+
+/**
+ * Whether `text` holds `address` as a whole: after it come only the text's end or white space,
+ * possibly behind a run of punctuation that closes a sentence or a bracket. A cut-off start of a
+ * longer address the owner wrote does not count, also where the cut falls before a comma or colon
+ * inside it (`?ids=1,2` is not `?ids=1`).
+ */
+function writtenOut(text: string, address: string): boolean {
+  for (let at = text.indexOf(address); at !== -1; at = text.indexOf(address, at + 1)) {
+    let end = at + address.length;
+    while (end < text.length && CLOSING.test(text[end]!)) end += 1;
+    if (end === text.length || /\s/u.test(text[end]!)) return true;
+  }
+  return false;
+}
+
 export class OwnerKnownTargets implements OwnerKnownReader {
   private constructor(
     private readonly _sources: OwnerKnownSources,
@@ -191,6 +214,21 @@ export class OwnerKnownTargets implements OwnerKnownReader {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Whether the owner wrote `address` out in full, as it is sent, in their own messages or in the
+   * instruction of their trigger. A source that cannot be read names nothing.
+   */
+  typedAddress(address: string): boolean {
+    if (address === '') return false;
+    const texts: string[] = this._instruction !== undefined ? [this._instruction] : [];
+    try {
+      if (this._sources.ownerTexts !== undefined) texts.push(...this._sources.ownerTexts());
+    } catch {
+      return false;
+    }
+    return texts.some((text) => writtenOut(text, address));
   }
 
   typedHosts(): string[] {

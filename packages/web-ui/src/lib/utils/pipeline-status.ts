@@ -51,6 +51,8 @@ export function selectPendingPromptHead(
 			...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}),
 			promptId: pendingPermission.promptId,
 			options: pendingPermission.options,
+			...(pendingPermission.consent ? { consent: pendingPermission.consent } : {}),
+			...(pendingPermission.consent && pendingPermission.consentLanguage ? { consentLanguage: pendingPermission.consentLanguage } : {}),
 			origin: pendingPermission.origin,
 		};
 	}
@@ -96,26 +98,6 @@ export function prefersReducedMotion(win: { matchMedia?: (q: string) => MediaQue
 /** ScrollBehavior the components should use given the current motion preference. */
 export function scrollBehaviorForMotion(reduced: boolean): ScrollBehavior {
 	return reduced ? 'auto' : 'smooth';
-}
-
-/**
- * True when a pipeline still has a step pending or running.
- *
- * Defensive against malformed PERSISTED shapes: a pre-1.18 workflow thread
- * restored from localStorage can carry a `pipeline` whose `steps` is missing
- * or not an array (its shape predates the current `PipelineInfo`). Calling
- * `.some()` on a non-array there throws inside the `pipelineRunning` $derived
- * and takes the whole ChatView render down — the "can't open an old workflow
- * thread" crash. We guard the array before iterating, and tolerate a
- * null/garbage step entry, so an old shape simply reads as "not running"
- * instead of crashing. The param is intentionally loose (not `PipelineInfo`)
- * because the danger is exactly the data that violates that type at runtime.
- */
-export function isPipelineRunning(
-	pipeline: { steps?: ReadonlyArray<{ status?: string } | null> } | null | undefined,
-): boolean {
-	if (!pipeline || !Array.isArray(pipeline.steps)) return false;
-	return pipeline.steps.some((s) => s?.status === 'pending' || s?.status === 'running');
 }
 
 /**

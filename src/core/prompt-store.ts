@@ -19,6 +19,7 @@ import type { PromptSegment, TabQuestion, SecretOutcome, PromptMeta, PromptOrigi
 import { isConsentKind, type ConsentKind, isConsentAction, type ConsentAction } from '../contract/prompt.js';
 import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, principalFromTag, principalTag, type RequestPrincipal, grantHasEnded } from './request-principal.js';
 import { MandateKeyInputError, mandateCredentialInput, maskCredentialInput, withoutTypedCredentials } from './secret-store.js';
+import type { NoticeLanguage } from './notice-language.js';
 
 /**
  * A mandate's helper takes no key in this chat:
@@ -146,6 +147,17 @@ export function consentActionOfPayload(payloadJson: string | null): ConsentActio
   if (consentOfPayload(payloadJson) === undefined || payloadJson === null) return undefined;
   const { action } = JSON.parse(payloadJson) as { action?: unknown };
   return isConsentAction(action) ? action : undefined;
+}
+
+/**
+ * The language a stored consent's text was worded in, so the page draws its buttons and its other
+ * words in that language too, also after a reload or a switch of the page's language. A consent
+ * stored before the field existed has none, and the page then uses its own.
+ */
+export function consentLanguageOfPayload(payloadJson: string | null): NoticeLanguage | undefined {
+  if (consentOfPayload(payloadJson) === undefined || payloadJson === null) return undefined;
+  const { lang } = JSON.parse(payloadJson) as { lang?: unknown };
+  return lang === 'de' || lang === 'en' ? lang : undefined;
 }
 
 /**
@@ -420,6 +432,8 @@ export class PromptStore {
     consent?: ConsentKind,
     /** What that confirmation's button names (`PromptMeta.consentAction`). */
     consentAction?: ConsentAction,
+    /** The language that confirmation's text is worded in; stored with the marker only. */
+    consentLanguage?: NoticeLanguage,
   ): string {
     return this._insert({
       sessionId,
@@ -437,7 +451,7 @@ export class PromptStore {
       multiSelect: multiSelect === true,
       // The engine-only consent marker, like the onboarding card's: a question the model
       // writes stores NULL here, so no option text can make it the engine's confirmation.
-      payloadJson: consent !== undefined ? JSON.stringify(consentAction !== undefined ? { kind: 'consent', consent, action: consentAction } : { kind: 'consent', consent }) : null,
+      payloadJson: consent !== undefined ? JSON.stringify({ kind: 'consent', consent, ...(consentAction !== undefined ? { action: consentAction } : {}), ...(consentLanguage !== undefined ? { lang: consentLanguage } : {}) }) : null,
       origin,
     });
   }

@@ -33,11 +33,11 @@ import {
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
 import { bulkWriterFor, runBulkEffect, type TargetWriter } from './bulk-apply.js';
 import { bulkRunContract, externalRunWriter } from './bulk-external-writer.js';
-import { shopifyConnectedBy, shopifyMediaAccess, shopifyBeforeImage, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyPairedAfter, shopifyProductWriteAccess, shopifySeoEntityFields, shopifyTargetIo } from './bulk-shopify.js';
+import { shopifyConnectedBy, shopifyMediaAccess, shopifyBeforeImage, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyPairedAfter, shopifyProductWriteAccess, shopifySeoEntityFields, shopifyTargetIo, shopifyTitlesNotFound } from './bulk-shopify.js';
 import { SHOPIFY_READ_DOCUMENTS, shopifyProductReadBody, shopifyProductWriteBody } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
 import { MARKUP_MAX_TAGS, canonicalHtml, htmlEqual, normalizeHtml } from './html-tree.js';
-import { MARKUP_RULE_VERSION } from './bulk-html.js';
+import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION } from './bulk-html.js';
 import { ApiStore } from './api-store.js';
 import { TriggerStore } from './trigger-store.js';
 import { SecretStore } from './secret-store.js';
@@ -50,6 +50,8 @@ import { runBulkJudge, type BulkJudgeDeps } from './bulk-judge.js';
 import { SHOPIFY_CONTEXT_FIELDS, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import type { callForStructuredJson } from './llm-helper.js';
 import ts from 'typescript';
+import { mentions } from '../../tests/helpers/source-calls.js';
+import { FIXTURE_BASE, buildView, byFile, diskHost, fixtureView, listDiff, pinDiff, type Finding, type View, type Watched } from '../../tests/helpers/compiler-view.js';
 import { BULK_MAX_TARGETS } from './bulk-plan.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
@@ -220,11 +222,11 @@ function serve(s: Store): () => void {
     if (typeof variables['q'] === 'string') {
       // The search as the store reads it, strictly: a `$q` of another shape fails the test.
       // A term is one quoted value, or a list of them joined by OR in parentheses, all of one key.
-      const m = /^id:>(\d+)((?: AND (?:(?:product_type|vendor|status):"[^"]*"|\((?:product_type|vendor|status):"[^"]*"(?: OR (?:product_type|vendor|status):"[^"]*")+\)))*)$/.exec(variables['q'])!;
+      const m = /^id:>(\d+)((?: AND (?:(?:product_type|vendor|status|title):"[^"]*"|\((?:product_type|vendor|status|title):"[^"]*"(?: OR (?:product_type|vendor|status|title):"[^"]*")+\)))*)$/.exec(variables['q'])!;
       const afterId = Number(m[1]);
-      const terms = [...m[2]!.matchAll(/ AND (?:\(([^)]*)\)|((?:product_type|vendor|status):"[^"]*"))/g)].map((t) => {
-        const parts = [...(t[1] ?? t[2]!).matchAll(/(product_type|vendor|status):"([^"]*)"/g)];
-        const key = parts[0]![1] as 'product_type' | 'vendor' | 'status';
+      const terms = [...m[2]!.matchAll(/ AND (?:\(([^)]*)\)|((?:product_type|vendor|status|title):"[^"]*"))/g)].map((t) => {
+        const parts = [...(t[1] ?? t[2]!).matchAll(/(product_type|vendor|status|title):"([^"]*)"/g)];
+        const key = parts[0]![1] as 'product_type' | 'vendor' | 'status' | 'title';
         if (parts.some((x) => x[1] !== key)) throw new Error(`an OR group mixes keys: ${variables['q'] as string}`);
         return [key, parts.map((x) => x[2]!)] as const;
       });
@@ -233,8 +235,9 @@ function serve(s: Store): () => void {
       // Matched like Shopify matches a quoted value: whole value, letter case ignored (measured,
       // M-F1), and diacritics folded, so `Gemuse` lists `Gemüse` too (measured, M-F2).
       const folded = (t: string): string => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+      // A title is the product's own, matched whole as the store's search takes it (measured 2026-12-13).
       const inGroup = (id: number): boolean => terms.every(([k, vs]) => {
-        const held = s.groups?.get(id)?.[k];
+        const held = k === 'title' ? s.products.get(id)?.['title'] as string | undefined : s.groups?.get(id)?.[k];
         return held !== undefined && vs.some((v) => folded(held) === folded(v));
       });
       const ids = [...s.products.keys()].filter((id) => id > afterId && inGroup(id)).sort((a, b) => a - b).slice(0, variables['n'] as number);
@@ -276,7 +279,7 @@ let minted: (ShopifyReadPhase | 'none')[];
 /** The client the worker builds: from the run's OWN stored contract, each grant only on a copy. */
 const workerClientFor = (run: BulkRunForPreview, listQuery?: ListQueryConstraints, shopifyRead?: ShopifyReadPhase): ExternalClient | null => {
   minted.push(shopifyRead ?? 'none');
-  const stored = parseBulkContract(run.contractJson);
+  const stored = ledger.runReadContract(run.id);
   if (!stored) return null;
   if (shopifyRead !== undefined) return client(withShopifyRead(stored, HOST, shopifyRead));
   return client(listQuery === undefined ? stored : withListQuery(stored, listQuery));
@@ -576,9 +579,9 @@ describe('reading a store\'s product list narrowed by a filter', () => {
       ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
       writerFor: (run) => bulkWriterFor(run, null, (r) => {
         const granted = ledger.shopifyApplyOf(r.id);
-        const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+        const stored = ledger.approvedRunContract(r.id);
         if (granted === null || stored === null) return null;
-        const c = client(withShopifyApply(stored, HOST, granted));
+        const c = client(withShopifyApply(stored, HOST, granted, r.id));
         return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
       }),
     });
@@ -828,6 +831,120 @@ describe('reading a store\'s product list narrowed by a filter', () => {
   });
 });
 
+// A run over a few products the owner names by title (to try lynox on one product first).
+describe('reading a store\'s products named by title', () => {
+  const named = (title: string | string[]): BulkListSource =>
+    parseListSource(HOST, { form: 'shopify', filters: { title }, after: { seo_title: 'New title' } }, 'PATCH', scan);
+  /** Read each listed product too, under the flag, as the owner's start does. */
+  async function previewed(id: string): Promise<Awaited<ReturnType<typeof runBulkPreview>>> {
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    vi.stubEnv(FLAG, '1');
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    return runBulkPreview(id, deps());
+  }
+
+  it('lists exactly the products of that title, under a grant for that title', async () => {
+    fill(4);
+    const id = startedList(named('T2'));
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(s.requests.map((r) => r.variables['q'])).toEqual(['id:>0 AND title:"T2"']);
+    expect(minted).toEqual([{ phase: 'list', afterId: 0, filters: { title: 'T2' } }]);
+    expect(ledger.externalTargetKeys(id)).toEqual([gid(20)]);
+  });
+
+  it('previews the products found and says how many named titles no product holds, without naming them', async () => {
+    fill(4);
+    const id = startedList(named(['T3', 'Gibt es nicht']));
+    const out = await previewed(id);
+    expect(out.status).toBe('done');
+    expect(ledger.getStatus(id)!.phase).toBe('previewed');
+    expect(ledger.getPreview(id).map((t) => t.key)).toEqual([gid(30)]);
+    expect(out.summary).toContain(BULK_NOTICES.en.titlesNotFound(1, 2));
+    expect(out.summary).not.toContain('Gibt es nicht');
+    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), ledger.getStatus(id)!.total)).toEqual(['Gibt es nicht']);
+  });
+
+  it('says nothing is missing where every title was found', async () => {
+    fill(4);
+    const id = startedList(named(['T1', 'T4']));
+    const out = await previewed(id);
+    expect(out.summary).not.toContain('match no product');
+    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), ledger.getStatus(id)!.total)).toEqual([]);
+  });
+
+  it('takes both products of a title two products share, for the owner to see in the preview', async () => {
+    fill(4);
+    s.products.get(40)!['title'] = 'T2';
+    const id = startedList(named('T2'));
+    expect((await previewed(id)).status).toBe('done');
+    expect(ledger.getPreview(id).map((t) => t.key)).toEqual([gid(20), gid(40)]);
+  });
+
+  it('halts before any product is read where more than five products hold the titles named', async () => {
+    fill(7);
+    for (const p of s.products.values()) p['title'] = 'Same';
+    const id = startedList(named('Same'));
+    const out = await runBulkPreview(id, deps());
+    expect(out.status).toBe('halted');
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.listTooLarge);
+    // Only the list was searched: no product's read was sent.
+    expect(s.requests.every((r) => typeof r.variables['q'] === 'string')).toBe(true);
+  });
+
+  it('keeps the title of a product refused for the markup its new text holds, so a missing title is still named', async () => {
+    fill(4);
+    s.products.get(20)!['title'] = 'Bio Tee';
+    const src = parseListSource(HOST, { form: 'shopify', filters: { title: ['Bio Tee', 'Gibt es nicht'] }, after: { seo_title: 'New > title' } }, 'PATCH', scan);
+    const id = startedList(src);
+    const out = await previewed(id);
+    expect(out.status).toBe('done');
+    expect(ledger.getPreview(id).map((t) => [t.key, t.change, t.error])).toEqual([[gid(20), 'invalid', 'markup_in_text']]);
+    expect(ledger.targetTitles(id, 5)).toEqual(['Bio Tee']);
+    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), ledger.getStatus(id)!.total)).toEqual(['Gibt es nicht']);
+    expect(out.summary).toContain(BULK_NOTICES.en.titlesNotFound(1, 2));
+  });
+
+  it('leaves out a product the search lists under another spelling of the title, and does not name that title as missing', async () => {
+    fill(4);
+    s.products.get(20)!['title'] = 'Grüntee';
+    const id = startedList(named(['Gruntee', 'Gibt es nicht']));
+    const out = await previewed(id);
+    expect(out.status).toBe('done');
+    // Listed by the store's fold, left out by the check after the read, which does not fold: never written.
+    expect(ledger.getPreview(id).map((t) => [t.key, t.change, t.error])).toEqual([[gid(20), 'invalid', 'not_in_filter']]);
+    const status = ledger.getStatus(id)!;
+    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), status.total)).toEqual(['Gibt es nicht']);
+    // Every listed product fell out: that sentence leads, the count of the missing title follows.
+    expect(out.summary).toContain(`${BULK_NOTICES.en.listNoneLeft('title', true)} ${BULK_NOTICES.en.titlesNotFound(1, 2)}`);
+  });
+
+  it('takes five products of one title', async () => {
+    fill(5);
+    for (const p of s.products.values()) p['title'] = 'Same';
+    const id = startedList(named('Same'));
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.externalTargetKeys(id)).toHaveLength(5);
+  });
+
+  it('says no product has the title where the store lists none', async () => {
+    fill(4);
+    const id = startedList(named('Gibt es nicht'));
+    const out = await runBulkPreview(id, deps());
+    expect(out.summary).toContain(BULK_NOTICES.en.listNoMatch('title'));
+  });
+
+  it('keeps the products its list read: one given the title after the list was read is not added', async () => {
+    fill(4);
+    const id = startedList(named('T2'));
+    await previewed(id);
+    const before = s.requests.filter((r) => typeof r.variables['q'] === 'string').length;
+    s.products.get(30)!['title'] = 'T2';
+    expect(ledger.resumePreview(id).ok).toBe(false);
+    expect(ledger.externalTargetKeys(id)).toEqual([gid(20)]);
+    expect(s.requests.filter((r) => typeof r.variables['q'] === 'string')).toHaveLength(before);
+  });
+});
+
 describe('the cost a list read states', () => {
   it('counts every request of the tick, the page that ends it included', async () => {
     fill(300);
@@ -855,7 +972,7 @@ describe('reading a listed store\'s before-images', () => {
     const id = await listed(3);
     const out = await runBulkPreview(id, deps());
     expect(out.status).toBe('done');
-    expect(minted).toEqual([{ phase: 'read', targets: [gid(10), gid(20), gid(30)] }]);
+    expect(minted).toEqual([{ phase: 'read', form: 'shopify_product', targets: [gid(10), gid(20), gid(30)] }]);
     expect(s.requests.map((r) => [r.method, r.variables['id']])).toEqual([['POST', gid(10)], ['POST', gid(20)], ['POST', gid(30)]]);
     expect(ledger.getStatus(id)).toMatchObject({ phase: 'previewed', changes: { invalid: 0 } });
     const before = engineDb.getDb().prepare('SELECT before FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { before: string }[];
@@ -872,6 +989,45 @@ describe('reading a listed store\'s before-images', () => {
     expect((await runBulkPreview(id, deps())).status).toBe('done');
     const rows = engineDb.getDb().prepare('SELECT change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id);
     expect(rows).toEqual([{ change: 'invalid', error }, { change: 'update', error: null }]);
+  });
+
+  it('refuses in the preview a description whose canonical form is past the reading bounds, and the run neither sends it nor halts on its contract', async () => {
+    // A `b` left open before 2,000 paragraphs: within the bounds as written, past their tags once
+    // each copy and paragraph is written with its end tag. Stored so, the grant and the send could
+    // not read it.
+    const value = `<p><b>a${'<p>a'.repeat(2000)}</b></p>`;
+    fill(3);
+    for (const p of s.products.values()) p['descriptionHtml'] = '<p><b>x</b></p>';
+    // CONTROL: the third already holds the description, so only its title changes and it is written.
+    s.products.get(30)!['descriptionHtml'] = value;
+    const id = startedList(source({ descriptionHtml: value, seo_title: 'New title' }));
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.getPreview(id).map((t) => [t.change, t.error])).toEqual([['invalid', 'not_canonical'], ['invalid', 'not_canonical'], ['update', null]]);
+    vi.stubEnv(FLAG, '1');
+    try {
+      expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+      expect(ledger.shopifyApplyOf(id)?.writes.map((w) => w.gid)).toEqual([gid(30)]);
+      s.requests.length = 0;
+      await runBulkEffect(id, 'bulk_apply', {
+        ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
+        writerFor: (run) => bulkWriterFor(run, null, (r) => {
+          const granted = ledger.shopifyApplyOf(r.id);
+          const stored = ledger.approvedRunContract(r.id);
+          if (granted === null || stored === null) return null;
+          const c = client(withShopifyApply(stored, HOST, granted, r.id));
+          return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
+        }),
+      });
+      // Only the third is written, its description as the store already held it.
+      expect(s.requests.filter((r) => 'descriptionHtml' in r.variables).map((r) => [r.variables['id'], r.variables['descriptionHtml'] === value])).toEqual([[gid(30), true]]);
+      expect(s.requests.filter((r) => 'seoTitle' in r.variables).map((r) => r.variables['id'])).toEqual([gid(30)]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(ledger.getStatus(id)).toMatchObject({ haltReason: null, applied: 1 });
+    expect([10, 20].map((n) => s.products.get(n)!['descriptionHtml'])).toEqual(['<p><b>x</b></p>', '<p><b>x</b></p>']);
   });
 
   it('halts the run on a closed store', async () => {
@@ -906,7 +1062,7 @@ describe('a listed store with an unusable id', () => {
     expect(ledger.resumePreview(id).ok).toBe(true);
     minted = [];
     expect((await runBulkPreview(id, deps())).status).toBe('done');
-    expect(minted).toEqual([{ phase: 'read', targets: [gid(10), gid(20)] }]);
+    expect(minted).toEqual([{ phase: 'read', form: 'shopify_product', targets: [gid(10), gid(20)] }]);
     expect(ledger.getStatus(id)).toMatchObject({ phase: 'previewed', invalidReasons: { list_item_bad_id: 1 } });
   });
 });
@@ -917,7 +1073,7 @@ describe('the worker\'s client for a Shopify run', () => {
   it('grants exactly the reads it was handed, on a copy of the stored contract', async () => {
     const id = startedList();
     const engine = { getApiStore: () => new ApiStore(), getSecretStore: () => new SecretStore(), getToolContext: () => createToolContext({}), getAuditLog: () => null };
-    const factory = await (WorkerLoop.prototype as unknown as { bulkClientFactory: (this: unknown) => Promise<Factory> }).bulkClientFactory.call({ engine });
+    const factory = await (WorkerLoop.prototype as unknown as { bulkClientFactory: (this: unknown, mode: 'read', ledger: BulkLedger) => Promise<Factory> }).bulkClientFactory.call({ engine }, 'read', ledger);
     const run = { id, targetSystem: `http:${HOST}`, contractJson: ledger.getListRun(id)!.contractJson, delegatedPlanner: null };
     const page0 = { form: 'shopify_products_list', afterId: 0, filters: {} } as const;
     const read10 = { form: 'shopify_product_read', gid: gid(10) } as const;
@@ -925,16 +1081,16 @@ describe('the worker\'s client for a Shopify run', () => {
     // (this process has no control plane, so it is a self-hosted one), and nothing is sent.
     const selfHosted = { kind: 'store_refused', reason: 'shopifySelfHosted' };
     expect(await factory(run, undefined, { phase: 'list', afterId: 0, filters: {} })!.graphqlRead(ENDPOINT, page0)).toEqual(selfHosted);
-    expect(await factory(run, undefined, { phase: 'read', targets: [gid(10)] })!.graphqlRead(ENDPOINT, read10)).toEqual(selfHosted);
+    expect(await factory(run, undefined, { phase: 'read', form: 'shopify_product', targets: [gid(10)] })!.graphqlRead(ENDPOINT, read10)).toEqual(selfHosted);
     // The stored contract alone grants no read; a grant holds its own body and no other.
     expect(await factory(run)!.graphqlRead(ENDPOINT, page0)).toEqual({ kind: 'not_granted' });
     expect(await factory(run, undefined, { phase: 'list', afterId: 5, filters: {} })!.graphqlRead(ENDPOINT, page0)).toEqual({ kind: 'not_granted' });
-    expect(await factory(run, undefined, { phase: 'read', targets: [gid(20)] })!.graphqlRead(ENDPOINT, read10)).toEqual({ kind: 'not_granted' });
+    expect(await factory(run, undefined, { phase: 'read', form: 'shopify_product', targets: [gid(20)] })!.graphqlRead(ENDPOINT, read10)).toEqual({ kind: 'not_granted' });
     expect(await factory(run, undefined, { phase: 'list', afterId: 0, filters: {} })!.graphqlRead(ENDPOINT, read10)).toEqual({ kind: 'not_granted' });
     // A grant it cannot mint — no store host, a key that is no product — is no client at all.
     expect(factory({ ...run, targetSystem: 'http:shop.example.com' }, undefined, { phase: 'list', afterId: 0, filters: {} })).toBeNull();
     expect(factory({ ...run, targetSystem: 'workspace' }, undefined, { phase: 'list', afterId: 0, filters: {} })).toBeNull();
-    expect(factory(run, undefined, { phase: 'read', targets: ['https://acme.myshopify.com/x'] })).toBeNull();
+    expect(factory(run, undefined, { phase: 'read', form: 'shopify_product', targets: ['https://acme.myshopify.com/x'] })).toBeNull();
     expect(s.requests).toEqual([]);
   });
 });
@@ -1025,7 +1181,7 @@ describe('bulk_plan with a Shopify source', () => {
       expect(ledger.getListRun(id)!.source).toMatchObject({ form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' } });
       engineDb.getDb().prepare('DELETE FROM bulk_runs').run();
       // The stored form is no input: it would skip the filter checks of the shopify form.
-      expect(await plan({ source_list: { form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' }, after: { title: 'x' } } })).toMatch(/source_list\.form must be one of: woocommerce, shopify, shopify_media, shopify_metafields\./);
+      expect(await plan({ source_list: { form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' }, after: { title: 'x' } } })).toMatch(/source_list\.form must be one of: woocommerce, shopify, shopify_media, shopify_metafields, shopify_translation\./);
       // Refused as a form, not as a Shopify form that lacks something: it is no Shopify form to the planner.
       expect(await plan({ source_list: { form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' }, after: { title: 'x' } }, write_method: 'PATCH' })).toMatch(/source_list\.form must be one of/);
       expect(await plan({ source_list: { form: 'shopify', filters: { product_type: 'Tee OR Mug' }, after: { title: 'x' } } })).toMatch(/is OR, AND or NOT in any letter case/);
@@ -1168,7 +1324,71 @@ describe('bulk_plan with a Shopify source', () => {
 // the boundary: that is what `withShopifyRead` checks in what it is handed.
 describe('who mints a Shopify read grant', () => {
   const NAME = 'withShopifyRead';
-  interface Found { mint: number; phase: number }
+  /** `access`: every way into a watched module other than a named import or export, or a lazy
+   *  load whose members are taken by name; every dynamic import or require whose path is not
+   *  written out; and every loader word outside the forms listed in `LOADER_FORMS`. Through those,
+   *  a call needs no name (a namespace's computed property, a loaded module's, a require that was
+   *  renamed), so a name count cannot see it. Watched: the grant's definition and the two wrappers
+   *  that call it. The loader words are `require`, `createRequire`, `module`, Node's module
+   *  specifier, which hands out a require of any name, and `getBuiltinModule`, which hands out
+   *  Node's module by a name it is given: each is refused by default, so a new spelling (a wrapped
+   *  computed key, a named import of the module's default) is refused too.
+   *  `named`: for each wrapper, how often the file names it — as code, never in a comment, an
+   *  escape decoded. */
+  interface Found { mint: number; phase: number; access: string[]; named: Record<Wrapper, number> }
+  const WRAPPERS = ['bulkRunContract', 'catalogPageReader', 'withShopifyCatalogRead'] as const;
+  type Wrapper = typeof WRAPPERS[number];
+  const WATCHED_MODULE = /(?:^|\/)(?:permission-guard|bulk-external-writer|shop-catalog-terms)(?:\.[cm]?[jt]s)?(?:[?#].*)?$/;
+  /** The words that reach a module loader, as a name, a string or a module specifier. */
+  const LOADER_WORDS = new Set(['require', 'createRequire', 'module', 'node:module', 'getBuiltinModule']);
+  /** The import that takes `createRequire` from Node's module, and nothing else from it. */
+  const importsCreateRequireOnly = (n: ts.ImportDeclaration): boolean => {
+    const clause = n.importClause;
+    return clause !== undefined && clause.name === undefined && clause.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings)
+      && clause.namedBindings.elements.length > 0
+      && clause.namedBindings.elements.every((e) => e.propertyName === undefined && e.name.text === 'createRequire');
+  };
+  /**
+   * The forms a loader word may take, each by its literal and its syntax node, and what each counts
+   * as (`null`: not counted). Every other place a loader word stands is refused by default.
+   * - `require`, called directly: the path decides (see the call check below).
+   * - `require` or `createRequire`, as a name a declaration gives (a local, a parameter, a member):
+   *   every read of such a member is refused, as it names the word again.
+   * - `createRequire`, taken by name from Node's module, or called directly: counted, so the tree's
+   *   uses are read where they are.
+   * - Node's module, as the specifier of an import that takes `createRequire` and nothing else.
+   * - `module`, as the string value of a property named `type` (a package.json's).
+   * - `getBuiltinModule`, called directly as a method with the module's name written out: the name
+   *   is then a string this scan reads, and Node's module by any spelling is refused above.
+   */
+  const LOADER_FORMS: ReadonlyArray<{ word: string; is: (n: ts.Node) => boolean; counts: string | null }> = [
+    { word: 'require', is: (n) => ts.isIdentifier(n) && ts.isCallExpression(n.parent) && n.parent.expression === n, counts: null },
+    { word: 'require', is: (n) => ts.isIdentifier(n) && declares(n), counts: null },
+    { word: 'createRequire', is: (n) => ts.isIdentifier(n) && declares(n), counts: null },
+    { word: 'createRequire', is: (n) => ts.isIdentifier(n) && ts.isImportSpecifier(n.parent) && n.parent.name === n && n.parent.propertyName === undefined
+      && ts.isImportDeclaration(n.parent.parent.parent.parent) && importsCreateRequireOnly(n.parent.parent.parent.parent), counts: 'createRequire' },
+    { word: 'createRequire', is: (n) => ts.isIdentifier(n) && ts.isCallExpression(n.parent) && n.parent.expression === n, counts: 'createRequire' },
+    { word: 'node:module', is: (n) => ts.isStringLiteral(n) && ts.isImportDeclaration(n.parent) && n.parent.moduleSpecifier === n && importsCreateRequireOnly(n.parent), counts: null },
+    { word: 'module', is: (n) => ts.isStringLiteral(n) && ts.isPropertyAssignment(n.parent) && n.parent.initializer === n && nameOf(n.parent.name) === 'type', counts: null },
+    { word: 'getBuiltinModule', is: (n) => ts.isIdentifier(n) && ts.isPropertyAccessExpression(n.parent) && n.parent.name === n
+      && ts.isCallExpression(n.parent.parent) && n.parent.parent.expression === n.parent && written(n.parent.parent.arguments[0]) !== null, counts: null },
+  ];
+  const written = (n: ts.Node | undefined): string | null =>
+    n !== undefined && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null;
+  /** A name that declares something (a variable, a parameter, a member), not one that reads a value. */
+  const declares = (n: ts.Identifier): boolean => {
+    const p = n.parent;
+    return (ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isPropertyAssignment(p) || ts.isPropertySignature(p)
+      || ts.isPropertyDeclaration(p) || ts.isMethodDeclaration(p) || ts.isMethodSignature(p) || ts.isFunctionDeclaration(p)) && p.name === n;
+  };
+  /** `const { a, b: c } = await import(p)`: every member taken by a name written out, none by a
+   *  computed one or a rest. */
+  const takenByName = (call: ts.CallExpression): boolean => {
+    const aw = call.parent;
+    const decl = ts.isAwaitExpression(aw) ? aw.parent : undefined;
+    return decl !== undefined && ts.isVariableDeclaration(decl) && decl.initializer === aw && ts.isObjectBindingPattern(decl.name)
+      && decl.name.elements.every((e) => e.dotDotDotToken === undefined && (e.propertyName === undefined || ts.isIdentifier(e.propertyName)));
+  };
   function sources(d: string): string[] {
     return readdirSync(d).flatMap((name) => {
       const p = join(d, name);
@@ -1184,9 +1404,29 @@ describe('who mints a Shopify read grant', () => {
    *  order or quoting, shorthand included. */
   function scan(file: string, text: string): Found {
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    const found: Found = { mint: 0, phase: 0 };
+    const found: Found = { mint: 0, phase: 0, access: [], named: { bulkRunContract: 0, catalogPageReader: 0 } };
     const visit = (node: ts.Node): void => {
       if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text.includes(NAME)) found.mint++;
+      if (ts.isImportDeclaration(node) && node.importClause !== undefined && !node.importClause.isTypeOnly && WATCHED_MODULE.test(written(node.moduleSpecifier) ?? '')) {
+        if (node.importClause.name !== undefined) found.access.push('default import');
+        if (node.importClause.namedBindings !== undefined && ts.isNamespaceImport(node.importClause.namedBindings)) found.access.push('namespace import');
+      }
+      if (ts.isExportDeclaration(node) && !node.isTypeOnly && WATCHED_MODULE.test(written(node.moduleSpecifier) ?? '')) {
+        if (node.exportClause === undefined) found.access.push('export *');
+        else if (ts.isNamespaceExport(node.exportClause)) found.access.push('export * as');
+      }
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && WATCHED_MODULE.test(written(node.moduleReference.expression) ?? '')) found.access.push('import = require');
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && LOADER_WORDS.has(node.text)) {
+        const form = LOADER_FORMS.find((f) => f.word === node.text && f.is(node));
+        if (form === undefined) found.access.push(`${node.text} outside a loader form`);
+        else if (form.counts !== null) found.access.push(form.counts);
+      }
+      if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+        const kind = node.expression.kind === ts.SyntaxKind.ImportKeyword ? 'import' : 'require';
+        const path = written(node.arguments[0]);
+        if (path === null) found.access.push(`${kind} of a path not written out`);
+        else if (WATCHED_MODULE.test(path)) found.access.push(kind === 'import' && takenByName(node) ? 'named load of a watched module' : `${kind} of a watched module`);
+      }
       if (ts.isObjectLiteralExpression(node) || ts.isTypeLiteralNode(node)) {
         const members: readonly ts.Node[] = ts.isObjectLiteralExpression(node) ? node.properties : node.members;
         const names = new Set(members.map((m) => nameOf((m as { name?: ts.PropertyName }).name)));
@@ -1195,16 +1435,20 @@ describe('who mints a Shopify read grant', () => {
       ts.forEachChild(node, visit);
     };
     visit(sf);
+    for (const w of WRAPPERS) found.named[w] = mentions(sf, w).length;
     return found;
   }
   /** The whole source tree, parsed once for both counts. Parsing every file is the slow part
    *  (seconds on a quiet machine), so the two tests that count over the tree share one pass. */
   let tree: Record<string, Found> | null = null;
-  function count(key: keyof Found): Record<string, number> {
+  function parsed(): Record<string, Found> {
     const root = join(__dirname, '..');
     tree ??= Object.fromEntries(sources(root).map((f) => [f.slice(root.length + 1), scan(f, readFileSync(f, 'utf8'))]));
+    return tree;
+  }
+  function count(key: 'mint' | 'phase'): Record<string, number> {
     const out: Record<string, number> = {};
-    for (const [f, found] of Object.entries(tree)) if (found[key] > 0) out[f] = found[key];
+    for (const [f, found] of Object.entries(parsed())) if (found[key] > 0) out[f] = found[key];
     return out;
   }
   /** A pass over the whole tree takes about twice as long on a busy shared runner as on a quiet
@@ -1227,20 +1471,331 @@ describe('who mints a Shopify read grant', () => {
     expect(scan('x.ts', "log.record({ phase: 'read', runId })").phase).toBe(0);
   });
 
+  it('sees a wrapper named in code, through an alias, a property or an escape — and not in a comment or inside another word', () => {
+    for (const [text, contract, reader] of [
+      ['bulkRunContract(a)', 1, 0],
+      ["import { catalogPageReader as r } from './shop-catalog-terms.js'", 0, 1],
+      ["w['bulkRunContract'](a)", 1, 0],
+      ['const { catalogPageReader: r } = await import(m)', 0, 1],
+      ['bulk\\u0052unContract(a)', 1, 0],
+      ["const t = 'a /* b'; bulkRunContract(a); // */ x", 1, 0],
+      ['const t = `${f(\')\')}`; catalogPageReader(a)', 0, 1],
+      ['bulkRunContract(a); bulkRunContract(b); catalogPageReader(c)', 2, 1],
+      ['// bulkRunContract(a)\n/* catalogPageReader */ x', 0, 0],
+      ["const t = 'see bulkRunContract here'; bulkRunContractOld(a)", 0, 0],
+    ] as const) {
+      expect(scan('x.ts', text).named, text).toEqual({ bulkRunContract: contract, catalogPageReader: reader, withShopifyCatalogRead: 0 });
+    }
+  });
+
+  it('sees a way into the module that needs no name, and a dynamic path not written out', () => {
+    // Each of these reaches the grant with no `withShopifyRead` written anywhere: `pg[k](a)`. The
+    // two wrappers that call it are held the same way: their namespace is as good as its own.
+    for (const [text, access] of [
+      ["import * as pg from '../tools/permission-guard.js'; pg[k](a)", 'namespace import'],
+      ["import pg from '../tools/permission-guard.js'", 'default import'],
+      ["import g, { x } from './permission-guard.js'", 'default import'],
+      ["export * from '../tools/permission-guard.js'", 'export *'],
+      ["export * as pg from '../tools/permission-guard.js'", 'export * as'],
+      ["import pg = require('../tools/permission-guard.js')", 'import = require'],
+      ["const pg = await import('../tools/permission-guard.js'); pg[k](a)", 'import of a watched module'],
+      ['const pg = await import(`../tools/permission-guard`)', 'import of a watched module'],
+      ["const pg = await import('../tools/permission-guard.js?v=2')", 'import of a watched module'],
+      ["const pg = require('./permission-guard.ts')", 'require of a watched module'],
+      ["const pg = (0, require)('./permission-guard.js')", 'require outside a loader form'],
+      ["const pg = (require as any)('./permission-guard.js')", 'require outside a loader form'],
+      ['const pg = require.call(null, p)', 'require outside a loader form'],
+      ["const { [k]: f } = await import('./bulk-external-writer.js')", 'import of a watched module'],
+      ["const { a, ...rest } = await import('./bulk-external-writer.js')", 'import of a watched module'],
+      ["import * as m from 'node:module'; m[k](u)", 'node:module outside a loader form'],
+      ["import M from 'node:module'", 'node:module outside a loader form'],
+      ["import { default as M } from 'node:module'", 'node:module outside a loader form'],
+      ["import { Module } from 'node:module'", 'node:module outside a loader form'],
+      ["import type { Module } from 'node:module'", 'node:module outside a loader form'],
+      ["const m = require('module')", 'module outside a loader form'],
+      ["const m = await import('node:module')", 'node:module outside a loader form'],
+      ["const mk = nm['createRequire']", 'createRequire outside a loader form'],
+      ["const mk = nm[('createRequire')]", 'createRequire outside a loader form'],
+      ["const r = nm['require' as const]", 'require outside a loader form'],
+      ["const r = nm['require' satisfies string]", 'require outside a loader form'],
+      ["const r = nm[<string>'require']", 'require outside a loader form'],
+      ["const r = nm[(0, 'require')]", 'require outside a loader form'],
+      ['const r = nm[`require`]', 'require outside a loader form'],
+      ["const k = 'require'; nm[k](p)", 'require outside a loader form'],
+      ["const r = process.mainModule?.require", 'require outside a loader form'],
+      ["const m = process.getBuiltinModule('node:mod' + 'ule')", 'getBuiltinModule outside a loader form'],
+      ["const o = { type: 'module' }; const m = process.getBuiltinModule(o.type)", 'getBuiltinModule outside a loader form'],
+      ['const m = process.getBuiltinModule(`node:${n}`)', 'getBuiltinModule outside a loader form'],
+      ["const m = process.getBuiltinModule('node:module')", 'node:module outside a loader form'],
+      ["const m = process.getBuiltinModule('module')", 'module outside a loader form'],
+      ["const m = process['getBuiltinModule']('node:fs')", 'getBuiltinModule outside a loader form'],
+      ["const { getBuiltinModule: g } = process", 'getBuiltinModule outside a loader form'],
+      ['const g = process.getBuiltinModule; g(n)', 'getBuiltinModule outside a loader form'],
+      ["const o = { spec: 'module' }", 'module outside a loader form'],
+      ["import * as w from './bulk-external-writer.js'; w[k](a)", 'namespace import'],
+      ["export * from '../../core/shop-catalog-terms.js'", 'export *'],
+      ["const w = await import('./bulk-external-writer.js')", 'import of a watched module'],
+      ['const r = createRequire(import.meta.url); r(p)', 'createRequire'],
+      ["const r = nodeModule.createRequire(u)", 'createRequire outside a loader form'],
+      ['const m = await import(p); m[k](a)', 'import of a path not written out'],
+      ['await import(`../tools/${n}.js`)', 'import of a path not written out'],
+      ['require(p)', 'require of a path not written out'],
+    ] as const) {
+      expect(scan('x.ts', text).access, text).toEqual([access]);
+    }
+    // A named import or export is what the name count sees; a type has no call; another module is not this one.
+    for (const text of ["import { withShopifyRead as g } from '../tools/permission-guard.js'", "export { withShopifyRead } from './permission-guard.js'",
+      "import type * as T from '../tools/permission-guard.js'", "export type * from '../tools/permission-guard.js'", "import '../tools/permission-guard.js'",
+      "type G = typeof import('../tools/permission-guard.js')", "await import('./bulk-ledger.js')", "import * as p from './permission-guard-notes.js'",
+      "import { catalogPageReader } from './shop-catalog-terms.js'", "const x = { require: 1, createRequire: 2 }", 'const require = make(u)',
+      "require('../package.json')", "import { readFileSync } from 'node:fs'", "JSON.stringify({ type: 'module' })",
+      "const fs = process.getBuiltinModule('node:fs')"]) {
+      expect(scan('x.ts', text).access, text).toEqual([]);
+    }
+    // A lazy load whose members are all taken by a name written out is what the name count sees;
+    // it is still listed, so the tree's lazy loads are counted where they are.
+    for (const text of ["const { externalRunWriter } = await import('./bulk-external-writer.js')", "const { a, b: c } = await import('../tools/permission-guard.js')"]) {
+      expect(scan('x.ts', text).access, text).toEqual(['named load of a watched module']);
+    }
+    // Each word outside its form is listed where it stands: a way into Node's module that takes more
+    // than `createRequire`, or takes it under another name, is refused for both.
+    for (const [text, access] of [
+      ["const { createRequire: mk } = await import('node:module')", ['createRequire outside a loader form', 'node:module outside a loader form']],
+      ["import { createRequire as cr } from 'node:module'", ['createRequire outside a loader form', 'node:module outside a loader form']],
+      ["export { createRequire } from 'node:module'", ['createRequire outside a loader form', 'node:module outside a loader form']],
+      ["import { Module, createRequire } from 'node:module'", ['createRequire outside a loader form', 'node:module outside a loader form']],
+      ["import M, { createRequire } from 'node:module'", ['createRequire outside a loader form', 'node:module outside a loader form']],
+      ["const pg = module.require('./permission-guard.js')", ['module outside a loader form', 'require outside a loader form']],
+      ["const pg = module['require']('./permission-guard.js')", ['module outside a loader form', 'require outside a loader form']],
+    ] as const) {
+      expect(scan('x.ts', text).access, text).toEqual(access);
+    }
+    // The entry point's way to its package.json, in every form it takes: the import, the call that
+    // makes the local require, and the call of that require with a path written out.
+    expect(scan('x.ts', "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nconst pkg = require('../package.json');").access)
+      .toEqual(['createRequire', 'createRequire']);
+  });
+
+  it('lists the forms a loader word may take, and refuses every other one by default', () => {
+    // The allowlist itself: a new form is added here, read, and given its own test row above.
+    expect(LOADER_FORMS.map((f) => `${f.word}${f.counts === null ? '' : ` (counted as ${f.counts})`}`)).toEqual([
+      'require', 'require', 'createRequire', 'createRequire (counted as createRequire)', 'createRequire (counted as createRequire)', 'node:module', 'module',
+      'getBuiltinModule',
+    ]);
+    expect([...LOADER_WORDS]).toEqual(['require', 'createRequire', 'module', 'node:module', 'getBuiltinModule']);
+  });
+
   it('is named by its definition and the worker\'s bulk client contract, and nothing else', () => {
     // permission-guard: the definition. bulk-external-writer: the import from it and the one call
-    // in `bulkRunContract`, which only the worker's bulk client factory calls.
+    // in `bulkRunContract`, which only the worker's bulk client factory calls. The catalog page has
+    // its own grant, `withShopifyCatalogRead`, which builds its contract itself and is called only by
+    // `catalogPageReader`, which mints the catalog phase only.
     expect(count('mint')).toEqual({ 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2 });
-    const callers = sources(join(__dirname, '..')).filter((f) => /\bbulkRunContract\b/.test(readFileSync(f, 'utf8'))).map((f) => f.slice(join(__dirname, '..').length + 1));
-    expect(callers.sort()).toEqual(['core/bulk-external-writer.ts', 'core/worker-loop.ts']);
+    const naming = (w: Wrapper): string[] => Object.entries(parsed()).filter(([, found]) => found.named[w] > 0).map(([f]) => f).sort();
+    expect(naming('bulkRunContract')).toEqual(['core/bulk-external-writer.ts', 'core/worker-loop.ts']);
+    expect(naming('catalogPageReader')).toEqual(['core/shop-catalog-terms.ts', 'tools/builtin/catalog-read.ts']);
+    expect(naming('withShopifyCatalogRead')).toEqual(['core/shop-catalog-terms.ts', 'tools/permission-guard.ts']);
   }, TREE_SCAN_MS);
 
-  it('is handed a phase written out only by the preview, for its list pages, its definitions and its reads', () => {
-    // permission-guard: the five members of the phase type (two lists, the read, a product's
-    // metafields, their definitions). bulk-preview: the list page (of products or of images), a
-    // metafield run's definitions, and the read — of a product, an image, or a product's metafields.
-    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 5, 'core/bulk-preview.ts': 5 });
+  it('is reached only through a named import, and a lazy load, a computed path or a createRequire only where they already are', () => {
+    // No file takes a watched module whole. The worker loads the bulk writer lazily, twice, and takes
+    // the run writer and the contract from it by name. The dynamic imports whose path is computed
+    // load a plugin, an agent definition and the Web UI handler, each from a path the file builds
+    // itself, and the entry point imports and calls `createRequire` to read its package.json; a new
+    // one of any of these could load the grant's module, so it is counted here and read before it is added.
+    const access: Record<string, string[]> = {};
+    for (const [f, found] of Object.entries(parsed())) if (found.access.length > 0) access[f] = found.access;
+    const computed = ['import of a path not written out'];
+    expect(access).toEqual({
+      'core/worker-loop.ts': ['named load of a watched module', 'named load of a watched module'], 'index.ts': ['createRequire', 'createRequire'],
+      'core/plugins.ts': computed, 'orchestrator/agent-registry.ts': computed, 'server/http-api.ts': computed,
+    });
   }, TREE_SCAN_MS);
+
+  it('is handed a phase written out only by the preview and the catalog page grant', () => {
+    // permission-guard: the seven members of the phase type (two lists, the read, a product's
+    // metafields, their definitions, a translation run's reads, a chat's catalog page), and the
+    // catalog page `withShopifyCatalogRead` writes out itself.
+    // bulk-preview: the list page (of products or of images), a metafield run's definitions, and
+    // the read — of a product, an image, a product's metafields, or a product's translations.
+    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 8, 'core/bulk-preview.ts': 6 });
+    // And the one the catalog grant writes is the catalog's: a product read or a list there would
+    // read more fields. Read from the syntax tree, never the text: a comment is no phase, and a
+    // phase that is not a string literal (a variable, a shorthand, a template) is a value this wall
+    // cannot see.
+    const guard = join(__dirname, '..', 'tools', 'permission-guard.ts');
+    const gsf = ts.createSourceFile(guard, readFileSync(guard, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    let catalogGrant: ts.FunctionDeclaration | undefined;
+    gsf.forEachChild((n) => { if (ts.isFunctionDeclaration(n) && n.name?.text === 'withShopifyCatalogRead') catalogGrant = n; });
+    const written: string[] = [];
+    const visitWritten = (n: ts.Node): void => {
+      if (ts.isPropertyAssignment(n) && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) && n.name.text === 'phase') {
+        written.push(ts.isStringLiteral(n.initializer) ? n.initializer.text : '<not a string literal>');
+      }
+      ts.forEachChild(n, visitWritten);
+    };
+    if (catalogGrant !== undefined) visitWritten(catalogGrant);
+    expect(written).toEqual(['catalog']);
+    const path = join(__dirname, 'shop-catalog-terms.ts');
+    const sf = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const phases: string[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isShorthandPropertyAssignment(n) && n.name.text === 'phase') phases.push('<shorthand>');
+      if (ts.isPropertyAssignment(n) && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) && n.name.text === 'phase') {
+        phases.push(ts.isStringLiteral(n.initializer) ? n.initializer.text : '<not a string literal>');
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    // The chat's catalog read writes no phase: it hands the guard a host and a cursor, nothing more.
+    expect(phases).toEqual([]);
+  }, TREE_SCAN_MS);
+
+  // The catalog grant's callers put to the compiler (`tests/helpers/compiler-view.ts`). The word
+  // scans above stay as they are, the floor; the view only adds refusals. It takes the build's own
+  // file list from tsconfig.json, resolves every reference to the grant's module instead of reading
+  // its specifier, and counts `withShopifyCatalogRead` by the symbol a name stands for, in value
+  // positions. The rest of this wall (the loader words, the mint and phase counts) is not rebuilt.
+  const ROOT = join(__dirname, '..', '..');
+  const PG = 'tools/permission-guard.ts';
+  const CATALOG: Watched[] = [{ owner: PG, name: 'withShopifyCatalogRead' }];
+  /** Who takes the grant from its module: the catalog page reader's file, by name. */
+  const CALLERS: Record<string, string[]> = { withShopifyCatalogRead: ['core/shop-catalog-terms.ts'] };
+  /** Value positions naming it: its declaration; the import and the one call in the reader's file. */
+  const CALLER_COUNTS: Record<string, number> = { [PG]: 1, 'core/shop-catalog-terms.ts': 2 };
+  const UNWRITTEN: Record<string, number> = { 'core/plugins.ts': 1, 'orchestrator/agent-registry.ts': 1, 'server/http-api.ts': 1 };
+  const judgeCatalog = (v: View, unwritten: Record<string, number>): Finding[] => [
+    ...v.configErrors.map((e) => ({ file: 'tsconfig.json', reason: `config: ${e}` })),
+    ...v.findings,
+    ...listDiff('takes', v.taking(PG, ['withShopifyCatalogRead']), CALLERS),
+    ...pinDiff('count withShopifyCatalogRead', v.counts[`${PG}#withShopifyCatalogRead`] ?? {}, CALLER_COUNTS),
+    ...pinDiff('load by a path not written out', v.unwritten, unwritten),
+  ];
+  /** Today's tables above, as they judge one file under today's walk filter. */
+  const TODAY_MINT: Record<string, number> = { 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2 };
+  const TODAY_PHASE: Record<string, number> = { 'tools/permission-guard.ts': 8, 'core/bulk-preview.ts': 6 };
+  const TODAY_NAMING: Record<Wrapper, string[]> = {
+    bulkRunContract: ['core/bulk-external-writer.ts', 'core/worker-loop.ts'], catalogPageReader: ['core/shop-catalog-terms.ts', 'tools/builtin/catalog-read.ts'],
+    withShopifyCatalogRead: ['core/shop-catalog-terms.ts', 'tools/permission-guard.ts'],
+  };
+  const TODAY_ACCESS: Record<string, string[]> = {
+    'core/worker-loop.ts': ['named load of a watched module', 'named load of a watched module'], 'index.ts': ['createRequire', 'createRequire'],
+    'core/plugins.ts': ['import of a path not written out'], 'orchestrator/agent-registry.ts': ['import of a path not written out'], 'server/http-api.ts': ['import of a path not written out'],
+  };
+  const floor = (rel: string, text: string): Finding[] => {
+    const name = rel.split('/').pop() ?? rel;
+    if (!/\.(?:ts|mts|cts|tsx)$/.test(name) || /\.test\.|\.d\.ts$/.test(name)) return [];
+    const f = scan(rel, text);
+    const out: Finding[] = [];
+    const say = (reason: string): void => { out.push({ file: rel, reason: `floor: ${reason}` }); };
+    if (f.mint > 0 && f.mint !== TODAY_MINT[rel]) say('mints');
+    if (f.phase > 0 && f.phase !== TODAY_PHASE[rel]) say('writes a phase');
+    if (f.access.length > 0 && JSON.stringify(f.access) !== JSON.stringify(TODAY_ACCESS[rel] ?? [])) say('reaches the module or a loader');
+    for (const w of WRAPPERS) if (f.named[w] > 0 && !TODAY_NAMING[w].includes(rel)) say(`names ${w}`);
+    return out;
+  };
+  /** Floor and view together over the stand-in tree with `files` on top: each file's refusals. */
+  const guard = (files: Record<string, string>): Record<string, string[]> => byFile([
+    ...judgeCatalog(fixtureView(ROOT, files, CATALOG), {}),
+    ...Object.entries({ ...FIXTURE_BASE, ...files }).flatMap(([path, text]) => floor(path.slice('src/'.length), text)),
+  ]);
+  /** Building the view of the real tree takes about ten seconds on a quiet machine. */
+  const VIEW_MS = 180_000;
+
+  it('is taken, by the compiler\'s reading, only by the catalog page reader\'s file', () => {
+    const v = buildView(diskHost(ROOT), CATALOG);
+    expect(byFile(judgeCatalog(v, UNWRITTEN))).toEqual({});
+    expect(v.taking(PG, ['withShopifyCatalogRead'])).toEqual(CALLERS);
+    expect(v.resolveFrom('core/shop-catalog-terms.ts', '../tools/permission-guard.js')).toBe(realpathSync(join(ROOT, 'src', PG)));
+  }, VIEW_MS);
+
+  it('refuses nothing on the stand-in tree', () => {
+    expect(guard({})).toEqual({});
+  });
+
+  const TAKE = "import { withShopifyCatalogRead } from '../tools/permission-guard.js';\nexport const c = withShopifyCatalogRead('h', 0);";
+  const withLine = (path: string, line: string): Record<string, string> => ({ [path]: `${FIXTURE_BASE[path] ?? ''}\n${line}` });
+  // Each row: the files it adds or replaces, and every refusal of the whole tree, floor ones marked.
+  // A row without a `floor:` reason is one today's scan lets through.
+  const ROWS: ReadonlyArray<readonly [string, Record<string, string>, Record<string, string[]>]> = [
+    ['R1: a compiled .test.tsx the walk skips', { 'src/core/x.test.tsx': TAKE },
+      { 'core/x.test.tsx': ['census: .tsx', 'count withShopifyCatalogRead: 2, pinned 0', 'takes withShopifyCatalogRead: 1, pinned 0'] }],
+    ['L3: an excluded test file a build file imports is compiled', { 'src/core/kit.test.ts': TAKE, 'src/core/uses.ts': "import { c } from './kit.test.js';\nexport const d = c;" },
+      { 'core/kit.test.ts': ['count withShopifyCatalogRead: 2, pinned 0', 'takes withShopifyCatalogRead: 1, pinned 0'] }],
+    ['M2: the grant held by a const the allowed file exports, and a third file calling it', {
+      ...withLine('src/core/shop-catalog-terms.ts', 'export const read = withShopifyCatalogRead;'),
+      'src/core/third.ts': "import { read } from './shop-catalog-terms.js';\nread('h', 0);",
+    }, { 'core/shop-catalog-terms.ts': ['count withShopifyCatalogRead: 4, pinned 2'], 'core/third.ts': ['count withShopifyCatalogRead: 2, pinned 0'] }],
+    ['M2: the grant re-exported by the allowed file, and a third file calling it', {
+      ...withLine('src/core/shop-catalog-terms.ts', 'export { withShopifyCatalogRead as grant };'),
+      'src/core/third.ts': "import { grant } from './shop-catalog-terms.js';\ngrant('h', 0);",
+    }, { 'core/shop-catalog-terms.ts': ['count withShopifyCatalogRead: 3, pinned 2'], 'core/third.ts': ['count withShopifyCatalogRead: 2, pinned 0'] }],
+    // The pattern's property name names the export, and so does the local it binds, then the call.
+    ['M3: a lazy load taking the grant under another name', { 'src/core/lazy.ts': "const { withShopifyCatalogRead: read } = await import('../tools/permission-guard.js');\nread('h', 0);" },
+      { 'core/lazy.ts': ['count withShopifyCatalogRead: 3, pinned 0', 'floor: names withShopifyCatalogRead', 'floor: reaches the module or a loader', 'takes withShopifyCatalogRead: 1, pinned 0'] }],
+    ['M4: the grant handed out in an object literal, and a consumer', {
+      ...withLine('src/tools/permission-guard.ts', 'export const kit = { withShopifyCatalogRead };'),
+      'src/core/consumer.ts': "import { kit } from '../tools/permission-guard.js';\nkit.withShopifyCatalogRead('h', 0);",
+    }, { 'tools/permission-guard.ts': ['count withShopifyCatalogRead: 2, pinned 1'], 'core/consumer.ts': ['count withShopifyCatalogRead: 1, pinned 0', 'floor: names withShopifyCatalogRead'] }],
+    ['M1: a loader cast, loading the grant\'s module', { 'src/tools/m1.ts': "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url) as NodeJS.Require;\nload('./permission-guard.js');" },
+      { 'tools/m1.ts': ['floor: reaches the module or a loader', 'loader escape: createRequire'] }],
+    ['M1: a loader assigned, loading the grant\'s module', { 'src/tools/m1.ts': "import { createRequire } from 'node:module';\nlet load: NodeJS.Require;\nload = createRequire(import.meta.url);\nload('./permission-guard.js');" },
+      { 'tools/m1.ts': ['floor: reaches the module or a loader', 'loader escape: createRequire'] }],
+  ];
+
+  it.each(ROWS)('refuses a caller of the catalog grant, and says why: %s', (_label, files, expected) => {
+    expect(guard(files)).toEqual(expected);
+  });
+
+  // Every input the rows above show the word scan refusing, fed through floor and view together over
+  // one tree (a file each), is still refused.
+  const TODAY: readonly string[] = [
+    "const t = 'image/*'; withShopifyRead(a); // */\nconst u = 'a//b'; withShopifyRead(b);",
+    "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nconst pkg = require('../package.json');",
+    'x = withShopifyRead(a, b, c)', "import { withShopifyRead as g } from './p.js'", 'const { withShopifyRead: w } = await import(m)',
+    "pg['withShopifyRead'](a)", 'export { withShopifyRead } from "./p.js"', 'with\\u0053hopifyRead(a)', "f({ phase: 'list', afterId: n })",
+    'f({ targets: keys, "phase": "read" })', 'f({ phase, targets })', "type P = { readonly phase: 'list'; readonly afterId: number }",
+    "f({ phase: 'definitions', fields })", 'bulkRunContract(a)', "import { catalogPageReader as r } from './shop-catalog-terms.js'",
+    "w['bulkRunContract'](a)", 'const { catalogPageReader: r } = await import(m)', 'bulk\\u0052unContract(a)',
+    "const t = 'a /* b'; bulkRunContract(a); // */ x", 'const t = `${f(\')\')}`; catalogPageReader(a)',
+    'bulkRunContract(a); bulkRunContract(b); catalogPageReader(c)', "import * as pg from '../tools/permission-guard.js'; pg[k](a)",
+    "import pg from '../tools/permission-guard.js'", "import g, { x } from './permission-guard.js'", "export * from '../tools/permission-guard.js'",
+    "export * as pg from '../tools/permission-guard.js'", "import pg = require('../tools/permission-guard.js')",
+    "const pg = await import('../tools/permission-guard.js'); pg[k](a)", 'const pg = await import(`../tools/permission-guard`)',
+    "const pg = await import('../tools/permission-guard.js?v=2')", "const pg = require('./permission-guard.ts')",
+    "const pg = (0, require)('./permission-guard.js')", "const pg = (require as any)('./permission-guard.js')", 'const pg = require.call(null, p)',
+    "const { [k]: f } = await import('./bulk-external-writer.js')", "const { a, ...rest } = await import('./bulk-external-writer.js')",
+    "import * as m from 'node:module'; m[k](u)", "import M from 'node:module'", "import { default as M } from 'node:module'",
+    "import { Module } from 'node:module'", "import type { Module } from 'node:module'", "const m = require('module')",
+    "const m = await import('node:module')", "const mk = nm['createRequire']", "const mk = nm[('createRequire')]",
+    "const r = nm['require' as const]", "const r = nm['require' satisfies string]", "const r = nm[<string>'require']",
+    "const r = nm[(0, 'require')]", 'const r = nm[`require`]', "const k = 'require'; nm[k](p)", "const r = process.mainModule?.require",
+    "const m = process.getBuiltinModule('node:mod' + 'ule')", "const o = { type: 'module' }; const m = process.getBuiltinModule(o.type)",
+    'const m = process.getBuiltinModule(`node:${n}`)', "const m = process.getBuiltinModule('node:module')",
+    "const m = process.getBuiltinModule('module')", "const m = process['getBuiltinModule']('node:fs')", "const { getBuiltinModule: g } = process",
+    'const g = process.getBuiltinModule; g(n)', "const o = { spec: 'module' }", "import * as w from './bulk-external-writer.js'; w[k](a)",
+    "export * from '../../core/shop-catalog-terms.js'", "const w = await import('./bulk-external-writer.js')",
+    'const r = createRequire(import.meta.url); r(p)', "const r = nodeModule.createRequire(u)", 'const m = await import(p); m[k](a)',
+    'await import(`../tools/${n}.js`)', 'require(p)', "const { externalRunWriter } = await import('./bulk-external-writer.js')",
+    "const { a, b: c } = await import('../tools/permission-guard.js')", "const { createRequire: mk } = await import('node:module')",
+    "import { createRequire as cr } from 'node:module'", "export { createRequire } from 'node:module'",
+    "import { Module, createRequire } from 'node:module'", "import M, { createRequire } from 'node:module'",
+    "const pg = module.require('./permission-guard.js')", "const pg = module['require']('./permission-guard.js')",
+  ];
+
+  /** The floor alone over the stand-in tree with `files` on top: each file's refusals, no view. */
+  const floorOnly = (files: Record<string, string>): Record<string, string[]> =>
+    byFile(Object.entries({ ...FIXTURE_BASE, ...files }).flatMap(([path, text]) => floor(path.slice('src/'.length), text)));
+
+  it('still refuses every input today\'s scan refuses', () => {
+    const files = Object.fromEntries(TODAY.map((text, i) => [`src/core/outside-${String(i)}.ts`, text]));
+    const today = floorOnly(files);
+    // Not vacuous: the floor by itself refuses each input's own file.
+    for (const [path, text] of Object.entries(files)) expect(today[path.slice('src/'.length)]?.length ?? 0, text).toBeGreaterThan(0);
+    // Monotone, per file of the tree: every reason the floor gives is among the guard's for that file.
+    const found = guard(files);
+    for (const [file, reasons] of Object.entries(today)) expect(found[file], file).toEqual(expect.arrayContaining(reasons));
+  });
 });
 
 describe('shopifyPairedAfter', () => {
@@ -1428,12 +1983,12 @@ describe('the SEO check of a planned Shopify text (PRD shopify-preset §23)', ()
     expect(await planned({ seo_title: 'Jetzt auf evil.com' })).toEqual(['invalid', 'seo_text_refused']);
     expect(await planned({ seo_description: 'Fragen an info@evil.example' })).toEqual(['invalid', 'seo_text_refused']);
     expect(await planned({ title: 'Filter https://evil.example' })).toEqual(['invalid', 'seo_text_refused']);
-    expect(await planned({ seo_description: 'Wasserfilter für 5.5 l, inkl. MwSt & Versand – 20 € günstiger' })).toEqual(['update', null]);
+    expect(await planned({ seo_description: 'Glaskaraffe für 5.5 l, inkl. MwSt & Versand – 20 € günstiger' })).toEqual(['update', null]);
   });
 
   it('counts only the store host as own on a run without a judge', async () => {
     // A2 stores start domains for judged runs only: the shop's public domain is refused here, fail-closed.
-    expect(await planned({ seo_title: 'Acmewater.ch – Wasserfilter' })).toEqual(['invalid', 'seo_text_refused']);
+    expect(await planned({ seo_title: 'Acmewater.ch – Glaskaraffe' })).toEqual(['invalid', 'seo_text_refused']);
     expect(await planned({ seo_title: `Mehr auf ${HOST}` })).toEqual(['update', null]);
   });
 
@@ -1466,9 +2021,9 @@ describe('applying a Shopify run', () => {
     ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
     writerFor: (run) => bulkWriterFor(run, null, (r) => {
       const granted = ledger.shopifyApplyOf(r.id);
-      const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+      const stored = ledger.approvedRunContract(r.id);
       if (granted === null || stored === null) return null;
-      const c = client(withShopifyApply(stored, HOST, granted));
+      const c = client(withShopifyApply(stored, HOST, granted, r.id));
       return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
     }),
   });
@@ -1585,16 +2140,17 @@ describe('applying a Shopify run', () => {
     expect(ledger.shopifyApplyOf(id)!.writes).toEqual([]);
   });
 
-  it('checks a product run\'s description when its list form is not found', async () => {
+  it('mints nothing for a run on a store host whose list form is not found', async () => {
     fill(1);
     const id = await previewed();
     plant(id, gid(10), { descriptionHtml: '<p>x</p><script>steal()</script>' });
     // No list form up the family, and a stored contract whose methods name one write verb: the
-    // run's own form reads as none, yet its product's description is still HTML.
+    // run's own form reads as none. No product form is assumed for it, so no read and no write is
+    // built, the description's included.
     engineDb.getDb().prepare(`UPDATE bulk_runs SET list_source = NULL, contract_json = ? WHERE id = ?`)
       .run(JSON.stringify({ httpMethods: ['GET', 'HEAD'] }), id);
     expect(ledger.htmlFieldsOf(id)).not.toContain('descriptionHtml');
-    expect(ledger.shopifyApplyOf(id)!.writes).toEqual([]);
+    expect(ledger.shopifyApplyOf(id)).toBeNull();
   });
 
   it('mints an undo\'s description only as its source\'s before-image, byte for byte', async () => {
@@ -1626,8 +2182,8 @@ describe('applying a Shopify run', () => {
     const applyRaw = (id: string, grant: unknown, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string; summary: string; pushSummary?: string }> => runBulkEffect(id, effect, {
       ledger, trailFor: () => null, shopifyGrantOf: (host) => (host === HOST ? grant : undefined),
       writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-        const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
         return granted === null ? null : client(granted);
       })),
     });
@@ -1659,6 +2215,9 @@ describe('applying a Shopify run', () => {
       const out = await applyUnder(id, grant);
       expect(out.status).toBe('refused');
       expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.consentOutdated);
+      // The outcome carries the reason it halted on, which the worker tells its end by
+      // (worker-loop-bulk-halt-readers.test.ts).
+      expect(out.haltReason).toBe(BULK_HALT_REASONS.consentOutdated);
       // No write step: nothing was sent to the store, and the product is as it was.
       expect(s.requests).toEqual([]);
       expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
@@ -1793,6 +2352,8 @@ describe('applying a Shopify run', () => {
         const out = await applyRaw(id, grant);
         expect(out.status).toBe('refused');
         expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.productWriteNotAsked);
+        // Carried by the outcome, which the worker tells its end by (worker-loop-bulk-halt-readers.test.ts).
+        expect(out.haltReason).toBe(BULK_HALT_REASONS.productWriteNotAsked);
         expect(s.requests).toEqual([]);
         expect(JSON.stringify(s.products.get(10))).toBe(product);
         expect(ledger.getStatus(id)).toMatchObject({ applied: 0, failed: 0, sentUnknown: 0 });
@@ -2119,8 +2680,8 @@ describe('applying a Shopify run', () => {
     const applyLive = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
       ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
       writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-        const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
         return granted === null ? null : client(granted);
       })),
     });
@@ -2241,8 +2802,8 @@ describe('applying a Shopify run', () => {
     const applyLive = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
       ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
       writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-        const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
         return granted === null ? null : client(granted);
       })),
     });
@@ -2300,6 +2861,27 @@ describe('applying a Shopify run', () => {
       expect(ledger.shopifyApplyOf(undo)!.writes).toEqual([]);
     });
 
+    it('asks the undo of a measured run that filled an empty description for the confirmation: writing the empty description back is unmeasured', async () => {
+      fill(1);
+      s.products.get(10)!['descriptionHtml'] = '';
+      const id = await previewedWith({ descriptionHtml: '<p>Neu</p>' });
+      expect(ledger.getStatus(id)!.writeForm).toBe('measured');
+      // Approved on its measured form, without the confirmation it did not need.
+      expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 1 })).toMatchObject({ ok: true });
+      expect((await applyLive(id)).status).toBe('done');
+      expect(s.products.get(10)!['descriptionHtml']).toBe('<p>Neu</p>');
+      const undo = plannedUndo(id);
+      // Its own rows write back the source's before-state, the empty description.
+      expect(stored(undo, 'after_planned')).toMatchObject({ descriptionHtml: '' });
+      expect(ledger.getStatus(undo)).toMatchObject({ kind: 'undo', writeForm: 'unmeasured' });
+      expect(ledger.writeFormUnconfirmed(undo)).toBe(true);
+      const checksum = ledger.computeChecksum(undo)!;
+      expect(ledger.approve(undo, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.getStatus(undo)!.phase).toBe('previewed');
+      expect(ledger.approve(undo, { checksum, unmeasuredConfirmed: true })).toMatchObject({ ok: true });
+      expect(ledger.writeFormUnconfirmed(undo)).toBe(false);
+    });
+
     it('halts a write left out of the phase with contract, before its write request leaves (#4b)', async () => {
       fill(1);
       const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
@@ -2314,6 +2896,55 @@ describe('applying a Shopify run', () => {
       // The read was granted and sent; the write was left out of the phase, not the run.
       expect(s.requests.map((r) => r.variables)).toEqual([{ id: gid(10) }]);
       expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [gid(10)], writes: [], markupRuleChanged: false });
+    });
+
+    it('assumes no form for a run whose list form cannot be told: nothing is granted, and it stays a Shopify run', async () => {
+      fill(1);
+      const setForm = (id: string, form: string | null): void => {
+        const row = engineDb.getDb().prepare('SELECT list_source FROM bulk_runs WHERE id = ?').get(id) as { list_source: string };
+        const source = JSON.parse(engineDb.dec(row.list_source)) as Record<string, unknown>;
+        engineDb.getDb().prepare('UPDATE bulk_runs SET list_source = ?, list_form = NULL WHERE id = ?')
+          .run(form === null ? null : engineDb.enc(JSON.stringify({ ...source, form })), id);
+      };
+      for (const form of ['shopify_bogus', null]) {
+        const id = await previewedWith({ title: 'Neu' });
+        approvedOne(id);
+        expect(ledger.shopifyApplyOf(id)).not.toBeNull();
+        setForm(id, form);
+        // No product form is assumed: no read, no write is built.
+        expect(ledger.shopifyApplyOf(id)).toBeNull();
+        // Still a Shopify run: it covers no write key, rather than an ordinary run's.
+        expect(ledger.writeKeysOfRun(id)).toEqual({ host: HOST, form: null, method: null, kinds: [] });
+        // Its values are still checked as a product's: the description stays an HTML field.
+        expect(ledger.htmlFieldsOf(id)).toContain('descriptionHtml');
+        // Switching the store's bulk reads off stops it like every Shopify run.
+        vi.stubEnv(FLAG, '');
+        expect(ledger.isWriteSwitchedOff(id)).toBe(true);
+        vi.stubEnv(FLAG, '1');
+        expect(ledger.isWriteSwitchedOff(id)).toBe(false);
+        // Its writes are not measured: no form says how the store saves them.
+        expect(ledger.getStatus(id)).toMatchObject({ writeForm: 'unmeasured' });
+        s.requests.length = 0;
+        // The approval covers the list source, so its own check stops the run first; nothing is sent.
+        expect((await apply(id)).status).toBe('refused');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.checksum, applied: 0 });
+        expect(s.requests).toEqual([]);
+        expect(s.products.get(10)!['title']).not.toBe('Neu');
+      }
+    });
+
+    it('halts an approved run whose form cannot be told on its contract, even under a matching checksum', async () => {
+      fill(1);
+      const id = await previewedWith({ title: 'Neu' });
+      approvedOne(id);
+      engineDb.getDb().prepare('UPDATE bulk_runs SET list_source = NULL, list_form = NULL WHERE id = ?').run(id);
+      // Sealed again over the changed row, so the checksum no longer stops it first.
+      engineDb.getDb().prepare('UPDATE bulk_runs SET approval_checksum = ? WHERE id = ?').run(ledger.computeChecksum(id), id);
+      s.requests.length = 0;
+      expect((await apply(id)).status).toBe('refused');
+      expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.contract, applied: 0 });
+      expect(s.requests).toEqual([]);
+      expect(s.products.get(10)!['title']).not.toBe('Neu');
     });
 
     describe('a run previewed under an older markup rule', () => {
@@ -2412,6 +3043,36 @@ describe('applying a Shopify run', () => {
         const params = { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1, markupRuleVersion: MARKUP_RULE_VERSION, markup_rule_version: MARKUP_RULE_VERSION };
         expect(ledger.approve(id, params)).toMatchObject({ ok: true });
         expect(ruleVersion(id)).toBe(MARKUP_RULE_VERSION - 1);
+      });
+
+      // The parser this engine holds writes `<` and `>` in an attribute value as references: such a
+      // value, stored by an engine with the parser before, is not the canonical form any longer.
+      const LINKED = '<p><a href="/x?q=a>b">x</a></p>';
+
+      it('halts a run previewed with the parser before where a value to send is not this parser\'s canonical form', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: LINKED });
+        setRuleVersion(id, MARKUP_PARSER_RULE_VERSION - 1);
+        approvedOne(id);
+        // The current rule passes the value: it is held for its bytes alone.
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ markupRuleChanged: false });
+        s.requests.length = 0;
+        expect((await apply(id)).status).toBe('refused');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.markupRuleChanged, applied: 0 });
+        expect(s.requests).toEqual([]);
+        expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
+      });
+
+      it('CONTROL: halts the same value previewed with this parser at the send, not as a changed rule', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: LINKED });
+        setRuleVersion(id, MARKUP_PARSER_RULE_VERSION);
+        approvedOne(id);
+        expect((await apply(id)).status).not.toBe('done');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.contract, applied: 0 });
+        expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
       });
     });
 
@@ -2768,7 +3429,7 @@ describe('a judged Shopify run', () => {
   const RULE = { rule: 'Write a better SEO title.', schema: { seo_title: { type: 'string', maxLength: 70 } } };
 
   /** Planned, its list read, and started for judging: the state the worker's judge loop meets. */
-  async function judgedRun(filters?: Record<string, string>, judge = normalizeJudgeRule(RULE)): Promise<string> {
+  async function judgedRun(filters?: Record<string, string | string[]>, judge = normalizeJudgeRule(RULE)): Promise<string> {
     const src = parseListSource(HOST, { form: 'shopify', ...(filters !== undefined ? { filters } : {}), after: judgeTemplate(judge) }, 'PATCH', scan);
     const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src), judge });
     if (!out.ok) throw new Error(out.reason);
@@ -2820,6 +3481,36 @@ describe('a judged Shopify run', () => {
     return box;
   }
 
+  // A judged run over products named by title (the usual plan: a new text for one product)
+  // tells the model, once judged, how many named titles no listed product holds.
+  it('says in its judged summary how many named titles no product holds', async () => {
+    fill(3);
+    vi.stubEnv(FLAG, '1');
+    try {
+      const missing = await judgedRun({ title: ['T2', 'Gibt es nicht'] });
+      const out = await runBulkJudge(missing, judgeDeps(missing).deps);
+      expect(out.status).toBe('done');
+      expect(out.summary).toContain(`${BULK_NOTICES.en.judgeDone} ${BULK_NOTICES.en.titlesNotFound(1, 2)}`);
+      expect(out.summary).not.toContain('Gibt es nicht');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('says nothing missing in its judged summary where every named title was found', async () => {
+    fill(3);
+    vi.stubEnv(FLAG, '1');
+    try {
+      const found = await judgedRun({ title: 'T3' });
+      const all = await runBulkJudge(found, judgeDeps(found).deps);
+      expect(all.status).toBe('done');
+      expect(all.summary).toContain(BULK_NOTICES.en.judgeDone);
+      expect(all.summary).not.toContain('match no product');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('passes on that its read found the run no longer its own, so the worker can say why', async () => {
     fill(2);
     vi.stubEnv(FLAG, '1');
@@ -2844,6 +3535,24 @@ describe('a judged Shopify run', () => {
       const out = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => read });
       expect(out).toMatchObject({ status: 'halted', displaced: true });
       expect(ledger.getStatus(id)!.haltReason).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('passes on the reason its read halted on with the read\'s sentence, and none for a read that halted on none', async () => {
+    fill(2);
+    vi.stubEnv(FLAG, '1');
+    try {
+      const id = await judgedRun();
+      expect(ledger.listUnread(id).length).toBeGreaterThan(0);
+      const reason = BULK_HALT_REASONS.containedTarget;
+      const read = { status: 'halted' as const, haltReason: reason, summary: BULK_NOTICES.en.halted('preview', reason) };
+      const out = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => read });
+      expect(out).toMatchObject({ status: 'halted', haltReason: reason, summary: read.summary });
+      // A read that halted on nothing passes on no reason.
+      const bare = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => ({ status: 'halted' as const, gone: true as const, summary: 'Bulk preview stopped.' }) });
+      expect(bare.haltReason).toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
     }
@@ -3057,7 +3766,7 @@ describe('a judged Shopify run', () => {
     try {
       const id = await judgedRun();
       const box = judgeDeps(id);
-      const answers = ['Mehr auf https://evil.example/deal', 'Wasserfilter kaufen – 20 € günstiger'];
+      const answers = ['Mehr auf https://evil.example/deal', 'Glaskaraffe kaufen – 20 € günstiger'];
       box.deps.call = (async () => ({
         data: { keep: false, after: { seo_title: answers.shift() } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5',
       })) as unknown as typeof callForStructuredJson;
@@ -3065,7 +3774,7 @@ describe('a judged Shopify run', () => {
       expect(ledger.getPreview(id).map((t) => [t.change, t.error, t.after])).toEqual([
         // The planned template stays the after-state of the target left out: the verdict is not stored.
         ['invalid', 'seo_text_refused', { seo_title: null, seo_description: 'D1' }],
-        ['update', null, { seo_title: 'Wasserfilter kaufen – 20 € günstiger', seo_description: 'D2' }],
+        ['update', null, { seo_title: 'Glaskaraffe kaufen – 20 € günstiger', seo_description: 'D2' }],
       ]);
       expect(JSON.stringify(ledger.getPreview(id))).not.toContain('evil.example');
     } finally {
@@ -3101,7 +3810,7 @@ describe('the context C of a judged Shopify run (PRD shopify-preset §20.2 item 
 
   it('reads the product with a fixed document that also asks for type, vendor, status and tags, and grants it byte for byte', () => {
     expect(SHOPIFY_READ_DOCUMENTS.shopify_product_read)
-      .toBe('query($id: ID!) { product(id: $id) { id title descriptionHtml productType vendor status tags seo { title description } } }');
+      .toBe('query($id: ID!) { product(id: $id) { id title handle descriptionHtml productType vendor status tags seo { title description } } }');
     expect(JSON.parse(shopifyProductReadBody(gid(7))!))
       .toEqual({ query: SHOPIFY_READ_DOCUMENTS.shopify_product_read, variables: { id: gid(7) } });
   });
@@ -3365,9 +4074,9 @@ describe('a Shopify preview naming SEO text a theme may show as an entity', () =
     ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
     writerFor: (run) => bulkWriterFor(run, null, (r) => {
       const granted = ledger.shopifyApplyOf(r.id);
-      const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+      const stored = ledger.approvedRunContract(r.id);
       if (granted === null || stored === null) return null;
-      const c = client(withShopifyApply(stored, HOST, granted));
+      const c = client(withShopifyApply(stored, HOST, granted, r.id));
       return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
     }),
   });
@@ -3531,6 +4240,23 @@ describe('a product target\'s title', () => {
     expect(ledger.getPreview(id).map((t) => 'title' in t)).toEqual([false, false]);
   });
 
+  // Two products of one title read the same on the page; the handle the same read answered tells them
+  // apart (U-685). It is the product's address, not text it states: no source for a number.
+  it('keeps the handle the store answered beside the title, serves it beside a shared title only, and takes no number from it', async () => {
+    fill(3);
+    Object.assign(s.products.get(10)!, { title: 'Gift Card', handle: 'gift-card-500' });
+    Object.assign(s.products.get(20)!, { title: 'Gift Card', handle: 'gift-card-250' });
+    Object.assign(s.products.get(30)!, { handle: 't3' });
+    const id = await previewed();
+    expect(ledger.getPreview(id).map((t) => [t.title, t.titleShared, t.handle])).toEqual([
+      ['Gift Card', true, 'gift-card-500'], ['Gift Card', true, 'gift-card-250'], ['T3', undefined, undefined],
+    ]);
+    const cells = engineDb.getDb().prepare('SELECT target_handle AS h, source_numbers AS n FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { h: string | null; n: string | null }[];
+    expect(cells.map((c) => c.h === null ? null : engineDb.dec(c.h))).toEqual(['gift-card-500', 'gift-card-250', 't3']);
+    expect(cells.every((c) => c.h === null || !c.h.includes('gift'))).toBe(true);
+    for (const c of cells) expect(c.n === null ? '' : engineDb.dec(c.n)).not.toMatch(/500|250/);
+  });
+
   it('keeps at most 255 code points and never cuts inside a character', () => {
     expect(BULK_TARGET_TITLE_MAX).toBe(255);
     const emojiLast = `${'a'.repeat(254)}😀`;
@@ -3546,9 +4272,9 @@ describe('a product target\'s title', () => {
     ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
     writerFor: (run) => bulkWriterFor(run, null, (r) => {
       const granted = ledger.shopifyApplyOf(r.id);
-      const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+      const stored = ledger.approvedRunContract(r.id);
       if (granted === null || stored === null) return null;
-      const c = client(withShopifyApply(stored, HOST, granted));
+      const c = client(withShopifyApply(stored, HOST, granted, r.id));
       return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
     }),
   });

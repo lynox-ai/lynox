@@ -190,6 +190,34 @@ describe('a halted undo continuing would not help', () => {
 		expect(opened).toEqual(['src1']);
 	});
 
+	// A WooCommerce field lynox cannot read as stored: a new undo halts at the same target, so the
+	// box that says to start it again is left out, for an undo and a write; the halt's sentence says
+	// that going on does not help and names the way.
+	it('shows no going-on box on a halt on a WooCommerce field lynox cannot read as stored, for an undo and a write', async () => {
+		const box = (): Element | null => target.querySelector('[data-testid="bulk-resume-none"]');
+		// Nothing else stands in the section either, so it draws no empty line under the sentence.
+		const ruled = (): boolean => target.querySelector('[data-testid="bulk-resume-section"]')!.classList.contains('border-t');
+		await render({ haltKey: 'shownFormOnly' });
+		expect(box()).toBeNull();
+		expect(ruled()).toBe(false);
+		expect(target.textContent).toContain(t('bulk.halt.shownFormOnly_undo').replace('{where}', t('bulk.invalid.where_woocommerce')));
+		expect(target.textContent).not.toContain(sentence('bulk.resume.none_undo'));
+		expect(buttonByText(t('bulk.resume.write_undo'))).toBeUndefined();
+		unmount(component!);
+		component = undefined;
+		await render({ kind: 'apply', sourceRunId: null, haltKey: 'shownFormOnly' });
+		expect(box()).toBeNull();
+		expect(ruled()).toBe(false);
+		expect(target.textContent).toContain(t('bulk.halt.shownFormOnly'));
+		expect(buttonByText(t('bulk.resume.write'))).toBeUndefined();
+		unmount(component!);
+		component = undefined;
+		// CONTROL: another halt no going on moves keeps its box, under its line.
+		await render({ haltKey: 'checksum' });
+		expect(box()).not.toBeNull();
+		expect(ruled()).toBe(true);
+	});
+
 	it('says the same without a link where the undo names no run', async () => {
 		await render({ haltKey: 'checksum', sourceRunId: null });
 		expect(none()).toBe(sentence('bulk.resume.none_undo'));

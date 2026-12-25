@@ -277,6 +277,8 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
   'core/managed-hook.ts': [
     { marker: 'Managed usage report error', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: 'the fetch of the control plane usage endpoint and the parse of its answer: a network errno, a timeout, or the parse error quoting what the control plane answered; the body sent is lynox counts' },
     { marker: 'Managed usage DROP', count: 1, forms: ['${reason}'], why: 'reason is one of four lynox literals; the rest are counts' },
+    { marker: 'Managed setup-pot report error', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: 'the POST to the control plane setup-pot route and the parse of its answer: a network errno, a timeout, or the parse error quoting what the control plane answered; the batch sent holds only run ids, model tiers and cent counts' },
+    { marker: 'Managed setup-pot report DROP', count: 1, forms: ['${reason}'], why: 'reason is one of five lynox literals (pot-report-expired, pot-queue-full, pot-binding-expired, pot-named-without-admission, shutdown-unflushed); the rest are counts' },
   ],
   'core/knowledge-store.ts': [
     { marker: 'could not drop the retired line', count: 1, forms: ['err.message', 'String(err)'], why: 'BlockOverLimitError names the block id and lengths; otherwise SQLite' },
@@ -372,6 +374,9 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
     { marker: 'of the Google connection is not recorded', count: 2, forms: ['${cause}', '${cause}'], why: 'cause is a GoogleRemovalCause literal; the error itself goes through processErrorText, or is the lynox text for a missing engine.db' },
     { marker: 'it gets a new epoch', count: 1, forms: ["${earlier.cause ?? 'cause unknown'}"], why: 'earlier.cause is a record cause read from engine.db, one of the literals its CHECK allows; the epoch id is a UUID' },
   ],
+  'core/bulk-ledger.ts': [
+    { marker: 'the target lock refuses it (cause:', count: 1, forms: ['${lock.cause}'], why: 'lock.cause is a ContainedTargetCause literal from runTargetLock; the rest is the run id, a UUID, and lynox text' },
+  ],
   'core/connection-erasure.ts': [
     { marker: 'it closes nothing', count: 1, forms: ['${cause}'], why: 'cause is a ConnectionRecordCause literal; the rest is a record id and lynox text' },
   ],
@@ -461,6 +466,7 @@ it('pins every raw form a printed name was declared with, not only its first', (
 /** Raw sinks per file as of this change. A rise fails (a new sink); a drop asks to lower it here. */
 const FROZEN: Record<string, number> = {
   'core/api-store.ts': 6,
+  'core/bulk-ledger.ts': 1,
   'core/config.ts': 1,
   'core/connection-erasure.ts': 1,
   'core/cp-trail.ts': 2,
@@ -473,7 +479,7 @@ const FROZEN: Record<string, number> = {
   'core/knowledge-layer.ts': 8,
   'core/knowledge-store.ts': 2,
   'core/llm-wire-rules.ts': 1,
-  'core/managed-hook.ts': 2,
+  'core/managed-hook.ts': 4,
   'core/memory-graph-store.ts': 1,
   'core/mistral-health-check.ts': 1,
   'core/onboarding-promotion.ts': 2,

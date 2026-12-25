@@ -7,10 +7,14 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
+import { DataStore } from './data-store.js';
 import { SecretVault } from './secret-vault.js';
 import { exportMaskValues, maskSecretsAndPatterns, shiftedBase64 } from './secret-store.js';
-import { EXPORT_TABLES, type ExportedStore } from './export-tables.js';
+import { DATASTORE_EXPORT, EXPORT_TABLES, type ExportedStore } from './export-tables.js';
 import { DATA_DIR_INVENTORY } from './data-dir-inventory.js';
+import { ArtifactStore } from './artifact-store.js';
+import { KeywordCardStore } from './keyword-cards.js';
+import { STORE_CONNECTION_EXPORT_NOTE } from './stamp-read-rule.js';
 import {
   acquireSlot, EXPORT_SLOT_FILE, EXPORT_SLOT_TTL_MS, readSlot, releaseSlotByJob, sweepSlot,
 } from './export-slot.js';
@@ -38,12 +42,21 @@ function filesUnder(root: string): Array<{ rel: string; bytes: Buffer }> {
   return out;
 }
 
-function runCommand(dataDir: string, vaultKey: string, extra: string[] = []): { status: number | null; stdout: string; stderr: string } {
-  const r = spawnSync(process.execPath, ['--import', 'tsx', SCRIPT, `--data-dir=${dataDir}`, ...extra], {
-    env: { PATH: process.env['PATH'] ?? '', HOME: dataDir, LYNOX_VAULT_KEY: vaultKey },
-    encoding: 'utf8',
-    timeout: 120_000,
-  });
+/** What the process gets besides its arguments: the shell socket variable, and a directory open as fd 3. */
+interface Shell { readonly socket?: string; readonly fd3?: number }
+
+const childOptions = (dataDir: string, vaultKey: string, shell: Shell) => ({
+  env: {
+    PATH: process.env['PATH'] ?? '', HOME: dataDir, LYNOX_VAULT_KEY: vaultKey,
+    ...(shell.socket === undefined ? {} : { LYNOX_SHELL_EXEC_SOCKET: shell.socket }),
+  },
+  stdio: ['pipe', 'pipe', 'pipe', ...(shell.fd3 === undefined ? [] : [shell.fd3])] as Array<'pipe' | number>,
+  encoding: 'utf8' as const,
+  timeout: 120_000,
+});
+
+function runCommand(dataDir: string, vaultKey: string, extra: string[] = [], shell: Shell = {}): { status: number | null; stdout: string; stderr: string } {
+  const r = spawnSync(process.execPath, ['--import', 'tsx', SCRIPT, `--data-dir=${dataDir}`, ...extra], childOptions(dataDir, vaultKey, shell));
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -345,6 +358,68 @@ describe('the export command without the vault key that opens the vault', () => 
   }, 120_000);
 });
 
+describe('the export command beside an engine with the shell sidecar', () => {
+  let dir: string;
+  const vaultKey = `vk-${randomBytes(16).toString('hex')}`;
+  const SOCKET = '/run/lynox-exec/exec.sock';
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-export-sidecar-'));
+    const engine = new EngineDb(join(dir, 'engine.db'), vaultKey);
+    engine.getDb().prepare('INSERT INTO threads (id, title) VALUES (?, ?)').run('t-1', 'a chat title');
+    engine.close();
+    mkdirSync(join(dir, 'workspace'));
+    writeFileSync(join(dir, 'workspace', 'left.md'), 'a file found by name');
+  });
+  afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
+  const withDirFd = <T>(run: (fd: number) => T): T => {
+    const fd = openSync(join(dir, 'workspace'), 'r');
+    try { return run(fd); } finally { closeSync(fd); }
+  };
+  const refuses = (shell: Shell): void => {
+    const r = runCommand(dir, vaultKey, [], shell);
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toContain('ShellIsolationError');
+    expect(r.stdout).toBe('');
+    expect(stagedExportDirs(dir)).toEqual([]);
+    expect(readSlot(dir)).toBeNull();
+  };
+
+  it('with the socket variable and no workspace handle: exports the stores, leaves the workspace out, and says so', () => {
+    const r = runCommand(dir, vaultKey, [], { socket: SOCKET });
+    expect(r.status, r.stderr).toBe(0);
+    const staged = JSON.parse(r.stdout.trim()) as { job: string; dir: string; path: string; may_be_incomplete: boolean };
+    const member = (name: string): string => spawnSync('tar', ['-xOf', staged.path, name], { encoding: 'utf8' }).stdout;
+    expect(member('stores/engine.db/threads.jsonl')).toContain('a chat title');
+    const manifest = JSON.parse(member(MANIFEST_NAME)) as ArchiveManifest;
+    expect(manifest.workspace).toMatchObject({ present: true, files: [], may_be_incomplete: true, omitted: { reason: 'sidecar', source: 'control-plane' } });
+    expect(staged.may_be_incomplete).toBe(true);
+    expect(spawnSync('tar', ['-tf', staged.path], { encoding: 'utf8' }).stdout).not.toMatch(/^workspace\//m);
+    expect(member(README_NAME)).toContain('workspace/: not in this archive');
+    expect(runCommand(dir, vaultKey, ['--finish', `--job=${staged.job}`, `--dir=${staged.dir}`], { socket: SOCKET }).status).toBe(0);
+  }, 120_000);
+
+  it('still refuses an empty socket variable, and a workspace handle without the socket', () => {
+    refuses({ socket: ' ' });
+    withDirFd((fd3) => refuses({ fd3 }));
+  }, 120_000);
+
+  it('with both the socket and a directory as the handle, takes the start check, which refuses here', () => {
+    withDirFd((fd3) => refuses({ socket: SOCKET, fd3 }));
+  }, 120_000);
+
+  it('changes nothing for another entry: the engine and a direct write of the workspace refuse in the same environment', () => {
+    const at = (name: string): string => JSON.stringify(join(import.meta.dirname, name));
+    const run = (code: string): { status: number | null; stdout: string; stderr: string } =>
+      spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+        const refused = async (f) => { try { await f(); return 'went on'; } catch (e) { return e.name; } };
+        ${code}`], childOptions(dir, vaultKey, { socket: SOCKET }));
+    const engine = run(`const { Engine } = await import(${at('engine.ts')}); console.log(await refused(() => new Engine({})));`);
+    expect(engine.stdout.trim(), engine.stderr).toBe('ShellIsolationError');
+    const archive = run(`const { appendWorkspace } = await import(${at('workspace-export.ts')}); console.log(await refused(() => appendWorkspace(null, ${JSON.stringify(dir)}, '')));`);
+    expect(archive.stdout.trim(), archive.stderr).toBe('ShellIsolationError');
+  }, 120_000);
+});
+
 describe('the export slot', () => {
   let dir: string;
   afterEach(() => { if (dir !== undefined) rmSync(dir, { recursive: true, force: true }); });
@@ -510,6 +585,156 @@ describe('prepareArchive', () => {
     expect(prepared.manifest.may_be_incomplete).toBe(true);
     const list = spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout;
     expect(list).not.toContain('ds_orphan');
+  });
+
+  it('names the datastore\'s own stamp bookkeeping as not carried, so a real datastore exports complete', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-stamps-'));
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    ds.createCollection({ name: 'leads', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+    ds.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
+    expect(store.undecided).toEqual([]);
+    expect(store.not_included.map(n => n.table)).toEqual(['collection_stamps', 'stamp_scrub_owed']);
+    expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads']);
+    const listing = spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout;
+    expect(listing).not.toContain('collection_stamps');
+    expect(listing).not.toContain('stamp_scrub_owed');
+  });
+
+  it('carries a stamped table and names it under store_connection_data, with what that means for the copy', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-stamped-one-'));
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    ds.createCollection({ name: 'shop_report', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'shop_report', records: [{ email: 'shop@example.invalid' }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
+    const raw = (ds as unknown as { db: Database.Database }).db;
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }]));
+    ds.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
+    expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_shop_report']);
+    expect(store.not_included.map(n => n.table)).toEqual(['collection_stamps', 'stamp_scrub_owed']);
+    expect(store.from_store_connections).toEqual(['ds_shop_report']);
+    expect(prepared.manifest.store_connection_data).toEqual({ note: STORE_CONNECTION_EXPORT_NOTE, tables: ['datastore.db/ds_shop_report'], directories: [] });
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/datastore.db/ds_shop_report.jsonl'], { encoding: 'utf8' }).stdout).toContain('shop@example.invalid');
+    expect(spawnSync('tar', ['-xOf', prepared.path, README_NAME], { encoding: 'utf8' }).stdout).toContain(STORE_CONNECTION_EXPORT_NOTE);
+  });
+
+  it('names no store connection data when there is none', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-clean-'));
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    ds.createCollection({ name: 'leads', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+    ds.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    expect(prepared.manifest.store_connection_data).toBeNull();
+    expect(prepared.manifest.stores.find(s => s.store === 'datastore.db')!.from_store_connections).toBeUndefined();
+  });
+
+  it('carries the keyword cards with their stamp and names them under store_connection_data, and an empty card table not', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-cards-'));
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    const empty = acquireSlot(dir, 'export', 'http');
+    if (!empty.ok) throw new Error('fixture');
+    const before = await prepareArchive(dir, opts(empty.slot));
+    expect(before.manifest.stores.find(s => s.store === 'engine.db')!.tables.map(t => t.table)).toContain('keyword_cards');
+    expect(before.manifest.stores.find(s => s.store === 'engine.db')!.from_store_connections).toBeUndefined();
+    expect(before.manifest.store_connection_data).toBeNull();
+    removeArchive(before.dir);
+    empty.slot.release();
+
+    const cards = new KeywordCardStore(engine.getDb());
+    const stamp = [{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }];
+    const card = cards.propose('shop-chat', stamp, { accepted: [{ input: 'Lampe', catalogForm: 'zzlampe rot' }], notInCatalog: [], truncated: null, nothingPublic: false });
+    if (!card.ok) throw new Error('fixture');
+    engine.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const store = prepared.manifest.stores.find(s => s.store === 'engine.db')!;
+    expect(store.from_store_connections).toEqual(['keyword_cards']);
+    expect(prepared.manifest.store_connection_data).toEqual({ note: STORE_CONNECTION_EXPORT_NOTE, tables: ['engine.db/keyword_cards'], directories: [] });
+    const rows = spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/keyword_cards.jsonl'], { encoding: 'utf8' }).stdout.trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!['id']).toBe(card.card.id);
+    expect(JSON.parse(String(rows[0]!['stamp_json']))).toEqual(stamp);
+    expect(String(rows[0]!['accepted_json'])).toContain('zzlampe rot');
+  });
+
+  it('carries every table with a stamp row, readable or not and also without its registry row, and leaves out a damaged CRM table with its registry row', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-stamped-'));
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    for (const name of ['leads', 'shop_report', 'odd_report', 'people']) {
+      ds.createCollection({ name, scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+      ds.insertRecords({ collection: name, records: [{ email: `${name}@example.invalid` }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
+    }
+    const raw = (ds as unknown as { db: Database.Database }).db;
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }]));
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('odd_report', '{not json');
+    // One of lynox's own CRM table names with a stamp row: classified `corrupt`, as the store does.
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('people', '{not json');
+    // A damaged datastore: odd_report has lost its registry row but kept its stamp row (the cascade
+    // that normally takes the stamp row with it is off). It is carried, never undecided.
+    raw.pragma('foreign_keys = OFF');
+    raw.prepare('DELETE FROM ds_collections WHERE name = ?').run('odd_report');
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM collection_stamps WHERE collection = ?').get('odd_report')).toEqual({ n: 1 });
+    ds.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
+    expect(store.undecided).toEqual([]);
+    expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads', 'ds_odd_report', 'ds_shop_report']);
+    expect(store.not_included.filter(n => n.table !== 'collection_stamps' && n.table !== 'stamp_scrub_owed')).toEqual([{ table: 'ds_people', why: DATASTORE_EXPORT.corrupt }]);
+    expect([...(store.from_store_connections ?? [])].sort()).toEqual(['ds_odd_report', 'ds_shop_report']);
+    const registry = spawnSync('tar', ['-xOf', prepared.path, 'stores/datastore.db/ds_collections.jsonl'], { encoding: 'utf8' }).stdout;
+    expect(registry).toMatch(/leads/);
+    expect(registry).toMatch(/shop_report/);
+    expect(registry).not.toMatch(/people/);
+    expect(store.tables.find(t => t.table === 'ds_collections')!.rows).toBe(2);
+  });
+
+  it('carries stamped reports while their connection is there, and neither them nor stamped tables once it is erased', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-stamped-gone-'));
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    ds.createCollection({ name: 'shop_report', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+    const raw = (ds as unknown as { db: Database.Database }).db;
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }]));
+    // A stamped report as the stamped root holds it: its file and its index entry with the stamp.
+    const contained = join(dir, 'artifacts-contained');
+    mkdirSync(contained, { recursive: true });
+    writeFileSync(join(contained, 'abcdef12.html'), '# Sales by product');
+    // A revised report leaves a versions/ directory, which its erasure empties but keeps.
+    mkdirSync(join(contained, 'versions'), { recursive: true });
+    writeFileSync(join(contained, 'versions', 'abcdef12.v1.html'), '# Sales');
+    writeFileSync(join(contained, 'index.json'), JSON.stringify([{ id: 'abcdef12', title: 'Shop report', type: 'markdown', version: 2, createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z', threadId: '', stamp: [{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }] }]));
+    const before = acquireSlot(dir, 'export', 'http');
+    if (!before.ok) throw new Error('fixture');
+    const first = await prepareArchive(dir, opts(before.slot));
+    before.slot.release();
+    expect(first.manifest.store_connection_data).toEqual({ note: STORE_CONNECTION_EXPORT_NOTE, tables: ['datastore.db/ds_shop_report'], directories: ['artifacts-contained'] });
+    const listing = spawnSync('tar', ['-tf', first.path], { encoding: 'utf8' }).stdout;
+    expect(listing).toContain('artifacts-contained/abcdef12.html');
+    expect(listing).toContain('stores/datastore.db/ds_shop_report.jsonl');
+    removeArchive(first.dir);
+
+    // The connection is erased: its table and its report go, and the next archive has neither.
+    expect(ds.dropStampedFor({ kind: 'api', connectionId: 'c1' })).toBe(1);
+    ds.close();
+    const reports = new ArtifactStore(join(dir, 'artifacts'));
+    expect(reports.eraseStampedFor({ kind: 'api', connectionId: 'c1' }, () => {})).toBe(1);
+    const after = acquireSlot(dir, 'export', 'http');
+    if (!after.ok) throw new Error('fixture');
+    const second = await prepareArchive(dir, opts(after.slot));
+    expect(second.manifest.store_connection_data).toBeNull();
+    const listed = spawnSync('tar', ['-tf', second.path], { encoding: 'utf8' }).stdout;
+    expect(listed).not.toContain('abcdef12');
+    expect(listed).not.toContain('ds_shop_report');
   });
 
   it('the HTTP boot sweep removes a staged archive unless the export command holds the slot', () => {

@@ -13,10 +13,12 @@
 // alone and has no way to add a target. This set belongs to the conversation, as
 // `SearchResultAddresses` does: every agent the session builds for it, and every sub-agent and
 // workflow step it starts, share one holder. A reloaded thread starts with no created file, which
-// asks more, not less; the reads it notes again come from its loaded history (`Agent.loadMessages`).
+// asks more, not less.
 //
 // The same holder keeps the files a call read (`noteRead`), which work the other way: a write to
-// one of them is asked about.
+// one of them is asked about. Those are kept in the conversation's thread too (`ReadFilesRecord`),
+// since a reload otherwise finds only the reads its loaded history still holds, and a compaction
+// summarizes those away.
 
 /** The shape of a Google file ID; anything else is never noted. */
 const FILE_ID = /^[A-Za-z0-9_-]{10,}$/;
@@ -30,8 +32,36 @@ export function isFileId(v: unknown): v is string {
   return typeof v === 'string' && FILE_ID.test(v);
 }
 
+/**
+ * Where a conversation's thread keeps the files it read (`ThreadStore`, `thread_read_files`). A file
+ * noted is written together with the thread's next message, or that message is not stored.
+ */
+export interface ReadFilesRecord {
+  /** Arm the record with a file: the thread's next message is written with it. */
+  arm(id: string): void;
+  /** Every file the record holds or is armed with. May throw: then nothing is known. */
+  read(): ReadonlySet<string>;
+}
+
+/**
+ * The record of the thread `threadId()` names in the store `store()` gives, both read on each use
+ * (the store may come later than the conversation). No store: the reads are kept in memory only.
+ */
+export function threadReadFilesRecord(
+  store: () => { armReadFile(threadId: string, fileId: string): void; readFiles(threadId: string): ReadonlySet<string> } | null | undefined,
+  threadId: () => string,
+): ReadFilesRecord {
+  return {
+    arm: (id) => store()?.armReadFile(threadId(), id),
+    read: () => store()?.readFiles(threadId()) ?? new Set<string>(),
+  };
+}
+
 export class CreatedDocuments {
   private readonly _ids = new Set<string>();
+
+  /** `record`: the conversation's thread, which keeps the files read beyond this object's life. */
+  constructor(private readonly _record?: ReadFilesRecord) {}
 
   /** Notes the ID a create call's answer gave. A value in another shape is left out. */
   note(id: unknown): void {
@@ -52,7 +82,8 @@ export class CreatedDocuments {
   // gave where it gave one. Once foreign content is in the conversation, a write to such a file is
   // asked about even when the owner typed its ID: what it says may have chosen itself as the place
   // the write goes, and whoever can open it reads what lands there. Nothing a call does removes an
-  // ID; a reloaded thread notes again the reads its history still holds (`Agent.loadMessages`).
+  // ID. A reloaded thread finds them in its record (`ReadFilesRecord`), without the title the live
+  // read had, and notes again the reads its history still holds (`Agent.loadMessages`).
   private readonly _read = new Map<string, string | undefined>();
 
   /**
@@ -65,11 +96,21 @@ export class CreatedDocuments {
     // Cut by code point, so a character outside the basic plane is never split in two.
     const named = typeof title === 'string' && title.trim() !== '' ? Array.from(title.trim()).slice(0, READ_TITLE_MAX).join('') : undefined;
     this._read.set(id, named ?? this._read.get(id));
+    this._record?.arm(id);
   }
 
-  /** Whether a call in this conversation read the file with exactly this ID. */
+  /**
+   * Whether a call in this conversation read the file with exactly this ID, by this object or by
+   * the thread's record. A record that cannot be read counts as having read every file.
+   */
   wasRead(id: string): boolean {
-    return this._read.has(id);
+    if (this._read.has(id)) return true;
+    if (this._record === undefined) return false;
+    try {
+      return this._record.read().has(id);
+    } catch {
+      return true;
+    }
   }
 
   /** The title the read of this file gave, if one did. */

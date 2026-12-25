@@ -74,11 +74,11 @@ describe('the chats that wrote a plan or a workflow', () => {
       const path = join(dir, 'old.db');
       new EngineDb(path, '').close();
       const raw = new Database(path);
-      raw.exec('ALTER TABLE triggers DROP COLUMN confirmed_hosts; ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; DROP TABLE content_chats; DELETE FROM schema_version WHERE version >= 87;');
+      raw.exec('ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json; DROP INDEX IF EXISTS idx_bulk_runs_planning_thread; ALTER TABLE bulk_runs DROP COLUMN planning_thread_id; DROP INDEX IF EXISTS idx_bulk_runs_created_by; DROP TABLE IF EXISTS planner_origin; ALTER TABLE bulk_runs DROP COLUMN target_collection_id; ALTER TABLE bulk_runs DROP COLUMN judge_model; ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; ALTER TABLE bulk_targets DROP COLUMN target_handle; ALTER TABLE triggers DROP COLUMN confirmed_hosts; ALTER TABLE triggers DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; DROP TABLE content_chats; DELETE FROM schema_version WHERE version >= 87;');
       raw.close();
       const e = new EngineDb(path, '');
       try {
-        expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(96);
+        expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(110);
         expect(e.getDb().prepare('SELECT * FROM content_chats').all()).toEqual([]);
       } finally {
         e.close();
@@ -232,7 +232,7 @@ describe('the chats that wrote a plan or a workflow', () => {
       expect(history.workflowTakenIn(await plan(agent({ current: 'c-clean' })))).toBe('none');
     });
 
-    it('every other caller that saves a workflow passes the chat it runs in', () => {
+    it('every other caller that saves a workflow passes the chats it writes from (`sourceChatsOf`)', () => {
       // Every call in the engine's sources, its arguments nested at most one call deep. A call
       // this cannot read (deeper nesting) fails the count below rather than slipping past.
       const CALL = /\.insertPlannedPipeline\((?:[^()]|\([^()]*\))*\)/g;
@@ -265,7 +265,9 @@ describe('the chats that wrote a plan or a workflow', () => {
         if (EXEMPT[file] !== undefined) continue;
         // Either inline, or a `takenIn` the same file takes from `instructionTakenIn` of that agent
         // (update_workflow_steps reads it before the call marks the chat, see there).
-        const m = /, chatThreadOf\(([A-Za-z_$][\w$]*)\), (?:instructionTakenIn\(\1(?:, [A-Za-z_$][\w$]*)?\)|(takenIn))\)$/.exec(call);
+        // A copy adds the chats that hide its source (save_workflow's `sourceHides`) to that chat's.
+        // And the chat it is made in (`madeFromChatOf` of the same agent), which marks a new row.
+        const m = /, (?:\[\.\.\.)?sourceChatsOf\(([A-Za-z_$][\w$]*)\)(?:, \.\.\.[A-Za-z_$][\w$]*\])?, (?:instructionTakenIn\(\1(?:, [A-Za-z_$][\w$]*)?\)|(takenIn)), madeFromChatOf\(\1\)\)$/.exec(call);
         expect(m, `${file}: ${call}`).not.toBeNull();
         if (m?.[2] !== undefined) takenInCalls.set(file, { agent: m[1] ?? '', calls: (takenInCalls.get(file)?.calls ?? 0) + 1 });
       }

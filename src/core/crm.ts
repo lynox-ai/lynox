@@ -18,6 +18,15 @@ import { SubjectStore, ambiguityError } from './subject-store.js';
 import { reducedErrorText } from './error-egress.js';
 import { RelationshipStore } from './relationship-store.js';
 import { CRM_CONTACTS, CRM_DEALS, CRM_INTERACTIONS, createParamsOf } from './crm-schema.js';
+import type { StampAccess } from './containment.js';
+
+/**
+ * How the CRM writes its tables, for the DataStore's rule on stamped tables: as a writer without
+ * a chat, which writes clean tables only. The CRM's tables are never stamped: a chat contained
+ * for a store connection creates no table under a CRM name and writes no clean one, and it does
+ * not reach the CRM's tools (they are not among the tools such a chat may call).
+ */
+const CRM_WRITER: StampAccess = { kind: 'headless' };
 
 // ── Types ──
 
@@ -161,10 +170,10 @@ export class CRM {
   ensureSchema(): void {
     if (this._initialized) return;
 
-    const existing = new Set(this.ds.listCollections().map(c => c.name));
+    const existing = new Set(this.ds.listCollections(CRM_WRITER).map(c => c.name));
 
     if (!existing.has('contacts')) {
-      this.ds.createCollection(createParamsOf(CRM_CONTACTS));
+      this.ds.createCollection(createParamsOf(CRM_CONTACTS), CRM_WRITER);
     } else {
       // A `contacts` collection already exists. An empty one in any other
       // shape than `CRM_CONTACTS` (an older unique key, older columns) is
@@ -178,7 +187,7 @@ export class CRM {
       // is a real DataStore migration, the escalation path) — but a silent
       // degradation of the email-identity contract is worse than a visible
       // one, so surface the mismatch in the boot log.
-      const info = this.ds.getCollectionInfo('contacts');
+      const info = this.ds.getCollectionInfo('contacts', CRM_WRITER);
       if (info && info.recordCount > 0 && (info.uniqueKey?.join(',') ?? '') !== 'email') {
         process.stderr.write(
           `[lynox] CRM: existing non-empty "contacts" collection has unique key ` +
@@ -189,11 +198,11 @@ export class CRM {
     }
 
     if (!existing.has('deals')) {
-      this.ds.createCollection(createParamsOf(CRM_DEALS));
+      this.ds.createCollection(createParamsOf(CRM_DEALS), CRM_WRITER);
     }
 
     if (!existing.has('interactions')) {
-      this.ds.createCollection(createParamsOf(CRM_INTERACTIONS));
+      this.ds.createCollection(createParamsOf(CRM_INTERACTIONS), CRM_WRITER);
     }
 
     this._initialized = true;
@@ -210,7 +219,7 @@ export class CRM {
     else if (query.email) filter['email'] = query.email;
     else return null;
 
-    const result = this.ds.queryRecords({ collection: 'contacts', filter, limit: 1 });
+    const result = this.ds.queryRecords({ reader: CRM_WRITER, collection: 'contacts', filter, limit: 1 });
     return (result.rows[0] as unknown as ContactRecord | undefined) ?? null;
   }
 
@@ -233,7 +242,7 @@ export class CRM {
     const found: RowSource[] = [];
     for (const spelling of spellings) {
       if (spelling.length === 0) continue;
-      const source = this.ds.sourceOfRow('contacts', 'email', spelling);
+      const source = this.ds.sourceOfRow('contacts', 'email', spelling, CRM_WRITER);
       if (source !== null) found.push(source);
     }
     if (found.length === 0) return null;
@@ -261,7 +270,7 @@ export class CRM {
       typeof data.email === 'string' && data.email.trim().length > 0
         ? { ...data, email: data.email.trim().toLowerCase() }
         : data;
-    const written = this.ds.insertRecords({ collection: 'contacts', records: [normalized as unknown as Record<string, unknown>], stamp });
+    const written = this.ds.insertRecords({ collection: 'contacts', records: [normalized as unknown as Record<string, unknown>], stamp }, CRM_WRITER);
 
     // Foundation Rework v2 (S1c): additively mirror the contact into the
     // engine.db subject-graph behind the flag. Fully isolated — the ds_contacts
@@ -337,7 +346,7 @@ export class CRM {
     let offset = 0;
     let mirrored = 0;
     for (;;) {
-      const { rows } = this.ds.queryRecords({ collection: 'contacts', limit: pageSize, offset });
+      const { rows } = this.ds.queryRecords({ reader: CRM_WRITER, collection: 'contacts', limit: pageSize, offset });
       if (rows.length === 0) break;
       for (const row of rows) {
         try {
@@ -366,7 +375,7 @@ export class CRM {
     return this.ds.deleteRecords({
       collection: 'contacts',
       filter: { source: 'knowledge_graph' },
-    });
+    }, CRM_WRITER);
   }
 
   /**
@@ -399,9 +408,9 @@ export class CRM {
   deleteContact(id: number): boolean {
     this.ensureSchema();
     // Read the name BEFORE the row goes: interactions and deals are keyed by name, not by id.
-    const result = this.ds.queryRecords({ collection: 'contacts', filter: { _id: id }, limit: 1 });
+    const result = this.ds.queryRecords({ reader: CRM_WRITER, collection: 'contacts', filter: { _id: id }, limit: 1 });
     const contact = (result.rows[0] as unknown as ContactRecord | undefined) ?? null;
-    if (this.ds.deleteRecords({ collection: 'contacts', filter: { _id: id } }) === 0) return false;
+    if (this.ds.deleteRecords({ collection: 'contacts', filter: { _id: id } }, CRM_WRITER) === 0) return false;
     if (contact?.name) {
       // Cascade ONLY when no other contact answers to this name.
       //
@@ -415,14 +424,14 @@ export class CRM {
       // genuinely unique name still cascades exactly as before. When the name IS shared, the
       // history stays — attached to a name that still has an owner. Leaving a row behind is
       // recoverable; deleting a third party's data is not, so the tie goes to keeping it.
-      const namesakes = this.ds.queryRecords({
+      const namesakes = this.ds.queryRecords({ reader: CRM_WRITER,
         collection: 'contacts',
         filter: { name: contact.name },
         limit: 1,
       });
       if (namesakes.rows.length === 0) {
-        this.ds.deleteRecords({ collection: 'interactions', filter: { contact_name: contact.name } });
-        this.ds.deleteRecords({ collection: 'deals', filter: { contact_name: contact.name } });
+        this.ds.deleteRecords({ collection: 'interactions', filter: { contact_name: contact.name } }, CRM_WRITER);
+        this.ds.deleteRecords({ collection: 'deals', filter: { contact_name: contact.name } }, CRM_WRITER);
       }
     }
     return true;
@@ -431,7 +440,7 @@ export class CRM {
   /** List contacts with optional filter. */
   listContacts(filter?: Record<string, unknown>, limit = 50): ContactRecord[] {
     this.ensureSchema();
-    const result = this.ds.queryRecords({
+    const result = this.ds.queryRecords({ reader: CRM_WRITER,
       collection: 'contacts',
       filter,
       sort: [{ field: '_updated_at', order: 'desc' }],
@@ -453,7 +462,7 @@ export class CRM {
         date: data.date ?? new Date().toISOString(),
       }],
       stamp,
-    });
+    }, CRM_WRITER);
   }
 
   /**
@@ -461,15 +470,15 @@ export class CRM {
    * Existence only, nothing of it read, and the schema is not created for the question.
    */
   hasName(name: string): boolean {
-    return this.ds.holdsValue('contacts', 'name', name)
-      || this.ds.holdsValue('deals', 'contact_name', name)
-      || this.ds.holdsValue('interactions', 'contact_name', name);
+    return this.ds.holdsValue('contacts', 'name', name, CRM_WRITER)
+      || this.ds.holdsValue('deals', 'contact_name', name, CRM_WRITER)
+      || this.ds.holdsValue('interactions', 'contact_name', name, CRM_WRITER);
   }
 
   /** Get recent interactions for a contact. */
   getInteractions(contactName: string, limit = 20): Array<Record<string, unknown>> {
     this.ensureSchema();
-    const result = this.ds.queryRecords({
+    const result = this.ds.queryRecords({ reader: CRM_WRITER,
       collection: 'interactions',
       filter: { contact_name: contactName },
       sort: [{ field: 'date', order: 'desc' }],
@@ -491,13 +500,13 @@ export class CRM {
         stage: data.stage ?? 'lead',
       }],
       stamp,
-    });
+    }, CRM_WRITER);
   }
 
   /** Get all open deals (not won/lost). */
   getOpenDeals(limit = 50): Array<Record<string, unknown>> {
     this.ensureSchema();
-    const result = this.ds.queryRecords({
+    const result = this.ds.queryRecords({ reader: CRM_WRITER,
       collection: 'deals',
       filter: { stage: { $nin: ['won', 'lost'] } },
       sort: [{ field: 'due_date', order: 'asc' }],
@@ -509,7 +518,7 @@ export class CRM {
   /** Get deals linked to a specific contact. */
   getDealsForContact(contactName: string, limit = 50): Array<Record<string, unknown>> {
     this.ensureSchema();
-    const result = this.ds.queryRecords({
+    const result = this.ds.queryRecords({ reader: CRM_WRITER,
       collection: 'deals',
       filter: { contact_name: contactName },
       sort: [{ field: '_updated_at', order: 'desc' }],
@@ -521,7 +530,7 @@ export class CRM {
   /** Get all deals (optionally filtered by stage). */
   getAllDeals(filter?: Record<string, unknown>, limit = 50): Array<Record<string, unknown>> {
     this.ensureSchema();
-    const result = this.ds.queryRecords({
+    const result = this.ds.queryRecords({ reader: CRM_WRITER,
       collection: 'deals',
       filter: filter && Object.keys(filter).length > 0 ? filter : undefined,
       sort: [{ field: '_updated_at', order: 'desc' }],
@@ -540,13 +549,13 @@ export class CRM {
    */
   listForExport(collection: 'contacts' | 'deals', opts: { afterId?: number | undefined; limit: number }): Array<Record<string, unknown>> {
     this.ensureSchema();
-    return this.ds.listRecordsForExport({ collection, afterId: opts.afterId, limit: opts.limit });
+    return this.ds.listRecordsForExport({ collection, afterId: opts.afterId, limit: opts.limit, reader: CRM_WRITER });
   }
 
   /** Get pipeline summary (deal count + total value per stage). */
   getPipelineSummary(): Array<Record<string, unknown>> {
     this.ensureSchema();
-    const result = this.ds.queryRecords({
+    const result = this.ds.queryRecords({ reader: CRM_WRITER,
       collection: 'deals',
       filter: { stage: { $nin: ['won', 'lost'] } },
       aggregate: {
@@ -565,7 +574,7 @@ export class CRM {
   /** Get contact count by type. */
   getContactStats(): Array<Record<string, unknown>> {
     this.ensureSchema();
-    const result = this.ds.queryRecords({
+    const result = this.ds.queryRecords({ reader: CRM_WRITER,
       collection: 'contacts',
       aggregate: {
         groupBy: ['type'],

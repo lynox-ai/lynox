@@ -5,7 +5,7 @@ import type { TriggerRecord, TriggerSource, TriggerEffect, TriggerStatus, BulkTr
 import type { DeliveryCase, DeliveryDetail, DeliverySummary } from './notification-router.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { PLAN_PAUSE_SQL_FN, planPauseOn } from './plan-pause.js';
-import { dropContentChats, readContentChats, recordContentChat } from './content-chats.js';
+import { dropContentChats, markCreatedFromChat, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { recipientConfirmDigest, recipientsConfirmable, type RecipientConfirmOutcome } from './recipient-confirm.js';
 
 /**
@@ -23,6 +23,13 @@ const WAITING: TriggerStatus = 'waiting';
  * constant for the same reason as {@link WAITING}.
  */
 const STOPPED: TriggerStatus = 'stopped';
+
+/**
+ * What a run's end records in place of its own result, cause and member lines when a store
+ * connection's erasure overlapped the run ({@link TriggerStore.erasureOverlaps}): what the run
+ * read may have come from that store, and the erasure clears the run's fields only once (U-770).
+ */
+export const STORE_ERASED_RESULT = 'Not kept: a store connection was removed while this run was going on. Its result could contain data from that store, so it was deleted along with that data.';
 
 /**
  * TriggerStore — the write/read layer over the engine.db `triggers` table
@@ -128,7 +135,8 @@ export interface StoredTrigger {
  * `source`/`effect` are the clean typed axes carried through 1:1; `condition_json`
  * carries `schedule_cron` + the raw `watch_config`. `assignee` is dropped (constant
  * 'lynox' for fired rows). engine.db columns with no record source
- * (`source_connection_id`, `subject_id`, `last_run_id`) are left for S4.
+ * (`source_connection_id`, `subject_id`) are left for S4; `last_run_id` is written by a run's end
+ * ({@link TriggerStore.updateRunResult}), not by the mirror.
  * `targetWorkflowId` is the raw candidate; the FK-guard lives in {@link TriggerStore.upsert}.
  */
 export function triggerRecordToRow(rec: TriggerRecord): TriggerRow {
@@ -212,6 +220,7 @@ interface TriggerFullDbRow {
   last_run_status: string | null;
   last_run_cause: string | null;
   last_run_member_notes: string | null;
+  last_run_id: string | null;
   notification_channel: string | null;
   max_retries: number | null;
   retry_count: number;
@@ -276,7 +285,7 @@ const TRIGGER_READ_COLS =
    last_escalation_outcome, last_escalation_case, last_escalation_thread_id, last_escalation_chat_kind,
    paused_at, paused_due_at, paused_for,
    covered_created_by, covered_created_id, covered_created_at, covered_edited_by, covered_edited_id, covered_edited_at,
-   last_run_member_notes, text_by, text_by_mandate_id`;
+   last_run_member_notes, text_by, text_by_mandate_id, last_run_id`;
 
 /**
  * Pure INVERSE of {@link triggerRecordToRow}: map an engine.db `triggers` row onto
@@ -349,6 +358,7 @@ export function triggerDbRowToRecord(row: TriggerFullDbRow): TriggerRecord {
     last_run_status: row.last_run_status ?? undefined,
     last_run_cause: row.last_run_cause ?? undefined,
     ...memberNotesOf(row.last_run_member_notes),
+    last_run_id: row.last_run_id ?? undefined,
     waiting_until: row.waiting_until ?? undefined,
     source: row.source as TriggerSource,
     effect: row.effect as TriggerEffect,
@@ -545,8 +555,8 @@ export class TriggerStore {
    * NOT `INSERT OR REPLACE` — so a re-projection (a) preserves `created_at` and
    * (b) does not delete+reinsert the row (which would trip the
    * `tasks.due_trigger_id` ON DELETE SET NULL on any child task). Columns the
-   * mirror does not own (`source_connection_id`/`subject_id`/`last_run_id`, filled
-   * by S4/later) are left untouched on conflict rather than clobbered.
+   * mirror does not own (`source_connection_id`/`subject_id`, filled by S4/later; `last_run_id`,
+   * written by a run's end) are left untouched on conflict rather than clobbered.
    *
    * FK-guards `target_workflow_id`: engine.db enforces `foreign_keys = ON`, so a
    * candidate pointing at a not-yet-mirrored workflow (a pre-flag orphan) is
@@ -685,6 +695,23 @@ export class TriggerStore {
     })();
   }
 
+  /**
+   * {@link remove}, but only while nobody holds the trigger's run lease (`now` as in
+   * {@link claimLease}), in one immediate transaction with the read, so no run claims it in
+   * between. `held`: a run holds it and the trigger stays; `absent`: there is none.
+   */
+  removeIdle(id: string, now: string): 'removed' | 'held' | 'absent' {
+    if (id === '') return 'absent';
+    return this.db.transaction((): 'removed' | 'held' | 'absent' => {
+      const row = this.db.prepare('SELECT lease_until FROM triggers WHERE id = ?').get(id) as { lease_until: string | null } | undefined;
+      if (!row) return 'absent';
+      if (row.lease_until !== null && row.lease_until > now) return 'held';
+      dropContentChats(this.db, 'trigger', id);
+      this.db.prepare('DELETE FROM triggers WHERE id = ?').run(id);
+      return 'removed';
+    }).immediate();
+  }
+
   /** The chats that wrote into the trigger with exactly this id (`content-chats.ts`). Throws what the read throws. */
   contentChats(id: string): string[] {
     return readContentChats(this.db, 'trigger', id);
@@ -732,7 +759,10 @@ export class TriggerStore {
     confirmedBy?: string | undefined;
     /** The chat the trigger is created from (`content-chats.ts`), recorded in the same
      *  transaction; absent for a create no chat makes. */
-    contentChat?: string | undefined;
+    contentChat?: WritingChats;
+    /** Whether a chat makes the trigger (`madeFromChatOf`): marks it as made from a chat
+     *  (`created_from_chat`). Absent for the owner's page and the engine. */
+    madeFromChat?: boolean | undefined;
     /** Who wrote `title` and `description`: `lynox` or the entering person's principal tag.
      *  Absent when nothing wrote them (a workflow plan named by its workflow). */
     textBy?: string | undefined;
@@ -740,8 +770,10 @@ export class TriggerStore {
     textMandateId?: string | undefined;
   }): void {
     this.db.transaction(() => {
+      const existed = this.db.prepare('SELECT 1 FROM triggers WHERE id = ?').get(params.id) !== undefined;
       this._insertRow(params);
       recordContentChat(this.db, 'trigger', params.id, params.contentChat);
+      markCreatedFromChat(this.db, 'trigger', params.id, existed, params.madeFromChat);
     })();
   }
 
@@ -781,6 +813,13 @@ export class TriggerStore {
       textBy: params.textBy ?? null,
       textMandateId: params.textMandateId ?? null,
     });
+  }
+
+  /** Whether a chat made the trigger with exactly this id (`created_from_chat`, engine.db v100);
+   *  undefined when there is no such row. */
+  madeFromChat(id: string): boolean | undefined {
+    const row = this.db.prepare('SELECT created_from_chat AS c FROM triggers WHERE id = ?').get(id) as { c: number | null } | undefined;
+    return row === undefined ? undefined : row.c === 1;
   }
 
   /**
@@ -1045,7 +1084,7 @@ export class TriggerStore {
     editedUntrusted?: string | null | undefined;
     /** The chat the edit comes from (`content-chats.ts`). Recorded only with a title/description
      *  edit that changed the row, in the same transaction; absent for an edit no chat makes. */
-    contentChat?: string | undefined;
+    contentChat?: WritingChats;
     /** Who wrote the new title or description: `lynox` or the entering person's principal tag.
      *  Read only with a title/description edit, which always writes it. */
     textBy?: string | undefined;
@@ -1075,8 +1114,9 @@ export class TriggerStore {
       sets.push('confirmed_at = NULL', 'confirmed_by = NULL', 'confirmed_hosts = NULL', `consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}`);
       // An instruction rewritten in a turn that had read outside content carries that mark, as
       // one created there does (task_create). Add-only: a clean edit leaves a mark standing, or
-      // creating clean and editing later would shed it.
-      sets.push('created_untrusted = COALESCE(?, created_untrusted)');
+      // creating clean and editing later would shed it. The clean cause written out counts as a
+      // clean edit, never as a value that replaces a mark.
+      sets.push("created_untrusted = COALESCE(NULLIF(?, 'none'), created_untrusted)");
       values.push(params.editedUntrusted ?? null);
       // The new text has a new writer. One a caller does not name is unknown, and the writer of
       // the text it replaced would be a wrong answer, so it is cleared rather than kept. A write of
@@ -1158,12 +1198,16 @@ export class TriggerStore {
     lastRunCause: string | null;
     /** The run's member-connection lines; none clears the last run's. */
     lastRunMemberNotes?: readonly string[] | undefined;
+    /** `last_run_id`, ONE meaning: the `pipeline_runs` id of a `run_workflow` trigger's run, the id
+     *  `diagnose_workflow_run` reads. Never a `runs` id: a `run_agent` or watch run, and a run
+     *  refused before it started, record none, which clears the last one. */
+    lastRunId?: string | undefined;
     nextRunAt?: string | null | undefined;
     retryCount?: number | undefined;
   }): void {
     const notes = update.lastRunMemberNotes ?? [];
-    const sets: string[] = ['last_run_at = ?', 'last_run_result = ?', 'last_run_status = ?', 'last_run_cause = ?', 'last_run_member_notes = ?'];
-    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, notes.length > 0 ? JSON.stringify(notes) : null];
+    const sets: string[] = ['last_run_at = ?', 'last_run_result = ?', 'last_run_status = ?', 'last_run_cause = ?', 'last_run_member_notes = ?', 'last_run_id = ?'];
+    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, notes.length > 0 ? JSON.stringify(notes) : null, update.lastRunId ?? null];
     if (update.nextRunAt !== undefined) { sets.push('next_run_at = ?'); values.push(update.nextRunAt); }
     if (update.retryCount !== undefined) { sets.push('retry_count = ?'); values.push(update.retryCount); }
     sets.push("updated_at = datetime('now')");
@@ -1174,10 +1218,21 @@ export class TriggerStore {
   /** S3f write-cutover: update a watch trigger's config DIRECTLY on engine.db
    *  (stored as `condition_json.$.watch_config`), mirroring the legacy
    *  `updateTriggerWatchConfig`. Exact-id. */
-  updateWatchConfig(id: string, watchConfig: string): void {
+  updateWatchConfig(id: string, watchConfig: string, read?: string | null): void {
+    // With `read`, the settings the run read (null: none): written only while the stored settings
+    // are still exactly those. A run that read its settings before they changed (a store erasure
+    // takes the shop out of them) does not write them back; a paused watch run by hand, whose
+    // settings did not change, keeps its baseline. Without it, as before.
+    if (read === undefined) {
+      this.db.prepare(
+        "UPDATE triggers SET condition_json = json_set(condition_json, '$.watch_config', ?), updated_at = datetime('now') WHERE id = ?",
+      ).run(watchConfig, id);
+      return;
+    }
     this.db.prepare(
-      "UPDATE triggers SET condition_json = json_set(condition_json, '$.watch_config', ?), updated_at = datetime('now') WHERE id = ?",
-    ).run(watchConfig, id);
+      `UPDATE triggers SET condition_json = json_set(condition_json, '$.watch_config', ?), updated_at = datetime('now')
+       WHERE id = ? AND CASE WHEN json_valid(condition_json) THEN json_extract(condition_json, '$.watch_config') END IS ?`,
+    ).run(watchConfig, id, read);
   }
 
   /** Read a single trigger by exact id (test-only helper). */
@@ -1504,6 +1559,59 @@ export class TriggerStore {
       const held = this.db.prepare('SELECT 1 FROM triggers WHERE id = ? AND lease_holder = ?').get(id, holder) !== undefined;
       return held ? { held: true, value: fn() } : { held: false };
     }).immediate();
+  }
+
+  /**
+   * Whether a store connection's erasure overlapped a run that started at `since` (an ISO time
+   * from the clock the erasure writes its own with): one is going on now, or one was marked or
+   * released since the run started. Such a run may have read the shop before the erasure cleared
+   * what engine.db says about it, and what it writes at its end can say it again. The record of a
+   * profile that could not be read never marked anything and erased nothing, so it does not count.
+   * Without the erasure table (an engine.db that never had one) nothing overlapped.
+   */
+  erasureOverlaps(since: string): boolean {
+    const table = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'containment_erasures'").get();
+    if (table === undefined) return false;
+    return this.db.prepare(
+      `SELECT 1 FROM containment_erasures WHERE (state = 'running' OR marked_at > ? OR released_at > ?)
+        AND NOT (state = 'failed' AND failed_step IS 'profile_unreadable') LIMIT 1`,
+    ).get(since, since) !== undefined;
+  }
+
+  /**
+   * {@link erasureOverlaps} for the run that holds the trigger's lease now, from the time it took
+   * the lease (`lease_since`, which {@link claimLease} writes with the clock the worker runs on),
+   * which is before the run reads anything. No lease, no run: nothing overlapped.
+   */
+  erasureOverlapsRun(id: string): boolean {
+    const row = this.db.prepare('SELECT lease_since FROM triggers WHERE id = ?').get(id) as { lease_since: string | null } | undefined;
+    return row !== undefined && row.lease_since !== null && this.erasureOverlaps(row.lease_since);
+  }
+
+  /**
+   * Whether a notice of lynox's own about trigger `id` names the plan by a neutral name: while a
+   * store erasure is not released, the plan's title can still name the shop (the erasure rewrites
+   * kept plans' titles before it releases), and a run that overlapped one read its title before
+   * that. Instance-wide, like {@link erasureOverlaps}: what a title names is not known once the
+   * erasure has cleared its records. The record of a profile that could not be read does not count.
+   */
+  erasureWithholdsName(id: string): boolean {
+    const table = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'containment_erasures'").get();
+    if (table === undefined) return false;
+    const unreleased = this.db.prepare(
+      `SELECT 1 FROM containment_erasures WHERE released_at IS NULL
+        AND NOT (state = 'failed' AND failed_step IS 'profile_unreadable') LIMIT 1`,
+    ).get() !== undefined;
+    return unreleased || this.erasureOverlapsRun(id);
+  }
+
+  /**
+   * Run `fn` with {@link erasureOverlapsRun} for `id`, in one immediate transaction with the
+   * check: an erasure another process marks while `fn` writes waits for the write, and then clears
+   * what it wrote.
+   */
+  underRunErasureFence<T>(id: string, fn: (overlapped: boolean) => T): T {
+    return this.db.transaction((): T => fn(this.erasureOverlapsRun(id))).immediate();
   }
 
   /** Drop the lease once the run has recorded its result. A lease another holder took is left alone. */

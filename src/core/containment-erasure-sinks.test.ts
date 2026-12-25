@@ -1,8 +1,9 @@
 /**
  * The erasure of a store connection's contained data, step (4): the contents of the
  * connection's chats go through the engine's sinks, from the ids the record holds. Real engine.db
- * and a real history.db (chats, runs, questions, captures); the profile's removal, the vault and
- * the release are not built yet, so a run stops at `history_done` with its mark set.
+ * and a real history.db (chats, runs, questions, captures). The profile's removal is held back
+ * here, so a run stops at `history_done` with its mark set; the steps after it are in
+ * `containment-erasure-finish.test.ts`.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -62,7 +63,15 @@ function erasureWith(registry: ContainedSinkRegistry | null = sinks()): Containm
   return new ContainmentErasure({
     db: engine.getDb(),
     mirror,
-    apiStore: () => store,
+    // The profile's removal fails, so the run stops after the sinks (step 5 is not under test here).
+    apiStore: () => ({
+      storedProfile: (id: string) => store.storedProfile(id),
+      deleteRefusal: (...a: Parameters<ApiStore['deleteRefusal']>) => store.deleteRefusal(...a),
+      unreadableSourceOf: (id: string) => store.unreadableSourceOf(id),
+      knownProfiles: () => store.knownProfiles(),
+      unreadableHolds: (name: string) => store.unreadableHolds(name),
+      remove: () => { throw new Error('held back in this file'); },
+    }),
     containment: () => containment,
     secretStore: () => ({ resolve: () => null }) as never,
     runs: () => null,
@@ -75,7 +84,7 @@ function erasureWith(registry: ContainedSinkRegistry | null = sinks()): Containm
 /** A chat contained for `connectionId`, with a run, a spawned run and a question. */
 function containedChat(t: string, connectionId: string): { run: string; child: string; prompt: string } {
   threads.createThread(t, { title: t });
-  containment.contain({ kind: 'thread', id: t }, { kind: 'api', connectionId });
+  containment.contain({ kind: 'thread', id: t }, { kind: 'api', connectionId }, 'acme.myshopify.com');
   const run = history.insertRun({ sessionId: t, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
   const child = history.insertRun({ spawnParentId: run, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
   history.getDb().prepare('UPDATE runs SET cost_usd = 0.5 WHERE id = ?').run(run);
@@ -310,7 +319,7 @@ describe('a run that stops part way is finished from its record', () => {
       if (stage !== 'own' || later) return;
       later = true;
       // The trigger refuses a new contained row while the mark is set.
-      expect(() => containment.contain({ kind: 'thread', id: 't-late' }, { kind: 'api', connectionId: X })).toThrow(/being erased/);
+      expect(() => containment.contain({ kind: 'thread', id: 't-late' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com')).toThrow(/being erased/);
     };
     const id = await begin(e);
     expect(later).toBe(true);

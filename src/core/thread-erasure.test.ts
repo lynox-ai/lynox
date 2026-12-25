@@ -12,7 +12,11 @@ import { RunHistory } from './run-history.js';
 import { ThreadStore } from './thread-store.js';
 import { PromptStore } from './prompt-store.js';
 import { FALLBACK_MARKER } from './connection-erasure.js';
-import { CONTAINED_TOOLS } from './containment.js';
+import { CONTAINED_KEYWORD_TOOLS, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS } from './containment.js';
+import { KEYWORD_CARDS_SINK } from './keyword-cards.js';
+import { reloadConfig } from './config.js';
+import { Engine } from './engine.js';
+import type { LynoxConfig } from '../types/index.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
 import {
   ContainedSinkRegistry, NO_CONTAINED_IDS, type ContainedAfterCommitSink, type ContainedOwnSink, type ContainedSink, type ContainedSinkCtx,
@@ -643,6 +647,66 @@ describe('the registry', () => {
       if (sinks === 'reads only') continue;
       for (const s of sinks) expect(names.has(s), s).toBe(true);
     }
+  });
+
+  /**
+   * The same for tables and reports, which a contained chat may use behind the contained-tools
+   * switch: what it writes lies stamped in its store and goes with the store connection (the
+   * stamped sinks), and what a call saw stays in the chat's run content.
+   */
+  const STORE_SINK_OF_TOOL: Record<string, readonly string[]> = {
+    data_store_create: ['datastore-stamped', 'run-content'],
+    data_store_insert: ['datastore-stamped', 'run-content'],
+    data_store_query: ['run-content'],
+    data_store_list: ['run-content'],
+    data_store_delete: ['datastore-stamped', 'run-content'],
+    data_store_drop: ['datastore-stamped', 'run-content'],
+    artifact_save: ['artifacts-stamped', 'run-content'],
+    artifact_list: ['run-content'],
+    artifact_delete: ['artifacts-stamped', 'run-content'],
+    artifact_history: ['run-content'],
+    artifact_restore: ['artifacts-stamped', 'run-content'],
+  };
+
+  /**
+   * The sinks a built engine registers, by name, without starting it: an erasure runs these and no
+   * others. Built with the contained-tools switch off, so a sink registered only while it is on
+   * is missing here: what a chat wrote while it was on must still go after it is turned off.
+   */
+  const engineSinks = (): Set<string> => {
+    vi.stubEnv('LYNOX_DATA_DIR', dir);
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
+    reloadConfig();
+    try {
+      return new Set(new Engine({} as LynoxConfig).getContainedSinks().names());
+    } finally {
+      vi.unstubAllEnvs();
+      reloadConfig();
+    }
+  };
+
+  it('names a sink for every table and report tool behind the switch, and the engine registers every sink named with the switch off', () => {
+    expect(Object.keys(STORE_SINK_OF_TOOL).sort()).toEqual([...CONTAINED_STORE_TOOLS].sort());
+    const names = engineSinks();
+    for (const [tool, sinks] of Object.entries(STORE_SINK_OF_TOOL)) for (const s of sinks) expect(names.has(s), `${tool} ${s}`).toBe(true);
+  });
+
+  /**
+   * The same for keyword lists behind the switch: the card a chat proposes, and the card it uses
+   * up when it sends one, lie stamped in the card store and go with the store connection; the
+   * numbers that come back stay in the chat's run content.
+   */
+  const KEYWORD_SINK_OF_TOOL: Record<string, readonly string[]> = {
+    keyword_card_propose: [KEYWORD_CARDS_SINK, 'run-content'],
+    keyword_lookup: [KEYWORD_CARDS_SINK, 'run-content'],
+    // The rounds sent and the further terms they found are written to the same card.
+    keyword_expand: [KEYWORD_CARDS_SINK, 'run-content'],
+  };
+
+  it('names a sink for every keyword list tool behind the switch, and the engine registers every sink named with the switch off', () => {
+    expect(Object.keys(KEYWORD_SINK_OF_TOOL).sort()).toEqual([...CONTAINED_KEYWORD_TOOLS].sort());
+    const names = engineSinks();
+    for (const [tool, sinks] of Object.entries(KEYWORD_SINK_OF_TOOL)) for (const s of sinks) expect(names.has(s), `${tool} ${s}`).toBe(true);
   });
 
   it('no sink reads or writes the record that a container was contained', () => {

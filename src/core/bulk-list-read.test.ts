@@ -98,7 +98,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
 
 /** The client the worker builds: from the run's OWN stored contract, the page query only on a copy. */
 const workerClientFor = (run: BulkRunForPreview, listQuery?: ListQueryConstraints): ExternalClient | null => {
-  const stored = parseBulkContract(run.contractJson);
+  const stored = ledger.runReadContract(run.id);
   if (!stored) return null;
   return client(listQuery === undefined ? stored : withListQuery(stored, listQuery));
 };
@@ -167,7 +167,8 @@ describe('reading a list', () => {
       const out = await runBulkPreview(id, deps());
       expect(out.status).toBe('done');
       expect(ledger.getStatus(id)).toMatchObject({ phase: 'previewed', total: 3, changes: { update: 3 } });
-      expect(s.requests.map((r) => `${r.method} ${r.path}${r.search}`)).toEqual([1, 2, 3].map((i) => `GET ${PATH}/${String(i)}`));
+      // A WooCommerce product is read as stored (`storedReadAddressOf`), the edit context its only query.
+      expect(s.requests.map((r) => `${r.method} ${r.path}${r.search}`)).toEqual([1, 2, 3].map((i) => `GET ${PATH}/${String(i)}?context=edit`));
     } finally {
       restore();
     }
@@ -572,8 +573,8 @@ describe('the worker\'s client for a list read', () => {
       const id = startedList();
       const engine = { getApiStore: () => new ApiStore(), getSecretStore: () => new SecretStore(), getToolContext: () => createToolContext({}), getAuditLog: () => null };
       const factory = await (WorkerLoop.prototype as unknown as {
-        bulkClientFactory: (this: unknown) => Promise<(contractJson: string | null, listQuery?: ListQueryConstraints) => ExternalClient | null>;
-      }).bulkClientFactory.call({ engine });
+        bulkClientFactory: (this: unknown, mode: 'read', ledger: BulkLedger) => Promise<(contractJson: string | null, listQuery?: ListQueryConstraints) => ExternalClient | null>;
+      }).bulkClientFactory.call({ engine }, 'read', ledger);
       const run = ledger.getListRun(id)!;
       const url = listPageUrl(HOST, run.source, 1);
       // Past the contract: what stops it is the missing stored credential, nothing is sent.

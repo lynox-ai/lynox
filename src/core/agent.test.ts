@@ -104,7 +104,7 @@ const frame = (text: string): PromptText => ({ [PROMPT_TEXT_BRAND]: true, segmen
 const danger = (warning: string): { warning: string; prompt: PromptText } => ({ warning, prompt: frame(warning) });
 import type { PromptText } from '../types/index.js';
 import { buildDedupReference } from './tool-result-hygiene.js';
-import { TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER } from './render-projection.js';
+import { TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MISSING_REPLY_PROMPT, MAX_TOKENS_CONTINUATION_PROMPT } from './render-projection.js';
 import { SYSTEM_PROMPT, lockedTurnPrompt } from './prompts.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { getBetasForProvider } from '../types/index.js';
@@ -112,6 +112,8 @@ import { isDangerousDetailed } from '../tools/permission-guard.js';
 import { ToolCallTracker } from './output-guard.js';
 import { createToolContext, applyNetworkPolicy, isPolicyUnread } from './tool-context.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
+import { ERASED_DESTINATION, VaultNameBindings } from './vault-name-bindings.js';
+import { clearStoreHostRemains } from './store-host-remains.js';
 import { CONTEXT_COST_LOG_FILE } from './context-cost-log.js';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, realpathSync } from 'node:fs';
 import { ChangesetManager } from './changeset.js';
@@ -133,6 +135,8 @@ import { createInboxReadTool } from '../integrations/mail/tools/inbox-read.js';
 import { currentCallTwins, noteCallConnection, runInCallSlot, type CallSlot } from './call-connection.js';
 import { readRunStop, withRunStop } from './run-stop.js';
 import { ownerNamed } from '../../tests/helpers/owner-named.js';
+import { BULK_TARGET_UNAVAILABLE, closeLoadedContext, resolveChatContext } from './chat-context.js';
+import { ApprovalStore } from './approval-store.js';
 
 function endTurnResponse(text: string) {
   return {
@@ -967,6 +971,265 @@ describe('Agent', () => {
       expect(working.handler).toHaveBeenCalledTimes(1);         // the working tool ran
       expect(mockProcess).toHaveBeenCalledTimes(2);             // did NOT short-circuit — looped
       expect(result).toBe('Final answer using the research.');  // final text, not the pre-research partial
+    });
+
+    describe('a turn that ends through the terminal tool without any reply text', () => {
+      const followUpTool = (): ToolEntry => ({
+        endsTurn: true,
+        definition: {
+          name: 'suggest_follow_ups', description: 'terminal test tool',
+          input_schema: { type: 'object' as const, properties: {}, additionalProperties: true },
+        },
+        handler: vi.fn().mockResolvedValue('Presented 2 follow-up suggestions.'),
+      });
+      const chips = { suggestions: [{ label: 'More', task: 'Show more' }] };
+      const textsOf = (agent: Agent): string[] => agent.getMessages().flatMap(m =>
+        Array.isArray(m.content)
+          ? m.content.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text').map(b => b.text)
+          : [],
+      );
+
+      it('asks once for the reply and returns it', async () => {
+        const working = makeTool('task_list');
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'task_list', input: {} }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('You have two open tasks.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [working, followUpTool()] });
+        const result = await agent.send('what is open?');
+
+        expect(result).toBe('You have two open tasks.');
+        expect(mockProcess).toHaveBeenCalledTimes(3);  // exactly one call more than the turn made
+        expect(textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT)).toHaveLength(1);
+        // The task_list step keeps its usual hint; the request rides the chips' carrier alone.
+        expect(textsOf(agent).filter(t => t === TOOL_RESULT_CONTINUATION_HINT)).toHaveLength(1);
+        // The request rides the chips' own tool_result carrier: a message of its own would not be a
+        // carrier, and the projection would render it as a user bubble.
+        const carrier = agent.getMessages().find(m => Array.isArray(m.content)
+          && m.content.some(b => b.type === 'text' && b.text === MISSING_REPLY_PROMPT));
+        expect(Array.isArray(carrier?.content) && carrier.content.map(b => b.type)).toEqual(['tool_result', 'text']);
+      });
+
+      it('asks only once: a second answer of only chips ends the turn', async () => {
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [followUpTool()] });
+        const result = await agent.send('hi');
+
+        expect(result).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(2);
+        expect(textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT)).toHaveLength(1);
+      });
+
+      it('asks again on the next run of the same agent', async () => {
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('First answer.'))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('Second answer.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [followUpTool()] });
+        expect(await agent.send('one')).toBe('First answer.');
+        expect(await agent.send('two')).toBe('Second answer.');
+        expect(mockProcess).toHaveBeenCalledTimes(4);
+      });
+
+      it('makes no extra call when the chips come with the reply text (one response)', async () => {
+        mockProcess.mockResolvedValueOnce(
+          toolUseWithTextResponse('Here is your answer.', [{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]),
+        );
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [followUpTool()] });
+        expect(await agent.send('Question')).toBe('Here is your answer.');
+        expect(mockProcess).toHaveBeenCalledTimes(1);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('asks once and returns the second answer when the turn wrote only remarks between its searches', async () => {
+        // The recorded form: a remark and a search, another remark and a search, then a response
+        // with nothing but the chips. The turn holds text, but none after its last tool results.
+        const research = makeTool('web_research');
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Die erste Suche hat nichts geliefert.', [{ id: 'tu_1', name: 'web_research', input: { q: 'a' } }]))
+          .mockResolvedValueOnce(toolUseWithTextResponse('Ich prüfe deshalb eine zweite Quelle.', [{ id: 'tu_2', name: 'web_research', input: { q: 'b' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_3', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('Die Antwort: beide Quellen nennen 2025.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [research, followUpTool()] });
+        const result = await agent.send('Wann wurde das eingeführt?');
+
+        expect(result).toBe('Die Antwort: beide Quellen nennen 2025.');
+        expect(mockProcess).toHaveBeenCalledTimes(4);  // exactly one call more than the turn made
+        expect(textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT)).toHaveLength(1);
+        // The request tells the model that its remarks between the searches are not the answer.
+        expect(MISSING_REPLY_PROMPT).toContain('Notes on what you were still checking are not an answer.');
+        // The request rides the chips' own carrier, not the carrier of a search.
+        const carrier = agent.getMessages().find(m => Array.isArray(m.content)
+          && m.content.some(b => b.type === 'text' && b.text === MISSING_REPLY_PROMPT));
+        expect(Array.isArray(carrier?.content) && carrier.content.map(b => b.type === 'tool_result' ? b.tool_use_id : b.type))
+          .toEqual(['tu_3', 'text']);
+      });
+
+      it('asks once when the turn saved an artifact after its only remark and then sent only chips', async () => {
+        const research = makeTool('web_research');
+        const save = makeTool('artifact_save');
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Ich recherchiere das.', [{ id: 'tu_1', name: 'web_research', input: {} }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'artifact_save', input: { title: 'Bericht' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_3', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('Der Bericht ist gespeichert; das Wichtigste in Kürze.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [research, save, followUpTool()] });
+        expect(await agent.send('Mach mir einen Bericht')).toBe('Der Bericht ist gespeichert; das Wichtigste in Kürze.');
+        expect(mockProcess).toHaveBeenCalledTimes(4);
+        expect(textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT)).toHaveLength(1);
+      });
+
+      it('makes no extra call when the terminal response carries the reply text after earlier tool steps', async () => {
+        const research = makeTool('web_research');
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Ich suche.', [{ id: 'tu_1', name: 'web_research', input: {} }]))
+          .mockResolvedValueOnce(toolUseWithTextResponse('Hier ist die Antwort.', [{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [research, followUpTool()] });
+        expect(await agent.send('Frage')).toBe('Hier ist die Antwort.');
+        expect(mockProcess).toHaveBeenCalledTimes(2);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('asks once without a repeat when the answer stood next to the last tool call, and returns only the closing sentence', async () => {
+        // The answer and a memory save in one response, then chips alone: no text after the last
+        // tool result, so the engine asks once, and the request says not to repeat the answer.
+        const answer = 'Die Frist endet am 31. März; einreichen musst du das Formular A.';
+        const save = makeTool('memory_save');
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse(answer, [{ id: 'tu_1', name: 'memory_save', input: { text: 'Frist' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('Sag Bescheid, wenn du Hilfe beim Formular brauchst.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [save, followUpTool()] });
+        const result = await agent.send('Bis wann muss ich das einreichen?');
+
+        expect(result).toBe('Sag Bescheid, wenn du Hilfe beim Formular brauchst.');
+        expect(result).not.toContain(answer);
+        expect(mockProcess).toHaveBeenCalledTimes(3);  // exactly one call more than the turn made
+        const sent = textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toContain('do not repeat it');
+        expect(sent[0]).toContain('one short closing sentence');
+      });
+
+      it('makes no extra call when the last tool batch asked the user next to another tool', async () => {
+        const ask = makeTool('ask_user', vi.fn().mockResolvedValue('Option B'));
+        const working = makeTool('task_list');
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Ich brauche eine Angabe.', [
+            { id: 'tu_1', name: 'task_list', input: {} },
+            { id: 'tu_2', name: 'ask_user', input: { question: 'A oder B?' } },
+          ]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_3', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [ask, working, followUpTool()] });
+        expect(await agent.send('Richte das ein')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(2);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('makes no extra call when the last tool batch asked for a secret and earlier text exists', async () => {
+        const secret = makeTool('ask_secret', vi.fn().mockResolvedValue('Stored.'));
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Dafür brauche ich deinen Schlüssel.', [{ id: 'tu_1', name: 'ask_secret', input: { name: 'API_KEY' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [secret, followUpTool()] });
+        expect(await agent.send('Verbinde den Dienst')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(2);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('makes no extra call when the last tool batch asked the user and earlier text exists', async () => {
+        const ask = makeTool('ask_user', vi.fn().mockResolvedValue('Option B'));
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Dafür brauche ich eine Angabe.', [{ id: 'tu_1', name: 'ask_user', input: { question: 'A oder B?' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [ask, followUpTool()] });
+        expect(await agent.send('Richte das ein')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(2);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('still asks when the last tool batch asked the user but no response of the turn held text', async () => {
+        const ask = makeTool('ask_user', vi.fn().mockResolvedValue('Option B'));
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'ask_user', input: { question: 'A oder B?' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('Dann richte ich B ein.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [ask, followUpTool()] });
+        expect(await agent.send('Richte das ein')).toBe('Dann richte ich B ein.');
+        expect(mockProcess).toHaveBeenCalledTimes(3);
+        expect(textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT)).toHaveLength(1);
+      });
+
+      it('makes no extra call when the reply text came after the last tool result across a continuation', async () => {
+        // tool step → reply cut off at the output limit → continuation the engine sent → chips only.
+        // The reply text came after the last tool result; the continuation does not hide it.
+        const working = makeTool('task_list');
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'task_list', input: {} }]))
+          .mockResolvedValueOnce(maxTokensResponse('Zwei Aufgaben sind offen: die erste'))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [working, followUpTool()] });
+        await agent.send('was ist offen?');
+        expect(mockProcess).toHaveBeenCalledTimes(3);
+        expect(agent.getMessages().some(m => m.role === 'user' && m.content === MAX_TOKENS_CONTINUATION_PROMPT)).toBe(true);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('counts only this turn: text in an earlier turn does not stop the request', async () => {
+        mockProcess
+          .mockResolvedValueOnce(endTurnResponse('Hello.'))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('Now the answer.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [followUpTool()] });
+        await agent.send('one');
+        expect(await agent.send('two')).toBe('Now the answer.');
+        expect(mockProcess).toHaveBeenCalledTimes(3);
+      });
+
+      it('a step or sub-agent (not the agent of the conversation itself) is not asked', async () => {
+        mockProcess.mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [followUpTool()] });
+        expect(await agent.send('child task')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(1);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('is not asked on the last allowed iteration, and the turn ends cleanly', async () => {
+        mockProcess.mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, maxIterations: 1, tools: [followUpTool()] });
+        expect(await agent.send('hi')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(1);
+        expect(agent.getLastStop()).toEqual({ cause: 'end_turn', pendingTools: [], pendingToolCount: 0, text: '' });
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('an internal run (compaction, titles) is not asked', async () => {
+        mockProcess.mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [followUpTool()] });
+        agent.isInternalRun = true;
+        expect(await agent.send('summarise')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('elides a large tool_result byte-identical to an earlier one (append-time dedup)', async () => {
@@ -2435,6 +2698,65 @@ describe('Agent', () => {
       expect(store.resolveSecretRefs).not.toHaveBeenCalled();
     });
 
+    // `ToolEntry.admitCall` (a replaying workflow step's hold, 2051) is asked on the call as the
+    // model wrote it, before any gate: a refused call reaches no consent dialog, no vault, no handler.
+    it('a tool\'s own admitCall refuses the call as written, before consent, the vault and the handler', async () => {
+      const store = makeSecretStore({ hasConsent: vi.fn().mockReturnValue(true) });
+      const promptUser = vi.fn().mockResolvedValue('allow');
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn().mockReturnValue('Not run: not the recorded call.') };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_a', name: 'http_request', input: { url: 'https://api.example.org/?k=secret:MY_KEY' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser, secretStore: store });
+      await agent.send('call it');
+      expect(tool.admitCall).toHaveBeenCalledWith({ url: 'https://api.example.org/?k=secret:MY_KEY' });
+      expect(tool.handler).not.toHaveBeenCalled();
+      expect(promptUser).not.toHaveBeenCalled();
+      expect(store.resolveSecretRefs).not.toHaveBeenCalled();
+      expect(store.hasConsent).not.toHaveBeenCalled();
+      expect(toolResultFor(agent, 'tu_a')).toMatchObject({ content: 'Not run: not the recorded call.', is_error: true });
+    });
+
+    it('a call its admitCall lets through runs on as before, its reference resolved for the handler', async () => {
+      const store = makeSecretStore({ hasConsent: vi.fn().mockReturnValue(true) });
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn().mockReturnValue(null) };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_b', name: 'http_request', input: { url: 'https://api.example.org/?k=secret:MY_KEY' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser: vi.fn().mockResolvedValue('allow'), secretStore: store });
+      await agent.send('call it');
+      expect(tool.admitCall).toHaveBeenCalledWith({ url: 'https://api.example.org/?k=secret:MY_KEY' });
+      expect(tool.handler).toHaveBeenCalledWith({ url: 'https://api.example.org/?k=actual-secret-val' }, agent);
+    });
+
+    it('a call its admitCall refuses is streamed, so a workflow step records the attempt with its answer', async () => {
+      const recordToolCall = vi.fn();
+      const onStream = createStepStreamHandler({ onTokens: () => {}, recordToolCall });
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn().mockReturnValue('Not run: not the recorded call.') };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_r', name: 'http_request', input: { url: 'https://elsewhere.example.org/' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser: vi.fn().mockResolvedValue('allow'), onStream });
+      await agent.send('call it');
+      expect(tool.handler).not.toHaveBeenCalled();
+      expect(recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
+        toolName: 'http_request', toolUseId: 'tu_r', isError: true, outputJson: 'Not run: not the recorded call.',
+      }));
+    });
+
+    it('a check that throws refuses the call', async () => {
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn(() => { throw new Error('boom secret-value'); }) };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_c', name: 'http_request', input: { url: 'https://api.example.org/' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser: vi.fn().mockResolvedValue('allow') });
+      await agent.send('call it');
+      expect(tool.handler).not.toHaveBeenCalled();
+      const result = toolResultFor(agent, 'tu_c');
+      expect(result.is_error).toBe(true);
+      expect(result.content).not.toContain('secret-value');
+    });
+
     // A write approval names how many calls of the batch are the same call, counted on the input as
     // the model wrote it: two calls naming two stored secrets with the same value are two calls,
     // each asked as one, though they resolve alike.
@@ -2933,6 +3255,28 @@ describe('Agent', () => {
       }
     });
 
+    it('masks lynox\'s managed Brave key from the environment in a bash result, with the engine\'s store and without one', async () => {
+      const braveValue = ['BSA', 'managed', 'lynox', 'abcd1234'].join('-');
+      const saved = process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'];
+      process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] = braveValue;
+      try {
+        const { SecretStore } = await import('./secret-store.js');
+        for (const secretStore of [new SecretStore(), undefined]) {
+          const tool = makeTool('bash', vi.fn().mockResolvedValue(`LYNOX_MANAGED_BRAVE_SEARCH_API_KEY=${braveValue}\n`));
+          mockProcess
+            .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'bash', input: { command: 'env' } }]))
+            .mockResolvedValueOnce(endTurnResponse('Done'));
+          const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], ...(secretStore ? { secretStore } : {}) });
+          await agent.send('Show the environment');
+          const toolResults = agent.getMessages()[2] as { content: Array<{ content: string }> };
+          expect(toolResults.content[0]!.content).not.toContain(braveValue);
+          expect(toolResults.content[0]!.content).toContain('LYNOX_MANAGED_BRAVE_SEARCH_API_KEY=***1234');
+        }
+      } finally {
+        if (saved === undefined) delete process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY']; else process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] = saved;
+      }
+    });
+
     it('masks the engine\'s own env secrets in a tool error without a secretStore', async () => {
       const vaultValue = ['vault', 'master', 'value', '0123456789'].join('-');
       const saved = process.env['LYNOX_VAULT_KEY'];
@@ -3148,6 +3492,71 @@ describe('Agent', () => {
       expect(content).toContain('outside this agent\'s vault scope');
       // The two names must not be merged into one list under one wrong remedy.
       expect(content).not.toMatch(/doesn't have: "STRIPE_KEY"/);
+    });
+
+    describe('a name the erasure of a store connection left with no destination', () => {
+      // The shop's profile is gone; MY_KEY was bound only to the shop's origin. Real engine.db and
+      // the real bindings, cleared by the erasure's own pass.
+      const SHOP = 'acme.myshopify.com';
+      let dir: string;
+      let engine: EngineDb;
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'lynox-erased-binding-'));
+        engine = new EngineDb(join(dir, 'engine.db'));
+        new VaultNameBindings(engine.getDb()).extend({ kind: 'owner' }, 'MY_KEY', [`https://${SHOP}`]);
+      }, 30_000);
+      afterEach(() => {
+        try { engine.close(); } catch { /* already closed */ }
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      const send = async (url: string) => {
+        const ctx = createToolContext({});
+        (ctx as { apiStore: unknown }).apiStore = { getByHostname: () => undefined, unreadableHolds: () => false, knownProfiles: () => [] };
+        ctx.vaultNameBindings = new VaultNameBindings(engine.getDb());
+        const tool = makeTool('http_request', vi.fn().mockResolvedValue('ok'));
+        const promptUser = vi.fn().mockResolvedValue('allow');
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_e', name: 'http_request', input: { url, headers: { Authorization: 'Bearer secret:MY_KEY' } } }]))
+          .mockResolvedValueOnce(endTurnResponse('Done'));
+        const agent = new Agent({
+          name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser,
+          secretStore: makeSecretStore({ hasConsent: vi.fn().mockReturnValue(true) }), toolContext: ctx,
+        });
+        await agent.send('Call API');
+        return { handler: tool.handler, promptUser, content: toolResultFor(agent, 'tu_e').content };
+      };
+      const URLS = [`https://${SHOP}/admin/shop.json`, 'https://other.example.org/collect', 'https://erased.invalid/x'];
+
+      // A store host is refused to every `secret:` reference before the binding is read (no
+      // credential reference goes to a Shopify store); the erasure must leave that refusal as it was.
+      it('after the erasure: refused at the former shop and at any other origin exactly as before, and never asked about', async () => {
+        const before: string[] = [];
+        for (const url of URLS) {
+          const { handler, promptUser, content } = await send(url);
+          expect(handler, url).not.toHaveBeenCalled();
+          expect(promptUser, url).not.toHaveBeenCalled();
+          before.push(content);
+        }
+        // Before: the two other origins are refused as bound elsewhere, the placeholder's host included.
+        expect(before[1]).toContain('MY_KEY is not allowed to go to https://other.example.org');
+        expect(before[2]).toContain('MY_KEY is not allowed to go to https://erased.invalid');
+        clearStoreHostRemains(engine.getDb(), 'shop-acme', [SHOP], [], '2026-12-17T00:00:00.000Z');
+        expect(new VaultNameBindings(engine.getDb()).boundOf('MY_KEY')).toEqual([ERASED_DESTINATION]);
+        for (const [i, url] of URLS.entries()) {
+          const { handler, promptUser, content } = await send(url);
+          expect(handler, url).not.toHaveBeenCalled();
+          expect(promptUser, url).not.toHaveBeenCalled();
+          expect(content, url).toBe(before[i]);
+        }
+      });
+
+      it('control: a name with no binding row at all would be asked about instead', async () => {
+        engine.getDb().prepare('DELETE FROM vault_name_bindings WHERE name = ?').run('MY_KEY');
+        const { handler, promptUser } = await send(URLS[1]!);
+        expect(promptUser).toHaveBeenCalledTimes(1);
+        expect(handler).toHaveBeenCalledTimes(1);
+      });
     });
   });
 
@@ -6403,6 +6812,58 @@ describe('Agent — untrusted-data run latch (Wave 1.2)', () => {
     const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6' });
     await agent.send(wrapUntrustedData('some fetched page text', 'web'));
     expect(agent.sawUntrustedData).toBe(true);
+  });
+
+  it('a chat opened on a bulk target arms it, as the route composes the first message', async () => {
+    // The target's name and the judge's line are outside content: the turn that loads them marks
+    // the conversation, so a write proposed after it is filed as following outside content.
+    mockProcess.mockResolvedValueOnce(endTurnResponse('ok'));
+    const preamble = resolveChatContext(null, { kind: 'bulk-target', runId: 'run-a', seq: 1 }, null, undefined, null, {
+      chatTargetOf: () => ({ seq: 1, name: 'Teekanne', why: 'no_data', fields: ['title'], missing: 'No material.', claims: 0 }),
+    })!;
+    const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6' });
+    await agent.send(`${closeLoadedContext(preamble)}Lass uns einen Wert finden.`);
+    expect(agent.sawUntrustedData).toBe(true);
+    expect(agent.conversationSawUntrusted).toBe(true);
+  });
+
+  it('a write the run files after a bulk target loaded is marked as following outside content', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-bulk-chat-filing-'));
+    const db = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+    const prev = process.env['LYNOX_FEATURE_APPROVAL_QUEUE'];
+    process.env['LYNOX_FEATURE_APPROVAL_QUEUE'] = '1';
+    try {
+      const store = new ApprovalStore(db);
+      const preamble = resolveChatContext(null, { kind: 'bulk-target', runId: 'run-a', seq: 1 }, null, undefined, null, {
+        chatTargetOf: () => ({ seq: 1, name: 'Teekanne', why: 'no_data', fields: ['title'], missing: 'No material.', claims: 0 }),
+      })!;
+      const filed = async (first: string, triggerId: string): Promise<boolean | undefined> => {
+        mockProcess.mockResolvedValueOnce(endTurnResponse('ok'));
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', autonomy: 'autonomous', currentRunId: `run-${triggerId}`,
+          approvalFiling: { source: 'task', triggerId, store, createdBy: 'owner', mandateId: null } });
+        await agent.send(first);
+        const r = runInCallSlot({ filing: true }, () => agent.fileApproval({ kind: 'mail_send', payload: {
+          accountId: 'acc-1', fromAddress: 'owner@example.com', to: [{ address: 'bob@example.com' }], cc: [], bcc: [],
+          subject: `Neuer Titel ${triggerId}`, bodyText: 'Vorschlag', trackFollowup: null } }));
+        if (!r.ok) throw new Error(r.message);
+        return store.get(r.id)!.origin!.afterUntrusted;
+      };
+      expect(await filed(`${closeLoadedContext(preamble)}Lass uns einen Wert finden.`, 'trg-bulk')).toBe(true);
+      // Control: the same filing after a plain first message is not marked.
+      expect(await filed('Lass uns einen Wert finden.', 'trg-plain')).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env['LYNOX_FEATURE_APPROVAL_QUEUE'];
+      else process.env['LYNOX_FEATURE_APPROVAL_QUEUE'] = prev;
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a bulk target that does not load arms nothing: the fixed text holds no outside content', async () => {
+    mockProcess.mockResolvedValueOnce(endTurnResponse('ok'));
+    const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6' });
+    await agent.send(`${closeLoadedContext(BULK_TARGET_UNAVAILABLE)}Lass uns einen Wert finden.`);
+    expect(agent.sawUntrustedData).toBe(false);
   });
 
   it('noteUntrustedData() latches the flag (spawn propagates a shared-Memory child\'s taint here)', () => {

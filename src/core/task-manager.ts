@@ -11,16 +11,21 @@ import { cpSuppliesLLMKey } from '../contract/vocab.js';
 import { compose, renderFence } from '../core/data-boundary.js';
 import { assertHostPolicy, type HostPolicyContext } from './network-guard.js';
 import { isHandRunOf } from './hand-run-door.js';
+import type { WritingChats } from './content-chats.js';
 import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, ownedBy, principalTag, type RequestPrincipal } from './request-principal.js';
 import { MAPPING_MAX_ENTRIES, mintRouteToken, parseWebhookSpec, type WebhookVerifierKind } from './webhook-verifiers.js';
 import { encodeStamp } from './plan-stamp.js';
 import type { StampEntry } from './plan-run-context.js';
 import { PAUSED_MODEL_TEXT, isPaused } from './plan-pause.js';
+import { STORE_ERASED_RESULT } from './trigger-store.js';
+import { LYNOX_END_SENTENCES } from './worker-notices.js';
 import { stripHidden } from './hidden-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
 import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
-import { parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
+import { parseNotRunNext, parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
+import { parseReadRefusedReason, type ReadRefusedReason } from './read-refused-cause.js';
+
 
 /**
  * The start of the title the engine gave a workflow scheduled without one, before it stored the
@@ -228,8 +233,9 @@ export interface TaskCreateParams {
    *  becomes due nor dispatches until a human confirms it. Ignored for non-run_agent
    *  effects (they aren't gated on it). */
   confirmedAt?: string | undefined;
-  /** The creating session's untrusted-content cause; absent when it had taken in none. A
-   *  workflow run the trigger starts is seeded from it. */
+  /** The creating session's untrusted-content cause, 'none' when it had taken in none; absent
+   *  where the creator records no answer, which reads as 'none'. A workflow run the trigger
+   *  starts is seeded from it. */
   createdUntrusted?: string | undefined;
   /** Principal tag of the creating request (request-principal.ts): `owner` or
    *  `mandate:<address>`. The HTTP create route always supplies it, the `task_create` tool for
@@ -242,9 +248,11 @@ export interface TaskCreateParams {
   createdMandateId?: string | undefined;
   /** Principal tag of whoever supplied `confirmedAt` — only ever the owner. */
   confirmedBy?: string | undefined;
-  /** The chat the create comes from (`chatThreadOf`): a trigger records it as a chat that wrote
+  /** The chats the create comes from (`sourceChatsOf`): a trigger records them as chats that wrote
    *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
-  contentChat?: string | undefined;
+  contentChat?: WritingChats;
+  /** Whether a chat makes it (`madeFromChatOf`); a trigger is then marked as made from a chat. */
+  madeFromChat?: boolean | undefined;
   /** Who wrote `title` and `description`: `lynox` when the model wrote them through a tool, the
    *  entering person's principal tag over HTTP. A trigger keeps it as `text_by`; absent when
    *  nothing wrote them (a workflow plan named by its workflow). A to-do does not record it. */
@@ -276,9 +284,9 @@ export interface TaskUpdateParams {
   /** What the editing turn had taken in (`describeTurnUntrusted`). On a trigger whose title or
    *  description this changes, anything but `none` is recorded as its mark; it never clears one. */
   untrusted?: UntrustedCause | undefined;
-  /** The chat the edit comes from (`chatThreadOf`). On a trigger whose title or description this
-   *  changes, it is recorded as a chat that wrote its words (`content-chats.ts`). */
-  contentChat?: string | undefined;
+  /** The chats the edit comes from (`sourceChatsOf`). On a trigger whose title or description this
+   *  changes, they are recorded as chats that wrote its words (`content-chats.ts`). */
+  contentChat?: WritingChats;
   /** Who wrote the new `title` or `description` (see {@link TaskCreateParams.textBy}). Read only
    *  with a title or description change on a trigger; a change without it leaves the writer
    *  unknown. */
@@ -458,6 +466,7 @@ export class TaskManager {
         createdMandateId: params.createdMandateId,
         confirmedBy: params.confirmedAt ? params.confirmedBy : undefined,
         contentChat: params.contentChat,
+        madeFromChat: params.madeFromChat,
         textBy: params.textBy,
         textMandateId: params.textMandateId,
       });
@@ -693,7 +702,7 @@ export class TaskManager {
         scheduleCron?: string | null | undefined;
         modelTier?: ModelTier | null | undefined;
         editedUntrusted?: string | null | undefined;
-        contentChat?: string | undefined;
+        contentChat?: WritingChats;
         textBy?: string | undefined;
         textMandateId?: string | undefined;
       } = {};
@@ -1189,8 +1198,8 @@ export class TaskManager {
   }
 
   /** Update the watch_config JSON for a watch trigger (e.g. to store last_hash). */
-  updateWatchConfig(id: string, config: Record<string, unknown>): void {
-    this.history.updateTriggerWatchConfig(id, JSON.stringify(config));
+  updateWatchConfig(id: string, config: Record<string, unknown>, read?: string | null): void {
+    this.history.updateTriggerWatchConfig(id, JSON.stringify(config), read);
   }
 
   /** Record the result of a worker trigger execution. Updates last_run_at, result, status, and optionally next_run_at for recurring triggers. */
@@ -1265,6 +1274,10 @@ export class TaskManager {
    *   counted from, instead of now: for a run recorded long after it started (a lost run whose
    *   question waited), so an occurrence that came due since it started runs once. A one-shot
    *   and a schedule kept for another reason ignore it.
+   * @param opts.endOneShot For a one-shot recorded `not_run` that is not to run again by itself:
+   *   it is set `completed` and leaves the due list, as a run of it would; `retryAt` is then
+   *   ignored. Ignored itself with a schedule kept for another reason, for a trigger still waiting
+   *   for an answer, and for one the owner stopped while its run was going.
    * @returns Whether this scheduled a retry of the run. The caller reports a failure only
    *   when it did not, so this is the one place that decides — a second copy of the retry
    *   conditions drifted from it (a cron or watch with retries set was never retried here,
@@ -1272,7 +1285,26 @@ export class TaskManager {
    */
   recordTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+  ): boolean {
+    // A run a store connection's erasure overlapped (`TriggerStore.erasureOverlapsRun`, from the
+    // start of the run that holds the trigger's lease) books STORE_ERASED_RESULT, without its cause
+    // or member lines: what it read may have come from that store, and the erasure clears the
+    // trigger's fields once. Checked in one transaction with the write, so an erasure that clears
+    // them before this write is seen, and one that clears them after it clears what it wrote.
+    // lynox's own sentences for a run's end carry nothing the run read, and other paths compare
+    // the stored result with them (a plan's takeover, the once-only notice of an ended plan), so
+    // they are booked as they are; the run's cause and member lines go either way.
+    return this.history.underRunErasureFence(id, (overlapped) => {
+      if (!overlapped) return this.#bookTaskRun(id, result, status, opts);
+      const { cause: _cause, memberNotes: _notes, ...rest } = opts ?? {};
+      return this.#bookTaskRun(id, LYNOX_END_SENTENCES.has(result) ? result : STORE_ERASED_RESULT, status, rest);
+    });
+  }
+
+  #bookTaskRun(
+    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
     //   in one transaction with the check: for a bulk run, whose loop another engine process may
@@ -1289,7 +1321,7 @@ export class TaskManager {
     return this.#recordTaskRun(id, result, status, opts);
   }
 
-  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; scheduleFrom?: string | undefined }): boolean {
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; scheduleFrom?: string | undefined }): boolean {
     // Written with the status on every run end, cleared when this run has none: a cause is never
     // older than the status it explains.
     const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
@@ -1326,6 +1358,10 @@ export class TaskManager {
     // the branches below would read it as a one-shot and set it `completed` or `failed` — and a
     // trigger in either state accepts no further delivery.
     const scheduleKept = isHandRunOf(task.id) || task.source === 'webhook' || opts?.keepSchedule === true;
+    // A one-shot that did not start and is not to start again by itself (`opts.endOneShot`): done,
+    // and out of the due list. Not a trigger still waiting for an answer: its wait is not ended here.
+    // Nor one the owner stopped while its run was going: its status stays as the owner left it.
+    const ends = !scheduleKept && oneShotNotRun && opts?.endOneShot === true && task.status !== 'waiting' && task.status !== 'stopped';
     if (scheduleKept || oneShotNotRun) {
       this.history.updateTriggerRunResult(id, {
         lastRunAt: new Date().toISOString(),
@@ -1333,9 +1369,11 @@ export class TaskManager {
         lastRunStatus: status,
         lastRunCause,
         lastRunMemberNotes: opts?.memberNotes,
-        nextRunAt: !scheduleKept && oneShotNotRun ? opts?.retryAt : undefined,
+        lastRunId: opts?.runId,
+        nextRunAt: !scheduleKept && oneShotNotRun ? (ends ? null : opts?.retryAt) : undefined,
         retryCount: undefined,
       });
+      if (ends && task.status !== 'completed') this.history.updateTrigger(id, { status: 'completed' });
       return false;
     }
 
@@ -1432,6 +1470,7 @@ export class TaskManager {
       lastRunStatus: status,
       lastRunCause,
       lastRunMemberNotes: opts?.memberNotes,
+      lastRunId: opts?.runId,
       nextRunAt,
       retryCount,
     });
@@ -1451,9 +1490,9 @@ const MAX_RUN_RESULT_CHARS = 10_000;
 /**
  * Why a trigger's last run failed or never started, as a cause lynox knows: stored with the run
  * (`last_run_cause`) and never read from its result, which can carry a model's reply or a page's
- * text. Carries no string of its own.
+ * text. Its only strings are the hosts of `read_refused`, each checked for a host's form.
  */
-export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause;
+export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause | ReadRefusedReason;
 
 /**
  * Why a trigger's run does not do its work, for the Triggers view (`blocked_reason` in
@@ -1464,12 +1503,12 @@ export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunR
 export type BlockedReason = { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | RunCause;
 
 /** The run status each kind of stored cause explains; after any other it is not shown. */
-const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run' };
+const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run', read_refused: 'failed' };
 
 /**
  * The stored cause of a trigger's last run, or null: none stored, the last run ended in another
  * status than the cause explains, or the column holds anything but a cause lynox writes
- * (`parseWatchFetchCause`, `parseStoredNotRunCause`).
+ * (`parseWatchFetchCause`, `parseStoredNotRunCause`, `parseReadRefusedReason`).
  */
 export function storedRunCause(trigger: { readonly last_run_status?: string | undefined; readonly last_run_cause?: string | undefined }): RunCause | null {
   if (trigger.last_run_cause === undefined) return null;
@@ -1483,11 +1522,18 @@ export function storedRunCause(trigger: { readonly last_run_status?: string | un
     return cause === null ? null : { kind: 'watch_fetch', cause };
   }
   if (v['kind'] === 'not_run') {
-    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.not_run || Object.keys(v).length !== 4 || typeof v['managed'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
+    // `next` only for a one-shot, and not in a row stored before it existed.
+    const withNext = Object.hasOwn(v, 'next');
+    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.not_run || Object.keys(v).length !== (withNext ? 5 : 4) || typeof v['managed'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
     // A self-hosted instance has no control plane, so none supplies its model key.
     if (v['managed'] && v['selfHosted']) return null;
     const cause = parseStoredNotRunCause(v['cause']);
-    return cause === null ? null : { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'] };
+    const next = withNext ? parseNotRunNext(v['next']) : undefined;
+    if (cause === null || next === null) return null;
+    return { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'], ...(next === undefined ? {} : { next }) };
+  }
+  if (v['kind'] === 'read_refused') {
+    return trigger.last_run_status === CAUSE_SHOWN_AFTER.read_refused ? parseReadRefusedReason(v) : null;
   }
   return null;
 }

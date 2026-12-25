@@ -6,7 +6,7 @@
  */
 
 import type { LLMProvider, ModelTier } from '../../types/models.js';
-import { mistralEuPricing, toMistralEuBase } from '../../types/models.js';
+import { mistralEuPricing, toMistralEuBase, registryKeyOf } from '../../types/models.js';
 import type { TierSet } from '../../types/config.js';
 import type { ProviderKey } from '../../types/provider-registry.js';
 import {
@@ -210,7 +210,17 @@ const ANTHROPIC_MODELS: ReadonlyArray<CatalogModel> = [
     pricing: { input: 2, output: 10 },
     capabilities: ['vision', 'tool_use', 'extended_thinking'],
     residency: 'US (Anthropic; DPA + GDPR)',
-    notes: 'Newest balanced model — 1M native context, near-Opus capability, $2/$10 per 1M (below Sonnet 4.6\'s $3/$15; its new tokenizer counts about 30% more tokens for the same text). Opt-in via balanced_model.',
+    notes: 'Balanced model — 1M native context, near-Opus capability, $2/$10 per 1M (below Sonnet 4.6\'s $3/$15; its new tokenizer counts about 30% more tokens for the same text). Opt-in via balanced_model.',
+  },
+  {
+    id: 'claude-sonnet-5-5',
+    tier: 'balanced',
+    label: 'Sonnet 5.5',
+    context_window: 1_000_000,
+    pricing: { input: 2, output: 10 },
+    capabilities: ['vision', 'tool_use', 'extended_thinking'],
+    residency: 'US (Anthropic; DPA + GDPR)',
+    notes: 'Newest balanced model, successor to Sonnet 5 — 1M native context, $2/$10 per 1M. Same tokenizer as Sonnet 5, so about 30% more tokens for the same text than Sonnet 4.6. Opt-in via balanced_model, not the default.',
   },
   {
     id: 'claude-opus-4-6',
@@ -230,7 +240,17 @@ const ANTHROPIC_MODELS: ReadonlyArray<CatalogModel> = [
     pricing: { input: 5, output: 25 },
     capabilities: ['vision', 'tool_use', 'extended_thinking'],
     residency: 'US (Anthropic; DPA + GDPR)',
-    notes: 'Newest flagship deep model (GA 2026-07) — for complex agentic and enterprise work, same $5/$25 as Opus 4.6, adaptive thinking on by default. Offered alongside Fable 5 as a deep option.',
+    notes: 'Flagship deep model (GA 2026-07) — for complex agentic and enterprise work, same $5/$25 as Opus 4.6, adaptive thinking on by default. Offered alongside Fable 5 as a deep option.',
+  },
+  {
+    id: 'claude-opus-5-5',
+    tier: 'deep',
+    label: 'Opus 5.5',
+    context_window: 1_000_000,
+    pricing: { input: 4, output: 20 },
+    capabilities: ['vision', 'tool_use', 'extended_thinking'],
+    residency: 'US (Anthropic; DPA + GDPR)',
+    notes: 'Newest deep model, successor to Opus 5 — 1M native context, $4/$20 per 1M (below Opus 5\'s $5/$25). Same tokenizer as Opus 5. Opt-in as a model for the deep tier, not the default.',
   },
   {
     id: 'claude-fable-5',
@@ -253,6 +273,70 @@ const ANTHROPIC_MODELS: ReadonlyArray<CatalogModel> = [
     notes: 'Fastest tier — ideal for high-volume orchestration and classification.',
   },
 ];
+
+/**
+ * Anthropic models taken out of the catalog on purpose: no picker lists them, and PUT
+ * /api/config refuses them as a tier slot or as the background model. Empty: no model is
+ * withheld through this list. A known model that was never added to the catalog is not
+ * covered here and is not refused by this check. Holding one back
+ * means moving its entry here from ANTHROPIC_MODELS and, for a balanced Sonnet, also dropping
+ * it from SERVED_BALANCED_SONNET_IDS (types/models.ts), so `balanced_model` refuses it too.
+ * Its prices stay in MODEL_CAPABILITIES, so a run that already used it is still costed.
+ * Offering it again means moving its entry back into ANTHROPIC_MODELS.
+ */
+export const HELD_BACK_ANTHROPIC_MODELS: ReadonlyArray<CatalogModel> = [];
+
+/** Ids of {@link HELD_BACK_ANTHROPIC_MODELS}. */
+export const HELD_BACK_MODEL_IDS: ReadonlySet<string> = new Set(HELD_BACK_ANTHROPIC_MODELS.map((m) => m.id));
+
+/**
+ * The held-back model an id names, in any spelling the registry resolves to it (`[1m]`,
+ * `@YYYYMMDD`, `-YYYYMMDD`), or undefined. The id returned is the registry's own, never the
+ * caller's string. `held` defaults to {@link HELD_BACK_MODEL_IDS}; tests pass their own set.
+ */
+export function heldBackModelOf(id: string, held: ReadonlySet<string> = HELD_BACK_MODEL_IDS): string | undefined {
+  const key = registryKeyOf(id) ?? id;
+  return held.has(key) ? key : undefined;
+}
+
+function slotField(slot: unknown, field: 'provider' | 'model_id' | 'api_base_url'): string | undefined {
+  if (typeof slot !== 'object' || slot === null) return undefined;
+  const value = (slot as Record<string, unknown>)[field];
+  return typeof value === 'string' ? value : undefined;
+}
+
+/** Same provider, model and endpoint. Keys are left out: GET redacts them and the UI sends none back. */
+function sameSlotTarget(a: unknown, b: unknown): boolean {
+  return slotField(a, 'provider') === slotField(b, 'provider')
+    && slotField(a, 'model_id') === slotField(b, 'model_id')
+    && slotField(a, 'api_base_url') === slotField(b, 'api_base_url');
+}
+
+/**
+ * The held-back model a config update newly names, as a tier slot or as the background model;
+ * undefined when it names none. A slot or background model identical in `stored` (provider,
+ * model and endpoint) does not count: the UI re-sends every field on every save, and a value
+ * stored before the model was held back must not block saving everything else. `held` as in
+ * {@link heldBackModelOf}.
+ */
+export function heldBackModelNamed(
+  update: { tier_set?: unknown; background_model?: unknown },
+  stored: { tier_set?: unknown; background_model?: unknown },
+  held: ReadonlySet<string> = HELD_BACK_MODEL_IDS,
+): string | undefined {
+  if (typeof update.tier_set === 'object' && update.tier_set !== null) {
+    const storedSlots = (typeof stored.tier_set === 'object' && stored.tier_set !== null ? stored.tier_set : {}) as Record<string, unknown>;
+    for (const [tier, slot] of Object.entries(update.tier_set as Record<string, unknown>)) {
+      const id = slotField(slot, 'model_id');
+      const heldId = id === undefined ? undefined : heldBackModelOf(id, held);
+      if (heldId !== undefined && !sameSlotTarget(slot, storedSlots[tier])) return heldId;
+    }
+  }
+  const background = slotField(update.background_model, 'model_id');
+  const heldBackground = background === undefined ? undefined : heldBackModelOf(background, held);
+  if (heldBackground !== undefined && !sameSlotTarget(update.background_model, stored.background_model)) return heldBackground;
+  return undefined;
+}
 
 const VERTEX_MODELS: ReadonlyArray<CatalogModel> = [
   {
@@ -992,7 +1076,7 @@ function tierMapForEntry(entry: CatalogProviderEntry): Record<ModelTier, string>
 /**
  * Build the standard-mode "main chat model" options for a provider entry: one
  * per reachable band (fast / balanced / deep), the Anthropic balanced band split
- * into its served-Sonnet variants (4.6 / 5) since that provider resolves balanced
+ * into its served-Sonnet variants (4.6 / 5 / 5.5) since that provider resolves balanced
  * via `resolveBalancedModel(config.balanced_model)`. A band is only offered if the
  * catalog actually lists the model its tier resolves to — so Ministral 3B (a fast
  * extra that `fast`→8B never reaches) is correctly excluded, and no option can
@@ -1031,7 +1115,7 @@ function buildMainChatModels(entry: CatalogProviderEntry): MainChatModel[] | und
  * single-model custom / OpenAI-compat provider whose tiers all resolve to one
  * model); the picker reads that absence as "hide, don't offer fake choices".
  * `resolvedBalanced` disambiguates the Anthropic balanced band's served-Sonnet
- * variants (4.6 vs 5) to the tenant's configured one so the label matches what
+ * variants (4.6 / 5 / 5.5) to the tenant's configured one so the label matches what
  * actually routes. Pure view over `main_chat_models`, so it can't drift from the
  * tier→model maps.
  */
@@ -1054,7 +1138,7 @@ export function mainChatTierLabels(
   for (const tier of ['fast', 'balanced', 'deep'] as const) {
     const forTier = models.filter((mc) => mc.tier === tier);
     if (forTier.length === 0) continue;
-    // The balanced band may carry two served-Sonnet variants; prefer the
+    // The balanced band may carry several served-Sonnet variants; prefer the
     // tenant's configured one so the label matches what runs.
     const pick =
       tier === 'balanced'

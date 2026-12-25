@@ -88,7 +88,7 @@ describe('GET /api/workflows and /api/workflows/:id mark a run from a contained 
     const containment = engine().getToolContext().containment!;
     ts.createThread('w-shop', { title: 'shop' });
     ts.createThread('w-free', { title: 'free' });
-    containment.contain({ kind: 'thread', id: 'w-shop' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 'w-shop' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     addRun('run-shop-0001', 'w-shop');
     addRun('run-free-0001', 'w-free');
     addRun('run-none-0001');
@@ -100,7 +100,7 @@ describe('GET /api/workflows and /api/workflows/:id mark a run from a contained 
   it('a nested run carries its own origin and is marked in its detail; an empty origin is no chat', async () => {
     const ts = engine().getThreadStore()!;
     ts.createThread('w-nest', { title: 'nest' });
-    engine().getToolContext().containment!.contain({ kind: 'thread', id: 'w-nest' }, { kind: 'api', connectionId: 'shop-acme' });
+    engine().getToolContext().containment!.contain({ kind: 'thread', id: 'w-nest' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     addRun('run-parent-01', 'w-nest');
     addRun('run-child-001', 'w-nest', 'run-parent-01');
     const d = await get('/api/workflows/run-child-001');
@@ -113,7 +113,7 @@ describe('GET /api/workflows and /api/workflows/:id mark a run from a contained 
   it('the detail found by a prefix of the id is marked by the run it found', async () => {
     const ts = engine().getThreadStore()!;
     ts.createThread('w-pref', { title: 'pref' });
-    engine().getToolContext().containment!.contain({ kind: 'thread', id: 'w-pref' }, { kind: 'api', connectionId: 'shop-acme' });
+    engine().getToolContext().containment!.contain({ kind: 'thread', id: 'w-pref' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     addRun('run-prefix-full-0001', 'w-pref');
     const d = await get('/api/workflows/run-prefix-full');
     expect(d['id']).toBe('run-prefix-full-0001');

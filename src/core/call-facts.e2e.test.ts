@@ -45,7 +45,7 @@ import { _resetTenantInvariantForTests } from './saved-workflow-runner.js';
 import { acceptWorkflowGrant, prepareWorkflowGrant } from './workflow-grant.js';
 import type { CapabilityContract, PlannedPipeline, StreamEvent, ToolEntry, TriggerRecord } from '../types/index.js';
 import { Agent } from './agent.js';
-import { withAfterUntrusted, withGrantId } from '../types/capability-contract.js';
+import { acceptedWorkflowContract } from '../../tests/helpers/contract-brands.js';
 import { ApiStore } from './api-store.js';
 import type { Engine } from './engine.js';
 import type { CallContract, CallFiled, GrantLift } from './call-connection.js';
@@ -116,7 +116,7 @@ describe('a scheduled workflow under a grant writes each call\'s facts onto its 
       createdAt: '2026-10-01T00:00:00.000Z', template: true,
       steps: [{ id: 's1', task: 'post the weekly report', tools: ['http_request'] }],
       ...{ mode: 'autonomous', parameters: [] },
-    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null);
+    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null, undefined, undefined, 'none');
     forgetPipeline(id);
     return getPipeline(id, history)!;
   }
@@ -211,7 +211,7 @@ describe('a scheduled workflow under a grant writes each call\'s facts onto its 
   it('a step of a nested pipeline writes the same facts, naming the grant the outer run was handed', async () => {
     // Reviewed, as a grant a person accepted: only such a contract's host counts as one the owner
     // named in a run nobody watches.
-    const contract = withGrantId({ version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: [HOST], pathPatterns: ['/v1/reports'], paramConstraints: {} }, 'g-nested');
+    const contract = acceptedWorkflowContract({ version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: [HOST], pathPatterns: ['/v1/reports'], paramConstraints: {} }, { grantId: 'g-nested' });
     mockProcess.mockResolvedValueOnce(toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' })).mockResolvedValueOnce(endTurn('posted'));
     await runManifest({
       manifest_version: '1.0', name: 'nested-facts', triggered_by: 'test', context: {}, gate_points: [], on_failure: 'stop',
@@ -232,8 +232,11 @@ describe('a scheduled workflow under a grant writes each call\'s facts onto its 
 
 describe('an Agent with a contract reports each call\'s facts to its sink and on its result event', () => {
   const contractFor = (host: string, path: string): CapabilityContract => ({
-    version: 1, grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: [host], pathPatterns: [path], paramConstraints: {},
+    version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: [host], pathPatterns: [path], paramConstraints: {},
   });
+  /** The same contract as a run of an accepted workflow holds it, naming its grant. */
+  const accepted = (host: string, path: string, grantId: string, afterUntrusted = false): CapabilityContract =>
+    acceptedWorkflowContract(contractFor(host, path), { grantId, afterUntrusted });
   type Rec = { toolName: string; isError: boolean; contract?: CallContract; grant?: GrantLift; filed?: CallFiled };
   type Ev = Extract<StreamEvent, { type: 'tool_result' }>;
   let sent: PinnedTransportInput[];
@@ -280,7 +283,7 @@ describe('an Agent with a contract reports each call\'s facts to its sink and on
   }
 
   it('a write the write gate refuses (a connected account) is a soft failure on the event and an error at the sink, under the governing contract', async () => {
-    const { recs, events } = await run(withGrantId(contractFor('example.com', '/v1/report'), 'grant-shop'),
+    const { recs, events } = await run(accepted('example.com', '/v1/report', 'grant-shop'),
       [toolUse('http_request', { url: 'https://example.com/v1/report', method: 'POST', body: '{}' })], { toolContext: connectedAccount() });
     expect(sent.filter((s) => s.method === 'POST')).toEqual([]);
     expect(events[0]!.result).toContain('requires user consent but no interactive prompt is available');
@@ -293,7 +296,7 @@ describe('an Agent with a contract reports each call\'s facts to its sink and on
   });
 
   it('CONTROL: the same POST without the connected profile goes out, ok, lifted, on the event and at the sink', async () => {
-    const { recs, events } = await run(withGrantId(contractFor('example.com', '/v1/report'), 'grant-shop'),
+    const { recs, events } = await run(accepted('example.com', '/v1/report', 'grant-shop'),
       [toolUse('http_request', { url: 'https://example.com/v1/report', method: 'POST', body: '{}' })]);
     expect(sent.map((s) => s.method)).toEqual(['POST']);
     expect(events[0]!.isError).toBeUndefined();
@@ -301,13 +304,17 @@ describe('an Agent with a contract reports each call\'s facts to its sink and on
     expect(recs[0]).toEqual(expect.objectContaining({ isError: false, contract: { state: 'governing', grantId: 'grant-shop' }, grant: { grantId: 'grant-shop', entry: 'v1' } }));
   });
 
-  it('a contract nobody accepted is governing without a grant id', async () => {
-    const { recs } = await run(contractFor(HOST, '/v1/reports'), [toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' })]);
-    expect(recs[0]!.contract).toEqual({ state: 'governing' });
+  it('a contract nobody accepted is governing without a grant id, and the write it lists is refused', async () => {
+    const { events } = await run(contractFor(HOST, '/v1/reports'), [toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' })]);
+    expect(sent).toEqual([]);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.isError).toBe(true);
+    expect(events[0]!.contract).toEqual({ state: 'governing' });
+    expect(events[0]!.grant).toBeUndefined();
   });
 
   it('after a turn that read from outside, the next turn\'s write stands as withheld, naming the grant it held back', async () => {
-    const { recs, events } = await run(withGrantId(contractFor(HOST, '/v1/reports'), 'grant-w'), [
+    const { recs, events } = await run(accepted(HOST, '/v1/reports', 'grant-w'), [
       toolUse('http_request', { url: TARGET, method: 'GET' }, 'tu_get'),
       toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' }, 'tu_post'),
     ]);
@@ -320,7 +327,7 @@ describe('an Agent with a contract reports each call\'s facts to its sink and on
   });
 
   it('a contract allowed to lift after foreign content stays governing in the next turn, and lifts', async () => {
-    const { recs } = await run(withAfterUntrusted(withGrantId(contractFor(HOST, '/v1/reports'), 'grant-a'), true), [
+    const { recs } = await run(accepted(HOST, '/v1/reports', 'grant-a', true), [
       toolUse('http_request', { url: TARGET, method: 'GET' }, 'tu_get'),
       toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' }, 'tu_post'),
     ]);
@@ -329,7 +336,7 @@ describe('an Agent with a contract reports each call\'s facts to its sink and on
   });
 
   it('in one batch, a GET that reads from outside does not turn its sibling write into withheld', async () => {
-    const { recs } = await run(withGrantId(contractFor(HOST, '/v1/reports'), 'grant-b'), [
+    const { recs } = await run(accepted(HOST, '/v1/reports', 'grant-b'), [
       toolUses([
         { name: 'http_request', input: { url: TARGET, method: 'GET' }, id: 'tu_get' },
         { name: 'http_request', input: { url: TARGET, method: 'POST', body: '{}' }, id: 'tu_post' },
@@ -345,7 +352,7 @@ describe('an Agent with a contract reports each call\'s facts to its sink and on
   it('a question ask_user cannot put to anyone carries the contract on its result', async () => {
     // ask_user raises in its handler, so its result is streamed there, inside the batch. The
     // case where the result is streamed only after the batch is the next one.
-    const { events, error } = await run(withGrantId(contractFor(HOST, '/v1/reports'), 'grant-q'), [
+    const { events, error } = await run(accepted(HOST, '/v1/reports', 'grant-q'), [
       toolUses([
         { name: 'http_request', input: { url: TARGET, method: 'GET' }, id: 'tu_get' },
         { name: 'ask_user', input: { question: 'Which week?' }, id: 'tu_ask' },
@@ -368,7 +375,7 @@ describe('an Agent with a contract reports each call\'s facts to its sink and on
     // The GET beside it arms the run's latch, and the batch's snapshot is gone by the time the
     // question's result is streamed. Read then, the contract would be withheld; the call entered
     // under the governing one.
-    const { events, error } = await run(withGrantId(contractFor(HOST, '/v1/reports'), 'grant-c'), [
+    const { events, error } = await run(accepted(HOST, '/v1/reports', 'grant-c'), [
       toolUses([
         { name: 'http_request', input: { url: TARGET, method: 'GET' }, id: 'tu_get' },
         { name: 'note_send', input: { text: 'hi' }, id: 'tu_note' },
@@ -385,7 +392,7 @@ describe('an Agent with a contract reports each call\'s facts to its sink and on
   });
 
   it('a call blocked in a run nobody watches carries the contract on its refusal', async () => {
-    const { events } = await run(withGrantId(contractFor(HOST, '/v1/reports'), 'grant-u'),
+    const { events } = await run(accepted(HOST, '/v1/reports', 'grant-u'),
       [toolUse('note_send', { text: 'hi' }, 'tu_note')], { tools: [httpRequestTool, confirmTool], promptUser: async () => UNATTENDED_BLOCK_ANSWER });
     expect(events).toHaveLength(1);
     expect(events[0]!.result).toContain('in a run nobody watches it is not queued');
@@ -394,7 +401,7 @@ describe('an Agent with a contract reports each call\'s facts to its sink and on
 
   it('a call skipped as a repeat carries the contract on its result', async () => {
     const get = (id: string) => toolUse('http_request', { url: TARGET, method: 'GET' }, id);
-    const { events } = await run(withGrantId(contractFor(HOST, '/v1/reports'), 'grant-r'), [get('g1'), get('g2'), get('g3'), get('g4')]);
+    const { events } = await run(accepted(HOST, '/v1/reports', 'grant-r'), [get('g1'), get('g2'), get('g3'), get('g4')]);
     expect(sent).toHaveLength(3);
     expect(events).toHaveLength(4);
     expect(events[3]!.result).toContain('Do NOT call it again');

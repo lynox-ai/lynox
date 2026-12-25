@@ -152,12 +152,14 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     );
     const at = new Date().toISOString();
     insert.run(at, 'GET /api/threads/:id/messages', '/api/threads/th-named/messages', 'c-named', TRAIL_FORM);
+    insert.run(at, 'GET /api/threads/:id/keyword-cards', '/api/threads/th-named/keyword-cards', 'c-named-cards', TRAIL_FORM);
     insert.run(at, 'GET /api/threads/:id', '/api/threads/th-gone', 'c-gone', TRAIL_FORM);
     const byTarget = async (): Promise<Map<string | null | undefined, Entry>> =>
       new Map(((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries.map((e) => [e.target, e] as const));
 
     let page = await byTarget();
     expect(page.get('/api/threads/th-named/messages')?.name).toBe('Angebot Testfirma');
+    expect(page.get('/api/threads/th-named/keyword-cards')?.name).toBe('Angebot Testfirma');
     // No such chat: no name, and the route with its id is all the entry says.
     expect(page.get('/api/threads/th-gone')).toBeDefined();
     expect(page.get('/api/threads/th-gone')?.name).toBeUndefined();
@@ -263,8 +265,8 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     const db = inner().engine.engineDb.getDb();
     const artifacts = (inner().engine as unknown as { getArtifactStore(): import('../core/artifact-store.js').ArtifactStore | null }).getArtifactStore();
     if (artifacts === null) throw new Error('fixture: no artifact store');
-    const art = artifacts.save({ title: 'angebot-brunner.md', content: '<p>x</p>' });
-    const kept = artifacts.save({ title: 'offerte-keller.md', content: '<p>y</p>' });
+    const art = artifacts.save({ title: 'angebot-brunner.md', content: '<p>x</p>' }, { kind: 'owner' });
+    const kept = artifacts.save({ title: 'offerte-keller.md', content: '<p>y</p>' }, { kind: 'owner' });
     // The subject graph is off on this engine; its store stands in for the lookup the route makes.
     const engineAny = inner().engine as unknown as { _subjectStore: unknown };
     const savedSubjects = engineAny._subjectStore;
@@ -283,13 +285,13 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       expect(page.get(`/api/artifacts/${kept.id}`)?.name).toBe('offerte-keller.md');
       expect(page.get('/api/subjects/sub-anna/footprint')?.name).toBe('Anna Keller');
       // Renamed: the name of today.
-      artifacts.save({ id: art.id, title: 'angebot-brunner-v2.md', content: '<p>x2</p>' });
+      artifacts.save({ id: art.id, title: 'angebot-brunner-v2.md', content: '<p>x2</p>' }, { kind: 'owner' });
       subjectNames.set('sub-anna', 'Anna Keller-Brunner');
       page = await byTarget();
       expect(page.get(`/api/artifacts/${art.id}`)?.name).toBe('angebot-brunner-v2.md');
       expect(page.get('/api/subjects/sub-anna/footprint')?.name).toBe('Anna Keller-Brunner');
       // Gone: deleted, its file removed behind the index's back, the entry purged — the row stays, without a name.
-      artifacts.delete(art.id);
+      artifacts.delete(art.id, { kind: 'owner' });
       rmSync(artifacts.pathFor(kept.id), { force: true });
       subjectNames.delete('sub-anna');
       page = await byTarget();
@@ -310,9 +312,13 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     const threads = inner().engine.getThreadStore();
     if (threads === null) throw new Error('fixture: no thread store');
     threads.createThread('th-esc', { title: 'Offerte Escaped' });
+    const cards = (inner().engine as unknown as { getKeywordCardStore(): import('../core/keyword-cards.js').KeywordCardStore | null }).getKeywordCardStore();
+    if (cards === null) throw new Error('fixture: no keyword card store');
+    const proposed = cards.propose('th-esc', [{ kind: 'api', connectionId: 'shop-esc', host: 'esc.myshopify.com' }], { accepted: [{ input: 'Lampe', catalogForm: 'lampe' }], notInCatalog: [], truncated: null, nothingPublic: false });
+    if (!proposed.ok) throw new Error('fixture: no keyword card');
     const artifacts = (inner().engine as unknown as { getArtifactStore(): import('../core/artifact-store.js').ArtifactStore | null }).getArtifactStore();
     if (artifacts === null) throw new Error('fixture: no artifact store');
-    const art = artifacts.save({ title: 'preisliste-esc.md', content: '<p>z</p>' });
+    const art = artifacts.save({ title: 'preisliste-esc.md', content: '<p>z</p>' }, { kind: 'owner' });
     const engineAny = inner().engine as unknown as { _subjectStore: unknown };
     const savedSubjects = engineAny._subjectStore;
     engineAny._subjectStore = { getSubject: (id: string) => (id === 'sub-esc' ? { id, name: 'Brunner Esc AG' } : null) };
@@ -320,6 +326,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     const escapedFirst = (id: string): string => `%${id.charCodeAt(0).toString(16)}${id.slice(1)}`;
     const reads = [
       { plain: '/api/threads/th-esc', escaped: `/api/threads/${escapedFirst('th-esc')}`, name: 'Offerte Escaped' },
+      { plain: '/api/threads/th-esc/keyword-cards', escaped: `/api/threads/${escapedFirst('th-esc')}/keyword-cards`, name: 'Offerte Escaped' },
       { plain: `/api/artifacts/${art.id}`, escaped: `/api/artifacts/${escapedFirst(art.id)}`, name: 'preisliste-esc.md' },
       { plain: '/api/subjects/sub-esc/footprint', escaped: `/api/subjects/${escapedFirst('sub-esc')}/footprint`, name: 'Brunner Esc AG' },
     ];
@@ -335,8 +342,12 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       // footprint has no reader on this engine, the plain read included; its lookup is the view's.)
       expect(answers.get(reads[0]!.escaped)?.body).toContain('"thread":null');
       expect(answers.get(reads[0]!.plain)?.body).toContain('Offerte Escaped');
-      expect(answers.get(reads[1]!.escaped)?.status).toBe(404);
+      expect(answers.get(reads[2]!.escaped)?.status).toBe(404);
+      expect(answers.get(reads[2]!.plain)?.status).toBe(200);
+      // The chat's search term lists, read with an escaped id: the handler lists those of the id as sent.
+      expect(answers.get(reads[1]!.escaped)).toEqual({ status: 200, body: '{"cards":[]}' });
       expect(answers.get(reads[1]!.plain)?.status).toBe(200);
+      expect((JSON.parse(answers.get(reads[1]!.plain)!.body) as { cards: Array<{ id: string }> }).cards.map((c) => c.id)).toEqual([proposed.card.id]);
 
       const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
       const at = (target: string): Entry | undefined => page.find((e) => e.target === target);
@@ -456,7 +467,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     // Only a refusal inside a handler (`_refuseUnlessOwner`) is not seen here; its row is written
     // with the id as sent like any refusal (the test above).
     const table = api.routeStancesForTesting();
-    expect(NAMED_READ_ACTIONS.size).toBe(16);
+    expect(NAMED_READ_ACTIONS.size).toBe(17);
     for (const action of NAMED_READ_ACTIONS) {
       const route = table.find((r) => `${r.method} ${r.path}` === action);
       expect(route, action).toBeDefined();

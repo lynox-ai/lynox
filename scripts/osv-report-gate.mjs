@@ -63,7 +63,8 @@ const BLOCKING_BANDS = new Set(['HIGH', 'CRITICAL']);
 
 /**
  * Blocking findings accepted for a limited time, each because the vulnerable code path is shown
- * not to be reachable in this repo. An entry matches one advisory id on one package at the exact
+ * not to be reachable in this repo, or no input it needs gets past a guard in front of the vulnerable call.
+ * No other ground is accepted. An entry matches one advisory id on one package at the exact
  * versions listed, and only until its `expires` date (inclusive, UTC); after that the finding
  * blocks again and says that its acceptance ran out. A matched finding is still printed. An entry
  * that matches nothing in a run fails the gate: the advisory was withdrawn, the version moved, or
@@ -71,7 +72,8 @@ const BLOCKING_BANDS = new Set(['HIGH', 'CRITICAL']);
  * next finding that happens to fit it.
  *
  * Every entry has a premise check in tests/osv-accepted-premise.test.ts that fails as soon as the
- * code starts using what the advisory needs; an entry without one fails that test.
+ * code starts using what the advisory needs, or the guard in front of it is gone; an entry without
+ * one fails that test.
  */
 export const ACCEPTED = [
   {
@@ -85,6 +87,29 @@ export const ACCEPTED = [
       '(no flag in svelte.config.js, no .remote files, no $app/server import). The fix is kit 3.1.1, ' +
       'a major upgrade, planned before the expiry. Extended from 2026-12-15 to 2027-01-15: kit 3 removes ' +
       'modules and options the web UI uses, so the upgrade is a rebuild that lands after 2026-12-28.',
+  },
+  {
+    id: 'GHSA-42h4-gpjh-8xhf',
+    package: 'domutils',
+    versions: ['3.2.2'],
+    expires: '2027-01-19',
+    reason:
+      'Reached through two build- and test-only paths: linkedom, a dev dependency of the web UI that its ' +
+      'tests use to build a DOM, and astro -> svgo in the docs site, a static build that neither the npm ' +
+      'package nor the image carries. No runtime dependency of the npm package or of the web UI, no dev ' +
+      'dependency its shipped source imports, and no dependency store the image takes brings domutils, ' +
+      'css-select, htmlparser2 or linkedom, and no shipped source imports them. The fix is domutils 4.1.0, ' +
+      'which css-select 5 and 6 do not take; to be lifted when they move to it, or decided again by the expiry.',
+  },
+  {
+    id: 'GHSA-67qx-9g9r-35qr',
+    package: 'domutils',
+    versions: ['3.2.2'],
+    expires: '2027-01-19',
+    reason:
+      'Same package, paths and fix as GHSA-42h4-gpjh-8xhf above: reached only through linkedom in the web ' +
+      'UI tests and astro -> svgo in the static docs build, neither of which the npm package or the image ' +
+      'carries. The fix is domutils 4.1.0, which css-select 5 and 6 do not take; lifted or decided again with it.',
   },
 ];
 

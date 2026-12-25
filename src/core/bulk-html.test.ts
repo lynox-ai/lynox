@@ -9,7 +9,7 @@ import { canonicalHtml } from './html-tree.js';
 const STORE = 'shop.example.com';
 
 function check(before: string | null, after: string, more: Partial<MarkupCheckInput> = {}): ReturnType<typeof checkMarkup> {
-  return checkMarkup({ before, after, storeHost: STORE, startDomains: [], ...more });
+  return checkMarkup({ before, after, storeHost: STORE, startDomains: [], runsShortcodes: false, ...more });
 }
 
 function reason(before: string | null, after: string, more: Partial<MarkupCheckInput> = {}): MarkupRefusal | 'ok' {
@@ -433,7 +433,8 @@ describe('checkMarkup: tags the fragment drops', () => {
     // (U-103), not refused. The send checks that the bytes are canonical (`rawHtmlField`).
     for (const before of ['<template><body class="z"></template>', '<select><option>a</option><body class="z"></select>', '<body class="z"><p>a</p>']) {
       expect(reason(before, '<p>a<body class="z">b</p>'), before).toBe('ok');
-      expect(reason(before, `${before}`), before).toBe('ok');
+      // A `select` is held by no before-image: one holding it holds for nothing (`holdsForAdded`).
+      expect(reason(before, `${before}`), before).toBe(before.startsWith('<select') ? 'element_not_allowed' : 'ok');
       // A second copy is the value's own.
       expect(reason(before, `<p>a<body class="z">b</p>${before}`), before).toBe('markup_dropped');
     }

@@ -50,7 +50,7 @@ export function isShopifyAdminUrl(url: string): boolean {
  * be recorded as one that reads the store. A missing connection is not among them: that halt is
  * `credential`, as for any host.
  */
-export type StoreAttachRefusal = 'shopifySelfHosted' | 'shopifyNotSetUp' | 'shopifyUnconfirmed' | 'shopifyNotCleared' | 'containmentUnwritable' | 'connectionErasing';
+export type StoreAttachRefusal = 'shopifySelfHosted' | 'shopifyNotSetUp' | 'shopifyUnconfirmed' | 'shopifyNotCleared' | 'containmentUnwritable' | 'connectionErasing' | 'containedTarget';
 
 /** A request to a store carried a `secret:` reference, while a store pass would be possible. */
 export const SHOPIFY_CREDENTIAL_REFERENCE =
@@ -71,6 +71,17 @@ export const SHOPIFY_UNCONFIRMED =
 /** The control plane refused the instance. */
 export const SHOPIFY_NOT_CLEARED =
   'lynox has not cleared this instance for Shopify stores right now, so nothing was sent. Retrying does not change that, and do not try to reach the store another way. Tell the user that Shopify is not cleared for their instance right now and that only lynox can clear it.';
+
+/**
+ * The container holds this store connection at another store: the profile was connected to another
+ * store since this chat or run first read through it. Nothing was sent.
+ */
+export const STORE_HOST_CHANGED =
+  'this chat or run read this store connection while it named another store, and the connection now names a different one, so nothing was sent. Retrying does not change that. Tell the user to start a new chat for this store.';
+
+/** A bulk run that holds one store connection would get a second one. Nothing was sent. */
+export const STORE_SECOND_CONNECTION =
+  'this bulk run already reads another store connection, and a bulk run reads through one connection only, so nothing was sent. Retrying does not change that.';
 
 /**
  * The store connection is being erased (`containment-erasure.ts`): nothing new is contained for it,

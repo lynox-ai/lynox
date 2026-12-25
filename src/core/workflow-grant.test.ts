@@ -4,13 +4,14 @@ import { buildReviewedContract, reviewedContractShapeError, validateContractAgai
 import { contractGrants, isDangerous } from '../tools/permission-guard.js';
 import { decideRunGrant, startedVia, grantChecksum, prepareWorkflowGrant, acceptWorkflowGrant, grantName, hiddenInBoundValues, acceptedValueMatcher, type GrantHasher, type GrantTrigger } from './workflow-grant.js';
 import { collectWriteNotes } from '../tools/builtin/pipeline.js';
-import { headerListForNote, headlessRefusalNote, refusedReviewedHeaders, writeForNote, writeForShortNote } from './write-notes.js';
+import { UNREAD_OVERRIDE_NOTE, headerListForNote, headlessRefusalNote, refusedReviewedHeaders, writeForNote, writeForShortNote } from './write-notes.js';
 import { effectiveWriteMethod } from './outbound-write.js';
 import { liftsAfterUntrusted, grantIdOf } from '../types/capability-contract.js';
 import type { WorkflowGrantRow } from './workflow-store.js';
 import type { WorkflowGrantLookup } from './run-history.js';
 import type { CapabilityContract, ReviewedGrantStamp } from '../types/capability-contract.js';
 import type { PlannedPipeline, InlinePipelineStep } from '../types/pipeline.js';
+import { acceptedWorkflowContract, approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 // A run hands on a request grant only while its switch is on, read at run time (`decideRunGrant`).
 beforeEach(() => { vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1'); });
@@ -58,7 +59,7 @@ describe('the shape of a reviewed grant on a saved workflow', () => {
     const built = buildReviewedContract({ ...ENTRY, host: 'API.Example.COM' }, [], {});
     if (!('contract' in built)) throw new Error(built.error);
     expect(built.contract.hostPatterns).toEqual(['api.example.com']);
-    expect(contractGrants('http_request', { url: 'https://api.example.com/v1/reports', method: 'POST' }, built.contract)).toBe(true);
+    expect(contractGrants('http_request', { url: 'https://api.example.com/v1/reports', method: 'POST' }, acceptedWorkflowContract(built.contract))).toBe(true);
   });
 
   it.each([
@@ -132,7 +133,8 @@ describe('the shape of a reviewed grant on a saved workflow', () => {
   it('grants a host typed with a trailing dot that host and no other', () => {
     const built = buildReviewedContract({ method: 'POST', host: 'api.example.com.', paths: ['/a'] }, [], {});
     if (!('contract' in built)) throw new Error(built.error);
-    const grants = (url: string) => contractGrants('http_request', { url, method: 'POST' }, built.contract);
+    const accepted = acceptedWorkflowContract(built.contract);
+    const grants = (url: string) => contractGrants('http_request', { url, method: 'POST' }, accepted);
     expect(grants('https://api.example.com./a')).toBe(true);
     expect(grants('https://api.example.com/a')).toBe(false);
     expect(grants('https://api.example.com../a')).toBe(false);
@@ -251,6 +253,10 @@ describe('the agent loop\'s note reads a write as the danger check does', () => 
     [{ url: at, method: 'POST', headers: { 'x-method-override': 'PATCH' }, body: '{}' }, 'POST (also naming PATCH)'],
     [{ url: at, method: 'post', body: '{}' }, 'POST'],
     [{ url: `${at}?_method=PATCH`, method: ' post ', body: '{}' }, 'POST (also naming PATCH)'],
+    // A body under a multipart type is gated as the strongest write: the note says its method was
+    // not read, and names no delete the request does not name.
+    [{ url: at, method: 'POST', headers: { 'Content-Type': 'multipart/form-data; boundary=b' }, body: '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--b--' }, `POST${UNREAD_OVERRIDE_NOTE}`],
+    [{ url: at, method: 'POST', headers: { 'Content-Type': 'multipart/form-data; boundary=b', 'x-method-override': 'PATCH' }, body: '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--b--' }, `POST (also naming PATCH)${UNREAD_OVERRIDE_NOTE}`],
   ])('%j is refused and named as %s', (input, shown) => {
     expect(isDangerous('http_request', input, 'autonomous')).not.toBeNull();
     expect(headlessRefusalNote('http_request', input, false)).toBe(`\nNot granted for an unattended run: ${shown} https://api.example.com/v1/x.`);
@@ -303,10 +309,11 @@ describe('the agent loop\'s note reads a write as the danger check does', () => 
 });
 
 describe('the note when a reviewed grant refuses a write for its header', () => {
-  const reviewed: CapabilityContract = {
+  const plain: CapabilityContract = {
     version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET', 'POST'],
     hostPatterns: ['api.example.com'], pathPatterns: ['/v1/reports'], paramConstraints: {},
   };
+  const reviewed = acceptedWorkflowContract(plain);
   const call = (headers: Record<string, string>, url = 'https://api.example.com/v1/reports') => ({ url, method: 'POST', headers, body: '{}' });
 
   it('names the refused header and not its value', () => {
@@ -327,14 +334,14 @@ describe('the note when a reviewed grant refuses a write for its header', () => 
   });
 
   it('names no header for a write the outbound-effect table holds back: without it the call is still refused', () => {
-    const bexio: CapabilityContract = { ...reviewed, hostPatterns: ['api.bexio.com'], pathPatterns: ['/2.0/kb_invoice/1/send'] };
+    const bexio = acceptedWorkflowContract({ ...plain, hostPatterns: ['api.bexio.com'], pathPatterns: ['/2.0/kb_invoice/1/send'] });
     const send = call({ Prefer: 'x' }, 'https://api.bexio.com/2.0/kb_invoice/1/send');
     expect(contractGrants('http_request', { ...send, headers: {} }, bexio)).toBe(true);
     expect(refusedReviewedHeaders(send, bexio)).toBeUndefined();
   });
 
   it('names no header for a write of a field the outbound-effect table holds back; CONTROL: it names it for an ordinary field', () => {
-    const shop: CapabilityContract = { ...reviewed, hostPatterns: ['shop.example'], pathPatterns: ['/wp-json/wc/v3/orders/7'] };
+    const shop = acceptedWorkflowContract({ ...plain, hostPatterns: ['shop.example'], pathPatterns: ['/wp-json/wc/v3/orders/7'] });
     const order = (body: string) => ({ url: 'https://shop.example/wp-json/wc/v3/orders/7', method: 'POST', headers: { Prefer: 'x' }, body });
     expect(contractGrants('http_request', { ...order('{"status":"completed"}'), headers: {} }, shop)).toBe(true);
     expect(refusedReviewedHeaders(order('{"status":"completed"}'), shop)).toBeUndefined();
@@ -349,17 +356,19 @@ describe('the note when a reviewed grant refuses a write for its header', () => 
   });
 
   it('names no header under a contract that is not reviewed, which does not refuse for headers', () => {
-    const { origin: _o, ...authorship } = reviewed;
+    const { origin: _o, ...authorship } = plain;
     expect(refusedReviewedHeaders(call({ Prefer: 'x' }), authorship as CapabilityContract)).toBeUndefined();
     expect(refusedReviewedHeaders(call({ Prefer: 'x' }), undefined)).toBeUndefined();
   });
 });
 
 describe('what a reviewed grant admits at dispatch', () => {
-  const contract: CapabilityContract = {
+  // Accepted, so each refusal below is the rule its test names and not a missing acceptance.
+  const plain: CapabilityContract = {
     version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET', 'POST'],
     hostPatterns: ['host.example'], pathPatterns: ['/pfad'], paramConstraints: {},
   };
+  const contract = acceptedWorkflowContract(plain);
   const grants = (url: string, method = 'POST'): boolean => contractGrants('http_request', { url, method }, contract);
 
   it('admits exactly the URL the person was shown', () => {
@@ -387,18 +396,28 @@ describe('what a reviewed grant admits at dispatch', () => {
     expect(contractGrants('http_request', { url: 'https://host.example/pfad', method: 'POST', headers: { 'Content-Type': 'application/json' } }, contract)).toBe(true);
   });
 
-  it('CONTROL: a contract without origin keeps the tuple-only match (the rules are the reviewed grant\'s)', () => {
-    const legacy = { ...contract, origin: undefined };
-    expect(contractGrants('http_request', { url: 'https://host.example:8443/pfad?x=1', method: 'POST' }, legacy)).toBe(true);
+  it('CONTROL: a contract without origin keeps the tuple-only match on a read (the rules are the reviewed grant\'s), and grants no write', () => {
+    const legacy = { ...plain, origin: undefined };
+    const odd = 'https://host.example:8443/pfad?x=1';
+    expect(contractGrants('http_request', { url: odd, method: 'GET' }, legacy)).toBe(true);
+    expect(contractGrants('http_request', { url: odd, method: 'GET' }, plain)).toBe(false);
+    for (const url of [odd, 'https://host.example/pfad']) expect(contractGrants('http_request', { url, method: 'POST' }, legacy)).toBe(false);
+  });
+
+  it('grants no write on a contract nobody accepted, though it says reviewed; its read stays granted', () => {
+    expect(contractGrants('http_request', { url: 'https://host.example/pfad', method: 'POST' }, plain)).toBe(false);
+    expect(contractGrants('http_request', { url: 'https://host.example/pfad', method: 'GET' }, plain)).toBe(true);
   });
 
   it('never grants a mail API, whoever wrote the contract', () => {
     const mail: CapabilityContract = {
-      version: 1, grantedTools: ['http_request'], httpMethods: ['GET', 'PUT'],
+      version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET', 'PUT'],
       hostPatterns: ['gmail.googleapis.com'], pathPatterns: ['/gmail/v1/users/me/settings/vacation'], paramConstraints: {},
     };
-    expect(contractGrants('http_request', { url: 'https://gmail.googleapis.com/gmail/v1/users/me/settings/vacation', method: 'PUT' }, mail)).toBe(false);
-    expect(contractGrants('http_request', { url: 'https://gmail.googleapis.com/gmail/v1/users/me/settings/vacation', method: 'PUT' }, { ...mail, origin: 'reviewed' })).toBe(false);
+    expect(contractGrants('http_request', { url: 'https://gmail.googleapis.com/gmail/v1/users/me/settings/vacation', method: 'PUT' }, acceptedWorkflowContract(mail))).toBe(false);
+    expect(contractGrants('http_request', { url: 'https://gmail.googleapis.com/gmail/v1/users/me/settings/vacation', method: 'PUT' }, approvedRunContract(mail))).toBe(false);
+    // The one read needs no acceptance, so it shows the rule for a contract without origin too.
+    expect(contractGrants('http_request', { url: 'https://gmail.googleapis.com/gmail/v1/users/me/settings/vacation', method: 'GET' }, { ...mail, origin: undefined })).toBe(false);
   });
 
   it('never grants a sending service, though the contract names it exactly', () => {
@@ -406,7 +425,7 @@ describe('what a reviewed grant admits at dispatch', () => {
       version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET', 'POST'],
       hostPatterns: ['api.resend.com'], pathPatterns: ['/emails'], paramConstraints: {},
     };
-    expect(contractGrants('http_request', { url: 'https://api.resend.com/emails', method: 'POST' }, sender)).toBe(false);
+    expect(contractGrants('http_request', { url: 'https://api.resend.com/emails', method: 'POST' }, acceptedWorkflowContract(sender))).toBe(false);
   });
 
   it('never grants a mailbox API, though the contract names it exactly', () => {
@@ -414,7 +433,7 @@ describe('what a reviewed grant admits at dispatch', () => {
       version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET', 'POST'],
       hostPatterns: ['mail.zoho.eu'], pathPatterns: ['/api/accounts/1/messages'], paramConstraints: {},
     };
-    expect(contractGrants('http_request', { url: 'https://mail.zoho.eu/api/accounts/1/messages', method: 'POST' }, mailbox)).toBe(false);
+    expect(contractGrants('http_request', { url: 'https://mail.zoho.eu/api/accounts/1/messages', method: 'POST' }, acceptedWorkflowContract(mailbox))).toBe(false);
   });
 });
 

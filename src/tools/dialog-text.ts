@@ -15,7 +15,7 @@
 import type { ConsentAction, ConsentKey, ConsentKind } from '../contract/prompt.js';
 import type { NoticeLanguage } from '../core/notice-language.js';
 import type { SendRoleKind, SendSlot } from '../core/profile-secret-view.js';
-import { pv, singleLine } from '../core/prompt-value.js';
+import { promptFrame, pv, singleLine } from '../core/prompt-value.js';
 import { PROMPT_TEXT_BRAND, type PromptText } from '../types/agent.js';
 
 /** The language a confirmation dialog is asked in. */
@@ -98,6 +98,8 @@ export interface GuardText {
   readonly destroysData: string;
   readonly modifiesExternal: string;
   readonly destructiveOperation: string;
+  /** A write held as the strongest method because its body may name another one that cannot be read. */
+  readonly unreadMethod: string;
   readonly writeNeedsOk: string;
   readonly suspiciousSpawn: (patterns: string) => string;
 }
@@ -125,6 +127,7 @@ export const GUARD_TEXT: Readonly<Record<DialogLanguage, GuardText>> = {
     destroysData: 'destroys stored data',
     modifiesExternal: 'modifies external data',
     destructiveOperation: 'destructive operation',
+    unreadMethod: 'its body may name another method, which cannot be read, so the request counts as the strongest write and needs your OK',
     writeNeedsOk: 'write operation, needs your OK',
     suspiciousSpawn: (patterns) => `spawn task contains suspicious patterns (${patterns}). Review needed.`,
   },
@@ -150,6 +153,7 @@ export const GUARD_TEXT: Readonly<Record<DialogLanguage, GuardText>> = {
     destroysData: 'löscht gespeicherte Daten',
     modifiesExternal: 'ändert Daten ausserhalb von lynox',
     destructiveOperation: 'zerstörende Aktion',
+    unreadMethod: 'der Body der Anfrage kann eine andere Methode nennen, die sich nicht lesen lässt. Darum zählt die Anfrage als stärkster Schreibzugriff und braucht dein OK',
     writeNeedsOk: 'schreibende Anfrage, braucht dein OK',
     suspiciousSpawn: (patterns) => `der Auftrag an die Teilaufgabe enthält verdächtige Muster (${patterns}). Bitte prüfen.`,
   },
@@ -169,6 +173,7 @@ export const RULE_LABELS_DE: Readonly<Record<string, string>> = {
   'SQL DELETE without WHERE (full table wipe)': 'SQL DELETE ohne WHERE (leert die ganze Tabelle)',
   'SQL DROP (irreversible data destruction)': 'SQL DROP (löscht Daten unwiderruflich)',
   'SQL TRUNCATE (irreversible data destruction)': 'SQL TRUNCATE (löscht Daten unwiderruflich)',
+  'access artifacts with store data that lynox keeps apart (use the artifact tools instead)': 'Zugriff auf Artefakte mit Shop-Daten, die lynox getrennt aufbewahrt (nutze stattdessen die Artefakt-Werkzeuge)',
   'access lynox engine database (use the built-in tools instead)': 'Zugriff auf die Datenbank von lynox (nutze stattdessen die eingebauten Werkzeuge)',
   'access lynox secret store (secrets)': 'Zugriff auf den Geheimnisspeicher von lynox (Geheimnisse)',
   'ansible (modifies remote systems)': 'ansible (ändert entfernte Systeme)',
@@ -360,7 +365,15 @@ export interface HttpDialog {
   readonly noteOnce: PromptText;
   readonly noteTwins: (twins: string) => PromptText;
   readonly noteEffect: PromptText;
+  /** One fixed reason of the field table a held write meets (`effectSaysIn`), one per reason. */
+  readonly noteEffectWhy: (why: PromptText) => PromptText;
+  /** After the reasons of {@link noteEffectWhy}: it is asked every time, said once. */
+  readonly noteEffectEnd: PromptText;
   readonly noteDelete: PromptText;
+  /** The write is asked as the strongest method because its body may name another one that cannot be read. */
+  readonly noteUnread: PromptText;
+  /** That the write is asked every time, after `noteUnread` when nothing else says so. */
+  readonly noteEveryTime: PromptText;
   readonly noteConnected: PromptText;
   readonly noteSession: PromptText;
   readonly sentNote: (method: string, names: string) => PromptText;
@@ -380,7 +393,11 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteOnce: pv` Allowing sends this request once, now; it will ask again next time.`,
     noteTwins: (twins) => pv` This step makes the same request ${twins} times; allowing sends all ${twins} now, and it will ask again next time.`,
     noteEffect: pv` This sends or issues something and is asked every time.`,
+    noteEffectWhy: (why) => pv` Why: ${why}.`,
+    noteEffectEnd: pv` It is asked every time.`,
     noteDelete: pv` A DELETE is asked every time.`,
+    noteUnread: pv` Its body may name another method, which lynox cannot read, so the request counts as the strongest write.`,
+    noteEveryTime: pv` It is asked every time.`,
     noteConnected: pv` A write to a connected account is asked every time.`,
     noteSession: pv` In this session every write is asked.`,
     sentNote: (method, names) => pv` It is sent as a ${method} that also names ${names}; a server may run any of these.`,
@@ -398,12 +415,148 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteOnce: pv` Erlauben sendet diese Anfrage einmal, jetzt; beim nächsten Mal fragt lynox wieder.`,
     noteTwins: (twins) => pv` Dieser Schritt macht dieselbe Anfrage ${twins}-mal; Erlauben sendet jetzt alle ${twins}, beim nächsten Mal fragt lynox wieder.`,
     noteEffect: pv` Das sendet oder veranlasst etwas, darum fragt lynox jedes Mal.`,
+    noteEffectWhy: (why) => pv` Grund: ${why}.`,
+    noteEffectEnd: pv` Darum fragt lynox jedes Mal.`,
     noteDelete: pv` Bei DELETE fragt lynox jedes Mal.`,
+    noteUnread: pv` Der Body der Anfrage kann eine andere Methode nennen, die lynox nicht lesen kann. Darum zählt die Anfrage als stärkster Schreibzugriff.`,
+    noteEveryTime: pv` lynox fragt jedes Mal.`,
     noteConnected: pv` Beim Schreiben in ein verbundenes Konto fragt lynox jedes Mal.`,
     noteSession: pv` In dieser Sitzung fragt lynox bei jedem Schreiben.`,
     sentNote: (method, names) => pv` Sie geht als ${method} hinaus und nennt dabei auch ${names}; ein Server kann jede davon ausführen.`,
   },
 };
+
+/**
+ * The German words of each fixed reason the field table gives a held write
+ * (`OUTBOUND_EFFECT_FIELDS` and `UNCLEAR_SAYS` in `outbound-write.ts`), by its English words: the
+ * owner's question shows the reason in the instance's language, the model is told the English.
+ * A test holds both tables to the same sentences.
+ */
+export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
+  ['WooCommerce emails the customer and the shop when an order changes status']:
+    'WooCommerce schickt dem Kunden und dem Shop eine E-Mail, wenn sich der Status einer Bestellung ändert',
+  ['WooCommerce completes the payment, reduces stock and emails the customer']:
+    'WooCommerce schliesst die Zahlung ab, senkt den Lagerbestand und schickt dem Kunden eine E-Mail',
+  ['WooCommerce moves the order, with its addresses, into another customer\'s account']:
+    'WooCommerce verschiebt die Bestellung mit ihren Adressen in das Konto eines anderen Kunden',
+  ['WooCommerce changes how the customer signs in; a changed email address also receives the password reset']:
+    'WooCommerce ändert, wie sich der Kunde anmeldet, und an eine geänderte E-Mail-Adresse geht auch das Zurücksetzen des Passworts',
+  ['WooCommerce keeps this meta entry as the order\'s own data: its customer, its key or its payment']:
+    'WooCommerce speichert diesen Meta-Eintrag als eigene Daten der Bestellung: ihren Kunden, ihren Schlüssel oder ihre Zahlung',
+  ['WooCommerce keeps a customer\'s meta entries as the account\'s own data, its role and its sign-in sessions included']:
+    'WooCommerce speichert die Meta-Einträge eines Kunden als eigene Daten des Kontos, auch seine Rolle und seine Anmeldesitzungen',
+  ['a WooCommerce batch write saves each object in it as a single write would, stock, order status, sign-in and webhook fields included']:
+    'Ein Sammelaufruf von WooCommerce speichert jedes Objekt darin wie ein einzelner Aufruf, auch Lager-, Bestellstatus-, Anmelde- und Webhook-Felder',
+  ['a WooCommerce webhook decides where the shop sends its order and customer data']:
+    'Ein WooCommerce-Webhook bestimmt, wohin der Shop seine Bestell- und Kundendaten schickt',
+  ['WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it']:
+    'WooCommerce setzt aus diesem Feld den Lagerstatus des Produkts, und eine Benachrichtigung „wieder an Lager“ kann den Kunden, die sich dafür eingetragen haben, eine E-Mail schicken',
+  ['WooCommerce pays this refund back, by default through the payment gateway']:
+    'WooCommerce erstattet diesen Betrag zurück, standardmässig über das Zahlungsgateway',
+  ['WooCommerce emails the order, or a message about it, to the customer']:
+    'WooCommerce schickt dem Kunden die Bestellung oder eine Nachricht dazu per E-Mail',
+  ['WooCommerce emails a note marked for the customer to the customer']:
+    'WooCommerce schickt dem Kunden eine für ihn bestimmte Notiz per E-Mail',
+  ['WooCommerce records this refund, emails the customer and, if the request asks for it, pays the amount back through the payment gateway']:
+    'WooCommerce verbucht diese Rückerstattung, schickt dem Kunden eine E-Mail und erstattet den Betrag über das Zahlungsgateway zurück, wenn die Anfrage das verlangt',
+  ['WooCommerce emails the customer about this shipment of their order']:
+    'WooCommerce schickt dem Kunden eine E-Mail zu dieser Lieferung seiner Bestellung',
+  ['WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account']:
+    'Die Zahlungseinstellungen von WooCommerce bestimmen, welche Zahlungsarten der Shop in welcher Reihenfolge anbietet, und über sie wird sein WooPayments-Konto verbunden, getrennt oder zurückgesetzt',
+  ['WooCommerce\'s settings decide, among other things, where the shop sends its order mail, with the order\'s and the customer\'s data']:
+    'Die Einstellungen von WooCommerce bestimmen unter anderem, wohin der Shop seine Bestellmails mit den Daten der Bestellung und des Kunden schickt',
+  ['a WooCommerce payment gateway\'s settings decide how and to whom the shop\'s payments go']:
+    'Die Einstellungen eines WooCommerce-Zahlungsgateways bestimmen, wie und an wen die Zahlungen des Shops gehen',
+  ['WooCommerce\'s test helper writes or deletes any stored option, installs a WooCommerce build from any address, completes a checkout without a payment or turns the shop\'s mail off']:
+    'Der Testhelfer von WooCommerce schreibt oder löscht jede gespeicherte Option, installiert eine WooCommerce-Version von einer beliebigen Adresse, schliesst einen Checkout ohne Zahlung ab oder schaltet die Mails des Shops ab',
+  ['WooCommerce\'s stored options decide where the shop\'s payments go, and on older WooCommerce versions a write here can change any stored option, among them whether anyone may sign up and which role a new account gets, administrator included']:
+    'Die gespeicherten Optionen von WooCommerce bestimmen, wohin die Zahlungen des Shops gehen, und in älteren WooCommerce-Versionen kann ein Schreiben hier jede gespeicherte Option ändern, darunter, ob sich jeder registrieren kann und welche Rolle ein neues Konto bekommt, Administrator eingeschlossen',
+  ['WordPress changes the site\'s admin address, which receives the shop\'s order mail when an email has no recipient of its own']:
+    'WordPress ändert die Admin-Adresse der Website, an die die Bestellmails des Shops gehen, wenn eine E-Mail keinen eigenen Empfänger hat',
+  ['WordPress changes the address of the site\'s sign-in and admin pages and of the scripts its pages load, the payment pages included, so the shop\'s administrators sign in at the new address from then on']:
+    'WordPress ändert die Adresse der Anmelde- und Admin-Seiten der Website und der Skripte, die ihre Seiten laden, auch der Zahlungsseiten, und die Administratoren des Shops melden sich danach an der neuen Adresse an',
+  ['a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out']:
+    'Die Einstellungen eines Zahlungs-Plugins bestimmen, mit welchem Konto und welchen Schlüsseln der Shop seine Zahlungen annimmt und wohin sie ausgezahlt werden',
+  ['WordPress changes how this user signs in and what they may do']:
+    'WordPress ändert, wie sich dieser Benutzer anmeldet und was er darf',
+  ['WordPress deletes this user, who can no longer sign in, and hands their posts to another user or deletes them']:
+    'WordPress löscht diesen Benutzer, der sich danach nicht mehr anmelden kann, und übergibt seine Beiträge einem anderen Benutzer oder löscht sie',
+  ['WooCommerce deletes this customer\'s account, so they can no longer sign in, and hands their content to another user or deletes it']:
+    'WooCommerce löscht das Konto dieses Kunden, der sich danach nicht mehr anmelden kann, und übergibt seine Inhalte einem anderen Benutzer oder löscht sie',
+  ['WordPress issues or changes a password that signs in as this user']:
+    'WordPress stellt ein Passwort aus oder ändert eines, mit dem man sich als dieser Benutzer anmeldet',
+  ['WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has']:
+    'WordPress installiert, aktiviert, deaktiviert oder löscht ein Plugin, und der Code eines aktiven Plugins läuft im Shop mit allen Rechten der Website',
+  ['WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has']:
+    'WooCommerce verbindet den Shop mit einem WooCommerce.com-Konto oder installiert oder aktiviert ein Plugin oder ein Theme, dessen Code danach im Shop mit allen Rechten der Website läuft',
+  ['WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows its stored amount in that currency, rounded to that country\'s number of decimals']:
+    'WooCommerce stellt die Shopwährung, ihr Zahlenformat und die Gewichts- und Grösseneinheiten auf die eines Landes um, und jeder Preis zeigt danach seinen gespeicherten Betrag in dieser Währung, gerundet auf die Nachkommastellen dieses Landes',
+  ['WooCommerce\'s mobile app route can issue a new password with which another device signs in as the user this request is signed in with']:
+    'Über die Route der Mobile-App kann WooCommerce ein neues Passwort ausstellen, mit dem sich ein anderes Gerät als der Benutzer anmeldet, mit dem diese Anfrage angemeldet ist',
+  ['WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has']:
+    'WooCommerce verbindet oder trennt die WooCommerce.com-Abos des Shops, schaltet ihre automatischen Updates um oder aktiviert ein abonniertes Plugin oder Theme, dessen Code danach im Shop mit allen Rechten der Website läuft',
+  ['WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has']:
+    'Die Routen von WooCommerce.com im Shop trennen den Shop von WooCommerce.com, setzen die Installation eines WooCommerce.com-Produkts zurück oder installieren eines, dessen Code danach im Shop mit allen Rechten der Website läuft',
+  ['WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content']:
+    'Der E-Mail-Editor von WooCommerce schickt eine Vorschau einer Shop-E-Mail an die Adresse, die die Anfrage nennt, oder setzt den Inhalt einer E-Mail zurück, schreibt ihn neu oder stellt ihn wieder her',
+  ['WooCommerce changes what this shop email says, who receives it or a copy of it, or whether it is sent at all, and an order email carries the order\'s and the customer\'s data']:
+    'WooCommerce ändert, was diese Shop-E-Mail sagt, wer sie oder eine Kopie davon bekommt oder ob sie überhaupt gesendet wird, und eine Bestellmail enthält die Daten der Bestellung und des Kunden',
+  ['WooCommerce changes the sender name and address of every shop email, so customers who answer an order email write to the new address']:
+    'WooCommerce ändert Absendername und Absenderadresse jeder Shop-E-Mail, und Kunden, die auf eine Bestellmail antworten, schreiben dann an die neue Adresse',
+  ['WordPress changes, creates or deletes a block template, which sets the text and links around the site\'s pages or the shop\'s emails rendered in it']:
+    'WordPress ändert, erstellt oder löscht eine Blockvorlage, die den Text und die Links rund um die Seiten der Website oder die E-Mails des Shops bestimmt, die in ihr dargestellt werden',
+  ['WooCommerce\'s blueprint route can import a step that sets the site\'s options, the sender of every shop email included, installs and activates plugins and themes whose code then runs with every right the site has, or changes the site\'s database']:
+    'Über die Blueprint-Route kann WooCommerce einen Schritt importieren, der die Optionen der Website setzt, auch den Absender jeder Shop-E-Mail, Plugins und Themes installiert und aktiviert, deren Code dann mit allen Rechten der Website läuft, oder die Datenbank der Website ändert',
+  ['WooCommerce\'s store launch route can put the shop into coming-soon mode, which hides it from its customers and lets a blueprint be imported, or delete the shop\'s WooPayments test orders']:
+    'Über die Route zum Shop-Start kann WooCommerce den Shop in den Coming-soon-Modus versetzen, der ihn vor seinen Kunden verbirgt und den Import eines Blueprints zulässt, oder die WooPayments-Testbestellungen des Shops löschen',
+  ['WordPress\'s XML-RPC endpoint writes and publishes posts of any type with the site\'s sign-in, a shop email included, which WooCommerce then sends as written']:
+    'Die XML-RPC-Schnittstelle von WordPress schreibt und veröffentlicht mit der Anmeldung der Website Beiträge jeder Art, auch eine Shop-E-Mail, die WooCommerce dann so versendet, wie sie geschrieben ist',
+  ['WordPress\'s abilities route can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer']:
+    'Über die Abilities-Route kann WordPress eine Fähigkeit ausführen, die ein Plugin registriert hat, etwa wenn WooCommerce den Lagerbestand eines Produkts ändert oder den Status einer Bestellung ändert oder ihr eine Kundennotiz hinzufügt, wobei der Kunde eine E-Mail erhalten kann',
+  ['A tool call to an MCP server runs a tool the server offers, with an effect lynox cannot read: on a WordPress site it can change a product\'s stock, or change an order\'s status or add a customer note to it, which can email the customer']:
+    'Ein Tool-Aufruf an einen MCP-Server führt ein Tool des Servers aus, dessen Wirkung lynox nicht lesen kann: Auf einer WordPress-Website kann es den Lagerbestand eines Produkts ändern oder den Status einer Bestellung ändern oder ihr eine Kundennotiz hinzufügen, wobei der Kunde eine E-Mail erhalten kann',
+  ['A write to Jetpack can connect the site to WordPress.com or change whose account the connection runs under, and WordPress.com can then act on the site with that user\'s rights']:
+    'Ein Schreibzugriff auf Jetpack kann die Website mit WordPress.com verbinden oder ändern, unter wessen Konto die Verbindung läuft, und WordPress.com kann dann mit den Rechten dieses Benutzers auf der Website handeln',
+  ['WooCommerce\'s store checkout can place an order and take its payment with the payment method the request names, and the customer and the shop then get the order by email']:
+    'Über den Checkout des Shops kann WooCommerce eine Bestellung anlegen und die Zahlung mit der Zahlungsart der Anfrage einziehen, und der Kunde und der Shop erhalten die Bestellung dann per E-Mail',
+  ['WooCommerce creates a payment at PayPal for an order, or takes a message as PayPal\'s word that a payment was approved or completed and then completes the order\'s payment and emails the customer']:
+    'WooCommerce legt für eine Bestellung eine Zahlung bei PayPal an, oder es wertet eine Nachricht als Bestätigung von PayPal, dass eine Zahlung freigegeben oder abgeschlossen ist, und schliesst dann die Zahlung der Bestellung ab und schickt dem Kunden eine E-Mail',
+  ['WooCommerce runs a system tool, which can reset the shop\'s user roles and their rights, delete its tax rates or sessions, or run a tool a plugin added']:
+    'WooCommerce führt ein Systemwerkzeug aus, das die Benutzerrollen des Shops samt ihren Rechten zurücksetzen, seine Steuersätze oder Sitzungen löschen oder ein von einem Plugin hinzugefügtes Werkzeug ausführen kann',
+  ['WooCommerce runs an admin note\'s action, which can install and activate plugins, start sending the shop\'s usage data to WooCommerce.com, or do what a plugin\'s note offers']:
+    'WooCommerce führt die Aktion einer Admin-Notiz aus, die Plugins installieren und aktivieren, das Senden von Nutzungsdaten des Shops an WooCommerce.com starten oder tun kann, was die Notiz eines Plugins anbietet',
+  ['WooCommerce can send the shop\'s onboarding profile to WooCommerce.com, and an email address set in it with marketing agreed is signed up for WooCommerce\'s marketing mail']:
+    'WooCommerce kann das Onboarding-Profil des Shops an WooCommerce.com senden, und eine darin gesetzte E-Mail-Adresse mit Zustimmung zum Marketing wird für die Marketing-E-Mails von WooCommerce angemeldet',
+  ['WooCommerce makes a receipt of the order, with the customer\'s details, readable by anyone at a public address for as long as the request names']:
+    'WooCommerce erstellt eine Quittung der Bestellung mit den Daten des Kunden, die jeder unter einer öffentlichen Adresse lesen kann, so lange, wie die Anfrage angibt',
+  ['An MCP route on the site can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer']:
+    'Über eine MCP-Route der Website kann eine Fähigkeit ausgeführt werden, die ein Plugin registriert hat, etwa wenn WooCommerce den Lagerbestand eines Produkts ändert oder den Status einer Bestellung ändert oder ihr eine Kundennotiz hinzufügt, wobei der Kunde eine E-Mail erhalten kann',
+  ['the legacy WooCommerce API sets order status and payment, customer sign-in, webhooks and stock from fields nested in the body']:
+    'Die alte WooCommerce-API setzt Bestellstatus und Zahlung, Kundenanmeldung, Webhooks und Lagerbestand aus Feldern, die im Body verschachtelt sind',
+  ['each request of a batch runs against the route it names']:
+    'Jede Anfrage eines Sammelaufrufs läuft gegen die Route, die sie nennt',
+  ['bexio pays this amount out on this date']:
+    'bexio zahlt diesen Betrag an diesem Datum aus',
+  ['bexio invoices this order again on this schedule']:
+    'bexio verrechnet diesen Auftrag erneut nach diesem Zeitplan',
+  ['bexio pays this bill: from which account, how much, when and to whom']:
+    'bexio bezahlt diese Rechnung: von welchem Konto, wie viel, wann und an wen',
+  ['bexio payroll pays this employee\'s salary into this account']:
+    'bexio Lohn zahlt den Lohn dieses Mitarbeiters auf dieses Konto',
+  ['bexio payroll reaches this employee at this address']:
+    'bexio Lohn erreicht diesen Mitarbeiter unter dieser Adresse',
+  ['WordPress may route this request to another resource than its address names']:
+    'WordPress kann diese Anfrage an eine andere Ressource leiten, als ihre Adresse nennt',
+  ['WooCommerce\'s legacy API may act on this request']:
+    'Die alte WooCommerce-API kann diese Anfrage ausführen',
+  ['a part of this request cannot be read here, so what it sets is not known']:
+    'Ein Teil dieser Anfrage lässt sich hier nicht lesen, darum ist nicht bekannt, was sie setzt',
+};
+
+/** The reason a held write's field-table entry gives, in `language`: engine text, so frame. */
+export function effectSaysIn(language: DialogLanguage, says: string): PromptText {
+  return promptFrame(language === 'de' ? (EFFECT_SAYS_DE[says] ?? says) : says);
+}
 
 /** `spawn_agent`'s deep-tier consent, in each language. */
 export interface SpawnDialog {
@@ -514,7 +667,9 @@ export function presetParamDescribe(describe: string, language: DialogLanguage):
 export interface ApiSetupDialog {
   /** `changes`: what the save changes, one line each (`securityChanges`, in this language); `disclosure` may be empty. */
   /** `listsAll`: a new profile whose secrets may already go to its addresses; `changes` is then everything it may do. */
-  readonly save: (word: PromptText, name: string, changes: readonly PromptText[], disclosure: string, listsAll?: boolean) => PromptText;
+  /** `bound`: when the save is not from the owner's clean batch and the acceptance covers the host of the profile's `base_url`, so it counts for a read after foreign content only where `after_foreign_thread` says: the host of the
+   *  profile's `base_url`, and whether the save runs in a chat, where it counts, or outside any, where it counts in none. */
+  readonly save: (word: PromptText, name: string, changes: readonly PromptText[], disclosure: string, listsAll?: boolean, bound?: { host: string; inChat: boolean }) => PromptText;
   readonly redirect: (hosts: string[]) => string;
   /** The sentence before the acceptance of each host outside the listed sub-processors; `disclosures` (the acceptances, English, binding text) as given. */
   readonly outsideSubProcessors: (oauth: boolean, hosts: readonly string[], disclosures: string) => string;
@@ -571,13 +726,17 @@ function roleText(language: DialogLanguage, slots: readonly SendSlot[]): string 
 
 export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> = {
   en: {
-    save: (word, name, changes, disclosure, listsAll = false) => {
+    save: (word, name, changes, disclosure, listsAll = false, bound) => {
       const changeList = changes.reduce<PromptText | undefined>((acc, c) => acc === undefined ? pv`\n- ${c}` : pv`${acc}\n- ${c}`, undefined);
       const changeBlock = changeList === undefined ? pv``
         : listsAll ? pv`This connection is new, but its secrets may already be sent to these addresses. That is why everything it may do with them is listed:${changeList}\n\n`
         : pv`This save changes:${changeList}\n\n`;
       const disclosureBlock = disclosure === '' ? pv`` : pv`${disclosure}\n\n`;
-      return pv`⚠ ${word}: saving “${shownName(name)}” needs your acceptance.\n\n${changeBlock}${disclosureBlock}Accept and save this connection?`;
+      const chatOnlyBlock = bound === undefined ? pv``
+        : bound.inChat
+          ? pv`Your acceptance counts only in this chat. In other chats that have read content from outside lynox, lynox asks you before it reads from ${bound.host}, and scheduled runs that read such content, or were set up in a chat that did, leave that read out.\n\n`
+          : pv`Accepting saves this connection, but it lets no chat read from ${bound.host} without asking once that chat has read content from outside lynox. lynox then asks you each time, and scheduled runs that read such content, or were set up in a chat that did, leave that read out.\n\n`;
+      return pv`⚠ ${word}: saving “${shownName(name)}” needs your acceptance.\n\n${changeBlock}${disclosureBlock}${chatOnlyBlock}Accept and save this connection?`;
     },
     outsideSubProcessors: (oauth, _hosts, disclosures) => `This engine will send data${oauth ? ' — and, for its OAuth token, the managed access_token —' : ''} to host(s) outside lynox's listed sub-processors:\n\n${disclosures}`,
     redirect: (hosts) => `You will be sent to ${hosts.join(' and ')} in your own browser to authorize this connection. You sign in there, to that provider — not to lynox — and what comes back is stored here for this connection.`,
@@ -606,13 +765,17 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
     },
   },
   de: {
-    save: (word, name, changes, disclosure, listsAll = false) => {
+    save: (word, name, changes, disclosure, listsAll = false, bound) => {
       const changeList = changes.reduce<PromptText | undefined>((acc, c) => acc === undefined ? pv`\n- ${c}` : pv`${acc}\n- ${c}`, undefined);
       const changeBlock = changeList === undefined ? pv``
         : listsAll ? pv`Die Verbindung ist neu, aber ihre Secrets dürfen schon an diese Adressen gehen. Darum steht hier alles, was sie damit tun darf:${changeList}\n\n`
         : pv`Das Speichern ändert:${changeList}\n\n`;
       const disclosureBlock = disclosure === '' ? pv`` : pv`${disclosure}\n\n`;
-      return pv`⚠ ${word}: Zum Speichern von „${shownName(name)}“ braucht es deine Zustimmung.\n\n${changeBlock}${disclosureBlock}Diese Verbindung annehmen und speichern?`;
+      const chatOnlyBlock = bound === undefined ? pv``
+        : bound.inChat
+          ? pv`Deine Annahme gilt nur in diesem Chat. In anderen Chats, die Inhalt von aussen gelesen haben, fragt lynox dich, bevor es von ${bound.host} liest, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\n`
+          : pv`Annehmen speichert diese Verbindung, erlaubt aber keinem Chat, ohne Rückfrage von ${bound.host} zu lesen, sobald er Inhalt von aussen gelesen hat. lynox fragt dich dann jedes Mal, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\n`;
+      return pv`⚠ ${word}: Zum Speichern von „${shownName(name)}“ braucht es deine Zustimmung.\n\n${changeBlock}${disclosureBlock}${chatOnlyBlock}Diese Verbindung annehmen und speichern?`;
     },
     outsideSubProcessors: (oauth, hosts, disclosures) => `lynox sendet Daten${oauth ? ' – und für das OAuth-Token das verwaltete access_token –' : ''} an Hosts ausserhalb der aufgeführten Unterauftragsverarbeiter von lynox: ${hosts.join(', ')}.\n\n${disclosures}`,
     redirect: (hosts) => `Zur Freigabe dieser Verbindung öffnet sich ${hosts.join(' und ')} in deinem eigenen Browser. Du meldest dich dort beim Anbieter an, nicht bei lynox, und was zurückkommt, wird hier für diese Verbindung gespeichert.`,
@@ -774,8 +937,8 @@ export const SECURITY_CHANGE_WORDS: Readonly<Record<DialogLanguage, SecurityChan
  * equal. The keys themselves are the wire (`src/contract/prompt.ts`).
  */
 export const CONSENT_LABELS: Readonly<Record<DialogLanguage, Readonly<Record<ConsentKey, string>>>> = {
-  en: { allow: 'Allow', deny: 'Deny', deep: 'Allow Deep', balanced: 'Run on Balanced', cancel: 'Cancel', send: 'Send', confirm: 'Confirm', merge: 'Merge', apply: 'Apply', retire: 'Retire', proceed: 'Run', adjust: 'Adjust', 'as-text': 'Write as text', 'as-formulas': 'Write as formulas' },
-  de: { allow: 'Erlauben', deny: 'Ablehnen', deep: 'Stufe Tief erlauben', balanced: 'Mit Ausgewogen ausführen', cancel: 'Abbrechen', send: 'Senden', confirm: 'Bestätigen', merge: 'Zusammenführen', apply: 'Übernehmen', retire: 'Zurückziehen', proceed: 'Ausführen', adjust: 'Anpassen', 'as-text': 'Als Text schreiben', 'as-formulas': 'Als Formeln schreiben' },
+  en: { allow: 'Allow', 'allow-host': 'Allow in this chat', deny: 'Deny', deep: 'Allow Deep', balanced: 'Run on Balanced', cancel: 'Cancel', send: 'Send', confirm: 'Confirm', merge: 'Merge', apply: 'Apply', retire: 'Retire', proceed: 'Run', adjust: 'Adjust', 'as-text': 'Write as text', 'as-formulas': 'Write as formulas' },
+  de: { allow: 'Erlauben', 'allow-host': 'In diesem Gespräch erlauben', deny: 'Ablehnen', deep: 'Stufe Tief erlauben', balanced: 'Mit Ausgewogen ausführen', cancel: 'Abbrechen', send: 'Senden', confirm: 'Bestätigen', merge: 'Zusammenführen', apply: 'Übernehmen', retire: 'Zurückziehen', proceed: 'Ausführen', adjust: 'Anpassen', 'as-text': 'Als Text schreiben', 'as-formulas': 'Als Formeln schreiben' },
 };
 
 /**
@@ -797,94 +960,95 @@ export const CONSENT_ACTION_LABELS: Readonly<Record<DialogLanguage, Readonly<Rec
 
 /**
  * The confirmation before a mail goes out (`mail_send`, `mail_reply`). Every `${…}` is a value,
- * as in any `pv`: addresses, subject, body and persona are shown as they are, never translated.
+ * as in any `pv`: addresses, subject and body are shown as they are, never translated.
  * The sending line (`account`, `from`) comes built (`previewSendingAccount`): the address, then
- * the display name in brackets and the marks of the language, which are frame.
+ * the display name in brackets and the marks of the language, which are frame. The account's
+ * persona is not on the card: it is an instruction to the model when it writes, not a detail of
+ * the sender, and shown here it read as part of the address and could contradict the mail below.
+ * The body comes built too (`buildBodyBlock`): one quoted line per line of the mail.
  */
 export interface MailDialog {
-  readonly massSend: (count: string, account: PromptText, persona: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
-  readonly send: (to: string, copies: PromptText, subject: string, from: PromptText, persona: PromptText, body: PromptText) => PromptText;
-  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: PromptText, smart: PromptText, persona: PromptText, body: PromptText) => PromptText;
-  readonly persona: (persona: string) => PromptText;
+  readonly massSend: (count: string, account: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
+  readonly send: (to: string, copies: PromptText, subject: string, from: PromptText, body: PromptText) => PromptText;
+  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: PromptText, smart: PromptText, body: PromptText) => PromptText;
   readonly cc: (list: string) => PromptText;
   readonly bcc: (list: string) => PromptText;
   /** `account`: the id of the mailbox the mail was read from, already one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
   readonly smartReplyFrom: (account: string) => PromptText;
-  readonly replyPersona: (persona: string) => PromptText;
   readonly emptyBody: PromptText;
-  readonly bodyCut: (shown: string, total: string, shownChars: string) => PromptText;
+  /** `shown`: the quoted lines that fit (`buildBodyBlock`), frame and values already apart. */
+  readonly bodyCut: (shown: PromptText, total: string, shownChars: string) => PromptText;
+  /** Below the quoted lines when they print at least one character as its code point: the
+   *  approver should not have to guess what `⟨U+202E⟩` means in the middle of a mail. */
+  readonly markedNote: PromptText;
   readonly noSubject: string;
 }
 
 export const MAIL_DIALOG: Readonly<Record<DialogLanguage, MailDialog>> = {
   en: {
-    massSend: (count, account, persona, recipients, subject, body) => pv`⚠ **MASS SEND** — ${count} recipients
+    massSend: (count, account, recipients, subject, body) => pv`⚠ **MASS SEND** — ${count} recipients
 
-**Account:** ${account}${persona}
+**Account:** ${account}
 **Recipients:**
 ${recipients}
 **Subject:** ${subject}
 
 ${body}`,
-    send: (to, copies, subject, from, persona, body) => pv`**Send email?**
+    send: (to, copies, subject, from, body) => pv`**Send email?**
 
 **To:** ${to}${copies}
 **Subject:** ${subject}
-**From:** ${from}${persona}
+**From:** ${from}
 
 ${body}`,
-    reply: (original, to, cc, subject, from, smart, persona, body) => pv`**Reply to “${escapeQuoted(original)}”?**
+    reply: (original, to, cc, subject, from, smart, body) => pv`**Reply to “${escapeQuoted(original)}”?**
 
 **To:** ${to}${cc}
 **Subject:** ${subject}
-**From:** ${from}${smart}${persona}
+**From:** ${from}${smart}
 
 ${body}`,
-    persona: (persona) => pv`
-**Persona:** ${persona}`,
     cc: (list) => pv`
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
     smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
-    replyPersona: (persona) => pv` · _${persona}_`,
     emptyBody: pv`> _(empty body)_`,
-    bodyCut: (shown, total, shownChars) => pv`> ${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
+    bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
+    markedNote: pv`Marked characters cannot be seen, but they go out with the mail.`,
     noSubject: '(no subject)',
   },
   de: {
-    massSend: (count, account, persona, recipients, subject, body) => pv`⚠ **MASSENVERSAND** — ${count} Empfänger
+    massSend: (count, account, recipients, subject, body) => pv`⚠ **MASSENVERSAND** — ${count} Empfänger
 
-**Konto:** ${account}${persona}
+**Konto:** ${account}
 **Empfänger:**
 ${recipients}
 **Betreff:** ${subject}
 
 ${body}`,
-    send: (to, copies, subject, from, persona, body) => pv`**E-Mail senden?**
+    send: (to, copies, subject, from, body) => pv`**E-Mail senden?**
 
 **An:** ${to}${copies}
 **Betreff:** ${subject}
-**Von:** ${from}${persona}
+**Von:** ${from}
 
 ${body}`,
-    reply: (original, to, cc, subject, from, smart, persona, body) => pv`**Auf „${escapeQuoted(original)}“ antworten?**
+    reply: (original, to, cc, subject, from, smart, body) => pv`**Auf „${escapeQuoted(original)}“ antworten?**
 
 **An:** ${to}${cc}
 **Betreff:** ${subject}
-**Von:** ${from}${smart}${persona}
+**Von:** ${from}${smart}
 
 ${body}`,
-    persona: (persona) => pv`
-**Persona:** ${persona}`,
     cc: (list) => pv`
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
     smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
-    replyPersona: (persona) => pv` · _${persona}_`,
     emptyBody: pv`> _(leerer Text)_`,
-    bodyCut: (shown, total, shownChars) => pv`> ${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
+    bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
+    markedNote: pv`Markiert sind Zeichen, die man nicht sieht, die aber mit der Mail hinausgehen.`,
     noSubject: '(kein Betreff)',
   },
 };

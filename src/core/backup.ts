@@ -8,7 +8,7 @@
  */
 
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
 import { backupCheckDir, computeFileChecksum, sweepStaleChecks, computeManifestChecksum, verifyBackup } from './backup-verify.js';
@@ -20,15 +20,18 @@ import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
 import { erasureOpenInFile, storeErasureRestoreRefusal } from './containment-erasure.js';
+import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
+import { oneLineForLog } from './profile-value-shape.js';
 
 /**
  * `: <reason>` for a log line about a failed backup or upload, or nothing while the process
  * reduces error text (an exact connection is held). The reason can quote a workspace file name
- * and, for an upload, Google's answer.
+ * and, for an upload, Google's answer, so it is put on one line: a file name with a line break in
+ * it does not write a log line of its own.
  */
 export function backupFailureDetail(reason: string | undefined, fallback: string): string {
-  return isErrorTextReducedForProcess() ? '' : `: ${reason ?? fallback}`;
+  return isErrorTextReducedForProcess() ? '' : `: ${oneLineForLog(reason ?? fallback, 1000)}`;
 }
 
 /**
@@ -352,8 +355,9 @@ export interface RestoreResult {
    * `restore_in_progress` / `import_in_progress`: refused at once because a restore or a migration import holds the restore lock.
    * `restore_lock_unchecked`: refused at once because the restore lock is held by a process this one cannot check; the error names the lock file.
    * `store_erasure_open`: refused because a store connection's data is being erased; the restore would replace that erasure's record.
+   * `stamped_without_isolation`: refused because the backup holds data a chat read through a store connection (stamped tables or keyword cards) and the shell of this instance is not isolated.
    */
-  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | 'restore_lock_unchecked' | 'store_erasure_open' | undefined;
+  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | 'restore_lock_unchecked' | 'store_erasure_open' | 'stamped_without_isolation' | undefined;
   provenance?: BackupProvenance | undefined;
   /**
    * Entries the restore did not write: a name outside the inventory, or one renamed since the
@@ -388,7 +392,40 @@ export interface BackupConfig {
    * default for an embedder that attaches an uploader deliberately and has no such setting.
    */
   uploadAllowed?: (() => boolean) | undefined;
+  /**
+   * A bound in days no setting widens, or none. With it every prune keeps a backup at most this
+   * long: a longer or switched-off retention counts as this bound, the way back across a version
+   * change holds only within it, and a folder the prune cannot read as a backup goes by its age
+   * once it carries a backup's name. The newest backup always stays. The engine sets it on an
+   * instance the hosting provisioned, from the environment, which no setting reaches.
+   */
+  maxAgeDays?: number | undefined;
+  /**
+   * Other folders that hold this instance's backups, pruned under {@link maxAgeDays} as well: a
+   * folder backups went to before `backupDir` was changed. Each folder keeps its own newest and its
+   * own way back, and only folders with a backup's name are touched in them. Without a bound they
+   * are left alone.
+   */
+  formerBackupDirs?: readonly string[] | undefined;
 }
+
+/** The name `createBackup` gives a backup's folder, and its temp while it is written. */
+const BACKUP_FOLDER_NAME = /^\d{4}-\d{2}-\d{2}T\d{8}Z(?:-\d+)?(?:\.tmp)?$/;
+
+/**
+ * Whether two paths name the same backup folder: compared where they lead, so a trailing slash, a
+ * link or a relative path is the same folder. A folder that does not exist is compared by its
+ * resolved path.
+ */
+export function sameBackupFolder(a: string, b: string): boolean {
+  const where = (p: string): string => {
+    try { return realpathSync(p); } catch { return resolve(p); }
+  };
+  return where(a) === where(b);
+}
+
+/** The bound of {@link BackupConfig.maxAgeDays} on an instance the hosting provisioned. */
+export const PROVISIONED_BACKUP_MAX_AGE_DAYS = 30;
 
 // DERIVED, not restated. These three lists and the migration set used to be maintained
 // independently and drifted: on 2026-08-20 the merge ledger was in neither, `artifacts/`
@@ -759,6 +796,8 @@ export class BackupManager {
   private readonly checkDir: string;
   private readonly backupDir: string;
   private readonly retentionDays: number;
+  private readonly maxAgeDays: number | undefined;
+  private readonly formerBackupDirs: readonly string[];
   private readonly encrypt: boolean;
   private readonly vaultKey: string | null;
   /** The bound on `manifest.json`, the same for writing it and for every read of it. */
@@ -791,6 +830,8 @@ export class BackupManager {
     this.checkDir = backupCheckDir(lynoxDir);
     this.backupDir = config.backupDir;
     this.retentionDays = config.retentionDays;
+    this.maxAgeDays = config.maxAgeDays;
+    this.formerBackupDirs = config.formerBackupDirs ?? [];
     // `!!vaultKey`, not `vaultKey !== null`. The two differ on exactly one value — the empty
     // string — and they used to sit in different places: this line said `!== null`, while the
     // encryption pass in `createBackup` asks for a truthy key. `LYNOX_VAULT_KEY=` (set, empty)
@@ -873,8 +914,9 @@ export class BackupManager {
    * retention period, e.g. on an update after a long pause.
    *
    * What it does not cover: a backup of an older version that was restored under the previous
-   * version is not protected as such and can go once past the retention period, and the
-   * scheduled backup task's prune keeps only the newest.
+   * version is not protected as such and can go once past the retention period, and without a
+   * bound the scheduled backup task's prune keeps only the newest. Under a bound the prune keeps
+   * the way back itself, whoever calls it (see `pruneBackups`).
    */
   async backupBeforeUpdate(previousVersion: string): Promise<BackupResult & { pruned: number }> {
     const result = await this.createBackup();
@@ -1297,6 +1339,37 @@ export class BackupManager {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Backup is encrypted but no vault key is available — refusing to restore (would overwrite live data with ciphertext).' };
     }
 
+    // A shell that does not run apart from lynox reaches the data dir, so stamped data (what a chat
+    // read through a store connection: tables in datastore.db, keyword cards in engine.db) is not
+    // kept there. A backup that holds it is refused before anything is written: before the verify
+    // pass, which makes its check directory in the data dir, and before the safety backup. Read and
+    // decrypted in memory. Bytes that are not the ones the manifest names are refused by the verify
+    // pass below. Bytes that do not decrypt are refused by the key probe when they are its entry,
+    // otherwise by the decrypt while staging, after the safety backup and before any live file is
+    // replaced. A database that cannot be read to tell is refused here.
+    if (shellIsolation().kind !== 'sidecar') {
+      for (const store of Object.keys(STAMP_HOLDING_DBS) as StampHoldingDb[]) {
+        const entry = written.find(e => e.path === store);
+        if (entry === undefined) continue;
+        let bytes: Buffer;
+        try {
+          const raw = readEntryBytes(join(backupPath, entry.path), entry, manifest.encrypted);
+          bytes = manifest.encrypted && this.vaultKey ? decryptBuffer(raw, deriveBackupKey(this.vaultKey), entry.path) : raw;
+        } catch {
+          continue;
+        }
+        let stamped: boolean;
+        try {
+          stamped = stampedDataInDbBytes(bytes, store);
+        } finally {
+          if (manifest.encrypted) bytes.fill(0);
+        }
+        if (stamped) {
+          return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, code: 'stamped_without_isolation', error: RESTORE_STAMPED_REFUSAL };
+        }
+      }
+    }
+
     // Verify the backup's own integrity (size + checksum + SQLite integrity)
     // BEFORE overwriting any live file — a truncated/corrupt archive must never
     // be promoted over good data. Mirror createBackup's verify: skip the SQLite
@@ -1651,7 +1724,14 @@ export class BackupManager {
    * Remove backups older than the retention period. The most recent backup always stays. With
    * `keepVersions`, so do the one before the most recent and every backup whose manifest names
    * one of those versions, whatever their age: the way back across a version change (see
-   * `backupBeforeUpdate`).
+   * `backupBeforeUpdate`). Under {@link BackupConfig.maxAgeDays} none of that outlives the bound
+   * except the newest; within it the last backup of every uninterrupted run of one version stays,
+   * whoever prunes and whatever it passes, and folders with a backup's name it cannot read go by
+   * their age too. A version is the package version the manifest names: two builds that carry the
+   * same one count as one run, and so does every backup whose version is not known. Under the
+   * bound a backup dated in the future goes by its folder's age, and the folders in
+   * {@link BackupConfig.formerBackupDirs} are pruned too, each on its own. It does not wait for a
+   * restore that runs in another process.
    */
   pruneBackups(retentionDays?: number | undefined, keepVersions?: readonly string[] | undefined): number {
     // A database copy a check left when its process died goes with the backups, whatever their
@@ -1661,33 +1741,79 @@ export class BackupManager {
     } catch (err) {
       process.stderr.write(`[lynox:backup] could not clear old check copies: ${(err as NodeJS.ErrnoException).code ?? 'unknown error'}\n`);
     }
-    const days = retentionDays ?? this.retentionDays;
+    const max = this.maxAgeDays;
+    const asked = retentionDays ?? this.retentionDays;
+    // Under a bound, a longer retention counts as the bound, and so does a switched-off one.
+    const days = max === undefined ? asked : asked > 0 ? Math.min(asked, max) : max;
     if (days <= 0) return 0;
 
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - days);
+    const maxCutoff = new Date();
+    if (max !== undefined) maxCutoff.setDate(maxCutoff.getDate() - max);
 
-    if (!existsSync(this.backupDir)) return 0;
-
-    const entries = readdirSync(this.backupDir, { withFileTypes: true });
-    const backups: Array<{ name: string; createdAt: Date; version: unknown }> = [];
-
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.endsWith('.tmp')) continue;
-      const manifestPath = join(this.backupDir, entry.name, 'manifest.json');
-      if (!existsSync(manifestPath)) continue;
-      try {
-        const read = readManifestFile(manifestPath, this.manifestMax);
-        if (!read.ok) continue;
-        const manifest = JSON.parse(read.raw.toString('utf-8')) as BackupManifest;
-        backups.push({ name: entry.name, createdAt: new Date(manifest.created_at), version: manifest.version });
-      } catch {
-        continue;
+    const inUse = this.pruneFolder(this.backupDir, cutoff, maxCutoff, keepVersions, false, true);
+    let pruned = inUse.pruned;
+    if (max !== undefined) {
+      for (const dir of this.formerBackupDirs) {
+        // The folder in use under another name (a trailing slash, a link, a relative path) is not a
+        // former one: pruned as such, its newest would lose its place.
+        if (sameBackupFolder(dir, this.backupDir)) continue;
+        try {
+          // Nothing is written to a former folder again, so its newest would never age out: it is
+          // kept past the bound only while the folder in use holds no backup it can read.
+          pruned += this.pruneFolder(dir, cutoff, maxCutoff, keepVersions, true, !inUse.hasBackup).pruned;
+        } catch { /* best effort: the folder in use is pruned either way */ }
       }
     }
+    return pruned;
+  }
 
-    // Sort oldest first
-    backups.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  /**
+   * One folder's part of {@link pruneBackups}. `namedOnly`: only folders with a backup's name are
+   * touched, for a folder that is not the one in use and may hold other things. `keepNewest`: the
+   * folder's newest outlives the bound. `hasBackup`: the folder held a backup it could read.
+   */
+  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean, keepNewest: boolean): { pruned: number; hasBackup: boolean } {
+    const max = this.maxAgeDays;
+    if (!existsSync(dir)) return { pruned: 0, hasBackup: false };
+    const now = Date.now();
+
+    const entries = readdirSync(dir, { withFileTypes: true });
+    const backups: Array<{ name: string; createdAt: Date; version: unknown }> = [];
+    // Folders with a backup's name the prune cannot read as one: a temp, no manifest, an unreadable
+    // or undated one. Only a bound removes them, by their own age.
+    const unread: string[] = [];
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (namedOnly && !BACKUP_FOLDER_NAME.test(entry.name)) continue;
+      if (entry.name.endsWith('.tmp')) {
+        if (BACKUP_FOLDER_NAME.test(entry.name)) unread.push(entry.name);
+        continue;
+      }
+      const manifestPath = join(dir, entry.name, 'manifest.json');
+      let backup: { name: string; createdAt: Date; version: unknown } | null = null;
+      if (existsSync(manifestPath)) {
+        try {
+          const read = readManifestFile(manifestPath, this.manifestMax);
+          if (read.ok) {
+            const manifest = JSON.parse(read.raw.toString('utf-8')) as BackupManifest;
+            backup = { name: entry.name, createdAt: new Date(manifest.created_at), version: manifest.version };
+          }
+        } catch {
+          backup = null;
+        }
+      }
+      // Under a bound a date in the future is not believed: such a copy would be the newest for
+      // good and never past the bound. It goes by its folder's own age instead.
+      const dated = backup !== null && !Number.isNaN(backup.createdAt.getTime()) && (max === undefined || backup.createdAt.getTime() <= now);
+      if (dated) backups.push(backup!);
+      else if (BACKUP_FOLDER_NAME.test(entry.name) || (max !== undefined && backup !== null)) unread.push(entry.name);
+    }
+
+    // Sort oldest first; the name decides between two of the same moment.
+    backups.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
     const keep = new Set<string>();
     // Never delete the most recent backup.
@@ -1699,15 +1825,45 @@ export class BackupManager {
       if (beforeNewest) keep.add(beforeNewest.name);
       for (const backup of backups) if (keepVersions.some(v => v === backup.version)) keep.add(backup.name);
     }
+    if (max !== undefined) {
+      // Under the bound the way back is kept here, whoever prunes: the last backup of every
+      // uninterrupted run of one version, within the bound. After an update that is the state the
+      // previous version left; after going back, the state before the update that is undone. A
+      // backup whose version is not known neither starts nor ends a run, and is not kept by it.
+      const known = backups.filter((b) => typeof b.version === 'string' && b.version !== 'unknown');
+      for (let i = 0; i < known.length - 1; i++) {
+        if (known[i]!.version !== known[i + 1]!.version) keep.add(known[i]!.name);
+      }
+    }
     let pruned = 0;
     for (const backup of backups) {
-      if (keep.has(backup.name) || !(backup.createdAt < cutoff)) continue;
+      // Under a bound only the newest outlives it; the way back across a version change holds within it.
+      const kept = keep.has(backup.name) && (max === undefined || (backup === newest && keepNewest) || !(backup.createdAt < maxCutoff));
+      if (kept || !(backup.createdAt < cutoff)) continue;
       try {
-        rmSync(join(this.backupDir, backup.name), { recursive: true, force: true });
+        rmSync(join(dir, backup.name), { recursive: true, force: true });
         pruned++;
       } catch { /* best effort */ }
     }
-    return pruned;
+    if (max === undefined) return { pruned, hasBackup: newest !== undefined };
+    // The newest folder by name stays too when none could be read: it may be the only copy there is.
+    // So does one named later than the newest readable backup: a manifest that failed to read this
+    // once does not make the latest copy the one that goes. Not a name in the future, which no
+    // backup taken here can carry: it would stay forever.
+    const nowName = `${new Date().toISOString().replace(/[:.]/g, '').slice(0, 19)}Z`;
+    const latestUnread = [...unread].filter((n) => !n.endsWith('.tmp') && n.slice(0, nowName.length) <= nowName).sort().pop();
+    const newestUnread = newest === undefined || (latestUnread !== undefined && latestUnread > newest.name) ? latestUnread : undefined;
+    for (const name of unread) {
+      if (name === newestUnread && keepNewest) continue;
+      const path = join(dir, name);
+      try {
+        // The folder's own age; a link was never listed as a folder (`withFileTypes` does not follow it).
+        if (!(lstatSync(path).mtime < maxCutoff)) continue;
+        rmSync(path, { recursive: true, force: true });
+        pruned++;
+      } catch { /* best effort */ }
+    }
+    return { pruned, hasBackup: newest !== undefined };
   }
 
   // ── Verify ──

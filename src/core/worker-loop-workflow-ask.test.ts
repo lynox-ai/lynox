@@ -98,6 +98,8 @@ interface Harness {
   prompts: PromptStore;
   threads: ThreadStore;
   records: Array<[string, string, string]>;
+  /** The workflow run id each record carried, in order (`last_run_id`). */
+  recordedRunIds: Array<string | undefined>;
   escalations: () => number;
   escalationBodies: string[];
   deliveries: string[];
@@ -153,6 +155,7 @@ function makeHarness(o?: {
     ...(o?.createdUntrusted !== undefined ? { created_untrusted: o.createdUntrusted } : {}),
   } as unknown as TriggerRecord;
   const records: Array<[string, string, string]> = [];
+  const recordedRunIds: Array<string | undefined> = [];
   const deliveries: string[] = [];
   const startChats: unknown[] = [];
   let leaseReleases = 0;
@@ -165,7 +168,7 @@ function makeHarness(o?: {
     renewLease: () => true,
     releaseLease: () => { leaseReleases++; },
     getTrigger: (id: string) => (id === task.id ? task : undefined),
-    recordTaskRun: (id: string, result: string, status: string) => { records.push([id, result, status]); return false; },
+    recordTaskRun: (id: string, result: string, status: string, opts?: { runId?: string }) => { records.push([id, result, status]); recordedRunIds.push(opts?.runId); return false; },
     setEnabled: () => true,
     startEscalation: (_id: string, _at: string, _retry: boolean, chat?: unknown) => { startChats.push(chat); return true; },
     recordEscalationOutcome: (_id: string, delivery: string) => { deliveries.push(delivery); },
@@ -203,7 +206,7 @@ function makeHarness(o?: {
   } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000, o?.taskTimeoutMs);
   loops.push(loop);
-  return { loop, prompts, threads, records, escalations: () => escalations, escalationBodies, deliveries, startChats, parks, leaseReleases: () => leaseReleases, notified };
+  return { loop, prompts, threads, records, recordedRunIds, escalations: () => escalations, escalationBodies, deliveries, startChats, parks, leaseReleases: () => leaseReleases, notified };
 }
 
 const APPROVAL_STORE = { tag: 'approval-store' };
@@ -442,6 +445,8 @@ describe('a scheduled workflow that asks its owner', () => {
     expect(h.records[0]![1]).toBe(`Workflow ended without an answer: the conversation its question was asked in was deleted, and that was the only place to answer it (run ${runId}).`);
     expect(h.records[0]![1]).not.toMatch(/your instruction|you stopped/i);
     expect(h.records[0]![2]).toBe('stopped');
+    // The run did start: its trigger names it (`last_run_id`).
+    expect(h.recordedRunIds).toEqual([runId]);
     expect(wf.calls[0]!.questionWait?.unansweredBecause).toBe('thread_deleted');
     expect(h.prompts.getById(q.id)).toMatchObject({ status: 'expired', closed_reason: 'thread_deleted' });
     expect(h.escalations()).toBe(0);
@@ -563,6 +568,8 @@ describe('a workflow plan from a contained chat, as the people with access read 
   // stay the owner's: every grant reads only how the run ended and the send it refused.
   const GRANT_NOTE = 'No write grant: the owner did not confirm this workflow\'s writes.';
   const WRITE_NOTE = 'A write to the sheet Q4 numbers was refused.';
+  // A refused send as a grant reads it: never the owner's "you did not name" or its way out.
+  const GRANT_LINE = 'A plan did not carry out a step.';
 
   it('every grant reads the end without the title in its title, and in its body how it ended and the send it refused, by its kind only', async () => {
     const h = makeHarness({ title: TITLE, originChatBy: 'owner' });
@@ -574,10 +581,9 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(owner.title).toBe(`\u2713 ${TITLE}`);
     expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
     expect(grants.title).toBe(`\u2713 ${NAME}`);
-    // How it ended in the fixed sentence, then the refused send: its target too can come from the
-    // chat they may not read, so it is named by its kind only, and the way out is the owner.
-    expect(grants.body.startsWith(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n\u2022 `)).toBe(true);
-    expect(grants.body).toContain('A plan from an unshared chat did not send to a recipient: you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
+    // How it ended in the fixed sentence, then the refused send in the line a grant reads: neither
+    // the plan nor the target.
+    expect(grants.body).toBe(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n\u2022 ${GRANT_LINE}`);
     expect(JSON.stringify(grants)).not.toContain('Mueller');
     expect(JSON.stringify(grants)).not.toContain('x@evil.example');
     // The owner's other lines are in the run's result, and stay the owner's.
@@ -587,7 +593,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(grants.body).not.toContain(WRITE_NOTE);
   });
 
-  it('CONTROL: from a chat every grant may read, every grant reads the plan by its title and the refused send as the owner does', async () => {
+  it('CONTROL: from a chat every grant may read, every grant reads the plan by its title, and the refused send in its own line, never the owner\'s', async () => {
     const h = makeHarness({ title: TITLE, originChatBy: 'owner', originShared: true });
     wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [REFUSAL], grantNote: GRANT_NOTE, writeNotes: [WRITE_NOTE] });
     void h.loop.tick();
@@ -595,16 +601,27 @@ describe('a workflow plan from a contained chat, as the people with access read 
     const owner = h.notified.find((m) => m.audience === 'owner')!;
     const grants = h.notified.find((m) => m.audience === 'all_mandates')!;
     expect(grants.title).toBe(`\u2713 ${TITLE}`);
-    // How it ended in the fixed sentence, then the refused send in the owner's own line: the plan by
-    // its name, the target as it is. No word of an unshared chat, which this is not.
-    const line = owner.body.split('\n').find((l) => l.includes(`The trigger "${TITLE}" did not send to "x@evil.example"`))!;
-    expect(line).toBeDefined();
-    expect(grants.body.startsWith(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n`)).toBe(true);
-    // The owner's other lines are in the run's result; every grant reads the refused send alone.
+    // The owner reads the owner's line; every grant reads how it ended and the refused send in the
+    // line a grant reads (a send from a workflow is said by the line that names neither). No word of
+    // an unshared chat, which this is not.
+    expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
     expect(owner.body).toContain(GRANT_NOTE);
     expect(owner.body).toContain(WRITE_NOTE);
-    expect(grants.body.split('\n').slice(1)).toEqual([line]);
+    expect(grants.body).toBe(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n\u2022 ${GRANT_LINE}`);
     expect(grants.body).not.toContain('unshared');
+  });
+
+  it('a send refused to a recipient from content the run read: every grant reads it without plan or recipient, from a chat every grant may read too', async () => {
+    const h = makeHarness({ title: TITLE, originChatBy: 'owner', originShared: true });
+    const read = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
+    wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [read] });
+    void h.loop.tick();
+    await waitUntil('the end to be pushed', () => h.notified.some((m) => m.audience === 'all_mandates'));
+    const grants = h.notified.find((m) => m.audience === 'all_mandates')!;
+    expect(grants.body).toBe(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n\u2022 A plan did not send to a recipient lynox found in content it read. The owner of this instance did not name this recipient. It can only go out if the owner names the recipient.`);
+    expect(grants.body).not.toContain('x@evil.example');
+    // CONTROL: the owner reads the recipient.
+    expect(h.notified.find((m) => m.audience === 'owner')!.body).toContain('x@evil.example');
   });
 
   it('a failed run of a plan for a person with access, from their own contained chat, tells them under its title and without its errors', async () => {

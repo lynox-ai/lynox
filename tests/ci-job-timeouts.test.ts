@@ -8,7 +8,7 @@ import { parse as parseYaml } from 'yaml';
  *
  * Without one a job runs until the 6 h runner default. A docker-scan build that stalled held its
  * required check open for over an hour, and the pull request could not merge until it was
- * cancelled by hand. release.yml runs the same suite in its test job and holds the release run
+ * cancelled by hand. release.yml runs the same suite in its test-shard jobs and holds the release run
  * open the same way. The right value differs per job, so this test only asks that one is there
  * and that it is a real bound, not the default restated.
  *
@@ -19,12 +19,11 @@ import { parse as parseYaml } from 'yaml';
 const WORKFLOWS = ['.github/workflows/ci.yml', '.github/workflows/release.yml'];
 const MAX_MINUTES = 60;
 /**
- * Jobs allowed past MAX_MINUTES, by workflow file and job id. release.yml's `test` runs the whole
- * suite in one job (ci.yml splits it into shards): 39.5 min for 2.20.0, past 45 min for 2.21.0.
+ * Jobs allowed past MAX_MINUTES, by workflow file and job id. None since release.yml splits its
+ * suite into four parts like ci.yml; before that its `test` ran the whole suite in one
+ * job, 39.5 min for 2.20.0 and past 45 min for 2.21.0.
  */
-const LONGER: Record<string, Record<string, number>> = {
-  '.github/workflows/release.yml': { test: 90 },
-};
+const LONGER: Record<string, Record<string, number>> = {};
 type Step = { 'timeout-minutes'?: unknown };
 type Job = { 'timeout-minutes'?: unknown; uses?: string; environment?: unknown; steps?: Step[] };
 

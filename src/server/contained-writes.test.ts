@@ -54,7 +54,7 @@ describe('memory and artifact writes from a contained chat (real engine)', () =>
     const addr = (api as unknown as { server: Server | null }).server?.address();
     if (addr === null || addr === undefined || typeof addr === 'string') throw new Error('no port');
     baseUrl = `http://127.0.0.1:${addr.port}`;
-    engine().getToolContext().containment!.contain({ kind: 'thread', id: 't-contained' }, { kind: 'api', connectionId: 'shop-acme' });
+    engine().getToolContext().containment!.contain({ kind: 'thread', id: 't-contained' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
   }, 120_000);
 
   afterAll(async () => {
@@ -104,7 +104,7 @@ describe('memory and artifact writes from a contained chat (real engine)', () =>
   }, 60_000);
 
   it('POST /api/artifacts: refused from a contained chat; saved without the field or from another chat', async () => {
-    const titles = (): string[] => engine().getArtifactStore()!.list().map((a) => a.title);
+    const titles = (): string[] => engine().getArtifactStore()!.list({ kind: 'owner' }).map((a) => a.title);
     const refused = await call('POST', '/api/artifacts', { title: 'from-contained', content: 'x', source_thread_id: 't-contained' });
     expect(refused.status).toBe(409);
     expect(refused.text).toContain(REFUSAL);

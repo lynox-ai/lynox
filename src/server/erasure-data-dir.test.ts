@@ -208,8 +208,8 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
     expect(await memory.loadScoped('knowledge', USER)).toMatch(/^ZZMARK-memory-user/);   // now cached
     const artifacts = e.getArtifactStore();
     if (artifacts === null) throw new Error('fixture: no artifact store');
-    artifacts.save({ title: mark('artifact-title'), content: 'x' });
-    expect(artifacts.list().length).toBe(1);
+    artifacts.save({ title: mark('artifact-title'), content: 'x' }, { kind: 'owner' });
+    expect(artifacts.list({ kind: 'owner' }).length).toBe(1);
     const apiStore = e.getApiStore();
     if (apiStore === null) throw new Error('fixture: no API store');
     apiStore.register({ id: 'zz-api', name: 'ZZ', base_url: 'https://api.example.test/v1', description: 'zz', auth: { type: 'bearer' } }, 'load');
@@ -249,7 +249,7 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
     expect(pushOf().subscriptionCount()).toBe(0);
     expect(existsSync(join(userDir, 'knowledge.txt'))).toBe(false);
     expect(await memory.loadScoped('knowledge', USER)).toBeNull();
-    expect(artifacts.list()).toEqual([]);
+    expect(artifacts.list({ kind: 'owner' })).toEqual([]);
     expect(apiStore.getAll()).toEqual([]);
     expect(await e.getBatchIndex().get('zz-batch')).toBeNull();
     expect(readdirSync(managerDir)).toEqual([]);

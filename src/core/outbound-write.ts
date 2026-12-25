@@ -100,7 +100,7 @@ const KNOWN_METHODS = new Set([
 const NOT_A_METHOD = '\0';
 
 /**
- * Whether a form, query or multipart name (after its `%XX` escapes) may reach some server as a
+ * Whether a form or query name (after its `%XX` escapes) may reach some server as a
  * method override. Parsers disagree, so this reads the name every way a common one does and
  * counts it when any reading names the override. That reads more names than any one parser,
  * never fewer:
@@ -184,15 +184,6 @@ function foreignCharset(contentType: string): boolean {
     if (!ASCII_READING_CHARSETS.has(match[2]!)) return true;
   }
   return false;
-}
-
-/**
- * Whether a body declared as multipart has a part a server may name `_method`: one read in the
- * strict shape ({@link multipartParts}) and named so, or a body that shape does not read.
- */
-function multipartNamesMethod(body: string, types: readonly string[]): boolean {
-  const parts = multipartParts(body, types);
-  return parts.unread || parts.names.some(isOverrideFieldName);
 }
 
 /**
@@ -324,7 +315,7 @@ export const GATE_READ_MAX_BYTES = 256 * 1024;
  * as JSON: no server reads that as a form. `unreadable` is set when a server may read an
  * override this module cannot: a body that looks like JSON (by its type or its first character),
  * does not parse and holds a `"_method":` key; JSON that names the same `_method` key twice (in
- * any case, at any depth); a body under a multipart type with a part named `_method`; or a body
+ * any case, at any depth); any body under a multipart type ({@link multipartMayOverride}); or a body
  * sent with a `Content-Encoding` other than `identity`, or in a charset outside a fixed list of
  * UTF-8 and single-byte ASCII supersets; and a body larger than {@link GATE_READ_MAX_BYTES}, which
  * is not read at all.
@@ -353,6 +344,19 @@ function bodyOverrides(body: string, headers: Record<string, string>): BodyOverr
     BODY_READING_CACHE.length = Math.min(BODY_READING_CACHE.length, BODY_READING_CACHE_SIZE);
   }
   return reading;
+}
+
+/**
+ * Whether a body under a multipart type may carry a method override: always, unless it is empty.
+ * Servers name a multipart part by rules of their own (PHP, Rack, others each differently), and the
+ * gate does not rebuild any of them to find a `_method` part. So every such body counts as one a
+ * server may read an override from, and the write is gated as the strongest method. A multipart
+ * write under a POST grant is therefore asked, or refused where no one can be asked. The tool
+ * sends a body as text, so this touches no file upload. The part names are still read for the
+ * fields a write changes ({@link multipartParts}).
+ */
+function multipartMayOverride(body: string, contentType: string): boolean {
+  return body !== '' && declaresMultipart(contentType);
 }
 
 function bodyOverridesRead(body: string, headers: Record<string, string>): BodyOverrideReading {
@@ -387,7 +391,7 @@ function bodyOverridesRead(body: string, headers: Record<string, string>): BodyO
     // and a server that takes the first one reads the form: the multipart check is added to the
     // two readings, not put in their place.
     unreadable: (looksJson && json === null && namesMethodKey(body)) || duplicateKey ||
-      (declaresMultipart(contentType) && multipartNamesMethod(body, types)) ||
+      multipartMayOverride(body, contentType) ||
       (body !== '' && (encodedBody(headers) || foreignCharset(contentType))),
   };
 }
@@ -407,10 +411,23 @@ function bodyOverridesRead(body: string, headers: Record<string, string>): BodyO
  * request without naming the value.
  */
 export function effectiveWriteMethod(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string | null {
+  return strongestNamed(method, headers, url, body, 'DELETE');
+}
+
+/**
+ * `effectiveWriteMethod` as the question and the refusals show it: the strongest write the request
+ * names, without the strongest method an unread body is gated as (`bodyOverrideUnread`). For
+ * display only; every check reads `effectiveWriteMethod`.
+ */
+export function writeMethodShown(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string | null {
+  return strongestNamed(method, headers, url, body, null);
+}
+
+function strongestNamed(method: string, headers: Record<string, string>, url: string, body: BodyReadings | undefined, unreadAs: string | null): string | null {
   let effective = method.trim().toUpperCase();
   // The schema offers six methods, but nothing below may rely on the model having kept to it.
   if (!KNOWN_METHODS.has(effective)) return null;
-  for (const raw of overrideCandidates(method, headers, url, body)) {
+  for (const raw of overrideCandidates(method, headers, url, body, unreadAs)) {
     const m = raw.trim().toUpperCase();
     if (m === '') continue;
     if (!KNOWN_METHODS.has(m)) return null;
@@ -431,7 +448,7 @@ export type BodyReadings = string | readonly string[];
  * parameter a server may read as an override (`isOverrideFieldName`), then each body reading's
  * (see `bodyOverrides`) unless the sent method is one that sends no body.
  */
-function overrideCandidates(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string[] {
+function overrideCandidates(method: string, headers: Record<string, string>, url: string, body?: BodyReadings, unreadAs: string | null = 'DELETE'): string[] {
   const candidates: string[] = [];
   for (const [name, value] of Object.entries(headers)) {
     if (readsAsOverride(name)) candidates.push(value);
@@ -459,7 +476,7 @@ function overrideCandidates(method: string, headers: Record<string, string>, url
       const fromBody = bodyOverrides(reading, headers);
       candidates.push(...fromBody.declared);
       candidates.push(...fromBody.other.filter((value) => KNOWN_METHODS.has(value.trim().toUpperCase())));
-      if (fromBody.unreadable) candidates.push('DELETE');
+      if (fromBody.unreadable && unreadAs !== null) candidates.push(unreadAs);
     }
   }
   return candidates;
@@ -477,6 +494,32 @@ function overrideCandidates(method: string, headers: Record<string, string>, url
 export function writeMethodsNamed(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string[] {
   const named = new Set<string>();
   for (const raw of [method, ...overrideCandidates(method, headers, url, body)]) {
+    const m = raw.trim().toUpperCase();
+    if (KNOWN_METHODS.has(m) && rank(m) > 0) named.add(m);
+  }
+  return [...named].sort();
+}
+
+/**
+ * Whether the request is gated as the strongest method because its body may carry a method
+ * override this module cannot read (`bodyOverrides`), not because it names one. The question and
+ * the refusals then say that the method could not be read, never that the request deletes.
+ */
+export function bodyOverrideUnread(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): boolean {
+  return overrideCandidates(method, headers, url, body, UNREAD_BODY).includes(UNREAD_BODY);
+}
+
+/** The marker `bodyOverrideUnread` looks for: no method, and no value a request can carry. */
+const UNREAD_BODY = '\0unread-body';
+
+/**
+ * `writeMethodsNamed` as the question and the refusals show it: the writes the request names,
+ * without the strongest method an unread body is gated as (`bodyOverrideUnread`). For display
+ * only; every check reads `writeMethodsNamed`.
+ */
+export function writeMethodsShown(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string[] {
+  const named = new Set<string>();
+  for (const raw of [method, ...overrideCandidates(method, headers, url, body, null)]) {
     const m = raw.trim().toUpperCase();
     if (KNOWN_METHODS.has(m) && rank(m) > 0) named.add(m);
   }
@@ -1027,10 +1070,17 @@ interface OutboundEffectField {
    * Read only after every entry's fields, so a field of the body names its own effect.
    */
   readonly meta?: 'reserved' | 'any';
+  /**
+   * The entry counts only for a deletion: a request whose strongest method, its overrides
+   * included, is DELETE, or whose override cannot be read (`effectiveWriteMethod`). A deletion
+   * carries no body, so no field of it can be read.
+   */
+  readonly deleteOnly?: true;
   readonly effect: OutboundEffectClass;
   /**
-   * What it does, as a fixed text, never the caller's words. Today only the tests read it: a
-   * bulk run and the http tool act on whether an entry matches, and the run page names the app.
+   * What it does, as a fixed text, never the caller's words. The http tool shows it in the
+   * owner's question and names it to the model when the write is refused, in German from
+   * `EFFECT_SAYS_DE` (`dialog-text.ts`); a bulk run acts only on whether an entry matches.
    */
   readonly says: string;
 }
@@ -1049,6 +1099,33 @@ const WOO_OR_NEW = '(?:/\\d+)?';
 const WP_USERS = /\/wp\/v2\/users(?:\/(?:\d+|me))?$/;
 /** A user's application passwords, every route under them. */
 const WP_APPLICATION_PASSWORDS = /\/wp\/v2\/users\/(?:\d+|me)\/application-passwords(?:\/.*)?$/;
+/** The site's plugins, every route under them (WordPress core, `wp/v2`). */
+const WP_PLUGINS = /\/wp\/v2\/plugins(?:\/.*)?$/;
+/** WooCommerce.com's routes on the shop, every route under them (`wccom-site/v3`). */
+const WCCOM_SITE = /\/wccom-site\/v\d+(?:\/.*)?$/;
+/** WooCommerce's email editor, every route under it (`woocommerce-email-editor/v1`). */
+const WC_EMAIL_EDITOR = /\/woocommerce-email-editor\/v\d+(?:\/.*)?$/;
+/** WooCommerce's shop emails as WordPress serves them, every route under them (`wp/v2/woo_email`). */
+const WP_WOO_EMAIL = /\/wp\/v2\/woo_email(?:\/.*)?$/;
+/** WordPress's block templates, every route under them (`wp/v2/templates`). */
+const WP_TEMPLATES = /\/wp\/v2\/templates(?:\/.*)?$/;
+/**
+ * WordPress's XML-RPC endpoint, in any directory, with a path after it, which PHP still serves it
+ * with, and with trailing dots, which IIS drops.
+ */
+const WP_XMLRPC = /\/xmlrpc\.php\.*(?:\/.*)?$/;
+/** WordPress's abilities route, every route under it (`wp-abilities/v1`). */
+const WP_ABILITIES = /\/wp-abilities\/v\d+(?:\/.*)?$/;
+/**
+ * The routes that serve the site's abilities over MCP, every route under them: the MCP adapter
+ * plugin's default route and its own namespace, and WooCommerce's own route, which served them
+ * before WooCommerce 11.3.
+ */
+const WP_MCP = /\/(?:mcp\/mcp-adapter-[a-z0-9-]+|mcp-adapter\/v\d+\/[^/]+|woocommerce\/mcp)(?:\/.*)?$/;
+/** What WooCommerce's checkout sets off, by its store route or by the classic checkout ({@link WriteRequestReading.classicCheckout}). */
+export const STORE_CHECKOUT_SAYS = 'WooCommerce\'s store checkout can place an order and take its payment with the payment method the request names, and the customer and the shop then get the order by email';
+/** Jetpack's connection of the site to WordPress.com, every route under it. */
+const WP_JETPACK = /\/jetpack\/v\d+(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1064,9 +1141,13 @@ const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this f
  */
 export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('orders', WOO_OR_NEW), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
-  { path: WOO('orders', WOO_OR_NEW), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
+  // `payment_complete` is the v4 order route's action for the same (WooCommerce's `rest-api-v4`
+  // feature, src/Internal/RestApi/Routes/V4/Orders/ActionController.php).
+  { path: WOO('orders', WOO_OR_NEW), fields: ['set_paid', 'payment_complete'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
   { path: WOO('orders', WOO_OR_NEW), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
   { path: WOO('customers', WOO_OR_NEW), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
+  // Deleting a customer deletes the WordPress user behind it (`WC_Customer::delete`), as the users route does.
+  { path: WOO('customers'), fields: 'any', deleteOnly: true, effect: 'credential', says: 'WooCommerce deletes this customer\'s account, so they can no longer sign in, and hands their content to another user or deletes it' },
   // The order store keeps the order's customer, key and payment date under `_` keys of its own,
   // and the customer store keeps a user's role and sign-in sessions under keys with no mark at all.
   { path: WOO('orders', WOO_OR_NEW), fields: [], meta: 'reserved', effect: 'data_to_third_party', says: 'WooCommerce keeps this meta entry as the order\'s own data: its customer, its key or its payment' },
@@ -1091,15 +1172,27 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('orders/\\d+/refunds', WOO_OR_NEW), fields: 'any', effect: 'money', says: 'WooCommerce pays this refund back, by default through the payment gateway' },
   { path: WOO('orders/\\d+/actions/[a-z_]+', WOO_OR_NEW), fields: 'any', effect: 'third_party_mail', says: 'WooCommerce emails the order, or a message about it, to the customer' },
   { path: WOO('orders/\\d+/notes', WOO_OR_NEW), fields: ['customer_note'], effect: 'third_party_mail', says: 'WooCommerce emails a note marked for the customer to the customer' },
+  // The same two on the v4 routes, which name the order in the body: `refunds` creates a refund
+  // and emails the customer, and pays it back through the gateway only with `api_refund` (which
+  // v4 defaults to false; its `refunds/preview` only computes one), and `order-notes` emails a
+  // note marked `is_customer_note` to the customer. A refund's DELETE is held as on the v3 route.
+  { path: WOO('refunds', WOO_OR_NEW), fields: 'any', effect: 'money', says: 'WooCommerce records this refund, emails the customer and, if the request asks for it, pays the amount back through the payment gateway' },
+  { path: WOO('order-notes', ''), fields: ['is_customer_note'], effect: 'third_party_mail', says: 'WooCommerce emails a note marked for the customer to the customer' },
+  // An order's fulfillments (WooCommerce's fulfillments feature): creating, updating or deleting
+  // one with `notify_customer` emails the customer, on the v3 route below the order and on the v4
+  // route that names the order in the body; a DELETE takes the field in the query.
+  { path: WOO('(?:orders/\\d+/)?fulfillments', WOO_OR_NEW), fields: ['notify_customer'], effect: 'third_party_mail', says: 'WooCommerce emails the customer about this shipment of their order' },
   // The shop's settings decide where its order mail goes (an email group's recipient), and a
   // payment gateway's settings decide where its payments go. Every settings group counts, not
   // only the email groups: an extension registers groups of its own, and a list of named ones
-  // would let each new one through, and a route counts at any depth below `settings`: the admin's
+  // would let each new one through, and a route counts at any depth below `settings`. The admin's
   // payments settings (`wc-admin/settings/payments/…`) reorder the gateways and connect or reset
-  // WooPayments' account. The settings batch routes set the same values for several at once.
+  // WooPayments' account: an entry of their own before the settings', so their reason names that.
+  // The settings batch routes set the same values for several at once.
   // The admin's options route (`wc-admin/options`) writes stored options themselves: newer
   // WooCommerce versions only a fixed list of them, the payment gateways' among them, older ones
   // every stored option, the ones that open sign-up and set the role a new account gets included.
+  { path: WOO('settings/payments(?:/[^/]+)*', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account' },
   { path: WOO('settings(?:/[^/]+)+', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce\'s settings decide, among other things, where the shop sends its order mail, with the order\'s and the customer\'s data' },
   { path: WOO('payment_gateways(?:/[^/]+)?', ''), fields: 'any', effect: 'money', says: 'a WooCommerce payment gateway\'s settings decide how and to whom the shop\'s payments go' },
   // WooCommerce's test helper writes and deletes any stored option under a namespace of its own,
@@ -1124,7 +1217,96 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: /\/wp\/v2\/settings$/, fields: ['url'], effect: 'credential', says: 'WordPress changes the address of the site\'s sign-in and admin pages and of the scripts its pages load, the payment pages included, so the shop\'s administrators sign in at the new address from then on' },
   { path: WOO('(?:wc_stripe|payments|wc_paypal|wc_square)(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out' },
   { path: WP_USERS, fields: ['email', 'password', 'roles'], effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
+  // Deleting a user ends their sign-in and hands their content to another user or deletes it,
+  // with or without `reassign`, and the request carries no body the entry above could read.
+  { path: WP_USERS, fields: 'any', deleteOnly: true, effect: 'credential', says: 'WordPress deletes this user, who can no longer sign in, and hands their posts to another user or deletes them' },
   { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
+  // Code that runs on the shop. WordPress's plugins route installs a plugin from the plugin
+  // directory, activates it and deactivates or deletes one; WooCommerce's admin routes install and
+  // activate plugins, in one call during onboarding as well, activate an installed plugin from the
+  // marketing overview, install a theme from the theme directory or from an uploaded file and
+  // switch the site to it. An active plugin or theme runs with every right the site has and can
+  // register routes of its own this table does not know. Beside them, the admin's plugins routes
+  // connect the shop to WooCommerce.com and store that account's keys, and return the link that
+  // starts a connection to WooPayments or Square.
+  // Every write under them counts; reading the list of plugins keeps its flow, as every read does.
+  { path: WP_PLUGINS, fields: 'any', effect: 'credential', says: 'WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has' },
+  { path: WOO('(?:plugins|onboarding/plugins|themes|onboarding/themes|marketing/overview/activate-plugin)(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has' },
+  // The shop's store currency and its account at WooCommerce.com. The onboarding profile's
+  // currency route sets the store currency, its number format and the weight and size units to
+  // those of a country. The marketplace routes connect and disconnect the shop's WooCommerce.com
+  // subscriptions, activate a subscribed plugin or theme and switch its automatic updates.
+  // WooCommerce.com's own routes on the shop (`wccom-site`) install a product, reset that
+  // installer and disconnect the shop; they take the site's usual sign-in as well, from a user
+  // with the rights each route checks. The email editor sends a preview of a shop email to an
+  // address the request names and resets, rewrites or restores an email's content. Every write
+  // under them counts. Where the shop has turned on the block email editor, WordPress serves each
+  // shop email as a post. Its `woocommerce_data` field sets the email's recipient, its copies and
+  // whether it is sent; the editor's own page adds an `email_data` field that saves nothing today.
+  // Which fields such a post takes is WooCommerce's to extend, so every write under its route
+  // counts, its content and its autosave included: an autosave can write a draft's content and
+  // status onto the email itself, and publishing it makes it the email its type sends.
+  { path: WOO('onboarding/profile/update-store-currency-and-measurement-units', ''), fields: 'any', effect: 'money', says: 'WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows its stored amount in that currency, rounded to that country\'s number of decimals' },
+  // WooCommerce's blueprint import runs a step the request names: it sets site options (any but a
+  // short list; the sender of the shop's emails can be set), installs and activates plugins and
+  // themes and runs SQL. It accepts a step while the shop is in coming-soon mode, which a route of the store's
+  // launch setup switches on. Every write under either counts.
+  { path: WOO('blueprint(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce\'s blueprint route can import a step that sets the site\'s options, the sender of every shop email included, installs and activates plugins and themes whose code then runs with every right the site has, or changes the site\'s database' },
+  { path: WOO('launch-your-store(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s store launch route can put the shop into coming-soon mode, which hides it from its customers and lets a blueprint be imported, or delete the shop\'s WooPayments test orders' },
+  // WooCommerce's mobile app routes sign the app in to the shop: they issue an application
+  // password for the user and revoke it. Every write under them counts.
+  { path: WOO('mobile-app(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce\'s mobile app route can issue a new password with which another device signs in as the user this request is signed in with' },
+  { path: WOO('marketplace(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has' },
+  { path: WCCOM_SITE, fields: 'any', effect: 'credential', says: 'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has' },
+  { path: WC_EMAIL_EDITOR, fields: 'any', effect: 'third_party_mail', says: 'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content' },
+  { path: WP_WOO_EMAIL, fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce changes what this shop email says, who receives it or a copy of it, or whether it is sent at all, and an order email carries the order\'s and the customer\'s data' },
+  // With the block email editor on, WooCommerce adds a `woocommerce_data` field to WordPress's
+  // templates, and a write of it to its email template sets the sender name and address of every
+  // shop email (src/Internal/EmailEditor/TemplateApiController.php). A template holds the text and
+  // links around what is rendered in it, a shop email included. Which template that is cannot be
+  // told from the request: WordPress finds a template by a slug it cleans up first and under any
+  // theme part of its id, the owner and extensions can give shop emails a template of any name, and
+  // a new one replaces a registered template with the same slug. So every write under the route
+  // counts, a page or theme template's included; a read keeps its flow.
+  { path: WP_TEMPLATES, fields: ['woocommerce_data'], effect: 'data_to_third_party', says: 'WooCommerce changes the sender name and address of every shop email, so customers who answer an order email write to the new address' },
+  { path: WP_TEMPLATES, fields: 'any', effect: 'third_party_mail', says: 'WordPress changes, creates or deletes a block template, which sets the text and links around the site\'s pages or the shop\'s emails rendered in it' },
+  // WordPress signs in an application password on its XML-RPC endpoint as on the REST API, and XML-RPC
+  // is on by default. Its post methods write and publish a post of any type, a shop email included,
+  // which this reading does not follow into the XML body: every write there counts. A read, by GET,
+  // keeps its flow.
+  // WordPress's abilities route runs an ability a plugin registered, and WooCommerce registers
+  // abilities that change an order's status, add a note for the customer, and create, update or
+  // delete a product, its stock fields included (src/Internal/Abilities). A read-only ability runs
+  // by GET and keeps its flow; every other run counts, whichever plugin registered the ability, and
+  // so does every write to a route that serves the abilities over MCP.
+  { path: WP_ABILITIES, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s abilities route can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer' },
+  { path: WP_MCP, fields: 'any', effect: 'third_party_mail', says: 'An MCP route on the site can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer' },
+  // The site's connection to WordPress.com (Jetpack, which WooCommerce ships): its writes register
+  // the site, connect a user's account to it or move the connection to another owner, and
+  // WordPress.com then acts on the site with that user's rights. Every write under it counts.
+  { path: WP_JETPACK, fields: 'any', effect: 'credential', says: 'A write to Jetpack can connect the site to WordPress.com or change whose account the connection runs under, and WordPress.com can then act on the site with that user\'s rights' },
+  // WooCommerce's store checkout places an order and takes its payment with the payment method the
+  // request names, for a new order or one awaiting payment, and the store batch route runs checkout
+  // requests as well. The cart's own routes act on the cart of the signed-in user and keep their flow.
+  { path: WOO('store(?:/v\\d+)?/(?:checkout(?:/\\d+)?|batch)', ''), fields: 'any', effect: 'money', says: STORE_CHECKOUT_SAYS },
+  // PayPal's routes in WooCommerce: one creates a payment order at PayPal for an order, the other
+  // takes a webhook as PayPal's word that a payment was approved or completed, which captures the
+  // payment and completes the order.
+  { path: WOO('(?:paypal-webhooks|paypal-buttons/create-order)', ''), fields: 'any', effect: 'money', says: 'WooCommerce creates a payment at PayPal for an order, or takes a message as PayPal\'s word that a payment was approved or completed and then completes the order\'s payment and emails the customer' },
+  // The system status tools: one resets the shop's user roles and their rights, others delete tax
+  // rates or sessions, and a plugin may add a tool of its own.
+  { path: WOO('system_status/tools/[a-z0-9_-]+', ''), fields: 'any', effect: 'credential', says: 'WooCommerce runs a system tool, which can reset the shop\'s user roles and their rights, delete its tax rates or sessions, or run a tool a plugin added' },
+  // An admin note's action runs what the note offers: in WooCommerce itself that installs and
+  // activates plugins, or turns on sending the shop's usage data to WooCommerce.com, and a plugin
+  // may hook its own. The note's id is read without its sign, as WooCommerce reads it.
+  { path: WOO('admin/notes/-?\\d+/action/\\d+', ''), fields: 'any', effect: 'credential', says: 'WooCommerce runs an admin note\'s action, which can install and activate plugins, start sending the shop\'s usage data to WooCommerce.com, or do what a plugin\'s note offers' },
+  // The onboarding profile is sent to WooCommerce.com, and an address set in it with marketing
+  // agreed is signed up for WooCommerce's marketing mail.
+  { path: WOO('onboarding/profile', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce can send the shop\'s onboarding profile to WooCommerce.com, and an email address set in it with marketing agreed is signed up for WooCommerce\'s marketing mail' },
+  // An order's receipt is written as a file readable at a public address without a sign-in, for as
+  // long as the request names.
+  { path: WOO('orders/\\d+/receipt', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce makes a receipt of the order, with the customer\'s details, readable by anyone at a public address for as long as the request names' },
+  { path: WP_XMLRPC, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s XML-RPC endpoint writes and publishes posts of any type with the site\'s sign-in, a shop email included, which WooCommerce then sends as written' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
   // `requests[].path`), which this reading does not follow: every write there counts. The legacy
@@ -1152,7 +1334,8 @@ export type OutboundEffectHit = { field: string | null; effect: OutboundEffectCl
  * apart.
  */
 export function outboundEffectField(url: string, body: unknown): OutboundEffectHit | null {
-  return effectOfReading(readWriteRequest(url, body === undefined ? undefined : JSON.stringify(body), BULK_SENT_HEADERS));
+  // A planned after-state is written, never deleted.
+  return effectOfReading(readWriteRequest(url, body === undefined ? undefined : JSON.stringify(body), BULK_SENT_HEADERS), false);
 }
 
 /** The headers a bulk run sends a write's body with (`bulk-external.ts`). */
@@ -1175,7 +1358,74 @@ export function outboundEffectOfWrite(
   url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
 ): OutboundEffectHit | null {
   if (isReadMethod(method.toUpperCase())) return null;
-  return effectOfReading(readWriteRequest(url, body, headers));
+  return effectOfReading(readWriteRequest(url, body, headers), deletes(method, headers, url, body));
+}
+
+/** Whether a write deletes, as {@link OutboundEffectField.deleteOnly} reads it. */
+function deletes(method: string, headers: Readonly<Record<string, string>> | undefined, url: string, body: BodyReadings | undefined): boolean {
+  const effective = effectiveWriteMethod(method, { ...headers }, url, body);
+  return effective === null || effective === 'DELETE';
+}
+
+/** More distinct reasons than this, and the question says the general note instead of a list. */
+export const EFFECT_REASONS_MAX = 3;
+
+/**
+ * Paths WordPress serves no route of its own at, where a `rest_route` alone decides the route: the
+ * site's root, `/index.php` and the bare REST prefix, as {@link normalizeWritePath} gives them.
+ */
+const ROUTE_FREE_PATHS: ReadonlySet<string> = new Set(['/', '/index.php', '/wp-json']);
+
+/**
+ * Whether a reading may land on more than one route: its distinct routes, a `rest_route` that names
+ * the path's own route (under the default prefix) counted once, and without a path WordPress routes
+ * by `rest_route` alone ({@link ROUTE_FREE_PATHS}) where exactly one `rest_route` route remains
+ * beside it.
+ */
+function mayReachTwoRoutes(reading: WriteRequestReading): boolean {
+  const [path, ...named] = reading.routes;
+  const others = [...new Set(named)].filter((route) => route !== path && `/wp-json${route}` !== path);
+  return others.length > 1 || (others.length === 1 && !ROUTE_FREE_PATHS.has(path ?? ''));
+}
+
+/**
+ * Why a write the field table holds is held, as the owner's question and the model are told: the
+ * fixed reasons, each once, in table order; empty where it is not held by the table, or where
+ * more than {@link EFFECT_REASONS_MAX} reasons would apply (the general note says it then). Never
+ * a reason that could point away from where the write lands, so one reason alone, in this order:
+ * - a request that may reach more than one route ({@link mayReachTwoRoutes}), or whose route is not
+ *   known (a `rest_route` not read, a name that may be one): that WordPress may route it elsewhere;
+ * - a request WooCommerce's legacy API may take: that;
+ * - a request a part of which was not read: that what it sets is not known.
+ * Otherwise every entry it meets, which all sit on the one route it reaches.
+ * Display only: whether a write is held stays {@link outboundEffectOfWrite}'s.
+ */
+export function outboundEffectReasons(
+  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
+): readonly string[] {
+  if (isReadMethod(method.toUpperCase())) return [];
+  const reading = readWriteRequest(url, body, headers);
+  const deleting = deletes(method, headers, url, body);
+  if (effectOfReading(reading, deleting) === null) return [];
+  if (mayReachTwoRoutes(reading) || reading.unclearWhy === 'route') return [UNCLEAR_SAYS.route];
+  if (reading.unclearWhy === 'legacy_api') return [UNCLEAR_SAYS.legacy_api];
+  // What a part not read sets is not known; the classic checkout, read by name, still is.
+  if (reading.everyField) return reading.classicCheckout ? [STORE_CHECKOUT_SAYS, UNCLEAR_SAYS.part_unread] : [UNCLEAR_SAYS.part_unread];
+  const reasons: string[] = [];
+  for (const entry of entriesOnPath(reading, deleting)) {
+    const { fields, meta } = entry;
+    const hit = fields === 'any' || fields.some((f) => reading.fields.has(f))
+      || (meta !== undefined && reading.metaValues.some((v) => metaDataField(v, fields, meta) !== null));
+    if (hit && !reasons.includes(entry.says)) reasons.push(entry.says);
+  }
+  if (reading.classicCheckout && !reasons.includes(STORE_CHECKOUT_SAYS)) reasons.push(STORE_CHECKOUT_SAYS);
+  // A route of the table that serves the tools already says what a tool call there does.
+  if (reading.toolCall && reasons.length === 0) reasons.push(TOOL_CALL_SAYS);
+  if (reading.unclear) {
+    const unclear = UNCLEAR_SAYS[reading.unclearWhy ?? 'route'];
+    if (!reasons.includes(unclear)) reasons.push(unclear);
+  }
+  return reasons.length > EFFECT_REASONS_MAX ? [] : reasons;
 }
 
 /**
@@ -1219,21 +1469,157 @@ interface WriteRequestReading {
    * reads as an entry that cannot be read.
    */
   readonly metaValues: readonly unknown[];
+  /**
+   * It calls a tool of an MCP server, on any host: a JSON-RPC request with the method
+   * `tools/call`, alone or in a batch, or a body not read that names that method. A WordPress
+   * site serves its abilities over MCP on routes a plugin may name freely, and a tool there runs
+   * the same abilities as the abilities route; elsewhere a tool's effect is not known either.
+   * Another JSON-RPC method keeps its flow.
+   */
+  readonly toolCall: boolean;
+  /**
+   * It may run WooCommerce's classic checkout, on any host ({@link namesClassicCheckout}): the
+   * checkout form's fields, the checkout's admin-ajax action, the pay form of an order awaiting
+   * payment, or the checkout's `wc-ajax` request. These are read by name on any path, so they
+   * count wherever they are sent.
+   */
+  readonly classicCheckout: boolean;
 }
 
 /**
- * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`) or a
- * WooCommerce namespace: a path a WordPress site serves, under its own REST prefix or a renamed
- * one. Each namespace the field table names is here, so a path of it that does not normalize
- * cleanly is held wherever it is served. A version counts where a slash, a space or a line break
- * follows it or the path ends: WordPress matches a route up to a final line break. A `&` or `=`
- * right after it does not count, and WordPress does not reach that route either, since it encodes
- * the path's part before it reads the route from it. A path of another API that holds `wp/v1` or
- * `batch/v1` is read as WordPress's too; that costs at most a question, where its path does not
- * normalize cleanly or holds a character a query parser splits on (`&`, `=`, `+`, `;`, a line
- * break).
+ * The text of a body as a server that detects JSON's encoding reads it: UTF-32 or UTF-16 by the
+ * NUL bytes among its first bytes, otherwise UTF-8 (without a byte order mark). The body leaves as
+ * UTF-8, so text written with NUL between its characters arrives as UTF-16 or UTF-32; a UTF-16 or
+ * UTF-32 byte order mark (bytes FE and FF) cannot arrive that way, a UTF-8 one can.
  */
-const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch)\/v\d+(?:[/\s]|$)/i;
+function decodedJsonText(text: string): string {
+  const bytes = Buffer.from(text, 'utf8');
+  const at = (i: number): number => bytes[i] ?? -1;
+  const utf32 = (from: number, bigEndian: boolean): string => {
+    let out = '';
+    for (let i = from; i + 3 < bytes.length; i += 4) {
+      const code = bigEndian ? bytes.readUInt32BE(i) : bytes.readUInt32LE(i);
+      out += code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
+    }
+    return out;
+  };
+  const utf16 = (from: number, bigEndian: boolean): string => {
+    const even = Buffer.from(bytes.subarray(from, from + ((bytes.length - from) & ~1)));
+    return (bigEndian ? even.swap16() : even).toString('utf16le');
+  };
+  if (at(0) === 0xef && at(1) === 0xbb && at(2) === 0xbf) return text.slice(1);
+  if (bytes.length >= 4) {
+    if (at(0) === 0) return at(1) !== 0 ? utf16(0, true) : utf32(0, true);
+    if (at(1) === 0) return at(2) !== 0 || at(3) !== 0 ? utf16(0, false) : utf32(0, false);
+  } else if (bytes.length === 2) {
+    if (at(0) === 0) return utf16(0, true);
+    if (at(1) === 0) return utf16(0, false);
+  }
+  return text;
+}
+
+/** A JSON string token, whole: on text that parses as JSON, matched from the start, these align. */
+const JSON_STRING_TOKEN = /"(?:[^"\\]+|\\.)*"/g;
+
+/**
+ * A key or value folded as a server that matches keys without regard to case folds it: Unicode
+ * simple folding also takes the long s and the Kelvin sign for `s` and `k`.
+ */
+const foldedName = (value: string): string => value.toUpperCase().toLowerCase();
+
+/**
+ * Whether JSON that parses calls a tool: a key spelled `jsonrpc` in any case, and a key spelled
+ * `method` in any case whose value is `tools/call` in any case ({@link foldedName}). Every key counts, a repeated one
+ * and one at any depth too, since a server may keep a repeated key's first value or match a key
+ * without regard to case; a batch is covered with it.
+ */
+function jsonCallsTool(json: string): boolean {
+  let rpc = false;
+  const methods: string[] = [];
+  const tokens = [...json.matchAll(JSON_STRING_TOKEN)];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    const colonAt = /\s*:\s*/y;
+    colonAt.lastIndex = token.index + token[0].length;
+    const colon = colonAt.exec(json);
+    if (colon === null) continue;
+    const key = foldedName(JSON.parse(token[0]) as string);
+    if (key === 'jsonrpc') rpc = true;
+    const next = tokens[i + 1];
+    if (key === 'method' && next !== undefined && next.index === token.index + token[0].length + colon[0].length) {
+      methods.push(JSON.parse(next[0]) as string);
+    }
+  }
+  return rpc && methods.some((method) => foldedName(method.trim()) === 'tools/call');
+}
+
+/**
+ * Whether a body that does not parse names `tools/call`: its NUL bytes dropped and its JSON string
+ * escapes resolved (`\uXXXX`, and a backslash before any other character), as a lenient server
+ * decodes it. In doubt, a body that names it is held.
+ */
+function namesToolCall(text: string): boolean {
+  const unescaped = text.replace(/\0/g, '').replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/\\(.)/gs, '$1');
+  return /tools\/call/i.test(unescaped);
+}
+
+/**
+ * Whether a body calls a tool of an MCP server ({@link WriteRequestReading.toolCall}): JSON that
+ * parses as sent, or once decoded by its encoding, by its keys; a body that parses neither way by
+ * what it names, read both ways. A body decoded by its encoding is read with its NUL bytes dropped
+ * as well, as a server that drops them reads it. A reading that fails holds.
+ */
+function bodyCallsTool(text: string): boolean {
+  const parses = (candidate: string): boolean => {
+    try { JSON.parse(candidate); return true; } catch { return false; }
+  };
+  try {
+    if (parses(text)) return jsonCallsTool(text);
+    const decoded = decodedJsonText(text);
+    const stripped = text.replace(/\0/g, '');
+    if (stripped !== decoded && stripped !== text && parses(stripped) && jsonCallsTool(stripped)) return true;
+    if (decoded !== text && parses(decoded)) return jsonCallsTool(decoded);
+    return namesToolCall(text) || namesToolCall(decoded);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`), a
+ * WooCommerce namespace, or WooCommerce.com's or the email editor's (`wccom-site/v3`,
+ * `woocommerce-email-editor/v1`): a path a WordPress site serves, under its own REST prefix or a
+ * renamed one, the routes that run the site's abilities (`wp-abilities/v1`, the MCP adapter's
+ * and WooCommerce's MCP routes), and Jetpack's connection to WordPress.com (`jetpack/v4`). Each namespace the field table names is here, so a path of it that does not
+ * normalize cleanly is held wherever it is served. A version counts where a slash, a space or a
+ * line break follows it or the path ends: WordPress matches a route up to a final line break. A
+ * `&` or `=` right after it does not count, and WordPress does not reach that route either, since
+ * it encodes the path's part before it reads the route from it. A path of another API that holds
+ * `wp/v1`, `batch/v1`, `wccom-site/v1` or `woocommerce-email-editor/v1` is read as WordPress's
+ * too; that costs at most a question, where its path does not normalize cleanly or holds a
+ * character a query parser splits on (`&`, `=`, `+`, `;`, a line break). WordPress's XML-RPC
+ * endpoint (`xmlrpc.php`, with trailing dots) counts where a slash, a space or a line break follows it
+ * or the path ends.
+ */
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php\.*(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor|wp-abilities|mcp-adapter|jetpack)\/v\d+(?:[/\s]|$)|\/(?:woocommerce\/mcp|mcp\/mcp-adapter-[a-z0-9-]+)(?:[/\s]|$)/i;
+
+/**
+ * Whether a bulk target's address is one a WordPress site may serve, read as
+ * {@link readWriteRequest} reads a path: {@link WORDPRESS_SHAPED} on the path as sent and as
+ * {@link normalizeWritePath} gives it, under any REST prefix, any WooCommerce namespace and in any
+ * case. A path whose routing is not known here counts. A key that is no https address (a row of the
+ * workspace, a Shopify GID) does not.
+ */
+export function isWordPressShapedKey(key: string): boolean {
+  let parsed: URL;
+  try { parsed = new URL(key); } catch { return false; }
+  if (parsed.protocol !== 'https:') return false;
+  const { path, ambiguous } = normalizeWritePath(parsed.pathname);
+  if (ambiguous) return true;
+  let decoded: string;
+  try { decoded = decodeURIComponent(parsed.pathname); } catch { return true; }
+  return path === '/' || WORDPRESS_SHAPED.test(decoded) || WORDPRESS_SHAPED.test(path);
+}
 
 /**
  * Read a write request the way a server that receives it may: one reading, shared by every
@@ -1244,7 +1630,9 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9
  * - fields: every query string a server may read ({@link urlQueryStrings}, {@link queryReadings}),
  *   each body reading as JSON (its own keys), as a
  *   form and as multipart; a form, query or part name only where it is plain, and every field
- *   where one is not ({@link fieldNameRead}): how PHP renames a name is not rebuilt here;
+ *   where one is not ({@link fieldNameRead}): how PHP renames a name is not rebuilt here; every
+ *   field, and a route not read, for a body whose headers declare a content encoding or a charset
+ *   it is not read in;
  * - unclear, with its reason: where the request may reach WordPress, a path that does not
  *   normalize cleanly, or holds a character a query parser splits on once WordPress rewrites the
  *   path into `rest_route=` (`&`, `=`, `+`, `;`, a line break), a `rest_route` whose value is not a
@@ -1254,7 +1642,7 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9
  */
 export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [] }; }
+  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false, classicCheckout: false }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   let decoded: string;
   try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
@@ -1272,6 +1660,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const fields = new Set<string>();
   const jsonBodies: unknown[] = [];
   const metaValues: unknown[] = [];
+  let toolCall = false;
   const addRoute = (value: string): void => {
     const route = normalizeWritePath(value.startsWith('/') ? value : `/${value}`);
     routes.push(route.path);
@@ -1321,11 +1710,18 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     return known === null || known.includes('application/x-www-form-urlencoded');
   });
   const phpReadsParts = aliased || declaredMultipart;
+  const declaredUnread = encodedBody({ ...headers }) || foreignCharset(types.join(', ').toLowerCase());
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
+    // A body is read here as UTF-8 text, as sent. One whose headers declare a content encoding
+    // other than identity, or a charset it is not read in ({@link foreignCharset}), may be read by
+    // its server as other text, with other fields: every field of the table counts, and a route
+    // it names is not read. It is still read as written below; that only adds fields.
+    if (text !== '' && declaredUnread) { everyField = true; routeUnread = true; }
     // The form and multipart readings cost time in the size of the body; a body over the bound is
     // read only as JSON, and only when it is declared as JSON alone. Otherwise it is not read.
     const large = text.length > GATE_READ_MAX_BYTES || sentBytes(text) > GATE_READ_MAX_BYTES;
     let parses = false;
+    toolCall ||= bodyCallsTool(text);
     if (!large || jsonAlone) {
       try { jsonBodies.push(JSON.parse(text) as unknown); parses = true; } catch { /* not JSON: read as a form below */ }
     }
@@ -1356,7 +1752,8 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const legacyApi = namesLegacyApi(url, parsed, body);
   const routeUnclear = (unclear || routeUnread) && wordpress;
   const unclearWhy: UnclearWhy | null = legacyApi ? 'legacy_api' : partUnread ? 'part_unread' : routeUnclear ? 'route' : null;
-  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues };
+  const classicCheckout = namesClassicCheckout(url, parsed, body);
+  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues, toolCall, classicCheckout };
 }
 
 /**
@@ -1366,14 +1763,68 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
  * to find them, so a value that only mentions the word counts too. The URL is read as written and
  * as parsed, which is the form that is sent.
  */
-const LEGACY_API_WORD = new RegExp(
-  [...'wc-api'].map((c) => {
+const LEGACY_API_WORD = new RegExp(escapedWord('wc-api'), 'i');
+
+/**
+ * A word as a pattern that reads each of its characters as written or escaped (`%2d`, `%252d`,
+ * `%u002d`, `-`), a letter in either case; an `_` also as each character PHP turns into one
+ * in a field name (`.`, a space, `+` for a space in a form, `[`), each as written or escaped,
+ * unless `renamed` is false: a value is not renamed.
+ */
+function escapedWord(word: string, renamed = true): string {
+  const escaped = (chars: readonly string[]): string => {
     // A letter escaped in either case: `%41` is `A`.
-    const hex = `(?:${[...new Set([c, c.toUpperCase()])].map((l) => l.charCodeAt(0).toString(16).padStart(2, '0')).join('|')})`;
-    return `(?:${c}|%(?:25)*${hex}|%u00${hex}|\\\\u00${hex})`;
-  }).join(''),
+    const hex = `(?:${[...new Set(chars.flatMap((c) => [c, c.toUpperCase()]))].map((l) => l.charCodeAt(0).toString(16).padStart(2, '0')).join('|')})`;
+    return `%(?:25)*${hex}|%u00${hex}|\\\\u00${hex}`;
+  };
+  return [...word].map((c) => (c === '_' && renamed
+    ? `(?:[_. +[]|${escaped(['_', '.', ' ', '+', '['])})`
+    : `(?:${c.replace(/[-.]/g, '\\$&')}|${escaped([c])})`)).join('');
+}
+
+/**
+ * The names of WooCommerce's classic checkout ({@link WriteRequestReading.classicCheckout}) in a
+ * URL or a body: the checkout form's fields (`woocommerce_checkout_place_order`,
+ * `woocommerce_checkout_update_totals`), the checkout's admin-ajax action (`woocommerce_checkout`,
+ * a value, so only with its `_`) and the pay form's field (`woocommerce_pay`), each as a whole
+ * name, and not where it is the key
+ * inside a bracket (`x[woocommerce_pay]`), which PHP keeps under another field. Read as
+ * {@link LEGACY_API_WORD} is: the request is not taken apart, so a value that only mentions one
+ * counts too.
+ */
+const CLASSIC_CHECKOUT_WORD = new RegExp(
+  `(?<!\\[)(?:${escapedWord('woocommerce_checkout', false)}|${escapedWord('woocommerce_checkout')}(?:${escapedWord('_place_order')}|${escapedWord('_update_totals')})|${escapedWord('woocommerce_pay')})(?![a-z0-9_])`,
   'i',
 );
+const WC_AJAX_WORD = new RegExp(escapedWord('wc-ajax'), 'i');
+/** A `wc-ajax` action read as plain: any other may be the checkout once WordPress cleans it. */
+const PLAIN_WC_AJAX = /^[a-z0-9_-]+$/;
+
+/**
+ * Whether a request may run WooCommerce's classic checkout, on any host and path: it names one of
+ * {@link CLASSIC_CHECKOUT_WORD} anywhere in its URL, a query string a server may read in it, or a
+ * body; or it names `wc-ajax` in one of those parts of its URL and
+ * a query a server reads gives that key a value that is the checkout, or one that is not plain,
+ * which WordPress may clean into the checkout. A query not read counts as the checkout.
+ */
+function namesClassicCheckout(url: string, parsed: URL, body: BodyReadings | undefined): boolean {
+  const searches = urlQueryStrings(url);
+  const urlTexts = [url, parsed.href, ...searches];
+  if (urlTexts.some((text) => CLASSIC_CHECKOUT_WORD.test(text))) return true;
+  for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) if (CLASSIC_CHECKOUT_WORD.test(text)) return true;
+  if (!urlTexts.some((text) => WC_AJAX_WORD.test(text))) return false;
+  for (const search of searches) {
+    if (search === UNREAD_QUERY) return true;
+    for (const params of queryReadings(search)) {
+      for (const [key, value] of params) {
+        if (queryKeyName(key) !== 'wc-ajax') continue;
+        const action = value.trim().toLowerCase();
+        if (!PLAIN_WC_AJAX.test(action) || action === 'checkout') return true;
+      }
+    }
+  }
+  return false;
+}
 function namesLegacyApi(url: string, parsed: URL, body: BodyReadings | undefined): boolean {
   if (LEGACY_API_WORD.test(url) || LEGACY_API_WORD.test(parsed.href)) return true;
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) if (LEGACY_API_WORD.test(text)) return true;
@@ -1423,19 +1874,30 @@ function fieldNameRead(key: string): 'plain' | 'none' | 'unread' | 'unread_route
 
 /** Why a reading is unclear ({@link WriteRequestReading}). */
 type UnclearWhy = 'route' | 'legacy_api' | 'part_unread';
-/** The fixed text a request that is unclear gets, by its reason; as with the table's, only the tests read it today. */
-const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
+/** The fixed text a request that is unclear gets, by its reason, shown and named as the table's is. */
+export const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
   route: 'WordPress may route this request to another resource than its address names',
   legacy_api: 'WooCommerce\'s legacy API may act on this request',
-  part_unread: 'a part of this body cannot be read here, so what it sets is not known',
+  part_unread: 'a part of this request cannot be read here, so what it sets is not known',
 };
 
-/** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a reading meets, or null. */
-function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null {
-  // A path that does not normalize cleanly counts for the entries bound to its host, as in
-  // `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear` below.
-  const onPath = OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.host === undefined || entry.host === reading.host)
+/** The fixed text a write that calls a tool of an MCP server gets ({@link WriteRequestReading.toolCall}). */
+export const TOOL_CALL_SAYS = 'A tool call to an MCP server runs a tool the server offers, with an effect lynox cannot read: on a WordPress site it can change a product\'s stock, or change an order\'s status or add a customer note to it, which can email the customer';
+
+/**
+ * The entries of {@link OUTBOUND_EFFECT_FIELDS} on a reading's routes, in table order. A path that
+ * does not normalize cleanly counts for the entries bound to its host, as in
+ * `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear`.
+ */
+function entriesOnPath(reading: WriteRequestReading, deleting: boolean): readonly OutboundEffectField[] {
+  return OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.deleteOnly !== true || deleting)
+    && (entry.host === undefined || entry.host === reading.host)
     && (reading.routes.some((route) => entry.path.test(route)) || (reading.ambiguous && entry.host !== undefined)));
+}
+
+/** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a reading meets, or null. */
+function effectOfReading(reading: WriteRequestReading, deleting: boolean): OutboundEffectHit | null {
+  const onPath = entriesOnPath(reading, deleting);
   for (const entry of onPath) {
     const fields = entry.fields;
     if (fields === 'any') return { field: null, effect: entry.effect, says: entry.says };
@@ -1450,6 +1912,8 @@ function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null
     const metaField = reading.everyField ? 'meta_data' : reading.metaValues.map((v) => metaDataField(v, fields, meta)).find((f) => f !== null);
     if (metaField !== undefined) return { field: metaField, effect: entry.effect, says: entry.says };
   }
+  if (reading.classicCheckout) return { field: null, effect: 'money', says: STORE_CHECKOUT_SAYS };
+  if (reading.toolCall) return { field: 'method', effect: 'third_party_mail', says: TOOL_CALL_SAYS };
   if (reading.unclear) return { field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS[reading.unclearWhy ?? 'route'] };
   return null;
 }

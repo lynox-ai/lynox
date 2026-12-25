@@ -28,7 +28,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { isModelProfile } from '../src/contract/shapes.js';
-import { readLoginPrincipal, readMandateRevocation, readRenewedPrincipal, readOverrunHold, MANDATE_REVOCATION_MAX, LOGIN_PRINCIPAL_ID_MAX } from '../src/contract/http.js';
+import { readLoginPrincipal, readMandateRevocation, readRenewedPrincipal, readOverrunHold, readSetupPotRemaining, SETUP_POT_PATH, MANDATE_REVOCATION_MAX, LOGIN_PRINCIPAL_ID_MAX } from '../src/contract/http.js';
 import { MIGRATED } from '../src/contract/migrated.js';
 import type { UsageSummaryResponse } from '../src/contract/http.js';
 // The typed mirrors live INSIDE the contract (src/contract/fixtures/mirrors.ts)
@@ -56,7 +56,7 @@ const OBVIOUSLY_FAKE: RegExp[] = [
                                         // anchored on `.invalid` so a real domain cannot slip through
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,       // ISO timestamps
   /^0\.0\.0-test$/,                  // fake version
-  /^(?:ok|hosted|managed|managed_pro|managed_max|balanced|deep|fast|stripe-billing|openai|balance|none|unfunded|mandate|on|env|malformed|fallback|turn_in_progress|turn_already_ran|turn_unknown|0|1)$/, // contract literals (vocab + shapes + http)
+  /^(?:ok|hosted|managed|managed_pro|managed_max|balanced|deep|fast|stripe-billing|openai|balance|none|unfunded|mandate|on|env|malformed|fallback|turn_in_progress|turn_already_ran|turn_unknown|turn_stopped|0|1)$/, // contract literals (vocab + shapes + http)
 ];
 // A 40-hex SHA is fake iff it is blatantly low-entropy: ≤4 distinct chars.
 function isObviouslyFakeSha(s: string): boolean {
@@ -92,6 +92,18 @@ describe('contract fixtures: typed mirrors (fixture bytes ≡ contract types)', 
     const f = TYPED_MIRRORS['usage-summary-response.managed.json'] as UsageSummaryResponse;
     expect(f.available_cents).toBe(f.budget_cents! + f.topup_cents!);
     expect(f.used_cents).toBe(f.available_cents! - f.balance_cents!);
+  });
+
+  it('the plan-switch summary fixture counts the credit as available on top of the old budget (available = budget + topup + credit; used = available - balance)', () => {
+    const f = TYPED_MIRRORS['usage-summary-response.managed.plan-switch.json'] as UsageSummaryResponse;
+    const credit = f.plan_switch_credit!;
+    expect(f.available_cents).toBe(f.budget_cents! + f.topup_cents! + credit.credit_cents);
+    expect(f.used_cents).toBe(f.available_cents! - f.balance_cents!);
+    // The full budget is the new plan's and applies from the next period, not now.
+    expect(credit.full_budget_cents).toBeGreaterThan(f.budget_cents!);
+    expect(credit.full_from_iso).toBe(f.period!.end_iso);
+    // Both tier fields name the current plan.
+    expect(credit.tier).toBe(f.tier);
   });
 });
 
@@ -250,5 +262,48 @@ describe('readOverrunHold', () => {
 
   it('is registered as migrated, so a private twin downstream fails the drift sweep', () => {
     expect(MIGRATED.filter((m) => m.contractFile === 'http.ts').map((m) => m.name)).toContain('readOverrunHold');
+  });
+});
+
+describe('readSetupPotRemaining', () => {
+  it('reads a safe integer as the statement, zero and below included', () => {
+    // Kills: a reader that drops zero or a spent (negative) pot, which would read as no statement.
+    expect(readSetupPotRemaining({ setup_pot_remaining_cents: 7650 })).toBe(7650);
+    expect(readSetupPotRemaining({ setup_pot_remaining_cents: 0 })).toBe(0);
+    expect(readSetupPotRemaining({ setup_pot_remaining_cents: -12 })).toBe(-12);
+    expect(readSetupPotRemaining(JSON.parse('{"setup_pot_remaining_cents":8000}'))).toBe(8000);
+  });
+
+  it('reads an absent, non-integer or inherited field as no statement', () => {
+    // Kills: a reader that coerces (`'8000'`), takes a fraction or a non-finite number, or follows the prototype.
+    for (const body of [
+      {}, { setup_pot_remaining_cents: '8000' }, { setup_pot_remaining_cents: 12.5 }, { setup_pot_remaining_cents: null },
+      { setup_pot_remaining_cents: Number.NaN }, { setup_pot_remaining_cents: Number.POSITIVE_INFINITY },
+      { setup_pot_remaining_cents: 2 ** 60 }, { setup_pot_remaining_cents: true },
+      null, undefined, 'setup_pot_remaining_cents', Object.create({ setup_pot_remaining_cents: 8000 }) as object,
+      Object.assign([], { setup_pot_remaining_cents: 8000 }),
+    ]) {
+      expect(readSetupPotRemaining(body)).toBeNull();
+    }
+  });
+
+  it('is registered as migrated, with the pot route and its shapes', () => {
+    const names = MIGRATED.filter((m) => m.contractFile === 'http.ts').map((m) => m.name);
+    for (const name of ['readSetupPotRemaining', 'SETUP_POT_PATH', 'SetupPotFlushRequest', 'SetupPotFlushResponse']) expect(names).toContain(name);
+  });
+});
+
+describe('the setup pot route', () => {
+  it('is its own path below the usage route', () => {
+    // The pot's reports must never reach the usage route, where everything is booked on the balance.
+    expect(SETUP_POT_PATH).toBe('/setup-pot');
+  });
+
+  it('a usage report has no field that could name a pot', () => {
+    // Kills: a pot field brought back onto the usage route, where a control plane that does not
+    // know it books the report on the customer's balance.
+    const usage = load('usage-flush-request.json') as { runs: Array<Record<string, unknown>> };
+    const grouped = load('usage-flush-request.grouped.json') as { runs: Array<Record<string, unknown>> };
+    for (const run of [...usage.runs, ...grouped.runs]) expect(Object.keys(run).some((k) => /pot/i.test(k))).toBe(false);
   });
 });

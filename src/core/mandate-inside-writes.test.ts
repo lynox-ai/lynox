@@ -307,7 +307,7 @@ const planFor = (over: Partial<PlannedPipeline> = {}): PlannedPipeline => ({
 
 const workflowHistory = (over: Record<string, unknown> = {}): object => ({
   insertPlannedPipeline: vi.fn(), insertProcess: vi.fn(),
-  workflowTakenIn: () => 'none', workflowReadsForeign: () => false, getPlannedPipeline: vi.fn(() => undefined), getTriggersByPipelineId: vi.fn(() => []),
+  workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: vi.fn(() => undefined), getTriggersByPipelineId: vi.fn(() => []),
   getAvgStepCostByModelTier: vi.fn(() => ({})), getRun: vi.fn(() => ({ id: 'run-1', session_id: 'thread-1' })),
   getSessionToolCalls: vi.fn(() => [
     { id: 'tc0', run_id: 'run-0', tool_name: 'http_request', input_json: '{}', output_json: '', duration_ms: 1, sequence_order: 0 },
@@ -360,7 +360,7 @@ function apiStoreOnDb(seed: ApiProfile | null): { store: InstanceType<typeof Api
   }
   return { store, engine };
 }
-const API_READS = ['get', 'storedProfile', 'knownProfiles', 'saveRefusal', 'deleteRefusal', 'engineLessRefusal', 'unreadableSourceOf', 'unreadableClearedByHand', 'trailIdOf', 'newTrailId',
+const API_READS = ['get', 'storedProfile', 'knownProfiles', 'saveRefusal', 'deleteRefusal', 'deleteBlock', 'engineLessRefusal', 'unreadableSourceOf', 'unreadableClearedByHand', 'trailIdOf', 'newTrailId',
   'getProfiles', 'getAll', 'list', 'heldBackProfiles', 'hostOwners', 'profileForHost', 'isHeldBack', 'waitingConnections', 'heldBack'] as const;
 
 // ── the fixtures: one per site and branch ───────────────────────────────────
@@ -581,7 +581,8 @@ const FIXTURES: Fixture[] = [
       // The mandate's own workflow: it may schedule only those and the owner's.
       history.insertPlannedPipeline({ id: 'wf-own', name: 'Own', goal: 'g', steps: [], reasoning: '', estimatedCost: 0, createdAt: '2026-07-01T00:00:00.000Z', template: true }, MANDATE);
       history.setWorkflowConfirmedAt('wf-own', '2026-07-01T00:00:00.000Z');
-      return { ctx: { taskManager: { obj: tm, reads: [] }, runHistory: { obj: history, reads: ['getPlannedPipeline', 'getWorkflowAuthorship', 'workflowStampState'] } }, spy: 'ctx.taskManager.createPipelineTask' };
+      // `getWorkflowExact` and `getContentChats`: whether it was written in a chat the mandate may not read.
+      return { ctx: { taskManager: { obj: tm, reads: [] }, runHistory: { obj: history, reads: ['getPlannedPipeline', 'getWorkflowAuthorship', 'workflowStampState', 'getWorkflowExact', 'getContentChats'] } }, spy: 'ctx.taskManager.createPipelineTask' };
     } },
   { site: 'task_create#scheduled', branch: 'scheduled', created: true, row: { verb: 'create', target: 'tasks type=scheduled' }, tool: taskCreateTool as ToolEntry, input: { title: 'Bericht', schedule: '0 9 * * 1' },
     build: () => { const { tm } = taskManager(); return { ctx: { taskManager: { obj: tm, reads: [] } }, spy: 'ctx.taskManager.createScheduled' }; } },
@@ -646,7 +647,8 @@ const FIXTURES: Fixture[] = [
       _resetPipelineStore();
       const row = { id: 'wf-1', manifest_json: JSON.stringify(planFor()) };
       return {
-        ctx: { runHistory: { obj: workflowHistory({ workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => row) }), reads: ['getPlannedPipeline', 'workflowReadsForeign', 'getTriggersByPipelineId'] } },
+        // The rule asks whether a chat wrote the workflow (`workflowHiddenFromReader`): none here.
+        ctx: { runHistory: { obj: workflowHistory({ workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => row), getWorkflowExact: vi.fn(() => planFor()), getContentChats: vi.fn(() => []) }), reads: ['getPlannedPipeline', 'workflowReadsForeign', 'getTriggersByPipelineId', 'getWorkflowExact', 'getContentChats'] } },
         spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore(),
       };
     } },
@@ -1171,7 +1173,7 @@ describe('a mandate\'s row names a table by its opaque id', () => {
 
   it('a table whose id is NULL (created by an older build on a migrated file) is named by the kind only, never "null"', async () => {
     await open();
-    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never });
+    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never }, { kind: 'owner' });
     (store['db'] as Database.Database).prepare("UPDATE ds_collections SET collection_id = NULL WHERE name = 'leads'").run();
     const r = await run(dataStoreInsertTool as ToolEntry, { collection: 'leads', records: [{ email: 'a@b.c' }] });
     expect(targets(r.db)[0]).toBe('data_store');
@@ -1181,10 +1183,10 @@ describe('a mandate\'s row names a table by its opaque id', () => {
     await open(true);
     const c = await run(dataStoreCreateTool as ToolEntry, { name: 'leads', columns: COLS });
     expect(targets(c.db)[0]).toBe('data_store');
-    expect(store.listCollections().map(x => x.name)).toContain('leads');
+    expect(store.listCollections({ kind: 'owner' }).map(x => x.name)).toContain('leads');
     const i = await run(dataStoreInsertTool as ToolEntry, { collection: 'leads', records: [{ email: 'a@b.c' }] });
     expect(targets(i.db)[0]).toBe('data_store');
-    expect(store.queryRecords({ collection: 'leads' }).rows).toHaveLength(1);
+    expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'leads' }).rows).toHaveLength(1);
   });
 
   it('a failing column check before a create: the table is created, the row names the kind only', async () => {
@@ -1192,12 +1194,12 @@ describe('a mandate\'s row names a table by its opaque id', () => {
     vi.spyOn(store, 'hasCollectionIdColumn').mockImplementation(() => { throw new Error('disk I/O error'); });
     const c = await run(dataStoreCreateTool as ToolEntry, { name: 'leads', columns: COLS });
     expect(targets(c.db)[0]).toBe('data_store');
-    expect(store.listCollections().map(x => x.name)).toContain('leads');
+    expect(store.listCollections({ kind: 'owner' }).map(x => x.name)).toContain('leads');
   });
 
   it('a table id that cannot be read for another reason refuses the write instead of recording it without saying where', async () => {
     await open();
-    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never });
+    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never }, { kind: 'owner' });
     const db = store['db'] as Database.Database;
     const real = db.prepare.bind(db);
     vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
@@ -1208,7 +1210,7 @@ describe('a mandate\'s row names a table by its opaque id', () => {
     vi.restoreAllMocks();
     expect(String(r.out)).toContain(INSTANCE_WRITE_UNRECORDED);
     expect(targets(r.db)).toEqual([]);
-    expect(store.queryRecords({ collection: 'leads' }).rows).toHaveLength(0);
+    expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'leads' }).rows).toHaveLength(0);
   });
 
   it('control: the owner\'s create writes no row, and the table still gets its id', async () => {

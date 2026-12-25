@@ -157,6 +157,8 @@ describe('control: the model\'s words keep the AI mark', () => {
 			if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
 			if (url.endsWith('/sessions/t1/run')) return new Response(run.body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 			if (url.endsWith('/threads/t1/messages')) return json({ messages: [] });
+			// The run ends at `done` now, so the end-of-run artifact reload fires inside this test.
+			if (url.endsWith('/artifacts')) return json({ artifacts: [] });
 			return json({});
 		}));
 		void store.sendMessage('hello');

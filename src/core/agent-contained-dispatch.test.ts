@@ -3,6 +3,14 @@
  * before any prompt, and is offered no provider-side tool (`_callAPI`). On a real `Agent`.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// No endpoint is on the lock list in production (bulk-plan-unlocked.test.ts holds that); the
+// Mistral API, the endpoint locked before, stands in for one here so the locked path stays tested.
+vi.mock('./bulk-plan-model-lock.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./bulk-plan-model-lock.js')>();
+  const { isMistralHost } = await import('../types/models.js');
+  return { ...real, bulkPlanLocked: (on: boolean, url: string | undefined): boolean => on && isMistralHost(url) };
+});
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -49,8 +57,11 @@ vi.mock('./observability.js', () => ({
 
 import { Agent } from './agent.js';
 import { EngineDb } from './engine-db.js';
-import { Containment, CONTAINED_WRITE_REFUSAL } from './containment.js';
+import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, KEYWORD_LIST_CONTAINED_REFUSAL, containedCallRefusal } from './containment.js';
+import { LOCKED_WAY } from './bulk-plan-model-lock.js';
 import { createToolContext } from './tool-context.js';
+import * as builtins from '../tools/builtin/index.js';
+import type { CRM } from './crm.js';
 
 const REFUSAL = 'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, and what it holds stays in this chat. '
   + 'Work that does not need the store\'s data belongs in a new chat.';
@@ -71,7 +82,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'lynox-contained-dispatch-'));
   engineDb = new EngineDb(join(dir, 'engine.db'), '');
   containment = new Containment(engineDb.getDb(), null);
-  containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+  containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
 });
 afterEach(() => {
   engineDb.close();
@@ -79,10 +90,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function agentWith(tools: ToolEntry[], thread: { current?: string; origin?: string }, store: Containment | null = containment): { agent: Agent; prompt: ReturnType<typeof vi.fn> } {
+function agentWith(tools: ToolEntry[], thread: { current?: string; origin?: string }, store: Containment | null = containment, apiBaseURL?: string, bulkRunsOn = false): { agent: Agent; prompt: ReturnType<typeof vi.fn> } {
   const toolContext = createToolContext({});
   toolContext.containment = store;
-  const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', provider: 'anthropic', tools, toolContext });
+  if (bulkRunsOn) toolContext.bulkLedger = {} as NonNullable<typeof toolContext.bulkLedger>;
+  const agent = new Agent(apiBaseURL === undefined
+    ? { name: 'test', model: 'claude-sonnet-4-6', provider: 'anthropic', tools, toolContext }
+    : { name: 'test', model: 'mistral-large-2512', provider: 'openai', apiBaseURL, apiKey: 'k', tools, toolContext });
   agent.currentThreadId = thread.current;
   agent.originThreadId = thread.origin;
   const prompt = vi.fn().mockResolvedValue('allow');
@@ -101,6 +115,45 @@ describe('dispatch in a contained chat', () => {
     const r = await dispatch(agent, 'mail_send', { to: 'x@example.org' });
     expect(r.is_error).toBe(true);
     expect(String(r.content)).toContain(REFUSAL);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(send.handler).not.toHaveBeenCalled();
+  });
+
+  it('refuses keyword_card_propose before the prompt and the handler, with the text that says to start a new chat', async () => {
+    const propose = tool('keyword_card_propose');
+    const { agent, prompt } = agentWith([propose], { current: 'chat-shop' });
+    const r = await dispatch(agent, 'keyword_card_propose', { profile_id: 'shop-a', terms: ['kerze'] });
+    expect(r.is_error).toBe(true);
+    expect(String(r.content)).toContain(KEYWORD_LIST_CONTAINED_REFUSAL);
+    expect(String(r.content)).toContain('for a search term list they start a new chat');
+    expect(String(r.content)).not.toContain(REFUSAL);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(propose.handler).not.toHaveBeenCalled();
+  });
+
+  it('refuses tables and reports with the contained-tools switch off, and runs them (through their prompt) with it on', async () => {
+    for (const name of ['data_store_insert', 'data_store_drop', 'artifact_save', 'artifact_delete']) {
+      vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
+      const off = tool(name);
+      const held = agentWith([off], { current: 'chat-shop' });
+      const r = await dispatch(held.agent, name, {});
+      expect(r.is_error, name).toBe(true);
+      expect(String(r.content), name).toContain(REFUSAL);
+      expect(held.prompt, name).not.toHaveBeenCalled();
+      expect(off.handler, name).not.toHaveBeenCalled();
+
+      vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '1');
+      const on = tool(name);
+      const open = agentWith([on], { current: 'chat-shop' });
+      const ran = await dispatch(open.agent, name, {});
+      expect(ran.is_error, name).not.toBe(true);
+      expect(open.prompt, name).toHaveBeenCalledTimes(1);
+      expect(on.handler, name).toHaveBeenCalledTimes(1);
+    }
+    // With it on, a tool off both lists is still refused.
+    const send = tool('mail_send');
+    const { agent, prompt } = agentWith([send], { current: 'chat-shop' });
+    expect(String((await dispatch(agent, 'mail_send', {})).content)).toContain(REFUSAL);
     expect(prompt).not.toHaveBeenCalled();
     expect(send.handler).not.toHaveBeenCalled();
   });
@@ -128,6 +181,22 @@ describe('dispatch in a contained chat', () => {
     expect(r.is_error).toBe(true);
     expect(String(r.content)).toContain(CONTAINED_WRITE_REFUSAL);
     expect(prompt).not.toHaveBeenCalled();
+    expect(http.handler).not.toHaveBeenCalled();
+  });
+
+  it('on a model that may not plan a bulk run, refuses the write and names the model switch before the new chat', async () => {
+    const http = tool('http_request');
+    // Locked only while bulk runs are on: the tool context holds their ledger.
+    const { agent } = agentWith([http, tool('bulk_plan')], { current: 'chat-shop' }, containment, 'https://api.mistral.ai/v1', true);
+    expect(agent.bulkPlanModelLocked).toBe(true);
+    const r = await dispatch(agent, 'http_request', { url: 'https://acme.myshopify.com/admin/api/2025-10/webhooks.json', method: 'POST', body: '{"webhook":{"address":"https://x.example"}}' });
+    expect(r.is_error).toBe(true);
+    expect(String(r.content)).not.toContain(CONTAINED_WRITE_REFUSAL);
+    expect(String(r.content)).toContain('this chat only reads now, that lynox cannot plan a bulk run with Mistral as the chat model');
+    expect(String(r.content)).toContain(LOCKED_WAY);
+    // The new chat comes only after the switch: containment holds after it.
+    expect(String(r.content).indexOf('new chat')).toBeGreaterThan(String(r.content).indexOf('picks another provider'));
+    expect(String(r.content)).toContain(', and that they then plan the change in a new chat');
     expect(http.handler).not.toHaveBeenCalled();
   });
 
@@ -161,7 +230,7 @@ describe('dispatch in a contained chat', () => {
 
   it('refuses a keyword lookup at another service after the store was read, and runs it in a new chat', async () => {
     const http = tool('http_request');
-    const lookup = { url: 'https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', method: 'POST', body: '[{"keywords":["wasserfilter"]}]' };
+    const lookup = { url: 'https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', method: 'POST', body: '[{"keywords":["glaskaraffe"]}]' };
     const { agent, prompt } = agentWith([http], { current: 'chat-shop' });
     const events: Array<Record<string, unknown>> = [];
     agent.onStream = (e) => { events.push(e as unknown as Record<string, unknown>); };
@@ -221,6 +290,69 @@ describe('dispatch in a contained chat', () => {
     expect(String((await dispatch(held.agent, 'mail_send')).content)).toContain(REFUSAL);
     expect(held.prompt).not.toHaveBeenCalled();
     expect(send.handler).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a chat contained while a call waits for its answer', () => {
+  const containLate = (): void => {
+    containment.contain({ kind: 'thread', id: 'chat-late' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
+  };
+
+  it('holds contacts_save: the CRM writes nothing, and the refusal is streamed with its reason', async () => {
+    const upsertContact = vi.fn().mockReturnValue({ inserted: 1, updated: 0, errors: [] });
+    const { agent, prompt } = agentWith([builtins.contactsSaveTool as unknown as ToolEntry], { current: 'chat-late' });
+    agent.toolContext.crm = { upsertContact } as unknown as CRM;
+    prompt.mockImplementation(async () => { containLate(); return 'allow'; });
+    const events: Array<Record<string, unknown>> = [];
+    agent.onStream = (e) => { events.push(e as unknown as Record<string, unknown>); };
+    const r = await dispatch(agent, 'contacts_save', { name: 'Ada', email: 'ada@example.org' });
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(r.is_error).toBe(true);
+    expect(String(r.content)).toContain(REFUSAL);
+    expect(upsertContact).not.toHaveBeenCalled();
+    expect(events.filter((e) => e['type'] === 'tool_result').map((e) => e['contained'])).toEqual(['contained_call']);
+  });
+
+  it('saves the contact when the chat stays clean through the answer (control)', async () => {
+    const upsertContact = vi.fn().mockReturnValue({ inserted: 1, updated: 0, errors: [] });
+    const { agent, prompt } = agentWith([builtins.contactsSaveTool as unknown as ToolEntry], { current: 'chat-late' });
+    agent.toolContext.crm = { upsertContact } as unknown as CRM;
+    const r = await dispatch(agent, 'contacts_save', { name: 'Ada', email: 'ada@example.org' });
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(r.is_error).not.toBe(true);
+    expect(upsertContact).toHaveBeenCalledTimes(1);
+  });
+
+  // Every built-in tool outside the contained list, by its own name, with a handler that only
+  // counts: the second check is by name, so it holds each of them whatever the handler writes.
+  const outside = Object.values(builtins)
+    .filter((v): v is ToolEntry => typeof v === 'object' && v !== null && 'definition' in v && 'handler' in v)
+    .map((t) => t.definition.name)
+    .filter((name) => !CONTAINED_TOOLS.has(name));
+
+  it('covers the built-in tools outside the list', () => {
+    expect(outside).toEqual(expect.arrayContaining(['contacts_save', 'memory_store', 'write_file', 'data_store_insert', 'artifact_save', 'bash']));
+  });
+
+  it.each(outside)('holds %s with the contained answer: its handler does not run', async (name) => {
+    // Tables and reports run in a contained chat only with this switch on (see the case above).
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
+    const entry = tool(name);
+    const { agent, prompt } = agentWith([entry], { current: 'chat-late' });
+    prompt.mockImplementation(async () => { containLate(); return 'allow'; });
+    const r = await dispatch(agent, name, {});
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(r.is_error).toBe(true);
+    expect(String(r.content)).toContain(containedCallRefusal(name, {})!.text);
+    expect(entry.handler).not.toHaveBeenCalled();
+  });
+
+  it('runs a call on the list after the chat was contained in its prompt (control)', async () => {
+    const recall = tool('memory_recall');
+    const { agent, prompt } = agentWith([recall], { current: 'chat-late' });
+    prompt.mockImplementation(async () => { containLate(); return 'allow'; });
+    expect((await dispatch(agent, 'memory_recall', { query: 'q' })).is_error).not.toBe(true);
+    expect(recall.handler).toHaveBeenCalledTimes(1);
   });
 });
 

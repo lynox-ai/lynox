@@ -38,9 +38,12 @@ import { exactHeldInFiles, writeExactMarkerInFile } from './history-markers.js';
 import { erasureOpenInFile, storeErasureImportRefusal } from './containment-erasure.js';
 import { shellIsolation } from './shell-isolation.js';
 import { importRefusal } from './sidecar-refusals.js';
+import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
 import { removeStaleStages, stageIn, statEntry, type StageEntry } from './workspace-fd.js';
 import { RESTORE_LOCK_FILE, releaseRestoreLock, restoreLockFile, restoreLockHolder, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
 import type { ExportedSecret } from './migration-export.js';
+import { GOOGLE_OAUTH_TOKENS_KEY } from '../integrations/google/vault-keys.js';
+import { MailStateDb } from '../integrations/mail/state.js';
 import { deriveEngineEncKey } from './engine-db.js';
 import { deriveHistoryEncKey } from './run-history.js';
 import { migrationCeiling, storePath, type MigrationCeiling } from './migration-ceiling.js';
@@ -220,6 +223,25 @@ export function manifestCarriesWorkspace(manifest: MigrationManifest): boolean {
 /** A JSON object (an array counts, as `Object.entries` takes it), or null for anything else. */
 function asObject(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null ? value as Record<string, unknown> : null;
+}
+
+/**
+ * The image of a database chunk as staging writes it: a whole image for a name without `:part`, all
+ * parts of the store joined in part order for `:part0`, null for a later part (taken with part0).
+ * The one assembly for staging and for the check on stamped data, so both judge the same bytes.
+ */
+function stagedImageOf(
+  meta: MigrationChunkMeta,
+  data: Buffer,
+  allDbChunks: Array<{ meta: MigrationChunkMeta; data: Buffer }>,
+): Buffer | null {
+  const baseName = meta.name.split(':')[0]!;
+  if (!meta.name.includes(':part')) return data;
+  if (!meta.name.endsWith(':part0')) return null;
+  const parts = allDbChunks
+    .filter(c => c.meta.name.startsWith(`${baseName}:part`))
+    .sort((a, b) => partNumber(a.meta.name) - partNumber(b.meta.name));
+  return Buffer.concat(parts.map(p => p.data));
 }
 
 /** The chunks of one part, reassembled in part order: a part boundary can fall mid-UTF-8-sequence. */
@@ -751,6 +773,48 @@ export class MigrationImporter {
   }
 
   /**
+   * Whether the bundle brings stamped data, what a chat read through a store connection: a stamped
+   * table or a drop not yet wiped in datastore.db, or a keyword card in engine.db. A shell that does
+   * not run apart from lynox reaches the data dir, so such data is not kept there and the import is
+   * refused. Judged on every image staging would write ({@link stagedImageOf}) and on a plaintext
+   * engine.db as it arrives; an image that cannot be read to tell counts. Read in memory; writes
+   * nothing.
+   */
+  bundleCarriesStampedData(): boolean {
+    if (!this.session?.manifest) return false;
+    const byType = this.groupChunksByType(this.session.manifest.chunks, this.session.receivedChunks);
+    const isHolding = (name: string): name is StampHoldingDb => Object.hasOwn(STAMP_HOLDING_DBS, name);
+    for (const c of byType.sqlite_db) {
+      const store = c.meta.name.split(':')[0]!;
+      if (!isHolding(store)) continue;
+      const image = stagedImageOf(c.meta, c.data, byType.sqlite_db);
+      if (image === null) continue;
+      try {
+        if (stampedDataInDbBytes(image, store)) return true;
+      } finally {
+        if (image !== c.data) image.fill(0);
+      }
+    }
+    const plain = byType.sqlite_db_plain.filter(c => c.meta.name.split(':')[0] === 'engine.db');
+    if (plain.length > 0) {
+      // As `prepareStores` joins and decodes it; one that does not decode counts.
+      const payload = reassemble(plain);
+      try {
+        let body: Buffer;
+        try {
+          body = decodePlainPayload(payload, 'engine.db', isListedValue).body;
+        } catch {
+          return true;
+        }
+        if (stampedDataInDbBytes(body, 'engine.db')) return true;
+      } finally {
+        if (plain.length > 1) payload.fill(0);
+      }
+    }
+    return false;
+  }
+
+  /**
    * Check if all chunks have been received.
    */
   isComplete(): boolean {
@@ -834,6 +898,13 @@ export class MigrationImporter {
     // 5. Secrets (most sensitive — last, so we can abort without partial secret state)
 
     const chunksByType = this.groupChunksByType(manifest.chunks, receivedChunks);
+
+    // Stamped data on an instance without shell isolation: the route refuses it before the engine
+    // shuts down (`bundleCarriesStampedData`); asked again here for any other caller, before
+    // anything is decoded, staged or replaced.
+    if (shellIsolation().kind !== 'sidecar' && this.bundleCarriesStampedData()) {
+      throw new Error(RESTORE_STAMPED_REFUSAL);
+    }
 
     // Phase 1, before anything is replaced: every part after the databases is decoded and checked
     // (`prepareRest`), and so is what the destination holds where those parts go
@@ -1138,9 +1209,10 @@ export class MigrationImporter {
       for (const item of list) {
         if (item === null) throw malformed('secrets');
         if (typeof item !== 'object') continue;
-        const { name, value, scope, ttlMs } = item as Record<string, unknown>;
+        const { name, value, scope, ttlMs, googleMailboxRemoved } = item as Record<string, unknown>;
         if (!name || !value) continue;
         if (typeof value !== 'string' || !bindable(name) || !bindable(ttlMs)) throw malformed('secrets');
+        if (googleMailboxRemoved !== undefined && typeof googleMailboxRemoved !== 'boolean') throw malformed('secrets');
         if (scope !== undefined && scope !== null && !(typeof scope === 'string' && Object.hasOwn(SECRET_SCOPES, scope))) throw malformed('secrets');
       }
       return { meta, secrets: list as ExportedSecret[], data };
@@ -1246,6 +1318,9 @@ export class MigrationImporter {
 
         vault.set(secret.name, secret.value, secret.scope, secret.ttlMs);
         count++;
+        if (secret.name === GOOGLE_OAUTH_TOKENS_KEY && typeof secret.googleMailboxRemoved === 'boolean') {
+          this.restoreGoogleMailboxRemoved(secret.googleMailboxRemoved);
+        }
       }
 
       return count;
@@ -1253,6 +1328,26 @@ export class MigrationImporter {
       vault.close();
       // Zeroize plaintext secrets buffer
       data.fill(0);
+    }
+  }
+
+  /**
+   * The owner's removal of the Google mailbox, set to the source's value with the token it belongs
+   * to: the mail state is not migrated, and without this a mailbox removed on the source would be
+   * attached again by the target's boot. A bundle from an older source carries no value and leaves
+   * the target's mark as it is. Best effort: the token is already written.
+   */
+  private restoreGoogleMailboxRemoved(removed: boolean): void {
+    const path = join(this.lynoxDir, 'mail-state.db');
+    if (!removed && !existsSync(path)) return;
+    let state: MailStateDb | undefined;
+    try {
+      state = new MailStateDb({ path });
+      state.setGoogleMailboxRemoved(removed);
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:migration] The removal of the Google mailbox could not be carried over: ${err instanceof Error ? err.name : 'error'}\n`);
+    } finally {
+      state?.close();
     }
   }
 
@@ -1325,7 +1420,6 @@ export class MigrationImporter {
     allDbChunks: Array<{ meta: MigrationChunkMeta; data: Buffer }>,
   ): StagedDatabase | null {
     // Parse db name — may be "history.db" or "history.db:part0"
-    const isMultiPart = meta.name.includes(':part');
     const baseName = meta.name.split(':')[0]!;
 
     // Defense-in-depth: re-validate DB name (also checked in setManifest)
@@ -1333,23 +1427,9 @@ export class MigrationImporter {
       throw new Error(`Disallowed database name: "${baseName}"`);
     }
 
-    // For multi-part: only process on the first part (part0), assemble all parts
-    if (isMultiPart && !meta.name.endsWith(':part0')) {
-      return null; // Will be handled when part0 is processed
-    }
-
-    let finalData: Buffer;
-
-    if (isMultiPart) {
-      // Collect all parts for this database, sorted by part number
-      const parts = allDbChunks
-        .filter(c => c.meta.name.startsWith(`${baseName}:part`))
-        .sort((a, b) => partNumber(a.meta.name) - partNumber(b.meta.name));
-
-      finalData = Buffer.concat(parts.map(p => p.data));
-    } else {
-      finalData = data;
-    }
+    // For multi-part: only the first part (part0) is processed, with all parts assembled
+    const finalData = stagedImageOf(meta, data, allDbChunks);
+    if (finalData === null) return null;
 
     // Write to temp file and verify integrity; the swap is phase 2's
     const destPath = join(this.lynoxDir, baseName);

@@ -1023,7 +1023,7 @@ describe('the advance warning\'s claiming transaction', () => {
 describe('the migration', () => {
   it('v57 adds the four pause columns, NULL on every existing row', () => {
     const b = box();
-    expect((b.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(96);
+    expect((b.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(110);
     const cols = (b.db.prepare('PRAGMA table_info(triggers)').all() as Array<{ name: string; dflt_value: unknown }>)
       .filter((c) => c.name.startsWith('pause'));
     // `paused_db_at` is v60's (the takeover's clock), not v57's.
@@ -1330,6 +1330,20 @@ describe('a completed, paused plan as a person with access reads it, whose new p
     const t = donePlan(b, 'p', 'wf-h')!;
     expect(pausedDoneWorkflow(t, asAnna(b))!.kind, 'control: readable, the takeover first').toBe('workflow');
     expect(pausedDoneWorkflow(t, { ...asAnna(b)!, isLive: () => { throw new Error('locked'); } })).toEqual({ kind: 'unknown' });
+  });
+
+  it('a workflow from a chat she may not read stays refused to her before its marks: an ended mark, or ends that cannot be read, do not send her to a takeover and a new plan', () => {
+    const b = box();
+    live(b, 'anna@x.ch');
+    ended(b, 'h@x.ch');
+    named(b, 'wf-h', { email: 'h@x.ch', grant: 'g-h@x.ch' });
+    const t = donePlan(b, 'p', 'wf-h')!;
+    const hidden = { ...asAnna(b)!, scheduleRefusal: () => 'chat_unreadable' as const };
+    expect(pausedDoneWorkflow(t, hidden)).toEqual({ kind: 'chat_unreadable', workflowId: 'wf-h', name: null });
+    expect(pausedDoneWorkflow(t, { ...hidden, isLive: () => { throw new Error('locked'); } })).toEqual({ kind: 'chat_unreadable', workflowId: 'wf-h', name: null });
+    expect(pausedDoneModelText(pausedDoneWorkflow(t, hidden))).not.toContain('new plan.');
+    // Control: the same plan with the chat readable keeps the takeover first.
+    expect(pausedDoneWorkflow(t, asAnna(b))!.kind).toBe('workflow');
   });
 
   it('the model and task_update read her way word for word, never with the workflow\'s name', () => {

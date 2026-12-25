@@ -24,7 +24,7 @@ import type { EngineDb } from './engine-db.js';
 import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow, type WorkflowRunReads } from './workflow-store.js';
 import { migratePipelineBlob, CURRENT_PIPELINE_SCHEMA_VERSION } from './pipeline-schema-migration.js';
 import { TriggerStore, type LostWait } from './trigger-store.js';
-import type { ContentChatKind } from './content-chats.js';
+import type { ContentChatKind, WritingChats } from './content-chats.js';
 import { TaskStore, taskRecordToRow } from './task-store.js';
 import { HISTORY_MARKERS_DDL } from './history-markers.js';
 import { deletedChatGuardDdl, dropDeletedChatGuardDdl } from './deleted-chat-guard.js';
@@ -1760,6 +1760,43 @@ const MIGRATIONS: string[] = [
   // NULL when none is left. Ids only, nothing a user wrote. NULL on every older row.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (81);
    ALTER TABLE deleted_threads ADD COLUMN cleanup_json TEXT;`,
+  // v82: the Google files a thread's conversation read (`CreatedDocuments.noteRead`), by ID only:
+  // a write to one of them after outside content is asked about. Kept on disk because a resume
+  // finds them again only in the tool calls its history still holds, and a compaction summarizes
+  // those away. Written in the transaction of the thread's next message, as `thread_read_outside`
+  // is; only ever inserted, deleted with its thread. No title: that is the file's own text.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (82);
+   CREATE TABLE IF NOT EXISTS thread_read_files (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     file_id TEXT NOT NULL,
+     PRIMARY KEY (thread_id, file_id)
+   );`,
+  // v83: the hosts the owner allowed for further reads in one chat, with the button of the read
+  // question under `guarded` (`ReadHostYes`). Bound to the thread and the exact host: written by
+  // the engine when that answer comes in, from the host the question named, never from a tool's
+  // input or typed text. Only ever inserted, deleted with its thread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (83);
+   CREATE TABLE IF NOT EXISTS thread_read_host_yes (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     host TEXT NOT NULL,
+     first_at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (thread_id, host)
+   );`,
+  // v84: the hosts of saved connections the owner allowed for further reads in one chat, with the
+  // button of the read question (`ConnectionHostYes`), each with the connections that read from the
+  // host when the owner answered. Bound to the thread, the exact host and those connections:
+  // written by the engine when that answer comes in, never from a tool's input or typed text. A row
+  // counts only while one of its connections still reads from the host and none there came from a
+  // mandate (`ApiStore.chatYesHolds`), checked at each read. Only ever inserted, deleted with its
+  // thread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (84);
+   CREATE TABLE IF NOT EXISTS thread_connection_host_yes (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     host TEXT NOT NULL,
+     profile_id TEXT NOT NULL,
+     first_at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (thread_id, host, profile_id)
+   );`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */
@@ -2568,6 +2605,18 @@ export class RunHistory {
       metricName || null, metricName || null,
       window || null, window || null,
     ) as MetricRow[];
+  }
+
+  /**
+   * Add `usd` to a finished run's stored cost, in one statement so a concurrent write of the same
+   * row cannot lose either. For spend that comes after the run's own record: the follow-up chip
+   * call (`Session.followUpsAfterRun`). Returns whether a row took it; a run that is missing or
+   * still running takes nothing.
+   */
+  addRunCost(id: string, usd: number): boolean {
+    if (!Number.isFinite(usd) || usd <= 0) return false;
+    const info = this.db.prepare(`UPDATE runs SET cost_usd = cost_usd + ? WHERE id = ? AND status != 'running'`).run(usd, id);
+    return info.changes > 0;
   }
 
   /**
@@ -3807,10 +3856,10 @@ export class RunHistory {
    *  the workflow whose steps this one copies; the copy then carries that workflow's mandate mark
    *  (`WorkflowStore.upsertCopy`). Pass it only when the server knows the source itself; a
    *  workflow imported from text or saved from what a session did carries its saver's mark alone.
-   *  `contentChat` is the chat the save comes from (`chatThreadOf`), recorded with the row
+   *  `contentChat` is the chats the save comes from (`sourceChatsOf`), recorded with the row
    *  (`content-chats.ts`); a save from no chat leaves it out. `takenIn` is what that chat had read
    *  (`instructionTakenIn`); every start of the workflow seeds its run from it (`workflowTakenIn`). */
-  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
+  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined, madeFromChat?: boolean | undefined): void {
     // Fail-closed contract validation at the save chokepoint (Slice B / D2):
     // every producer (save_workflow, plan_task, the Slice-C edit tool) routes
     // through here, so a contract-governed workflow with an unconstrained
@@ -3861,14 +3910,32 @@ export class RunHistory {
       sourceRunId: null,
     };
     const store = this._requireWorkflowStore();
-    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat, takenIn);
-    else store.upsertCopy(row, author, copiedFrom, contentChat, takenIn);
+    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat, takenIn, madeFromChat);
+    else store.upsertCopy(row, author, copiedFrom, contentChat, takenIn, madeFromChat);
+  }
+
+  /** Whether a chat made the trigger with exactly this id (`created_from_chat`); undefined without
+   *  engine.db or without the row. */
+  triggerMadeFromChat(id: string): boolean | undefined {
+    return this._triggerStore?.madeFromChat(id);
+  }
+
+  /** Whether a chat made the workflow with exactly this id (`created_from_chat`); undefined without
+   *  engine.db or without the row. Throws what the read throws. */
+  workflowMadeFromChat(id: string): boolean | undefined {
+    return this._workflowStore?.madeFromChat(id);
   }
 
   /** What the chats that wrote the workflow with exactly this id had read (`WorkflowStore.takenIn`);
    *  'none' without engine.db or without the row. */
   workflowTakenIn(id: string): UntrustedCause {
     return this._workflowStore?.takenIn(id) ?? 'none';
+  }
+
+  /** Whether nothing records where the workflow with exactly this id came from
+   *  (`WorkflowStore.originUnrecorded`); false without engine.db or without the row. */
+  workflowOriginUnrecorded(id: string): boolean {
+    return this._workflowStore?.originUnrecorded(id) ?? false;
   }
 
   /** Whether the stored text of the workflow with exactly this id may have come from outside
@@ -3894,6 +3961,13 @@ export class RunHistory {
     return this._workflowStore?.authorship(id);
   }
 
+  /** Whether a store connection's erasure deletes the workflow with exactly this id
+   *  (`WorkflowStore.isErased`). Throws without engine.db or when the record cannot be read: a run
+   *  that cannot tell does not start. */
+  workflowIsErased(id: string): boolean {
+    return this._requireWorkflowStore().isErased(id);
+  }
+
   /**
    * List planned pipelines (engine.db workflow definitions), newest first. Backs
    * the Saved-Workflows library (PRD §6.8 / D13) — the caller filters on the
@@ -3912,9 +3986,17 @@ export class RunHistory {
 
   /** The owner's stamp on the workflow as it stands (`WorkflowStore.stampCurrent`): exact id,
    *  with the digest of what runs, and a no-op when its stamp already holds. `expectDigest`:
-   *  only if the definition still has the digest the owner's preview showed. */
-  setWorkflowConfirmedAt(id: string, confirmedAt: string, expectDigest?: string | undefined): boolean {
-    return this._requireWorkflowStore().stampCurrent(id, confirmedAt, expectDigest);
+   *  only if the definition still has the digest the owner's preview showed. `withHosts`: only
+   *  the confirm from the stamp preview, which showed the hosts its steps name. */
+  setWorkflowConfirmedAt(id: string, confirmedAt: string, expectDigest?: string | undefined, withHosts?: true | undefined): boolean {
+    return this._requireWorkflowStore().stampCurrent(id, confirmedAt, expectDigest, withHosts);
+  }
+
+  /** The hosts a run of exactly `planned` may read from without asking: the owner was shown them
+   *  when stamping its steps, and the stamp still holds (`stampedReadHosts`). Undefined without
+   *  the verb graph. */
+  workflowStampedReadHosts(planned: PlannedPipeline): ReadonlySet<string> | undefined {
+    return this._workflowStore?.stampedReadHosts(planned);
   }
 
   /** The once-only boot pass over the stamps from before the digest (`WorkflowStore.stampExistingWorkflows`). */
@@ -4020,6 +4102,11 @@ export class RunHistory {
     return this._requireWorkflowStore().remove(id, this._workflowRunReads());
   }
 
+  /** What a workflow's delete reads from this history, for a delete on another handle of engine.db's (`contained-gap-sinks.ts`). */
+  workflowRunReads(): WorkflowRunReads {
+    return this._workflowRunReads();
+  }
+
   /** Whether the definition was removed: its run row says so (660b). */
   markPipelineExecuted(id: string): boolean {
     // A one-shot that executed leaves the DEFINITION set (only non-templates reach
@@ -4070,7 +4157,8 @@ export class RunHistory {
      *  (fail-closed) — only the human HTTP create route supplies it, never the agent
      *  `task_create` tool. */
     confirmedAt?: string | undefined;
-    /** The creating session's untrusted-content cause; absent when it had taken in none. */
+    /** The creating session's untrusted-content cause, 'none' when it had taken in none; absent
+     *  where the creator records no answer, which reads as 'none'. */
     createdUntrusted?: string | undefined;
     /** Principal tag of the creating request (request-principal.ts). */
     createdBy?: string | undefined;
@@ -4079,7 +4167,9 @@ export class RunHistory {
     /** Principal tag of whoever supplied `confirmedAt`. */
     confirmedBy?: string | undefined;
     /** The chat the trigger is created from (`content-chats.ts`); absent for a create no chat makes. */
-    contentChat?: string | undefined;
+    contentChat?: WritingChats;
+    /** Whether a chat makes the trigger (`TriggerStore.insert`). */
+    madeFromChat?: boolean | undefined;
     /** Who wrote `title` and `description` (`TriggerStore.insert`); absent when nothing did. */
     textBy?: string | undefined;
     /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). */
@@ -4131,7 +4221,7 @@ export class RunHistory {
     /** See `TriggerStore.updateFields`: the mark of the turn that edits the instruction. */
     editedUntrusted?: string | null | undefined;
     /** See `TriggerStore.updateFields`: the chat the edit of the instruction comes from. */
-    contentChat?: string | undefined;
+    contentChat?: WritingChats;
     /** See `TriggerStore.updateFields`: who wrote the new title or description. */
     textBy?: string | undefined;
     /** See `TriggerStore.updateFields`: the grant id of the mandate in `textBy`. */
@@ -4143,6 +4233,21 @@ export class RunHistory {
   /** See {@link TriggerStore.underLease}. */
   underTriggerLease<T>(id: string, holder: string, fn: () => T): { held: true; value: T } | { held: false } {
     return this._requireTriggerStore().underLease(id, holder, fn);
+  }
+
+  /** See {@link TriggerStore.underRunErasureFence}. Without a trigger store nothing overlapped. */
+  underRunErasureFence<T>(id: string, fn: (overlapped: boolean) => T): T {
+    return this._triggerStore ? this._triggerStore.underRunErasureFence(id, fn) : fn(false);
+  }
+
+  /** See {@link TriggerStore.erasureOverlapsRun}. Without a trigger store nothing overlapped. */
+  erasureOverlapsRun(id: string): boolean {
+    return this._triggerStore?.erasureOverlapsRun(id) ?? false;
+  }
+
+  /** See {@link TriggerStore.erasureWithholdsName}. Without a trigger store there is no erasure. */
+  erasureWithholdsName(id: string): boolean {
+    return this._triggerStore?.erasureWithholdsName(id) ?? false;
   }
 
   /** Durable wait state (§0 A10): every parked trigger, deadline or not. */
@@ -4330,6 +4435,8 @@ export class RunHistory {
     /** The cause of a failed run (`RunCause`, as JSON), or null: written on every run end. */
     lastRunCause: string | null;
     lastRunMemberNotes?: readonly string[] | undefined;
+    /** The `pipeline_runs` id of a workflow trigger's run; none clears it. */
+    lastRunId?: string | undefined;
     // `undefined` leaves next_run_at unchanged; `null` clears it.
     // Clearing is required after a one-shot trigger reaches a terminal
     // state, otherwise getDueTriggers would re-select it forever.
@@ -4340,8 +4447,8 @@ export class RunHistory {
   }
 
   /** Update the watch_config JSON for a watch trigger. */
-  updateTriggerWatchConfig(id: string, watchConfig: string): void {
-    this._requireTriggerStore().updateWatchConfig(id, watchConfig);
+  updateTriggerWatchConfig(id: string, watchConfig: string, read?: string | null): void {
+    this._requireTriggerStore().updateWatchConfig(id, watchConfig, read);
   }
 
   /**

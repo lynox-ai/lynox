@@ -323,7 +323,7 @@
 			</label>
 		</section>
 
-		<!-- The Sonnet-variant picker (Sonnet 4.6 ↔ 5) moved to the main "Main chat
+		<!-- The Sonnet-variant picker (Sonnet 4.6 / 5 / 5.5) moved to the main "Main chat
 		     model" picker on the LLM Settings page — a served-Sonnet is just one
 		     balanced-band choice there. The `balanced_model` config field is
 		     unchanged; this view no longer owns it.

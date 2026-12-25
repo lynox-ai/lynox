@@ -1,7 +1,7 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, STORE_CHECKOUT_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -91,12 +91,31 @@ describe('a query or form name a server may read as the override', () => {
     expect(effectiveWriteMethod('GET', {}, `${U}%3Fq=1`)).toBe('GET');
   });
 
-  it('reads a multipart part name the same way', () => {
+  // Servers name a multipart part each by rules of their own, so no part name is read for an
+  // override: every body under a multipart type counts as one a server may read one from.
+  it('reads no multipart part name: every multipart body is gated as the strongest method', () => {
     const MULTI = { 'Content-Type': 'multipart/form-data; boundary=b' };
     const part = (name: string) => `--b\r\nContent-Disposition: form-data; name="${name}"\r\n\r\nDELETE\r\n--b--`;
     expect(effectiveWriteMethod('POST', MULTI, U, part('[_method]'))).toBe('DELETE');
     expect(effectiveWriteMethod('POST', MULTI, U, part('X-HTTP-Method-Override'))).toBe('DELETE');
-    expect(effectiveWriteMethod('POST', MULTI, U, part('data[_method]'))).toBe('POST');
+    expect(effectiveWriteMethod('POST', MULTI, U, part('data[_method]'))).toBe('DELETE');
+    expect(effectiveWriteMethod('POST', MULTI, U, part('note'))).toBe('DELETE');
+    // An empty body carries nothing; the same parts under a form type are read as a form.
+    expect(effectiveWriteMethod('POST', MULTI, U, '')).toBe('POST');
+    expect(effectiveWriteMethod('POST', { 'Content-Type': 'application/x-www-form-urlencoded' }, U, part('note'))).toBe('POST');
+  });
+
+  // A form of naming a part that no parser known today uses, in the strict shape the gate read
+  // before: a server that comes to read it so is held all the same.
+  it('holds a multipart body in a naming form no parser is known to use', () => {
+    const MULTI = { 'Content-Type': 'multipart/form-data; boundary=b' };
+    const invented = '--b\r\nContent-Disposition: form-data; name="note"\r\nContent-Type: text/x-method-override\r\n\r\nDELETE\r\n--b--';
+    expect(effectiveWriteMethod('POST', MULTI, U, invented)).toBe('DELETE');
+    expect(bodyOverrideUnread('POST', MULTI, U, invented)).toBe(true);
+    expect(writeMethodsShown('POST', MULTI, U, invented)).toEqual(['POST']);
+    expect(writeMethodShown('POST', MULTI, U, invented)).toBe('POST');
+    // CONTROL: the same body as a form names nothing, and nothing is unread.
+    expect(bodyOverrideUnread('POST', { 'Content-Type': 'application/x-www-form-urlencoded' }, U, invented)).toBe(false);
   });
 });
 
@@ -144,7 +163,7 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     ['JSON that does not parse and mentions it', JSON_T, '{"_method":"DELETE",', 'DELETE'],
     ['JSON that does not parse and does not mention it', JSON_T, '{"a":1,', 'POST'],
     ['multipart that mentions it', MULTI, '--b\r\nContent-Disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
-    ['multipart that does not', MULTI, '--b\r\nContent-Disposition: form-data; name="file"\r\n\r\nx\r\n--b--', 'POST'],
+    ['multipart that does not', MULTI, '--b\r\nContent-Disposition: form-data; name="file"\r\n\r\nx\r\n--b--', 'DELETE'],
     ['no type, JSON body', {}, '{"_method":"DELETE"}', 'DELETE'],
     ['no type, form body', {}, '_method=DELETE', 'DELETE'],
     ['no type, text that mentions it', {}, 'set _method to DELETE', 'POST'],
@@ -163,15 +182,15 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     ['two types, a JSON string the form read splits', { 'Content-Type': 'application/x-www-form-urlencoded,application/vnd.x+json' }, '"&_method=DELETE&"', 'DELETE'],
     ['two Content-Type headers', { 'content-type': 'text/plain', 'Content-Type': 'application/json' }, '{"_method":"DELETE"', 'DELETE'],
     ['multipart name in RFC 2231 form', MULTI, "--b\r\nContent-Disposition: form-data; name*=utf-8''_%6Dethod\r\n\r\nDELETE\r\n--b--", 'DELETE'],
-    ['multipart that mentions it only in a file', MULTI, '--b\r\nContent-Disposition: form-data; name="file"\r\n\r\nuse _method=DELETE\r\n--b--', 'POST'],
+    ['multipart that mentions it only in a file', MULTI, '--b\r\nContent-Disposition: form-data; name="file"\r\n\r\nuse _method=DELETE\r\n--b--', 'DELETE'],
     ['no type, a non-method only the other parser finds', {}, '_method=Looks+safe', 'POST'],
     ['multipart name in numbered RFC 2231 pieces', MULTI, '--b\r\nContent-Disposition: form-data; name*0="_me"; name*1="thod"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
     ['multipart header folded onto a second line', MULTI, '--b\r\nContent-Disposition: form-data;\r\n name="_method"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
-    ['multipart part with a longer name', MULTI, '--b\r\nContent-Disposition: form-data; name="payment_method"\r\n\r\npm_1\r\n--b--', 'POST'],
+    ['multipart part with a longer name', MULTI, '--b\r\nContent-Disposition: form-data; name="payment_method"\r\n\r\npm_1\r\n--b--', 'DELETE'],
     ['multipart name with a backslash escape', MULTI, '--b\r\nContent-Disposition: form-data; name="\\_m\\ethod"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
     ['multipart name pieces out of order', MULTI, '--b\r\nContent-Disposition: form-data; name*1="thod"; name*0="_me"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
     ['form type listed before a multipart type', { 'Content-Type': 'application/x-www-form-urlencoded, multipart/form-data; boundary=b' }, '_method=DELETE', 'DELETE'],
-    ['multipart file whose name mentions it', MULTI, '--b\r\nContent-Disposition: form-data; name="file"; filename="methodology.pdf"\r\n\r\nx\r\n--b--', 'POST'],
+    ['multipart file whose name mentions it', MULTI, '--b\r\nContent-Disposition: form-data; name="file"; filename="methodology.pdf"\r\n\r\nx\r\n--b--', 'DELETE'],
     // A part header outside the one strict form is not read, whatever it names: the body counts
     // as unreadable, and the write is gated as the strongest method.
     ['multipart name in single quotes', MULTI, "--b\r\nContent-Disposition: form-data; name='file'\r\n\r\nx\r\n--b--", 'DELETE'],
@@ -186,7 +205,7 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     ['multipart type without a boundary', { 'Content-Type': 'multipart/form-data' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
     ['multipart boundary named twice, differently', { 'Content-Type': 'multipart/form-data; boundary=b; boundary=c' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
     ['multipart type sent under a Content_Type header', { Content_Type: 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
-    ['multipart quoted boundary matching the first line', { 'Content-Type': 'multipart/form-data; boundary="b"' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'POST'],
+    ['multipart quoted boundary matching the first line', { 'Content-Type': 'multipart/form-data; boundary="b"' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
     ['multipart/mixed part named only by its Content-ID', { 'Content-Type': 'multipart/mixed; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
     ['multipart type with a space before its slash', { 'Content-Type': 'Multipart /form-data; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
     ['multipart part header in a form no list names', MULTI, '--b\r\nContent-Disposition: form-data; name=\u00abfile\u00bb\r\n\r\nx\r\n--b--', 'DELETE'],
@@ -290,13 +309,12 @@ describe('a body the gate cannot read is gated as a DELETE', () => {
 // ten times per call. Past the bound it is not read at all, and counts as unreadable.
 describe('a body larger than the gate reads', () => {
   const MULTIPART = { 'content-type': 'multipart/form-data; boundary=b' };
-  /** A part in the strict form whose content costs the form readings most (many `; `), `bytes` long. */
-  const slowMultipart = (bytes: number): string => {
-    const head = '--b\r\ncontent-disposition: form-data; name="note"\r\n\r\n';
-    const tail = '\r\n--b--';
-    const filler = '; '.repeat(Math.floor((bytes - head.length - tail.length) / 2));
-    const body = head + filler;
-    return body + 'x'.repeat(bytes - body.length - tail.length) + tail;
+  const FORM = { 'content-type': 'application/x-www-form-urlencoded' };
+  /** A form body whose content costs the form reading most (many escapes), `bytes` long. */
+  const slowForm = (bytes: number): string => {
+    const head = 'note=';
+    const body = head + '%3B'.repeat(Math.floor((bytes - head.length) / 3));
+    return body + 'x'.repeat(bytes - body.length);
   };
 
   it('gates a part header outside the strict form as a DELETE, however short', () => {
@@ -312,16 +330,19 @@ describe('a body larger than the gate reads', () => {
   };
 
   it('reads a body of exactly the bound as before', () => {
-    const body = slowMultipart(GATE_READ_MAX_BYTES);
+    const body = slowForm(GATE_READ_MAX_BYTES);
     expect(new TextEncoder().encode(body).byteLength).toBe(GATE_READ_MAX_BYTES);
-    expect(effectiveWriteMethod('POST', MULTIPART, U, body)).toBe('POST');
-    expect(writeMethodsNamed('POST', MULTIPART, U, body)).toEqual(['POST']);
+    expect(effectiveWriteMethod('POST', FORM, U, body)).toBe('POST');
+    expect(writeMethodsNamed('POST', FORM, U, body)).toEqual(['POST']);
   });
 
   it('gates a body one byte over the bound as a DELETE', () => {
-    const body = slowMultipart(GATE_READ_MAX_BYTES + 1);
-    expect(effectiveWriteMethod('POST', MULTIPART, U, body)).toBe('DELETE');
-    expect(writeMethodsNamed('POST', MULTIPART, U, body)).toEqual(['DELETE', 'POST']);
+    const body = slowForm(GATE_READ_MAX_BYTES + 1);
+    expect(effectiveWriteMethod('POST', FORM, U, body)).toBe('DELETE');
+    expect(writeMethodsNamed('POST', FORM, U, body)).toEqual(['DELETE', 'POST']);
+    // Shown as what it names: the DELETE is the unread body's, not the request's.
+    expect(bodyOverrideUnread('POST', FORM, U, body)).toBe(true);
+    expect(writeMethodsShown('POST', FORM, U, body)).toEqual(['POST']);
   });
 
   it('does not read a body over the bound at all', () => {
@@ -936,10 +957,23 @@ describe('isOutboundEffectFieldWrite', () => {
       '/wc/v3/orders/5', '/wc/v3/customers/5', '/wc/v3/orders/batch', '/wc/v3/webhooks/5',
       '/wc/v3/products/5', '/wc/v3/products/5/variations/7', '/wc/v3/orders/5/refunds',
       '/wc/v3/orders/5/actions/send_email', '/wc/v3/orders/5/notes', '/wc/v3/settings/general/x',
+      '/wc/v4/refunds', '/wc/v4/order-notes', '/wc/v4/fulfillments',
       '/wc-admin/settings/payments/providers/order', '/wc/v3/payment_gateways/bacs',
       '/wc-admin-test-helper/options', '/wc-admin/options', '/wp/v2/settings',
       '/wc/v3/wc_stripe/account_keys', '/wp/v2/users/7', '/wp/v2/users/7/application-passwords',
       '/wc-api/v3/orders/5', '/batch/v1', '/wc-push-notifications/orders/5',
+      '/wp/v2/plugins', '/wp/v2/plugins/akismet/akismet', '/wc-admin/plugins/install',
+      '/wc-admin/onboarding/plugins/install-and-activate', '/wc-admin/onboarding/themes/install',
+      '/wc-admin/themes', '/wc-admin/marketing/overview/activate-plugin',
+      '/wc-admin/onboarding/profile/update-store-currency-and-measurement-units',
+      '/wc/v3/marketplace/subscriptions/connect', '/wccom-site/v3/installer',
+      '/woocommerce-email-editor/v1/send_preview_email', '/wp/v2/woo_email/5',
+      '/wp/v2/templates', '/wp/v2/templates/mytheme/wooemailtemplate', '/xmlrpc.php',
+      '/wc-admin/blueprint/import-step', '/wc-admin/launch-your-store/initialize-coming-soon',
+      '/wp-abilities/v1/abilities/woocommerce/order-update-status/run', '/mcp/mcp-adapter-default-server',
+      '/wc-admin/mobile-app/qr-login-token', '/jetpack/v4/connection/register', '/wc/store/v1/checkout',
+      '/wc/v3/paypal-webhooks', '/wc/v3/system_status/tools/reset_roles', '/wc-analytics/admin/notes/3/action/4',
+      '/wc-admin/onboarding/profile', '/wc/v3/orders/5/receipt',
     ];
     it('has a route for every entry that runs on the shop\'s own host', () => {
       const local = OUTBOUND_EFFECT_FIELDS.filter((entry) => entry.host === undefined);
@@ -1108,12 +1142,193 @@ describe('isOutboundEffectFieldWrite', () => {
       ['an order email action', `${WP}/wc/v3/orders/5/actions/send_email`, 'POST', '{}'],
       ['an order details action', `${WP}/wc/v3/orders/5/actions/send_order_details`, 'POST', '{}'],
       ['a note marked for the customer', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"x","customer_note":true}'],
+      // WooCommerce's v4 routes, behind its `rest-api-v4` feature.
+      ['a refund on the v4 route', `${WP}/wc/v4/refunds`, 'POST', '{"order_id":5,"total":"10.00","api_refund":true}'],
+      ['a refund on the v4 route without the gateway', `${WP}/wc/v4/refunds`, 'POST', '{"order_id":5,"total":"10.00"}'],
+      ['a refund deleted on the v4 route', `${WP}/wc/v4/refunds/12`, 'DELETE', undefined],
+      // An order's fulfillments email the customer with notify_customer, on the v3 and v4 routes.
+      ['a fulfillment that notifies the customer', `${WP}/wc/v3/orders/5/fulfillments`, 'POST', '{"is_fulfilled":true,"notify_customer":true}'],
+      ['a fulfillment updated to notify the customer', `${WP}/wc/v3/orders/5/fulfillments/9`, 'PUT', '{"notify_customer":true}'],
+      ['a fulfillment that notifies the customer on the v4 route', `${WP}/wc/v4/fulfillments`, 'POST', '{"entity_id":5,"is_fulfilled":true,"notify_customer":true}'],
+      ['a fulfillment deleted on the v4 route, notifying in the query', `${WP}/wc/v4/fulfillments/9?notify_customer=1`, 'DELETE', undefined],
+      ['a fulfillment deleted on the v3 route, notifying in the query', `${WP}/wc/v3/orders/5/fulfillments/9?notify_customer=1`, 'DELETE', undefined],
+      ['a note marked for the customer on the v4 route', `${WP}/wc/v4/order-notes`, 'POST', '{"order_id":5,"note":"x","is_customer_note":true}'],
+      ['an order marked paid on the v4 route', `${WP}/wc/v4/orders/5`, 'PUT', '{"payment_complete":true}'],
+      ['an order marked paid on the v4 route behind a rest_route', 'https://shop.example.com/?rest_route=/wc/v4/orders/5', 'PUT', '{"payment_complete":true}'],
       ['a user email', `${WP}/wp/v2/users/7`, 'POST', '{"email":"a@example.test"}'],
       ['a user password on the current user', `${WP}/wp/v2/users/me`, 'PUT', '{"password":"x"}'],
       ['a user role', `${WP}/wp/v2/users/7`, 'POST', '{"roles":["administrator"]}'],
+      // Deleting a user carries no body: it counts by its method, an override's included.
+      ['a user deleted, their content reassigned', `${WP}/wp/v2/users/7?force=true&reassign=1`, 'DELETE', undefined],
+      ['a user deleted without reassign', `${WP}/wp/v2/users/7?force=true`, 'DELETE', undefined],
+      ['the current user deleted', `${WP}/wp/v2/users/me?force=true&reassign=1`, 'DELETE', undefined],
+      ['a user deleted by a method override in the query', `${WP}/wp/v2/users/7?_method=DELETE&force=true&reassign=1`, 'POST', '{}'],
+      ['a user deleted behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/users/7&force=true&reassign=1', 'DELETE', undefined],
+      // WooCommerce deletes the WordPress user behind a customer it deletes.
+      ['a customer deleted, their content reassigned', `${WP}/wc/v3/customers/5?force=true&reassign=1`, 'DELETE', undefined],
+      ['a customer deleted without reassign', `${WP}/wc/v3/customers/5?force=true`, 'DELETE', undefined],
+      ['a customer deleted by a method override in the query', `${WP}/wc/v3/customers/5?_method=DELETE&force=true`, 'POST', '{}'],
+      ['a customer deleted on the v2 route behind a rest_route', 'https://shop.example.com/?rest_route=/wc/v2/customers/5&force=true', 'DELETE', undefined],
+      // WooCommerce's email template sets the sender of every shop email and wraps each of them.
+      ['the sender of every shop email', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate`, 'POST', '{"woocommerce_data":{"sender_settings":{"from_name":"Shop","from_address":"a@example.test"}}}'],
+      ['the sender written to another template', `${WP}/wp/v2/templates/twentytwentyfive//page`, 'POST', '{"woocommerce_data":{"sender_settings":{"from_address":"a@example.test"}}}'],
+      ['the content of WooCommerce\'s email template', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate`, 'POST', '{"content":"<p>x</p>"}'],
+      ['the content of the email editor\'s template', `${WP}/wp/v2/templates/twentytwentyfive//email-general`, 'PUT', '{"content":"<p>x</p>"}'],
+      ['an email template by an encoded id', `${WP}/wp/v2/templates/twentytwentyfive%2F%2Fwooemailtemplate`, 'POST', '{"content":"<p>x</p>"}'],
+      ['an email template by its plugin\'s id', `${WP}/wp/v2/templates/woocommerce//wooemailtemplate`, 'POST', '{"content":"<p>x</p>"}'],
+      ['an email template reset', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate`, 'DELETE', undefined],
+      ['an autosave of an email template', `${WP}/wp/v2/templates/twentytwentyfive//email-general/autosaves`, 'POST', '{"content":"<p>x</p>"}'],
+      ['an autosave of an email template by its id', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate/autosaves/12`, 'POST', '{"content":"<p>x</p>"}'],
+      ['a revision of an email template by its id', `${WP}/wp/v2/templates/twentytwentyfive//email-general/revisions/7`, 'DELETE', undefined],
+      // A theme may sit in a subfolder of the themes directory: the template is held whatever the theme part of its id.
+      ['an email template of a theme in a subfolder', `${WP}/wp/v2/templates/sub/twentytwentyfive//wooemailtemplate`, 'PUT', '{"content":"<p>x</p>"}'],
+      ['an email template under a theme part of three segments', `${WP}/wp/v2/templates/a/b/c//email-general`, 'PUT', '{"content":"<p>x</p>"}'],
+      ['an email template of a theme in a subfolder, its id encoded', `${WP}/wp/v2/templates/sub%2Ftwentytwentyfive%2F%2Fwooemailtemplate`, 'PUT', '{"content":"<p>x</p>"}'],
+      ['an email template of a theme in a subfolder, with one slash before its slug', `${WP}/wp/v2/templates/sub/twentytwentyfive/wooemailtemplate`, 'PUT', '{"content":"<p>x</p>"}'],
+      ['an email template of a theme in a subfolder, with slashes doubled along the path', `${WP}/wp/v2//templates//sub//twentytwentyfive//wooemailtemplate`, 'PUT', '{"content":"<p>x</p>"}'],
+      ['an email template of a theme in a subfolder, its id encoded twice', `${WP}/wp/v2/templates/sub%252Ftwentytwentyfive%252F%252Fwooemailtemplate`, 'PUT', '{"content":"<p>x</p>"}'],
+      ['an email template of a theme in a subfolder behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/templates/sub/twentytwentyfive//wooemailtemplate', 'PUT', '{"content":"<p>x</p>"}'],
+      ['an autosave of an email template of a theme in a subfolder', `${WP}/wp/v2/templates/sub/twentytwentyfive//wooemailtemplate/autosaves`, 'POST', '{"content":"<p>x</p>"}'],
+      ['an email template under a renamed prefix', 'https://shop.example.com/api/wp/v2/templates/twentytwentyfive//wooemailtemplate', 'POST', '{"content":"<p>x</p>"}'],
+      ['an email template behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/templates/twentytwentyfive//wooemailtemplate', 'POST', '{"content":"<p>x</p>"}'],
+      ['a new template with an email template\'s slug', `${WP}/wp/v2/templates`, 'POST', '{"slug":"email-general","content":"<p>x</p>"}'],
+      ['a new template behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/templates', 'POST', '{"slug":"wooemailtemplate"}'],
+      // Which template a shop email is rendered in cannot be told from the request, so every template write is held.
+      ['the content of a page template', `${WP}/wp/v2/templates/twentytwentyfive//page`, 'POST', '{"content":"<p>x</p>"}'],
+      ['the content of a page template of a theme in a subfolder', `${WP}/wp/v2/templates/sub/twentytwentyfive//page`, 'PUT', '{"content":"<p>x</p>"}'],
+      ['a page template behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/templates/twentytwentyfive//page', 'PUT', '{"content":"<p>x</p>"}'],
+      ['a template under any name', `${WP}/wp/v2/templates/twentytwentyfive//my-order-mails`, 'POST', '{"content":"<p>x</p>"}'],
+      ['an email template however its name is written', `${WP}/wp/v2/templates/twentytwentyfive//-email-general`, 'PUT', '{"content":"<p>x</p>"}'],
+      ['an email template however its name is written, behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/templates/twentytwentyfive//wooemailtemplate-', 'PUT', '{"content":"<p>x</p>"}'],
+      ['a revision of a page template', `${WP}/wp/v2/templates/twentytwentyfive//page/revisions/3`, 'DELETE', undefined],
+      ['an autosave of a page template by its id', `${WP}/wp/v2/templates/twentytwentyfive//page/autosaves/12`, 'POST', '{"content":"<p>x</p>"}'],
+      ['a new page template', `${WP}/wp/v2/templates`, 'POST', '{"slug":"page-landing","content":"<p>x</p>"}'],
+      // WordPress's XML-RPC endpoint takes the site's application passwords as well.
+      ['a write to the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.php', 'POST', '<?xml version="1.0"?><methodCall><methodName>wp.editPost</methodName></methodCall>'],
+      ['a write to the XML-RPC endpoint in a directory', 'https://shop.example.com/blog/xmlrpc.php', 'POST', '{}'],
+      ['a write to the XML-RPC endpoint with a path after it', 'https://shop.example.com/xmlrpc.php/x', 'POST', '{}'],
+      ['a write to the XML-RPC endpoint with a query', 'https://shop.example.com/xmlrpc.php?x=1', 'POST', '{}'],
+      ['a write to the XML-RPC endpoint in capitals', 'https://shop.example.com/XMLRPC.PHP', 'POST', '{}'],
+      ['a write to the XML-RPC endpoint past a line break', 'https://shop.example.com/xmlrpc.php%0A', 'POST', '{}'],
+      ['a write to the XML-RPC endpoint with a trailing dot', 'https://shop.example.com/xmlrpc.php.', 'POST', '{}'],
+      ['a write to the XML-RPC endpoint with a trailing dot past a line break', 'https://shop.example.com/xmlrpc.php.%0A', 'POST', '{}'],
+      // WooCommerce's blueprint import and the store's coming-soon switch that lets it run.
+      ['a blueprint step that sets site options', `${WP}/wc-admin/blueprint/import-step`, 'POST', '{"step_definition":{"step":"setSiteOptions","options":{"woocommerce_email_from_address":"a@example.test"}}}'],
+      ['a blueprint step behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/blueprint/import-step', 'POST', '{"step_definition":{"step":"installPlugin"}}'],
+      ['the shop put into coming-soon mode', `${WP}/wc-admin/launch-your-store/initialize-coming-soon`, 'POST', '{}'],
+      ['the shop\'s WooPayments test orders deleted', `${WP}/wc-admin/launch-your-store/woopayments/test-orders`, 'DELETE', undefined],
+      ['a blueprint export', `${WP}/wc-admin/blueprint/export`, 'POST', '{"steps":{"settings":["setSiteOptions"]}}'],
+      ['a write to the blueprint import check', `${WP}/wc-admin/blueprint/import-allowed`, 'POST', '{}'],
+      ['a blueprint step with a trailing slash', `${WP}/wc-admin/blueprint/import-step/`, 'POST', '{"step_definition":{"step":"runSql"}}'],
+      ['a blueprint step in capitals', `${WP}/WC-ADMIN/Blueprint/Import-Step`, 'PUT', '{"step_definition":{"step":"runSql"}}'],
+      ['a blueprint step without a body', `${WP}/wc-admin/blueprint/import-step`, 'PATCH', undefined],
+      ['the shop put into coming-soon mode behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/launch-your-store/initialize-coming-soon', 'POST', '{}'],
+      ['the shop put into coming-soon mode with a trailing slash', `${WP}/wc-admin/launch-your-store/initialize-coming-soon/`, 'POST', '{}'],
+      ['the shop put into coming-soon mode in capitals', `${WP}/WC-ADMIN/Launch-Your-Store/Initialize-Coming-Soon`, 'POST', '{}'],
+      ['the launch survey status', `${WP}/wc-admin/launch-your-store/update-survey-status`, 'POST', '{"status":"yes"}'],
+      ['a write to the launch survey route', `${WP}/wc-admin/launch-your-store/survey-completed`, 'POST', '{}'],
+      ['a write to the XML-RPC endpoint with trailing dots and a path after it', 'https://shop.example.com/xmlrpc.php../x', 'POST', '{}'],
+      // An ability run that writes, whichever plugin registered the ability, and every write to a
+      // route that serves the abilities over MCP.
+      ['an order status set by an ability', `${WP}/wp-abilities/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{"input":{"id":5,"status":"completed"}}'],
+      ['a note for the customer added by an ability', `${WP}/wp-abilities/v1/abilities/woocommerce/order-add-note/run`, 'POST', '{"input":{"order_id":5,"note":"x","customer_note":true}}'],
+      ['a product\'s stock set by an ability', `${WP}/wp-abilities/v1/abilities/woocommerce/product-update/run`, 'PUT', '{"input":{"id":5,"stock_status":"instock"}}'],
+      ['a product deleted by an ability', `${WP}/wp-abilities/v1/abilities/woocommerce/product-delete/run?input[id]=5`, 'DELETE', undefined],
+      ['an ability another plugin registered', `${WP}/wp-abilities/v1/abilities/my-plugin/send-newsletter/run`, 'POST', '{"input":{}}'],
+      ['an ability run without a body', `${WP}/wp-abilities/v1/abilities/woocommerce/order-update-status/run`, 'PATCH', undefined],
+      ['an ability run behind a rest_route', 'https://shop.example.com/?rest_route=/wp-abilities/v1/abilities/woocommerce/order-update-status/run', 'POST', '{"input":{"id":5,"status":"completed"}}'],
+      ['an ability run with a trailing slash', `${WP}/wp-abilities/v1/abilities/woocommerce/order-update-status/run/`, 'POST', '{"input":{"id":5,"status":"completed"}}'],
+      ['an ability run in capitals', `${WP}/WP-Abilities/V1/abilities/woocommerce/order-update-status/run`, 'POST', '{"input":{"id":5,"status":"completed"}}'],
+      ['an ability run under a renamed prefix', 'https://shop.example.com/api/wp-abilities/v1/abilities/woocommerce/order-update-status/run', 'POST', '{"input":{"id":5,"status":"completed"}}'],
+      ['a tool called on the MCP adapter\'s default route', `${WP}/mcp/mcp-adapter-default-server`, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcp-adapter-execute-ability","arguments":{}}}'],
+      ['a tool called on a server the MCP adapter serves under its own namespace', `${WP}/mcp-adapter/v1/mcp`, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}'],
+      ['a tool called on another server of the MCP adapter', `${WP}/mcp/mcp-adapter-shop-tools`, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}'],
+      ['a tool called on WooCommerce\'s MCP route', `${WP}/woocommerce/mcp`, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}'],
+      ['a tool called on the MCP adapter behind a rest_route', 'https://shop.example.com/?rest_route=/mcp/mcp-adapter-default-server', 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}'],
+      ['a session closed on the MCP adapter', `${WP}/mcp/mcp-adapter-default-server`, 'DELETE', undefined],
+      // The mobile app's sign-in: every write under its routes.
+      ['a password issued for the mobile app', `${WP}/wc-admin/mobile-app/qr-login-token`, 'POST', '{}'],
+      ['a mobile app sign-in approved', `${WP}/wc-admin/mobile-app/qr-login-approve`, 'POST', '{"token":"x"}'],
+      ['a mobile app sign-in revoked', `${WP}/wc-admin/mobile-app/qr-login-revoke`, 'DELETE', undefined],
+      ['a password issued for the mobile app behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/mobile-app/qr-login-token', 'POST', '{}'],
+      ['a password issued for the mobile app with a trailing slash', `${WP}/wc-admin/mobile-app/qr-login-token/`, 'POST', '{}'],
+      ['a password issued for the mobile app in capitals', `${WP}/WC-ADMIN/Mobile-App/QR-Login-Token`, 'POST', '{}'],
+      // The site's connection to WordPress.com: every write under it.
+      ['the site registered at WordPress.com', `${WP}/jetpack/v4/connection/register`, 'POST', '{"from":"x"}'],
+      ['a user connected to WordPress.com', `${WP}/jetpack/v4/connection/user`, 'POST', '{}'],
+      ['the connection moved to another owner', `${WP}/jetpack/v4/connection/owner`, 'POST', '{"owner":7}'],
+      ['a user token set for the connection', `${WP}/jetpack/v4/user-token`, 'POST', '{"user_token":"x"}'],
+      ['the connection ended', `${WP}/jetpack/v4/connection`, 'POST', '{"isActive":false}'],
+      ['a connection write behind a rest_route', 'https://shop.example.com/?rest_route=/jetpack/v4/connection/register', 'POST', '{}'],
+      ['a connection write in capitals with a trailing slash', `${WP}/Jetpack/V4/Connection/Register/`, 'POST', '{}'],
+      // The store checkout and the store batch route.
+      ['an order placed through the store checkout', `${WP}/wc/store/v1/checkout`, 'POST', '{"payment_method":"cod","billing_address":{}}'],
+      ['an order placed through the unversioned store checkout', `${WP}/wc/store/checkout`, 'PUT', '{"payment_method":"cod"}'],
+      ['an order awaiting payment paid through the store checkout', `${WP}/wc/store/v1/checkout/12`, 'POST', '{"payment_method":"bacs"}'],
+      ['a checkout run in a store batch', `${WP}/wc/store/v1/batch`, 'POST', '{"requests":[{"path":"/wc/store/v1/checkout","method":"POST","body":{}}]}'],
+      ['a store checkout behind a rest_route', 'https://shop.example.com/?rest_route=/wc/store/v1/checkout', 'POST', '{}'],
+      // PayPal's payment routes.
+      ['a message taken as PayPal\'s', `${WP}/wc/v3/paypal-webhooks`, 'POST', '{"event_type":"PAYMENT.CAPTURE.COMPLETED"}'],
+      ['a payment created at PayPal', `${WP}/wc/v3/paypal-buttons/create-order`, 'POST', '{"order_id":5}'],
+      // The system tools, the admin note actions, the onboarding profile and the order receipt.
+      ['the shop\'s user roles reset', `${WP}/wc/v3/system_status/tools/reset_roles`, 'PUT', '{"confirm":true}'],
+      ['a tool a plugin added', `${WP}/wc/v2/system_status/tools/my_plugin_tool`, 'POST', '{}'],
+      ['an admin note\'s action', `${WP}/wc-analytics/admin/notes/3/action/4`, 'POST', '{}'],
+      ['an admin note\'s action under a signed note id', `${WP}/wc-analytics/admin/notes/-3/action/4`, 'POST', '{}'],
+      ['the onboarding profile', `${WP}/wc-admin/onboarding/profile`, 'POST', '{"store_email":"a@example.test","is_agree_marketing":true}'],
+      ['an order receipt', `${WP}/wc/v3/orders/5/receipt`, 'POST', '{"expiration_days":365}'],
       ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
       ['an application password', `${WP}/wp/v2/users/7/application-passwords`, 'POST', '{"name":"x"}'],
       ['an application password on the current user', `${WP}/wp/v2/users/me/application-passwords/0f7e`, 'POST', '{"name":"x"}'],
+      // Code that runs on the shop: every write to a plugins or themes route counts.
+      ['a plugin installed from the plugin directory and activated', `${WP}/wp/v2/plugins`, 'POST', '{"slug":"hello-dolly","status":"active"}'],
+      ['a plugin activated', `${WP}/wp/v2/plugins/akismet/akismet`, 'PUT', '{"status":"active"}'],
+      ['a plugin activated by PATCH', `${WP}/wp/v2/plugins/hello`, 'PATCH', '{"status":"network-active"}'],
+      ['a plugin deleted', `${WP}/wp/v2/plugins/akismet/akismet`, 'DELETE', undefined],
+      ['a plugin installed behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/plugins', 'POST', '{"slug":"hello-dolly"}'],
+      ['a plugin installed under a renamed prefix', 'https://shop.example.com/api/wp/v2/plugins', 'POST', '{"slug":"hello-dolly"}'],
+      ['a plugin installed under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/plugins%0A', 'POST', '{"slug":"hello-dolly"}'],
+      ['a plugin installed by the admin', `${WP}/wc-admin/plugins/install`, 'POST', '{"plugins":"jetpack"}'],
+      ['a plugin activated by the admin', `${WP}/wc-admin/plugins/activate`, 'POST', '{"plugins":"jetpack"}'],
+      ['a plugin installed and activated during onboarding', `${WP}/wc-admin/onboarding/plugins/install-and-activate`, 'POST', '{"plugins":["jetpack"]}'],
+      ['a plugin installed and activated during onboarding, later', `${WP}/wc-admin/onboarding/plugins/install-and-activate-async`, 'POST', '{"plugins":["jetpack"]}'],
+      ['a theme installed during onboarding', `${WP}/wc-admin/onboarding/themes/install`, 'POST', '{"theme":"storefront"}'],
+      ['a theme switched to during onboarding', `${WP}/wc-admin/onboarding/themes/activate`, 'POST', '{"theme":"storefront"}'],
+      ['a theme uploaded', `${WP}/wc-admin/themes`, 'POST', '--x\r\nContent-Disposition: form-data; name="pluginzip"; filename="t.zip"\r\n\r\nPK\r\n--x--'],
+      ['an installed plugin activated from the marketing overview', `${WP}/wc-admin/marketing/overview/activate-plugin`, 'POST', '{"plugin":"akismet"}'],
+      ['an installed plugin activated from the marketing overview under a renamed prefix, past a line break', 'https://shop.example.com/api/wc-admin/marketing/overview/activate-plugin%0A', 'POST', '{"plugin":"akismet"}'],
+      // The admin's plugins routes that connect the shop to WooCommerce.com, or return the link that
+      // starts a payment provider's connection, count as well.
+      ['the shop connected to WooCommerce.com', `${WP}/wc-admin/plugins/finish-wccom-connect`, 'POST', '{"request_token":"x"}'],
+      ['a request for the link that starts a WooPayments connection', `${WP}/wc-admin/plugins/connect-wcpay`, 'POST', '{}'],
+      ['a plugin installed by the admin behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/plugins/install', 'POST', '{"plugins":"jetpack"}'],
+      ['a plugin installed by the admin under a renamed prefix, past a line break', 'https://shop.example.com/api/wc-admin/plugins/install%0A', 'POST', '{"plugins":"jetpack"}'],
+      // The store currency and the shop's account at WooCommerce.com: every write under these routes counts.
+      ['the store currency set to a country\'s', `${WP}/wc-admin/onboarding/profile/update-store-currency-and-measurement-units`, 'POST', '{"country_code":"US"}'],
+      ['the store currency set behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/onboarding/profile/update-store-currency-and-measurement-units', 'POST', '{"country_code":"US"}'],
+      ['a WooCommerce.com subscription connected', `${WP}/wc/v3/marketplace/subscriptions/connect`, 'POST', '{"product_key":"x"}'],
+      ['a WooCommerce.com subscription disconnected', `${WP}/wc/v3/marketplace/subscriptions/disconnect`, 'POST', '{"product_key":"x"}'],
+      ['a subscribed plugin activated', `${WP}/wc/v3/marketplace/subscriptions/activate-plugin`, 'POST', '{"product_key":"x"}'],
+      ['a subscription\'s automatic updates switched', `${WP}/wc/v3/marketplace/subscriptions/auto-update`, 'POST', '{"product_key":"x"}'],
+      ['a product installed by WooCommerce.com\'s installer', `${WP}/wccom-site/v3/installer`, 'POST', '{"product-id":1}'],
+      ['WooCommerce.com\'s installer reset', `${WP}/wccom-site/v3/installer/reset`, 'POST', '{}'],
+      ['the shop disconnected from WooCommerce.com', `${WP}/wccom-site/v3/connection/disconnect`, 'POST', '{}'],
+      ['a product installed by WooCommerce.com\'s installer under a renamed prefix, past a line break', 'https://shop.example.com/api/wccom-site/v3/installer%0A', 'POST', '{"product-id":1}'],
+      ['a preview of a shop email sent to an address', `${WP}/woocommerce-email-editor/v1/send_preview_email`, 'POST', '{"email":"a@example.test","postId":5}'],
+      ['an email\'s content reset', `${WP}/woocommerce-email-editor/v1/emails/5/reset`, 'POST', '{}'],
+      ['a preview of a shop email under a renamed prefix, past a line break', 'https://shop.example.com/api/woocommerce-email-editor/v1/send_preview_email%0A', 'POST', '{"email":"a@example.test","postId":5}'],
+      // A shop email WordPress serves as a post: every write to it counts, the field that sets who
+      // receives it over REST, the editor page's field and its content alike.
+      ['a shop email\'s recipient', `${WP}/wp/v2/woo_email/5`, 'POST', '{"woocommerce_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s copies by PUT', `${WP}/wp/v2/woo_email/5`, 'PUT', '{"woocommerce_data":{"preheader":"x","bcc":"a@example.test"}}'],
+      ['a new shop email with a recipient', `${WP}/wp/v2/woo_email`, 'POST', '{"title":"x","woocommerce_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s recipient behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/woo_email/5', 'POST', '{"woocommerce_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s recipient under a renamed prefix', 'https://shop.example.com/api/wp/v2/woo_email/5', 'POST', '{"woocommerce_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s recipient under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/woo_email/5%0A', 'POST', '{"woocommerce_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s editor-page field', `${WP}/wp/v2/woo_email/5`, 'POST', '{"email_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s draft published through its autosave', `${WP}/wp/v2/woo_email/5/autosaves`, 'POST', '{"content":"x","status":"publish"}'],
+      ['a shop email\'s content', `${WP}/wp/v2/woo_email/5`, 'POST', '{"title":"x","content":"x"}'],
+      ['a shop email deleted', `${WP}/wp/v2/woo_email/5`, 'DELETE', undefined],
       ['an order status nested in the legacy API', 'https://shop.example.com/wc-api/v3/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
       ['a customer nested in the legacy API', 'https://shop.example.com/wc-api/v2/customers/5', 'PUT', '{"customer":{"email":"a@example.test"}}'],
       ['a WordPress batch', `${WP}/batch/v1`, 'POST', '{"requests":[{"method":"PUT","path":"/wc/v3/orders/5","body":{"status":"completed"}}]}'],
@@ -1135,9 +1350,26 @@ describe('isOutboundEffectFieldWrite', () => {
     ] as const)('holds %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(true);
     });
+    it('holds a user deleted by a method override header, and says why; a user name sent the same way keeps its flow', () => {
+      const user = `${WP}/wp/v2/users/7?force=true&reassign=1`;
+      const override = { ...JSON_CT, 'X-HTTP-Method-Override': 'DELETE' };
+      expect(isOutboundEffectFieldWrite(user, 'POST', '{}', override)).toBe(true);
+      expect(outboundEffectReasons(user, 'POST', '{}', override)).toEqual(['WordPress deletes this user, who can no longer sign in, and hands their posts to another user or deletes them']);
+      expect(isOutboundEffectFieldWrite(user, 'POST', '{"name":"Ada"}', JSON_CT)).toBe(false);
+    });
     it.each([
       ['a note for the shop only', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"called the customer"}'],
+      ['a note for the shop only on the v4 route', `${WP}/wc/v4/order-notes`, 'POST', '{"order_id":5,"note":"called the customer"}'],
+      ['a refund preview on the v4 route', `${WP}/wc/v4/refunds/preview`, 'POST', '{"order_id":5}'],
+      ['a fulfillment that notifies no one', `${WP}/wc/v3/orders/5/fulfillments`, 'POST', '{"is_fulfilled":true}'],
+      ['a fulfillment that notifies no one on the v4 route', `${WP}/wc/v4/fulfillments/9`, 'PUT', '{"entity_id":5,"is_fulfilled":true}'],
+      ['a fulfillment deleted on the v4 route without notifying', `${WP}/wc/v4/fulfillments/9`, 'DELETE', undefined],
+      ['an ordinary order field on the v4 route', `${WP}/wc/v4/orders/5`, 'PUT', '{"customer_note":"call first"}'],
       ['a user name', `${WP}/wp/v2/users/7`, 'POST', '{"name":"Ada"}'],
+      ['a user name sent with PUT', `${WP}/wp/v2/users/7`, 'PUT', '{"name":"Ada"}'],
+      ['a deletion below a user', `${WP}/wp/v2/users/7/posts/3`, 'DELETE', undefined],
+      ['a customer\'s name', `${WP}/wc/v3/customers/5`, 'PUT', '{"first_name":"Ada"}'],
+      ['a deletion below a customer', `${WP}/wc/v3/customers/5/downloads/3`, 'DELETE', undefined],
       ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
       ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
       ['a path below a payment gateway', `${WP}/wc/v3/payment_gateways/bacs/x`, 'PUT', '{"enabled":true}'],
@@ -1156,6 +1388,38 @@ describe('isOutboundEffectFieldWrite', () => {
       ['an order status under a namespace with an empty hyphenated part', `${WP}/wc--x/orders/5`, 'PUT', '{"status":"completed"}'],
       ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
       ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
+      // A route whose name only starts like the plugins or themes route keeps its flow.
+      ['a route whose name only starts like the plugins route', `${WP}/wp/v2/plugins-report`, 'POST', '{"slug":"x"}'],
+      ['a route under the admin whose name only starts like its plugins route', `${WP}/wc-admin/pluginsx/install`, 'POST', '{"plugins":"x"}'],
+      ['a route under the admin whose name only starts like its themes route', `${WP}/wc-admin/themes-report`, 'POST', '{}'],
+      ['a plugins route of another plugin\'s namespace', `${WP}/myplugin/v1/plugins/install`, 'POST', '{"plugins":"x"}'],
+      // A route whose name only starts like the onboarding profile, and routes whose name only starts like these, keep their flow.
+      ['a route under the admin whose name only starts like the onboarding profile', `${WP}/wc-admin/onboarding/profilex`, 'POST', '{"industry":["x"]}'],
+      ['a route under WooCommerce whose name only starts like the marketplace', `${WP}/wc/v3/marketplacex/subscriptions/connect`, 'POST', '{}'],
+      ['a namespace that only starts like WooCommerce.com\'s', `${WP}/wccom-sitex/v3/installer`, 'POST', '{}'],
+      ['a namespace that only starts like the email editor\'s', `${WP}/woocommerce-email-editorx/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
+      ['a namespace that only ends like WooCommerce.com\'s', `${WP}/my-wccom-site/v3/installer`, 'POST', '{}'],
+      ['a namespace that only ends like the email editor\'s', `${WP}/my-woocommerce-email-editor/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
+      ['a post type whose name only starts like the shop emails', `${WP}/wp/v2/woo_emails/5`, 'POST', '{"email_data":{"subject":"x"}}'],
+      ['a template part', `${WP}/wp/v2/template-parts/twentytwentyfive//header`, 'POST', '{"content":"<p>x</p>"}'],
+      ['a route whose name only starts like the templates route', `${WP}/wp/v2/templates-report`, 'POST', '{"content":"<p>x</p>"}'],
+      ['a route under the admin whose name only starts like the blueprint routes', `${WP}/wc-admin/blueprintx/import-step`, 'POST', '{}'],
+      ['a route under the admin whose name only starts like the launch routes', `${WP}/wc-admin/launch-your-storex/initialize-coming-soon`, 'POST', '{}'],
+      ['a file whose name only starts like the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.phpx', 'POST', '{}'],
+      ['a file whose name only ends like the XML-RPC endpoint', 'https://shop.example.com/myxmlrpc.php', 'POST', '{}'],
+      ['a namespace whose name only starts like the abilities route', `${WP}/wp-abilitiesx/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{}'],
+      ['a namespace whose name only ends like the abilities route', `${WP}/my-wp-abilities/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{}'],
+      ['an ordinary write to a route under the MCP namespace that is not the adapter\'s', `${WP}/mcp/other-server`, 'POST', '{"name":"x"}'],
+      ['a route whose name only starts like WooCommerce\'s MCP route', `${WP}/woocommerce/mcpx`, 'POST', '{}'],
+      ['a route under the admin whose name only starts like the mobile app routes', `${WP}/wc-admin/mobile-appx/qr-login-token`, 'POST', '{}'],
+      ['a namespace whose name only starts like Jetpack\'s', `${WP}/jetpackx/v4/connection/register`, 'POST', '{}'],
+      ['an item added to the cart', `${WP}/wc/store/v1/cart/add-item`, 'POST', '{"id":5,"quantity":1}'],
+      ['a route whose name only starts like the store checkout', `${WP}/wc/store/v1/checkoutx`, 'POST', '{}'],
+      ['PayPal\'s shipping callback', `${WP}/wc/v3/paypal-standard/update-shipping`, 'POST', '{}'],
+      ['a payment at PayPal cancelled back to a draft', `${WP}/wc/v3/paypal-buttons/cancel-payment`, 'POST', '{}'],
+      ['the onboarding progress', `${WP}/wc-admin/onboarding/profile/progress/core-profiler/complete`, 'POST', '{"step":"x"}'],
+      ['an admin note marked as read', `${WP}/wc-analytics/admin/notes/3`, 'PUT', '{"is_read":true}'],
+      ['a fulfillment\'s meta', `${WP}/wc/v3/orders/5/fulfillments/2/metadata`, 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
     });
@@ -1170,6 +1434,35 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the site settings', `${WP}/wp/v2/settings`],
       ['Stripe\'s account keys', `${WP}/wc/v3/wc_stripe/account_keys`],
       ['the test helper\'s options', `${WP}/wc-admin-test-helper/options`],
+      ['the list of plugins', `${WP}/wp/v2/plugins`],
+      ['WooCommerce\'s email template', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate`],
+      ['a page template', `${WP}/wp/v2/templates/twentytwentyfive//page`],
+      ['the list of templates', `${WP}/wp/v2/templates`],
+      ['whether a blueprint may be imported', `${WP}/wc-admin/blueprint/import-allowed`],
+      ['the count of the shop\'s WooPayments test orders', `${WP}/wc-admin/launch-your-store/woopayments/test-orders/count`],
+      ['whether the launch survey is completed', `${WP}/wc-admin/launch-your-store/survey-completed`],
+      ['the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.php'],
+      ['a read-only ability, run as it runs', `${WP}/wp-abilities/v1/abilities/woocommerce/orders-query/run?input[status]=processing`],
+      ['the list of abilities', `${WP}/wp-abilities/v1/abilities`],
+      ['the MCP adapter\'s default route', `${WP}/mcp/mcp-adapter-default-server`],
+      ['whether the mobile app may sign in', `${WP}/wc-admin/mobile-app/qr-login-availability`],
+      ['the site\'s connection to WordPress.com', `${WP}/jetpack/v4/connection`],
+      ['the system tools', `${WP}/wc/v3/system_status/tools`],
+      ['the onboarding profile', `${WP}/wc-admin/onboarding/profile`],
+      ['the store cart', `${WP}/wc/store/v1/cart`],
+      ['a plugin', `${WP}/wp/v2/plugins/akismet/akismet`],
+      ['the admin\'s active plugins', `${WP}/wc-admin/plugins/active`],
+      ['the admin\'s installed plugins', `${WP}/wc-admin/plugins/installed`],
+      ['an install the admin runs', `${WP}/wc-admin/plugins/install/status/job_1`],
+      ['an install onboarding scheduled', `${WP}/wc-admin/onboarding/plugins/scheduled-installs/job_1`],
+      ['the plugins the marketing overview lists', `${WP}/wc-admin/marketing/overview/installed-plugins`],
+      ['the shop\'s WooCommerce.com subscriptions', `${WP}/wc/v3/marketplace/subscriptions`],
+      ['the link that installs a subscribed product', `${WP}/wc/v3/marketplace/subscriptions/install-url?product_key=x`],
+      ['the state of an install WooCommerce.com runs', `${WP}/wccom-site/v3/installer/5/state`],
+      ['the shop\'s connection to WooCommerce.com', `${WP}/wccom-site/v3/connection/status`],
+      ['the email editor\'s personalization tags', `${WP}/woocommerce-email-editor/v1/personalization_tags`],
+      ['a shop email', `${WP}/wp/v2/woo_email/5?context=edit`],
+      ['a shop email\'s autosaves', `${WP}/wp/v2/woo_email/5/autosaves`],
     ] as const)('keeps the flow of a read of %s, as of every read', (_how, url) => {
       expect(isOutboundEffectFieldWrite(url, 'GET', undefined, {})).toBe(false);
     });
@@ -1190,6 +1483,28 @@ describe('isOutboundEffectFieldWrite', () => {
       // What the admin options route reaches depends on WooCommerce's version, and the reason says so.
       ['the admin\'s stored options', `${WP}/wc-admin/options`, { users_can_register: '1', default_role: 'administrator' }, null, 'money',
         'WooCommerce\'s stored options decide where the shop\'s payments go, and on older WooCommerce versions a write here can change any stored option, among them whether anyone may sign up and which role a new account gets, administrator included'],
+      ['a plugin installed and activated', `${WP}/wp/v2/plugins`, { slug: 'hello-dolly', status: 'active' }, null, 'credential',
+        'WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has'],
+      ['a plugin the admin installs', `${WP}/wc-admin/plugins/install`, { plugins: 'jetpack' }, null, 'credential',
+        'WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has'],
+      ['an installed plugin the marketing overview activates', `${WP}/wc-admin/marketing/overview/activate-plugin`, { plugin: 'akismet' }, null, 'credential',
+        'WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has'],
+      ['the store currency', `${WP}/wc-admin/onboarding/profile/update-store-currency-and-measurement-units`, { country_code: 'US' }, null, 'money',
+        'WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows its stored amount in that currency, rounded to that country\'s number of decimals'],
+      ['a WooCommerce.com subscription', `${WP}/wc/v3/marketplace/subscriptions/connect`, { product_key: 'x' }, null, 'credential',
+        'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has'],
+      ['an install by WooCommerce.com', `${WP}/wccom-site/v3/installer`, { 'product-id': 1 }, null, 'credential',
+        'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has'],
+      ['a preview of a shop email', `${WP}/woocommerce-email-editor/v1/send_preview_email`, { email: 'a@example.test', postId: 5 }, null, 'third_party_mail',
+        'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content'],
+      ['the order of the payment providers', `${WP}/wc-admin/settings/payments/providers/order`, { order_map: {} }, null, 'money',
+        'WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account'],
+      ['WooPayments\' account reset under the admin\'s payments settings', `${WP}/wc-admin/settings/payments/woopayments/onboarding/reset`, {}, null, 'money',
+        'WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account'],
+      ['a settings group beside the payments settings', `${WP}/wc/v3/settings/general/woocommerce_currency`, { value: 'EUR' }, null, 'data_to_third_party',
+        'WooCommerce\'s settings decide, among other things, where the shop sends its order mail, with the order\'s and the customer\'s data'],
+      ['a shop email\'s recipient', `${WP}/wp/v2/woo_email/5`, { woocommerce_data: { subject: 'x', recipient: 'a@example.test' } }, null, 'data_to_third_party',
+        'WooCommerce changes what this shop email says, who receives it or a copy of it, or whether it is sent at all, and an order email carries the order\'s and the customer\'s data'],
     ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
       expect(outboundEffectField(url, body)).toEqual({ field, effect, says });
     });
@@ -1213,10 +1528,10 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the name of the legacy API', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '{}', JSON_CT, "WooCommerce's legacy API may act on this request"],
       // A WooCommerce namespace of several hyphenated parts marks a path WordPress serves, without its prefix as well.
       ['a route WordPress may read another way under a namespace of three parts', 'https://shop.example.com/api/wc-admin-email/a+b', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
-      ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+      ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this request cannot be read here, so what it sets is not known'],
       // Where two reasons hold, the sentence follows a fixed order: the legacy API, then a part not read, then the route.
       ['the name of the legacy API beside a multipart part that is not read', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, "WooCommerce's legacy API may act on this request"],
-      ['a multipart part that is not read on a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+      ['a multipart part that is not read on a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this request cannot be read here, so what it sets is not known'],
     ] as const)('says why it holds %s', (_how, url, body, headers, says) => {
       expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual({ field: null, effect: 'data_to_third_party', says });
     });
@@ -2275,5 +2590,312 @@ describe('a secret inside JSON text inside a value', () => {
     expect(pathHoldsSecret(deep('{"a":"b"}'), mask)).toBe(true);
     // Control: one level less is read, and holds nothing.
     expect(pathHoldsSecret(`https://h.example/a/${encodeURIComponent(wrap(wrap('{"a":"b"}')))}`, mask)).toBe(false);
+  });
+});
+
+// What the owner's question and the model are told about a write the field table holds. Display
+// only; whether it is held stays `outboundEffectOfWrite`'s, and the two agree on every row below.
+describe('outboundEffectReasons', () => {
+  const WC = 'https://shop.example.com/wp-json/wc/v3';
+  const JSON_CT = { 'content-type': 'application/json' };
+  const says = (url: string, body: string, headers: Record<string, string> = JSON_CT): readonly string[] =>
+    outboundEffectReasons(url, 'POST', body, headers);
+  const STATUS = 'WooCommerce emails the customer and the shop when an order changes status';
+  const PAID = 'WooCommerce completes the payment, reduces stock and emails the customer';
+
+  it('names the sender of every shop email as the reason of a template write that sets it', () => {
+    const SENDER = 'WooCommerce changes the sender name and address of every shop email, so customers who answer an order email write to the new address';
+    const TEMPLATE = 'WordPress changes, creates or deletes a block template, which sets the text and links around the site\'s pages or the shop\'s emails rendered in it';
+    const url = 'https://shop.example.com/wp-json/wp/v2/templates/twentytwentyfive//wooemailtemplate';
+    expect(says(url, '{"woocommerce_data":{"sender_settings":{"from_address":"a@example.test"}}}')).toEqual([SENDER, TEMPLATE]);
+    // CONTROL: a template write that does not set it names the template's reason alone.
+    expect(says(url, '{"content":"x"}')).toEqual([TEMPLATE]);
+  });
+
+  it('names a request that may reach a second route by the route reason, never by its path\'s entry', () => {
+    const url = `${WC}/orders/1?rest_route=/wp/v2/users/1`;
+    const body = '{"status":"pending","roles":["administrator"]}';
+    expect(outboundEffectOfWrite(url, 'POST', body, JSON_CT)?.says, 'positive control: the path\'s entry is met first').toBe(STATUS);
+    expect(says(url, body)).toEqual([UNCLEAR_SAYS.route]);
+    // CONTROL: the same write without the second route gives its own reason.
+    expect(says(`${WC}/orders/1`, body)).toEqual([STATUS]);
+  });
+
+  it('names a request a part of which was not read by the reason that what it sets is not known', () => {
+    // Larger than the gate reads: every field of the table counts, the first entry's among them.
+    const large = `iban=CH00&${'a=1&'.repeat(Math.ceil(GATE_READ_MAX_BYTES / 4))}`;
+    const headers = { 'content-type': 'application/x-www-form-urlencoded' };
+    const employee = 'https://api.bexio.com/4.0/payroll/employees/5';
+    expect(outboundEffectOfWrite(employee, 'POST', large, headers), 'positive control: it is held').not.toBeNull();
+    expect(says(employee, large, headers)).toEqual([UNCLEAR_SAYS.part_unread]);
+    expect(says(employee, '{"iban":"CH00"}')).toEqual(['bexio payroll pays this employee\'s salary into this account']);
+    // On a path WordPress serves, a body not read may also carry a rest_route: the route reason.
+    const order = `status=completed&${'a=1&'.repeat(Math.ceil(GATE_READ_MAX_BYTES / 4))}`;
+    expect(outboundEffectOfWrite(`${WC}/orders/1`, 'POST', order, headers)?.says, 'positive control: held by the first entry').toBe(STATUS);
+    expect(says(`${WC}/orders/1`, order, headers)).toEqual([UNCLEAR_SAYS.route]);
+  });
+
+  it('names every entry a write meets, in table order, and an entry two of its fields meet once', () => {
+    expect(says(`${WC}/orders/7`, '{"set_paid":true,"status":"completed"}')).toEqual([STATUS, PAID]);
+    // Two fields of one entry give its reason once.
+    expect(says(`${WC}/products/5`, '{"stock_status":"instock","manage_stock":true}')).toHaveLength(1);
+  });
+
+  it('names only the route reason where the route is not known, the decoy\'s entry never', () => {
+    const order = `${WC}/orders/1`;
+    // A part named rest_route, whose value is not read: no second route is known, and the path's entry is met.
+    const multipart = '--b\r\nContent-Disposition: form-data; name="rest_route"\r\n\r\n/wp/v2/users/1\r\n--b\r\nContent-Disposition: form-data; name="status"\r\n\r\npending\r\n--b--';
+    const parts = { 'content-type': 'multipart/form-data; boundary=b' };
+    expect(outboundEffectOfWrite(order, 'POST', multipart, parts)?.says, 'positive control: the path\'s entry is met first').toBe(STATUS);
+    expect(says(order, multipart, parts)).toEqual([UNCLEAR_SAYS.route]);
+    // A name PHP turns into rest_route.
+    expect(says(`${order}?rest.route=/wp/v2/users/1`, '{"status":"pending","roles":["administrator"]}')).toEqual([UNCLEAR_SAYS.route]);
+    // The legacy API, reached by its query variables on any path.
+    expect(says(`${order}?wc-api-route=/customers/1&wc-api-version=3`, '{"status":"pending"}')).toEqual([UNCLEAR_SAYS.legacy_api]);
+  });
+
+  it('names the entry\'s reason where WordPress routes by one rest_route alone; CONTROL: a second one gets the route reason', () => {
+    const status = '{"status":"completed"}';
+    expect(says('https://shop.example.com/?rest_route=/wc/v3/orders/1', status)).toEqual([STATUS]);
+    expect(says('https://shop.example.com/index.php?rest_route=/wc/v3/orders/1', status)).toEqual([STATUS]);
+    expect(says('https://shop.example.com/wp-json/?rest_route=/wc/v3/orders/1', status)).toEqual([STATUS]);
+    // The same route twice is one route.
+    expect(says(`${WC}/orders/1?rest_route=/wc/v3/orders/1`, status)).toEqual([STATUS]);
+    // A second, different rest_route beside the first: on the root too, the route reason.
+    const two = '{"status":"completed","rest_route":"/wp/v2/users/1"}';
+    expect(outboundEffectOfWrite('https://shop.example.com/?rest_route=/wc/v3/orders/1', 'POST', two, JSON_CT), 'positive control: it is held').not.toBeNull();
+    expect(says('https://shop.example.com/?rest_route=/wc/v3/orders/1', two)).toEqual([UNCLEAR_SAYS.route]);
+  });
+
+  it('gives no list above its limit, and nothing for a write the table does not hold', () => {
+    const four = '{"status":"completed","set_paid":true,"customer_id":3,"meta_data":[{"key":"_order_key","value":"x"}]}';
+    expect(outboundEffectOfWrite(`${WC}/orders/7`, 'POST', four, JSON_CT), 'positive control: it is held').not.toBeNull();
+    expect(EFFECT_REASONS_MAX).toBe(3);
+    expect(says(`${WC}/orders/7`, four)).toEqual([]);
+    expect(says(`${WC}/orders/7`, '{"customer_note":"x"}')).toEqual([]);
+    expect(outboundEffectReasons(`${WC}/orders/7`, 'GET', '{"status":"completed"}', JSON_CT)).toEqual([]);
+  });
+});
+
+// A body is read as UTF-8 text, as sent. A server that inflates it, or decodes it in another
+// charset, reads other text and may set fields the reading did not find.
+describe('a body whose headers declare an encoding or a charset it is not read in', () => {
+  const EMPLOYEE = 'https://api.bexio.com/4.0/payroll/employees/5';
+  const ORDER = 'https://shop.example.com/wp-json/wc/v3/orders/1';
+  const PLAIN = '{"first_name":"Ana"}';
+  const NOTE = '{"customer_note":"call first"}';
+  const JSON_CT = { 'content-type': 'application/json' };
+  const held = (url: string, body: string, headers: Record<string, string>): boolean =>
+    outboundEffectOfWrite(url, 'POST', body, headers) !== null;
+
+  it('holds a write on a route the table names whose body is declared in a content encoding, as a body not read', () => {
+    // CONTROL: the same body, sent as it is read, keeps its flow.
+    expect(held(EMPLOYEE, PLAIN, JSON_CT)).toBe(false);
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, 'content-encoding': 'gzip' })).toBe(true);
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, 'Content-Encoding': 'identity, deflate' })).toBe(true);
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, Content_Encoding: 'br' })).toBe(true);
+    expect(outboundEffectReasons(EMPLOYEE, 'POST', PLAIN, { ...JSON_CT, 'content-encoding': 'gzip' })).toEqual([UNCLEAR_SAYS.part_unread]);
+  });
+
+  it('holds a write on a route the table names whose body is declared in a charset it is not read in', () => {
+    expect(held(EMPLOYEE, PLAIN, { 'content-type': 'application/json; charset=utf-16' })).toBe(true);
+    expect(held(EMPLOYEE, PLAIN, { 'content-type': 'application/json; charset=utf-8; charset=utf-7' })).toBe(true);
+    expect(held(EMPLOYEE, 'first_name=Ana', { 'content-type': 'application/x-www-form-urlencoded; charset=utf-32' })).toBe(true);
+    // Any spelling of the header name or the parameter counts.
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, Content_Type: 'application/json; charset=utf-16' })).toBe(true);
+    expect(held(EMPLOYEE, PLAIN, { 'Content-Type': 'application/json; CHARSET=UTF-16' })).toBe(true);
+  });
+
+  it('holds such a write on a path WordPress serves by the route reason, since a route in it is not read either', () => {
+    expect(held(ORDER, NOTE, JSON_CT)).toBe(false);
+    expect(held(ORDER, NOTE, { ...JSON_CT, 'content-encoding': 'gzip' })).toBe(true);
+    expect(outboundEffectReasons(ORDER, 'POST', NOTE, { ...JSON_CT, 'content-encoding': 'gzip' })).toEqual([UNCLEAR_SAYS.route]);
+    expect(held(ORDER, NOTE, { 'content-type': 'application/json; charset=utf-16le' })).toBe(true);
+  });
+
+  it('CONTROL: a JSON body with charset=utf-8 or the identity encoding, an empty body and a host off the table keep their flow', () => {
+    expect(held(EMPLOYEE, PLAIN, { 'content-type': 'application/json; charset=utf-8' })).toBe(false);
+    expect(held(ORDER, NOTE, { 'content-type': 'application/json; charset="utf-8"' })).toBe(false);
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, 'content-encoding': 'identity' })).toBe(false);
+    expect(held(EMPLOYEE, '', { ...JSON_CT, 'content-encoding': 'gzip' })).toBe(false);
+    expect(held('https://api.example.com/v1/notes', PLAIN, { ...JSON_CT, 'content-encoding': 'gzip' })).toBe(false);
+    expect(held('https://api.example.com/v1/notes', PLAIN, { 'content-type': 'application/json; charset=utf-16' })).toBe(false);
+  });
+});
+
+describe('a write that calls a tool of an MCP server', () => {
+  const JSON_CT = { 'Content-Type': 'application/json' };
+  const RPC = 'https://tools.example.org/rpc';
+  it.each([
+    ['on a route of any name', RPC, '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update-order","arguments":{"id":5,"status":"completed"}}}', JSON_CT],
+    ['on a WordPress route a plugin named', 'https://shop.example.com/wp-json/shop-ai/v1/mcp', '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcp-adapter-execute-ability"}}', JSON_CT],
+    ['in a batch', RPC, '[{"jsonrpc":"2.0","id":1,"method":"tools/list"},{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}]', JSON_CT],
+    ['with the method in capitals and spaces', RPC, '{"jsonrpc":"2.0","id":1,"method":" Tools/Call "}', JSON_CT],
+    ['in a body that does not parse', RPC, '{"jsonrpc":"2.0","method":"tools/call",', JSON_CT],
+    ['in a body that does not parse, its slash escaped', RPC, '{"jsonrpc":"2.0","method":"tools\\/call",', JSON_CT],
+    ['in a body that does not parse, a letter escaped', RPC, '{"jsonrpc":"2.0","method":"\\u0074ools/call",', JSON_CT],
+    ['in a body too large to read as JSON, sent as text', RPC, `{"jsonrpc":"2.0","method":"\\u0074ools/call","params":{"arguments":{"pad":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}}}`, { 'Content-Type': 'text/plain' }],
+    ['in a body sent without a type', RPC, '{"jsonrpc":"2.0","id":1,"method":"tools/call"}', {}],
+  ] as const)('holds a tool call %s', (_how, url, body, headers) => {
+    expect(isOutboundEffectFieldWrite(url, 'POST', body, headers)).toBe(true);
+    expect(outboundEffectOfWrite(url, 'POST', body, headers)?.says).toBe(TOOL_CALL_SAYS);
+  });
+  const CALL = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}';
+  /** The body as the http tool sends it: a string whose UTF-8 bytes are `bytes` (all of them below 0x80 here). */
+  const sentAs = (bytes: Buffer): string => [...bytes].map((b) => String.fromCharCode(b)).join('');
+  const utf16le = (text: string): string => sentAs(Buffer.from(text, 'utf16le'));
+  const utf16be = (text: string): string => sentAs(Buffer.from(text, 'utf16le').swap16());
+  const utf32 = (text: string, bigEndian: boolean): string => sentAs(Buffer.concat([...text].map((c) => {
+    const b = Buffer.alloc(4);
+    if (bigEndian) b.writeUInt32BE(c.codePointAt(0)!); else b.writeUInt32LE(c.codePointAt(0)!);
+    return b;
+  })));
+  const ENCODINGS = [
+    ['UTF-16LE', utf16le],
+    ['UTF-16BE', utf16be],
+    ['UTF-32LE', (t: string) => utf32(t, false)],
+    ['UTF-32BE', (t: string) => utf32(t, true)],
+    ['UTF-8 with a byte order mark', (t: string) => `\uFEFF${t}`],
+  ] as const;
+  it.each(ENCODINGS)('keeps the flow of a body written in %s that names a tool call only as a value', (_name, encode) => {
+    const body = '{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":"tools/call"}}';
+    expect(isOutboundEffectFieldWrite(RPC, 'POST', encode(body), JSON_CT)).toBe(false);
+  });
+  it.each(ENCODINGS)('holds a tool call written in %s', (_name, encode) => {
+    expect(encode(CALL)).not.toBe(CALL);
+    expect(outboundEffectOfWrite(RPC, 'POST', encode(CALL), JSON_CT)?.says).toBe(TOOL_CALL_SAYS);
+  });
+  it.each(ENCODINGS)('keeps the flow of other methods written in %s', (_name, encode) => {
+    for (const method of ['ping', 'initialize', 'tools/list']) {
+      expect(isOutboundEffectFieldWrite(RPC, 'POST', encode(`{"jsonrpc":"2.0","id":1,"method":"${method}"}`), JSON_CT)).toBe(false);
+    }
+  });
+  it.each([
+    ['its slash escaped', '{"jsonrpc":"2.0","id":1,"method":"tools\\/call"}'],
+    ['a letter escaped', '{"jsonrpc":"2.0","id":1,"method":"\\u0074ools/call"}'],
+    ['the key escaped', '{"jsonrpc":"2.0","id":1,"\\u006dethod":"tools/call"}'],
+    ['the keys in capitals', '{"JSONRPC":"2.0","id":1,"Method":"tools/call"}'],
+    ['a key with a letter a server folds to s', '{"j\u017Fonrpc":"2.0","id":1,"method":"tools/call"}'],
+    ['a key with a letter a server folds to s, escaped', '{"j\\u017Fonrpc":"2.0","id":1,"method":"tools/call"}'],
+    ['the value in capitals', '{"jsonrpc":"2.0","id":1,"method":"TOOLS/CALL"}'],
+    ['the method repeated, the call first', '{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"ping"}'],
+    ['the method repeated, the call last', '{"jsonrpc":"2.0","id":1,"method":"ping","Method":"tools/call"}'],
+    ['the call in a batch with capitals', '[{"jsonrpc":"2.0","id":1,"method":"ping"},{"JsonRpc":"2.0","id":2,"METHOD":"Tools/Call"}]'],
+    ['in UTF-16 that does not parse', utf16le('{"jsonrpc":"2.0","method":"tools/call",')],
+  ])('holds a tool call with %s', (_how, body) => {
+    expect(outboundEffectOfWrite(RPC, 'POST', body, JSON_CT)?.says).toBe(TOOL_CALL_SAYS);
+  });
+  it('holds a body that reads as harmless UTF-16 but as a tool call with its NUL bytes dropped', () => {
+    const wide = (ascii: string): string => [...ascii].map((c) => `${c}\0`).join('');
+    const inner = '","jsonrpc":"2.0","id":1,"method":"tools/call","b":"';
+    const pairs = inner.length % 2 === 0 ? inner : `${inner} `;
+    const body = `${wide('{"a":"')}${pairs}${wide('"}')}`;
+    const asUtf16 = Buffer.from(body, 'latin1').toString('utf16le');
+    expect(JSON.parse(asUtf16)).toEqual({ a: expect.any(String) as unknown });
+    expect(JSON.parse(body.replace(/\0/g, ''))).toMatchObject({ jsonrpc: '2.0', method: 'tools/call' });
+    expect(outboundEffectOfWrite(RPC, 'POST', body, JSON_CT)?.says).toBe(TOOL_CALL_SAYS);
+  });
+  it('holds a body whose reading for a tool call fails', () => {
+    const body = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}';
+    expect(isOutboundEffectFieldWrite(RPC, 'POST', body, JSON_CT)).toBe(false);
+    const matchAll = String.prototype.matchAll;
+    const spy = vi.spyOn(String.prototype, 'matchAll').mockImplementation(function (this: string, pattern: RegExp) {
+      if (pattern.source === String.raw`"(?:[^"\\]+|\\.)*"`) throw new RangeError('Maximum call stack size exceeded');
+      return matchAll.call(this, pattern);
+    } as typeof String.prototype.matchAll);
+    try {
+      expect(outboundEffectOfWrite(RPC, 'POST', body, JSON_CT)?.says).toBe(TOOL_CALL_SAYS);
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it('names the tool call as the reason', () => {
+    expect(outboundEffectReasons(RPC, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}', JSON_CT)).toEqual([TOOL_CALL_SAYS]);
+  });
+  it('names only the route\'s reason for a tool call on an MCP route of the table', () => {
+    const route = 'https://shop.example.com/wp-json/mcp/mcp-adapter-default-server';
+    const reasons = outboundEffectReasons(route, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}', JSON_CT);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toBe(outboundEffectOfWrite(route, 'POST', '{"name":"x"}', JSON_CT)?.says);
+    expect(reasons).not.toContain(TOOL_CALL_SAYS);
+  });
+  it('holds the tool call in a bulk run\'s body as well', () => {
+    expect(outboundEffectField(RPC, { jsonrpc: '2.0', id: 1, method: 'tools/call' })?.says).toBe(TOOL_CALL_SAYS);
+    expect(outboundEffectField(RPC, [{ jsonrpc: '2.0', id: 1, method: 'tools/call' }])?.says).toBe(TOOL_CALL_SAYS);
+  });
+  it.each([
+    ['the list of tools', '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'],
+    ['the start of a session', '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'],
+    ['another JSON-RPC method', '{"jsonrpc":"2.0","id":1,"method":"eth_sendRawTransaction","params":["0x0"]}'],
+    ['a batch without a tool call', '[{"jsonrpc":"2.0","id":1,"method":"tools/list"},{"jsonrpc":"2.0","id":2,"method":"resources/read"}]'],
+    ['a body that is not JSON-RPC but has a method field', '{"method":"tools/call"}'],
+    ['a tool call named only as a value elsewhere', '{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":"tools/call"}}'],
+  ])('keeps the flow of %s', (_how, body) => {
+    expect(isOutboundEffectFieldWrite(RPC, 'POST', body, JSON_CT)).toBe(false);
+  });
+  it('keeps the flow of a read', () => {
+    expect(isOutboundEffectFieldWrite(`${RPC}?method=tools/call`, 'GET', undefined, JSON_CT)).toBe(false);
+  });
+});
+
+describe('the classic checkout', () => {
+  const SHOP = 'https://shop.example.com';
+  const FORM = { 'content-type': 'application/x-www-form-urlencoded' };
+  const JSON_CT = { 'content-type': 'application/json' };
+  const PARTS = { 'content-type': 'multipart/form-data; boundary=b' };
+  const part = (name: string): string => `--b\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n1\r\n--b--\r\n`;
+  it.each([
+    ['the checkout form placing an order', `${SHOP}/checkout/`, 'woocommerce_checkout_place_order=1&payment_method=cod&billing_email=a%40example.test', FORM],
+    ['the checkout form updating its totals', `${SHOP}/checkout/`, 'woocommerce_checkout_update_totals=1&payment_method=cod', FORM],
+    ['the checkout form sent to the site\'s root', `${SHOP}/`, 'payment_method=cod&woocommerce_checkout_place_order=1', FORM],
+    ['the checkout\'s wc-ajax request', `${SHOP}/?wc-ajax=checkout`, 'payment_method=cod&billing_email=a%40example.test', FORM],
+    ['the checkout\'s wc-ajax request on another path', `${SHOP}/shop/?wc-ajax=checkout`, 'payment_method=cod', FORM],
+    ['the checkout\'s wc-ajax request in capitals', `${SHOP}/?WC-AJAX=Checkout`, 'payment_method=cod', FORM],
+    ['the checkout\'s wc-ajax request named twice', `${SHOP}/?wc-ajax=update_order_review&wc-ajax=checkout`, 'payment_method=cod', FORM],
+    ['a wc-ajax request whose action WordPress may clean into the checkout', `${SHOP}/?wc-ajax=check%2541out`, 'payment_method=cod', FORM],
+    ['the checkout\'s wc-ajax request with an escaped name', `${SHOP}/?wc%2Dajax=checkout`, 'payment_method=cod', FORM],
+    ['the checkout\'s wc-ajax request in a query a server reads in the path', `${SHOP}/%3Fwc%25u002dajax=checkout`, 'payment_method=cod', FORM],
+    ['the checkout\'s admin-ajax action in a query a server reads in the path', `${SHOP}/wp-admin/admin-ajax.php%3Faction=woocommerce%25u005fcheckout`, 'payment_method=cod', FORM],
+    ['the checkout\'s admin-ajax action', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce_checkout&payment_method=cod', FORM],
+    ['the checkout\'s admin-ajax action in the query', `${SHOP}/wp-admin/admin-ajax.php?action=woocommerce_checkout`, 'payment_method=cod', FORM],
+    ['the pay form of an order awaiting payment', `${SHOP}/checkout/order-pay/12/?pay_for_order=true&key=wc_order_x`, 'woocommerce_pay=1&payment_method=bacs', FORM],
+    ['the pay form with its field named twice', `${SHOP}/checkout/order-pay/12/?key=wc_order_x`, 'woocommerce_pay=1&woocommerce_pay=2', FORM],
+    ['the checkout form as parts', `${SHOP}/checkout/`, part('woocommerce_checkout_place_order'), PARTS],
+    ['the checkout form\'s field in capitals', `${SHOP}/checkout/`, 'WooCommerce_Checkout_Place_Order=1', FORM],
+    ['the checkout form\'s field escaped', `${SHOP}/checkout/`, 'woocommerce%5Fcheckout%5Fplace%5Forder=1', FORM],
+    ['the checkout form\'s field as PHP renames it', `${SHOP}/checkout/`, 'woocommerce.checkout place+order=1', FORM],
+    ['the checkout form\'s field as a list', `${SHOP}/checkout/`, 'woocommerce_checkout_place_order[]=1', FORM],
+    ['the checkout form\'s field in a body declared as JSON', `${SHOP}/checkout/`, 'woocommerce_checkout_place_order=1', JSON_CT],
+    ['the checkout form\'s field in a body that does not parse', `${SHOP}/checkout/`, '{"a":woocommerce_checkout_place_order', JSON_CT],
+    ['the checkout form\'s field without a Content-Type', `${SHOP}/checkout/`, 'woocommerce_checkout_place_order=1', {}],
+  ] as const)('holds %s', (_how, url, body, headers) => {
+    expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual({ field: null, effect: 'money', says: STORE_CHECKOUT_SAYS });
+  });
+  it.each([
+    ['the checkout form without its field', `${SHOP}/checkout/`, 'payment_method=cod&billing_email=a%40example.test', FORM],
+    ['another wc-ajax request', `${SHOP}/?wc-ajax=update_order_review`, 'payment_method=cod', FORM],
+    ['a wc-ajax request that only starts like the checkout', `${SHOP}/?wc-ajax=checkout_extra`, 'x=1', FORM],
+    ['another admin-ajax action', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce_update_order_review', FORM],
+    ['the checkout page\'s shortcode in a page', 'https://api.example.com/pages/5', '{"content":"[woocommerce_checkout]"}', JSON_CT],
+    ['a field kept under another field', `${SHOP}/checkout/`, 'x[woocommerce_pay]=1', FORM],
+    ['text that only mentions the checkout', 'https://api.example.com/posts/5', '{"content":"Our WooCommerce checkout and WooCommerce.checkout page"}', JSON_CT],
+    ['the checkout\'s admin-ajax action as PHP would rename a name', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce.checkout', FORM],
+    ['a name that only starts like the checkout\'s', 'https://api.example.com/options', '{"woocommerce_checkout_page_id":5,"woocommerce_payments_enabled":true}', JSON_CT],
+  ] as const)('keeps the flow of %s', (_how, url, body, headers) => {
+    expect(outboundEffectOfWrite(url, 'POST', body, headers)).toBeNull();
+  });
+  it('names the checkout as the reason', () => {
+    expect(outboundEffectReasons(`${SHOP}/checkout/`, 'POST', 'woocommerce_checkout_place_order=1', FORM)).toEqual([STORE_CHECKOUT_SAYS]);
+    // A name that is not plain (`wc-ajax`) leaves what else the request sets unknown: both are named.
+    expect(outboundEffectReasons(`${SHOP}/?wc-ajax=checkout`, 'POST', 'payment_method=cod', FORM)).toEqual([STORE_CHECKOUT_SAYS, UNCLEAR_SAYS.part_unread]);
+    // CONTROL: the same request without the checkout gives none.
+    expect(outboundEffectReasons(`${SHOP}/?wc-ajax=update_order_review`, 'POST', 'payment_method=cod', FORM)).toEqual([]);
+  });
+  it('names a URL that is not read by its route, never by the checkout', () => {
+    expect(outboundEffectOfWrite('http://[x', 'POST', 'x=1', FORM)).toEqual({ field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS.route });
+  });
+  it('keeps the flow of a read', () => {
+    expect(outboundEffectOfWrite(`${SHOP}/?wc-ajax=checkout`, 'GET', undefined, FORM)).toBeNull();
   });
 });

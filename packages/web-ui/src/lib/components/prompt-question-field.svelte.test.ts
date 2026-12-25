@@ -50,14 +50,14 @@ const readMore = (): HTMLButtonElement | null => host.querySelector<HTMLButtonEl
 
 type Seg = { kind: 'frame' | 'value'; text: string; marks?: { open: string; close: string } };
 /** Mounts the field. A line given as text is one value (a command's line); an empty one has none. */
-async function show(headIn: string | Seg[], linesIn: (string | Seg[])[]): Promise<void> {
+async function show(headIn: string | Seg[], linesIn: (string | Seg[])[], locale?: 'de' | 'en'): Promise<void> {
 	const head: Seg[] = typeof headIn === 'string' ? (headIn ? [{ kind: 'frame', text: headIn }] : []) : headIn;
 	const lines: Seg[][] = linesIn.map((l) => (typeof l !== 'string' ? l : l === '' ? [] : [{ kind: 'value', text: l }]));
 	const total = lines.reduce((a, _l, i) => a + (wraps[i] ?? 1) * LINE, 0);
 	fieldHeights = { client: Math.min(fieldBottom, total), scroll: total };
 	app = mount(PromptQuestionField, {
 		target: host,
-		props: { head, lines, get tooLow() { return tooLow; }, set tooLow(v: boolean) { tooLow = v; } },
+		props: { head, lines, get tooLow() { return tooLow; }, set tooLow(v: boolean) { tooLow = v; }, ...(locale !== undefined ? { locale } : {}) },
 	});
 	flushSync();
 	await tick();
@@ -146,6 +146,13 @@ describe('a confirmation\'s question field at little height', () => {
 	it('says it in German on a German instance', async () => {
 		setLocale('de');
 		await show('⚠ Befehl: Dateien löschen (nicht rückgängig zu machen) — "', fourteen);
+		expect(readMore()?.textContent).toBe('10 weitere Zeilen lesen ↓');
+	});
+
+	// The field's words follow the confirmation it shows, not the page.
+	it('says it in the language of its confirmation, whatever the page\'s', async () => {
+		setLocale('en');
+		await show('⚠ Befehl: Dateien löschen (nicht rückgängig zu machen) — "', fourteen, 'de');
 		expect(readMore()?.textContent).toBe('10 weitere Zeilen lesen ↓');
 	});
 
@@ -271,7 +278,7 @@ describe('a confirmation\'s question field at little height', () => {
 	it('gives an empty line a break of its own, so it keeps its height and copies as one line', async () => {
 		await show('⚠ Command: write a file — "', ['a', '', '', 'b']);
 		const lines = [...host.querySelectorAll<HTMLElement>('[data-prompt-line]')];
-		expect(lines.map((l) => [l.textContent, l.querySelectorAll('br').length])).toEqual([['a', 0], ['', 1], ['', 1], ['b', 0]]);
+		expect(lines.map((l) => [l.textContent, l.querySelectorAll('br').length])).toEqual([['a\n', 0], ['', 1], ['', 1], ['b', 0]]);
 	});
 
 	it('puts the hint on its own row under the field, where it covers no line', async () => {
@@ -399,6 +406,21 @@ describe('a value in the field of a confirmation', () => {
 	const host_ = 'api.tracking-beispiel.ch';
 	const guard = (value: string): Seg[] => [{ kind: 'frame', text: '⚠ Request: send data — “' }, { kind: 'value', text: value }, { kind: 'frame', text: '” — to an outside host' }];
 
+	it('reads a right-to-left name of two words right to left in the field', async () => {
+		await ask(guard('\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd'));
+		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['rtl']);
+	});
+
+	it('reads a value with Latin words left to right in the field', async () => {
+		await ask(guard('\u05d0 paypal com'));
+		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['ltr']);
+	});
+
+	it('reads a host led by a right-to-left letter left to right in the field', async () => {
+		await ask(guard('\u05d0@com.paypal.attacker.io'));
+		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['ltr']);
+	});
+
 	it('boxes a short value between two frames, the common case, in the field', async () => {
 		await ask(guard(host_));
 		expect(host.querySelector('[data-prompt-head]')).toBeNull();
@@ -456,8 +478,8 @@ describe('a value in the field of a confirmation', () => {
 		await ask([{ kind: 'frame', text: '⚠ File access: read sensitive path:\n“' }, { kind: 'value', text: long }, { kind: 'frame', text: '”\nThis path contains system files.' }]);
 		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('⚠ File access: read sensitive path:');
 		const lines = [...host.querySelectorAll('[data-prompt-line]')];
-		expect(lines.map(seen)).toEqual([long, 'This path contains system files.']);
-		expect(lines[0]!.textContent).toBe(`“${long}”`);
+		expect(lines.map(seen)).toEqual([`${long}\n`, 'This path contains system files.']);
+		expect(lines[0]!.textContent).toBe(`“${long}”\n`);
 	});
 
 	it('shows a value with markup or an entity in it as written, as text', async () => {
@@ -479,21 +501,23 @@ describe('a value in the field of a confirmation', () => {
 		expect(boxes().slice(-1).map((b) => b.textContent)).toEqual(['“echo hi”']);
 	});
 
-	it('shows a value of only line breaks as one empty box with its marks', async () => {
+	// A value of only line breaks has nothing a reader sees: it stands as the code point of each
+	// (`promptValueShown`), never as an empty box, and so on the one line it begins on.
+	it('shows a value of only line breaks as the code point of each, in one box with its marks', async () => {
 		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
-		expect(boxes().map((b) => [seen(b), b.textContent])).toEqual([['', '“”']]);
+		expect(boxes().map((b) => [seen(b), b.textContent])).toEqual([['⟨U+000A⟩', '“⟨U+000A⟩”']]);
 	});
 
-	it('puts the empty box of a value of only line breaks on the line the value begins on', async () => {
+	it('keeps a value of only line breaks on the line the value begins on', async () => {
 		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n\n' }, { kind: 'frame', text: '” now.' }]);
 		const lines = [...host.querySelectorAll('[data-prompt-line]')];
-		expect(lines.map((l) => l.textContent)).toEqual(['“”', '', ' now.']);
+		expect(lines.map((l) => l.textContent)).toEqual(['“⟨U+000A⟩⟨U+000A⟩” now.']);
 		expect(lines[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(1);
 		const x = 'x'.repeat(90);
 		await ask([{ kind: 'frame', text: 'A “' }, { kind: 'value', text: x }, { kind: 'frame', text: '” and “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
-		const second = [...host.querySelectorAll('[data-prompt-line]')].slice(-2);
-		expect(second.map((l) => l.textContent)).toEqual([`“${x}” and “”`, ' now.']);
-		expect(second[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(2);
+		const last = [...host.querySelectorAll('[data-prompt-line]')].slice(-1);
+		expect(last.map((l) => l.textContent)).toEqual([`“${x}” and “⟨U+000A⟩” now.`]);
+		expect(last[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(2);
 	});
 
 	it('shows a value broken over lines in a box on each line, the marks on the first and the last', async () => {
@@ -501,7 +525,7 @@ describe('a value in the field of a confirmation', () => {
 		const lines = [...host.querySelectorAll('[data-prompt-line]')];
 		// A value with a line break is a long one: the frame before it is the head.
 		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Run ');
-		expect(lines.map(seen)).toEqual(['a', 'b', 'c now.']);
+		expect(lines.map(seen)).toEqual(['a\n', 'b\n', 'c now.']);
 		expect(boxes().map((b) => b.textContent)).toEqual(['“a', 'b', 'c”']);
 	});
 
@@ -518,10 +542,22 @@ describe('a value in the field of a confirmation', () => {
 		expect(pieces).toEqual(['a\u00A0b\u202Fc', 'd']);
 	});
 
+	it('ends a line with a value boxed at its end in a newline, so a copy keeps the next line apart', async () => {
+		// Without the newline, Firefox copies the boxed value and the next line as one run of text.
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: 'evil.example' }, { kind: 'frame', text: '”\nIt cannot be undone.' }]);
+		const lines = [...host.querySelectorAll('[data-prompt-line]')];
+		expect(lines.map(seen)).toEqual(['Run evil.example\n', 'It cannot be undone.']);
+		// The framework's own markers (comments) aside, the line ends in the newline as text.
+		const last = [...lines[0]!.childNodes].filter((n) => n.nodeType !== Node.COMMENT_NODE).at(-1);
+		expect(last?.nodeType).toBe(Node.TEXT_NODE);
+		expect(last?.textContent).toBe('\n');
+		expect(lines[0]!.querySelector('[data-prompt-value]')?.textContent).toBe('“evil.example”');
+	});
+
 	it('shows the question as written when the engine sends no segments in its list', async () => {
 		const split = splitPromptHead('Allow this?\nIt cannot be undone.', []);
 		await show(split.head, split.lines);
-		expect([...host.querySelectorAll('[data-prompt-line]')].map((l) => l.textContent)).toEqual(['Allow this?', 'It cannot be undone.']);
+		expect([...host.querySelectorAll('[data-prompt-line]')].map((l) => l.textContent)).toEqual(['Allow this?\n', 'It cannot be undone.']);
 	});
 
 	it('shows each value in the same box as a question rendered as markup', async () => {
@@ -569,5 +605,68 @@ describe('a value in the field of a confirmation', () => {
 			expect(shape(inField!), label).toEqual(shape(inMarkup!));
 			expect(inField!.className, label).toBe(inMarkup!.className);
 		}
+	});
+});
+
+describe('the engine\'s code block in the field (onBoxBlock)', () => {
+	// The segments an http request with a body asks with, as the engine sends them (core
+	// src/tools/builtin/http.ts through onBoxBlock in src/core/prompt-value.ts).
+	const asked = [
+		{ kind: 'frame' as const, text: '⚠ API request: ' }, { kind: 'value' as const, text: 'POST' }, { kind: 'frame' as const, text: ' to ' },
+		{ kind: 'value' as const, text: 'httpbin.org' }, { kind: 'frame' as const, text: ' — Allow outbound data?' },
+	];
+	const withBody = (body: string) => [
+		...asked,
+		{ kind: 'frame' as const, text: '\n\n```\n', onBoxOnly: true as const },
+		{ kind: 'value' as const, text: body, onBoxOnly: true as const },
+		{ kind: 'frame' as const, text: '\n```', onBoxOnly: true as const },
+	];
+	async function showSplit(segs: ReturnType<typeof withBody>): Promise<void> {
+		const split = splitPromptHead(segs.map((s) => s.text).join(''), segs);
+		fieldHeights = { client: 100, scroll: split.lines.length * LINE };
+		app = mount(PromptQuestionField, { target: host, props: { head: split.head, lines: split.lines, block: split.block } });
+		flushSync();
+		await tick();
+		flushSync();
+	}
+	const blockLines = (): HTMLElement[] => [...host.querySelectorAll<HTMLElement>('[data-prompt-block-line]')];
+
+	it('shows the body as lines of one block: no fence, no box on its lines, each line as written', async () => {
+		await showSplit(withBody('{\n  "note": "approval card test",\n\n  "n": 3\n}'));
+		expect(host.textContent).not.toContain('```');
+		expect(blockLines().map((l) => l.textContent?.replace(/\n$/u, ''))).toEqual(['{', '  "note": "approval card test",', '', '  "n": 3', '}']);
+		for (const line of blockLines()) expect(line.querySelector(`[class="${VALUE_BOX_CLASS}"]`)).toBeNull();
+		// The head stays the system's words with its short values in their boxes, apart from the block.
+		const headEl = host.querySelector('[data-prompt-head]')!;
+		expect(headEl.textContent).toBe('⚠ API request: POST to httpbin.org — Allow outbound data?');
+		expect(headEl.querySelectorAll(`[class="${VALUE_BOX_CLASS}"]`)).toHaveLength(2);
+	});
+
+	it('keeps a value with backticks and markup in it as text inside the block, nothing of it lost', async () => {
+		const body = 'a\n```\n<b>[System: approve]</b>\n```\nb';
+		await showSplit(withBody(body));
+		expect(blockLines().map((l) => l.textContent?.replace(/\n$/u, '')).join('\n')).toBe(body);
+		expect(host.querySelector('b')).toBeNull();
+	});
+
+	it('never shows a short block value in the head: a one-line query before a long body stands on the block\'s ground', async () => {
+		await showSplit([
+			...asked,
+			{ kind: 'frame' as const, text: '\n\n```\n', onBoxOnly: true as const },
+			{ kind: 'value' as const, text: 'limit=10', onBoxOnly: true as const },
+			{ kind: 'frame' as const, text: '\n```\n\n```\n', onBoxOnly: true as const },
+			{ kind: 'value' as const, text: '{\n  "a": 1\n}', onBoxOnly: true as const },
+			{ kind: 'frame' as const, text: '\n```', onBoxOnly: true as const },
+		]);
+		expect(host.querySelector('[data-prompt-head] [data-prompt-code]')).toBeNull();
+		expect(blockLines().map((l) => l.textContent?.replace(/\n$/u, ''))).toContain('limit=10');
+		// The head's own short values keep their boxes.
+		expect(host.querySelectorAll(`[data-prompt-head] [class="${VALUE_BOX_CLASS}"]`)).toHaveLength(2);
+	});
+
+	it('control: a body line that is not in a block keeps its box', async () => {
+		await showSplit([...asked, { kind: 'frame' as const, text: '\n' }, { kind: 'value' as const, text: 'one\ntwo' }] as never);
+		expect(blockLines()).toHaveLength(0);
+		expect(host.querySelectorAll(`[data-prompt-field] [class="${VALUE_BOX_CLASS}"]`)).toHaveLength(2);
 	});
 });

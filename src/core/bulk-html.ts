@@ -18,28 +18,16 @@
  * It never throws on an input: a refusal after the paid model call is a fixed reason (M8).
  */
 
-import { parseFragment, serialize, defaultTreeAdapter, html as p5 } from 'parse5';
+import { createHash } from 'node:crypto';
+import { serialize, defaultTreeAdapter, html as p5 } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { HIDDEN_ALLOWED_MAX, hiddenCharIndexes } from './hidden-chars.js';
-import { withinReadingBounds } from './html-tree.js';
+import { MARKUP_MAX_BYTES, canonicalHtml, htmlEqual, parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds } from './html-tree.js';
 import type { BulkListSourceForm } from './bulk-list.js';
-import { htmlEqual } from './html-tree.js';
 
 export type HtmlFragment = DefaultTreeAdapterTypes.DocumentFragment;
 type Node = DefaultTreeAdapterTypes.Node;
 type Element = DefaultTreeAdapterTypes.Element;
-
-// --- Stand-ins for `html-tree.ts`, replaced by that module on rebase. Same contract: a
-// fragment in a `div` context with scripting on, and its serialisation unnormalised.
-
-function parseHtmlFragment(value: string): HtmlFragment {
-  const div = defaultTreeAdapter.createElement('div', p5.NS.HTML, []);
-  return parseFragment(div, value, { scriptingEnabled: true });
-}
-
-function canonicalHtml(value: string): string {
-  return serialize(parseHtmlFragment(value));
-}
 
 /**
  * The tags of a value that its fragment does not keep: every stretch of the source no node of the
@@ -61,11 +49,17 @@ function canonicalHtml(value: string): string {
 const RAW_TEXT_PARENTS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext']);
 
 export function droppedTagsOf(value: string): string[] {
-  const div = defaultTreeAdapter.createElement('div', p5.NS.HTML, []);
-  const tree = parseFragment(div, value, { scriptingEnabled: true, sourceCodeLocationInfo: true });
+  const tree = parseHtmlFragmentWithLocations(value);
   const kept = new Uint8Array(value.length);
+  // A formatting element the parser rebuilds in a later block carries the span of the tag it was
+  // copied from: each span is filled once, not once per copy.
+  const filled = new Set<string>();
   const keep = (at: { startOffset: number; endOffset: number } | null | undefined): void => {
-    if (at) kept.fill(1, at.startOffset, at.endOffset);
+    if (!at) return;
+    const span = `${at.startOffset}:${at.endOffset}`;
+    if (filled.has(span)) return;
+    filled.add(span);
+    kept.fill(1, at.startOffset, at.endOffset);
   };
   const swallowed: string[] = [];
   const visit = (parent: { childNodes?: Node[] }, rawText: boolean): void => {
@@ -74,7 +68,8 @@ export function droppedTagsOf(value: string): string[] {
         keep(node.sourceCodeLocation?.startTag);
         keep(node.sourceCodeLocation?.endTag);
         const raw = node.namespaceURI === p5.NS.HTML && RAW_TEXT_PARENTS.has(node.tagName);
-        if (node.tagName === 'template') visit(defaultTreeAdapter.getTemplateContent(node as DefaultTreeAdapterTypes.Template), false);
+        // Only an HTML template has content: in SVG or MathML it is an ordinary element.
+        if (node.tagName === 'template' && node.namespaceURI === p5.NS.HTML) visit(defaultTreeAdapter.getTemplateContent(node as DefaultTreeAdapterTypes.Template), false);
         visit(node, raw);
       } else {
         const at = node.sourceCodeLocation;
@@ -114,6 +109,9 @@ const HTML_FIELDS: Readonly<Record<BulkListSourceForm, readonly string[]>> = Obj
   shopify_filtered: Object.freeze(['descriptionHtml']),
   // A metafield of the scalar types a run writes holds no markup Shopify renders as HTML.
   shopify_metafields: Object.freeze([]),
+  // A translation run's title and SEO texts are plain text; its description is HTML, checked
+  // against the text it translates (`checkTranslatedMarkup`), never against the field's before-image.
+  shopify_translation: Object.freeze(['tr_body_html']),
   woocommerce: Object.freeze(['description', 'short_description']),
 });
 
@@ -286,13 +284,15 @@ export type MarkupRefusal =
   | 'comment_added'
   | 'new_img'
   | 'new_link_domain'
+  | 'new_link_domain_unread'
   | 'url_scheme'
   | 'url_control_char'
   | 'hidden_char'
   | 'not_canonical'
   | 'markup_dropped'
   | 'markup_dropped_before'
-  | 'shortcode_changed';
+  | 'shortcode_changed'
+  | 'shortcode_added';
 
 export interface MarkupCheckInput {
   /** The field's before-image; null where the target has none. */
@@ -303,17 +303,26 @@ export interface MarkupCheckInput {
   storeHost: string;
   /** The domains the owner gave at the start. */
   startDomains: readonly string[];
+  /** Whether the shop runs shortcodes when it shows the field (a WooCommerce run): there a
+   *  shortcode tag the before-image does not hold as often is refused. Which names run depends on
+   *  the plugins of each shop, which no run can know, so every bracketed text counts. */
+  runsShortcodes: boolean;
 }
 
 export type MarkupCheckResult = { ok: true } | {
   ok: false; reason: MarkupRefusal; detail: string;
-  /** With `new_link_domain`: the host as the attribute value spells it, before `new URL` folds its
+  /** With `new_link_domain` or `new_link_domain_unread`: the host as the attribute value spells it, before `new URL` folds its
    *  case, decodes its escapes and maps it to Punycode; undefined where the value does not spell it
    *  in a form read here (`hostAsWritten`). */
   hostWritten?: string | undefined;
 };
 
 const DETAIL_MAX = 200;
+
+/** Whether a refusal names the domain of a refused link, which the owner's page may show (1010). */
+export function carriesLinkDomain(reason: string): boolean {
+  return reason === 'new_link_domain' || reason === 'new_link_domain_unread';
+}
 
 function refused(reason: MarkupRefusal, detail: string): MarkupCheckResult {
   return { ok: false, reason, detail: detail.length > DETAIL_MAX ? `${detail.slice(0, DETAIL_MAX)}…` : detail };
@@ -375,7 +384,7 @@ function nameRunAt(value: string, i: number, close: number): number {
  * no name longer than the longest opening one, which no opening tag could match: a value of one
  * closing tag with a name of a million characters costs no memory for it.
  */
-function shortcodeEnclosedOf(value: string): string[] {
+function shortcodeEnclosedOf(value: string, pairNames?: string[]): string[] {
   // Every `[` the pairs below may open at, with the run of its name.
   const openAt: number[] = [];
   const openClose: number[] = [];
@@ -467,6 +476,11 @@ function shortcodeEnclosedOf(value: string): string[] {
       const end = firstAtOrAfter(closers.get(name)!, shut + 1);
       if (end === undefined) continue;
       out.push(value.slice(shut + 1, end));
+      // Where `pairNames` asks for it, the pair's place: its opening tag as written, which hands the
+      // handler its name and attributes with the text, and whether `[[…]]` escapes the pair, which
+      // WordPress then prints as it stands.
+      const escaped = value[i - 1] === '[' && value[end + name.length + 3] === ']';
+      pairNames?.push(`${escaped ? 'escaped ' : ''}${value.slice(i, shut + 1)}`);
       next = end + name.length + 3;
       break;
     }
@@ -513,6 +527,20 @@ export function shortcodeReferenceNotHeld(value: string, before: string): string
 }
 
 /**
+ * The first shortcode tag of a value that its before-image does not hold as often, or null: a
+ * multiset, byte for byte, like a comment. Opening, closing and self-closing tags count alike.
+ */
+export function shortcodeAddedBy(value: string, before: string): string | null {
+  const held = counts(shortcodeTagsOf(before));
+  for (const tag of shortcodeTagsOf(value)) {
+    const n = held.get(tag) ?? 0;
+    if (n === 0) return tag;
+    held.set(tag, n - 1);
+  }
+  return null;
+}
+
+/**
  * Why writing this value of one HTML field would change a shortcode in it, or null: the
  * `shortcode_changed` refusal of `checkMarkup`, for one field against that field's before-image.
  * The preview asks it per field, so the value it shows the owner is the one refused (1130).
@@ -531,17 +559,78 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  * tightened it, and a run approved under the older one would get past exactly what the change
  * closed. What the version buys is the cause: a value the current rule refuses in a run previewed
  * under an older one halts the run as `markupRuleChanged`, not as `contract`.
+ * That check before a write runs for a Shopify run only: a WooCommerce run's values are checked
+ * when they are previewed or judged, so one previewed under an older rule is written as approved,
+ * unless it was read with an older parser ({@link MARKUP_PARSER_RULE_VERSION}).
  * Raise it with every change to what the rule refuses.
  */
-export const MARKUP_RULE_VERSION = 1;
+export const MARKUP_RULE_VERSION = 6;
+
+/**
+ * The first rule version whose values were read with the HTML parser this engine holds (parse5
+ * 8.1.1). A run previewed under an earlier one was checked against the trees of another parser:
+ * where no check runs again before a write, its values halt the run (`heldUnderOlderParser`,
+ * bulk-ledger.ts).
+ */
+export const MARKUP_PARSER_RULE_VERSION = 5;
+
+/**
+ * The serialised form of a value, or `null` where it lies beyond the reading bounds
+ * ({@link withinReadingBounds}): the bounds every later reader of a stored value reads it within
+ * (the grant's markup check, the send). Serialising writes each element the parser closed or
+ * copied with its own end tag and escapes its text, so a value within the bounds can have a form
+ * beyond them; it is refused where it is checked, not stored to halt the run where it is sent.
+ */
+export function canonicalWithinBounds(value: string): string | null {
+  const canonical = canonicalHtml(value);
+  return withinReadingBounds(canonical) ? canonical : null;
+}
+
+/**
+ * The bytes a serialised before-image may have where {@link canonicalBeforeWithinBounds} parses it
+ * again. A value within the reading bounds serialises to at most about 16 times their bytes: text
+ * at most 5 times its bytes (`&` as `&amp;`), attribute text, copies counted in it, at most 7
+ * times (`"` as `&quot;`, with the syntax around each attribute), and the tags at most about 3 MB
+ * (up to 5,000 written ones with names of up to 192 bytes, and up to 50,000 elements the parser
+ * made, with short names). The bound above that is a stop, not a size a value reaches.
+ */
+export const CANONICAL_MAX_BYTES = 32 * MARKUP_MAX_BYTES;
+
+/**
+ * The serialised form of a before-image within the reading bounds, or `null` where parsing it again
+ * would leave them. A before-image is the shop's own value, stored and read later as it is: only
+ * its form is parsed again, here. The tree, the attribute text and the parse work are bounded as
+ * for the value; the tag count and the bytes are not, since they grow by serialising
+ * ({@link CANONICAL_MAX_BYTES}): a shop's text of many paragraphs does not lock its field.
+ */
+export function canonicalBeforeWithinBounds(value: string): string | null {
+  const canonical = canonicalHtml(value);
+  return withinReadingBounds(canonical, { bytes: CANONICAL_MAX_BYTES, tags: Number.POSITIVE_INFINITY }) ? canonical : null;
+}
+
+/**
+ * Whether a before-image may hold for markup the value adds. One whose bytes hold a `select` holds
+ * for nothing: browsers now keep the elements written inside a `select`, raw-text ones included,
+ * where the parser here closes it, so what follows may be text on the page where the tree here
+ * holds an element. Read on the bytes, which also see a `select` the tree leaves out.
+ */
+function holdsForAdded(before: string): boolean {
+  return !/<select/i.test(before);
+}
 
 /** Whether a verdict's or a plan's value for an HTML field adds markup the owner does not read. */
 export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
   try {
     if (!withinReadingBounds(input.after) || (input.before !== null && !withinReadingBounds(input.before))) {
-      return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads.');
+      return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
-    const canonical = canonicalHtml(input.after);
+    // The serialised forms are parsed again below: the value's within the bounds it is stored and
+    // sent within, the before-image's within those of its tree (`canonicalBeforeWithinBounds`).
+    const canonical = canonicalWithinBounds(input.after);
+    const canonicalBefore = canonicalBeforeWithinBounds(input.before ?? '');
+    if (canonical === null || canonicalBefore === null) {
+      return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads once serialised.');
+    }
     if (canonicalHtml(canonical) !== canonical) {
       return refused('not_canonical', 'The value parses to another tree once serialised.');
     }
@@ -563,16 +652,26 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
       if (n === 0) return refused('markup_dropped', detail);
       held.set(tag, n - 1);
     }
-    // Each tree of the after-state against the before-image's tree of the same kind.
-    const raw = checkTrees(parseHtmlFragment(before), parseHtmlFragment(input.after), input);
+    // Each tree of the after-state against the before-image's tree of the same kind, or against
+    // none where the before-image holds for nothing ({@link holdsForAdded}).
+    const holds = holdsForAdded(before);
+    const raw = checkTrees(parseHtmlFragment(holds ? before : ''), parseHtmlFragment(input.after), input);
     if (!raw.ok) return raw;
-    const tree = checkTrees(parseHtmlFragment(canonicalHtml(before)), parseHtmlFragment(canonical), input);
+    const tree = checkTrees(parseHtmlFragment(holds ? canonicalBefore : ''), parseHtmlFragment(canonical), input);
     if (!tree.ok) return tree;
     // A link inside a shortcode is text to the trees above, but the shop's server turns it into an
     // embed, a button or a frame: held to the same domains as an HTML link. Before
     // `shortcode_changed`, so a value offered to copy never carries one.
     const shortcodeLinks = checkShortcodeLinks(input);
     if (!shortcodeLinks.ok) return shortcodeLinks;
+    // A shop that runs shortcodes shows a new one as whatever its plugins make of it: an embed,
+    // a gallery, another product. Refused, and before `shortcode_changed`, so a value carrying one
+    // is never offered to paste by hand.
+    if (input.runsShortcodes) {
+      // The raw value, and the canonical form the run sends, whose references may spell a bracket.
+      const added = shortcodeAddedBy(input.after, before) ?? shortcodeAddedBy(canonical, canonicalBefore);
+      if (added !== null) return refused('shortcode_added', `The value adds a shortcode the shop would run: ${added}`);
+    }
     // A shortcode (`[name attr="…"]…[/name]`) is read by the shop's server from the stored string,
     // not by an HTML parser: the canonical form the run sends turns its `&`, `<` and `>` into
     // entities or cuts it at a `<`, so the shop would read another shortcode. Refused, not
@@ -582,7 +681,7 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
     const shortcode = shortcodeRefusalOf(input.after, input.before);
     return shortcode === null ? tree : refused('shortcode_changed', shortcode);
   } catch {
-    // parse5 does not throw on any string; this is the fixed reason should it ever.
+    // A value the parser gives up on is refused above; this is the fixed reason for anything else.
     return refused('not_canonical', 'The value could not be read as HTML.');
   }
 }
@@ -602,7 +701,7 @@ export function markupAddedByHost(input: { sent: string; back: string; storeHost
     // The bytes sent read back unchanged add nothing, whatever their size.
     if (input.back === input.sent) return { ok: true };
     if (!withinReadingBounds(input.sent) || !withinReadingBounds(input.back)) {
-      return refused('not_canonical', 'The value read back or the value sent is larger or nested deeper than this check reads.');
+      return refused('not_canonical', 'The value read back or the value sent is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     // A tag, comment or attribute value left open at the end falls away from the fragment's tree,
     // so no tree check sees it, nor what the host writes into it; the theme's next `>` closes it,
@@ -611,8 +710,15 @@ export function markupAddedByHost(input: { sent: string; back: string; storeHost
     if (!endsClosed(input.back) && input.back !== input.sent) {
       return refused('not_canonical', 'The value read back leaves a tag, a comment, raw text or an element open at its end.');
     }
-    const got = checkTrees(parseHtmlFragment(input.sent), parseHtmlFragment(input.back), {
-      before: input.sent, after: input.back, storeHost: input.storeHost, startDomains: input.startDomains,
+    // Bytes sent that hold a `select` hold for nothing ({@link holdsForAdded}): an undo sends the
+    // store's own before-image, and no tree tells whether the page reads a read-back of other bytes
+    // as it read them, not even one that differs in whitespace alone (a space after a `select`
+    // may copy a formatting element the page keeps inside it). Only the bytes sent read back
+    // unchanged pass, above.
+    const sentTree = parseHtmlFragment(holdsForAdded(input.sent) ? input.sent : '');
+    const got = checkTrees(sentTree, parseHtmlFragment(input.back), {
+      // Read back from a Shopify product only, whose shop runs no shortcodes.
+      before: input.sent, after: input.back, storeHost: input.storeHost, startDomains: input.startDomains, runsShortcodes: false,
     });
     return !got.ok && got.reason === 'hidden_char' ? { ok: true } : got;
   } catch {
@@ -663,22 +769,28 @@ export function showsWhitespace(value: string): boolean {
  * (`droppedTagsOf`), or shows its whitespace ({@link showsWhitespace}). Those compare byte for
  * byte: the tree does not see what the page does with them. `sameHtmlField` parses neither side
  * beyond the reading bounds ({@link withinReadingBounds}): such a value compares byte for byte too.
+ * It never throws: a value within them can still stop the parser where a mark is appended or places
+ * are asked for, and then the two are not known to be the same.
  */
 export function sameHtmlField(a: string, b: string): boolean {
   if (!withinReadingBounds(a) || !withinReadingBounds(b)) return a === b;
   if (a === b) return true;
-  if (!endsClosed(a) || !endsClosed(b) || droppedTagsOf(a).length > 0 || droppedTagsOf(b).length > 0) return false;
-  if (showsWhitespace(a) || showsWhitespace(b)) return false;
-  return htmlEqual(a, b);
+  try {
+    if (!endsClosed(a) || !endsClosed(b) || droppedTagsOf(a).length > 0 || droppedTagsOf(b).length > 0) return false;
+    if (showsWhitespace(a) || showsWhitespace(b)) return false;
+    return htmlEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
-export function endsClosed(value: string): boolean {
+/** `tree` is the value's own tree where the caller has parsed it already, so it is not parsed again. */
+export function endsClosed(value: string, tree: HtmlFragment = parseHtmlFragment(value)): boolean {
   const count = (tree: HtmlFragment, name: string): number => {
     let n = 0;
     for (const [c] of descendants(tree, false)) if (isElement(c) && c.tagName === name && c.attrs.length === 0) n++;
     return n;
   };
-  const tree = parseHtmlFragment(value);
   if (count(parseHtmlFragment(`${value}<form></form>`), 'form') !== count(tree, 'form') + 1) return false;
   // Whatever swallows the appended mark swallows the form before it, so the form's count also
   // stands for the mark's; the value's own bare mark at its end is caught there too.
@@ -825,16 +937,40 @@ const URL_ATTRIBUTES = new Set(['href', 'xlink:href', 'src', 'poster', 'data', '
 /** A web link and a mail address are told apart: linking to a host is not writing to it. */
 type LinkTarget = { ok: true; kind: 'web' | 'mail'; domain: string } | { ok: false; reason: 'url_scheme' | 'url_control_char'; detail: string };
 
+/** The longest host, as written, the URL parser reads here where it may not be plain ASCII. Mapping
+ *  such a host to Punycode costs up to the square of its length. A domain name has at most 253
+ *  characters; written in another script or percent-encoded it stays below this. */
+export const LINK_HOST_MAX = 1024;
+/** What makes the parser map a host: a character outside ASCII, a percent escape, a Punycode label. */
+const MAPPED_HOST = /[^\u0000-\u007f]|%|xn--/i;
+/** Where the URL parser starts a host in a value resolved against an `https:` base: after two slashes,
+ *  or after another scheme whose URLs have a mapped host, with or without them. */
+const WRITTEN_AUTHORITY = /^(?:https:[/\\]{2}|(?:http|wss?|ftp|file):|[/\\]{2})[/\\]*([^/\\?#]*)/i;
+
+/**
+ * A shop's, a plan's or a model's value as the URL parser reads it against an `https:` base. Every
+ * value read as a link here goes through this. `no_url` where the parser refuses it;
+ * `host_too_long` where it names a host this does not read ({@link LINK_HOST_MAX}): a link to a
+ * host nobody checked, so a caller refuses it and never takes it for a text that names none. A
+ * space ends no host, the parser refuses one that holds it: such a value is a text, however long.
+ */
+function readLinkUrl(value: string, base: string): URL | 'no_url' | 'host_too_long' {
+  const authority = WRITTEN_AUTHORITY.exec(trimC0AndSpace(value.replace(/[\t\n\r]/g, '')))?.[1] ?? '';
+  const host = authority.slice(authority.lastIndexOf('@') + 1);
+  if (host.length > LINK_HOST_MAX && MAPPED_HOST.test(host)) return / |%20/.test(host) ? 'no_url' : 'host_too_long';
+  try {
+    return new URL(value, base);
+  } catch {
+    return 'no_url';
+  }
+}
+
 /** The domain a link points at: the host of an `http(s)` URL resolved against the store, or the
  *  address domain of a `mailto:` with exactly one address. */
 function linkTarget(value: string, storeHost: string): LinkTarget {
   if (URL_CONTROL.test(value)) return { ok: false, reason: 'url_control_char', detail: value };
-  let url: URL;
-  try {
-    url = new URL(value, `https://${storeHost}/`);
-  } catch {
-    return { ok: false, reason: 'url_scheme', detail: value };
-  }
+  const url = readLinkUrl(value, `https://${storeHost}/`);
+  if (typeof url === 'string') return { ok: false, reason: 'url_scheme', detail: value };
   if (!LINK_SCHEMES.has(url.protocol)) return { ok: false, reason: 'url_scheme', detail: value };
   if (url.protocol !== 'mailto:') return { ok: true, kind: 'web', domain: url.hostname.replace(/\.$/, '') };
   // `?bcc=` or a second recipient would carry addresses the rule does not check; nor does a plain
@@ -878,12 +1014,25 @@ function hostMatches(host: string, domain: string): boolean {
   return d.length > 0 && (host === d || host.endsWith(`.${d}`));
 }
 
+/** The longest a domain name can be (RFC 1035). */
+const DOMAIN_MAX_LENGTH = 253;
+
+/** Whether the before-image links to the host itself or to a domain above it, as `hostMatches`
+ *  reads one. The host's own parents are looked up, not every linked domain read per link. A parent
+ *  longer than a domain name can be lends nothing, so a host of many dots costs no more. */
+function linkedHolds(linked: ReadonlySet<string>, kind: 'web' | 'mail', host: string): boolean {
+  if (linked.has(`${kind}:${host}`)) return host.length > 0;
+  for (let dot = host.indexOf('.', Math.max(0, host.length - DOMAIN_MAX_LENGTH - 1)); dot >= 0; dot = host.indexOf('.', dot + 1)) {
+    if (dot + 1 < host.length && linked.has(`${kind}:${host.slice(dot + 1)}`)) return true;
+  }
+  return false;
+}
+
 function checkLink(value: string, input: MarkupCheckInput, linked: Set<string>): MarkupCheckResult {
   const target = linkTarget(value, input.storeHost);
   if (!target.ok) return refused(target.reason, target.detail);
-  const same = [...linked].filter((l) => l.startsWith(`${target.kind}:`)).map((l) => l.slice(target.kind.length + 1));
-  const allowed = [input.storeHost, ...input.startDomains, ...same];
-  if (allowed.some((d) => hostMatches(target.domain, d))) return { ok: true };
+  const allowed = [input.storeHost, ...input.startDomains];
+  if (allowed.some((d) => hostMatches(target.domain, d)) || linkedHolds(linked, target.kind, target.domain)) return { ok: true };
   // Not through `refused`: its cut at DETAIL_MAX would shorten a host (up to 253 characters) without
   // a sign, and the owner's page names this domain (1010). It is the host as `new URL` reads it,
   // ASCII and lower case, an internationalised one in Punycode, so the page never shows a lookalike.
@@ -915,8 +1064,10 @@ const SHORTCODE_ATTRIBUTE = /([\w-]+)\s*=\s*"([^"]*)"(?:\s|$)|([\w-]+)\s*=\s*'([
 const ENCLOSED_DEPTH = 8;
 
 /** The text right before a closing tag, after the tag before it: what a pair such as
- *  `[embed]…[/embed]` hands its handler, at whatever depth it sits. */
-const BEFORE_CLOSER = /\]([^[\]]*)\[\//g;
+ *  `[embed]…[/embed]` hands its handler, at whatever depth it sits. The second group, read ahead
+ *  without taking it, is the closing tag's name: the place the text is read at. It stops at a
+ *  bracket, so each match reads on at most to the next one. */
+const BEFORE_CLOSER = /\]([^[\]]*)\[\/(?=(?:([^[\]]*)\])?)/g;
 
 /** WordPress's `autoembed`: a URL on its own line, or alone in a paragraph, which it embeds — by
  *  oEmbed discovery for any site, so an unknown host can still put a frame on the page. A URL
@@ -932,42 +1083,66 @@ function enclosedText(text: string): string {
   return text.replace(/<[^<>]*>/g, '').trim();
 }
 
-/** The text a pair encloses, at each depth down to `ENCLOSED_DEPTH`. */
-function enclosedTextsOf(value: string, depth: number, out: string[]): void {
+/** The text a pair encloses, at each depth down to `ENCLOSED_DEPTH`, at the place of its pair. */
+function enclosedTextsOf(value: string, depth: number, out: LinkCandidate[]): void {
   if (depth === 0) return;
-  for (const enclosed of shortcodeEnclosedOf(value)) {
-    out.push(enclosedText(enclosed));
+  const names: string[] = [];
+  const enclosedTexts = shortcodeEnclosedOf(value, names);
+  enclosedTexts.forEach((enclosed, k) => {
+    out.push({ value: enclosedText(enclosed), place: `pair ${names[k]!}` });
     if (enclosed.includes('[')) enclosedTextsOf(enclosed, depth - 1, out);
-  }
+  });
 }
 
 /** A value of a shortcode or of the page that the shop may print as a link: an attribute's value,
- *  or a text (what a pair encloses, a URL `autoembed` reads). Both are read the same way. */
-type LinkCandidate = { value: string };
+ *  or a text (what a pair encloses, a URL `autoembed` reads). Both are read the same way. `place`
+ *  is where the shop reads it: the attribute of a shortcode by name or position, the text of a pair
+ *  by its opening tag as written and whether `[[…]]` escapes it, the text before a closing tag by
+ *  that tag's name, a URL on its own line or alone in a paragraph. A shortcode's handler decides
+ *  what it prints at each place, so a value the before-image holds passes unchecked only where it
+ *  held it. The place does not see what encloses it: a pair moved out of a parent whose handler
+ *  prints its text as it stands, or out of an HTML comment, keeps its place. */
+type LinkCandidate = { value: string; place: string };
+
+/** A shortcode's name as the place of its attributes names it: as written, a long one as the hash
+ *  of its code units (as UTF-8, two halves of a character would read alike).
+ *  Each attribute's place holds it, so a long name would be written out once per attribute. */
+function placeName(name: string): string {
+  return name.length <= 64 ? name : `sha256 ${createHash('sha256').update(name, 'utf16le').digest('hex')}`;
+}
 
 /** The values a shortcode or a page may turn into a link: every attribute value of an opening
  *  shortcode tag, the text each pair encloses and the text before each closing tag, and each URL
  *  `autoembed` embeds. */
 function linkCandidatesOf(value: string): LinkCandidate[] {
   const out: LinkCandidate[] = [];
-  const add = (v: string): void => { if (v !== '') out.push({ value: v }); };
+  const add = (v: string, place: string): void => { if (v !== '') out.push({ value: v, place }); };
   for (const tag of shortcodeTagsOf(value)) {
     // WordPress reads a no-break and a zero-width space as a space, the name included: in
     // `[video\u200bsrc="…"]` the name is `video` and `src` an attribute.
     const spaced = tag.replace(/[\u00a0\u200b]/g, ' ');
     if (spaced.startsWith('[/')) continue;
-    const rest = spaced.slice(1 + nameRunAt(spaced, 0, spaced.length - 1), -1).replace(/\/\s*$/, '');
+    const run = nameRunAt(spaced, 0, spaced.length - 1);
+    const name = placeName(spaced.slice(1, 1 + run));
+    const rest = spaced.slice(1 + run, -1).replace(/\/\s*$/, '');
+    let position = 0;
     for (const m of rest.matchAll(SHORTCODE_ATTRIBUTE)) {
       const v = m[2] ?? m[4] ?? m[6] ?? m[7] ?? m[8] ?? m[9];
-      if (v !== undefined && v.trim() !== '') add(v);
+      // WordPress lower-cases a named attribute (`shortcode_parse_atts`); a positional one is read
+      // by its index.
+      const key = m[1] ?? m[3] ?? m[5];
+      // WordPress skips an empty positional value; it takes no index.
+      if (key === undefined && (v === undefined || v === '')) continue;
+      const place = key === undefined ? `attribute ${name} #${String(position++)}` : `attribute ${name} ${key.toLowerCase()}`;
+      if (v !== undefined && v.trim() !== '') add(v, place);
     }
   }
-  const texts: string[] = [];
+  const texts: LinkCandidate[] = [];
   enclosedTextsOf(value, ENCLOSED_DEPTH, texts);
-  for (const m of value.matchAll(BEFORE_CLOSER)) texts.push(enclosedText(m[1]!));
-  for (const t of texts) add(t);
-  for (const m of value.matchAll(OWN_LINE_URL)) add(m[1]!);
-  for (const m of value.matchAll(OWN_PARAGRAPH_URL)) add(m[1]!);
+  for (const m of value.matchAll(BEFORE_CLOSER)) texts.push({ value: enclosedText(m[1]!), place: `closer ${m[2] ?? ''}` });
+  for (const t of texts) add(t.value, t.place);
+  for (const m of value.matchAll(OWN_LINE_URL)) add(m[1]!, 'line');
+  for (const m of value.matchAll(OWN_PARAGRAPH_URL)) add(m[1]!, 'paragraph');
   return out;
 }
 
@@ -1031,12 +1206,11 @@ function escUrl(value: string): { url: string; prefixed: boolean } {
  * which counting would refuse as sizes and versions.
  */
 function readsAsHost(prefixed: string): boolean {
-  let host: string;
-  try {
-    host = new URL(prefixed).hostname.replace(/\.$/, '');
-  } catch {
-    return false;
-  }
+  const url = readLinkUrl(prefixed, 'https://store.invalid/');
+  // Counted as a host, so that the link check refuses it.
+  if (url === 'host_too_long') return true;
+  if (url === 'no_url') return false;
+  const host = url.hostname.replace(/\.$/, '');
   const written = prefixed.slice('http://'.length);
   const hostPart = written.split(/[/?#]/)[0]!.replace(/\.$/, '');
   const ipv4 = /^(\d+)\.\d+\.\d+\.\d+$/.exec(host);
@@ -1047,6 +1221,16 @@ function readsAsHost(prefixed: string): boolean {
   const labels = host.split('.');
   const last = labels[labels.length - 1]!;
   return labels.length >= 2 && last.length >= 2 && /^[a-z]/.test(last);
+}
+
+/** `value` without the C0 controls and spaces at both ends. Read from each end: a pattern anchored
+ *  at the end reads a run of spaces inside the value again from every space of it. */
+function trimC0AndSpace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) <= 0x20) start++;
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) end--;
+  return value.slice(start, end);
 }
 
 /**
@@ -1070,7 +1254,7 @@ function printedForms(candidate: LinkCandidate): string[] {
     out.push(escaped.url);
   }
   // The URL parser drops tab and newline and trims C0 and space at both ends.
-  const parsed = value.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '');
+  const parsed = trimC0AndSpace(value.replace(/[\t\n\r]/g, ''));
   const scheme = schemeOf(parsed);
   if (scheme !== null && runsSomething(scheme)) {
     out.push(parsed);
@@ -1093,7 +1277,7 @@ function linkForms(candidate: LinkCandidate): string[] {
   const forms = printedForms(candidate);
   if (candidate.value.includes('&')) {
     const decoded = textBelow(parseHtmlFragment(candidate.value.replace(/</g, '&lt;')));
-    forms.push(...printedForms({ value: decoded }));
+    forms.push(...printedForms({ value: decoded, place: candidate.place }));
   }
   return [...new Set(forms)];
 }
@@ -1101,14 +1285,23 @@ function linkForms(candidate: LinkCandidate): string[] {
 /**
  * Whether every link a shortcode of the value may print points where an HTML link may: the store,
  * a start domain, or a domain the before-image already links to, in HTML, in a shortcode or as a URL
- * WordPress embeds, each naming its host itself. A value the before-image's shortcodes hold as
- * often is the owner's own and passes as it stands.
+ * WordPress embeds, each naming its host itself. A value the before-image holds as often at the
+ * same place is the owner's own and passes as it stands; moved to another place (into another
+ * pair, onto a line of its own) it is checked, since that place's handler may print it as a link
+ * where the first did not.
  */
 function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   const before = input.before ?? '';
   const beforeCandidates = linkCandidatesOf(before);
-  const held = counts(beforeCandidates.map((c) => c.value));
-  const linked = linkedDomains(markupOf(parseHtmlFragment(before)).triples, input.storeHost);
+  const heldKey = (c: LinkCandidate): string => JSON.stringify([c.place, c.value]);
+  const held = counts(beforeCandidates.map(heldKey));
+  // A text field's before-image comes here with no bound asked before. Beyond the reading bounds its
+  // HTML is not read and lends no domain, nor where it holds for nothing ({@link holdsForAdded});
+  // what it holds in a shortcode or on its own line still does.
+  const holds = holdsForAdded(before);
+  const tree = holds ? readWithinBounds(before) : null;
+  const unread = holds && tree === null;
+  const linked = tree === null ? new Set<string>() : linkedDomains(markupOf(tree).triples, input.storeHost);
   for (const c of beforeCandidates) {
     if (!ABSOLUTE_LINK.test(c.value) || /[\s\u0000-\u001f]/.test(c.value.trim())) continue;
     for (const form of linkForms(c)) {
@@ -1117,14 +1310,26 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
     }
   }
   for (const c of linkCandidatesOf(input.after)) {
-    const n = held.get(c.value) ?? 0;
-    if (n > 0) { held.set(c.value, n - 1); continue; }
+    const n = held.get(heldKey(c)) ?? 0;
+    if (n > 0) { held.set(heldKey(c), n - 1); continue; }
     for (const form of linkForms(c)) {
       const link = checkLink(form, input, linked);
-      if (!link.ok) return link;
+      // A before-image past the bounds was not read: whether it links to this domain is not known,
+      // and the owner is told so, not that the product never pointed there. Where one holds for nothing,
+      // its HTML lends nothing by design, within the bounds or not, so its refusal names the domain as new.
+      if (!link.ok) return unread && link.reason === 'new_link_domain' ? { ...link, reason: 'new_link_domain_unread' } : link;
     }
   }
   return { ok: true };
+}
+
+/**
+ * {@link checkShortcodeLinks} for a text field that holds no HTML, of a shop that runs shortcodes:
+ * WordPress turns a shortcode's link and a URL on its own line into an embed, a button or a frame
+ * there as in an HTML field, so they are held to the same domains.
+ */
+export function checkPlainTextShortcodeLinks(input: Omit<MarkupCheckInput, 'runsShortcodes'>): MarkupCheckResult {
+  return checkShortcodeLinks({ ...input, runsShortcodes: true });
 }
 
 // --- Plain-text fields.
@@ -1267,7 +1472,9 @@ export function markupChangesOf(field: string, before: string | null, after: str
   }
   const b = markupOf(parseHtmlFragment(before ?? '')).occurrences.filter(named);
   const a = markupOf(parseHtmlFragment(after)).occurrences.filter(named);
-  const added = multisetMinus(a, b).map(toItem);
+  // What it removes is read against the before-image as it is; what it adds, against none where the
+  // before-image holds for nothing, as the check reads it.
+  const added = multisetMinus(a, holdsForAdded(before ?? '') ? b : []).map(toItem);
   return { field, added, removed: multisetMinus(b, a).map(toItem), addsOutsideAllowlist: added.some((i) => !withinAllowlist(i)), addsOnlyPassive: added.every(passiveItem) };
 }
 
@@ -1281,4 +1488,515 @@ function multisetMinus(xs: Occurrence[], ys: Occurrence[]): Occurrence[] {
     else out.push(x);
   }
   return out;
+}
+
+// --- The translation rule: a translated description against the text it translates.
+
+/**
+ * Elements a translated description may carry at all, in the HTML namespace only. A translation
+ * keeps the source's markup, so this list does not widen what a source may hold; it narrows it:
+ * the source is the store's own text, which may carry what no translation should copy (a script,
+ * a frame, a form, an inline SVG), and such an element is refused even where the source has it.
+ */
+const TRANSLATION_ELEMENTS: ReadonlySet<string> = new Set([
+  'p', 'br', 'strong', 'em', 'b', 'i', 'u', 's', 'span', 'div', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'a', 'img', 'blockquote', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col',
+  'hr', 'sub', 'sup', 'small',
+]);
+
+/** The elements whose order and nesting a translation keeps: its block skeleton. Every other
+ *  element of {@link TRANSLATION_ELEMENTS} is inline and may move inside its block, as a
+ *  translation reorders words, but not out of it. */
+export const TRANSLATION_BLOCKS: ReadonlySet<string> = new Set([
+  'p', 'div', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col', 'hr',
+]);
+
+/** Attributes a translated description may carry at all, even where the source has another: no
+ *  `on…` handler, `srcdoc`, `srcset` or `formaction`. Of those that link or load, `href` and
+ *  `src` are held to {@link TRANSLATION_SCHEMES} and `style` to {@link styleNotRead}; the layout
+ *  attributes a store's editor writes into tables and paragraphs pass, as their values must stand
+ *  in the source byte for byte. */
+const TRANSLATION_ATTRIBUTES: ReadonlySet<string> = new Set([
+  'href', 'src', 'title', 'alt', 'width', 'height', 'class', 'style', 'colspan', 'rowspan', 'target', 'rel', 'lang', 'dir',
+  'align', 'valign', 'border', 'cellpadding', 'cellspacing', 'scope', 'headers', 'abbr', 'start',
+]);
+
+/** The one mark a store's rich-text editor leaves on its own markup that it never turns back into
+ *  markup. Its other marks (`data-mce-href`, `-src`, `-style`, `-p-*`) it copies back onto the
+ *  element when it opens a text, so they would carry what the lists here refuse. */
+const EDITOR_ATTRIBUTE = /^data-mce-fragment$/;
+
+/** Attributes that carry text a reader sees, so a translation translates them: only their name
+ *  must stand at the source's element. Every other attribute keeps its value. */
+const TRANSLATED_ATTRIBUTES: ReadonlySet<string> = new Set(['title', 'alt']);
+
+/** Attributes that hold a URL, and the schemes a translated description may link or load with.
+ *  A relative URL resolves to the store's own `https:`. */
+const TRANSLATION_URL_ATTRIBUTES: ReadonlySet<string> = new Set(['href', 'src']);
+const TRANSLATION_SCHEMES: ReadonlySet<string> = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+
+/** The CSS functions a translated style may call: colours and arithmetic, none of which loads. */
+const STYLE_FUNCTIONS: ReadonlySet<string> = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'calc']);
+
+/** Whether a style may load something or this check cannot read it: any function other than
+ *  {@link STYLE_FUNCTIONS} (`url(`, `image-set(` with a bare string, `cross-fade(`, `src(`), an
+ *  at-rule, a backslash (a CSS escape that may spell any of them) or a comment. */
+function styleNotRead(style: string): boolean {
+  if (/[\\@]|\/\*/.test(style)) return true;
+  // Each `(` with the name read backwards from it: no pattern that starts at every position and
+  // runs to the end of a style without one, quadratic in its length.
+  for (let open = style.indexOf('('); open >= 0; open = style.indexOf('(', open + 1)) {
+    let end = open;
+    while (end > 0 && /\s/.test(style[end - 1]!)) end--;
+    let start = end;
+    while (start > 0 && /[a-z0-9_-]/i.test(style[start - 1]!)) start--;
+    if (!STYLE_FUNCTIONS.has(style.slice(start, end).toLowerCase())) return true;
+  }
+  return false;
+}
+
+/** Schemes a reader may follow where a text names one without `//`. */
+const MARK_SCHEMES = /(?:^|[^\p{L}\p{N}])(?:mailto|tel|data):(?=[^.,;:!?)\]}"'»])/iu;
+/** Where a page that copies a value into its markup may read a tag: a `<` before a letter, `/`, `!`
+ *  or `?`. A `<` before anything else is text. */
+const TAG_START = /<[A-Za-z/!?]/;
+
+/** A script scheme: no source vouches for one in a translated attribute, whatever follows it. */
+const SCRIPT_SCHEME = /(?:^|[^\p{L}\p{N}])(?:javascript|vbscript):/iu;
+/** What a word may be wrapped in, before and after. */
+const WORD_WRAP = new Set([...'()[]{}<>"\'«»‹›„“”‚‘’.,;:!?']);
+/** Characters a browser reads as the dot between two labels of a host (IDNA), besides `.`; NFKC
+ *  folds the others (`．`, `․`, `﹒`) to `.` and `｡` to `。`. */
+const HOST_DOTS = /\u3002/g;
+/** One dot before a letter: what every host has between its last two labels. Two dots in a row
+ *  (an ellipsis between words) join no labels. */
+const DOT_BEFORE_LETTER = /[^.]\.[\p{L}\p{M}]/u;
+const IPV4_LIKE = /\d\.\d+\.\d+\.\d/;
+
+/** A word as this check compares it: in its compatibility form (full-width letters as ASCII, `…`
+ *  as `...`), every dot a host may be spelled with as `.`, its wrapping taken off at both ends. */
+function comparedWord(raw: string): string {
+  const word = raw.normalize('NFKC').replace(HOST_DOTS, '.');
+  let from = 0;
+  let to = word.length;
+  while (from < to && WORD_WRAP.has(word[from]!)) from++;
+  while (to > from && WORD_WRAP.has(word[to - 1]!)) to--;
+  return word.slice(from, to);
+}
+
+/**
+ * The words of a text, split at white space, as {@link comparedWord} gives them; with `marked`,
+ * only those that may name something a reader follows: a word with `//`, an `@`, a dot before a
+ * letter or four dotted numbers, or one that begins a scheme of {@link MARK_SCHEMES}.
+ *
+ * The check does not tell a host from an abbreviation (`evil.example` from `z.B.`, two Chinese
+ * sentences joined by `。` from a host of their labels): it asks the source for the same word.
+ * Reading what a browser takes for a host is the reading that let one through before. A URL parser
+ * drops a tab, a line feed and a carriage return, so the words of the text without them count too,
+ * for a scheme, `//` and `@`: a line break after a sentence joins two words with a dot between.
+ */
+function wordsOf(text: string, marked: boolean): string[] {
+  const out: string[] = [];
+  const linkWord = (raw: string, word: string): boolean => word.includes('//') || word.includes('@') || MARK_SCHEMES.test(raw.normalize('NFKC'));
+  for (const raw of text.split(/\s/)) {
+    const word = comparedWord(raw);
+    if (word === '') continue;
+    if (!marked || linkWord(raw, word) || DOT_BEFORE_LETTER.test(word) || IPV4_LIKE.test(word)) out.push(word);
+  }
+  const joined = text.replace(/[\t\n\r]/g, '');
+  if (joined === text) return out;
+  for (const raw of joined.split(/\s/)) {
+    const word = comparedWord(raw);
+    if (word !== '' && (!marked || linkWord(raw, word))) out.push(word);
+  }
+  return out;
+}
+
+/** The first word of a text that holds a script scheme ({@link SCRIPT_SCHEME}), also with tab,
+ *  line feed and carriage return taken out, as a URL parser reads it; or null. */
+function scriptSchemeIn(text: string): string | null {
+  for (const raw of [...text.split(/\s/), ...text.replace(/[\t\n\r]/g, '').split(/\s/)]) {
+    if (SCRIPT_SCHEME.test(raw.normalize('NFKC'))) return raw;
+  }
+  return null;
+}
+
+/**
+ * The Liquid outputs and tags of a value as Liquid's tokenizer reads them, left to right: the
+ * earlier opener wins, `{%` runs to the first `%}`, `{{` to the first `}` (and a second `}` right
+ * after it). `stray`: the first opener without its closer, which Liquid refuses or reads as text.
+ * Every character is read a bounded number of times.
+ */
+function liquidSpansOf(value: string): { spans: [number, number][]; stray: string | null } {
+  const spans: [number, number][] = [];
+  let output = value.indexOf('{{');
+  let tag = value.indexOf('{%');
+  let at = 0;
+  // run-group-starter: a scan of one string in memory; it starts no run, call or timer, and ends at the string's end.
+  for (;;) {
+    if (output >= 0 && output < at) output = value.indexOf('{{', at);
+    if (tag >= 0 && tag < at) tag = value.indexOf('{%', at);
+    if (output < 0 && tag < 0) return { spans, stray: null };
+    const isTag = tag >= 0 && (output < 0 || tag < output);
+    const start = isTag ? tag : output;
+    let end: number;
+    // Each closer is searched from the opener on, and a span ends past it, so no search reads the
+    // same characters twice.
+    if (isTag) {
+      const percent = value.indexOf('%}', start + 2);
+      end = percent < 0 ? -1 : percent + 2;
+    } else {
+      const brace = value.indexOf('}', start + 2);
+      end = brace < 0 ? -1 : value[brace + 1] === '}' ? brace + 2 : brace + 1;
+    }
+    if (end < 0) return { spans, stray: isTag ? '{%' : '{{' };
+    spans.push([start, end]);
+    at = end;
+  }
+}
+
+/**
+ * The Liquid spans of a value, in order, each as its stored bytes; null when the value vouches for
+ * none.
+ *
+ * Liquid reads the bytes without knowing HTML: it runs a tag in a comment, an end tag, raw text or
+ * a WordPress escape as much as anywhere, so no span is passed over, and an `{% if %}` hidden in a
+ * comment keeps the output after it inside its block. A value with a Liquid span starting in an
+ * inert stretch of {@link inertMask} vouches for no Liquid at all, nor does a value Liquid cannot
+ * read (an opener without its closer): a translation of it keeps none of its Liquid. The rule does
+ * not follow CSS: what a style hides in the source is in its HTML, as in the translation's.
+ */
+function liquidSequenceOf(value: string): string[] | null {
+  const liquid = liquidSpansOf(value);
+  if (liquid.stray !== null) return null;
+  const inert = inertMask(value);
+  return liquid.spans.some(([from]) => inert[from] === 1) ? null : liquid.spans.map(([from, to]) => value.slice(from, to));
+}
+
+/** The first place two sequences differ, as `got … where the source has …`, or null. */
+function sequenceDiffers(got: readonly string[], want: readonly string[]): string | null {
+  for (let i = 0; i < Math.max(got.length, want.length); i++) {
+    if (got[i] !== want[i]) return `${got[i] ?? 'none'} where the source has ${want[i] ?? 'none'}`;
+  }
+  return null;
+}
+
+export type TranslatedMarkupRefusal =
+  | 'not_canonical'
+  | 'markup_dropped'
+  | 'element_not_allowed'
+  | 'attribute_not_allowed'
+  | 'url_scheme'
+  | 'markup_beyond_source'
+  | 'block_structure'
+  | 'inline_moved'
+  | 'hidden_char'
+  | 'template_syntax'
+  | 'attribute_text_mark';
+
+/** A translation that passes carries the bytes to write: the serialisation of the tree that was
+ *  checked, never the value as given, so the store holds what this check read (the store keeps a
+ *  translation byte for byte and filters nothing). */
+export type TranslatedMarkupResult =
+  | { ok: true; serialized: string }
+  | { ok: false; reason: TranslatedMarkupRefusal; detail: string };
+
+function translationRefused(reason: TranslatedMarkupRefusal, detail: string): TranslatedMarkupResult {
+  return { ok: false, reason, detail: detail.length > DETAIL_MAX ? `${detail.slice(0, DETAIL_MAX)}…` : detail };
+}
+
+/** A fragment with its comments taken out: they are never written, whatever the source holds.
+ *  Each list of children, a `template`'s content included, is rebuilt once without them: taking
+ *  one comment out at a time searches and shifts its parent's list for each, quadratic in a value
+ *  of many comments, and the reading bounds do not count work done on a tree after the parse. */
+function withoutComments(tree: HtmlFragment): HtmlFragment {
+  const lists: Node[] = [tree];
+  while (lists.length > 0) {
+    const owner = lists.pop()!;
+    if (!('childNodes' in owner)) continue;
+    const kept: Node[] = [];
+    for (const c of owner.childNodes as Node[]) {
+      if (c.nodeName === '#comment') {
+        (c as DefaultTreeAdapterTypes.CommentNode).parentNode = null;
+        continue;
+      }
+      kept.push(c);
+      if (isElement(c) && c.tagName === 'template' && c.namespaceURI === p5.NS.HTML) {
+        lists.push(defaultTreeAdapter.getTemplateContent(c as DefaultTreeAdapterTypes.Template));
+      }
+      lists.push(c);
+    }
+    (owner as { childNodes: Node[] }).childNodes = kept;
+  }
+  return tree;
+}
+
+/** An element as a translation must keep it: its name and every attribute with its value, sorted,
+ *  where a translated attribute keeps its name only. */
+function translationKey(el: Element): string {
+  const attrs = attributesOf(el).map(([n, v]) => (TRANSLATED_ATTRIBUTES.has(n) ? [n] : [n, v]));
+  return JSON.stringify([el.tagName, attrs]);
+}
+
+/** What in a tree a translation may not add: the first element or attribute outside the lists
+ *  above, a URL outside the schemes, or a style this check does not read. */
+function translationSafetyRefusal(tree: HtmlFragment): TranslatedMarkupResult | null {
+  for (const [c] of descendants(tree, false)) {
+    if (!isElement(c)) continue;
+    if (c.namespaceURI !== p5.NS.HTML || !TRANSLATION_ELEMENTS.has(c.tagName)) {
+      return translationRefused('element_not_allowed', `<${c.tagName}>`);
+    }
+    for (const a of c.attrs) {
+      const name = a.prefix ? `${a.prefix}:${a.name}` : a.name;
+      if (a.prefix || a.namespace || !(TRANSLATION_ATTRIBUTES.has(name) || EDITOR_ATTRIBUTE.test(name))) {
+        return translationRefused('attribute_not_allowed', `${c.tagName} ${name}`);
+      }
+      if (name === 'style' && styleNotRead(a.value)) return translationRefused('attribute_not_allowed', `${c.tagName} style="${a.value}"`);
+      if (TRANSLATION_URL_ATTRIBUTES.has(name)) {
+        if (URL_CONTROL.test(a.value)) return translationRefused('url_scheme', a.value);
+        const url = readLinkUrl(a.value, 'https://store.invalid/');
+        if (typeof url === 'string' || !TRANSLATION_SCHEMES.has(url.protocol)) return translationRefused('url_scheme', a.value);
+      }
+    }
+  }
+  return null;
+}
+
+interface TranslationShape {
+  /** Every block element in document order, with how many blocks stand above it. */
+  blocks: string[];
+  /** Per block (by its index in `blocks`, -1 for none), the multiset of inline elements in it. */
+  inline: Map<number, Map<string, number>>;
+}
+
+function translationShapeOf(tree: HtmlFragment): TranslationShape {
+  const blocks: string[] = [];
+  const inline = new Map<number, Map<string, number>>();
+  // A loop over a stack of (node, index of the nearest block above, blocks above): no recursion,
+  // as a value nests as deep as its bytes allow.
+  const stack: [Node, number, number][] = [];
+  const push = (p: Node, block: number, depth: number): void => {
+    const kids = childrenOf(p);
+    for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i]!, block, depth]);
+  };
+  push(tree, -1, 0);
+  while (stack.length > 0) {
+    const [c, block, depth] = stack.pop()!;
+    if (!isElement(c)) continue;
+    // A `template`'s content is inert in the source, so it holds nothing a translation may show;
+    // a target with a `template` is refused before this is asked.
+    if (c.tagName === 'template' && c.namespaceURI === p5.NS.HTML) continue;
+    const key = translationKey(c);
+    if (TRANSLATION_BLOCKS.has(c.tagName)) {
+      blocks.push(`${depth} ${key}`);
+      push(c, blocks.length - 1, depth + 1);
+    } else {
+      const m = inline.get(block) ?? new Map<string, number>();
+      m.set(key, (m.get(key) ?? 0) + 1);
+      inline.set(block, m);
+      push(c, block, depth);
+    }
+  }
+  return { blocks, inline };
+}
+
+/** The texts of a tree outside a `template`'s content: its text nodes, or its attribute values. */
+function liveTexts(tree: HtmlFragment, kind: 'text' | 'attribute'): string[] {
+  const out: string[] = [];
+  for (const [c, inTemplate] of descendants(tree, false)) {
+    if (inTemplate) continue;
+    if (kind === 'text' && c.nodeName === '#text') out.push((c as DefaultTreeAdapterTypes.TextNode).value);
+    else if (kind === 'attribute' && isElement(c)) for (const a of c.attrs) out.push(a.value);
+  }
+  return out;
+}
+
+/** Elements whose content nothing reads as markup or runs as a template where the value is shown:
+ *  raw text, escapable raw text, and `template`'s inert content. `plaintext` runs to the end. */
+const INERT_CONTENT = /<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext|template)(?=[\t\n\f\r />])/gi;
+const INERT_CLOSE = /<\/(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|template)(?=[\t\n\f\r />])/gi;
+
+/**
+ * Where in a value's stored bytes HTML shows nothing of what a server writes there: a mask, 1 for
+ * such a byte. Inert are comments and other markup declarations, end tags (a browser drops what
+ * they carry), and the content of raw-text elements and of a `template`. A source with a Liquid
+ * span that starts in such a stretch vouches for none ({@link liquidSequenceOf}).
+ *
+ * Each stretch reaches as far as it may: a comment to its `-->`, a declaration or an end tag to its
+ * `>`, an element's content to the LAST closing of its name (or the end), so a closing the parser
+ * does not take (one inside an attribute, a script's escaped `</script>`) cuts none short. A
+ * stretch read too far only takes more spans for inert, so it refuses more, never less. Every
+ * byte is read a bounded number of times.
+ */
+function inertMask(value: string): Uint8Array {
+  const mask = new Uint8Array(value.length);
+  // Markup declarations, comments, processing instructions and end tags: the tokenizer makes the
+  // first three a comment and keeps nothing of what an end tag carries.
+  for (let i = value.indexOf('<'); i >= 0 && i < value.length; i = value.indexOf('<', i + 1)) {
+    const next = value[i + 1] ?? '';
+    const comment = value.startsWith('<!--', i);
+    if (!comment && next !== '!' && next !== '?' && !(next === '/' && /[A-Za-z]/.test(value[i + 2] ?? ''))) continue;
+    const end = comment ? value.indexOf('-->', i + 4) : value.indexOf('>', i + 2);
+    const to = end < 0 ? value.length : end + (comment ? 3 : 1);
+    mask.fill(1, i, to);
+    i = to - 1;
+  }
+  // Past the last closing of each name: one `>` search per name.
+  const lastClose = new Map<string, number>();
+  INERT_CLOSE.lastIndex = 0;
+  for (let m = INERT_CLOSE.exec(value); m !== null; m = INERT_CLOSE.exec(value)) lastClose.set(m[1]!.toLowerCase(), m.index);
+  for (const [name, start] of lastClose) {
+    const gt = value.indexOf('>', start);
+    lastClose.set(name, gt < 0 ? value.length : gt + 1);
+  }
+  INERT_CONTENT.lastIndex = 0;
+  for (let m = INERT_CONTENT.exec(value); m !== null; m = INERT_CONTENT.exec(value)) {
+    const name = m[1]!.toLowerCase();
+    const last = lastClose.get(name);
+    const unclosed = name === 'plaintext' || last === undefined || last <= m.index;
+    const to = unclosed ? value.length : last;
+    mask.fill(1, m.index, to);
+    if (unclosed) break;
+    INERT_CONTENT.lastIndex = to;
+  }
+  return mask;
+}
+
+/** Every hidden character of some texts, counted per code point. */
+function hiddenIn(texts: readonly string[]): Map<number, number> {
+  const m = new Map<number, number>();
+  for (const text of texts) {
+    const chars = Array.from(text);
+    for (const i of hiddenCharIndexes(text, { inPlace: false })) {
+      const cp = chars[i]!.codePointAt(0)!;
+      m.set(cp, (m.get(cp) ?? 0) + 1);
+    }
+  }
+  return m;
+}
+
+/**
+ * Whether a translated description keeps to the markup of the text it translates: the target may
+ * hold no markup the source does not, and none outside the lists above even where the source does.
+ * - Elements with their attributes (values decoded) are a multiset; the target's is within the
+ *   source's. `title` and `alt` may be translated, but must stand where the source has them.
+ * - The block skeleton (order and nesting of {@link TRANSLATION_BLOCKS}) is the source's; an inline
+ *   element stays inside the block the source has it in.
+ * - Hidden characters, per code point, no more often than in the source, in its text and in its
+ *   attribute values apart.
+ * - The Liquid spans the bytes written hold are the source's ({@link liquidSequenceOf}), byte for
+ *   byte and in order, read in the source's stored bytes and in its tree serialised alike; none
+ *   written where Liquid reads no closer. A source with a span starting in a comment, an end tag,
+ *   raw text or a `template` vouches for none; one spelled with references in the stored bytes
+ *   differs between the readings. No `[` is written: no shortcode, whatever the source holds.
+ * - A word in a translated attribute that may name a link ({@link wordsOf}) is a word of the
+ *   source, and none holds a script scheme (`javascript:`, `vbscript:`) or a tag ({@link
+ *   TAG_START}), whatever the source holds.
+ * - A `template`'s content in the source is inert and holds nothing for the target.
+ * Comments fall away and are never written. Every check reads the tree of the bytes returned, so
+ * what passes is what the store will hold. It never throws.
+ */
+export function checkTranslatedMarkup(source: string, target: string): TranslatedMarkupResult {
+  try {
+    const sourceRead = readWithinBounds(source);
+    const targetRead = readWithinBounds(target);
+    // The bounds count the attribute text of every element the parser builds, the copies it makes
+    // of a formatting element included, so every check below reads a bounded tree.
+    if (sourceRead === null || targetRead === null) {
+      return translationRefused('not_canonical', 'The translation or its source is larger or nested deeper than this check reads, or cannot be read as HTML.');
+    }
+    if (!endsClosed(target, targetRead)) return translationRefused('not_canonical', 'The translation leaves a tag, a comment, raw text or an element open at its end.');
+    // The source holds for every element and attribute below; one that holds for nothing
+    // ({@link holdsForAdded}) leaves a translation nothing to keep to.
+    if (!holdsForAdded(source)) return translationRefused('element_not_allowed', '<select> in the source');
+    const dropped = droppedTagsOf(target);
+    if (dropped.length > 0) return translationRefused('markup_dropped', dropped[0]!);
+    // The bounded trees are the ones every check below reads: neither side is parsed again as such.
+    const serialized = serialize(withoutComments(targetRead));
+    // Serialising spells a character as a reference (`&nbsp;`, `&amp;`), so the bytes returned may
+    // grow past what the checks below read.
+    const tree = readWithinBounds(serialized);
+    if (tree === null) {
+      return translationRefused('not_canonical', 'The translation once serialised is larger or nested deeper than this check reads, or cannot be read as HTML.');
+    }
+    if (serialize(tree) !== serialized) return translationRefused('not_canonical', 'The translation parses to another tree once serialised.');
+    const safety = translationSafetyRefusal(tree);
+    if (safety !== null) return safety;
+    const sourceTree = withoutComments(sourceRead);
+
+    const t = translationShapeOf(tree);
+    const s = translationShapeOf(sourceTree);
+    for (let i = 0; i < Math.max(t.blocks.length, s.blocks.length); i++) {
+      if (t.blocks[i] !== s.blocks[i]) {
+        return translationRefused('block_structure', `block ${i + 1}: ${t.blocks[i] ?? 'none'} where the source has ${s.blocks[i] ?? 'none'}`);
+      }
+    }
+    const sourceInline = new Map<string, number>();
+    for (const m of s.inline.values()) for (const [k, n] of m) sourceInline.set(k, (sourceInline.get(k) ?? 0) + n);
+    for (const [block, m] of t.inline) {
+      const held = s.inline.get(block) ?? new Map<string, number>();
+      for (const [k, n] of m) {
+        if (n <= (held.get(k) ?? 0)) continue;
+        return n <= (sourceInline.get(k) ?? 0)
+          ? translationRefused('inline_moved', `${k} in block ${block + 1}`)
+          : translationRefused('markup_beyond_source', k);
+      }
+    }
+
+    // Hidden characters per code point, the texts a reader reads and the attribute values apart, so
+    // one the source holds in its text does not move into an `alt`.
+    for (const kind of ['text', 'attribute'] as const) {
+      const sourceHidden = hiddenIn(liveTexts(sourceTree, kind));
+      for (const [cp, n] of hiddenIn(liveTexts(tree, kind))) {
+        if (n > (sourceHidden.get(cp) ?? 0)) return translationRefused('hidden_char', `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`);
+      }
+    }
+
+    // Shortcodes: none is written. Where WordPress runs one, and with what, depends on how it splits
+    // the value into markup and text, which no reading here matched in full; a translation writes
+    // no `[` at all, so a source's shortcodes and brackets stay with the source.
+    if (serialized.includes('[')) return translationRefused('template_syntax', '[');
+
+    // Liquid: the target's spans are the source's, byte for byte, in the same order, none dropped
+    // and none added; a translation has no reason to touch one. Keeping them in order keeps each
+    // inside the block it stood in (`{% if %} … {% endif %}`), also a block whose tags the source
+    // hides in a comment. The source's are read twice, in its stored bytes and in its tree
+    // serialised, and both must agree: a span spelled with character references, or carried where
+    // the browser drops it (a comment, an end tag's attribute, a repeated attribute), reads
+    // differently in the two, and no target matches both. A source with a span in an inert stretch
+    // vouches for none ({@link liquidSequenceOf}).
+    const targetLiquid = liquidSpansOf(serialized);
+    if (targetLiquid.stray !== null) return translationRefused('template_syntax', targetLiquid.stray);
+    const targetSequence = targetLiquid.spans.map(([from, to]) => serialized.slice(from, to));
+    for (const sourceSequence of [liquidSequenceOf(source), liquidSequenceOf(serialize(sourceTree))]) {
+      const differs = sequenceDiffers(targetSequence, sourceSequence ?? []);
+      if (differs !== null) return translationRefused('template_syntax', differs);
+    }
+
+    // A word in a translated attribute that may name a link (a dot before a letter, `//`, `@`, a
+    // scheme) is a word of the source, the same after its compatibility form; one with a script
+    // scheme is refused whatever the source holds.
+    const sourceWords = new Set([...liveTexts(sourceTree, 'text'), ...liveTexts(sourceTree, 'attribute')].flatMap((text) => wordsOf(text, false)));
+    for (const [c] of descendants(tree, false)) {
+      if (!isElement(c)) continue;
+      for (const a of c.attrs) {
+        if (!TRANSLATED_ATTRIBUTES.has(a.name)) continue;
+        const script = scriptSchemeIn(a.value);
+        if (script !== null) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${script}`);
+        // Serialising leaves a `<` raw in an attribute value, where a page that copies the value into
+        // its markup (a theme's tooltip, a lightbox caption) reads a tag it opens. An `alt` or a
+        // `title` is plain text: a translated one holds no tag, whatever the source holds.
+        const tag = TAG_START.exec(a.value);
+        if (tag !== null) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${a.value.slice(tag.index, tag.index + 16)}`);
+        for (const word of wordsOf(a.value, true)) {
+          if (!sourceWords.has(word)) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${word}`);
+        }
+      }
+    }
+
+    return { ok: true, serialized };
+  } catch {
+    return translationRefused('not_canonical', 'The translation could not be read as HTML.');
+  }
 }

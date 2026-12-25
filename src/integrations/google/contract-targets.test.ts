@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveContractTargets, type TargetFetch } from './contract-targets.js';
+import { readSheetList, resolveContractTargets, type TargetFetch } from './contract-targets.js';
 import type { GoogleAuth } from './google-auth.js';
 
 /**
@@ -185,5 +185,61 @@ describe('resolving fixed targets for the grant dialog', () => {
       `https://www.googleapis.com/calendar/v3/users/me/calendarList/${encodeURIComponent(CAL)}?fields=id,summary,accessRole,dataOwner,primary`,
       `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(CAL)}/acl?fields=items(role,scope(type,value)),nextPageToken`,
     ]);
+  });
+});
+
+describe('the sheet a grant binds in a spreadsheet', () => {
+  const SHEETS = `/spreadsheets/${SHEET}?fields`;
+  const list = (...sheets: Array<[number | undefined, string]>) => ({ sheets: sheets.map(([sheetId, title]) => ({ properties: { ...(sheetId === undefined ? {} : { sheetId }), title } })) });
+  const file = { [`/files/${SHEET}`]: { body: ownFile }, [REVISIONS]: { body: unpublished } };
+
+  it('names the bound sheet by its current title, cleaned for display, read through the Sheets API', async () => {
+    const { fetch, urls } = answering({ ...file, [SHEETS]: { body: list([0, 'Sheet1'], [7, 'Data\u0000 2026']) } });
+    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [], sheets: { [SHEET]: 7 } }, fetch)).toEqual({
+      ok: true,
+      rows: [{ kind: 'document', id: SHEET, name: 'Monthly numbers', owner: ME, sheet: 'Data 2026' }],
+    });
+    expect(urls).toContain(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET}?fields=${encodeURIComponent('sheets.properties(sheetId,title)')}`);
+  });
+
+  it('takes the first sheet, whose ID Google may leave out, as sheet 0', async () => {
+    const { fetch } = answering({ ...file, [SHEETS]: { body: list([undefined, 'Sheet1'], [7, 'Data']) } });
+    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [], sheets: { [SHEET]: 0 } }, fetch)).toMatchObject({ ok: true, rows: [{ sheet: 'Sheet1' }] });
+  });
+
+  it('refuses a sheet ID the spreadsheet does not have, by the file\'s place and without quoting an ID', async () => {
+    const { fetch } = answering({ ...file, [SHEETS]: { body: list([0, 'Sheet1']) } });
+    const result = await resolveContractTargets(auth, { documents: [SHEET], calendars: [], sheets: { [SHEET]: 7 } }, fetch);
+    expect(result).toEqual({ ok: false, error: 'File #1 has no sheet with the ID in its link. Copy the link again from the sheet\'s tab.' });
+  });
+
+  it('refuses a file the contract names without a sheet when the contract binds sheets', async () => {
+    const { fetch, urls } = answering({ ...file, [SHEETS]: { body: list([7, 'Data']) } });
+    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [], sheets: {} }, fetch)).toEqual({ ok: false, error: "File #1 names no sheet. Paste the link of the sheet a run may write to, as the browser shows it on that sheet's tab (it ends in #gid= and a number)." });
+    expect(urls.some((u) => u.includes('sheets.googleapis.com'))).toBe(false);
+  });
+
+  it.each([
+    ['an error answer', { status: 403, body: {} }],
+    ['no list', { body: {} }],
+    ['a sheet without a title', { body: { sheets: [{ properties: { sheetId: 7 } }] } }],
+    ['a sheet ID that is not a whole number', { body: { sheets: [{ properties: { sheetId: '7', title: 'Data' } }] } }],
+    ['two sheets under one ID', { body: list([7, 'Data'], [7, 'Other']) }],
+  ])('refuses the grant when the sheets come back as %s', async (_what, answer) => {
+    const { fetch } = answering({ ...file, [SHEETS]: answer });
+    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [], sheets: { [SHEET]: 7 } }, fetch)).toEqual({ ok: false, error: 'File #1: its sheets cannot be read in the connected Google account. Check that the spreadsheet still exists and that the connected account can open it.' });
+  });
+
+  it('CONTROL: a contract without sheets reads no sheet list', async () => {
+    const { fetch, urls } = answering(file);
+    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch)).toMatchObject({ ok: true });
+    expect(urls.some((u) => u.includes('sheets.googleapis.com'))).toBe(false);
+  });
+
+  it('readSheetList gives the exact titles, and nothing for a run already stopped', async () => {
+    const { fetch, urls } = answering({ [SHEETS]: { body: list([0, 'Sheet1'], [7, "Bob's"]) } });
+    expect(await readSheetList(auth, SHEET, undefined, fetch)).toEqual([{ sheetId: 0, title: 'Sheet1' }, { sheetId: 7, title: "Bob's" }]);
+    expect(await readSheetList(auth, SHEET, AbortSignal.abort(), fetch)).toBeNull();
+    expect(urls).toHaveLength(1);
   });
 });

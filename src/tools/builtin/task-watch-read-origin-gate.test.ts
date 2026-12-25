@@ -18,6 +18,7 @@ vi.mock('../../core/stream.js', () => ({ StreamProcessor: vi.fn() }));
 import { Agent, REFUSES_UNASKED_UNREADABLE } from '../../core/agent.js';
 import { OwnerKnownTargets } from '../../core/owner-known-targets.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
+import { createToolContext } from '../../core/tool-context.js';
 import { flattenPrompt } from '../../core/prompt-value.js';
 import { taskCreateTool } from './task.js';
 
@@ -47,6 +48,9 @@ function agentOf(tool: ToolEntry, promptUser: ((q: string | PromptText) => Promi
     tools: [tool], promptUser,
     ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => [ownerText] }),
     conversationLatch: ConversationLatch.detached(),
+    // A context that carries the instance's policy, not `guarded`: a host the owner typed names a
+    // read (`typedHostNamesRead`); `guarded` has its own tests (`web-read-guarded-typed-host.test.ts`).
+    toolContext: createToolContext({}),
     ...extra,
   } as ConstructorParameters<typeof Agent>[0]);
   if (tainted) agent.restoreConversationTaint();
@@ -75,7 +79,7 @@ describe('a watch task_create sets up after foreign content', () => {
     const agent = agentOf(tool, ask.fn);
     await call(agent, { title: 'Watch', watch_url: EVIL });
     expect(ask.asked[0]).toMatch(/^Watch the page on "collect\.evil\.example"\? Once you confirm the watch under Automation → Triggers, lynox checks the page every 60 minutes on its own, until you pause or delete it there\. /);
-    expect(ask.asked[0]).toContain('On every check, "collect.evil.example" gets the whole address');
+    expect(ask.asked[0]).toContain('On every check, the host gets the whole address');
     expect(ask.asked[0]).toContain('A yes creates the watch; it does not confirm it.');
     expect(ask.asked[0]).not.toContain('this one read only');
   });
@@ -168,7 +172,9 @@ describe('a watch task_create sets up after foreign content', () => {
   it('CONTROL: a watch on a host the allow-list holds is still asked about after foreign content', async () => {
     const tool = taskCreate();
     const ask = asker('deny');
-    await call(withPolicy(agentOf(tool, ask.fn), 'allow-list'), { title: 'Watch', watch_url: 'https://listed.example/d/secret' });
+    // A context that does not carry the instance's policy, as before: there the allow-list names
+    // no host for a read (`isPolicyUnread`), so the watch is asked about.
+    await call(withPolicy(agentOf(tool, ask.fn, 'nothing named', true, { toolContext: undefined }), 'allow-list'), { title: 'Watch', watch_url: 'https://listed.example/d/secret' });
     expect(ask.asked).toHaveLength(1);
     expect(ask.asked[0]).toMatch(/^Watch the page on "listed\.example"\? /);
     expect(tool.created).toEqual([]);

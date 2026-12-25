@@ -55,7 +55,7 @@ export interface LLMConfigUpdateInput {
     gcp_project_id?: string;
     gcp_region?: string;
     default_tier?: string;
-    /** Served-Sonnet variant for the Anthropic balanced band (Sonnet 4.6 ↔ 5). */
+    /** Served-Sonnet variant for the Anthropic balanced band (Sonnet 4.6 / 5 / 5.5). */
     balanced_model?: string;
     openai_model_id?: string;
     custom_endpoints?: CustomEndpoint[];
@@ -121,7 +121,7 @@ export function buildLLMConfigUpdate(input: LLMConfigUpdateInput): LLMConfigUpda
 
   if (input.config.default_tier) update.default_tier = input.config.default_tier;
 
-  // balanced_model (Sonnet 4.6 ↔ 5) — the main-chat picker owns this now that
+  // balanced_model (Sonnet 4.6 / 5 / 5.5) — the main-chat picker owns this now that
   // the standalone Sonnet-variant radio is gone. Only meaningful on Anthropic-
   // direct, where the balanced band resolves via `resolveBalancedModel`; other
   // providers ignore the field, so we stage it there only (matches the old

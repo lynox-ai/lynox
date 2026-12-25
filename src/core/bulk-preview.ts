@@ -27,19 +27,23 @@ import {
   type BulkHostBudget, type ExternalClient, type ExternalImage, type ExternalRead,
 } from './bulk-external.js';
 import {
-  BULK_LIST_FORMS, SHOPIFY_FILTERED_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, isOfferedListPath, isOfferedListSource, isSameListItem, isShopifyListForm, isShopifyListSource, listItemKey, listPageCap, listPageElements, listPageUrl, shopifyWriteFormOfList,
+  BULK_LIST_FORMS, SHOPIFY_FILTERED_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, isOfferedListPath, isOfferedListSource, isSameListItem, isShopifyListForm, isShopifyListSource, listItemKey, listPageCap, listPageElements, listPageUrl, shopifyWriteFormOfList,
   listQueryParams, listReadContract, maxListPages,
 } from './bulk-list.js';
 import type { ListQueryConstraints, ShopifyReadPhase } from '../tools/permission-guard.js';
-import { shownLinkDomain, verdictTextRefusalOf } from './bulk-judge.js';
+import { shownLinkDomain, runsShortcodesOf, translationSourceRefusal, verdictTextRefusalOf } from './bulk-judge.js';
+import { translationLanguageOf } from './bulk-judge-rule.js';
+import { htmlFieldsOfListForm } from './bulk-html.js';
+import { bodyNamesPrice, textNamesPrice } from './bulk-translation-checks.js';
 import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
-import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyTargetBeforeImage } from './bulk-shopify.js';
+import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyProductHandleOf, shopifyReadWithoutHandle, shopifyTargetBeforeImage, shopifyTranslationBeforeImage, shopifyTranslationListItems } from './bulk-shopify.js';
+import { shopifyLocaleStanding } from './shopify-translation-shape.js';
 import { productTitleOf } from './shopify-saved-form.js';
-import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyMetafieldJudgeType, isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyMetafieldKeyOf } from './shopify-graphql.js';
+import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_LIST_TITLE_MAX, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyMetafieldJudgeType, isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyMetafieldKeyOf, shopifyTranslationTargetOf } from './shopify-graphql.js';
 import type { BulkMetafieldBinding } from './bulk-ledger.js';
 import {
   BULK_HALT_REASONS, BULK_TARGET_BUDGET_MS, externalHostOf,
-  isWooProductKey, type BulkHaltReason, type BulkInvalidReason, type BulkLedger, type BulkListRun, type BulkRunForPreview,
+  isWooProductKey, isWooVariationKey, type BulkHaltReason, type BulkInvalidReason, type BulkLedger, type BulkListRun, type BulkRunForPreview,
 } from './bulk-ledger.js';
 import { sourceTokensOf } from './bulk-unsourced.js';
 
@@ -64,7 +68,7 @@ const WOO_NAMED_ENTITIES: Readonly<Record<string, string>> = {
 export function decodeNameEntities(name: string): string {
   return name.replace(/&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z][A-Za-z0-9]{1,31}));/g,
     (m, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
-      if (named !== undefined) return WOO_NAMED_ENTITIES[named] ?? m;
+      if (named !== undefined) return Object.hasOwn(WOO_NAMED_ENTITIES, named) ? WOO_NAMED_ENTITIES[named]! : m;
       const cp = hex !== undefined ? parseInt(hex, 16) : parseInt(dec!, 10);
       if (cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return m;
       return String.fromCodePoint(cp);
@@ -87,6 +91,49 @@ export function wooProductNameOf(key: string, value: unknown): string | undefine
 }
 
 /**
+ * The label a WooCommerce product variation's read answered, as the target's title: what tells the
+ * owner which variation of a product it is („Größe M, Farbe Grün“), since a variation has no name of
+ * its own that WooCommerce keeps apart from its product's. Only for a key that is a variation and only
+ * the store's own answer to this read, never the plan's: each of its `attributes`, in the order the
+ * store sent them, as "<name> <option>", joined by ", ". An attribute whose option is missing, blank
+ * or not a string is left out, one without a name stands by its option alone; its name and option are
+ * entities decoded once (as a product's name, {@link decodeNameEntities}), text, the label cut to its
+ * bound where it is stored (`bulkTargetTitleCell`). A variation keeps no slug. Undefined for any other target or a read without an attribute that has a
+ * value, so nothing is stored for it and the page shows the address.
+ */
+export function wooVariationLabelOf(key: string, value: unknown): string | undefined {
+  if (!isWooVariationKey(key) || !isRecord(value)) return undefined;
+  const attributes = value['attributes'];
+  if (!Array.isArray(attributes)) return undefined;
+  const parts: string[] = [];
+  for (const attribute of attributes) {
+    if (!isRecord(attribute)) continue;
+    const rawOption = attribute['option'];
+    if (typeof rawOption !== 'string') continue;
+    const option = decodeNameEntities(rawOption);
+    if (option.trim() === '') continue;
+    // An attribute without a name still tells the variation apart by its value.
+    const rawName = attribute['name'];
+    const name = typeof rawName === 'string' ? decodeNameEntities(rawName) : '';
+    parts.push(name.trim() === '' ? option : `${name} ${option}`);
+  }
+  return parts.length > 0 ? parts.join(', ') : undefined;
+}
+
+/**
+ * The slug a WooCommerce product read answered, beside its name ({@link wooProductNameOf}): what
+ * tells two products of one name apart on the run's page. Only for a WooCommerce product key and
+ * only the store's answer; a percent-encoded slug as the owner reads it in the address bar, one
+ * that does not decode as it came. Undefined for any other target or a read without one.
+ */
+export function wooProductSlugOf(key: string, value: unknown): string | undefined {
+  if (!isWooProductKey(key) || !isRecord(value) || wooProductNameOf(key, value) === undefined) return undefined;
+  const raw = value['slug'];
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  try { return decodeURIComponent(raw); } catch { return raw; }
+}
+
+/**
  * Whether a planner's after-state adds markup the owner does not read (PRD shopify-preset §20.2
  * item 5, M4): the same rule a verdict's value goes through (`verdictTextRefusal`), for the
  * after-state that did not come from a verdict — an HTML field of the list form checked as HTML,
@@ -95,13 +142,16 @@ export function wooProductNameOf(key: string, value: unknown): string | undefine
  */
 function planMarkupRefusal(
   after: unknown, before: unknown, list: BulkListRun | null, host: string, startDomains: readonly string[],
-  holdsSecret: (text: string) => boolean,
+  holdsSecret: (text: string) => boolean, key: string,
+  /** On a translation target, the texts its fields translate, as its read answered them. */
+  sources?: Readonly<Record<string, string | null>>,
 ): { invalid: BulkInvalidReason; linkDomain?: string | undefined } | null {
   if (!isRecord(after)) return null;
-  // With `new_link_domain` the refused link's domain goes with the reason (1010). The run was
+  // With `new_link_domain` or `new_link_domain_unread` the refused link's domain goes with the reason (1010). The run was
   // scanned for credentials as planned, as text; the domain is checked again as the link check
   // read it, which decodes percent-escapes and folds case (`shownLinkDomain`).
-  const refusal = verdictTextRefusalOf(after, isRecord(before) ? before : {}, { listForm: list?.source.form ?? null, storeHost: host, startDomains });
+  const listForm = list?.source.form ?? null;
+  const refusal = verdictTextRefusalOf(after, isRecord(before) ? before : {}, { listForm, storeHost: host, startDomains, runsShortcodes: runsShortcodesOf(listForm, key), sources });
   return refusal === null ? null : { invalid: refusal.reason, linkDomain: shownLinkDomain(refusal, holdsSecret) };
 }
 
@@ -109,6 +159,10 @@ export interface BulkPreviewOutcome {
   /** `pending`: the preview waits (budget, rate limit, a 429, a stopped tick) and is
    *  due again at `retryAt`. */
   status: 'done' | 'halted' | 'refused' | 'pending';
+  /** The halt reason whose sentence opens `summary`, set with that sentence wherever one is said:
+   *  the run's end is told from it, not from the row, which a resume or a purge may have changed
+   *  since (`bulkHaltForReaders`). */
+  haltReason?: string;
   /** Engine-authored, counts only. Recorded as the trigger's run result. */
   summary: string;
   retryAt?: number | undefined;
@@ -244,6 +298,12 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   // Such a run is no longer this pass's own, and the worker is told so (`gone`).
   const storedHalt = (reason: BulkHaltReason): string => ledger.getStatus(runId)?.haltReason ?? reason;
   const goneIf = (held: string, reason: BulkHaltReason): { gone?: true } => (held === reason ? {} : { gone: true });
+  // A contained run writes only to the store of its one connection (`runTargetLock`, containment.ts),
+  // and reads nowhere else either: asked before any client is built, the list's included, so a run
+  // the lock refuses sends nothing. After `storedHalt` and `goneIf`, which `halt` reads.
+  const lock = ledger.targetLock(runId, run.targetSystem);
+  // A connection being erased halts the run as the erasure itself would: by that name.
+  if (lock.kind === 'refused') return halt(lock.cause === 'erasing' ? BULK_HALT_REASONS.connectionErasing : BULK_HALT_REASONS.containedTarget);
   if (list !== null && !isOfferedListSource(list.source)) {
     // A filtered Shopify list fails on its filters (a key or value the rule no longer takes), not on a
     // path; so does any other list whose form and path are still offered.
@@ -251,7 +311,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     const withdrawn = onFilters ? BULK_HALT_REASONS.listFilterWithdrawn : BULK_HALT_REASONS.listFormWithdrawn;
     if (!leased(() => { ledger.halt(runId, withdrawn); })) return displaced();
     const held = storedHalt(withdrawn);
-    return { status: 'halted', ...goneIf(held, withdrawn), summary: summarize(ledger, runId, say.halted('preview', held), say) };
+    return { status: 'halted', ...goneIf(held, withdrawn), haltReason: held, summary: summarize(ledger, runId, say.halted('preview', held), say) };
   }
   const shopify = list !== null && isShopifyListSource(list.source);
   // The form the run's targets are read and written with: a product's, or an image's.
@@ -271,16 +331,57 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     if (unbound !== null) return unbound;
   }
   if (shopify && list.state === 'pending') return await readShopifyList(list);
+  // Each target is read by the document of the run's form, never by the type its GID names.
+  const translation = shopifyForm === 'shopify_product_translation';
+  // A metafield run reads its products' texts only for a judge: a run with fixed values reads the
+  // metafields and the title and handle that name the product.
+  const metafieldTexts = metafieldFields !== null && ledger.isJudgedRun(runId);
+  const shopifyRead: ShopifyReadPhase | null = metafieldFields !== null
+    ? { phase: 'metafields', targets: ledger.externalTargetKeys(runId), fields: metafieldFields, texts: metafieldTexts }
+    : translation ? { phase: 'translations', targets: ledger.externalTargetKeys(runId) }
+    : shopifyForm === 'shopify_product' || shopifyForm === 'shopify_media_alt'
+      ? { phase: 'read', form: shopifyForm, targets: ledger.externalTargetKeys(runId) }
+      : null;
+  if (shopify && shopifyRead === null) return halt(BULK_HALT_REASONS.unavailable);
   client = shopify
-    ? deps.clientFor(run, undefined, metafieldFields !== null
-      ? { phase: 'metafields', targets: ledger.externalTargetKeys(runId), fields: metafieldFields }
-      : { phase: 'read', targets: ledger.externalTargetKeys(runId) })
+    ? deps.clientFor(run, undefined, shopifyRead ?? undefined)
     : deps.clientFor(run, list?.state === 'pending' ? listQueryParams(list.source) : undefined);
   if (!client) return halt(BULK_HALT_REASONS.unavailable);
   const targetClient = client;
   if (list?.state === 'pending') return await readList(list, targetClient);
 
   const unread = ledger.listUnread(runId);
+  // A translation run writes only a locale the store has and that is not its primary one: read once
+  // before its targets, so a run into a locale the store does not hold reads no product either.
+  if (translation && unread.length > 0) {
+    const locale = list?.source.locale;
+    // A read that failed on the way (a 5xx, a timeout) is tried again within this tick, a few times
+    // as a target's read would be, then halts as failures in a row: never left pending for good. The
+    // host's spacing between reads is slept within the tick, as for a target's read, so a fast
+    // failure does not end the tick and start the count again.
+    let got: ExternalRead | null = null;
+    for (let tries = 0; got === null || got.kind === 'failed';) {
+      if (got !== null && tries >= HALT_CONSECUTIVE) return halt(BULK_HALT_REASONS.consecutiveFailures);
+      const wait = budget.take(host, now());
+      if (wait > 0) {
+        if (wait > SLEEP_MAX_MS) return pending(now() + wait, 'Bulk preview waiting for the host budget.');
+        await sleep(wait, deps.signal);
+        if (deps.signal?.aborted) return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview paused.');
+        continue;
+      }
+      tries++;
+      got = await targetClient.graphqlRead(endpoint!, { form: 'shopify_shop_locales' }, deps.signal);
+      if (got.kind === 'failed' && deps.signal?.aborted) return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview paused.');
+      if (got.kind === 'rate_limited' || got.kind === 'retry_after') return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview waiting for the API rate limit.');
+    }
+    const stop = haltFor(got);
+    if (stop !== null) return halt(stop);
+    const standing = got.kind === 'ok' && locale !== undefined ? shopifyLocaleStanding(got.value, locale) : 'unreadable';
+    if (standing !== 'published' && standing !== 'unpublished') return halt(BULK_HALT_REASONS.contract);
+    // A judged run translates into a language only the code names (`translationLanguageOf`): a
+    // locale without one is a defect of the plan, not of a target, so nothing is read for it.
+    if (ledger.judgeContextOf(runId).length > 0 && (locale === undefined || translationLanguageOf(locale) === null)) return halt(BULK_HALT_REASONS.contract);
+  }
   const deadline = now() + Math.max(MIN_PREVIEW_BUDGET_MS, unread.length * BULK_TARGET_BUDGET_MS);
   let consecutive = 0;
   // The context C a judged run reads (PRD shopify-preset §20.2 item 7): taken from the same read
@@ -302,6 +403,12 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     if (now() > deadline) return halt(BULK_HALT_REASONS.timeBudget);
     const target = ledger.loadExternalTarget(runId, seq);
     if (!target) continue;
+    // A translation target names its product and locale in its key: that is what is read.
+    const translated = translation ? shopifyTranslationTargetOf(target.key) : null;
+    if (translation && translated === null) {
+      ledger.recordRead(runId, seq, { invalid: 'bad_key' });
+      continue;
+    }
 
     // Every request made for this target, a retry after a 429 included, carries the credential
     // its before-image is read under.
@@ -317,7 +424,8 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       }
       const got = endpoint !== null
         ? await targetClient.graphqlRead(endpoint, metafieldFields !== null
-          ? { form: 'shopify_metafield_read', gid: target.key, fields: metafieldFields }
+          ? { form: metafieldTexts ? 'shopify_metafield_read' : 'shopify_metafield_value_read', gid: target.key, fields: metafieldFields }
+          : translated !== null ? { form: 'shopify_translation_read', gid: translated.gid, locale: translated.locale }
           : shopifyForm === 'shopify_media_alt'
             ? { form: 'shopify_media_read', gid: target.key }
             : { form: 'shopify_product_read', gid: target.key }, deps.signal)
@@ -337,6 +445,39 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
 
     const stop = haltFor(read);
     if (stop !== null) return halt(stop);
+    if (read.kind === 'ok' && endpoint !== null && translation) {
+      // One text of a product in the run's locale, with the digest of the text it translates. The
+      // after-state is narrowed to the target's own text: a list holds one template for all of them.
+      const image = shopifyTranslationBeforeImage(read.value, target.key);
+      const field = 'invalid' in image ? undefined : Object.keys(image.value)[0];
+      if ('invalid' in image) ledger.recordRead(runId, seq, { invalid: image.invalid }, null, undefined, image.title ?? undefined);
+      else if (field === undefined) ledger.recordRead(runId, seq, { invalid: 'before_not_object' });
+      else {
+        const after = { [field]: Object.hasOwn(target.after, field) ? target.after[field] : undefined };
+        const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret, target.key, image.sources);
+        // A judged run's judge reads the text it translates and the language, from this same read and
+        // the code's table, as its context: the bytes `translationRefusal` later holds the verdict to.
+        // Without that text, or with one longer than a judge is sent, nothing is sent: never cut.
+        const source = image.sources?.[field] ?? null;
+        const language = contextFields.length > 0 ? translationLanguageOf(translated!.locale) : null;
+        // A target left out is named like one kept: by the title this read answered.
+        if (markup !== null) ledger.recordRead(runId, seq, markup, null, undefined, image.title);
+        else if (contextFields.length > 0 && language === null) return halt(BULK_HALT_REASONS.contract);
+        else if (contextFields.length > 0 && (source === null || source === '')) ledger.recordRead(runId, seq, { invalid: 'translation_no_source' }, null, undefined, image.title);
+        else if (contextFields.length > 0 && translationSourceRefusal(source!, language!) !== null) ledger.recordRead(runId, seq, { invalid: translationSourceRefusal(source!, language!)! }, null, undefined, image.title);
+        // A text that names a price is left out before a model is asked, so nothing is paid for it;
+        // a description past the reading bounds is not read for one, and refused after its verdict.
+        else if (contextFields.length > 0 && (htmlFieldsOfListForm(list?.source.form ?? null).includes(field) ? bodyNamesPrice(source!) : textNamesPrice(source!))) ledger.recordRead(runId, seq, { invalid: 'translation_price' }, null, undefined, image.title);
+        else {
+          // The product's title from this same read names the target in the preview (beside its
+          // language, which its key holds); a translation run is never compared by it.
+          ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources }, carried(), after,
+            image.title, contextFields.length > 0 ? { source, language } : undefined);
+        }
+      }
+      consecutive = 0;
+      continue;
+    }
     if (read.kind === 'ok' && endpoint !== null && metafieldFields !== null) {
       // A product's metafields, each with the digest a write of it must still find, and the
       // product's title to name it by in the preview.
@@ -344,7 +485,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       if ('invalid' in image) {
         ledger.recordRead(runId, seq, image);
       } else {
-        const markup = planMarkupRefusal(target.after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
+        const markup = planMarkupRefusal(target.after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret, target.key);
         if (markup !== null) ledger.recordRead(runId, seq, markup);
         else {
           const over = beforeOverFields(image.value, target.after);
@@ -356,7 +497,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
           else {
             const context = contextOf(read.value);
             ledger.recordRead(runId, seq, { before: over.before, digests: image.digests }, carried(), undefined, image.title, context,
-              sourceTokensOf({ fields: image.value, title: image.title, context: context ?? null }));
+              sourceTokensOf({ fields: image.value, title: image.title, context: context ?? null }), image.handle);
           }
         }
       }
@@ -365,20 +506,25 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     }
     if (read.kind === 'ok' && endpoint !== null) {
       // A product or an image is read under its GID, and must answer as that target; its fields made flat.
-      const image = shopifyTargetBeforeImage(shopifyForm ?? 'shopify_product', read.value, target.key);
+      // A run without a form was halted before its reads; none is assumed here either.
+      if (shopifyForm === null) return halt(BULK_HALT_REASONS.unavailable);
+      const image = shopifyTargetBeforeImage(shopifyForm, read.value, target.key);
+      // Stored beside the title only, so an image (no title) keeps none either.
+      const handleOf = (): string | undefined => shopifyForm === 'shopify_media_alt' ? undefined : shopifyProductHandleOf(read.value) ?? undefined;
       if ('invalid' in image) {
         ledger.recordRead(runId, seq, image);
       } else if (!shopifyInFilter(read.value, list?.source.filters ?? {})) {
         // Shopify's search lists a neighbour spelling too (diacritics folded, PRD shopify-preset
         // §22.4): a product the filter does not name is left out before it is judged or written.
-        ledger.recordRead(runId, seq, { invalid: 'not_in_filter' });
+        ledger.recordRead(runId, seq, { invalid: 'not_in_filter' }, null, undefined, shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), undefined, undefined, handleOf());
       } else {
         // The seo pair is completed before the target is classified and approved (PRD shopify-preset §16.3).
         const after = shopifyPairedAfter(target.after, image.value);
-        const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
-        if (markup !== null) ledger.recordRead(runId, seq, markup);
+        const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret, target.key);
+        if (markup !== null) ledger.recordRead(runId, seq, markup, null, undefined, shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), undefined, undefined, handleOf());
+        // The handle is the product's address, not what it states: its digits are no source (`shopifyReadWithoutHandle`).
         else ledger.recordRead(runId, seq, beforeOverFields(image.value, after as ExternalImage), carried(), after === target.after ? undefined : after,
-          shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), contextOf(read.value), sourceTokensOf(read.value));
+          shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), contextOf(read.value), sourceTokensOf(shopifyReadWithoutHandle(read.value)), handleOf());
       }
       consecutive = 0;
       continue;
@@ -392,9 +538,10 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         consecutive = 0;
         continue;
       }
-      const markup = planMarkupRefusal(target.after, read.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
+      const markup = planMarkupRefusal(target.after, read.value, list, host, ledger.startDomainsOf(runId), holdsSecret, target.key);
       if (markup !== null) ledger.recordRead(runId, seq, markup);
-      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, wooProductNameOf(target.key, read.value), contextOf(read.value), sourceTokensOf(read.value));
+      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, wooProductNameOf(target.key, read.value) ?? wooVariationLabelOf(target.key, read.value), contextOf(read.value), sourceTokensOf(read.value),
+        wooProductSlugOf(target.key, read.value));
       consecutive = 0;
       continue;
     }
@@ -425,13 +572,15 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   // A filtered list whose every listed product fell out as `not_in_filter` matched nothing either
   // (PRD shopify-preset §22.2 item 7): it says so as a list that listed none does.
   const noneLeft = list === null ? null : shopifyNoneLeftSentence(list.source.filters, ledger.getStatus(runId), say);
+  // Products named by title: a named title no listed product holds is said, as a count.
+  const notFound = list === null ? '' : shopifyTitlesNotFoundSentence(list.source.filters, ledger.targetTitles(runId, SHOPIFY_LIST_TITLE_MAX), ledger.getStatus(runId)?.total ?? 0, say);
   // Closed under the trigger's run lease, as a halt is: the loop that reads the run on closes it.
   let finished = false;
   if (!leased(() => { finished = ledger.finishPreview(runId); })) return displaced();
   if (!finished) {
     return { status: 'halted', gone: true, summary: summarize(ledger, runId, say.previewStopped, say) };
   }
-  return { status: 'done', summary: costed(summarize(ledger, runId, noneLeft ?? say.previewDone, say)) };
+  return { status: 'done', summary: costed(summarize(ledger, runId, `${noneLeft ?? say.previewDone}${notFound}`, say)) };
 
   /**
    * Read the run's list, page by page from the one after the last recorded, until a short
@@ -610,11 +759,20 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       const page = media ? shopifyMediaListPage(got.value, current.lastId) : shopifyListPage(got.value, current.lastId);
       if (page.kind === 'not_a_list') return halt(BULK_HALT_REASONS.listNotAList);
       if (page.kind === 'order') return halt(BULK_HALT_REASONS.listOrder);
-      const recorded = ledger.recordListPage(runId, { page: next, items: page.items, bytes: got.bytes ?? 0, lastId: page.lastId });
+      // A translation list writes one text per target: each product listed becomes a target per
+      // text, in the list's one locale.
+      const items = source.form === SHOPIFY_TRANSLATION_LIST_FORM
+        ? (source.locale === undefined ? null : shopifyTranslationListItems(page.items, source.after, source.locale))
+        : page.items;
+      if (items === null) return halt(BULK_HALT_REASONS.contract);
+      const recorded = ledger.recordListPage(runId, { page: next, items, bytes: got.bytes ?? 0, lastId: page.lastId });
       if (!recorded.ok) {
         if (recorded.reason === 'too_large') return halt(BULK_HALT_REASONS.listTooLarge);
         return { status: 'halted', gone: true, summary: summarize(ledger, runId, say.listStopped, say) };
       }
+      // A run over products named by title reads a few products, never a group: two products may
+      // share a title, so the cap is on the products listed, not only on the titles named.
+      if (filters['title'] !== undefined && recorded.total > SHOPIFY_LIST_TITLE_MAX) return halt(BULK_HALT_REASONS.listTooLarge);
       if (page.count < (media ? SHOPIFY_MEDIA_LIST_PAGE_SIZE : SHOPIFY_LIST_PAGE_SIZE)) break;
       // A full page whose ids were all unusable leaves the cursor where it was: the next page
       // would be the same one.
@@ -688,7 +846,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   function halt(reason: BulkHaltReason): BulkPreviewOutcome {
     if (!leased(() => { ledger.halt(runId, reason); })) return displaced();
     const held = storedHalt(reason);
-    return { status: 'halted', ...goneIf(held, reason), summary: costed(summarize(ledger, runId, say.halted('preview', held), say)) };
+    return { status: 'halted', ...goneIf(held, reason), haltReason: held, summary: costed(summarize(ledger, runId, say.halted('preview', held), say)) };
   }
   // A halt or a close under the trigger's run lease: a loop another engine process took the trigger
   // over from neither stops nor closes the run that loop reads.

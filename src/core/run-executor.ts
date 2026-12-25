@@ -168,6 +168,12 @@ export class RunExecutor {
     return aborted;
   }
 
+  /** The runIds live in one of `threadIds`, without touching them. */
+  activeIn(threadIds: readonly string[]): string[] {
+    const threads = new Set(threadIds);
+    return [...this.active.values()].filter((run) => threads.has(run.threadId)).map((run) => run.runId);
+  }
+
   /** runIds currently executing (for diagnostics / tests). */
   activeRunIds(): string[] {
     return [...this.active.keys()];

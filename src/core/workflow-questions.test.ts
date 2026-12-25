@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RunHistory } from './run-history.js';
-import { PromptStore, UNATTENDED_BLOCK_ANSWER, consentOfPayload, consentActionOfPayload } from './prompt-store.js';
+import { PromptStore, UNATTENDED_BLOCK_ANSWER, consentOfPayload, consentActionOfPayload, consentLanguageOfPayload } from './prompt-store.js';
 import { principalFromTag } from './request-principal.js';
 import { ThreadStore } from './thread-store.js';
 import { projectMessages } from './render-projection.js';
@@ -173,11 +173,12 @@ describe('a question of a scheduled workflow run', () => {
 
   it('keeps a tool confirmation\'s kind and action on the stored row, for the card it is answered on', async () => {
     const h = makeHarness();
-    const answer = h.q.ask('Delete event e1', ['confirm', 'cancel'], { consent: 'google', consentAction: 'delete' });
+    const answer = h.q.ask('Delete event e1', ['confirm', 'cancel'], { consent: 'google', consentAction: 'delete', consentLanguage: 'en' });
     const id = await openQuestion(h);
     const payload = h.prompts.getById(id)!.payload_json;
     expect(consentOfPayload(payload)).toBe('google');
     expect(consentActionOfPayload(payload)).toBe('delete');
+    expect(consentLanguageOfPayload(payload)).toBe('en');
     h.prompts.answerUser(id, 'cancel', OWNER_PRINCIPAL);
     await expect(answer).resolves.toBe('cancel');
   });

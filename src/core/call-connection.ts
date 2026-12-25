@@ -33,8 +33,10 @@
 import type { SendTarget } from './send-target.js';
 import { normalizeMailTarget } from './send-target.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerRunScope } from './detached-context.js';
 import type { AuditLog } from './audit-log.js';
 import type { RequestPrincipal } from './request-principal.js';
+import type { ContainedConnection, ContainedRefusal } from './containment.js';
 
 export interface CallConnection {
   /** `connections.id` of the resolved profile. */
@@ -136,6 +138,24 @@ export interface CallSlot {
   /** The agent's mask of stored values, the one its results pass: a text a handler builds from
    *  its input can hide a stored value in a form that mask does not see (`currentCallMask`). */
   mask?: ((text: string) => string) | undefined;
+  /** Why the chat may no longer make this call, read from the record when asked; null while it
+   *  may. Set by the agent with the slot. Asked after each answer to a question the handler
+   *  raises ({@link heldIfContainedSince}), since the chat can become contained while it waits. */
+  containedNow?: (() => ContainedRefusal | null) | undefined;
+  /** Set when the chat became contained while the call ran and the call was held for it: an
+   *  answer to an open question turned into a no, or a handler that refused for it itself
+   *  ({@link noteHeldByContainment}). The agent then answers the call with this refusal. */
+  heldByContainment?: ContainedRefusal | undefined;
+  /** Set with {@link heldByContainment} when the call raised no question before it was held: the
+   *  agent then answers it with the refusal alone, as the dispatch does. */
+  heldWithoutQuestion?: true | undefined;
+  /** The store connections this call contained its own chat for ({@link noteOwnContainment}):
+   *  a containment the call caused itself does not hold it. */
+  ownContainment?: ContainedConnection[] | undefined;
+  /** Whether the chat is contained by something other than this call ({@link ownContainment})
+   *  and the connections `alsoOwn` names, which the caller counts as its own as well. Set by the
+   *  agent with the slot. */
+  containedBeyondOwn?: ((alsoOwn?: readonly ContainedConnection[]) => boolean) | undefined;
 }
 
 /**
@@ -166,7 +186,8 @@ export interface InstanceTrail {
  * `governing` when the contract applied, `withheld` when the run held it back after foreign
  * content, `none` when the run has no contract. `grantId` names the accepted grant the
  * contract carries (`workflow_grants.id`), also when it was withheld; absent for a contract
- * nobody accepted (one handed in through `AgentConfig`). It says nothing about whether any gate
+ * nobody accepted (one handed in through `AgentConfig`), which governs the run but grants no
+ * write. It says nothing about whether any gate
  * lifted the call: that is {@link GrantLift}.
  */
 export interface CallContract {
@@ -204,6 +225,7 @@ export interface GrantLift {
 }
 
 const slotStorage = new AsyncLocalStorage<CallSlot>();
+registerRunScope(slotStorage);
 
 /** Run `fn` — one tool handler invocation — inside `slot`. Synchronous wrapper:
  *  it adds no microtask between the caller and `fn`. */
@@ -308,6 +330,57 @@ export function currentCallSignal(): AbortSignal | undefined {
 export function joinCallSignal(signal: AbortSignal): AbortSignal {
   const call = currentCallSignal();
   return call === undefined ? signal : AbortSignal.any([signal, call]);
+}
+
+/**
+ * The answer to a question the current call raised, unless the chat became contained while it
+ * was open and may no longer make this call: then `no` instead, and the call is marked, so the
+ * agent answers it with the refusal and not with what the handler made of the no. The slot is
+ * read when the question is asked; outside a call, or for a call the chat may still make, the
+ * answer passes unchanged.
+ */
+export function heldIfContainedSince<T>(answer: Promise<T>, no: T): Promise<T> {
+  const slot = slotStorage.getStore();
+  const containedNow = slot?.containedNow;
+  if (slot === undefined || containedNow === undefined) return answer;
+  return answer.then((given) => {
+    const refusal = containedNow();
+    if (refusal === null) return given;
+    slot.heldByContainment ??= refusal;
+    return no;
+  });
+}
+
+/** Mark the current call as held because its chat became contained while it ran: the agent then
+ *  answers it with `refusal` and its reason. `asked: false` says the call raised no question, so
+ *  the answer does not speak of one. Outside a slot a no-op; the first mark wins. */
+export function noteHeldByContainment(refusal: ContainedRefusal, opts: { readonly asked?: boolean } = {}): void {
+  const slot = slotStorage.getStore();
+  if (slot === undefined || slot.heldByContainment !== undefined) return;
+  slot.heldByContainment = refusal;
+  if (opts.asked === false) slot.heldWithoutQuestion = true;
+}
+
+/** Record that the current call contained its own chat for `connection`. Outside a slot a no-op. */
+export function noteOwnContainment(connection: ContainedConnection): void {
+  const slot = slotStorage.getStore();
+  if (slot) (slot.ownContainment ??= []).push({ kind: connection.kind, connectionId: connection.connectionId });
+}
+
+/** Whether an answer to the current call was turned into a no for its chat's containment. */
+export function currentCallHeldByContainment(): boolean {
+  return slotStorage.getStore()?.heldByContainment !== undefined;
+}
+
+/** How long the agent waits for one tool call before it gives the call up (`Agent.TOOL_TIMEOUT_MS`).
+ *  A tool that sends in a loop stops well before it, so what it got back still reaches the model. */
+export const TOOL_CALL_TIMEOUT_MS = 900_000;
+
+/** Whether the current call's chat is contained by something other than the call itself and the
+ *  connections `alsoOwn` names; undefined outside a call the agent dispatched. Without `alsoOwn`
+ *  only what the call contained itself is left out. */
+export function currentCallContainedBeyondOwn(alsoOwn: readonly ContainedConnection[] = []): boolean | undefined {
+  return slotStorage.getStore()?.containedBeyondOwn?.(alsoOwn);
 }
 
 /** Count `answer` as a question the current call waits on until it settles; outside a slot it

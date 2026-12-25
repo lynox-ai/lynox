@@ -305,6 +305,12 @@ describe('session tokens with a principal', () => {
 	});
 
 	it('refuses a principal session stamped more than a minute in the future', () => {
+		// A frozen clock: with a real one, a second boundary between minting and
+		// verifying moves the 60-second edge, and the 61-second stamp is accepted.
+		// Half past the second on purpose: a verifier that rounds instead of
+		// flooring would read the next second and accept the 61-second stamp.
+		vi.useFakeTimers();
+		vi.setSystemTime(Date.UTC(2026, 9, 8, 12, 0, 0, 500));
 		const nowS = Math.floor(Date.now() / 1000);
 		const principal = b64(mandateAt(nowS, { exp: nowS + 3600 }));
 		expect(verifySessionToken(sign(`aaaaaaaaaaaaaaaa.${principal}.${nowS + 60}`), SECRET)).toBe(true);

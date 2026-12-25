@@ -33,10 +33,16 @@ import { ApprovalStore, approvalQueueEnabled } from './approval-store.js';
 import { ApprovalExecutor, type TickResult } from './approval-executor.js';
 import { createApprovalNotifier } from './approval-notice.js';
 import { ExactClearance, controlPlaneFromEnv } from './exact-clearance.js';
-import { Containment } from './containment.js';
+import { Containment, restoreUnknownHosts } from './containment.js';
 import { ContainmentErasure } from './containment-erasure.js';
 import { ContainedSinkRegistry } from './contained-sinks.js';
 import { durableStoreForRemoval, registerThreadContentSinks, retryChatCleanups } from './thread-erasure.js';
+import { registerStoreErasureSinks } from './store-erasure-sinks.js';
+import { registerContainedGapSinks } from './contained-gap-sinks.js';
+import { registerContainedKnowledgeSinks } from './contained-knowledge-sink.js';
+import { erasureBulkLedger } from './store-erasure-bulk.js';
+import { TriggerStore } from './trigger-store.js';
+import { WorkflowStore } from './workflow-store.js';
 import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncContainmentMirror, syncExactMarker } from './history-markers.js';
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
 import { OnboardingFlagStore } from './onboarding-flag-store.js';
@@ -125,6 +131,7 @@ import {
   mediaProcessTool,
   bulkPlanTool,
   bulkStatusTool,
+  keywordCardProposeTool,
 } from '../tools/builtin/index.js';
 import { BulkLedger, bulkRetentionEnabled } from './bulk-ledger.js';
 import { setPersistentCaps } from './session-budget.js';
@@ -150,9 +157,17 @@ import {
   initKnowledgeLayer,
   setupMemoryStoreSubscription,
   knowledgeMask,
+  runsOnManagedBraveKey,
+  braveSearchKey,
 } from './engine-init.js';
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
+import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
+import { isKeywordSettingsValue } from './dataforseo-endpoints.js';
+import { KeywordCardStore, keywordCardsSink, type KeywordCardParams, type KeywordCardSettings } from './keyword-cards.js';
+import { createKeywordLookupTool } from '../tools/builtin/keyword-lookup.js';
+import { createKeywordExpandTool } from '../tools/builtin/keyword-expand.js';
+import { stampedArtifactsDir } from './stamped-paths.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
@@ -171,6 +186,9 @@ import { GOOGLE_OAUTH_TOKENS_KEY } from '../integrations/google/vault-keys.js';
 import { DEFAULT_PER_JOB_TIMEOUT_MS } from '../integrations/inbox/classifier/queue.js';
 import { inboxDisabledAccounts } from '../integrations/inbox/disabled-accounts.js';
 import { InboundMailDeferred } from '../integrations/mail/inbound-deferred.js';
+
+/** The pots a call can be paid from besides the customer's own budget: lynox's setup pot. */
+export type CostPot = 'setup';
 
 /**
  * Per-run metadata passed to lifecycle hooks.
@@ -199,6 +217,12 @@ export interface RunContext {
    * run whose spend the engine bounds itself, with the ceiling the hook hands back.
    */
   maxCostCents?: number | undefined;
+  /**
+   * Set when lynox, not the customer, pays for this call: the pot it was admitted on and
+   * is reported against. Only `fireBeforeRunGate` sets it, and only when a hook stated it
+   * funds that pot ({@link LynoxHooks.fundsPot}). Absent: the customer's own budget.
+   */
+  pot?: CostPot | undefined;
 }
 
 /**
@@ -210,6 +234,9 @@ export interface LynoxHooks {
   /** Throwing refuses the run. Returning a {@link RunAdmission} bounds what the admitted run
    *  may spend and hands over what to give back when it ends; nothing admits it unchanged. */
   onBeforeRun?(runId: string, context: RunContext): void | RunAdmission | Promise<void | RunAdmission>;
+  /** Whether lynox pays for calls on `pot` on this instance right now. A call is admitted
+   *  on the pot only when a hook says so; otherwise it runs on the customer's own budget. */
+  fundsPot?(pot: CostPot): boolean;
   onBeforeCreateAgent?(tools: ToolEntry[]): ToolEntry[];
   onAfterRun?(runId: string, costUsd: number, context: RunContext): void;
   onShutdown?(): Promise<void>;
@@ -557,7 +584,9 @@ export class Engine {
     driveUploadOptedIn: (c: { backup_gdrive?: boolean | undefined }) => boolean;
   } | null = null;
   private _apiStore: import('./api-store.js').ApiStore | null = null;
-  /** Set once every stored API profile is loaded; until then {@link resolveGuard} cannot tell which vault names hold a connection's token. */
+  /** What this start goes by for the import of the API profile files (`mapFlatImportState`), or null when there is nothing to import. */
+  private _flatImportState: import('./api-store.js').FlatImportStart | null = null;
+  /** Set once every stored API profile is loaded, never on a boot without engine.db; until then {@link resolveGuard} cannot tell which vault names hold a connection's token. */
   private _profilesKnown = false;
   private _artifactStore: import('./artifact-store.js').ArtifactStore | null = null;
   private _crm: import('./crm.js').CRM | null = null;
@@ -1481,6 +1510,14 @@ export class Engine {
       process.stderr.write(`[lynox] EngineDb init failed: ${err instanceof Error ? err.message : String(err)} — subject-graph store unavailable\n`);
       this.engineDb = null;
     }
+    // Where the one-shot import of the API profile files stands, mapped directly after the open:
+    // whether this open replaced a corrupt engine.db is known only now, and a start stopped before
+    // the import must not leave the next one to take files as new that were imported into the
+    // database that was lost. Recorded in engine.db; the import reads it (`_initCoreTools`).
+    if (this.engineDb !== null) {
+      const { mapFlatImportState } = await import('./api-store.js');
+      this._flatImportState = mapFlatImportState(getLynoxDir(), join(getLynoxDir(), 'apis'), this.engineDb);
+    }
 
     // Onboarding Wave 1: the flag store rides engine.db unconditionally (it does NOT
     // gate on `durable_memory_enabled` — onboarding runs regardless of DK). Null only
@@ -1543,18 +1580,28 @@ export class Engine {
       const marker = exactMarkerOf(db, exactMirror);
       this._toolContext.exactClearance = new ExactClearance(controlPlane, marker, { onMarkerSet: () => { refuseDebug(); } });
       this._toolContext.storeBindingDigest = (id, origin, value) => db.storeBindingDigest(id, origin, value);
-      // And which threads and bulk runs a store connection was attached for (v40).
+      // And which threads and bulk runs a store connection was attached for (v40). A chat the copy
+      // holds and engine.db lost comes back first, at the unknown store host (v98), before the copy
+      // is brought up to date from engine.db.
+      restoreUnknownHosts(containmentMirror, db.getDb());
       syncContainmentMirror(containmentMirror, db.getDb());
-      const containment = new Containment(db.getDb(), containmentMirror);
+      const containment = new Containment(db.getDb(), containmentMirror, () => this._runExecutor);
       this._toolContext.containment = containment;
       // And the erasure of one store connection's contained data (v93), resumed below at boot.
       this._toolContext.containmentErasure = new ContainmentErasure({
         db: db.getDb(),
         mirror: containmentMirror,
         apiStore: () => this._apiStore,
+        // An entry the import could not read is still a file there; the profiles are in engine.db.
+        apisDir: () => join(getLynoxDir(), 'apis'),
         containment: () => containment,
         secretStore: () => this.secretStore,
         runs: () => this._runExecutor,
+        planRuns: () => this._workerLoop,
+        bulk: () => (this.engineDb ? {
+          triggers: new TriggerStore(this.engineDb),
+          ledger: this._bulkLedgerIfOn ? erasureBulkLedger(this._bulkLedgerIfOn) : null,
+        } : null),
         historyDb: () => this.runHistory?.getDb() ?? null,
         sinks: () => this.getContainedSinks(),
       });
@@ -2040,8 +2087,8 @@ export class Engine {
       let loaded: number;
       if (this.engineDb) {
         // S4b single-authority: engine.db `connections` is the source of truth
-        // for api profiles. Import the legacy flat-JSON profiles once (idempotent,
-        // sentinel-guarded), project them into the in-memory store, and wire the
+        // for api profiles. Import the legacy flat-JSON profiles once (only while
+        // engine.db records the import `open`), project them into the in-memory store, and wire the
         // ConnectionStore so future save/remove persist to engine.db (the flat
         // JSON files remain on disk as a rollback backup).
         const { ConnectionStore } = await import('./connection-store.js');
@@ -2060,7 +2107,7 @@ export class Engine {
         } catch (err: unknown) {
           process.stderr.write(`[lynox] API profile id fill failed: ${processErrorText(err)}\n`);
         }
-        this._apiStore.importFromDirectoryIfNeeded(apisDir, connStore);
+        this._apiStore.importFromDirectoryIfNeeded(apisDir, connStore, this._flatImportState);
         loaded = this._apiStore.loadFromConnections(connStore);
         this._apiStore.setConnectionStore(connStore);
         // The grant ledger (PRD connection-attribution A1), its boot backfill and the credential
@@ -2107,11 +2154,12 @@ export class Engine {
           process.stderr.write(`[lynox:api-store] Grant host recompute failed, retried next boot: ${err instanceof Error ? err.message : String(err)}\n`);
         }
       } else {
-        // Degraded (engine.db unavailable): fall back to the flat-JSON directory,
-        // exactly as before S4b.
-        loaded = this._apiStore.loadFromDirectory(apisDir);
-        // What a person changes from here on would land only in those files, which the next boot
-        // with engine.db does not read: refused with a plain reason instead.
+        // Degraded (engine.db unavailable): no profile is loaded. The files in the profile
+        // directory are from before the move to engine.db, and what they hold is no longer what
+        // the owner kept (a profile removed since would come back), so they are not read here.
+        loaded = 0;
+        // What a person changes from here on would land nowhere the next boot reads: refused with
+        // a plain reason instead.
         this._apiStore.refuseChangesWithoutStore();
       }
       // Wire the in-memory store into tool context unconditionally — otherwise
@@ -2138,8 +2186,12 @@ export class Engine {
         }
       }
       // The stored profiles are loaded: the guard set with the secret store answers by them, and by
-      // the entries it could not read (`resolveGuardAllows`).
-      this._profilesKnown = true;
+      // the entries it could not read (`resolveGuardAllows`). Not without engine.db: the stored
+      // profiles are in it, so which vault names hold a connection's token is not known on this boot,
+      // and only the environment's names, the platform's slots (the LLM keys among them) and the
+      // Vertex project id go out.
+      this._profilesKnown = this.engineDb !== null;
+      if (!this._profilesKnown) process.stderr.write("[lynox:api-store] API profiles could not be loaded without engine.db; until the next start only the environment's and the platform's own secrets are handed out\n");
       // The LLM client was built before this, when the guard handed out only the environment's and
       // the platform's names: a Vertex project id kept in the vault is read now.
       if (this.secretStore?.holds('GCP_PROJECT_ID') === true) this._recreateClient();
@@ -2200,8 +2252,25 @@ export class Engine {
       this.registry.register(calendarReadTool);
     }
 
+    // A keyword list from a store's catalog, behind `keyword_cards_enabled` (default off) and
+    // registered conditionally for the same byte-identical-when-OFF reason as the calendar. The
+    // cards live in engine.db, so the tool also needs engine.db. Read here at boot only, like the
+    // calendar: a change to the switch takes effect at the next start.
+    const keywordCards = this.userConfig.keyword_cards_enabled === true ? this.getKeywordCardStore() : null;
+    if (keywordCards !== null) {
+      this._toolContext.keywordCards = keywordCards;
+      this.registry.register(keywordCardProposeTool);
+      // Sends a keyword list the owner approved on its card (`keyword-lookup.ts`), behind the same
+      // switch: without the cards there is no list it could send.
+      this.registry.register(createKeywordLookupTool({ cards: () => this.getKeywordCardStore() }));
+      // Runs the further search rounds the owner approved with a list (`keyword-expand.ts`).
+      this.registry.register(createKeywordExpandTool({ cards: () => this.getKeywordCardStore() }));
+    }
+
     // Bulk runs' dry run, behind `bulkRunsOn` — registered conditionally for the
-    // same byte-identical-when-OFF reason. Gated on the engine.db handle as well: the
+    // same byte-identical-when-OFF reason. The tools only: the system prompt says what a bulk
+    // run is either way, and that they are off (`bulkRunsPromptSuffix`), since a model asked
+    // about them while off otherwise has nothing to go by. Gated on the engine.db handle as well: the
     // ledger lives there, and a registered tool with no ledger would only ever refuse.
     // The switch can move at runtime (`reloadUserConfig` → `_applyBulkSwitch`), so nothing
     // below keeps a copy of it: the sweep asks the tool context on every pass.
@@ -2327,6 +2396,12 @@ export class Engine {
     try {
       this._dataStore = new DataStore();
       this._toolContext.dataStore = this._dataStore;
+      // The rule on stamped tables asks, at each write, whether the writing chat is contained.
+      this._dataStore.setStampGate({
+        containment: () => this._toolContext.containment ?? null,
+        threadStore: () => this._threadStore,
+        isolated: () => this._toolContext.shellIsolation.kind === 'sidecar',
+      });
       // Drop empty CRM-shaped collections (`contacts` / `deals` / `interactions`
       // …) that are not in the CRM's current shape: the ones older agent sessions
       // left behind, which duplicate the dedicated CRM tab in the UI, and empty CRM
@@ -2419,6 +2494,12 @@ export class Engine {
       const { ArtifactStore } = await import('./artifact-store.js');
       this._artifactStore = new ArtifactStore();
       this._toolContext.artifactStore = this._artifactStore;
+      // The rule on stamped reports asks, at each save, whether the saving chat is contained.
+      this._artifactStore.setStampGate({
+        containment: () => this._toolContext.containment ?? null,
+        threadStore: () => this._threadStore,
+        isolated: () => this._toolContext.shellIsolation.kind === 'sidecar',
+      });
       this.registry
         .register(artifactSaveTool)
         .register(artifactListTool)
@@ -2438,7 +2519,7 @@ export class Engine {
     // Provider priority: Brave Search API (key set) > SearXNG (sidecar or self-hosted URL)
     // > DDG HTML-scrape fallback. With a Brave key, a search Brave fails is retried on the
     // healthy SearXNG, else on DDG. Tavily was removed 2026-05-24.
-    const braveKey = process.env['BRAVE_SEARCH_API_KEY'];
+    const braveKey = braveSearchKey();
     const searxngUrl = process.env['SEARXNG_URL'] ?? this.userConfig.searxng_url;
     // Default to 'none' — flipped to 'configured' / 'fallback' below
     // depending on which provider lands in the registry. Session reads
@@ -2486,10 +2567,16 @@ export class Engine {
     if (braveKey) {
       try {
         const { BraveSearchProvider, DuckDuckGoProvider, FallbackSearchProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        const { DailyQuota, MANAGED_BRAVE_DAILY_SEARCHES } = await import('../integrations/search/daily-quota.js');
         // Country and language are optional, with no default: unset means Brave decides.
+        // lynox's managed key is shared by every managed instance, so each gets a daily bound on
+        // it; an operator's or the owner's own key has none.
         const brave = new BraveSearchProvider(braveKey, {
           country: process.env['LYNOX_SEARCH_COUNTRY'],
           searchLang: process.env['LYNOX_SEARCH_LANG'],
+          quota: runsOnManagedBraveKey()
+            ? new DailyQuota(join(getLynoxDir(), 'search-quota.json'), MANAGED_BRAVE_DAILY_SEARCHES)
+            : undefined,
         });
         const provider = new FallbackSearchProvider(brave, healthySearxng ?? new DuckDuckGoProvider());
         this.registry.register(createWebSearchTool(provider));
@@ -2552,6 +2639,8 @@ export class Engine {
           // engine itself is judged by its results alone.
           observeEngines: provider.name === 'searxng' ? observeProbeEngines(probeChannels.webSearch) : undefined,
           ctx: this._toolContext,
+          // On lynox's shared key the probe spends the instance's daily bound: once a day is enough.
+          oncePerUtcDay: provider.name === 'brave' && runsOnManagedBraveKey(),
         });
         this._searchProbe.start();
       } catch (err) {
@@ -2573,7 +2662,7 @@ export class Engine {
     await this.registerGoogleTools();
     const googlePair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = googlePair?.source ?? null;
-    // Before the mail context below, which takes the credential as a value.
+    // Before the mail context below, whose boot migration reads the credential.
     if (googlePair) await this._googleAuthSlot(googlePair, 'any');
     else await this._brokeredGoogleAuthFromVault();
     // The Google epochs, after the credential is built and before the mail context's init, which
@@ -2586,16 +2675,16 @@ export class Engine {
     // and supports zero accounts. Tools are registered when the context has
     // a vault to bind credentials to.
     //
-    // ⚠ There is NO `reloadMail()`. This comment named one until 2026-09-06,
-    // and it is why a reviewer and an author both assumed a runtime path
-    // existed: account add/remove goes through `MailContext.addAccount`, and
-    // NOTHING re-runs the provider registration after startup — so a grant
-    // that gains a Gmail scope re-attaches its provider on the next engine
-    // start, not on the token change.
+    // There is no `reloadMail()`: IMAP accounts are added and removed through
+    // `MailContext.addAccount` / `removeAccount`, and the Google mailbox
+    // follows the credential at runtime — the token-change hook and
+    // `reloadGoogle()` call `MailContext.detachGoogle()` / `syncGoogle()`.
     //
-    // googleAuth is passed through so OAuth-Gmail accounts coexist with IMAP
-    // in the same registry. MailContext.init() runs a boot migration that
-    // creates a Gmail row when the user has an existing OAuth connection.
+    // The credential is passed as a resolver, never as a value, so OAuth-Gmail
+    // accounts coexist with IMAP in the same registry and always use the
+    // credential the engine holds now (it can be created after mail, on a
+    // brokered claim). MailContext.init() runs a boot migration that creates a
+    // Gmail row when the user has an existing OAuth connection.
     let mailStateDb: import('../integrations/mail/state.js').MailStateDb | null = null;
     try {
       const { MailContext } = await import('../integrations/mail/context.js');
@@ -2605,17 +2694,30 @@ export class Engine {
       // share the connection even when no vault is configured (e.g. CI,
       // test fixtures, browse-only mode).
       mailStateDb = new MailStateDb();
+      // The owner's removal of the Google mailbox ends with the token it was made under.
+      if (!this.googleTokenStored()) mailStateDb.setGoogleMailboxRemoved(false);
       // Retain on the engine so `_propagateProviderSwitch` can re-bootstrap
       // the inbox classifier without re-opening the SQLite file (and racing
       // the live MailContext that still holds the original connection).
       this._mailStateDb = mailStateDb;
       if (this.secretVault) {
-        const mailCtx = new MailContext(mailStateDb, this.secretVault, undefined, {}, this._googleAuth);
-        await mailCtx.init();
+        const mailCtx = new MailContext(mailStateDb, this.secretVault, undefined, {}, () => this._googleAuth, {
+          googleTokenHeld: () => this.googleTokenStored() || (this._googleAuth?.holdsGrant ?? false),
+        });
+        // Set before init: a token change while init looks up the Google profile then reaches the
+        // context (it detaches, and queues a sync that runs after init on the same chain), instead
+        // of finding no context and leaving init to attach the old account's mailbox.
+        this._mailContext = mailCtx;
+        try {
+          await mailCtx.init();
+        } catch (err: unknown) {
+          this._mailContext = null;
+          await mailCtx.close().catch(() => { /* nothing attached is left to close */ });
+          throw err;
+        }
         for (const tool of mailCtx.tools()) {
           this.registry.register(tool);
         }
-        this._mailContext = mailCtx;
         // v14 Send Later — start the scheduled-send poller so queued
         // mails fire at their scheduled time. Wired here (after MailContext
         // init so the registry is populated) and stopped on engine shutdown
@@ -2877,11 +2979,17 @@ export class Engine {
 
     // Initialize backup manager (always available — backup is essential)
     try {
-      const { BackupManager } = await import('./backup.js');
-      const backupDir = this.userConfig.backup_dir ?? join(getLynoxDir(), 'backups');
+      const { BackupManager, PROVISIONED_BACKUP_MAX_AGE_DAYS, sameBackupFolder } = await import('./backup.js');
+      const defaultBackupDir = join(getLynoxDir(), 'backups');
+      const backupDir = this.userConfig.backup_dir ?? defaultBackupDir;
       this._backupManager = new BackupManager(getLynoxDir(), {
         backupDir,
+        // Backups taken before the folder was changed are under the bound too.
+        formerBackupDirs: sameBackupFolder(backupDir, defaultBackupDir) ? undefined : [defaultBackupDir],
         retentionDays: this.userConfig.backup_retention_days ?? 30,
+        // On an instance the hosting provisioned no copy outlives the bound, whatever the retention
+        // setting says. The environment decides, which no setting and no tool call reaches.
+        maxAgeDays: isProvisionedInstance() ? PROVISIONED_BACKUP_MAX_AGE_DAYS : undefined,
         encrypt: this.userConfig.backup_encrypt ?? (!!process.env['LYNOX_VAULT_KEY']),
         // Asked at every upload, over `this.userConfig` — which `reloadUserConfig` REASSIGNS, so
         // a revoked opt-in takes effect in this process instead of at the next restart. A gate
@@ -2914,6 +3022,17 @@ export class Engine {
         await backupOnVersionChange(this._backupManager, versionFile, currentVersion, (line) => process.stderr.write(line));
       } catch {
         // Version check failed — non-critical
+      }
+      // Under the bound a start prunes too, backup or not: otherwise an instance without a backup
+      // task keeps every copy until the next version change. The newest backup stays, and so does
+      // the way back within the bound (pruneBackups keeps it, whoever prunes).
+      if (isProvisionedInstance()) {
+        try {
+          const pruned = this._backupManager.pruneBackups();
+          if (pruned > 0) process.stderr.write(`[lynox] Removed ${String(pruned)} backup(s) older than the retention period\n`);
+        } catch {
+          // A prune that fails leaves the backups as they were; the next start or backup tries again.
+        }
       }
     }
 
@@ -2995,6 +3114,14 @@ export class Engine {
         onExactHeld: (held) => { void clearance?.reassert(held); },
         language: () => noticeLanguage(this.config.language),
       }));
+    }
+
+    // The control plane learns which Shopify shop each store connection holds: once now, for the
+    // connections made before this report existed, and again whenever one is removed. Outside a
+    // provisioned instance there is no control plane to tell, and nothing is sent.
+    if (controlPlaneFromEnv() !== null && this._apiStore !== null) {
+      const { wireShopifyShopReports } = await import('./shopify-shop-report.js');
+      wireShopifyShopReports(this._apiStore);
     }
 
     // Fire orchestrator lifecycle hooks (for Pro extensions)
@@ -3265,18 +3392,23 @@ export class Engine {
    *  Built for `reader`, the principal the session is built for: a plan whose words come from a
    *  chat that reader may not read, or from a chat that is gone (`planChatUnreadable`, the rule of
    *  GET /api/triggers and the task tools), is named by `unsharedChatPlan` instead of its title.
-   *  The owner reads every title. A read that fails leaves the overview out (fail-closed). */
-  getTaskBriefing(scopes?: MemoryScopeRef[], reader: RequestPrincipal = OWNER_PRINCIPAL): string | undefined {
+   *  The owner reads every title. A read that fails leaves the overview out (fail-closed).
+   *  `named` is called with every plan the overview names whole, so a plan's run the overview is
+   *  delivered to can note them (`Session`, `noteRunReadChats`). */
+  getTaskBriefing(scopes?: MemoryScopeRef[], reader: RequestPrincipal = OWNER_PRINCIPAL, named?: (t: TriggerRecord) => void): string | undefined {
     const tm = this._taskManager;
     if (!tm) return undefined;
     try {
-      if (isOwnerPrincipal(reader)) return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      if (isOwnerPrincipal(reader)) {
+        const whole = named !== undefined ? (t: TriggerRecord): string => { named(t); return t.title; } : undefined;
+        return tm.getBriefingSummary(scopes ?? this.activeScopes, whole) || undefined;
+      }
       const ctx = this._toolContext;
       const notice = WORKER_NOTICES[noticeLanguage(this.config.language)].unsharedChatPlan;
       const titleOf = (t: TriggerRecord): string => planChatUnreadable(t, ctx.runHistory, {
         unreadable: (chats) => chatsReaderCannotRead(reader, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
         gone: (chats) => chatsGone(ctx.threadStore, chats),
-      }) ? notice : t.title;
+      }) ? notice : (named?.(t), t.title);
       return tm.getBriefingSummary(scopes ?? this.activeScopes, titleOf) || undefined;
     } catch {
       return undefined;
@@ -3300,8 +3432,62 @@ export class Engine {
         threadStore: () => this._threadStore,
         promptStore: () => this._promptStore,
       });
+      // Only a store connection's erasure runs these: its bulk runs and what hangs on them.
+      registerStoreErasureSinks(this._containedSinks, {
+        triggers: () => (this.engineDb ? new TriggerStore(this.engineDb) : null),
+        bulkLedger: () => this._bulkLedgerIfOn,
+      });
+      // And what the contained chats left outside themselves: queued mails, plans and workflows.
+      registerContainedGapSinks(this._containedSinks, {
+        triggers: () => (this.engineDb ? new TriggerStore(this.engineDb) : null),
+        workflows: () => {
+          const engineDb = this.engineDb;
+          const history = this.runHistory;
+          if (engineDb === null || history === null) return null;
+          const store = new WorkflowStore(engineDb);
+          const reads = history.workflowRunReads();
+          return { removeExact: (id: string) => store.removeExact(id, reads) };
+        },
+      });
+      // What the contained chats learned, and the subjects their writes created.
+      registerContainedKnowledgeSinks(this._containedSinks, {
+        durableStore: () => this.durableStoreForRemoval(),
+        knowledgeLayer: () => this.knowledgeLayer,
+        threadStore: () => this._threadStore,
+        recordStore: () => this._dataStore,
+        sweepsDir: () => join(getLynoxDir(), 'sweeps'),
+      });
+      // Tables a contained chat wrote, stamped with its store connections.
+      this._containedSinks.register(datastoreStampedSink(() => this._dataStore, () => join(getLynoxDir(), 'datastore.db')));
+      // Reports a contained chat saved, with their versions and the notes of which run saved them.
+      this._containedSinks.register(artifactsStampedSink(() => this._artifactStore, () => this.runHistory, {
+        stampedDir: () => stampedArtifactsDir(),
+        historyDb: () => join(getLynoxDir(), 'history.db'),
+      }));
+      // Keyword cards a shop chat proposed, stamped with its store connections.
+      this._containedSinks.register(keywordCardsSink);
     }
     return this._containedSinks;
+  }
+
+  private _keywordCards: KeywordCardStore | null = null;
+  /** The keyword card store over engine.db, or null when engine.db is unavailable. Built on first use. */
+  getKeywordCardStore(): KeywordCardStore | null {
+    if (this.engineDb === null) return null;
+    if (this._keywordCards === null) this._keywordCards = new KeywordCardStore(this.engineDb.getDb());
+    return this._keywordCards;
+  }
+
+  /**
+   * The owner's settings a keyword card's decision binds: the location and language the owner set
+   * (`keyword_settings`, written only by the owner-only config route) and the endpoint, which is
+   * search volume for every decision so far. None set: null, and every decision is refused.
+   */
+  getKeywordCardSettings(): KeywordCardSettings | null {
+    const set = this.userConfig.keyword_settings;
+    if (!isKeywordSettingsValue(set)) return null;
+    const params: KeywordCardParams = { endpoint: 'search_volume', locationCode: set.location_code, languageCode: set.language_code };
+    return { params: () => params };
   }
 
   /** See {@link durableStoreForRemoval}. */
@@ -3352,7 +3538,7 @@ export class Engine {
    */
   getSubjectFootprint(
     subjectId: string,
-    opts?: { limit?: number | undefined },
+    opts: { limit?: number | undefined; reader: import('./stamp-read-rule.js').StampReader },
   ): import('./subject-footprint-reader.js').SubjectFootprint | null {
     return this._subjectFootprintReader?.getFootprint(subjectId, opts) ?? null;
   }
@@ -3508,6 +3694,8 @@ export class Engine {
   private _onGoogleTokenChange(
     event: import('../integrations/google/google-auth.js').GoogleTokenChange,
   ): void {
+    // Mail first: it does not depend on the connection store.
+    this._mailFollowsGoogleToken(event);
     const store = this._connectionStore;
     if (!store) return;
     if (event.reason === 'disconnect' || event.tokenData === null) {
@@ -3568,6 +3756,37 @@ export class Engine {
       vaultKeys: [GOOGLE_OAUTH_TOKENS_KEY],
       status: 'active',
     });
+  }
+
+  /**
+   * The Google mailbox follows the credential. A grant or a disconnect first detaches the old
+   * account's mailbox, synchronously, so nothing sends or reads through it any more, then queues a
+   * sync that attaches the mailbox of the account connected now. Both end the owner's removal of
+   * the mailbox: a new consent brings it back. A refresh queues a sync only when the mailbox is out
+   * of step (a scope gained or lost), so an ordinary refresh costs nothing.
+   */
+  private _mailFollowsGoogleToken(event: import('../integrations/google/google-auth.js').GoogleTokenChange): void {
+    const mail = this._mailContext;
+    try {
+      if (event.reason === 'grant' || event.reason === 'disconnect' || event.tokenData === null) {
+        this._mailStateDb?.setGoogleMailboxRemoved(false);
+        if (mail === null) return;
+        mail.detachGoogle();
+        void mail.syncGoogle().catch(() => { /* the next event retries */ });
+        return;
+      }
+      if (mail !== null && mail.googleOutOfStep()) void mail.syncGoogle().catch(() => { /* the next event retries */ });
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:mail] The Google mailbox could not follow a token change: ${processErrorText(err)}\n`);
+    }
+  }
+
+  /** After a reload reconfigured or created the credential: the mailbox follows it. */
+  private _mailFollowsGoogleReload(): void {
+    const mail = this._mailContext;
+    if (mail === null) return;
+    mail.detachGoogle();
+    void mail.syncGoogle().catch(() => { /* the next event retries */ });
   }
 
   /**
@@ -3743,10 +3962,11 @@ export class Engine {
   /**
    * Apply a credential change to the Google credential, and answer whether it is connected now.
    *
-   * It touches neither the registry nor the instance: the credential that exists takes the new
+   * It touches neither the tool registry nor the instance: the credential that exists takes the new
    * configuration in place (`GoogleAuth.reconfigure`), so the tools, the mail context and any
    * route mid-request all see it. Only when none exists yet is one created, through the one
-   * creation slot.
+   * creation slot. Either way the Google mailbox is detached and a sync queued, so mail follows
+   * the reloaded credential without a restart.
    */
   async reloadGoogle(): Promise<boolean> {
     const pair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
@@ -3759,6 +3979,7 @@ export class Engine {
     this._googleAuthHeld = false;
     if (existing) {
       existing.reconfigure(this._googleAuthConfig(pair));
+      this._mailFollowsGoogleReload();
       return existing.isAuthenticated();
     }
     // None yet. No pair is also the normal state of a brokered tenant, whose connection lives in
@@ -3767,6 +3988,7 @@ export class Engine {
     if (created === null) return false;
     // A creation that another caller started may have been built under another configuration.
     created.reconfigure(this._googleAuthConfig(pair));
+    this._mailFollowsGoogleReload();
     return created.isAuthenticated();
   }
 
@@ -3894,8 +4116,8 @@ export class Engine {
   hasCrmData(): boolean {
     if (!this._dataStore) return false;
     try {
-      const contacts = this._dataStore.getCollectionInfo('contacts');
-      const deals = this._dataStore.getCollectionInfo('deals');
+      const contacts = this._dataStore.getCollectionInfo('contacts', { kind: 'headless' });
+      const deals = this._dataStore.getCollectionInfo('deals', { kind: 'headless' });
       return (contacts?.recordCount ?? 0) > 0 || (deals?.recordCount ?? 0) > 0;
     } catch {
       return false;

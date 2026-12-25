@@ -49,9 +49,11 @@ export interface PlanKnown {
  * plan on a workflow carries those of the chats that wrote the workflow and of the chats its
  * workflow ran from. Where one of those chats is one the reader may not read (`reader.unreadable`),
  * or a chat that wrote the words is gone (`reader.gone`), the words stay from that reader. A saved
- * workflow is the tenant's: its chats and runs do not count, the plan's own chats still do. Every
- * plan is judged, whatever it does. Fail-closed: no history, or a read that fails, hides the words.
- * A plan from before the chats that wrote it were recorded is judged by its workflow's runs alone.
+ * workflow is judged by the chats that wrote it, as a plan is, not by the chats its runs started
+ * from: those are anyone's who may run it. Every plan is judged, whatever it does. Fail-closed: no history, or a read that fails, hides the words.
+ * A plan from before the chats that wrote it were recorded is judged by its workflow alone: by the
+ * chats that wrote that and, for one that is not saved, by those it ran from. A saved workflow with
+ * no writing chat recorded hides from no one.
  * `known` is what the caller already read (`PlanKnown`).
  *
  * The one rule for every place that hands a plan's words to someone other than the owner: the
@@ -70,8 +72,8 @@ export function planChatUnreadable(
     const ran: string[] = [];
     if (trigger.effect === 'run_workflow' && trigger.pipeline_id) {
       const workflow = known !== undefined ? known.workflow : history.getWorkflowExact(trigger.pipeline_id);
+      wrote.push(...history.getContentChats('workflow', trigger.pipeline_id));
       if (workflow?.template !== true) {
-        wrote.push(...history.getContentChats('workflow', trigger.pipeline_id));
         ran.push(...(known?.originChats?.get(trigger.pipeline_id) ?? history.getWorkflowOriginChats(trigger.pipeline_id)));
       }
     }
@@ -83,6 +85,48 @@ export function planChatUnreadable(
   } catch {
     return true;
   }
+}
+
+/**
+ * Every chat whose reader decides whether plan `trigger` shows its words ({@link planChatUnreadable}):
+ * the chats that wrote it, and for a plan that runs a workflow, the chats that wrote the workflow and,
+ * for one that is not saved, those its runs started from. A plan or workflow the run of `trigger`
+ * writes records them as chats that wrote it (`sourceChatsOf`), so what it writes hides from every
+ * reader `trigger` hides from. Throws what a read throws.
+ */
+export function planReaderChats(trigger: PlanEffect, history: PlanOriginReads): string[] {
+  const chats = trigger.id !== undefined ? [...history.getContentChats('trigger', trigger.id)] : [];
+  if (trigger.effect === 'run_workflow' && trigger.pipeline_id) {
+    chats.push(...history.getContentChats('workflow', trigger.pipeline_id));
+    if (history.getWorkflowExact(trigger.pipeline_id)?.template !== true) chats.push(...history.getWorkflowOriginChats(trigger.pipeline_id));
+  }
+  return [...new Set(chats)];
+}
+
+/** The reads {@link planMadeFromChat} needs: whether a chat made a plan, or a workflow (`created_from_chat`). */
+export interface PlanMakerReads {
+  triggerMadeFromChat(id: string): boolean | undefined;
+  workflowMadeFromChat(id: string): boolean | undefined;
+}
+
+/**
+ * Whether a chat made the words of plan `trigger` ({@link planReaderChats} names the chats that
+ * decide who reads them): the plan itself, or for a plan that runs a workflow, that workflow. What a
+ * run given those words creates is then marked as made from a chat (`madeFromChatOf`), so a store
+ * connection's erasure that removes those chats removes it too (`containedPlanRows`).
+ * Throws when the plan has an id and its row cannot be read, so the words are not given rather than
+ * given unmarked. A workflow whose row is gone makes no mark: deleted while it had runs, it keeps
+ * its chats (they still go along, {@link planReaderChats}) but no row the erasure could reach, and
+ * the plans that ran it took its chats on themselves when it was deleted. Throws what a read throws.
+ */
+export function planMadeFromChat(trigger: PlanEffect, history: PlanMakerReads): boolean {
+  if (trigger.id !== undefined) {
+    const made = history.triggerMadeFromChat(trigger.id);
+    if (made === undefined) throw new Error('the plan whose words are read cannot be read, so who made them cannot be judged');
+    if (made) return true;
+  }
+  return trigger.effect === 'run_workflow' && typeof trigger.pipeline_id === 'string' && trigger.pipeline_id !== ''
+    && history.workflowMadeFromChat(trigger.pipeline_id) === true;
 }
 
 /** What a session reads a plan's chats with: its run history, its containment and its threads. */
@@ -107,6 +151,23 @@ export function planHiddenFromReader(reader: RequestPrincipal, reads: ReaderRead
 
 /** What `run_workflow` answers a person with access for a workflow from a chat not shared with them. */
 export const WORKFLOW_NOT_SHARED_REFUSAL = 'Not run: this workflow comes from a chat that is not shared with you. The owner of this instance can run it.';
+
+/** What a person with access is told for a workflow from a chat not shared with them, where it would be shown, exported or changed. */
+export const WORKFLOW_WORDS_NOT_SHARED_REFUSAL = 'Not shown: this workflow comes from a chat that is not shared with you, so its steps cannot be read, exported or changed here. The owner of this instance can.';
+
+/**
+ * Whether `reader` may not read the words of workflow `workflowId` (its name, steps, parameters):
+ * the rule a plan on it is hidden by ({@link planHiddenFromReader}). A saved workflow is judged by
+ * the chats that wrote it. The owner reads every workflow. Fail-closed: a read that fails hides it.
+ */
+export function workflowHiddenFromReader(reader: RequestPrincipal, reads: ReaderReads, workflowId: string): boolean {
+  if (isOwnerPrincipal(reader)) return false;
+  try {
+    return planHiddenFromReader(reader, reads, { effect: 'run_workflow', pipeline_id: workflowId });
+  } catch {
+    return true;
+  }
+}
 
 /** What a reader who may not read a workflow run's chat is told in place of the run. */
 export const RUN_NOT_SHARED_REFUSAL = 'Not shown: this run comes from a chat that is not shared with you. The owner of this instance can read it.';

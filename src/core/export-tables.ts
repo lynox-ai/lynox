@@ -29,6 +29,11 @@ export interface ExportTable {
   readonly strip?: readonly string[];
   readonly stripJson?: Readonly<Record<string, readonly string[]>>;
   readonly encrypted?: readonly string[];
+  /**
+   * Every row holds data read through a store connection: the archive's manifest names the table
+   * under "store_connection_data", as it names a stamped data-store table.
+   */
+  readonly fromStoreConnections?: true;
 }
 
 export interface ExportTableList {
@@ -89,14 +94,18 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       workflow_grants: { about: 'what each saved workflow is allowed to do', strip: ['checksum'] },
       triggers: { about: 'your schedules and automatic triggers' },
       content_chats: { about: 'which conversations wrote into each saved schedule or workflow' },
+      planner_origin: { about: 'which conversation each list-job planning conversation was opened from' },
       pending_prompts: { about: 'questions the assistant asked you and is waiting on' },
       approval_entries: { about: 'actions that waited for your approval, and your answers', strip: ['checksum', 'dedup_key', 'family_key'], encrypted: ['payload_json', 'result_json'] },
+      keyword_cards: { about: 'search terms a chat that read data through a store connection proposed and checked against your product catalog, which of them were chosen, whether they were used, and the terms a fan-out sent and brought back', fromStoreConnections: true },
       bulk_runs: { about: 'list jobs the assistant ran over many items', strip: ['rule_hash', 'judge_rule_hash', 'approval_checksum'], encrypted: ['list_source', 'judge_rule', 'start_domains'] },
-      bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'refusal_detail', 'source_numbers', 'unsourced_ack'] },
+      bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack', 'unwritten_fields'] },
       inbound_events: { about: 'events other services sent to this installation', encrypted: ['values_json'] },
       audit_log: { about: 'a log of what the assistant changed, and when' },
       connections: { about: 'the services you connected (without their passwords or keys)', stripJson: { config_json: GRANT_RECORD_PATHS } },
       connection_records: { about: 'records read from connected services' },
+      api_flat_import: { about: OPERATING },
+      api_removed_ids: { about: 'ids of API connections you removed, kept so that a profile file left from before the move to engine.db is recognised' },
       conflicts: { about: 'facts that contradicted each other, and how they were settled' },
       supersedes: { about: 'which fact replaced an older one' },
       profile_seeds: { about: 'the starting profile of your business' },
@@ -117,9 +126,16 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       // warning was sent, and a pause there says so.
       plan_advance_warnings: OPERATING,
       contained: MARKER,
+      // The store host each `contained` row was attached at; ids and hosts, no content.
+      contained_store_host: MARKER,
       // Ids, states and counts of an erasure of one store connection's data, and while one runs
       // the mark that fences that connection on this instance; no content.
       containment_erasures: OPERATING,
+      // Which plans and saved workflows such an erasure deletes, by id, and which erasure's plans are
+      // unknown; ids only, no content.
+      erased_plans: OPERATING,
+      erased_plans_unknown: OPERATING,
+      erased_workflows: OPERATING,
       exact_marker: MARKER,
       verb_backfill_marker: MARKER,
       workflow_stamp_marker: MARKER,
@@ -152,6 +168,9 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       thread_messages: { about: 'older copy of conversation messages, from before a software update' },
       thread_typed_text: { about: 'the words you typed in each message, apart from what was loaded around them' },
       allowed_link_targets: { about: 'addresses a search listed or a read opened, which answers may show as links' },
+      thread_read_files: { about: 'which Google files each conversation read, by their ID, so a write to one of them is asked about' },
+      thread_read_host_yes: { about: 'which hosts you allowed lynox to read further pages from in a conversation, with the button of its question' },
+      thread_connection_host_yes: { about: 'which hosts of your saved connections you allowed lynox to read from further in a conversation, with the button of its question, and which connections read from them then' },
       artifact_run_refs: { about: 'which multi-step job saved each version of an artifact, so it may show that job\'s links' },
       tasks: { about: 'older copy of your tasks' },
       triggers: { about: 'older copy of your schedules' },
@@ -196,7 +215,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       inbox_item_bodies: { about: 'the text of those mails' },
       inbox_thread_messages: { about: 'the mails of each mail thread' },
       inbox_rules: { about: 'your rules for sorting mail' },
-      inbox_settings: { about: 'your inbox settings' },
+      inbox_settings: { about: 'your inbox settings, and whether you removed the Google mailbox' },
       mail_followups: { about: 'mails you wanted a reminder about' },
       mail_scheduled: { about: 'mails scheduled to be sent later' },
       mail_sent_log: { about: 'mails that were sent' },
@@ -219,10 +238,25 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
 
 /**
  * `datastore.db` is included by RULE, not by list: its tables are created per collection.
- * Carried are the registry and every `ds_<name>` table whose `<name>` has a registry row; a
- * `ds_*` table without its row is an inconsistency the export refuses to guess at.
+ * The stamp is read first: a `ds_<name>` table with a row in `collection_stamps` (stamped, or a
+ * stamp that cannot be read) is carried, also without its registry row, and the manifest names it
+ * under `store_connection_data` (`STORE_CONNECTION_EXPORT_NOTE`), since the owner reads it in lynox;
+ * one of lynox's own CRM tables with a stamp row (`classifyStamp`) is not carried, and neither is
+ * its registry row: it is named, with `corrupt`. Of the rest, carried are the registry and every
+ * `ds_<name>` table whose `<name>` has a registry row; a `ds_*` table without its row is an
+ * inconsistency the export refuses to guess at. The tables in `name` are the store's own
+ * bookkeeping, named with why they are not carried.
  */
-export const DATASTORE_EXPORT = { registry: 'ds_collections', tablePrefix: 'ds_' } as const;
+export const DATASTORE_EXPORT = {
+  registry: 'ds_collections',
+  tablePrefix: 'ds_',
+  name: {
+    collection_stamps: 'lynox\'s own record of which store connections each table read data through; the tables themselves are in this archive, and manifest.json names them under "store_connection_data"',
+    stamp_scrub_owed: 'whether space freed by removing tables written from a chat that read data through a store connection still has to be wiped; it holds no data',
+  },
+  /** Why one of lynox's own CRM tables carrying a stamp row (`classifyStamp`) is not carried. */
+  corrupt: 'one of lynox\'s own tables whose records look damaged: the export leaves it out. It can still be opened in lynox, and lynox support can help check it',
+} as const;
 
 
 /** Every stored keyed digest, by where it is stored. */

@@ -64,6 +64,7 @@
 		// is Settings. Palette lands directly on the Settings route (skips the
 		// `?section=keys` redirect bounce).
 		{ id: 'nav-keys', label: t('settings.keys'), group: t('cmd.nav'), action: () => goto('/app/settings/llm/keys'), keywords: 'keys api schluessel settings einstellungen', ownerOnly: true },
+		{ id: 'nav-search-terms', label: t('settings.search_terms'), group: t('cmd.nav'), action: () => goto('/app/settings/search-terms'), keywords: 'search terms suchbegriffe keywords dataforseo country land language sprache settings einstellungen' },
 		// PRD-IA-V2 P3-PR-A2 — `settings.integrations` retired in favour of
 		// `settings.channels`. Keywords still include the old "integrations"
 		// term so muscle-memory queries still hit the right command.
@@ -95,7 +96,7 @@
 		// PRD-IA-V2 P3-PR-B — Workspace & System sub-pages (Self-Host only;
 		// `keepItem()`-equivalent below filters these out on Managed). Reuses
 		// `settings.workspace.*` keys — no new i18n needed.
-		{ id: 'nav-workspace-backups', label: t('settings.workspace.backups'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/backups'), keywords: 'backups backup wiederherstellen restore schedule plan workspace system', selfHostOnly: true },
+		{ id: 'nav-workspace-backups', label: t('settings.workspace.backups'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/backups'), keywords: 'backups backup wiederherstellen restore workspace system', selfHostOnly: true },
 		{ id: 'nav-workspace-security', label: t('settings.workspace.security'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/security'), keywords: 'security sicherheit vault schlüssel key engine token access workspace system', selfHostOnly: true, ownerOnly: true },
 		{ id: 'nav-workspace-limits', label: t('settings.workspace.limits'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/limits'), keywords: 'limits caps spend ausgaben session day tag month monat http rate workspace system' },
 		{ id: 'nav-workspace-updates', label: t('settings.workspace.updates'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/updates'), keywords: 'updates versions versionen upgrade engine startup workspace system', selfHostOnly: true },

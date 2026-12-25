@@ -16,11 +16,16 @@
  */
 
 /** Which of the engine's own confirmations a question is. */
-export type ConsentKind = 'guard' | 'deep' | 'send' | 'google' | 'merge' | 'apply' | 'retire' | 'plan' | 'formula' | 'formula-text';
+export type ConsentKind = 'guard' | 'guard-read' | 'deep' | 'send' | 'google' | 'merge' | 'apply' | 'retire' | 'plan' | 'formula' | 'formula-text';
 
 /** The fixed keys each kind offers, in the order they are shown. */
 export const CONSENT_KEYS = {
   guard: ['allow', 'deny'],
+  /**
+   * The guard's question for a read under `guarded` after content from outside: besides a yes
+   * for this one read, a yes for further reads of this host in this chat (`ReadHostYes`).
+   */
+  'guard-read': ['allow', 'allow-host', 'deny'],
   deep: ['deep', 'balanced', 'cancel'],
   /** A mail to send or a reply. */
   send: ['send', 'cancel'],
@@ -46,7 +51,7 @@ export const CONSENT_KEYS = {
 
 export type ConsentKey = (typeof CONSENT_KEYS)[ConsentKind][number];
 
-const CONSENT_KINDS: readonly ConsentKind[] = ['guard', 'deep', 'send', 'google', 'merge', 'apply', 'retire', 'plan', 'formula', 'formula-text'];
+const CONSENT_KINDS: readonly ConsentKind[] = ['guard', 'guard-read', 'deep', 'send', 'google', 'merge', 'apply', 'retire', 'plan', 'formula', 'formula-text'];
 
 /** The code the reply route answers with when a consent got an answer that is none of its keys. */
 export const CONSENT_UNRECOGNISED = 'unrecognised_answer';

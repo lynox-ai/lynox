@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { pinnedModelOfConfig } from '../../core/profile-pair.js';
-import type { RunState, AgentOutput, Manifest } from '../../types/orchestration.js';
+import type { RunState, AgentOutput, Manifest, RunHooks } from '../../types/orchestration.js';
 import type { ToolEntry, LynoxUserConfig, InlinePipelineStep, PlannedPipeline } from '../../types/index.js';
 import { withinSurface } from '../resolve-tools.js';
 
@@ -51,6 +51,7 @@ import {
   storePipeline,
   getPipeline,
   runSavedWorkflow,
+  seedFromAuthor,
   collectWriteNotes,
   forgetPipeline,
   getPipelineStore,
@@ -62,10 +63,12 @@ import {
   WORKFLOW_RUN_UNRECORDED_RESULT,
 } from './pipeline.js';
 import { targetPairs } from '../../core/audit-trail-view.js';
+import { UNRECORDED_GRANT_NOTE, UNRECORDED_ORIGIN_WITHHELD } from '../../core/write-notes.js';
 import { ConversationGrants, UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import { CreatedDocuments } from '../../core/created-documents.js';
 import { AllowedTargets } from '../../core/allowed-targets.js';
 import type { RunTaint } from '../../orchestrator/runtime-adapter.js';
+import type { OriginRefusal } from '../../core/origin-notices.js';
 import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { RunHistory } from '../../core/run-history.js';
@@ -758,7 +761,7 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
     });
     // The owner's stamp holds over these steps (`workflow-stamp.ts`): the run history says so.
     const stamp = { value: 'holds' as string };
-    agent.toolContext.runHistory = { workflowTakenIn: () => 'none', workflowStampState: () => stamp.value, workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+    agent.toolContext.runHistory = { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowStampState: () => stamp.value, workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     const result = await runWorkflowTool.handler({ workflow_id: pipelineId }, agent);
     expect(result).not.toContain('first-run confirmation');
@@ -782,7 +785,7 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
       mode: 'autonomous', confirmedAt: '2026-01-01T00:00:00.000Z',
     } as never);
     const digest = { value: 'digest-1' };
-    agent.toolContext.runHistory = { workflowTakenIn: () => 'none', workflowStampState: () => 'holds', workflowStampDigest: () => digest.value } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+    agent.toolContext.runHistory = { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowStampState: () => 'holds', workflowStampDigest: () => digest.value } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
     const changed = await runWorkflowTool.handler({ workflow_id: pipelineId, modifications: [{ step_id: 's1', action: 'remove' }] }, agent);
     expect(changed).toMatch(/only as its owner stamped it/);
     expect(mockRunManifest).not.toHaveBeenCalled();
@@ -805,7 +808,7 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
       createdAt: new Date().toISOString(), executed: false, executionMode: 'tracked', template: true,
       mode: 'autonomous', confirmedAt: '2026-01-01T00:00:00.000Z', on_failure: 'stop',
     } as never);
-    agent.toolContext.runHistory = { workflowTakenIn: () => 'none', workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+    agent.toolContext.runHistory = { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
     const changed = await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'continue' }, agent);
     expect(changed).toMatch(/only as its owner stamped it, so what it does after a failed step cannot be changed/);
     expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'notify' }, agent)).toMatch(/what it does after a failed step cannot be changed/);
@@ -1047,7 +1050,7 @@ describe('run_workflow — stored workflow (workflow_id)', () => {
       const agent = makePipelineAgent();
       (agent as Record<string, unknown>)['autonomy'] = 'autonomous';
       (agent as Record<string, unknown>)['promptUser'] = vi.fn();
-      agent.toolContext.runHistory = { workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+      agent.toolContext.runHistory = { workflowIsErased: () => false, workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
       storePipeline(id, {
         id, name: 'asks', goal: 'key',
         steps: [{ id: 'k', task }],
@@ -1574,7 +1577,7 @@ describe('getPipeline — legacy mode backfill', () => {
       // No `mode`, no `template` — full legacy row.
     };
     const fakeRunHistory = {
-      workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
     };
     const planned = getPipeline(pipelineId, fakeRunHistory as never);
     expect(planned?.mode).toBe('autonomous');
@@ -1595,7 +1598,7 @@ describe('getPipeline — legacy mode backfill', () => {
       executed: false,
     };
     const fakeRunHistory = {
-      workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
     };
     const planned = getPipeline(pipelineId, fakeRunHistory as never);
     expect(planned?.mode).toBe('interactive');
@@ -1622,7 +1625,7 @@ describe('getPipeline — legacy mode backfill', () => {
       executed: false,
     };
     const fakeRunHistory = {
-      workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
     };
     getPipeline(pipelineId, fakeRunHistory as never);
     getPipeline(pipelineId, fakeRunHistory as never);
@@ -1636,7 +1639,7 @@ describe('getPipeline — legacy mode backfill', () => {
     // store past MAX_PLANS — pre-fix the fallback did a raw `pipelineStore.set`,
     // bypassing the cap and leaking one entry per distinct id read.
     const fakeRunHistory = {
-      workflowTakenIn: () => 'none', getPlannedPipeline: (id: string) => ({
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: (id: string) => ({
         id,
         manifest_json: JSON.stringify({
           id, name: 'p', goal: 'g', steps: [{ id: 'a', task: 'compute' }],
@@ -1674,7 +1677,7 @@ describe('runSavedWorkflow', () => {
   // Minimal RunHistory stub — the run row is written by runManifest (2a) and
   // the tool-layer persistStepResults fire-and-forgets the step rows.
   const fakeRunHistory = {
-    workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+    workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined,
     insertPipelineRun: vi.fn(),
     insertPipelineStepResult: vi.fn(),
   };
@@ -2274,6 +2277,59 @@ describe('runSavedWorkflow', () => {
 });
 
 // --- Per-step summary plumb (A2/U1/R1) ---
+describe('the progress events of a run', () => {
+  it('carry one id per run, so two runs with the same name and steps stay apart', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const agent = makePipelineAgent();
+    agent.toolContext.streamHandler = (e) => { events.push(e as unknown as Record<string, unknown>); };
+    mockRunManifest.mockReset(); // an answer an earlier test queued would run in place of this one
+    mockRunManifest.mockImplementation(async (_m: unknown, _c: unknown, options: { hooks: RunHooks }) => {
+      const { hooks } = options;
+      hooks.onRunStart?.();
+      hooks.onStepStart?.('s1', 'agent');
+      hooks.onStepComplete?.(makeRunState().outputs.get('step-1')!);
+      hooks.onStepSkipped?.('s1', 'why');
+      hooks.onStepRetrySkipped?.('s1');
+      hooks.onError?.('s1', new Error('x'));
+      return makeRunState();
+    });
+    const input = { name: 'same', steps: [makeStep('s1', 'do it')] };
+    await Promise.all([runWorkflowTool.handler(input, agent), runWorkflowTool.handler(input, agent)]);
+    const starts = events.filter((e) => e['type'] === 'pipeline_start').map((e) => e['pipelineId']);
+    expect(starts).toHaveLength(2);
+    expect(new Set(starts).size).toBe(2);
+    for (const id of starts) {
+      expect(events.filter((e) => e['type'] === 'pipeline_progress' && e['pipelineId'] === id).map((e) => e['status']))
+        .toEqual(['started', 'completed', 'skipped', 'completed', 'failed']);
+    }
+    expect(events.filter((e) => e['type'] === 'pipeline_progress' && e['pipelineId'] === undefined).map((e) => e['stepId']))
+      .toEqual(['cost-estimate', 'cost-estimate']);
+    mockRunManifest.mockReset();
+  });
+
+  it('say how long a step ran that failed', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const agent = makePipelineAgent();
+    agent.toolContext.streamHandler = (e) => { events.push(e as unknown as Record<string, unknown>); };
+    mockRunManifest.mockReset();
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      mockRunManifest.mockImplementation(async (_m: unknown, _c: unknown, { hooks }: { hooks: RunHooks }) => {
+        hooks.onRunStart?.();
+        hooks.onStepStart?.('s1', 'agent');
+        vi.advanceTimersByTime(4000);
+        hooks.onError?.('s1', new Error('x'));
+        return makeRunState();
+      });
+      await runWorkflowTool.handler({ name: 'fails', steps: [makeStep('s1', 'do it')] }, agent);
+    } finally {
+      vi.useRealTimers();
+      mockRunManifest.mockReset();
+    }
+    expect(events.filter((e) => e['status'] === 'failed').map((e) => [e['stepId'], e['durationMs']])).toEqual([['s1', 4000]]);
+  });
+});
+
 describe('_summarizeStepOutput', () => {
   it('takes the first non-empty line and collapses whitespace', () => {
     expect(_summarizeStepOutput('  Fetched 12 records\n\nmore detail'))
@@ -2302,7 +2358,7 @@ describe('_summarizeStepOutput', () => {
 describe('template-integrity guard (T2-W1)', () => {
   const markExecutedSpy = vi.fn();
   const fakeRunHistory = {
-    workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+    workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined,
     insertPipelineRun: vi.fn(),
     insertPipelineStepResult: vi.fn(),
     markPipelineExecuted: markExecutedSpy,
@@ -2599,7 +2655,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
 
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
 
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     expect(opts['autonomy']).toBe('autonomous'); // C1: the headless posture is now explicit
@@ -2625,7 +2681,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       limits: { maxParallelSteps: 3 },
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     const limits = opts['limits'] as { maxParallelSteps?: number; maxIterations?: number; maxWallClockMs?: number } | undefined;
     expect(limits?.maxParallelSteps).toBe(3); // pipeline.test.ts:<this line> — kills the symmetry regression
@@ -2652,7 +2708,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       limits: { maxParallelSteps: null as unknown as number },
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     const limits = opts['limits'] as { maxParallelSteps?: number } | undefined;
     expect(limits?.maxParallelSteps).toBe(5); // NOT 1 (serial), NOT null
@@ -2670,7 +2726,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       parameters: [],
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     const limits = opts['limits'] as { maxParallelSteps?: number } | undefined;
     expect(limits?.maxParallelSteps).toBeUndefined();
@@ -2806,11 +2862,12 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       parameters: [],
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     // Its own record of the files its create calls make, and its own set of link targets,
     // both empty: nothing from outside is in them.
-    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', onOriginRefused: expect.any(Function), createdDocuments: expect.any(CreatedDocuments), allowedTargets: expect.any(AllowedTargets) });
+    // Nobody can answer in it, so a page it is refused fails the step.
+    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', failOnRefusedRead: true, onOriginRefused: expect.any(Function), createdDocuments: expect.any(CreatedDocuments), allowedTargets: expect.any(AllowedTargets) });
     const targets = (opts['runTaint'] as { allowedTargets: AllowedTargets }).allowedTargets;
     expect(targets.entries()).toEqual([]);
     expect(targets.runId).toBe(opts['runId']);
@@ -2825,7 +2882,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       parameters: [],
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, seed: 'external-tool' });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, seed: 'external-tool' });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     expect(opts['runTaint']).toMatchObject({ seeded: 'external-tool', earned: 'none', onOriginRefused: expect.any(Function) });
     // A seeded schedule writes under unknown: its creating session's grants are not stored.
@@ -2999,7 +3056,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       // A stored workflow a mandate runs writes its run row first (660b): without a log it would not run.
       (agent.toolContext as Record<string, unknown>)['auditLog'] = { record: vi.fn() };
       // The owner's workflow, which a mandate runs as itself (1100): one whose authorship cannot be read it may not run.
-      (agent.toolContext as Record<string, unknown>)['runHistory'] = { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getAvgStepCostByModelTier: () => undefined, getWorkflowAuthorship: () => OWNER_AUTHORSHIP };
+      (agent.toolContext as Record<string, unknown>)['runHistory'] = { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getAvgStepCostByModelTier: () => undefined, getWorkflowAuthorship: () => OWNER_AUTHORSHIP };
       return agent;
     }
 
@@ -3127,7 +3184,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
 describe('every start of a saved workflow carries what the chat that wrote it had read', () => {
   const dirs: string[] = [];
   const opened: Array<{ history: RunHistory; engine: EngineDb }> = [];
-  const historyWith = (id: string, takenIn: 'none' | 'marker'): RunHistory => {
+  const historyWith = (id: string, takenIn: 'none' | 'marker' | undefined, task = 'Write the report', author: RequestPrincipal = OWNER_PRINCIPAL): RunHistory => {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-wf-author-'));
     dirs.push(dir);
     const history = new RunHistory(join(dir, 'h.db'));
@@ -3135,9 +3192,9 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
     history.setVerbGraph(engine);
     opened.push({ history, engine });
     history.insertPlannedPipeline({
-      id, name: 'Weekly report', goal: 'g', steps: [{ id: 's1', task: 'Write the report' }],
+      id, name: 'Weekly report', goal: 'g', steps: [{ id: 's1', task }],
       reasoning: 'r', estimatedCost: 0, createdAt: new Date().toISOString(), template: true,
-    }, OWNER_PRINCIPAL, undefined, undefined, takenIn);
+    }, author, undefined, undefined, takenIn);
     return history;
   };
   const agentWith = (history: RunHistory, set: ConversationGrants): IAgent => {
@@ -3186,6 +3243,158 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
     const retryOpts = mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint };
     expect(retryOpts.runTaint.seeded).toBe('marker');
     expect(other.members()).toContain(UNKNOWN_GRANT);
+  });
+
+  it.each([
+    ['nothing records where it came from, a page the run is refused tells the calling chat so', undefined, 'conversation', 'originUnrecorded'],
+    ['a save marked it as after outside content, a page the run is refused carries no reason of its own', 'marker', 'marker', undefined],
+  ] as const)('started by run_workflow from a clean chat where %s', async (_label, takenIn, seeded, reason) => {
+    const history = historyWith('wf-author-origin', takenIn, 'Read https://news.example.org/today');
+    const told: OriginRefusal[] = [];
+    const agent = agentWith(history, ConversationGrants.detached());
+    (agent as unknown as { onOriginRefused: (r: OriginRefusal) => void }).onOriginRefused = (r) => { told.push(r); };
+    mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint }) => {
+      opts.runTaint.onOriginRefused?.({ targets: { values: ['news.example.org'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, plainHostRead: true });
+      return makeRunState();
+    });
+    await runWorkflowTool.handler({ workflow_id: 'wf-author-origin' }, agent);
+    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.seeded).toBe(seeded);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.reason).toBe(reason);
+  });
+
+  describe('the reason a run whose workflow has no recorded origin gives a refused page', () => {
+    const HOSTS: ReadonlySet<string> = new Set(['news.example.org']);
+    const page = (extra: Partial<OriginRefusal> = {}): OriginRefusal => ({ targets: { values: ['news.example.org'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, plainHostRead: true, ...extra });
+    const seeded = (): { taint: RunTaint; told: OriginRefusal[] } => {
+      const told: OriginRefusal[] = [];
+      const taint: RunTaint = { seeded: 'none', earned: 'none', onOriginRefused: (r) => { told.push(r); } };
+      seedFromAuthor(taint, 'conversation', HOSTS);
+      return { taint, told };
+    };
+
+    it('is given to a plain read of a host the steps name while the run has read nothing itself', () => {
+      const { taint, told } = seeded();
+      taint.onOriginRefused!(page());
+      expect(told.map((r) => r.reason)).toEqual(['originUnrecorded']);
+    });
+
+    it('is not given once the run has read outside content of its own, though it had not when it started', () => {
+      const { taint, told } = seeded();
+      taint.earned = 'external-tool';
+      taint.onOriginRefused!(page());
+      expect(told.map((r) => r.reason)).toEqual([undefined]);
+    });
+
+    it.each(['data', 'headerData'] as const)('leaves a refusal for %s its own reason', (reason) => {
+      const { taint, told } = seeded();
+      taint.onOriginRefused!(page({ reason }));
+      expect(told.map((r) => r.reason)).toEqual([reason]);
+    });
+
+    it('leaves a refusal nobody can be asked about untagged', () => {
+      const { taint, told } = seeded();
+      taint.onOriginRefused!(page({ asksNoOne: true }));
+      expect(told.map((r) => r.reason)).toEqual([undefined]);
+    });
+
+    it('leaves a read the stamp would not let through, or a host the steps do not name, untagged', () => {
+      const { taint, told } = seeded();
+      const { plainHostRead: _plain, ...notPlain } = page();
+      taint.onOriginRefused!(notPlain);
+      taint.onOriginRefused!(page({ targets: { values: ['news.example.org', 'other.example.org'], unreadable: false } }));
+      expect(told.map((r) => r.reason)).toEqual([undefined, undefined]);
+    });
+
+    it('is given to a refused send to a target, without the stamp form, and not once the run has read itself', () => {
+      const { taint, told } = seeded();
+      const send: OriginRefusal = { targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' }, grantWithheldUnrecorded: true };
+      taint.onOriginRefused!(send);
+      taint.earned = 'marker';
+      taint.onOriginRefused!(send);
+      expect(told.map((r) => r.reason)).toEqual(['originUnrecorded', undefined]);
+    });
+
+    it('leaves a send the agent did not refuse for the withheld grant untagged, as one with no grant or an unread source', () => {
+      const { taint, told } = seeded();
+      taint.onOriginRefused!({ targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' } });
+      taint.onOriginRefused!({ targets: { values: ['api.example.com'], unreadable: false }, noun: 'host', origin: { kind: 'unknown' } });
+      expect(told.map((r) => r.reason)).toEqual([undefined, undefined]);
+    });
+
+    it('is not given without the host list, as for a run not for the owner', () => {
+      const told: OriginRefusal[] = [];
+      const taint: RunTaint = { seeded: 'none', earned: 'none', onOriginRefused: (r) => { told.push(r); } };
+      seedFromAuthor(taint, 'conversation');
+      taint.onOriginRefused!(page());
+      expect(told.map((r) => r.reason)).toEqual([undefined]);
+    });
+  });
+
+  describe('the owner\'s way to the grant, for a workflow without a recorded origin', () => {
+    const contract = {
+      version: 1, grantedTools: ['http_request'], httpMethods: ['POST' as const],
+      hostPatterns: ['api.example.test'], pathPatterns: ['/*'], paramConstraints: {},
+    };
+    // The write line as text in collected output, without the refusal's record.
+    const LINE = `Not granted for an unattended run: POST https://api.example.test/v1.${UNRECORDED_ORIGIN_WITHHELD}`;
+    const start = async (recorded: boolean) => {
+      const history = historyWith('wf-grant-way', undefined);
+      mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint; observeToolCall?: (c: { toolName: string; outputJson: string }) => void }) => {
+        opts.observeToolCall?.({ toolName: 'http_request', outputJson: `Permission denied (non-interactive): http_request\n${LINE}` });
+        if (recorded) opts.runTaint.unrecordedWithheld = true;
+        return makeRunState();
+      });
+      return runSavedWorkflow('wf-grant-way', history, mockConfig, undefined, {
+        principal: OWNER_PRINCIPAL, tools: mockTools, decideGrant: () => ({ contract, note: null, boundParams: {} }), startedVia: 'schedule:t1',
+      });
+    };
+
+    it('is never given for the write line\'s text in what the run collected, without the refusal\'s own record', async () => {
+      const result = await start(false);
+      expect(result.grantWithheldUnrecorded).toBeUndefined();
+      expect(result.grantNote).toBeUndefined();
+    });
+
+    it('is given when a step\'s refusal recorded it on the run', async () => {
+      const result = await start(true);
+      expect(result.grantWithheldUnrecorded).toBe(true);
+      expect(result.grantNote).toBe(UNRECORDED_GRANT_NOTE);
+    });
+  });
+
+  describe('a run for a person the owner let in, of a workflow without a recorded origin', () => {
+    const EVA: RequestPrincipal = { kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-eva' };
+    // The two refusals a step's guard reports without asking anyone, for the run's owner: neither
+    // carries `asksNoOne`, so only the run's own check keeps the owner's way out of them.
+    const REFUSALS: OriginRefusal[] = [
+      { targets: { values: ['news.example.org'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, plainHostRead: true },
+      { targets: { values: ['news.example.org'], unreadable: false }, noun: 'host', origin: { kind: 'readContent' }, grantWithheldUnrecorded: true },
+    ];
+    const reports = async (_m: unknown, _c: unknown, opts: { runTaint: RunTaint }) => {
+      for (const r of REFUSALS) opts.runTaint.onOriginRefused?.(r);
+      return makeRunState();
+    };
+
+    it('started on its own, gives no refusal the unrecorded reason', async () => {
+      const history = historyWith('wf-eva-headless', undefined, 'Read https://news.example.org/today');
+      mockRunManifest.mockImplementationOnce(reports);
+      const result = await runSavedWorkflow('wf-eva-headless', history, mockConfig, undefined, { principal: EVA, tools: mockTools, startedVia: 'schedule:t1' });
+      expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.unrecordedOrigin).toBeUndefined();
+      expect((result.originRefusals ?? []).map((r) => r.reason)).toEqual([undefined, undefined]);
+    });
+
+    it('started by run_workflow, gives no refusal the unrecorded reason', async () => {
+      const history = historyWith('wf-eva-chat', undefined, 'Read https://news.example.org/today', EVA);
+      const told: OriginRefusal[] = [];
+      const agent = agentWith(history, ConversationGrants.detached());
+      (agent as unknown as { onOriginRefused: (r: OriginRefusal) => void }).onOriginRefused = (r) => { told.push(r); };
+      mockRunManifest.mockImplementationOnce(reports);
+      (agent.toolContext as Record<string, unknown>)['auditLog'] = { record: vi.fn() };
+      await runWorkflowTool.handler({ workflow_id: 'wf-eva-chat' }, agent);
+      expect(mockRunManifest).toHaveBeenCalled();
+      expect(told.map((r) => r.reason)).toEqual([undefined, undefined]);
+    });
   });
 
   it('written in a chat that read nothing, every start stays as clean as before', async () => {
@@ -3300,7 +3509,7 @@ describe('A1: §4.5 drift fixes', () => {
       parameters: [], on_failure: 'continue',
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const manifest = mockRunManifest.mock.calls[0]![0] as { on_failure: string };
     expect(manifest.on_failure).toBe('continue');
   });
@@ -3385,7 +3594,7 @@ describe('the run row of a stored workflow run from a chat', () => {
     // The owner's stamp, as the run history reads it (`workflow-stamp.ts`): here it holds exactly
     // when the definition carries one, so `confirmedAt` alone decides, as before the digest.
     ctx['runHistory'] = {
-      workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: marked, getWorkflowAuthorship: () => OWNER_AUTHORSHIP,
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: marked, getWorkflowAuthorship: () => OWNER_AUTHORSHIP,
       workflowStampState: (p: { confirmedAt?: string }) => (p.confirmedAt ? 'holds' : 'unconfirmed'), workflowStampDigest: () => 'digest-1',
     };
     ctx['auditLog'] = opts.log === 'none' ? null : { record: (e: Rec) => { if (opts.log === 'throws') throw new Error('disk full'); recs.push(e); } };
@@ -3704,7 +3913,7 @@ describe('a stored workflow run from a chat follows its author (1100)', () => {
   function agentAs(principal: unknown, authorship: () => WorkflowAuthorship | undefined): IAgent {
     const agent = makePipelineAgent();
     const ctx = agent.toolContext as Record<string, unknown>;
-    ctx['runHistory'] = { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
+    ctx['runHistory'] = { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
     ctx['auditLog'] = { record: vi.fn() };
     (agent as unknown as Record<string, unknown>)['principal'] = principal;
     return agent;
@@ -3779,6 +3988,117 @@ describe('a stored workflow run from a chat follows its author (1100)', () => {
   });
 });
 
+// A saved workflow run from a chat or an agent's run reads, without asking, the hosts the owner was
+// shown when stamping its steps: its own list only, never the caller's, and only for a run for the
+// owner. A mandate's run gets none: a stamped host counts as known before the check that refuses a
+// mandate's read.
+describe('a stored workflow run from a chat reads its own stamped hosts', () => {
+  const A = { kind: 'mandate' as const, email: 'a@example.invalid', mandateId: 'grant-a' };
+  const WF = '7f3e2d1c-0b9a-4c8d-9e7f-6a5b4c3d2e1f';
+  const HOSTS: ReadonlySet<string> = new Set(['shop.example.com']);
+
+  function seed(): void {
+    storePipeline(WF, {
+      id: WF, name: 'wf', goal: 'g', steps: [{ id: 'one', task: 'Read https://shop.example.com/prices' }], reasoning: 'r', estimatedCost: 0.01,
+      createdAt: new Date().toISOString(), executed: false, executionMode: 'orchestrated', template: true, mode: 'autonomous',
+      confirmedAt: '2026-01-01T00:00:00.000Z',
+    } as never);
+  }
+  function agentAs(principal: unknown, authorship: WorkflowAuthorship, stamped: ReturnType<typeof vi.fn>, autonomous = false): IAgent {
+    const agent = makePipelineAgent();
+    const ctx = agent.toolContext as Record<string, unknown>;
+    ctx['runHistory'] = {
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: stamped,
+      workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1',
+      getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
+      markPipelineExecuted: vi.fn(), getWorkflowAuthorship: () => authorship,
+    };
+    ctx['auditLog'] = { record: vi.fn() };
+    (agent as unknown as Record<string, unknown>)['principal'] = principal;
+    if (autonomous) (agent as unknown as Record<string, unknown>)['autonomy'] = 'autonomous';
+    return agent;
+  }
+  const madeByA: WorkflowAuthorship = { ...OWNER_AUTHORSHIP, createdBy: `mandate:${A.email}`, createdMandateId: A.mandateId };
+  const hostsOfRun = (call = 0): unknown => (mockRunManifest.mock.calls[call]![2] as { runTaint: RunTaint }).runTaint.confirmedReadHosts;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRunManifest.mockReset();
+    mockRetryManifest.mockReset();
+    _resetPipelineStore();
+    mockValidateManifest.mockImplementation((m: unknown) => m);
+    mockRunManifest.mockResolvedValue(makeRunState());
+    mockRetryManifest.mockResolvedValue(makeRunState());
+    seed();
+  });
+
+  it('the owner\'s run nobody watches gets the list the stamp holds, read off the copy it runs', async () => {
+    const stamped = vi.fn(() => HOSTS);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped, true))).not.toMatch(/^Error/);
+    expect(hostsOfRun()).toBe(HOSTS);
+    expect(stamped).toHaveBeenCalledWith(expect.objectContaining({ id: WF }));
+  });
+
+  it('a run in a chat the owner watches gets none: the preview says the list holds on a schedule', async () => {
+    const stamped = vi.fn(() => HOSTS);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped))).not.toMatch(/^Error/);
+    expect(hostsOfRun()).toBeUndefined();
+    expect(stamped).not.toHaveBeenCalled();
+  });
+
+  it('a run for a mandate gets none, and the list is not even read', async () => {
+    const stamped = vi.fn(() => HOSTS);
+    // The owner's chat runs a mandate's workflow: it runs as that mandate.
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, madeByA, stamped, true))).not.toMatch(/^Error/);
+    // A mandate's own chat runs it.
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(A, madeByA, stamped, true))).not.toMatch(/^Error/);
+    expect([hostsOfRun(0), hostsOfRun(1)]).toEqual([undefined, undefined]);
+    expect(stamped).not.toHaveBeenCalled();
+  });
+
+  it('a run that changes a step gets none: the list was stamped beside other words', async () => {
+    const stamped = vi.fn(() => HOSTS);
+    // Unattended, a change is refused before anything runs; in a chat it runs without the list.
+    const change = { workflow_id: WF, modifications: [{ step_id: 'one', action: 'update_task', value: 'Read https://elsewhere.example/' }] };
+    expect(await runWorkflowTool.handler(change, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped, true))).toMatch(/^Error/);
+    expect(await runWorkflowTool.handler(change, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped))).not.toMatch(/^Error/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
+    expect(hostsOfRun()).toBeUndefined();
+    expect(stamped).not.toHaveBeenCalled();
+  });
+
+  it('the caller\'s own stamped hosts do not go into the run', async () => {
+    const agent = agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, vi.fn(() => undefined), true);
+    (agent as unknown as Record<string, unknown>)['confirmedReadHosts'] = new Set(['schedule.example']);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agent)).not.toMatch(/^Error/);
+    expect(hostsOfRun()).toBeUndefined();
+  });
+
+  it('a retry gets the list only when it re-runs exactly the stamped steps, for the owner', async () => {
+    const stamped = vi.fn(() => HOSTS);
+    const agent = agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped, true);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agent)).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agent)).not.toMatch(/^Error/);
+    const retryTaint = (mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint }).runTaint;
+    expect(retryTaint.confirmedReadHosts).toBe(HOSTS);
+    // An attended run records no digest of what it ran: its retry gets none.
+    _resetPipelineStore();
+    seed();
+    const attended = agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, attended)).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, attended)).not.toMatch(/^Error/);
+    expect((mockRetryManifest.mock.calls[1]![3] as { runTaint: RunTaint }).runTaint.confirmedReadHosts).toBeUndefined();
+  });
+
+  it('a retry from a chat the owner watches gets none, though an unattended run recorded the stamped steps', async () => {
+    const stamped = vi.fn(() => HOSTS);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped, true))).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped))).not.toMatch(/^Error/);
+    expect(mockRetryManifest).toHaveBeenCalledTimes(1);
+    expect((mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint }).runTaint.confirmedReadHosts).toBeUndefined();
+  });
+});
+
 // 1100, review r1 and ux U-122: the retry, the log of a run the owner started, and the ways out
 // the refusal names, on a real workflow store.
 describe('a stored workflow run from a chat follows its author: retry, log, ways out (1100)', () => {
@@ -3799,7 +4119,7 @@ describe('a stored workflow run from a chat follows its author: retry, log, ways
     const agent = makePipelineAgent();
     const recs: Rec[] = [];
     const ctx = agent.toolContext as Record<string, unknown>;
-    ctx['runHistory'] = { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
+    ctx['runHistory'] = { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
     ctx['auditLog'] = { record: (e: Rec) => { recs.push(e); } };
     (agent as unknown as Record<string, unknown>)['principal'] = principal;
     return { agent, recs };

@@ -28,6 +28,7 @@
 	import { addToast } from '../stores/toast.svelte.js';
 	import { buildLLMConfigUpdate } from '../utils/llm-config-update.js';
 	import { clearTierConfigCache } from '../utils/tier-config.js';
+	import { bumpConfigEpoch } from '../stores/config-epoch.svelte.js';
 	import { buildMainModelOptions, selectMainModelKey, mainModelOptionKey, findMainModelOptionByKey, isExpensiveModel, formatContextWindow, type MainChatOption, type MainModelOption } from '../utils/llm-main-model.js';
 	import { isAllowlistedEndpoint, disclosureHostname } from '../utils/endpoint-disclosure.js';
 	import { isProviderTileLocked } from '../utils/llm-tile-lock.js';
@@ -129,7 +130,7 @@
 		gcp_project_id?: string;
 		gcp_region?: string;
 		default_tier?: string;
-		// Served-Sonnet variant the Anthropic `balanced` band resolves to (4.6 ↔ 5).
+		// Served-Sonnet variant the Anthropic `balanced` band resolves to (4.6 / 5 / 5.5).
 		// GET /api/config always sends a resolved value (defaults to Sonnet 4.6).
 		balanced_model?: string;
 		// CP-emitted tier ceiling (env → seed as a lock). Options above it render
@@ -952,6 +953,8 @@
 			// model labels immediately (else they'd show the pre-save model, e.g. the
 			// "Mistral Large 3" stale-label after switching balanced to Ministral 14B).
 			clearTierConfigCache();
+			// A read-only chat's lines depend on the chat model (`bulk_runs.plan_locked`).
+			bumpConfigEpoch();
 			// Mirror the server-recorded acceptance locally so the modal doesn't
 			// re-fire for this host before the next config reload.
 			if (needsConfirm && typeof url === 'string') {

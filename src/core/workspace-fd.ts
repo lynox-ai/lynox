@@ -438,6 +438,16 @@ function mountKey(fd: number): string {
   return id !== null ? `m${id}` : `d${fstatSync(fd).dev}`;
 }
 
+/** Whether the directory at `rel` is on the anchor's own mount (not a mount point of its own). */
+export function onAnchorMount(anchor: WorkspaceAnchor, rel: string): boolean {
+  const dir = walkDir(anchor, splitRel(rel));
+  try {
+    return mountKey(dir.fd) === mountKey(anchor.fd);
+  } finally {
+    closeDir(dir, anchor);
+  }
+}
+
 // ── Single-entry operations ─────────────────────────────────────────────────
 
 /** lstat of one entry; a symlink is reported as `symlink`, never followed. Null if absent. */

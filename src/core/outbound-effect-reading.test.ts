@@ -10,6 +10,7 @@ import { isOutboundEffectFieldWrite } from './outbound-write.js';
 import { setPinnedTransportForTests } from './network-guard.js';
 import { createToolContext } from './tool-context.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 /**
  * One reading of a write request for every caller of the field-effect table. The http tool asks
@@ -40,7 +41,7 @@ describe('the http tool and a bulk run judge a write request alike', () => {
     let sent = 0;
     restore = setPinnedTransportForTests(async () => { sent++; return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }); });
     const client = externalClient({
-      contract: mintBulkContract(HOST, [key], method),
+      contract: approvedRunContract(mintBulkContract(HOST, [key], method)),
       hostPolicy: createToolContext({}),
       ackHosts: undefined,
       attach: async (_u, headers) => { headers['authorization'] = 'Bearer not-a-real-token-only-a-fixture'; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -89,11 +90,40 @@ describe('the http tool and a bulk run judge a write request alike', () => {
     ['a refund by its id', `${ORDER}/refunds/12`, { amount: '10.00' }, 'POST', 'effect_field'],
     ['an order email action', `${ORDER}/actions/send_email`, { email: 'a@example.test' }, 'POST', 'effect_field'],
     ['a note marked for the customer', `${ORDER}/notes`, { note: 'x', customer_note: true }, 'POST', 'effect_field'],
+    ['a refund on the v4 route', `${SHOP}/wp-json/wc/v4/refunds`, { order_id: 5, total: '10.00', api_refund: true }, 'POST', 'effect_field'],
+    ['a fulfillment that notifies the customer', `${SHOP}/wp-json/wc/v4/fulfillments`, { entity_id: 5, is_fulfilled: true, notify_customer: true }, 'POST', 'effect_field'],
+    ['a note marked for the customer on the v4 route', `${SHOP}/wp-json/wc/v4/order-notes`, { order_id: 5, note: 'x', is_customer_note: true }, 'POST', 'effect_field'],
+    ['an order marked paid on the v4 route', `${SHOP}/wp-json/wc/v4/orders/5`, { payment_complete: true }, 'PUT', 'effect_field'],
     ['a WordPress user email', `${SHOP}/wp-json/wp/v2/users/7`, { email: 'a@example.test' }, 'POST', 'effect_field'],
+    ['the sender of every shop email', `${SHOP}/wp-json/wp/v2/templates/twentytwentyfive//wooemailtemplate`, { woocommerce_data: { sender_settings: { from_name: 'Shop', from_address: 'a@example.test' } } }, 'POST', 'field_not_scalar'],
+    ['the content of an email template', `${SHOP}/wp-json/wp/v2/templates/twentytwentyfive//email-general`, { content: '<p>x</p>' }, 'PUT', 'effect_field'],
+    ['the content of an email template of a theme in a subfolder', `${SHOP}/wp-json/wp/v2/templates/sub/twentytwentyfive//wooemailtemplate`, { content: '<p>x</p>' }, 'PUT', 'effect_field'],
+    ['the content of a page template', `${SHOP}/wp-json/wp/v2/templates/twentytwentyfive//page`, { content: '<p>x</p>' }, 'PUT', 'effect_field'],
+    ['the shop put into coming-soon mode', `${SHOP}/wp-json/wc-admin/launch-your-store/initialize-coming-soon`, { source: 'x' }, 'POST', 'effect_field'],
+    ['a blueprint step that sets site options', `${SHOP}/wp-json/wc-admin/blueprint/import-step`, { step_definition: 'x' }, 'POST', 'effect_field'],
+    ['a new template with an email template\'s slug', `${SHOP}/wp-json/wp/v2/templates`, { slug: 'wooemailtemplate', content: '<p>x</p>' }, 'POST', 'effect_field'],
+    ['a write to the XML-RPC endpoint', `${SHOP}/xmlrpc.php`, { x: 1 }, 'POST', 'effect_field'],
+    ['an order status set by an ability', `${SHOP}/wp-json/wp-abilities/v1/abilities/woocommerce/order-update-status/run`, { x: 1 }, 'POST', 'effect_field'],
+    ['a tool called on the MCP adapter\'s default route', `${SHOP}/wp-json/mcp/mcp-adapter-default-server`, { x: 1 }, 'POST', 'effect_field'],
+    ['a password issued for the mobile app', `${SHOP}/wp-json/wc-admin/mobile-app/qr-login-token`, { x: 1 }, 'POST', 'effect_field'],
+    ['the site registered at WordPress.com', `${SHOP}/wp-json/jetpack/v4/connection/register`, { x: 1 }, 'POST', 'effect_field'],
+    ['an order placed through the store checkout', `${SHOP}/wp-json/wc/store/v1/checkout`, { x: 1 }, 'POST', 'effect_field'],
+    ['a tool called on a route a plugin named', `${SHOP}/wp-json/shop-ai/v1/mcp`, { jsonrpc: '2.0', id: 1, method: 'tools/call' }, 'POST', 'effect_field'],
     ['an order mail recipient', `${SHOP}/wp-json/wc/v3/settings/email_new_order/recipient`, { value: 'a@example.test' }, 'PUT', 'effect_field'],
     ['a settings batch of an email group', `${SHOP}/wp-json/wc/v3/settings/email_new_order/batch`, { update: [{ id: 'recipient', value: 'a@example.test' }] }, 'POST', 'field_not_scalar'],
     ['a payment gateway', `${SHOP}/wp-json/wc/v3/payment_gateways/bacs`, { enabled: true }, 'PUT', 'effect_field'],
     ['the stored options under the admin namespace', `${SHOP}/wp-json/wc-admin/options`, { woocommerce_email_from_address: 'a@example.test' }, 'POST', 'effect_field'],
+    ['a plugin installed and activated', `${SHOP}/wp-json/wp/v2/plugins`, { slug: 'hello-dolly', status: 'active' }, 'POST', 'effect_field'],
+    ['a plugin activated', `${SHOP}/wp-json/wp/v2/plugins/akismet/akismet`, { status: 'active' }, 'PUT', 'effect_field'],
+    ['a plugin the admin installs', `${SHOP}/wp-json/wc-admin/plugins/install`, { plugins: 'jetpack' }, 'POST', 'effect_field'],
+    ['an installed plugin activated from the marketing overview', `${SHOP}/wp-json/wc-admin/marketing/overview/activate-plugin`, { plugin: 'akismet' }, 'POST', 'effect_field'],
+    ['a plugin installed and activated during onboarding',`${SHOP}/wp-json/wc-admin/onboarding/plugins/install-and-activate`, { plugins: 'jetpack' }, 'POST', 'effect_field'],
+    ['the store currency', `${SHOP}/wp-json/wc-admin/onboarding/profile/update-store-currency-and-measurement-units`, { country_code: 'US' }, 'POST', 'effect_field'],
+    ['a WooCommerce.com subscription disconnected', `${SHOP}/wp-json/wc/v3/marketplace/subscriptions/disconnect`, { product_key: 'x' }, 'POST', 'effect_field'],
+    ['a product installed by WooCommerce.com\'s installer', `${SHOP}/wp-json/wccom-site/v3/installer`, { 'product-id': 1 }, 'POST', 'effect_field'],
+    ['a preview of a shop email', `${SHOP}/wp-json/woocommerce-email-editor/v1/send_preview_email`, { email: 'a@example.test', postId: 5 }, 'POST', 'effect_field'],
+    ['a shop email\'s recipient', `${SHOP}/wp-json/wp/v2/woo_email/5`, { woocommerce_data: { subject: 'x', recipient: 'a@example.test' } }, 'POST', 'field_not_scalar'],
+    ['a shop email\'s content', `${SHOP}/wp-json/wp/v2/woo_email/5`, { title: 'x', content: 'x' }, 'POST', 'effect_field'],
     ['an order status nested in the legacy API', `${SHOP}/wc-api/v3/orders/5`, { order: STATUS }, 'PUT', 'field_not_scalar'],
   ] as const)('both hold %s', async (_form, url, after, method, plan) => {
     expect(httpHolds(url, after, method)).toBe(true);
@@ -102,6 +132,7 @@ describe('the http tool and a bulk run judge a write request alike', () => {
 
   it.each([
     ['an ordinary order field', ORDER, { customer_note: 'call first' }],
+    ['an ordinary order field on the v4 route', `${SHOP}/wp-json/wc/v4/orders/5`, { customer_note: 'call first' }],
     ['an ordinary product field', `${SHOP}/wp-json/wc/v3/products/5`, { name: 'Mug' }],
     ['a product status, which sends nothing', `${SHOP}/wp-json/wc/v3/products/5`, { status: 'draft' }],
     ['a key that only looks like a field', ORDER, { 'set.paid': true }],
@@ -117,6 +148,9 @@ describe('the http tool and a bulk run judge a write request alike', () => {
   it.each([
     ['an ordinary field to the route that creates an order', `${SHOP}/wp-json/wc/v3/orders`, { customer_note: 'call first' }, null],
     ['an ordinary field to the route that creates a customer', `${SHOP}/wp-json/wc/v3/customers`, { first_name: 'Ada' }, null],
+    // The control for the v4 note: the same route with a note for the shop only is sent.
+    ['a note for the shop only to the v4 notes route', `${SHOP}/wp-json/wc/v4/order-notes`, { order_id: 5, note: 'called the customer' }, null],
+    ['a fulfillment that notifies no one', `${SHOP}/wp-json/wc/v4/fulfillments`, { entity_id: 5, is_fulfilled: true }, null],
   ] as const)('both let %s through by POST, and the bulk run sends it', async (_form, url, after, plan) => {
     expect(httpHolds(url, after, 'POST')).toBe(false);
     expect(await bulkJudges(url, after, 'POST')).toEqual({ plan, send: false });

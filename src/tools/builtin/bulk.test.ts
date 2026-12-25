@@ -3,10 +3,10 @@ import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, statSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { APPROVE_LABEL_NOTE, BULK_APPROVE_LABEL, BULK_RUNS_PLACE, REPLY_FOR_USER_NOTE, WAITS_FOR_APPROVAL_NOTE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal } from './bulk.js';
+import { APPROVE_LABEL_NOTE, BULK_APPROVE_LABEL, BULK_RUNS_PLACE, REPLY_FOR_USER_NOTE, WAITS_FOR_APPROVAL_NOTE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal, undoScopeNote } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { DataStore } from '../../core/data-store.js';
-import { BulkLedger } from '../../core/bulk-ledger.js';
+import { BULK_HALT_REASONS, BulkLedger } from '../../core/bulk-ledger.js';
 import type { PreviewTarget, TargetDiff } from '../../core/bulk-ledger.js';
 import { BULK_MAX_TARGETS, readBulkImage } from '../../core/bulk-plan.js';
 import { setTenantWorkspace, clearTenantWorkspace } from '../../core/workspace.js';
@@ -302,15 +302,15 @@ describe('bulk_plan over data-store rows', () => {
     store.createCollection({
       name: 'products', scope, uniqueKey: ['sku'],
       columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }, { name: 'note', type: 'string' }],
-    });
+    }, { kind: 'owner' });
     const records = Array.from({ length: 210 }, (_, i) => ({ sku: `S${String(i)}`, price: 10, note: `${MARK}-${String(i)}` }));
-    for (let i = 0; i < records.length; i += 100) store.insertRecords({ collection: 'products', records: records.slice(i, i + 100), stamp: TEST_STAMP });
+    for (let i = 0; i < records.length; i += 100) store.insertRecords({ collection: 'products', records: records.slice(i, i + 100), stamp: TEST_STAMP }, { kind: 'owner' });
   }
 
   function allRows(): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     for (let offset = 0; ; offset += 500) {
-      const { rows, total } = store.queryRecords({ collection: 'products', limit: 500, offset, sort: [{ field: 'sku', direction: 'asc' }] });
+      const { rows, total } = store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', limit: 500, offset, sort: [{ field: 'sku', direction: 'asc' }] });
       out.push(...rows);
       if (offset + 500 >= total) return out;
     }
@@ -330,7 +330,7 @@ describe('bulk_plan over data-store rows', () => {
     );
 
     expect(allRows()).toEqual(rowsBefore);
-    expect(store.getCollectionInfo('products')!.recordCount).toBe(210);
+    expect(store.getCollectionInfo('products', { kind: 'owner' })!.recordCount).toBe(210);
     expect(result).toContain('Targets: 210 — update 200, create 5, unchanged 5, invalid 0');
     expect(result).not.toContain(MARK);
 
@@ -344,13 +344,43 @@ describe('bulk_plan over data-store rows', () => {
     expect(n0.undo).toBe('compensatable');
   });
 
+  it('keeps a refused row, its name and the refused value for the owner\'s page, a secret only by its field, and tells the model none of them', async () => {
+    seed();
+    // Put together here, so no scanner of this repository reads a token in the file.
+    const token = ['ghp', 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij'].join('_');
+    // The refused value is a word no run id can hold: a hex-only one such as 'abc' turned up inside
+    // a random run id now and then, and the check that the model is not told it failed.
+    const refused = 'REFUSED_SENTINEL_q7';
+    writeFileSync(join(ws, 'prices.csv'), ['target,price', `S0,${refused}`, `S1,${token}`, 'S2,12'].join('\n'));
+
+    const result = await bulkPlanAnswer(
+      { target_system: 'data_store', target_collection: 'products', source_file: 'prices.csv' }, agent(),
+    );
+
+    expect(result).toContain('invalid 2');
+    for (const shown of [MARK, refused, token]) expect(result).not.toContain(shown);
+    const preview = ledger.getPreview(runIdOf(result));
+    const s0 = preview.find((t) => t.key === 'S0')!;
+    expect(s0).toMatchObject({ change: 'invalid', error: 'bad_value', title: `${MARK}-0`, rejected: { field: 'price', value: refused } });
+    expect(s0.before).toEqual({ absent: false, value: { sku: 'S0', price: 10, note: `${MARK}-0` } });
+    // Refused, so no change: no after-state, no diff, and no field changed (null would read as a
+    // judged target still without its verdict).
+    expect(s0.after).toBeNull();
+    expect(s0.diff).toEqual({ kind: 'none' });
+    expect(s0.changedFields).toBe(0);
+    const s1 = preview.find((t) => t.key === 'S1')!;
+    expect(s1.rejected).toEqual({ field: 'price' });
+    expect(JSON.stringify(s1)).not.toContain(token);
+    expect(preview.find((t) => t.key === 'S2')).toMatchObject({ change: 'update', title: `${MARK}-2` });
+  });
+
   it('reads the source from a staging collection', async () => {
     seed();
     store.createCollection({
       name: 'staged', scope,
       columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }],
-    });
-    store.insertRecords({ collection: 'staged', records: [{ target: 'S1', price: 99 }, { target: 'S2', price: 10 }], stamp: TEST_STAMP });
+    }, { kind: 'owner' });
+    store.insertRecords({ collection: 'staged', records: [{ target: 'S1', price: 99 }, { target: 'S2', price: 10 }], stamp: TEST_STAMP }, { kind: 'owner' });
     const result = await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_collection: 'staged' }, agent(),
     );
@@ -361,11 +391,11 @@ describe('bulk_plan over data-store rows', () => {
   // whose value sets off an effect at the provider is refused from it as from a file.
   it('(016) plans a collection row that sets an order\'s status as invalid, and a product\'s as a target', async () => {
     seed();
-    store.createCollection({ name: 'staged_http', scope, columns: [{ name: 'target', type: 'string' }, { name: 'status', type: 'string' }] });
+    store.createCollection({ name: 'staged_http', scope, columns: [{ name: 'target', type: 'string' }, { name: 'status', type: 'string' }] }, { kind: 'owner' });
     store.insertRecords({ collection: 'staged_http', records: [
       { target: 'https://shop.example.com/wp-json/wc/v3/orders/5', status: 'completed' },
       { target: 'https://shop.example.com/wp-json/wc/v3/products/5', status: 'draft' },
-    ], stamp: TEST_STAMP });
+    ], stamp: TEST_STAMP }, { kind: 'owner' });
     const result = await bulkPlanAnswer(
       { target_system: 'http', target_host: 'shop.example.com', source_collection: 'staged_http' }, agent(),
     );
@@ -373,16 +403,30 @@ describe('bulk_plan over data-store rows', () => {
     expect(result).toContain('effect_field: the after-state sets a field whose value sets off an effect at the provider');
   });
 
+  it('plans a WooCommerce variation\'s description as invalid and says why, and a product\'s as a target', async () => {
+    seed();
+    store.createCollection({ name: 'staged_var', scope, columns: [{ name: 'target', type: 'string' }, { name: 'description', type: 'string' }] }, { kind: 'owner' });
+    store.insertRecords({ collection: 'staged_var', records: [
+      { target: 'https://shop.example.com/wp-json/wc/v3/products/5/variations/9', description: 'Neu' },
+      { target: 'https://shop.example.com/wp-json/wc/v3/products/5', description: 'Neu' },
+    ], stamp: TEST_STAMP }, { kind: 'owner' });
+    const result = await bulkPlanAnswer(
+      { target_system: 'http', target_host: 'shop.example.com', source_collection: 'staged_var' }, agent(),
+    );
+    expect(result).toContain('Targets: 2 — update 1, create 0, unchanged 0, invalid 1 (shown_form_only 1).');
+    expect(result).toContain('shown_form_only: WooCommerce returns this field only as the page shows it');
+  });
+
   it('pages a staging collection past one query page, and caps it at the target limit', async () => {
     seed();
-    store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] });
+    store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] }, { kind: 'owner' });
     const put = (from: number, to: number): void => {
       for (let i = from; i < to; i += 100) {
         store.insertRecords({
           collection: 'staged',
           records: Array.from({ length: Math.min(100, to - i) }, (_, j) => ({ target: `X${String(i + j)}`, price: 1 })),
           stamp: TEST_STAMP,
-        });
+        }, { kind: 'owner' });
       }
     };
     put(0, 501);
@@ -396,7 +440,7 @@ describe('bulk_plan over data-store rows', () => {
 
   it('holds a collection source to the same byte cap as a file', async () => {
     seed();
-    store.createCollection({ name: 'fat', scope, columns: [{ name: 'target', type: 'string' }, { name: 'note', type: 'string' }] });
+    store.createCollection({ name: 'fat', scope, columns: [{ name: 'target', type: 'string' }, { name: 'note', type: 'string' }] }, { kind: 'owner' });
     // 1100 rows of ~9 KB over three pages of 500: under the cap after page one, over it
     // after page two. The read must stop there — a cap counted per page never trips, and
     // one checked only after the loop reads page three first.
@@ -405,7 +449,7 @@ describe('bulk_plan over data-store rows', () => {
         collection: 'fat',
         records: Array.from({ length: 100 }, (_, j) => ({ target: `F${String(i + j)}`, note: 'n'.repeat(9 * 1024) })),
         stamp: TEST_STAMP,
-      });
+      }, { kind: 'owner' });
     }
     const reads = vi.spyOn(store, 'queryRecords');
     expect(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_collection: 'fat' }, agent()))
@@ -427,7 +471,7 @@ describe('bulk_plan over data-store rows', () => {
         { name: 'email', type: 'string' }, { name: 'age', type: 'number' },
         { name: 'employer', type: 'subject', subjectKind: 'organization' },
       ],
-    });
+    }, { kind: 'owner' });
     writeFileSync(join(ws, 'p.json'), JSON.stringify([
       { target: 'a@x.test', after: { nope: 1 } },
       { target: 'b@x.test', after: { employer: 'Acme' } },
@@ -447,14 +491,14 @@ describe('bulk_plan over data-store rows', () => {
     store.createCollection({
       name: 'nums', scope, uniqueKey: ['n'],
       columns: [{ name: 'n', type: 'number' }, { name: 'v', type: 'string' }],
-    });
+    }, { kind: 'owner' });
     writeFileSync(join(ws, 'n.json'), JSON.stringify([{ target: '12', after: { v: 'a' } }, { target: '12.0', after: { v: 'b' } }]));
     expect(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'nums', source_file: 'n.json' }, agent()))
       .toBe('Error: The source names the same target more than once.');
   });
 
   it('refuses a collection without a single-column unique key', async () => {
-    store.createCollection({ name: 'loose', scope, columns: [{ name: 'a', type: 'string' }] });
+    store.createCollection({ name: 'loose', scope, columns: [{ name: 'a', type: 'string' }] }, { kind: 'owner' });
     writeFileSync(join(ws, 'l.json'), JSON.stringify([{ target: 'x', after: { a: 'y' } }]));
     expect(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'loose', source_file: 'l.json' }, agent()))
       .toBe('Error: The target collection needs a single-column unique key to address its rows.');
@@ -487,6 +531,67 @@ describe('bulk_plan over data-store rows', () => {
     expect(judged).not.toContain(APPROVE_LABEL_NOTE);
     expect(judged).not.toContain(WAITS_FOR_APPROVAL_NOTE);
     expect(judged).toContain(REPLY_FOR_USER_NOTE);
+  });
+
+  // The tools said a run can be undone and not what an undo leaves: a reply could promise a full
+  // return where a target changed since, or a judged run's spend, remain. The sentences are built
+  // from the run; what each one says is held against a real undo in bulk-undo-scope-note.test.ts.
+  it('says what an undo restores and what it leaves, in the plan and in bulk_status, and the model cost only for a judged run', async () => {
+    seed();
+    writeFileSync(join(ws, 'up.json'), JSON.stringify([{ target: 'S1', after: { price: 11 } }]));
+    const plain = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'up.json' }, agent());
+    const planned = ledger.getStatus(runIdOf(plain))!;
+    const note = undoScopeNote(planned)!;
+    expect(note).toBe('An undo restores the values this run replaced, and only where a target still stands as this run left it: a target changed since keeps its newer value. ' +
+      'Never promise that everything returns to how it was.');
+    expect(plain).toContain(note);
+    expect(await bulkStatusTool.handler({ run_id: planned.id }, agent())).toContain(note);
+
+    writeFileSync(join(ws, 'judged.json'), JSON.stringify([{ target: 'S3' }]));
+    const judged = await bulkPlanAnswer({
+      target_system: 'data_store', target_collection: 'products', source_file: 'judged.json',
+      judge: { rule: 'raise the price by one', schema: { price: { type: 'number' } } },
+    } as unknown as Parameters<typeof bulkPlanTool.handler>[0], agent());
+    expect(judged).toContain('An undo does not return the model cost the run already spent.');
+    expect(plain).not.toContain('model cost');
+
+    // Control: a run with nothing to undo, one already taken back and one that ended without writing
+    // say nothing of it; an undo run, whose own undo leaves out what the shop marked, says only that
+    // no reply may promise a full return.
+    writeFileSync(join(ws, 'bad.json'), JSON.stringify([{ target: 'S2', after: { price: 'abc' } }]));
+    const refused = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'bad.json' }, agent());
+    expect(ledger.getStatus(runIdOf(refused))!.undo).toBe('none');
+    expect(refused).not.toContain('An undo ');
+    expect(formatStatus({ ...planned, phase: 'undone' })).not.toContain('An undo ');
+    expect(formatStatus({ ...planned, phase: 'aborted', applied: 0 })).not.toContain('An undo ');
+    expect(formatStatus({ ...planned, phase: 'done', applied: 0 })).not.toContain('An undo ');
+    expect(formatStatus({ ...planned, phase: 'done', applied: 1 })).toContain(note);
+    const undoRun = formatStatus({ ...planned, phase: 'done', applied: 1, kind: 'undo' });
+    expect(undoRun).not.toContain('An undo ');
+    expect(undoRun).toContain('Never promise that everything returns to how it was.');
+    // An undo run on which no undo can follow says nothing either: one that wrote nothing, and an
+    // atomic one that rolled back.
+    for (const ended of [
+      { phase: 'done', applied: 0 },
+      { phase: 'aborted', applied: 0 },
+      { phase: 'aborted', applied: 1, atomic: true },
+    ] as const) {
+      expect(formatStatus({ ...planned, ...ended, kind: 'undo' })).not.toContain('Never promise');
+    }
+  });
+
+  // The write form is for the owner's surfaces only: a run halted because its form is no longer
+  // checked reads to the model as waiting on the user, without the form or the provider.
+  it('tells the model a run halted on an unconfirmed write form waits for the user, without naming the form', async () => {
+    seed();
+    writeFileSync(join(ws, 'up.json'), JSON.stringify([{ target: 'S1', after: { price: 11 } }]));
+    const planned = ledger.getStatus(runIdOf(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'up.json' }, agent())))!;
+    const halted = formatStatus({ ...planned, phase: 'writing', haltReason: BULK_HALT_REASONS.writeFormUnconfirmed });
+    expect(halted).toContain('Halted: the run waits for the user to continue it on its run page, outside this chat.');
+    expect(halted).not.toContain(BULK_HALT_REASONS.writeFormUnconfirmed);
+    expect(halted).not.toMatch(/checked|provider|confirm/i);
+    // Control: another halt still reads its own reason.
+    expect(formatStatus({ ...planned, phase: 'writing', haltReason: BULK_HALT_REASONS.unavailable })).toContain(`Halted: ${BULK_HALT_REASONS.unavailable}.`);
   });
 });
 

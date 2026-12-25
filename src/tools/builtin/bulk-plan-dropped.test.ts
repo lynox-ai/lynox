@@ -82,7 +82,7 @@ describe('a planning that drops unapproved runs over the cap', () => {
   });
 
   it('calls a plan dropped over the cap removed, never by the word for the owner discarding a run', () => {
-    const run = { id: 'run-a', targetSystem: 'workspace', targets: 3, listUnread: false, createdAt: '2000-01-01 00:00:00', replaced: false };
+    const run = { id: 'run-a', targetSystem: 'workspace', targetCollection: null, targets: 3, listUnread: false, createdAt: '2000-01-01 00:00:00', replaced: false };
     for (const dropped of [[run], [run, { ...run, id: 'run-b' }]]) {
       const line = formatDropped(dropped).join(' ');
       expect(line).toContain(dropped.length === 1 ? 'recording this one removed an older unapproved plan: ' : 'recording this one removed 2 older unapproved plans: ');

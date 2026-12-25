@@ -22,12 +22,18 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
+		BULK_STEPS, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkReplanIdle, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
-	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen } from './bulk-runs.js';
-	import { bulkProbeTarget, bulkWooProductId, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
+	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
+	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
+	import { bulkProbeTarget, bulkProbeNameAfterParts, bulkProbeNameFloor, bulkWooProductId, bulkWooVariationIds, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
+	import { bulkDiscussName } from './bulk-runs.js';
+	import { bulkNoDataMissing, bulkNoDataCountText, bulkNoDataFilteredText, bulkDiscussable } from './bulk-runs.js';
+	import { goto } from '$app/navigation';
+	import { newChat, sendMessage } from '../stores/chat.svelte.js';
+	import { bulkShownAsChange, bulkUnwrittenReasonKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause } from './bulk-runs.js';
 
 	let { runId, onBack, onOpen }: { runId: string; onBack: () => void; onOpen: (id: string) => void } = $props();
@@ -54,6 +60,10 @@
 	// The owner asked to discard the run and is shown the confirmation (U-324).
 	let confirmingDiscard = $state(false);
 	let unmeasuredOk = $state(false);
+	// The run the engine refused to approve or write on until its unmeasured form is confirmed: the
+	// page then asks for it there too, whatever the run halted on. Cleared once the act went through,
+	// which recorded the confirmation with the run's approval.
+	let resumeConfirmAsked = $state<string | null>(null);
 	// Unchanged targets fold away: the owner checks what is written and what lynox leaves out.
 	let showUnchanged = $state(false);
 	// A run not loaded whole that leaves targets unchanged, or has written, opens on the targets its
@@ -81,7 +91,9 @@
 		return { ok: res.ok, status: res.status, body };
 	}
 
-	type PostBody = { error?: string; id?: string; code?: string; checksum?: string; title?: string; supersedable?: { id: string; costUsd: number } };
+	type PostBody = { error?: string; id?: string; code?: string; checksum?: string; title?: string; supersedable?: { id: string; costUsd: number };
+		/** An undo's planning: the plans it deleted to stay under the cap, and that cap. */
+		dropped?: unknown; previewCap?: unknown };
 	function post(path: string, body?: unknown): Promise<{ ok: boolean; status: number; body: PostBody }> {
 		return json(path, {
 			method: 'POST',
@@ -489,6 +501,8 @@
 	// long as it is what the page says: any other error that replaces it stands where errors stand.
 	let sampleRefusalText = $state('');
 	const sampleRefusal = $derived(sampleRefusalText !== '' && actionError === sampleRefusalText);
+	// The undo approval's refusal for an unconfirmed form says to tick the box above: it stands by the box.
+	const undoUnmeasuredRefusal = $derived(actionError !== '' && actionError === t('bulk.resume.refused.unmeasured_unconfirmed_undo_approve'));
 	// Refused for a marked target not on screen (U-638): the refusal stands under the button row too,
 	// where the owner clicked; any other error stands where errors stand.
 	let unsourcedRefused = false;
@@ -535,11 +549,15 @@
 		start_domains_frozen: 'bulk.start_domains.frozen',
 		shopify_off: 'bulk.resume.refused.shopify_off',
 		undo_stale: 'bulk.resume.refused.undo_stale',
+		// Wherever the engine asks for the confirmation of an unmeasured form, the page asks for it
+		// above the button (`resumeConfirmAsked`): never the engine's English.
+		unmeasured_unconfirmed: 'bulk.resume.refused.unmeasured_unconfirmed',
 		purged: 'bulk.purged.sentence',
 		first_judged_run: 'bulk.approve.refused.first_judged_run',
 		sample_unseen: 'bulk.approve.refused.sample_unseen',
 		unsourced_unseen: 'bulk.approve.refused.unsourced_unseen',
 		outliers_unknown: 'bulk.approve.refused.outliers_unknown',
+		judge_model_changed: 'bulk.start.judge_model_changed',
 	};
 	/** After the refusal of a run while Shopify bulk changes are off, the way to turn them on —
 	 *  unless the run halted on that switch, whose halt already says it above. A preview is
@@ -704,7 +722,17 @@
 	function approveUndo(): Promise<void> {
 		return act(async (id) => {
 			if (!run?.checksum) return loadFailedText();
-			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/approve`, { checksum: run.checksum });
+			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/approve`, {
+				checksum: run.checksum,
+				...(undoConfirm ? { unmeasuredConfirmed: unmeasuredOk } : {}),
+			});
+			if (r.ok) resumeConfirmAsked = null;
+			// No approval confirmed the form the undo writes: the page asks for it above the button.
+			else if (r.body.code === 'unmeasured_unconfirmed') {
+				resumeConfirmAsked = id;
+				unmeasuredOk = false;
+				return t('bulk.resume.refused.unmeasured_unconfirmed_undo_approve');
+			}
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
 		});
 	}
@@ -735,8 +763,19 @@
 			const confirmed = await post(`/bulk/runs/${encodeURIComponent(id)}/confirm-probe`);
 			if (!confirmed.ok) return refusalOf(confirmed);
 			if (runId !== id) return null;
-			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/resume`, { checksum: shown, maxTargets });
+			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/resume`, {
+				checksum: shown, maxTargets,
+				...(probeConfirm ? { unmeasuredConfirmed: unmeasuredOk } : {}),
+			});
 			if (r.status === 429) return tf('bulk.probe.confirmed_rate_limited', { button: t('bulk.probe.continue') });
+			if (r.ok) resumeConfirmAsked = null;
+			// No approval confirmed the form the run writes: the probe stands, and writing on waits for
+			// the confirmation. The run is loaded again, so the page offers writing on with it.
+			else if (r.body.code === 'unmeasured_unconfirmed') {
+				resumeConfirmAsked = id;
+				await load({ quiet: true });
+				return t(undoWords('bulk.resume.refused.unmeasured_unconfirmed'));
+			}
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
 		});
 	}
@@ -756,9 +795,10 @@
 			} else if (kind === 'judge') {
 				const cap = bulkCostCap(capInput);
 				if (cap === null) return t('bulk.start.cap_invalid');
-				if (!run.judgeRuleHash) return loadFailedText();
+				if (!run.judgeRuleHash || !run.judgeModel || !run.judgeServedBy) return loadFailedText();
 				body = {
-					judgeRuleHash: run.judgeRuleHash, costCapUsd: cap,
+					// The judge the page shows: the engine starts only while it would call that one (U-826).
+					judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, judgeProvider: run.judgeServedBy.provider, costCapUsd: cap,
 					// Sent only when the owner gave some: without a list the run has none, as before.
 					...(bulkTakesStartDomains(run) && startDomains.length > 0 ? { startDomains } : {}),
 					...(supersedes !== undefined ? { supersedes } : {}),
@@ -805,8 +845,8 @@
 				if (!run.listStartChecksum) return loadFailedText();
 				body = { listChecksum: run.listStartChecksum };
 			} else if (kind === 'judge' || kind === 'judge_cap') {
-				if (!run.judgeRuleHash) return loadFailedText();
-				body = { judgeRuleHash: run.judgeRuleHash, ...(supersedes !== undefined ? { supersedes } : {}) };
+				if (!run.judgeRuleHash || !run.judgeModel || !run.judgeServedBy) return loadFailedText();
+				body = { judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, judgeProvider: run.judgeServedBy.provider, ...(supersedes !== undefined ? { supersedes } : {}) };
 				if (kind === 'judge_cap') {
 					const cap = bulkRestartCap(capInput, run.costCapUsd);
 					if (cap === null) return tf('bulk.restart.cap_low', { cap: bulkUsd(run.costCapUsd ?? 0) });
@@ -854,10 +894,33 @@
 			} else if (kind !== 'write' && kind !== 'check') {
 				return loadFailedText();
 			}
+			if (resumeConfirm) body['unmeasuredConfirmed'] = unmeasuredOk;
 			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/resume`, body);
+			// The form became unmeasured after an approval that did not confirm it: the page asks for
+			// the confirmation above the button, and the refusal says so.
+			if (!r.ok && r.body.code === 'unmeasured_unconfirmed') {
+				resumeConfirmAsked = id;
+				unmeasuredOk = false;
+				return t(undoWords('bulk.resume.refused.unmeasured_unconfirmed'));
+			}
+			// Written on: the confirmation is recorded with the approval, and a later halt does not ask again.
+			if (r.ok) resumeConfirmAsked = null;
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
 		});
 	}
+
+	/** The plans the engine deleted to make room for the undo just planned, held for that undo's page
+	 *  only: the engine keeps nothing of them, so the note is not there when the undo is opened again. */
+	let undoDropped = $state<{ runId: string; from: string; dropped: BulkUndoDropped[]; max: number; shown: boolean } | null>(null);
+	// The page stays while the owner moves between runs. The note waits on the run the undo was
+	// planned from until the undo opens (the move there is a navigation, not instant). Once the page
+	// has shown the undo and moves on, or moves anywhere else first, the note is gone, so reaching the
+	// undo later does not show it again.
+	$effect(() => {
+		if (undoDropped === null) return;
+		if (undoDropped.runId === runId) { if (!undoDropped.shown) undoDropped.shown = true; }
+		else if (undoDropped.shown || runId !== undoDropped.from) undoDropped = null;
+	});
 
 	/** Plan the undo of this run; it is a run of its own, opened for its second approval. */
 	function planUndo(): Promise<void> {
@@ -865,7 +928,13 @@
 			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/undo`);
 			if (!r.ok) return refusalOf(r);
 			// The undo opens over the run it was planned from, not over one the page moved to since.
-			if (r.body.id && runId === id) onOpen(r.body.id);
+			if (r.body.id && runId === id) {
+				const dropped = Array.isArray(r.body.dropped) ? (r.body.dropped as BulkUndoDropped[]) : [];
+				const max = typeof r.body.previewCap === 'number' ? r.body.previewCap : null;
+				// An older engine sends neither: no note, as before.
+				undoDropped = dropped.length > 0 && max !== null ? { runId: r.body.id, from: id, dropped, max, shown: false } : null;
+				onOpen(r.body.id);
+			}
 			return null;
 		});
 	}
@@ -897,10 +966,24 @@
 	// Between two sentences of the probe's confirmation.
 	const SENTENCE_GAP = ' ';
 	const host = $derived(run ? bulkHostOf(run.targetSystem) || null : null);
+	// A data-store run's table, and the columns its targets change: the head names both. The columns
+	// only once every target is loaded, so a first page never reads as the whole run.
+	const table = $derived(run ? bulkTableOf(run) : null);
+	// The columns the run writes; where it writes none, the ones its plan could not write, so a run whose
+	// every target is refused still says what it was about.
+	const columns = $derived.by(() => {
+		if (table === null || run === null || targets.length !== run.total) return [];
+		const written = bulkChangedColumns(targets);
+		return written.length > 0 ? written : bulkRejectedColumns(targets);
+	});
+	// A reason every target shares stands once over the table, not in each row.
+	const sharedInvalid = $derived(run ? bulkSharedInvalid(run, targets) : null);
 	const atProbe = $derived(run !== null && bulkAtProbe(run));
 	const step = $derived(run ? bulkStep(run) : 'planned');
 	const steps = $derived(run ? bulkSteps(run) : BULK_STEPS);
 	const undoneText = $derived(run ? bulkUndoneText(run, getLocale(), i18n) : null);
+	const undoDroppedNote = $derived(undoDropped !== null && undoDropped.runId === runId
+		? bulkUndoDroppedNote(undoDropped.dropped, undoDropped.max, getLocale(), i18n) : null);
 	const undoUntilText = $derived(run ? bulkUndoUntilText(run, getLocale(), i18n) : null);
 	const provider = $derived(run ? bulkSystemName(run.targetSystem, i18n) : '');
 	// What the engine works on while it moves the run on by itself; the page keeps its counts until then.
@@ -911,15 +994,17 @@
 	// A run whose list was not read names that in its title; its head has nothing to count.
 	const listUnread = $derived(run !== null ? bulkListUnread(run) : null);
 	const workingLine = $derived(run && workingStep !== null ? bulkWorkingLine(workingStep, run) : null);
-	const probeLabel = $derived(run?.probe ? bulkTargetLabel(run.targetSystem, { key: run.probe.key }, i18n) : '');
+	const probeLabel = $derived(run?.probe ? bulkTargetLabel(run.targetSystem, { key: run.probe.key }, i18n, getLocale()) : '');
 	// The probe's target by its title where the loaded targets hold its before-image (U-550).
 	const probeTarget = $derived(run?.probe
-		? bulkProbeTarget(run.targetSystem, { key: run.probe.key, title: targets.find((t) => t.key === run!.probe!.key)?.title }, i18n)
+		? bulkProbeTarget(run.targetSystem, { key: run.probe.key, title: targets.find((t) => t.key === run!.probe!.key)?.title }, i18n, getLocale())
 		: null);
 	// The probe's admin link: its target is often not among the targets the page shows.
 	const probeName = $derived(run?.probe ? bulkTargetName(run.targetSystem, { key: run.probe.key }) : null);
 	// The unmeasured note in English is the engine's own sentence; German is the approved translation.
 	// What is written first, the line below it says (`one_first` / `only_one`), not the note.
+	// The second sentence of the notice above every button that writes the run's values into a store, or null.
+	const shopDataCheck = $derived(run ? bulkShopDataCheckKey(run) : null);
 	const unmeasuredNote = $derived(getLocale() === 'de' || !run?.writeFormNote ? t('bulk.approve.unmeasured_note') : run.writeFormNote);
 	const unmeasuredConfirmation = $derived(getLocale() === 'de' || !run?.writeFormConfirmation ? t('bulk.approve.unmeasured_confirm') : run.writeFormConfirmation);
 	const canUndo = $derived(run !== null && bulkCanUndo(run));
@@ -947,6 +1032,9 @@
 	const listFilterText = $derived(run ? bulkListFilterText(run.listFilters, i18n, filtersFolded > 0) : null);
 	// Which statuses a store's product list reads: drafts, archived products and gift cards unless a status narrows it.
 	const listStatusText = $derived(run ? bulkListStatusText(run.listFilters, i18n) : null);
+	const titlesNotFoundText = $derived(run ? bulkTitlesNotFoundText(run.listTitlesNotFound, i18n) : null);
+	// A run over products named by title: a product left out for another spelling says so by its title.
+	const titledRun = $derived(run?.listFilters?.['title'] !== undefined);
 	let filterLine = $state<HTMLParagraphElement | null>(null);
 	async function showAllFilters(): Promise<void> {
 		if (run === null) return;
@@ -956,6 +1044,16 @@
 		filterLine?.focus();
 	}
 	const resumeKind = $derived(run ? bulkResumeKind(run) : null);
+	// An undo's own words where the sentence names writing on: neither its button nor its refusal says "write on".
+	const undoWords = (key: string): string => (run?.kind === 'undo' ? `${key}_undo` : key);
+	// Writing on asks for the confirmation of an unmeasured form: the run halted for it, or the engine
+	// refused writing on without it.
+	const resumeConfirm = $derived(run !== null && (bulkResumeNeedsConfirm(run) || resumeConfirmAsked === run.id));
+	// Confirming the probe writes on: where the engine asks for the confirmation, the probe block asks
+	// for it too, and the one click sends both.
+	const probeConfirm = $derived(run !== null && (run.writeFormAsks === true || resumeConfirmAsked === run.id));
+	// An undo is asked only where no approval of its chain confirmed the form it writes.
+	const undoConfirm = $derived(run !== null && (bulkUndoNeedsConfirm(run) || resumeConfirmAsked === run.id));
 	// Writing on was refused for good: only where the page offers writing on at all. A refusal that
 	// answers after a load the owner set off can meet a run that halted otherwise meanwhile.
 	/** An undo refused because the run it takes back changed since it was planned (`undo_stale`). */
@@ -963,18 +1061,25 @@
 	const resumeHopeless = $derived(hopelessReason !== null && resumeKind !== null && resumeKind !== 'none' && resumeKind !== 'nothing');
 	const failureMarkedCount = $derived(targets.filter(bulkShowsFailure).length);
 	const resumeText = $derived(run ? bulkResumeText(run, managed, i18n, failureMarkedCount) : null);
+	/** The section under a halt that no going on moves has nothing to show: its box is left out
+	 *  (`bulkResumeNoneShown`), and no step before, support link or kept line stands in it. Then it
+	 *  draws no line of its own under the halt's sentence. */
+	const resumeSectionEmpty = $derived(resumeKind === 'none' && !bulkResumeNoneShown(run?.haltKey ?? null)
+		&& !(resumeText?.before && !resumeHopeless) && !(supportMail && !resumeHopeless) && !resumeText?.kept);
 	const resumeWords = $derived(run ? bulkResumeWords(run, i18n) : null);
 	const rolledBack = $derived(run ? bulkRolledBackParts(run, view) : null);
 	const sentUnknownText = $derived(run ? bulkSentUnknownText(run, view) : null);
 	const sentUnknownParts = $derived(run ? bulkSentUnknownParts(run, view) : null);
+	const undoFailedParts = $derived(run ? bulkUndoFailedParts(run, view) : null);
 	const conflictsText = $derived(run ? bulkConflictsText(run, i18n) : null);
 	const shopify = $derived(bulkIsShopifyHost(host));
 	// A field is named by the shop's word where its own address is a WooCommerce product's (or the run's
 	// list reads WooCommerce): a row by its target, the probe sentence by the probe, the run's own lists
 	// by the list form, or for a run given its targets one by one by the engine's word that all are products.
-	const runWoo = $derived(run !== null && bulkIsWooRun(run.listForm, undefined, run.wooProductsOnly));
-	const probeWoo = $derived(run !== null && bulkIsWooRun(run.listForm, run.probe?.key));
-	const wooOf = (key: string): boolean => bulkIsWooRun(run?.listForm, key);
+	// Only on an external run: a workspace or data-store key that looks like a shop's address is just a key.
+	const runWoo = $derived(run !== null && bulkIsWooRun(run.targetSystem, run.listForm, undefined, run.wooProductsOnly));
+	const probeWoo = $derived(run !== null && bulkIsWooRun(run.targetSystem, run.listForm, run.probe?.key));
+	const wooOf = (key: string): boolean => bulkIsWooRun(run?.targetSystem ?? '', run?.listForm, key);
 	const approving = $derived(run !== null && run.phase === 'previewed' && run.kind === 'apply');
 	/** Where the page reports the verdicts it shows: a judged run's preview, and the run once approved,
 	 *  whose verdicts no longer change — the probe and the resume past the first run's size read them. */
@@ -992,7 +1097,10 @@
 	// The owner took out one of the targets that get a value back: the undo's sentence says so once
 	// nothing but its deletes is left.
 	const undoTookOut = $derived(undoApproving && listed.some((x) => x.deselected));
-	const skipped = $derived(run && approving ? bulkSkippedHead(run, shopify, view) : { text: null, nothing: false });
+	// The note on titles no product holds, the reason every target shares over the table, or each
+	// target left out, asks to plan again itself: the line above the targets does not as well (U-685).
+	// Nor does it where a new plan would meet the same causes again.
+	const skipped = $derived(run && approving ? bulkSkippedHead(run, shopify, view, titlesNotFoundText !== null || sharedInvalid !== null || bulkRowsAdvise(run, targets, shopify, titledRun), sharedInvalid !== null, bulkReplanIdle(run, targets)) : { text: null, nothing: false });
 	// Counted over the loaded targets: a preview the owner approves is loaded whole.
 	const seoEntity = $derived(approving ? bulkSeoEntityCount(targets) : 0);
 	// Same: a preview the owner approves is loaded whole, so every target that shares a value is here.
@@ -1006,12 +1114,27 @@
 	let spreadShown = $state<{ run: string; kind: BulkMarkerKind } | null>(null);
 	const spreadKind = $derived(approving && run !== null && spreadShown?.run === run.id ? spreadShown.kind : null);
 	const spreadSeqs = $derived(bulkOutlierSpreadSeqs(approving ? run?.judgeOutliers : null, spreadKind));
-	const unfolded = $derived(showUnchanged ? listed : listed.filter((x) => x.change !== 'unchanged'));
+	// An unchanged target that left a field unwritten for a reason of its own stands with the changes,
+	// so the owner sees why lynox wrote nothing there (U-785).
+	const unfolded = $derived(showUnchanged ? listed : listed.filter(bulkShownAsChange));
 	// Only the targets that state a number nothing the run read carries (U-532), for this run only.
 	let unsourcedOnlyFor = $state<string | null>(null);
 	const unsourcedOnly = $derived(approving && run !== null && unsourcedOnlyFor === run.id);
 	const spreadTargets = $derived(spreadSeqs === null ? unfolded : unfolded.filter((x) => spreadSeqs.has(x.seq)));
-	const shownTargets = $derived(unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets);
+	// Only the targets the judge gave no new value because the data were not enough (U-543), for this run only.
+	let noDataOnlyFor = $state<string | null>(null);
+	const noDataOnly = $derived(approving && run !== null && noDataOnlyFor === run.id);
+	// The chat for a target without enough data, one the owner took out, or one with claims without a source (U-543): a fresh chat that carries only a reference
+	// to the target and a fixed line; the server loads the target and frames its data.
+	function discussInChat(target: BulkTarget): void {
+		if (run === null) return;
+		newChat();
+		void sendMessage(t('bulk.discuss.prompt'), undefined, undefined, { context: { kind: 'bulk-target', runId: run.id, seq: target.seq }, reference: bulkDiscussName(run.targetSystem, target, i18n, getLocale()) });
+		void goto('/app');
+	}
+	// The two filters exclude each other: a target without enough data holds no new claim to be unsourced.
+	const shownTargets = $derived(noDataOnly ? spreadTargets.filter((x) => bulkNoDataMissing(x) !== null)
+		: unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets);
 	function toggleSpread(kind: BulkMarkerKind): void {
 		if (run === null) return;
 		spreadShown = spreadKind === kind ? null : { run: run.id, kind };
@@ -1038,7 +1161,8 @@
 		if (i >= 0) spreadButtons[i]?.focus();
 	}
 	// The unchanged targets the run holds, as its counts say, while only the changed ones are loaded.
-	const foldedUnchanged = $derived(changedOnly && run !== null ? run.changes.unchanged : listed.length - unfolded.length);
+	// The route's changed page holds those as well: they are not folded (an unchanged target is never taken out).
+	const foldedUnchanged = $derived(changedOnly && run !== null ? Math.max(0, run.changes.unchanged - (run.heads?.noNewValue ?? 0)) : listed.length - unfolded.length);
 	async function showUnchangedTargets(): Promise<void> {
 		// Unfolded only once they are on the page: a load that failed or was overtaken leaves the fold.
 		if (changedOnly && !(await showMore())) return;
@@ -1073,6 +1197,7 @@
 	// screen it has nothing left to say.
 	const unsourcedRefusalLive = $derived(run?.unsourced && run.unsourced.targets > 0 && (run.unsourced.seen ?? 0) < run.unsourced.targets ? bulkUnsourcedRefusedText(run.unsourced, view) : null);
 	const unsourcedSeen = $derived(run && approving ? bulkUnsourcedSeenText(run.unsourced, view) : null);
+	const noDataCount = $derived(run && approving ? bulkNoDataCountText(run.judge?.noData ?? 0, run.judge?.judged ?? 0, view) : null);
 	const unsourcedMany = $derived(run && approving ? bulkUnsourcedManyText(run.unsourced, view) : null);
 	// Every marked target out at once, where the owner takes targets out on this page (U-638).
 	const unsourcedDeselect = $derived(run && approving && takesOut && ownerActs ? bulkUnsourcedDeselectText(run.unsourced, view) : null);
@@ -1154,6 +1279,19 @@
 </script>
 
 <!-- Taking the run back: offered on its own, and beside writing on a run that halted. -->
+{#snippet shopDataNotice(id: string)}
+	{#if shopDataCheck !== null}
+		<!-- Directly above each button that writes the run's values into the store (approve, write on past the
+		     probe, write on after a halt): they become public, can hold text from orders or customers, and stay
+		     after disconnecting. -->
+		<div {id} class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2 space-y-1" data-bulk-shop-data-notice>
+			<p>{t('bulk.shop_data.public')}</p>
+			<p>{t(shopDataCheck)}</p>
+			<p>{t('bulk.shop_data.disconnect')}</p>
+		</div>
+	{/if}
+{/snippet}
+
 {#snippet filterLineOf(text: string)}
 	<p class="text-sm" tabindex="-1" bind:this={filterLine}>{filtersFolded > 0 ? `${text} ` : text}{#if filtersFolded > 0}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => showAllFilters()}>{tf('bulk.list.showAll', { n: String(filtersFolded) })}</button>{/if}</p>
 {/snippet}
@@ -1196,6 +1334,12 @@
 {#snippet fieldNames(fields: readonly string[], woo: boolean = runWoo)}{#each fields as f, i (i)}{i > 0 ? ', ' : ''}{@render fieldName(f, '', woo)}{/each}{/snippet}
 <!-- The host the planner set, boxed as code wherever it stands among the page's words. -->
 {#snippet hostBox()}<BulkHost value={host ?? ''} />{/snippet}
+<!-- A data-store run's table by its boxed name, where a host would stand. -->
+{#snippet tableBox()}{t('bulk.system.table')} <BulkHost value={table ?? ''} testid="bulk-table" />{/snippet}
+<!-- A deleted plan's words with its host boxed; the punctuation after the box is one group with it,
+     so it never starts a line of its own. The box may shrink to leave the mark its room, so a host
+     longer than the line wraps inside its box and the mark stands after its last line. -->
+{#snippet droppedParts(parts: BulkUndoDroppedPart[])}{#each parts as part, i (i)}{#if 'host' in part}<span class="inline-flex items-end max-w-full [&>code]:min-w-0" data-testid="bulk-undo-dropped-host-group"><BulkHost value={part.host} testid="bulk-undo-dropped-host" />{part.after}</span>{:else}{part.text}{/if}{/each}{/snippet}
 <!-- A text of the page that names the host among its words: the host boxed wherever it stands. -->
 {#snippet hostText(text: string)}{#each bulkHostSplit(text, host) as part, i (i)}{#if 'slot' in part}{@render hostBox()}{:else}{part.text}{/if}{/each}{/snippet}
 <!-- The working line keeps its closing mark on the box's last line: box and mark do not break apart, the box leaves room for the mark, and inside the box the host wraps as everywhere else. -->
@@ -1210,9 +1354,12 @@
 {#if ownerActs && run.kind === 'apply' && run.judgeSeen.judged > 0}{#if seenConfirmed(run) || (run.judgeSeen.confirmable === true && run.judgeSeen.seen >= run.judgeSeen.judged)}{#key run.id}<label class="flex gap-2 items-start text-sm" data-testid="bulk-seen-confirm"><input type="checkbox" class="mt-1" checked={seenConfirmed(run)} disabled={seenConfirmed(run) || seenConfirming === run.id} onchange={(e) => void confirmSeen(e.currentTarget)} /><span>{t('bulk.approve.seen_confirm')}</span></label>{/key}{:else if run.judgeSeen.confirmable === true && seenReports}<p class="text-sm text-text-subtle" data-testid="bulk-seen-confirm-pending">{t('bulk.approve.seen_confirm_pending')}</p>{/if}{/if}{#if seenConfirmNote !== null && seenConfirmNote.id === run.id && seenConfirmNote.key === 'failed'}<p class="text-sm" data-testid="bulk-seen-confirm-note">{t('bulk.approve.seen_confirm_failed')}</p>{/if}{/if}{/snippet}
 {#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
-     spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“
-     for a Shopify product, else the address in the value box. -->
-{#snippet probeTargetText(bound: boolean)}{#if probeTarget !== null}{#if probeTarget.kind === 'name'}{@const room = bulkProbeNameRoom(probeTarget.id, bound)}<span class={probeTarget.id !== null || bound ? 'whitespace-nowrap' : ''}><bdi data-foreign-value class="{BULK_HOST_BOX} inline-block whitespace-normal max-w-full" style:max-width={room} data-testid="bulk-probe-name">{#each bulkNameWords(probeTarget.name) as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{piece.slice(word.length)}{/each}</bdi>{#if probeTarget.id !== null}&nbsp;<span data-testid="bulk-probe-id">{tf('bulk.target.woo_id', { n: probeTarget.id })}</span>{/if}</span>{:else if probeTarget.kind === 'product'}{probeTarget.text}{:else}<BulkHost value={probeTarget.key} testid="bulk-probe-key" {bound} ordered />{/if}{/if}{/snippet}
+     spaces, and a WooCommerce product's id after it, kept on the box's line; a variation's label the same
+     way, with the variation's and its product's id after it (the box holds the store's text alone); without
+     a name „Produkt <Zahl>“ for a Shopify product, else the address in the value box. Of a variation's ids
+     only the first word stays on the box's line, the rest wraps: glued whole, they left the box a few
+     letters wide on a phone. The box never gets narrower than its floor, whatever follows it. -->
+{#snippet probeTargetText(bound: boolean)}{#if probeTarget !== null}{#if probeTarget.kind === 'name'}{@const after = bulkProbeNameAfterParts(probeTarget, i18n)}{@const room = bulkProbeNameRoom(after?.glued ?? null, bound && (after === null || after.rest === ''), probeTarget.language ?? null)}<span class={after !== null || bound ? 'whitespace-nowrap' : ''}><bdi data-foreign-value class="{BULK_HOST_BOX} inline-block whitespace-normal max-w-full" style:max-width={room} style:min-width={bulkProbeNameFloor(probeTarget.name)} data-testid="bulk-probe-name">{#each bulkNameWords(probeTarget.name) as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{piece.slice(word.length)}{/each}</bdi>{#if after !== null}&nbsp;{#if after.rest === ''}<span data-testid="bulk-probe-id">{after.glued}</span>{:else}<span data-testid="bulk-probe-id">{after.glued}<span class="whitespace-normal" data-testid="bulk-probe-id-rest">{after.rest}</span></span>{/if}{/if}</span>{probeTarget.language !== undefined ? ' ' : ''}{#if probeTarget.language !== undefined}<span class="whitespace-nowrap" data-testid="bulk-probe-language">·&nbsp;{probeTarget.language}</span>{/if}{:else if probeTarget.kind === 'product'}{probeTarget.text}{:else}<BulkHost value={probeTarget.key} testid="bulk-probe-key" {bound} ordered />{/if}{/if}{/snippet}
 <!-- A sentence of the page split at its placeholders: the host boxed, the target's name and the field
      names as the page shows them. Text the page did not write (a target's key) is never searched for
      the host, so it cannot get a box that vouches for part of another name. -->
@@ -1236,13 +1383,17 @@
 
 <!-- The markup a target's new value adds and removes in an HTML field (1010), as code text with
      every attribute whole (sec-core M3): set as text, never rendered, and wrapped so a long value
-     stays in view. On an undo it says what the undo writes back and takes out. -->
+     stays in view. On an undo it says what the undo writes back and takes out. Each name, value
+     and text of the item stands in its own `bdi`, so letters written right to left in one cannot
+     carry the quotes, `=` and the next attribute out of their order. -->
 <!-- A product target by its title where the store's read answered one (as text, never markup),
      with its admin link below; without a title, the link alone as before. A WooCommerce product has
      no admin link lynox knows: its name stands the same way, with its id below (U-550); without a
-     name, its address. A target that is not exactly a product's address (a variation, a category)
-     keeps its address here, though the probe sentence names it by its title. -->
-{#snippet targetTitle(title: string)}
+     name, its address. A WooCommerce variation stands by its attribute label after lynox's word
+     („Variante: Größe M“), with the variation's and its product's id below; without a label, its
+     address. Any other target that is not exactly a product's address (a category) keeps its
+     address here, though the probe sentence names it by its title. -->
+{#snippet targetTitle(title: string, second: { handle: string } | { number: string } | null = null, language: string | null = null)}
 	<!-- The name is one box (U-387, as WholeValue): it moves to the next line whole while it fits on one.
 	     Only a longer name breaks inside, after a space, a slash, a dot or an underscore, never at a hyphen;
 	     a piece longer than the line, or from `sm` longer than the column's cap, breaks inside it; one that
@@ -1250,18 +1401,42 @@
 	     its words, without a box per piece, by the same rule. -->
 	{@const visible = bulkVisibleText(title)}
 	{#if visible.length > BULK_KEY_PARTS_MAX}
-		<span class="block text-sm {BULK_NAME_FIT}" data-testid="bulk-target-title">{visible}</span>
+		<span class="block text-sm {BULK_NAME_FIT}" data-testid="bulk-target-title">{visible}{@render titleSecond(second)}{@render targetLanguage(language)}</span>
 	{:else}
 		{@const pieces = bulkNameParts(visible)}
-		<span class="block text-sm"><span class="inline-block max-w-full sm:max-w-[min(20rem,30vw)]" data-testid="bulk-target-title">{#each pieces as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full {BULK_NAME_FIT}">{word}</span>{/if}{piece.slice(word.length)}{#if i < pieces.length - 1 && word.length === piece.length}<wbr />{/if}{/each}</span></span>
+		<span class="block text-sm"><span class="inline-block max-w-full sm:max-w-[min(20rem,30vw)]" data-testid="bulk-target-title">{#each pieces as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full {BULK_NAME_FIT}">{word}</span>{/if}{piece.slice(word.length)}{#if i < pieces.length - 1 && word.length === piece.length}<wbr />{/if}{/each}{@render titleSecond(second)}{@render targetLanguage(language)}</span></span>
 	{/if}
 {/snippet}
-{#snippet targetName(target: { key: string; title?: string | undefined })}
+<!-- Beside a title another target of the run holds too, what tells the two apart (U-685): the handle the
+     store's read answered, as part of an address left to right, or where there is none the product's number. -->
+{#snippet titleSecond(second: { handle: string } | { number: string } | null)}
+	{#if second !== null}<span class="text-text-subtle" data-testid="bulk-target-second">&nbsp;· {#if 'handle' in second}<bdi dir="ltr" data-testid="bulk-target-handle">{bulkVisibleText(second.handle)}</bdi>{:else}{tf('bulk.target.number', { n: second.number })}{/if}</span>{/if}
+{/snippet}
+<!-- A translation target's language beside its product: in the page's language, never its key. „· <Sprache>“
+     is one unit that never breaks inside; a line breaks only before the dot (U-782), so no dot is left
+     at a line's end. The space before it is an expression: a plain one at a block's start is dropped, `&#32;` too. -->
+{#snippet targetLanguage(language: string | null)}
+	{language !== null ? ' ' : ''}{#if language !== null}<span class="whitespace-nowrap text-text-subtle" data-testid="bulk-target-language">·&nbsp;{language}</span>{/if}
+{/snippet}
+{#snippet targetName(target: { key: string; title?: string | undefined; titleShared?: true | undefined; handle?: string | undefined })}
 	{@const name = bulkTargetName(run?.targetSystem ?? '', target)}
-	{@const wooId = name.adminUrl === null ? bulkWooProductId(target.key) : null}
+	{@const language = name.locale !== undefined ? bulkLanguageName(name.locale, getLocale()) : null}
+	{@const wooId = name.adminUrl === null ? bulkWooProductId(run?.targetSystem ?? '', target.key) : null}
+	{@const wooVariation = name.adminUrl === null ? bulkWooVariationIds(run?.targetSystem ?? '', target.key) : null}
+	<!-- A WooCommerce product without a slug is told apart by the id its next line shows already. -->
+	{@const second = target.titleShared !== true ? null : target.handle !== undefined && target.handle !== '' ? { handle: target.handle } : name.number !== null ? { number: name.number } : null}
 	{#if wooId !== null && target.title !== undefined && target.title.trim() !== ''}
-		{@render targetTitle(target.title)}
+		{@render targetTitle(target.title, second)}
 		<span class="block text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-target-woo-id">{tf('bulk.target.woo_id', { n: wooId })}</span>
+	{:else if wooVariation !== null && target.title !== undefined && target.title.trim() !== ''}
+		<!-- No handle or number beside a label another variation holds too: the line below tells the two apart. -->
+		{@render targetTitle(tf('bulk.target.woo_variation_label', { label: target.title }))}
+		<span class="block text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-target-woo-variation">{tf('bulk.target.woo_variation_id', { v: wooVariation.variation, p: wooVariation.product })}</span>
+	{:else if name.adminUrl === null && run?.targetSystem === 'data_store' && target.title !== undefined && target.title.trim() !== ''}
+		<!-- A data-store row by its name, a cell of the row its before-image shows; the key it is found by
+		     stays below, small, as the engine compares it. -->
+		{@render targetTitle(target.title)}
+		<code dir="ltr" class="block max-w-full text-xs text-text-muted [overflow-wrap:anywhere] [unicode-bidi:isolate-override]" data-testid="bulk-target-key">{bulkVisibleName(target.key)}</code>
 	{:else if name.adminUrl === null}
 		<!-- A key breaks after a hyphen, a dot or an underscore (U-341); a part longer than the line breaks
 		     inside it, and from `sm` a part longer than the name column's cap (BULK_NAME_FIT, U-387). A key
@@ -1272,10 +1447,10 @@
 		     also one running text keeps between letters (U-610). -->
 		<code dir="ltr" class="inline-block max-w-full text-xs {BULK_NAME_FIT} [unicode-bidi:isolate-override]" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
 	{:else if target.title !== undefined && target.title.trim() !== ''}
-		{@render targetTitle(target.title)}
+		{@render targetTitle(target.title, second, language)}
 		<a class="text-xs text-text-muted underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{t('bulk.target.open_in_shop')}<span aria-hidden="true"> ↗</span></a>
 	{:else}
-		<a class="text-sm underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{tf('bulk.target.product', { n: name.number ?? '' })}<span aria-hidden="true"> ↗</span></a>
+		<a class="text-sm underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{tf('bulk.target.product', { n: name.number ?? '' })}<span aria-hidden="true"> ↗</span></a>{@render targetLanguage(language)}
 	{/if}
 {/snippet}
 
@@ -1288,7 +1463,8 @@
 			{#if list.restoresNote}<p class={list.restoresActive ? 'text-warning' : 'text-text-subtle'} data-testid="bulk-markup-restores-note">{list.restoresNote}</p>{/if}
 			<ul class="space-y-0.5">
 				{#each list.lines as markupLine, i (i)}
-					<li class="min-w-0"><span class="text-text-subtle">{markupLine.label}</span> <code class="whitespace-pre-wrap break-all">{bulkVisibleText(markupLine.code)}</code><span class="text-text-subtle">{markupLine.template === null ? '' : ` ${markupLine.template}`}</span></li>
+					<!-- Hanging indent: a wrapped or broken line of an item starts to the right of where an item starts, so it cannot read as the next item. -->
+					<li class="min-w-0 ps-4 -indent-4" data-testid="bulk-markup-line"><span class="text-text-subtle">{markupLine.label}</span> <code dir="ltr" class="whitespace-pre-wrap break-all">{#each markupLine.parts as markupPart, j (j)}{#if markupPart.own}<bdi dir={markupPart.dir} data-testid="bulk-markup-own">{markupPart.text}</bdi>{:else}{markupPart.text}{/if}{/each}</code><span class="text-text-subtle">{markupLine.template === null ? '' : ` ${markupLine.template}`}</span></li>
 				{/each}
 			</ul>
 			<p class="text-text-subtle">{list.note}</p>
@@ -1306,7 +1482,7 @@
 		<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger">{error || loadFailedText()}</div>
 	{:else}
 		<section class="rounded-[var(--radius-md)] border border-border bg-bg-subtle p-4 space-y-4">
-			<h1 class="text-lg font-medium" data-testid="bulk-title">{#each bulkLabelParts(run, i18n, bulkCountsPending(workingStep), listUnread) as part, i (i)}{#if 'slot' in part}{@render hostBox()}{:else}{part.text}{/if}{/each}</h1>
+			<h1 class="text-lg font-medium" data-testid="bulk-title">{#each bulkLabelParts(run, i18n, bulkCountsPending(workingStep), listUnread) as part, i (i)}{#if 'slot' in part}{#if host !== null}{@render hostBox()}{:else}{@render tableBox()}{/if}{:else}{part.text}{/if}{/each}</h1>
 
 			<ol class="flex flex-wrap gap-1.5 text-[11px]">
 				{#each steps as s (s)}
@@ -1317,6 +1493,19 @@
 			     moved on (ended) since the page was loaded. -->
 			{#if seenConfirmNote !== null && seenConfirmNote.id === run.id && seenConfirmNote.key === 'moot'}
 				<p class="text-sm" data-testid="bulk-seen-confirm-note">{t('bulk.approve.seen_confirm_moot')}</p>
+			{/if}
+			{#if undoDroppedNote}
+				<div class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-undo-dropped">
+					{#if 'one' in undoDroppedNote}
+						<p>{@render droppedParts(undoDroppedNote.one)}</p>
+					{:else}
+						<p data-testid="bulk-undo-dropped-head">{undoDroppedNote.head}</p>
+						<ul class="list-disc pl-5 my-1">
+							{#each undoDroppedNote.items as item, i (i)}<li data-testid="bulk-undo-dropped-item">{@render droppedParts(item)}</li>{/each}
+						</ul>
+						<p data-testid="bulk-undo-dropped-tail">{undoDroppedNote.tail}</p>
+					{/if}
+				</div>
 			{/if}
 			{#if undoneText}
 				<p class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-undone">
@@ -1336,7 +1525,11 @@
 
 			<dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
 				<dt class="text-text-subtle">{t('bulk.head.target')}</dt>
-				<dd>{#if host !== null}{@render hostBox()}{:else}{provider}{/if}{run.writeMethod ? ` · ${run.writeMethod}` : ''}</dd>
+				<dd>{#if host !== null}{@render hostBox()}{:else if table !== null}{@render tableBox()}{:else}{provider}{/if}{run.writeMethod ? ` · ${run.writeMethod}` : ''}</dd>
+				{#if columns.length > 0}
+				<dt class="text-text-subtle">{t(columns.length === 1 ? 'bulk.head.columns_one' : 'bulk.head.columns')}</dt>
+				<dd data-testid="bulk-columns">{@render fieldNames(columns, false)}</dd>
+				{/if}
 				{#if listUnread === null}
 				<dt class="text-text-subtle">{t('bulk.head.status')}</dt>
 				<dd data-testid="bulk-counts">{bulkHeadCounts(workingStep, run, i18n)}</dd>
@@ -1351,7 +1544,9 @@
 					{@const cause = bulkHaltCause(run, managed, startButton === null ? null : t(startButton), view, !ownerActs, resumeHopeless, staleUndo)}
 					{@const everyPhase = bulkEveryPhaseCause(run, view)}
 					<!-- An atomic undo that rolled back links the run it takes back, where it says to start again (U-335). -->
-					<dd data-testid="bulk-halt-cause">{#if rolledBack}{rolledBack.before}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => onOpen(run!.sourceRunId!)}>{rolledBack.link}</button>{rolledBack.after}{:else if cause === run.haltReason}{cause}{:else if everyPhase !== null && cause === everyPhase.text}{#each everyPhase.parts as part, i (i)}{#if 'text' in part}{part.text}{:else if part.slot === 'namespace'}<bdi dir="ltr" class="rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text" data-testid="bulk-halt-namespace">{BULK_METAFIELD_NAMESPACE}</bdi>{:else if run.sourceRunId}<button type="button" class="underline text-accent hover:opacity-80" data-testid="bulk-halt-source-link" onclick={() => onOpen(run!.sourceRunId!)}>{view.t('bulk.resume.none_undo_link')}</button>{:else}{view.t('bulk.resume.none_undo_link')}{/if}{/each}{:else}{@render hostText(cause)}{/if}<!-- A replaced run names the run that took its place: the link goes there, as an undo links its source. -->{#if run.haltKey === 'superseded' && run.supersededBy}<button type="button" class="{btnPlain} ml-1" data-testid="bulk-superseded-open" onclick={() => onOpen(run!.supersededBy!)}>{t('bulk.superseded.open')}</button>{/if}</dd>
+					<!-- A run over products named by title says which titles before the one cause that speaks of them,
+					     more than five products of those titles (U-676); a run waiting for its start shows them in its start block. -->
+					<dd data-testid="bulk-halt-cause">{#if titledRun && run.haltKey === 'listTooLarge' && listFilterText}<div class="mb-1">{@render filterLineOf(listFilterText)}</div>{/if}{#if rolledBack}{rolledBack.before}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => onOpen(run!.sourceRunId!)}>{rolledBack.link}</button>{rolledBack.after}{:else if cause === run.haltReason}{cause}{:else if everyPhase !== null && cause === everyPhase.text}{#each everyPhase.parts as part, i (i)}{#if 'text' in part}{part.text}{:else if part.slot === 'namespace'}<bdi dir="ltr" class="rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text" data-testid="bulk-halt-namespace">{BULK_METAFIELD_NAMESPACE}</bdi>{:else if run.sourceRunId}<button type="button" class="underline text-accent hover:opacity-80" data-testid="bulk-halt-source-link" onclick={() => onOpen(run!.sourceRunId!)}>{view.t('bulk.resume.none_undo_link')}</button>{:else}{view.t('bulk.resume.none_undo_link')}{/if}{/each}{:else}{@render hostText(cause)}{/if}<!-- A replaced run names the run that took its place: the link goes there, as an undo links its source. -->{#if run.haltKey === 'superseded' && run.supersededBy}<button type="button" class="{btnPlain} ml-1" data-testid="bulk-superseded-open" onclick={() => onOpen(run!.supersededBy!)}>{t('bulk.superseded.open')}</button>{/if}</dd>
 				{/if}
 			</dl>
 
@@ -1383,6 +1578,9 @@
 			{#if (run.hostRewrote ?? 0) > 0}
 				<p class="text-sm text-text-muted" data-testid="bulk-host-rewrote-count">{run.hostRewrote === 1 ? t('bulk.run.host_rewrote_one') : tf('bulk.run.host_rewrote', { n: String(run.hostRewrote) })}</p>
 			{/if}
+			{#if undoFailedParts}
+				<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-undo-failed">{undoFailedParts.before}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => onOpen(run!.sourceRunId!)}>{undoFailedParts.link}</button>{undoFailedParts.after}</p>
+			{/if}
 			{#if sentUnknownText}
 				<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-sent-unknown">{#if sentUnknownParts}{sentUnknownParts.before}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => onOpen(run!.sourceRunId!)}>{sentUnknownParts.link}</button>{sentUnknownParts.after}{:else}{sentUnknownText}{/if}</p>
 			{/if}
@@ -1406,6 +1604,9 @@
 					{/if}
 					{#if skipped.text && !skipped.nothing}
 						<p class="text-sm mb-2">{skipped.text}</p>
+					{/if}
+					{#if sharedInvalid !== null}
+						<p class="text-sm mb-2" data-testid="bulk-invalid-shared">{bulkSharedInvalidText(sharedInvalid, run.total, view, shopify)}</p>
 					{/if}
 					{#if sameValue.size > 0}
 						<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-same-value-count">{tf(shopify ? 'bulk.preview.same_value' : 'bulk.preview.same_value_targets', { n: String(sameValue.size) })}</p>
@@ -1460,11 +1661,20 @@
 					{/if}
 					{#if approving && run !== null && (run.unsourced?.targets ?? 0) > 0}
 						<label class="mb-2 flex items-center gap-2 text-sm" data-testid="bulk-unsourced-filter">
-							<input type="checkbox" checked={unsourcedOnly} onchange={(e) => { unsourcedOnlyFor = e.currentTarget.checked ? run!.id : null; }} />
+							<input type="checkbox" checked={unsourcedOnly} onchange={(e) => { unsourcedOnlyFor = e.currentTarget.checked ? run!.id : null; if (e.currentTarget.checked) noDataOnlyFor = null; }} />
 							{t('bulk.unsourced.filter')}
 						</label>
 						{#if unsourcedOnly}
 							<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-unsourced-filtered">{bulkUnsourcedFilteredText(shownTargets.length, view)}</p>
+						{/if}
+					{/if}
+					{#if approving && run !== null && (run.judge?.noData ?? 0) > 0}
+						<label class="mb-2 flex items-center gap-2 text-sm" data-testid="bulk-no-data-filter">
+							<input type="checkbox" checked={noDataOnly} onchange={(e) => { noDataOnlyFor = e.currentTarget.checked ? run!.id : null; if (e.currentTarget.checked) unsourcedOnlyFor = null; }} />
+							{t('bulk.no_data.filter')}
+						</label>
+						{#if noDataOnly}
+							<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-no-data-filtered">{bulkNoDataFilteredText(shownTargets.length, view)}</p>
 						{/if}
 					{/if}
 					<!-- Said over the table itself: on a phone the box above is out of sight, and a reader in the table
@@ -1495,8 +1705,8 @@
 										<tr class="border-b border-border" data-testid="bulk-sample-rest"><td colspan="2" class="py-1 text-xs font-medium text-text-subtle">{sampleRest}</td></tr>
 									{/if}
 									<!-- svelte-ignore a11y_no_redundant_roles -->
-									<tr role="row" class="block sm:table-row border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-row" data-seq={target.seq}>
-										<td role="cell" class="block sm:table-cell pt-1.5 sm:pb-1.5 pr-3" data-testid="bulk-target-cell">
+									<tr role="row" class="block sm:table-row border-b border-border align-top" data-testid="bulk-target-row" data-seq={target.seq}>
+										<td role="cell" class="block sm:table-cell pt-1.5 sm:pb-1.5 pr-3{target.deselected ? ' opacity-60' : ''}" data-testid="bulk-target-cell">
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="start" use:seenMark></span>
 											{@render targetName(target)}
 											{#if undoApproving && target.undoOpen && !target.deselected}
@@ -1511,6 +1721,10 @@
 											{/if}
 											{#if approving && bulkUnsourcedChip(target, view)}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-unsourced-chip">{bulkUnsourcedChip(target, view)}</span>
+											{/if}
+											{#if bulkNoDataMissing(target) !== null}
+												<!-- Neutral: nothing is written (U-543). -->
+												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-bg-muted border border-border text-text-muted')}" data-testid="bulk-no-data-chip">{t('bulk.no_data.chip')}</span>
 											{/if}
 											{#if (target.seoEntityFields?.length ?? 0) > 0}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-seo-entity">{t('bulk.target.seo_entity')}</span>
@@ -1533,7 +1747,7 @@
 											{/if}
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="name-end" use:seenMark></span>
 										</td>
-										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5" data-testid="bulk-values-cell">
+										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5{target.deselected ? ' [&>*:not([data-row-way])]:opacity-60' : ''}" data-testid="bulk-values-cell">
 											<!-- The column's head by the values on a narrow screen, in an undo and in the preview: only over a row that shows a pair of values. -->
 											{#if target.diff.kind === 'fields' || target.diff.kind === 'text'}<div class="sm:hidden text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
 											{#if target.diff.kind === 'fields'}
@@ -1556,13 +1770,24 @@
 {/each}{#each target.diff.added as line, i (i)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after">{#if !bulkAfterTakenBack(run, target)}+ {/if}{@render claimedValue(line, bulkLineSpans(shownUnsourcedOf(target, ''), target.diff.added, i), bulkHiddenAddsOf(target, ''), false, bulkAfterTakenBack(run, target), bulkLineSpans(shownUnsourcedWordsOf(target, ''), target.diff.added, i))}</svelte:element>
 {/each}</pre>
 											{/if}
+											{#if target.change === 'invalid' && target.rejected !== undefined}
+												<!-- What a data-store plan could not write on this row: the column, the value it holds now and
+												     the value the plan had for it, struck, as it is not written. A value that looked like a secret
+												     is not kept: the line says so instead. -->
+												{@const now = bulkRejectedNow(target)}
+												<div class="[overflow-wrap:anywhere]" data-testid="bulk-rejected">
+													<span class="text-text-subtle">{@render fieldName(target.rejected.field, ':', false)}</span>
+													{#if now !== null}<span class="text-text" data-testid="bulk-rejected-now"><bdi>{bulkValueText(now.value) === '' ? t('bulk.preview.empty_value') : bulkValueText(now.value)}</bdi></span> →{/if}
+													{#if Object.hasOwn(target.rejected, 'value')}<s class="text-text-subtle" data-testid="bulk-rejected-value"><bdi>{bulkValueText(target.rejected.value) === '' ? t('bulk.preview.empty_value') : bulkValueText(target.rejected.value)}</bdi></s> <span class="text-xs text-text-subtle">{t('bulk.rejected.not_written')}</span>{:else}<span class="text-xs text-text-subtle" data-testid="bulk-rejected-withheld">{t('bulk.rejected.withheld')}</span>{/if}
+												</div>
+											{/if}
 											{#if bulkShowsTargetError(target)}
 												<div class="text-text-subtle" data-testid="bulk-target-error">{bulkTargetErrorText(target, host === null, view)}</div>
 											{/if}
 											<!-- An undo says by the field what it writes back and takes out (U-266 (2)). -->
 											{@render markupList(target, undoApproving)}
-											{#if target.change === 'invalid' && target.error}
-												<p class="text-sm" data-testid="bulk-invalid-text">{#if target.error === 'secret_in_context' && target.contextField !== undefined}{@render sentence(bulkSentenceParts(view.t(bulkSecretInContextKey(shopify, run.targetSystem === 'data_store')), 'field', {}), [target.contextField], wooOf(target.key))}{:else if target.error === 'verdict_invalid' && target.refusalDetail !== undefined && bulkRefusalSentence(target.refusalDetail, shopify, view) !== null}{@const refused = bulkRefusalSentence(target.refusalDetail, shopify, view)!}{@render sentence(bulkSentenceParts(refused.template, 'field', { rule: refused.rule }), [target.refusalDetail.field], wooOf(target.key))}{:else}{bulkInvalidText(target.error, shopify, managed, view, { field: target.contextField, host, dataStore: run.targetSystem === 'data_store', listForm: run.listForm, judgesHtml: run.judgesHtml, markedDate: target.shopMarkedAt ? markedDateText(target.shopMarkedAt) : null, startDomains: ownerActs && bulkTakesStartDomains(run), linkDomain: target.linkDomain, target: target.key })}{/if}</p>
+											{#if target.change === 'invalid' && target.error && sharedInvalid === null}
+												<p class="text-sm" data-testid="bulk-invalid-text">{#if target.error === 'secret_in_context' && target.contextField !== undefined}{@render sentence(bulkSentenceParts(view.t(bulkSecretInContextKey(shopify, run.targetSystem === 'data_store')), 'field', {}), [target.contextField], wooOf(target.key))}{:else if target.error === 'verdict_invalid' && target.refusalDetail !== undefined && bulkRefusalSentence(target.refusalDetail, shopify, view) !== null}{@const refused = bulkRefusalSentence(target.refusalDetail, shopify, view)!}{@render sentence(bulkSentenceParts(refused.template, 'field', { rule: refused.rule }), [target.refusalDetail.field], wooOf(target.key))}{:else}{bulkInvalidText(target.error, shopify, managed, view, { field: target.contextField, host, dataStore: run.targetSystem === 'data_store', listForm: run.listForm, judgesHtml: run.judgesHtml, markedDate: target.shopMarkedAt ? markedDateText(target.shopMarkedAt) : null, startDomains: ownerActs && bulkTakesStartDomains(run), linkDomain: target.linkDomain, target: target.key, titled: titledRun })}{/if}</p>
 												{#if target.error === 'shortcode_changed' && target.refusedValues}
 													{#each target.refusedValues as { field, value, codePoints } (field)}
 														{#if target.refusedValues.length > 1}<div class="mt-1 text-xs text-text-subtle" data-testid="bulk-refused-field">{@render fieldName(field, ':', wooOf(target.key))}</div>{/if}
@@ -1580,15 +1805,32 @@
 												{/if}
 											{/if}
 											{#if target.deselected || (takesOut && writes(target))}
-												<div class="mt-1 flex flex-wrap items-center gap-2 text-xs">
+												<div class="mt-1 flex flex-wrap items-center gap-2 text-xs" data-row-way>
 													{#if target.deselected}<span class="text-text-subtle">{view.t('bulk.deselect.taken_out')}</span>{/if}
 													{#if takesOut && ownerActs}
 														<button type="button" class="{btnPlain} text-xs" disabled={busy} onclick={() => toggleSelected(target)}>{t(target.deselected ? 'bulk.deselect.on' : 'bulk.deselect.off')}</button>
 													{/if}
 												</div>
 											{/if}
+											{#if bulkNoDataMissing(target) !== null}
+												<!-- The data were not enough (U-543): the value the target holds stays; the judge's line, as text. -->
+												<p class="mt-1 text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-no-data-line">{tf('bulk.no_data.missing', { missing: bulkVisibleText(bulkNoDataMissing(target) ?? '') })}</p>
+											{:else if target.unwritten && target.unwritten.length > 0}
+												<!-- The fields the verdict left unwritten, each with why (U-785): the value the target holds stays. -->
+												<div class="mt-1 text-xs text-text-subtle [overflow-wrap:anywhere]" data-testid="bulk-unwritten">
+													<div>{t('bulk.preview.unwritten')}</div>
+													<ul class="list-none">
+														{#each target.unwritten as u (u.field)}
+															<li data-testid="bulk-unwritten-field" data-reason={u.reason}>{@render fieldName(u.field, '', wooOf(target.key))} — {t(bulkUnwrittenReasonKey(u.reason, run.targetSystem === 'data_store'))}</li>
+														{/each}
+													</ul>
+												</div>
+											{/if}
 											{#if target.sentUnchanged && target.sentUnchanged.length > 0}
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged, wooOf(target.key))}</div>
+											{/if}
+											{#if approving && ownerActs && bulkDiscussable(target)}
+												<button type="button" class="{btnPlain} text-xs mt-1 block sm:inline-block" data-row-way data-testid="bulk-discuss" onclick={() => discussInChat(target)}>{t('bulk.discuss.button')}</button>
 											{/if}
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="values-end" use:seenMark></span>
 										</td>
@@ -1723,7 +1965,7 @@
 					{:else if restartKind === 'judge_own_key'}
 						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">{t('bulk.start.judge_own_key')}</p>
 					{:else if restartKind === 'no_judge'}
-						{#if run.haltKey !== 'judgeModel' && run.haltKey !== 'judgeProvider'}
+						{#if run.haltKey !== 'judgeModel' && run.haltKey !== 'judgeProvider' && run.haltKey !== 'judgeModelChanged'}
 							<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">{t('bulk.start.no_judge_model')}</p>
 						{/if}
 					{:else}
@@ -1773,7 +2015,7 @@
 				</div>
 				{/if}
 			{:else if resumeKind !== null && resumeText}
-				<div class="space-y-3 border-t border-border pt-4">
+				<div class={resumeSectionEmpty ? '' : 'space-y-3 border-t border-border pt-4'} data-testid="bulk-resume-section">
 					<!-- After a start check that can never pass, nothing promises writing on: the halt's cause,
 					     the reason, and the buttons stay. -->
 					{#if resumeText.before && !resumeHopeless}
@@ -1784,8 +2026,11 @@
 						<p class="text-sm"><a href={supportMail} class="{btnPlain} inline-block">{t('bulk.halt.support_mail')}</a></p>
 					{/if}
 					{#if resumeKind === 'none'}
-						<!-- An undo starts again from the page of the run it takes back: the words link to it where the run names it. -->
-						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-resume-none">{resumeWords!.none.before}{#if resumeWords!.none.link !== null}{#if run.sourceRunId !== null}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => onOpen(run!.sourceRunId!)}>{resumeWords!.none.link}</button>{:else}{resumeWords!.none.link}{/if}{/if}{resumeWords!.none.after}</p>
+						<!-- An undo starts again from the page of the run it takes back: the words link to it where the run names it.
+						     Not where the halt's own sentence says going on does not help and names the way. -->
+						{#if bulkResumeNoneShown(run.haltKey)}
+							<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-resume-none">{resumeWords!.none.before}{#if resumeWords!.none.link !== null}{#if run.sourceRunId !== null}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => onOpen(run!.sourceRunId!)}>{resumeWords!.none.link}</button>{:else}{resumeWords!.none.link}{/if}{/if}{resumeWords!.none.after}</p>
+						{/if}
 						{#if resumeText.kept}
 							<p class="text-sm text-text-muted" data-testid="bulk-resume-kept">{@render hostText(resumeText.kept)}</p>
 						{/if}
@@ -1837,11 +2082,26 @@
 							<!-- Writing on past the approval waits for the sample, as the approval and the probe do (U-591). -->
 							<p class="text-sm rounded-[var(--radius-sm)] {sampleOpen ? 'bg-warning/10 border border-warning/30' : 'bg-bg-muted border border-border'} px-3 py-2" data-testid="bulk-sample">{bulkSampleBlockText(sample, false, view)}</p>
 						{/if}
+						{#if resumeConfirm}
+							<!-- The same note as at the approval, and a confirmation of its own that names writing on: the form is unmeasured now, and the approval did not confirm it. -->
+							<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-resume-unmeasured-note">{unmeasuredNote}</p>
+							<label class="flex gap-2 items-start text-sm">
+								<input type="checkbox" bind:checked={unmeasuredOk} class="mt-1" data-testid="bulk-resume-unmeasured-confirm" />
+								<span>{t(undoWords('bulk.resume.unmeasured_confirm'))}</span>
+							</label>
+						{/if}
+						{#if resumeKind !== 'check'}
+							<!-- Checking again reads the unclear targets and sends nothing: no notice above it. -->
+							{@render shopDataNotice('bulk-resume-shop-data')}
+						{/if}
 						<div class="flex flex-wrap gap-2">
-							<button type="button" class={btnPrimary} disabled={busy || (resumeKind === 'max' && bulkResumeMax(maxTargets, run.maxTargets, bulkApproveMost(run)) === null) || (resumeSample && sampleOpen)}
-								aria-describedby={resumeSample && (sampleOpen || sampleRefusal) ? 'bulk-resume-sample-first' : undefined} onclick={resume}>{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
+							<button type="button" class={btnPrimary} disabled={busy || (resumeKind === 'max' && bulkResumeMax(maxTargets, run.maxTargets, bulkApproveMost(run)) === null) || (resumeSample && sampleOpen) || (resumeConfirm && !unmeasuredOk)}
+								aria-describedby={[shopDataCheck !== null && resumeKind !== 'check' ? 'bulk-resume-shop-data' : '', resumeSample && (sampleOpen || sampleRefusal) ? 'bulk-resume-sample-first' : '', resumeConfirm && !unmeasuredOk ? 'bulk-resume-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined} onclick={resume}>{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
 							<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 						</div>
+						{#if resumeConfirm && !unmeasuredOk}
+							<p id="bulk-resume-confirm-first" class="text-xs text-text-subtle" data-testid="bulk-resume-confirm-first">{t(undoWords('bulk.resume.confirm_first'))}</p>
+						{/if}
 						{#if resumeSample && sampleRefusal && actionError}
 							<p id="bulk-resume-sample-first" class="text-sm text-danger" data-testid="bulk-action-error">{actionError}</p>
 						{:else if resumeSample && sampleOpen && sample !== null}
@@ -1854,15 +2114,20 @@
 				{/if}
 			{:else if run.phase === 'previewed' && run.kind === 'apply'}
 				<div class="space-y-3 border-t border-border pt-4">
-					<h2 class="text-sm font-medium">{t('bulk.approve.title')}</h2>
+					<!-- Nothing left to write is said by the heading, not only by the sentence below it (U-685). -->
+					<h2 class="text-sm font-medium">{t(skipped.nothing ? 'bulk.approve.title_nothing' : 'bulk.approve.title')}</h2>
 					{#if skipped.nothing}
 						<!-- Nothing left to write: no note on what a write does, no button that cannot act. -->
+						<!-- A run over products named by title shows the titles, which the sentences below speak of (U-676). -->
+						{#if titledRun && listFilterText}{@render filterLineOf(listFilterText)}{/if}
 						<p id="bulk-approve-nothing" class="text-sm">{skipped.text}</p>
+						{#if titlesNotFoundText}<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-titles-not-found">{titlesNotFoundText}</p>{/if}
 						<div class="flex flex-wrap gap-2">
 							<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 						</div>
 					{:else}
 					{#if listFilterText}{@render filterLineOf(listFilterText)}{/if}{#if listStatusText}<p class="text-sm">{listStatusText}</p>{/if}
+					{#if titlesNotFoundText}<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-titles-not-found">{titlesNotFoundText}</p>{/if}
 					{#if host !== null && bulkTakesStartDomains(run)}
 						<BulkStartDomains storeHost={host} editable={false} domains={run.startDomains ?? []} />
 					{/if}
@@ -1884,6 +2149,10 @@
 						{#if unsourcedDeselect}
 							<button type="button" class="self-start text-sm rounded-[var(--radius-sm)] border border-border px-3 py-1.5 hover:bg-bg-muted disabled:opacity-50" disabled={busy} onclick={() => void deselectUnsourced()} data-testid="bulk-unsourced-deselect">{unsourcedDeselect}</button>
 						{/if}
+					{/if}
+					{#if noDataCount}
+						<!-- Under the U-532 line: these are not counted as written (U-543). -->
+						<p class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-no-data-count">{noDataCount}</p>
 					{/if}
 					{#if uncheckedCount}
 						<p class="text-sm" data-testid="bulk-unchecked-count">{uncheckedCount}</p>
@@ -1919,10 +2188,11 @@
 						<!-- Directly above the button: whose connection the write goes through, where a mandate set it up. -->
 						<p class="text-sm" data-bulk-connected-by>{tf('bulk.approve.connected_by', { provider: markHidden(run.connectedBy.provider), person: markHidden(run.connectedBy.by ?? t('takeover.connection_someone')) })}</p>
 					{/if}
+					{@render shopDataNotice('bulk-approve-shop-data')}
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btnPrimary} bind:this={approveButton}
 							disabled={busy || hopelessReason !== null || sampleOpen || (run.writeForm === 'unmeasured' && !unmeasuredOk)}
-							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}
+							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [shopDataCheck !== null ? 'bulk-approve-shop-data' : '', sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}
 							onclick={() => approve(host !== null && !run!.probeConfirmed)}>
 							{host !== null && !run.probeConfirmed ? t(bulkWriting(run) === 1 ? 'bulk.approve.write_only' : 'bulk.approve.write_one') : t('bulk.approve.approve')}
 						</button>
@@ -1972,9 +2242,18 @@
 						<input type="number" class={inputClass} min="1" max={bulkApproveMost(run)} bind:value={maxTargets} />
 						{t('bulk.probe.targets')}
 					</label>
+					{#if probeConfirm}
+						<!-- Writing on past the probe asks for the confirmation of the unmeasured form no approval gave: the same note and statement as at writing on, sent with the one click. -->
+						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-probe-unmeasured-note">{unmeasuredNote}</p>
+						<label class="flex gap-2 items-start text-sm">
+							<input type="checkbox" bind:checked={unmeasuredOk} class="mt-1" data-testid="bulk-probe-unmeasured-confirm" />
+							<span>{t(undoWords('bulk.resume.unmeasured_confirm'))}</span>
+						</label>
+					{/if}
+					{@render shopDataNotice('bulk-probe-shop-data')}
 					<div class="flex flex-wrap gap-2">
-						<button type="button" class={btnPrimary} disabled={busy || !probeOk || hopelessReason !== null || sampleOpen}
-							aria-describedby={hopelessReason !== null ? 'bulk-probe-hopeless' : sampleOpen || sampleRefusal ? 'bulk-probe-sample-first' : !probeOk ? 'bulk-probe-tick-first' : undefined} onclick={confirmProbeAndResume}>{t('bulk.probe.continue')}</button>
+						<button type="button" class={btnPrimary} disabled={busy || !probeOk || hopelessReason !== null || sampleOpen || (probeConfirm && !unmeasuredOk)}
+							aria-describedby={hopelessReason !== null ? 'bulk-probe-hopeless' : [shopDataCheck !== null ? 'bulk-probe-shop-data' : '', sampleOpen || sampleRefusal ? 'bulk-probe-sample-first' : !probeOk ? 'bulk-probe-tick-first' : probeConfirm && !unmeasuredOk ? 'bulk-probe-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined} onclick={confirmProbeAndResume}>{t('bulk.probe.continue')}</button>
 						<button type="button" class={btnPlain} disabled={busy} onclick={planUndo}>{t('bulk.probe.undo_one')}</button>
 					</div>
 					{#if hopelessReason === null && sampleRefusal && actionError}
@@ -1984,6 +2263,8 @@
 					{:else if hopelessReason === null && !probeOk}
 						<!-- The sample first; once it was seen, what still holds the button is the tick. -->
 						<p id="bulk-probe-tick-first" class="text-xs text-text-subtle" data-testid="bulk-probe-tick-first">{t('bulk.probe.tick_first')}</p>
+					{:else if hopelessReason === null && probeConfirm && !unmeasuredOk}
+						<p id="bulk-probe-confirm-first" class="text-xs text-text-subtle" data-testid="bulk-probe-confirm-first">{t(undoWords('bulk.resume.confirm_first'))}</p>
 					{/if}
 					{#if hopelessReason !== null}
 						<p id="bulk-probe-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-probe-hopeless">{hopelessReason}</p>
@@ -2008,15 +2289,28 @@
 							</ul>
 						</div>
 					{/if}
+					{#if undoConfirm && !staleUndo}
+						<!-- The form the undo writes is unmeasured now, and no approval of its chain confirmed it: the approval's note and statement. -->
+						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-undo-unmeasured-note">{unmeasuredNote}</p>
+						<label class="flex gap-2 items-start text-sm">
+							<input type="checkbox" bind:checked={unmeasuredOk} class="mt-1" data-testid="bulk-undo-unmeasured-confirm" />
+							<span>{unmeasuredConfirmation}</span>
+						</label>
+					{/if}
 					<div class="flex flex-wrap gap-2">
 						<!-- The ledger refuses an approval with nothing to write (`nothing_to_apply`): every target that would get a value back taken out, or every target refused. -->
-						<button type="button" class={btnPrimary} disabled={busy || hopelessReason !== null || creates.length !== run.changes.delete || bulkWriting(run) === 0}
-							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : bulkWriting(run) === 0 ? 'bulk-undo-approve-explain' : undefined} onclick={approveUndo}>{t('bulk.undo.approve')}</button>
+						<button type="button" class={btnPrimary} disabled={busy || hopelessReason !== null || creates.length !== run.changes.delete || bulkWriting(run) === 0 || (undoConfirm && !unmeasuredOk)}
+							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : bulkWriting(run) === 0 ? 'bulk-undo-approve-explain' : undoConfirm && !unmeasuredOk ? 'bulk-undo-confirm-first' : undefined} onclick={approveUndo}>{t('bulk.undo.approve')}</button>
 						<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 					</div>
 					{#if hopelessReason !== null}
 						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}</p>
 						{@render staleSource()}
+					{:else if undoConfirm && !unmeasuredOk && bulkWriting(run) > 0}
+						<p id="bulk-undo-confirm-first" class="text-xs text-text-subtle" data-testid="bulk-undo-confirm-first">{t('bulk.approve.confirm_first')}</p>
+					{/if}
+					{#if undoUnmeasuredRefusal}
+						<p class="text-sm text-danger" data-testid="bulk-action-error">{actionError}</p>
 					{/if}
 				</div>
 			{:else if canUndo}
@@ -2041,7 +2335,7 @@
 					{/if}
 				</div>
 			{/if}
-			{#if actionError && !sampleRefusal && !unsourcedRefusal}
+			{#if actionError && !sampleRefusal && !unsourcedRefusal && !undoUnmeasuredRefusal}
 				<p class="text-sm text-danger" data-testid="bulk-action-error">{#if actionError.includes(VALUE_OPEN)}<MarkedLine text={actionError} mono={false} />{:else}{actionError}{/if}</p>
 			{/if}
 		</section>

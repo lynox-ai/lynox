@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFollowUps, followUpsFromToolInput, stripFollowUpsFromHistory, taskPreview, type FollowUpHistoryMessage } from './follow-ups.js';
+import { parseFollowUps, followUpsFromToolInput, followUpsFromToolCalls, stripFollowUpsFromHistory, shownFollowUps, taskPreview, withFixedText, type FollowUpHistoryMessage } from './follow-ups.js';
 
 describe('parseFollowUps', () => {
 	it('parses the wrapped <follow_ups> form and strips it from the text', () => {
@@ -307,3 +307,48 @@ describe('normalizeSuggestions — invisible characters', () => {
 		expect(followUpsFromToolInput({ suggestions: [{ label: 'X', task: '\u{E0068}\u200d' }] })).toEqual([]);
 	});
 });
+
+describe('followUpsFromToolCalls', () => {
+	it('takes the last suggest_follow_ups call of a stored turn, as the live view does', () => {
+		const first = { suggestions: [{ label: 'Erste', task: 'Erste Aufgabe' }] };
+		const second = { suggestions: [{ label: 'Zweite', task: 'Zweite Aufgabe' }] };
+		expect(followUpsFromToolCalls([
+			{ name: 'task_list', input: {} },
+			{ name: 'suggest_follow_ups', input: first },
+			{ name: 'suggest_follow_ups', input: second },
+		])).toEqual([{ label: 'Zweite', task: 'Zweite Aufgabe' }]);
+	});
+
+	it('is empty without a suggest_follow_ups call', () => {
+		expect(followUpsFromToolCalls([{ name: 'task_list', input: {} }])).toEqual([]);
+		expect(followUpsFromToolCalls(undefined)).toEqual([]);
+	});
+});
+
+describe('a chip lynox adds itself', () => {
+	const t = (key: string): string => `<${key}>`;
+	it('keeps the mark it arrives with, and only the known one', () => {
+		expect(followUpsFromToolInput({ suggestions: [{ label: 'A', task: 'a', fixed: 'bulk_model_switch' }, { label: 'B', task: 'b', fixed: 'other' }] }))
+			.toEqual([{ label: 'A', task: 'a', fixed: 'bulk_model_switch' }, { label: 'B', task: 'b' }]);
+	});
+	it('takes the mark only from the tool input, never from a text trailer', () => {
+		const r = parseFollowUps('Antwort.\n<follow_ups>\n[{"label":"A","task":"a","fixed":"bulk_model_switch"}]\n</follow_ups>');
+		expect(r.suggestions).toEqual([{ label: 'A', task: 'a' }]);
+	});
+	it('shows a fixed chip once; a chip with its label but other words gives way to it', () => {
+		const fixed = { label: 'Chat model for bulk runs', task: 'x', fixed: 'bulk_model_switch' as const };
+		const asShown = { label: '<follow_up.bulk_model_switch_label>', task: '<follow_up.bulk_model_switch_task>', fixed: 'bulk_model_switch' };
+		expect(shownFollowUps([{ label: '<follow_up.bulk_model_switch_label>', task: 'y' }, fixed, { label: 'C', task: 'c' }], t))
+			.toEqual([asShown, { label: 'C', task: 'c' }]);
+		expect(shownFollowUps([fixed, fixed], t)).toEqual([asShown]);
+		// Positive control: without a fixed chip, repeated labels still collapse to the first.
+		expect(shownFollowUps([{ label: 'C', task: 'c' }, { label: 'C', task: 'd' }], t)).toEqual([{ label: 'C', task: 'c' }]);
+	});
+	it('is shown and sent in the UI language; any other chip as it came', () => {
+		expect(withFixedText({ label: 'A', task: 'a', fixed: 'bulk_model_switch' }, t))
+			.toEqual({ label: '<follow_up.bulk_model_switch_label>', task: '<follow_up.bulk_model_switch_task>', fixed: 'bulk_model_switch' });
+		const plain = { label: 'B', task: 'b' };
+		expect(withFixedText(plain, t)).toBe(plain);
+	});
+});
+

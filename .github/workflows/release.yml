@@ -14,11 +14,44 @@ env:
 # Every job carries timeout-minutes (dispatch-pro-release on its one step), set well above its
 # duration in past release runs; without one a stalled job holds the release run until the 6 h
 # runner default. tests/ci-job-timeouts.test.ts checks it.
+
+# The token gets only what a job names. Jobs without their own block get this
+# read-only grant; tests/workflow-token-permissions.test.ts keeps it read-only.
+permissions:
+  contents: read
+
 jobs:
-  test:
+  # The suite in four parts, each on its own runner, as in ci.yml's test-shard. In one job it took
+  # 39.5 min for 2.20.0 and was cancelled at its 45 min ceiling for 2.21.0, which left that release
+  # without artifacts. `test` below waits for every part; pre-release-check waits for `test`.
+  test-shard:
+    name: test shard ${{ matrix.shard }}/4
     runs-on: ubuntu-24.04
-    # The whole suite in one job: 39.5 min for 2.20.0, past 45 min for 2.21.0.
-    timeout-minutes: 75
+    permissions:
+      contents: read
+    # A part runs about a quarter of the suite; 25 sits well above it, as in ci.yml.
+    timeout-minutes: 25
+    strategy:
+      # Every part runs to its end: a failure in one must not hide the others' results.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: '22' }
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run --shard=${{ matrix.shard }}/4
+
+  # The gate before publishing. It runs whatever happened to the parts (`always()`), scans and
+  # type-checks, and passes only if every part succeeded: a part that failed, was cancelled or was
+  # skipped fails it, and pre-release-check then never starts.
+  test:
+    needs: test-shard
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # Scoped for the same reason as ci.yml's `test`: this job downloads a
     # third-party executable, runs it over the checkout, and hands the install
     # action a token.
@@ -51,7 +84,16 @@ jobs:
           set -e
           node scripts/osv-report-gate.mjs --report /tmp/osv.json --rc "${OSV_RC}" --report /tmp/osv-docs.json --rc "${OSV_DOCS_RC}"
       - run: pnpm run typecheck
-      - run: pnpm exec vitest run
+      # After the scan and the typecheck, so those report even when a part failed.
+      - name: Every test shard passed
+        env:
+          SHARDS: ${{ needs.test-shard.result }}
+        run: |
+          echo "test shards: $SHARDS"
+          if [ "$SHARDS" != "success" ]; then
+            echo "::error::the test shards did not all pass (result: $SHARDS). A failed, cancelled or skipped shard fails this check."
+            exit 1
+          fi
 
   # Gate: verify NPM_TOKEN is valid before any docker/npm side effects.
   # Protects against token drift — see scripts/pre-release-check.sh for history.

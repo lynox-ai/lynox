@@ -1,21 +1,26 @@
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WorkerLoop } from './worker-loop.js';
 import { BULK_HALT_REASONS } from './bulk-ledger.js';
-import { BULK_NOTICES, bulkPushTitle } from './bulk-notices.js';
+import { BULK_NOTICES, bulkHaltForModel, bulkHaltOwnerOnly, bulkPushTitle } from './bulk-notices.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import type { Engine } from './engine.js';
 import type { NotificationMessage, NotificationRouter } from './notification-router.js';
 import type { TriggerRecord } from '../types/index.js';
 import { noteMemberConnection, runCollectingMemberNotes } from './member-connection-notes.js';
+import { HAND_TEST_EFFECTS } from './hand-run-door.js';
 
 // A halted bulk run's end goes to three readers: the run's history, which a mandate reads too;
 // the owner's devices; and the devices of every live grant, whoever planned the run (a mandate
 // gets the notices the owner gets). Where the halt's way on is the owner's alone, each reads its
 // own sentence (U-383); every other halt stays one push to every device, as before.
 const R = BULK_HALT_REASONS;
+const HERE = dirname(fileURLToPath(import.meta.url));
 const CLOSING = 'Lösen kann das nur der Inhaber.';
 
-function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' | 'mandate-without-grant'; last?: Partial<TriggerRecord> }) {
+function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' | 'mandate-without-grant'; last?: Partial<TriggerRecord>; row?: 'throws' | 'gone' }) {
   const recorded: string[] = [];
   const recordedNotes: (readonly string[] | undefined)[] = [];
   const recordedStatus: string[] = [];
@@ -26,8 +31,13 @@ function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' |
   const engine = {
     config: { language: 'de' },
     getTaskManager: vi.fn(() => ({ recordTaskRun: vi.fn((_id: string, result: string, status: string, o?: { memberNotes?: readonly string[] }) => { recorded.push(result); recordedNotes.push(o?.memberNotes); recordedStatus.push(status); return true; }) })),
+    // No engine.db: no erasure record, so a push about the plan goes out (`#erasedNow`).
+    getEngineDb: () => null,
     getBulkLedger: vi.fn(() => ({
-      getRunForApply: vi.fn(() => ({ phase: 'approved', haltReason: opts.reason, targetSystem: 'api:acme.myshopify.com', delegatedPlanner: planner })),
+      getRunForApply: vi.fn(() => {
+        if (opts.row === 'throws') throw new Error('SQLITE_BUSY');
+        return opts.row === 'gone' ? null : { phase: 'approved', haltReason: opts.reason, targetSystem: 'api:acme.myshopify.com', delegatedPlanner: planner };
+      }),
     })),
     // No chat wrote a bulk run's trigger: the people with access read it by its title (`planChatUnreadable`).
     getRunHistory: vi.fn(() => ({ getWorkflowExact: () => undefined, getWorkflowOriginChats: () => [], getPipelineRunOrigins: () => new Map(), getContentChats: () => [] })),
@@ -38,13 +48,34 @@ function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' |
   } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000);
   const task = { id: 't-1', title: 'Bulk apply run-1', effect: 'bulk_apply', bulk_run_id: 'run-1', ...opts.last } as unknown as TriggerRecord;
-  const end = (summary: string, said?: string, done: boolean | 'halted' | 'interrupted' = false): void => {
-    (loop as unknown as { recordAndNotify: (t: TriggerRecord, s: string, e: boolean | 'halted' | 'interrupted', said?: string) => void }).recordAndNotify(task, summary, done, said);
+  const end = (summary: string, said?: string, done: boolean | 'halted' | 'interrupted' = false, told?: { haltReason: string }): void => {
+    (loop as unknown as { recordAndNotify: (t: TriggerRecord, s: string, e: boolean | 'halted' | 'interrupted', said?: string, o?: { haltReason: string }) => void }).recordAndNotify(task, summary, done, said, told);
   };
   return { recorded, recordedNotes, recordedStatus, sent, end };
 }
 
 const COUNTS = ' 2 von 5 Zielen geschrieben.';
+
+/** A halt the apply pass records (`ledger.halt` under the run lease). */
+const APPLY_HALT = /ledger\.halt\(runId, ([^,]+), lease\) === 'lease'\) return displaced\(\);/g;
+
+/**
+ * The reasons of the halts in `text` whose own return does not carry them: the statement right
+ * after the halt (only comments and constants may come between) is a `return {`, and the reason is
+ * looked for from that `return {` to its `};`, not in what comes before it.
+ */
+function haltsWithoutReason(text: string): string[] {
+  const missing: string[] = [];
+  for (const h of text.matchAll(APPLY_HALT)) {
+    const after = text.slice(h.index + h[0].length);
+    const own = /^(?:\s*(?:\/\/[^\n]*|const \w+ = [^\n]+;))*\s*return \{/.exec(after);
+    if (own === null) { missing.push(h[1]!); continue; }
+    const from = own[0].length - 'return {'.length;
+    const end = after.indexOf('};', own[0].length);
+    if (!after.slice(from, end).includes(`haltReason: ${h[1]},`)) missing.push(h[1]!);
+  }
+  return missing;
+}
 
 describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
   it('records only the fact, pushes the way to the owner\'s devices and the owner to every grant\'s', () => {
@@ -195,5 +226,117 @@ describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
       ['owner', undefined, summary],
       ['all_mandates', undefined, WORKER_NOTICES.de.runEndForMandates('failed')],
     ]);
+  });
+
+  // An owner-only halt's cause: the stored reason and every sentence of its notice in both
+  // languages and both steps, less the sentences its fixed sentence shares with it.
+  const causeOf = (reason: string): string[] => {
+    const fixed = (['de', 'en'] as const).map((lang) => bulkHaltForModel(reason, 'history', lang) ?? '').join(' ');
+    const sentences = (['de', 'en'] as const).flatMap((lang) => (['apply', 'judge'] as const)
+      .flatMap((phase) => BULK_NOTICES[lang].halted(phase, reason).split(/(?<=\.) /)));
+    return [reason, ...sentences].filter((part) => part.length > 0 && !fixed.includes(part));
+  };
+
+  it('records and tells every grant an owner-only halt in its fixed sentence, for every stored reason, also when the summary words it otherwise; the owner\'s push keeps the cause', () => {
+    const ownerOnly = bulkHaltOwnerOnly();
+    expect(ownerOnly.has(R.targetCollectionChanged)).toBe(true);
+    for (const reason of Object.values(R)) {
+      if (!ownerOnly.has(reason)) continue;
+      const fixed = bulkHaltForModel(reason, 'history', 'de')!;
+      const cause = causeOf(reason);
+      expect(cause.length, reason).toBeGreaterThan(0);
+      for (const summary of [`${BULK_NOTICES.de.halted('apply', reason)}${COUNTS}`, `${BULK_NOTICES.de.halted('judge', reason)}${COUNTS}`, `Halted: ${reason}.${COUNTS}`]) {
+        const h = harness({ reason, plannedBy: 'mandate' });
+        h.end(summary);
+        expect(h.recorded[0], `${reason} | ${summary}`).toContain(fixed);
+        const owner = h.sent.filter((m) => m.audience === 'owner');
+        const others = h.sent.filter((m) => m.audience !== 'owner');
+        expect(owner.map((m) => m.body), summary).toEqual([summary]);
+        expect(others.length, summary).toBeGreaterThan(0);
+        for (const part of cause) {
+          expect(h.recorded[0], `${reason} | ${part}`).not.toContain(part);
+          for (const m of others) expect(m.body, `${reason} | ${part}`).not.toContain(part);
+        }
+      }
+    }
+  });
+
+  it('has no test run by hand of a bulk run, whose push to a starting mandate would carry an owner-only halt\'s cause', () => {
+    // `recordAndNotify` pushes a test run's end to its starter as `told.result`, the owner's text.
+    // No bulk effect may be tested by hand; one that can must first send that push through
+    // `bulkHaltForReaders`, as every grant's push goes, before it is added here.
+    for (const effect of HAND_TEST_EFFECTS) expect(effect, effect).not.toMatch(/bulk/);
+    expect([...HAND_TEST_EFFECTS].sort()).toEqual(['run_agent', 'run_workflow']);
+  });
+
+  it('tells an owner-only halt by the reason it was said with, when the row cannot be read, is gone, or a resume cleared its reason; control: without that reason the text is recorded as it is', () => {
+    const reason = R.targetCollectionChanged;
+    const summary = `${BULK_NOTICES.de.halted('apply', reason)}${COUNTS}`;
+    const fixed = bulkHaltForModel(reason, 'history', 'de')!;
+    for (const race of [{ row: 'throws' as const, reason }, { row: 'gone' as const, reason }, { reason: null }]) {
+      const h = harness({ ...race, plannedBy: 'mandate' });
+      h.end(summary, undefined, false, { haltReason: reason });
+      expect(h.recorded, JSON.stringify(race)).toEqual([`${fixed}${COUNTS}`]);
+      expect(h.sent.map((m) => [m.audience, m.body]), JSON.stringify(race)).toEqual([['owner', summary], ['all_mandates', `${fixed}${COUNTS}`]]);
+      // Control: the same race without the reason the end was said with records the text.
+      const bare = harness({ ...race, plannedBy: 'mandate' });
+      bare.end(summary);
+      expect(bare.recorded, JSON.stringify(race)).toEqual([summary]);
+    }
+  });
+
+  it('says every halt sentence of a bulk pass with its reason beside it, so its end is told by that reason', () => {
+    // A pass's outcome carries `haltReason` on the same line as the sentence it says; the worker
+    // hands it to `recordAndNotify`. A sentence without it would be told by the row's reason alone.
+    for (const file of ['bulk-apply.ts', 'bulk-judge.ts', 'bulk-preview.ts']) {
+      const lines = readFileSync(join(HERE, file), 'utf8').split('\n');
+      const said = lines.filter((l) => /say\.halted\(/.test(l));
+      expect(said.length, file).toBeGreaterThan(0);
+      for (const l of said) {
+        const m = /say\.halted\('(?:apply|judge|preview)', ([^)]+?)\)/.exec(l);
+        expect(m, `${file}: ${l.trim()}`).not.toBeNull();
+        expect(l, `${file}: ${l.trim()}`).toContain(`haltReason: ${m![1]}, `);
+      }
+    }
+    const worker = readFileSync(join(HERE, 'worker-loop.ts'), 'utf8').split('\n');
+    const told = worker.filter((l) => /\.halted\(/.test(l));
+    expect(told.length).toBeGreaterThan(0);
+    for (const l of told) {
+      // The call that says it passes the reason, or the sentence is passed on the next line; the
+      // sentence's own arguments do not count.
+      const at = worker.indexOf(l);
+      expect(`${l}\n${worker[at + 1] ?? ''}`.replace(/\.halted\([^)]*\)/g, ''), l.trim()).toMatch(/haltReason/);
+    }
+    // Every pass's end is handed on with the reason its outcome carries.
+    const ends = worker.filter((l) => /recordAndNotify\(task, outcome\.summary|#endGonePass\(task, outcome\.summary/.test(l));
+    expect(ends.length).toBe(5);
+    for (const l of ends) expect(l, l.trim()).toMatch(/haltOf\(outcome\)\);|outcome\.haltReason\); return; }/);
+  });
+
+  it('returns the reason with every halt the apply pass records, its own sentences included, and the judge passes on its read\'s', () => {
+    // A halt said in a sentence of its own (a product write not asked for, an outdated consent)
+    // is told by its reason as well: the outcome after `ledger.halt` carries the reason it recorded.
+    const text = readFileSync(join(HERE, 'bulk-apply.ts'), 'utf8');
+    const halts = [...text.matchAll(APPLY_HALT)];
+    expect(halts.length).toBeGreaterThan(15);
+    expect(haltsWithoutReason(text)).toEqual([]);
+    // No halt in the pass bypasses that form.
+    expect([...text.matchAll(/ledger\.halt\(/g)].length).toBe(halts.length);
+    const judge = readFileSync(join(HERE, 'bulk-judge.ts'), 'utf8').split('\n');
+    const passedOn = judge.filter((l) => /if \(read\.status !== 'done'\) return /.test(l));
+    expect(passedOn).toHaveLength(1);
+    expect(passedOn[0]).toContain('haltReason: read.haltReason');
+  });
+
+  it('reads the reason only in the halt\'s own return: not in a comment or a constant before it, not in a later return', () => {
+    const halt = "if (ledger.halt(runId, R.x, lease) === 'lease') return displaced();\n";
+    expect(haltsWithoutReason(`${halt}    return { status: 'refused', haltReason: R.x, summary: s };`)).toEqual([]);
+    expect(haltsWithoutReason(`${halt}    const n = 1;\n    // why\n    return {\n      status: 'refused',\n      haltReason: R.x,\n      summary: s,\n    };`)).toEqual([]);
+    // The reason in a comment between the halt and its return does not count.
+    expect(haltsWithoutReason(`${halt}    // haltReason: R.x, as said\n    return { status: 'refused', summary: s };`)).toEqual(['R.x']);
+    expect(haltsWithoutReason(`${halt}    const said = 'haltReason: R.x, ';\n    return { status: 'refused', summary: said };`)).toEqual(['R.x']);
+    // A return handed to a helper, or a reason only in a later return.
+    expect(haltsWithoutReason(`${halt}    return out(R.x);\n  }\n  return { status: 'halted', haltReason: R.x, summary: s };`)).toEqual(['R.x']);
+    expect(haltsWithoutReason(`${halt}    foo();\n    return { status: 'halted', haltReason: R.x, summary: s };`)).toEqual(['R.x']);
   });
 });

@@ -162,6 +162,19 @@ describe('TriggerStore (Foundation Rework v2 — S3b)', () => {
     const raw = engine.getDb().prepare("SELECT last_run_id FROM triggers WHERE id = 't1'").get() as { last_run_id: string | null };
     expect(raw.last_run_id).toBe('run-xyz'); // untouched by the mirror upsert
   });
+
+  it('a run end writes the run id it is given and clears the last one when given none', () => {
+    const { store, engine } = make();
+    store.upsert(baseRow());
+    const lastRunId = (): string | null => (engine.getDb().prepare("SELECT last_run_id FROM triggers WHERE id = 't1'").get() as { last_run_id: string | null }).last_run_id;
+    const end = { lastRunAt: '2026-12-15T10:00:00.000Z', lastRunResult: 'r', lastRunStatus: 'success', lastRunCause: null };
+    store.updateRunResult('t1', { ...end, lastRunId: 'wf-run-1' });
+    expect(lastRunId()).toBe('wf-run-1');
+    // A run with no workflow run of its own (an agent run, one refused before it started) holds no
+    // id, and the trigger must not keep pointing at an older run as if it were this one.
+    store.updateRunResult('t1', end);
+    expect(lastRunId()).toBeNull();
+  });
 });
 
 describe('triggerRecordToRow (record → engine.db row mapping)', () => {
@@ -264,6 +277,27 @@ describe('TriggerStore — what the creating session had taken in', () => {
     store.insert({ id: 'u', title: 'x', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'external-tool' });
     store.insert({ id: 'u', title: 'x again', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'none' });
     expect(store.getDue('2030-01-01T00:00:00.000Z')[0]!.created_untrusted).toBe('external-tool');
+  });
+
+  it('keeps the clean cause a creator writes out, apart from a record that carries no answer', () => {
+    const store = make();
+    store.insert({ id: 'n', title: 'x', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'none' });
+    store.insert({ id: 'c', title: 'y', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z' });
+    const due = Object.fromEntries(store.getDue('2030-01-01T00:00:00.000Z').map((t) => [t.id, t.created_untrusted]));
+    expect(due['n']).toBe('none');
+    expect(due['c']).toBeUndefined();
+  });
+
+  it('an edit of the instruction only adds a mark: the clean cause written out never replaces one', () => {
+    const store = make();
+    store.insert({ id: 'm', title: 'x', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'conversation' });
+    store.insert({ id: 'n', title: 'y', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'none' });
+    store.updateFields('m', { description: 'worded again', editedUntrusted: 'none' });
+    store.updateFields('n', { description: 'worded again', editedUntrusted: 'none' });
+    const read = (): Record<string, string | undefined> => Object.fromEntries(store.getDue('2030-01-01T00:00:00.000Z').map((t) => [t.id, t.created_untrusted]));
+    expect(read()).toEqual({ m: 'conversation', n: 'none' });
+    store.updateFields('n', { description: 'worded after reading', editedUntrusted: 'marker' });
+    expect(read()).toEqual({ m: 'conversation', n: 'marker' });
   });
 });
 

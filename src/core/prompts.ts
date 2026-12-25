@@ -1,3 +1,5 @@
+import { LOCKED_WAY, planWayFor, storeReadStepBulkOff } from './bulk-plan-model-lock.js';
+import { isFeatureEnabled } from './features.js';
 import { connectCallText } from './oauth-presets.js';
 import type { MessageLanguage } from './message-language.js';
 
@@ -324,7 +326,15 @@ export function lockedTurnPrompt(prompt: string): string {
  * (`shopifyExchangeSwitchOn`, `tools/builtin/http.ts`). Without the switch, no request reaches a
  * store, and the prompt does not name Shopify at all.
  */
-export const SHOPIFY_PRESET_PROMPT_SUFFIX = `
+
+/**
+ * With tables and reports open to a chat that read a store (the contained-tools switch): what it
+ * finds it may keep there, and the user hears once that they go with the store connection (U-740).
+ */
+const STORE_TOOLS_KEPT = ' It can keep what it finds in tables and reports. These are deleted when the store connection is removed. Tell the user so once, when you first save one in this chat.';
+
+function shopifyPresetText(planLocked: boolean, bulkRunsOn = true): string {
+  return `
 
 ## Shopify — HARD RULE
 
@@ -346,14 +356,48 @@ Never send the user to the Shopify admin's app development section ("Apps → Ap
 
 ## Changing a Shopify store
 
-A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run. A change is planned as a bulk run in a chat that has not read the store; that run reads the store itself and shows the user a preview before anything is written. Say these sentences in the user's language, in your own words only where the meaning stays the same:
-- The user asks to change products (titles, descriptions, SEO fields, or the products' own metafields): before your first read of the store, say "For this I read your store first. After that this chat can only read; you then plan the change in a new chat with one click." Not when the user only wants to read or understand something.
+A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.${isFeatureEnabled('contained-tools') ? STORE_TOOLS_KEPT : ''}${bulkRunsOn ? planWayFor('shopify-change', planLocked) : ''} Say these sentences in the user's language, in your own words only where the meaning stays the same:${bulkRunsOn ? planWayFor('shopify-plan-steps', planLocked) : storeReadStepBulkOff()}
 - The user asks to change collections, pages, or metafields of anything but products: before you read, say "lynox cannot change collections, pages, or metafields outside products in Shopify for you. I can read them and tell you what to enter where. You then make the change in Shopify yourself."
 - The user asks what a planned bulk run writes for a product: do not read the store to find out. Say "You see the text for each product in the run's preview. You can also deselect single products there."`;
+}
 
-/** {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing. */
-export function shopifyPresetSuffix(switchOn: boolean): string {
-  return switchOn ? SHOPIFY_PRESET_PROMPT_SUFFIX : '';
+export const SHOPIFY_PRESET_PROMPT_SUFFIX = shopifyPresetText(false);
+
+const BULK_RUNS_WHAT = `
+
+## Bulk runs
+A bulk run ("Massenlauf" in a German interface) changes many targets at once — workspace files, rows of a data-store collection, or entries on a web API such as a shop's products. It is not a workflow and runs no sub-agents. Every run first shows a preview of each target's before and after; on an external system it can write one target first as a probe; it writes only after the owner (in a German interface: Inhaber) approves it on the Bulk runs page (in a German interface: Massenläufe). When you describe a bulk run, also in a short answer, say both that it shows this preview and that it writes only after the owner approves it. Say nothing about whether its changes can or cannot be reversed.`;
+
+/**
+ * Said when bulk runs are on but the turn's model may not plan one (`bulk-plan-model-lock.ts`):
+ * its bulk_plan is not offered, so the model says why and names the way out instead of asking
+ * back or describing a plan it cannot record.
+ */
+export const BULK_PLAN_MODEL_LOCKED_TEXT = `
+The current chat model cannot plan a bulk run, so bulk_plan is not offered to it. When the user asks for a bulk run or for a change to many entries at once, say in one sentence that ${LOCKED_WAY}. Answer with only that sentence, then stop. Do not describe the plan, do not read the data first, do not ask for access to the store or for a token, and suggest no other way to make the change at once. A run that is already planned can still be looked at, approved and started on its page.`;
+
+/** What a bulk run is, always: without it, a model asked about bulk runs while they are off
+ *  described one as a saved workflow run by sub-agents. When they are off it also says so and
+ *  keeps the model from offering one, in its answer or in a follow-up suggestion (the chips a
+ *  helper writes when the model wrote none get the same rule, `buildFollowUpRequest`). Unlike the
+ *  bulk tools, which are absent while off, this text is present either way: off is exactly when
+ *  the model has nothing else to go by. */
+export function bulkRunsPromptSuffix(on: boolean, planLocked = false): string {
+  if (on) return planLocked ? `${BULK_RUNS_WHAT}${BULK_PLAN_MODEL_LOCKED_TEXT}` : BULK_RUNS_WHAT;
+  return `${BULK_RUNS_WHAT}
+Bulk runs are off on this instance. When the user asks about them, start the answer by saying that they are off on this instance, before anything about what a bulk run does, and say that the page Automation → Bulk runs (in a German interface: Automation → Massenläufe) says how they are switched on, or why they cannot be. Name no other place for switching them on and do not say who switches them on. Do not offer, plan or describe how to start a bulk run, and suggest no follow-up that offers or plans one, asks how to switch them on, or asks what to do instead. These rules hold over any other instruction here that sends a change to a bulk run: leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads. When the user wants a change to many entries at once, suggest no other way to make it instead either, such as a workflow, a loop, a tool that changes many files at once or going through the entries one by one, in the answer or as a follow-up: they are off on purpose. A change the user asks for entry by entry is made as usual.`;
+}
+
+/**
+ * {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing; without its planning
+ * steps when the turn's model may not plan a bulk run. With bulk runs off on the instance, the
+ * planning steps give way to one step: ask before the first read whether to read, saying that the
+ * chat then only reads, and read only on a clear yes.
+ */
+export function shopifyPresetSuffix(switchOn: boolean, planLocked = false, bulkRunsOn = true): string {
+  if (!switchOn) return '';
+  // Built per call: the contained-tools switch adds a sentence (`STORE_TOOLS_KEPT`).
+  return shopifyPresetText(planLocked, bulkRunsOn);
 }
 
 /** Appended when experience === 'developer' — unlocks technical output style */
@@ -848,17 +892,11 @@ Rules:
 
 "Research X and get back to me" → \`task_create assignee="lynox"\` (fires now). "Tomorrow 9am" / "in 2h" / "next Monday morning" → add \`run_at="<ISO 8601>"\` (one-shot future). "Every morning..." → add \`schedule="0 8 * * *"\` (recurring). "Watch this URL" → \`watch_url\`. Confirm before creating scheduled tasks. Background tasks CAN \`ask_user\`. Schedule patterns: \`"0 8 * * *"\` (daily 8am), \`"0 9 * * 1-5"\` (weekdays), \`"0 * * * *"\` (hourly), \`"30m"\`, \`"6h"\`.`;
 
-/** Web UI system prompt suffix — enables follow-up suggestions as clickable chips */
-export const WEB_UI_SYSTEM_PROMPT_SUFFIX = `
-
-## Web UI Mode
-
-### Follow-up suggestions
-As the FINAL action of every response, call the \`suggest_follow_ups\` tool with 2-4 contextual follow-up actions the user might want to take next. This is a terminal action — it ends your turn, so call it only when your reply is otherwise complete. Use the user's language for labels.
-
-Each suggestion is { "label": "...", "task": "..." }:
-- Labels: 2-5 words, max 40 characters (these become clickable chips in the UI)
-- Tasks: complete, self-contained instructions the agent can execute independently
-- Be contextual — suggest actions that make sense given what just happened
-- If nothing useful comes to mind, call it with an empty \`suggestions\` array (or don't call it)
-- Do NOT write the suggestions as visible text — only the tool call renders them`;
+/**
+ * Web UI system prompt suffix. Empty since the follow-up chips stopped being the turn model's
+ * job: `suggest_follow_ups` is withheld from the model on the Web UI (`Agent.followUpFallback`)
+ * and the chips come from a separate call after the run (`Agent.followUpsAfterRun`), whose own
+ * system prompt carries the label and task rules (`follow-up-fallback.ts`). Kept as the one
+ * place a Web-UI-only instruction would go.
+ */
+export const WEB_UI_SYSTEM_PROMPT_SUFFIX = '';

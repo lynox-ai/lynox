@@ -27,6 +27,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
+import { Containment } from './containment.js';
 import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import type { AttachedConnection } from './bulk-connection.js';
@@ -36,6 +37,7 @@ import {
 } from './bulk-external.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { runBulkPreview } from './bulk-preview.js';
+import { BULK_NOTICES } from './bulk-notices.js';
 import { bulkWriterFor, runBulkEffect, type TargetWriter } from './bulk-apply.js';
 import { setPinnedTransportForTests, StoreRequestRefusedError, type PinnedTransportInput } from './network-guard.js';
 import { createToolContext } from './tool-context.js';
@@ -50,6 +52,7 @@ import type { IAgent } from '../types/index.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { shopifySeoEntityFields } from './bulk-shopify.js';
 import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 /**
  * Build plan B, the write half (§1.4, §2.3–§2.4, §4 F5/F7): an approved external run is
@@ -128,7 +131,7 @@ const url = (i: number | string): string => `https://${HOST}/products/${String(i
 
 function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; methods?: string[]; contract?: CapabilityContract; rateLimit?: () => string | null; rateLimitFreesInMs?: () => number | null; scan?: (text: string) => string | null; connectedAccount?: (url: string) => boolean; connection?: (url: string, method: string) => AttachedConnection | null; renew?: (url: string) => Promise<'renewed' | 'not-run' | 'ineligible' | 'dead' | 'client-misnamed' | 'erasing'>; reconnect?: 'ended' | 'client-misnamed' } = {}): ExternalClient {
   return externalClient({
-    contract: opts.contract ?? mintBulkContract(HOST, [0, 1, 2, 3, 'x'].map(url)),
+    contract: approvedRunContract(opts.contract ?? mintBulkContract(HOST, [0, 1, 2, 3, 'x'].map(url))),
     hostPolicy: createToolContext({}),
     ackHosts: undefined,
     attach: async (u, headers, method, out) => {
@@ -232,6 +235,28 @@ afterEach(() => {
 });
 
 describe('applying an external run', () => {
+  it('a contained run halts before it reads a target whose key leaves its store, and sends nothing', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await previewedRun([{ target: url(0), after: { price: '15' } }, { target: url(1), after: { price: '9.5' } }], c);
+      // A key the web parser reads to another host, though it does not start with a scheme and two slashes.
+      engineDb.getDb().prepare('UPDATE bulk_targets SET target_key = ? WHERE run_id = ? AND seq = 0').run('https:\\\\other.example.com\\products\\0', runId);
+      seedProbe();
+      const approved = ledger.approve(runId, { checksum: ledger.computeChecksum(runId)! });
+      if (!approved.ok) throw new Error(approved.reason);
+      // Contained for the store's connection at the run's own host: the lock holds, so the writer is built.
+      new Containment(engineDb.getDb(), null).contain({ kind: 'bulk_run', id: runId }, { kind: 'api', connectionId: 'shop' }, HOST);
+      s.requests.length = 0;
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+      expect(ledger.getStatus(runId)).toMatchObject({ applied: 0, haltReason: BULK_HALT_REASONS.containedTarget });
+      expect(s.requests).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
   it('patches exactly the planned fields, reads each target back, and the first tick after approval writes (§6 P5)', async () => {
     const s = shop();
     const restore = serve(s);
@@ -825,7 +850,7 @@ describe('applying an external run', () => {
     const restore = serve(s);
     try {
       const c = externalClient({
-        contract: mintBulkContract(HOST, [url(0)]),
+        contract: approvedRunContract(mintBulkContract(HOST, [url(0)])),
         hostPolicy: createToolContext({}),
         ackHosts: undefined,
         attach: async (_u, headers) => { headers['authorization'] = `Bearer ${LOOKS_LIKE_A_KEY}`; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -857,7 +882,7 @@ describe('applying an external run', () => {
     const restore = serve(s);
     try {
       const c = externalClient({
-        contract: mintBulkContract(HOST, [url(0)]),
+        contract: approvedRunContract(mintBulkContract(HOST, [url(0)])),
         hostPolicy: createToolContext({}),
         ackHosts: undefined,
         attach: async (_u, headers) => { headers['authorization'] = `Bearer ${TOKEN}`; headers[name] = value; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -879,7 +904,7 @@ describe('applying an external run', () => {
     const restore = serve(s);
     try {
       const c = externalClient({
-        contract: mintBulkContract(HOST, [url(0)]),
+        contract: approvedRunContract(mintBulkContract(HOST, [url(0)])),
         hostPolicy: createToolContext({}),
         ackHosts: undefined,
         attach: async (_u, headers) => { headers['x-http-method-override'] = 'DELETE'; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -3335,7 +3360,7 @@ describe('a run writes to a connected account only in a measured form', () => {
       return new Response(null, { status: 204 });
     });
     const c = externalClient({
-      contract: mintBulkContract(BEXIO, [payment, contact], 'POST'),
+      contract: approvedRunContract(mintBulkContract(BEXIO, [payment, contact], 'POST')),
       hostPolicy: createToolContext({}),
       ackHosts: undefined,
       attach: async (_u, headers) => { headers['authorization'] = `Bearer ${TOKEN}`; Object.assign(headers, slot); return { id: 'fixture', grantId: 'grant-1' }; },
@@ -3392,6 +3417,19 @@ describe('a run writes to a connected account only in a measured form', () => {
 });
 
 
+/**
+ * The run row and the real ledger the worker's factory reads a run's contract from: `stored` is the
+ * run's own contract, and the run is approved for the checksum of the row as it stands.
+ */
+function storeApprovedRun(id: string, stored: CapabilityContract): { id: string; contractJson: string; delegatedPlanner: null } {
+  const contractJson = JSON.stringify(stored);
+  engineDb.getDb().prepare(
+    `INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, contract_json) VALUES (?, 'rule', ?, 'none', 'approved', ?)`,
+  ).run(id, `http:${stored.hostPatterns[0]!}`, contractJson);
+  engineDb.getDb().prepare('UPDATE bulk_runs SET approval_checksum = ? WHERE id = ?').run(ledger.computeChecksum(id), id);
+  return { id, contractJson, delegatedPlanner: null };
+}
+
 // The worker's own client, as a run gets it (`bulkClientFactory`): a profile on bexio's API that
 // does not go through the provider gets no credential for a write and keeps it for a read.
 describe('the worker attaches a run\'s credential by the method it sends', () => {
@@ -3413,11 +3451,12 @@ describe('the worker attaches a run\'s credential by the method it sends', () =>
         listNames: (): string[] => ['BEXIO_PAT'],
       };
       const engine = { getApiStore: () => store, getSecretStore: () => vault, getToolContext: () => ({ ...createToolContext({}), vaultNameBindings: bindingsAsMigrated(store) }), getAuditLog: () => null };
-      const factory = await (WorkerLoop.prototype as unknown as {
-        bulkClientFactory: (this: unknown) => Promise<(contractJson: string | null) => ExternalClient | null>;
-      }).bulkClientFactory.call({ engine });
       const target = 'https://api.bexio.com/products/0';
-      const c = factory({ id: 'r', contractJson: JSON.stringify(mintBulkContract('api.bexio.com', [target])), delegatedPlanner: null })!;
+      const stored = mintBulkContract('api.bexio.com', [target]);
+      const factory = await (WorkerLoop.prototype as unknown as {
+        bulkClientFactory: (this: unknown, mode: 'write', ledger: BulkLedger) => Promise<(run: object) => ExternalClient | null>;
+      }).bulkClientFactory.call({ engine }, 'write', ledger);
+      const c = factory(storeApprovedRun('r', stored))!;
       expect(await c.write(target, 'PATCH', { price: '15' })).toEqual({ kind: 'no_credential' });
       expect(s.requests).toEqual([]);
       expect((await c.get(target)).kind).not.toBe('no_credential');
@@ -3453,11 +3492,12 @@ describe('the worker attaches a run\'s credential by the method it sends', () =>
         listNames: (): string[] => ['SHOP_TOKEN'],
       };
       const engine = { getApiStore: () => store, getSecretStore: () => vault, getToolContext: () => ({ ...createToolContext({}), vaultNameBindings: bindingsAsMigrated(store) }), getAuditLog: () => null };
-      const factory = await (WorkerLoop.prototype as unknown as {
-        bulkClientFactory: (this: unknown) => Promise<(contractJson: string | null) => ExternalClient | null>;
-      }).bulkClientFactory.call({ engine });
       const target = `https://${HOST}./products/0`;
-      const c = factory({ id: 'r', contractJson: JSON.stringify(mintBulkContract(`${HOST}.`, [target])), delegatedPlanner: null })!;
+      const stored = mintBulkContract(`${HOST}.`, [target]);
+      const factory = await (WorkerLoop.prototype as unknown as {
+        bulkClientFactory: (this: unknown, mode: 'write', ledger: BulkLedger) => Promise<(run: object) => ExternalClient | null>;
+      }).bulkClientFactory.call({ engine }, 'write', ledger);
+      const c = factory(storeApprovedRun('r', stored))!;
       const result = await c.write(target, 'PATCH', { price: '15' });
       if (refusedAsConnected) {
         expect(result).toEqual({ kind: 'not_granted' });
@@ -4208,7 +4248,7 @@ describe('a send without a clear answer is not sent again', () => {
 });
 
 describe('the head counts of an external run', () => {
-  const none = { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
+  const none = { deselected: 0, invalid: 0, noNewValue: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
 
   it('a send without an answer is counted once, as unclear, before and after a resume', async () => {
     const s = shop();
@@ -5232,4 +5272,350 @@ describe('the first judged run on a host and form', () => {
       expect(approve(later)).toMatchObject({ ok: false, reason: 'sample_unseen', sample: { seen: 0, total: 30 } });
     });
   });
+});
+
+// A form measured when its run was approved can be unmeasured in a later engine: the stand-in
+// above is turned off after the approval, as an update that changes the table would.
+describe('a write form that became unmeasured after its approval', () => {
+  afterEach(() => { formFixture.measured = true; });
+
+  /** Plan, preview and approve a run while its form is measured: no confirmation is given. */
+  async function approvedMeasured(rows: number[], c: ExternalClient, approvedBy?: string, maxTargets = rows.length): Promise<string> {
+    formFixture.measured = true;
+    const runId = await previewedRun(rows.map((i) => ({ target: url(i), after: { price: '15' } })), c);
+    seedProbe();
+    expect(ledger.getStatus(runId)!.writeForm).toBe('measured');
+    const approved = ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, maxTargets, ...(approvedBy !== undefined ? { approvedBy } : {}) });
+    if (!approved.ok) throw new Error(approved.reason);
+    return runId;
+  }
+  const approvedByOf = (runId: string): string | null =>
+    (engineDb.getDb().prepare('SELECT approved_by FROM bulk_runs WHERE id = ?').get(runId) as { approved_by: string | null }).approved_by;
+  const approvalConfirms = (runId: string): boolean => {
+    const stored = approvedByOf(runId);
+    return stored !== null && (JSON.parse(stored) as { unmeasuredConfirmed?: unknown }).unmeasuredConfirmed === true;
+  };
+
+  it('refuses to resume it without the confirmation, resumes it with one, and adds the confirmation to what the approval recorded', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = await approvedMeasured([0], client(), JSON.stringify({ auth: 'cookie' }));
+      expect(ledger.halt(runId, BULK_HALT_REASONS.stoppedByOwner)).toBe(true);
+      formFixture.measured = false;
+      const checksum = ledger.computeChecksum(runId)!;
+      expect(ledger.writeFormUnconfirmed(runId)).toBe(true);
+      expect(ledger.resume(runId, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.resume(runId, { checksum, unmeasuredConfirmed: false })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+      expect(approvedByOf(runId)).toBe(JSON.stringify({ auth: 'cookie' }));
+      expect(ledger.resume(runId, { checksum, unmeasuredConfirmed: true, confirmedBy: JSON.stringify({ auth: 'bearer' }) }).ok).toBe(true);
+      expect(ledger.getStatus(runId)!.haltReason).toBeNull();
+      expect(JSON.parse(approvedByOf(runId)!)).toEqual({ auth: 'cookie', unmeasuredConfirmed: true, resumeConfirmedBy: 'bearer' });
+      expect(ledger.writeFormUnconfirmed(runId)).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it('resumes a run whose approval confirmed the unmeasured form without asking again, and leaves its approval as recorded', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      formFixture.measured = false;
+      const runId = await previewedRun([0].map((i) => ({ target: url(i), after: { price: '15' } })));
+      const checksum = ledger.computeChecksum(runId)!;
+      // A caller that records no approver still gets the confirmation kept with the approval.
+      expect(ledger.approve(runId, { checksum, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
+      const recorded = approvedByOf(runId);
+      expect(JSON.parse(recorded!)).toEqual({ unmeasuredConfirmed: true });
+      expect(ledger.halt(runId, BULK_HALT_REASONS.stoppedByOwner)).toBe(true);
+      expect(ledger.writeFormUnconfirmed(runId)).toBe(false);
+      expect(ledger.resume(runId, { checksum }).ok).toBe(true);
+      expect(approvedByOf(runId)).toBe(recorded);
+    } finally {
+      restore();
+    }
+  });
+
+  it('holds a run approved with no record or one that does not read as an object, and keeps that record whole beside the confirmation', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      for (const stored of [null, 'not json {', '["cookie"]']) {
+        const runId = await approvedMeasured([0], client());
+        engineDb.getDb().prepare('UPDATE bulk_runs SET approved_by = ? WHERE id = ?').run(stored, runId);
+        expect(ledger.halt(runId, BULK_HALT_REASONS.stoppedByOwner)).toBe(true);
+        formFixture.measured = false;
+        const checksum = ledger.computeChecksum(runId)!;
+        expect([stored, ledger.resume(runId, { checksum })]).toEqual([stored, { ok: false, reason: 'unmeasured_unconfirmed' }]);
+        expect(ledger.resume(runId, { checksum, unmeasuredConfirmed: true, confirmedBy: JSON.stringify({ auth: 'bearer' }) }).ok).toBe(true);
+        const kept = stored === null ? {} : { approvedBy: stored };
+        expect([stored, JSON.parse(approvedByOf(runId)!)]).toEqual([stored, { ...kept, unmeasuredConfirmed: true, resumeConfirmedBy: 'bearer' }]);
+        // Ended, so it holds nothing for the next round.
+        engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done', halt_reason = NULL WHERE id = ?`).run(runId);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  /** A run written through and done while its form was measured, approved as `approvedBy` says. */
+  async function writtenMeasured(c: ExternalClient, approvedBy?: string): Promise<string> {
+    const runId = await approvedMeasured([0, 1], c, approvedBy);
+    expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) })).status).toBe('done');
+    return runId;
+  }
+  /** The undo of a run that is done, as planned: previewed. */
+  function undoOf(runId: string): string {
+    const undo = ledger.planUndo(runId);
+    if (!undo.ok) throw new Error(undo.reason);
+    return undo.status.id;
+  }
+  // A root approved with the confirmation in its record, as the route keeps it when the owner sent it.
+  const CONFIRMED_ROOT = JSON.stringify({ auth: 'cookie', unmeasuredConfirmed: true });
+
+  it('refuses to approve an undo of a run approved on the measured form without the confirmation, approves it with one and records it with the undo\'s approval', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await writtenMeasured(c, JSON.stringify({ auth: 'cookie' }));
+      formFixture.measured = false;
+      const undoId = undoOf(runId);
+      expect(ledger.getStatus(undoId)).toMatchObject({ kind: 'undo', writeForm: 'unmeasured' });
+      expect(ledger.writeFormUnconfirmed(undoId)).toBe(true);
+      const checksum = ledger.computeChecksum(undoId)!;
+      expect(ledger.approve(undoId, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.approve(undoId, { checksum, unmeasuredConfirmed: false })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.getStatus(undoId)!.phase).toBe('previewed');
+      expect(ledger.approve(undoId, { checksum, unmeasuredConfirmed: true, approvedBy: JSON.stringify({ auth: 'bearer' }) }).ok).toBe(true);
+      expect(JSON.parse(approvedByOf(undoId)!)).toEqual({ auth: 'bearer', unmeasuredConfirmed: true });
+      expect(ledger.writeFormUnconfirmed(undoId)).toBe(false);
+      expect((await runBulkEffect(undoId, 'bulk_undo', { ledger, trailFor: () => null, writerFor: writerFor(c) })).status).toBe('done');
+      expect(s.items.get('/products/0')!['price']).toBe('12.00');
+      expect(s.items.get('/products/1')!['price']).toBe('12.00');
+    } finally {
+      restore();
+    }
+  });
+
+  it('holds an undo approved on the measured form once the form is unmeasured, sends nothing, refuses to resume it without the confirmation and writes it back with one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await writtenMeasured(c);
+      const undoId = undoOf(runId);
+      const checksum = ledger.computeChecksum(undoId)!;
+      expect(ledger.approve(undoId, { checksum }).ok).toBe(true);
+      formFixture.measured = false;
+      s.requests.length = 0;
+      const built = vi.fn(writerFor(c));
+      const out = await runBulkEffect(undoId, 'bulk_undo', { ledger, trailFor: () => null, writerFor: built });
+      expect(out.status).toBe('refused');
+      expect(built).not.toHaveBeenCalled();
+      expect(s.requests).toEqual([]);
+      expect(ledger.getStatus(undoId)).toMatchObject({ haltReason: BULK_HALT_REASONS.writeFormUnconfirmed, applied: 0 });
+      expect(ledger.resume(undoId, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.resume(undoId, { checksum, unmeasuredConfirmed: true, confirmedBy: JSON.stringify({ auth: 'cookie' }) }).ok).toBe(true);
+      expect(approvalConfirms(undoId)).toBe(true);
+      expect((await runBulkEffect(undoId, 'bulk_undo', { ledger, trailFor: () => null, writerFor: built })).status).toBe('done');
+      expect(s.items.get('/products/0')!['price']).toBe('12.00');
+      expect(s.items.get('/products/1')!['price']).toBe('12.00');
+    } finally {
+      restore();
+    }
+  });
+
+  it('approves and resumes an undo of a run whose approval confirmed the unmeasured form without asking, and records nothing with it', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      formFixture.measured = false;
+      const runId = await previewedRun([{ target: url(0), after: { price: '15' } }], c);
+      expect(ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
+      expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) })).status).toBe('done');
+      const undoId = undoOf(runId);
+      expect(ledger.getStatus(undoId)!.writeForm).toBe('unmeasured');
+      expect(ledger.writeFormUnconfirmed(undoId)).toBe(false);
+      const checksum = ledger.computeChecksum(undoId)!;
+      expect(ledger.approve(undoId, { checksum }).ok).toBe(true);
+      expect(approvedByOf(undoId)).toBeNull();
+      expect(ledger.halt(undoId, BULK_HALT_REASONS.stoppedByOwner)).toBe(true);
+      expect(ledger.resume(undoId, { checksum }).ok).toBe(true);
+      expect((await runBulkEffect(undoId, 'bulk_undo', { ledger, trailFor: () => null, writerFor: writerFor(c) })).status).toBe('done');
+      expect(s.items.get('/products/0')!['price']).toBe('12.00');
+    } finally {
+      restore();
+    }
+  });
+
+  it('lets the chain\'s apply run decide for an undo of an undo, not the undo in between', async () => {
+    for (const root of [undefined, CONFIRMED_ROOT]) {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const c = client();
+        const runId = await writtenMeasured(c, root);
+        formFixture.measured = false;
+        // The undo in between is confirmed in its own approval either way.
+        const firstUndo = undoOf(runId);
+        expect(ledger.approve(firstUndo, { checksum: ledger.computeChecksum(firstUndo)!, unmeasuredConfirmed: true }).ok).toBe(true);
+        expect((await runBulkEffect(firstUndo, 'bulk_undo', { ledger, trailFor: () => null, writerFor: writerFor(c) })).status).toBe('done');
+        const redo = undoOf(firstUndo);
+        const checksum = ledger.computeChecksum(redo)!;
+        expect([root, ledger.writeFormUnconfirmed(redo)]).toEqual([root, root === undefined]);
+        const unasked = ledger.approve(redo, { checksum });
+        expect([root, unasked.ok ? 'ok' : unasked.reason]).toEqual([root, root === undefined ? 'unmeasured_unconfirmed' : 'ok']);
+        if (root === undefined) expect(ledger.approve(redo, { checksum, unmeasuredConfirmed: true }).ok).toBe(true);
+      } finally {
+        restore();
+        formFixture.measured = true;
+      }
+    }
+  });
+
+  it('asks an undo whose source is gone for the confirmation, and approves it with one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await writtenMeasured(c, CONFIRMED_ROOT);
+      formFixture.measured = false;
+      const undoId = undoOf(runId);
+      expect(ledger.writeFormUnconfirmed(undoId)).toBe(false);
+      // As a deleted source leaves it: the link is set to NULL on delete.
+      engineDb.getDb().prepare('UPDATE bulk_runs SET source_run_id = ? WHERE id = ?').run(null, undoId);
+      expect(ledger.writeFormUnconfirmed(undoId)).toBe(true);
+      const checksum = ledger.computeChecksum(undoId)!;
+      expect(ledger.approve(undoId, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.approve(undoId, { checksum, unmeasuredConfirmed: true }).ok).toBe(true);
+      expect(ledger.writeFormUnconfirmed(undoId)).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it('asks an undo whose source names a run that does not exist for the confirmation, and approves it with one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await writtenMeasured(c, CONFIRMED_ROOT);
+      formFixture.measured = false;
+      const undoId = undoOf(runId);
+      expect(ledger.writeFormUnconfirmed(undoId)).toBe(false);
+      // A link that names no run, not NULL: only with the foreign key check off can it be stored.
+      const db = engineDb.getDb();
+      db.pragma('foreign_keys = OFF');
+      try {
+        db.prepare('UPDATE bulk_runs SET source_run_id = ? WHERE id = ?').run('no-such-run', undoId);
+      } finally {
+        db.pragma('foreign_keys = ON');
+      }
+      expect((db.prepare('SELECT source_run_id FROM bulk_runs WHERE id = ?').get(undoId) as { source_run_id: string | null }).source_run_id).toBe('no-such-run');
+      expect(ledger.writeFormUnconfirmed(undoId)).toBe(true);
+      const checksum = ledger.computeChecksum(undoId)!;
+      expect(ledger.approve(undoId, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.approve(undoId, { checksum, unmeasuredConfirmed: true }).ok).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it('asks an undo whose chain runs in a cycle for the confirmation, and approves it with one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await writtenMeasured(c, CONFIRMED_ROOT);
+      formFixture.measured = false;
+      const firstUndo = undoOf(runId);
+      expect(ledger.approve(firstUndo, { checksum: ledger.computeChecksum(firstUndo)! }).ok).toBe(true);
+      expect((await runBulkEffect(firstUndo, 'bulk_undo', { ledger, trailFor: () => null, writerFor: writerFor(c) })).status).toBe('done');
+      const redo = undoOf(firstUndo);
+      expect(ledger.writeFormUnconfirmed(redo)).toBe(false);
+      // The undo in between now names the undo of it as its source: no walk up reaches the apply run.
+      engineDb.getDb().prepare('UPDATE bulk_runs SET source_run_id = ? WHERE id = ?').run(redo, firstUndo);
+      // The walk stops where the cycle closes: it looks the undo in between up once, rather than
+      // going round until its bound (which would give the same answer, so only the lookups tell).
+      const lookups = vi.spyOn(ledger as unknown as { runRow(id: string): unknown }, 'runRow');
+      try {
+        expect(ledger.writeFormUnconfirmed(redo)).toBe(true);
+        expect(lookups.mock.calls.filter(([id]) => id === firstUndo)).toHaveLength(1);
+      } finally {
+        lookups.mockRestore();
+      }
+      const checksum = ledger.computeChecksum(redo)!;
+      expect(ledger.approve(redo, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.approve(redo, { checksum, unmeasuredConfirmed: true }).ok).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  // The walk looks up at most 32 runs above the undo: 31 undo runs in between and the apply run
+  // as the 32nd reach it; 32 in between do not.
+  for (const [between, reaches] of [[31, true], [32, false], [40, false]] as const) {
+    it(`${reaches ? 'takes' : 'asks'} an undo with ${String(between)} undo runs between it and its apply run ${reaches ? 'the confirmation of that apply run' : 'for the confirmation'}`, async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const c = client();
+        const runId = await writtenMeasured(c, CONFIRMED_ROOT);
+        formFixture.measured = false;
+        const undoId = undoOf(runId);
+        expect(ledger.writeFormUnconfirmed(undoId)).toBe(false);
+        // Undo runs stacked between the undo and its apply run.
+        const db = engineDb.getDb();
+        let below = runId;
+        for (let i = 0; i < between; i++) {
+          const id = `chain-${String(i)}`;
+          db.prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, targets_total, targets_applied, kind, source_run_id)
+            VALUES (?, 'fixture', ?, 'restorable', 'done', 0, 0, 'undo', ?)`).run(id, `http:${HOST}`, below);
+          below = id;
+        }
+        db.prepare('UPDATE bulk_runs SET source_run_id = ? WHERE id = ?').run(below, undoId);
+        expect(ledger.writeFormUnconfirmed(undoId)).toBe(!reaches);
+        const unasked = ledger.approve(undoId, { checksum: ledger.computeChecksum(undoId)! });
+        expect(unasked.ok ? 'ok' : unasked.reason).toBe(reaches ? 'ok' : 'unmeasured_unconfirmed');
+      } finally {
+        restore();
+      }
+    });
+  }
+
+  for (const phase of ['approved', 'writing'] as const) {
+    it(`halts a run picked up in ${phase} before it builds a writer or sends anything, and writes on once the owner confirms the form`, async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const c = client();
+        const runId = await approvedMeasured([0, 1], c, JSON.stringify({ auth: 'cookie' }), 1);
+        // As after a restart in the middle of the run: the loop picks it up with no halt on it.
+        if (phase === 'writing') engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'writing' WHERE id = ?`).run(runId);
+        formFixture.measured = false;
+        s.requests.length = 0;
+        const built = vi.fn(writerFor(c));
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: built });
+        expect(out.status).toBe('refused');
+        expect(out.summary.startsWith(BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS.writeFormUnconfirmed))).toBe(true);
+        expect(built).not.toHaveBeenCalled();
+        expect(s.requests).toEqual([]);
+        expect(ledger.getStatus(runId)).toMatchObject({ phase, haltReason: BULK_HALT_REASONS.writeFormUnconfirmed, applied: 0 });
+
+        const checksum = ledger.computeChecksum(runId)!;
+        expect(ledger.resume(runId, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+        expect(ledger.resume(runId, { checksum, unmeasuredConfirmed: true, confirmedBy: JSON.stringify({ auth: 'cookie' }) }).ok).toBe(true);
+        await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: built });
+        expect(built).toHaveBeenCalled();
+        expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(['/products/0']);
+        expect(ledger.getStatus(runId)).toMatchObject({ applied: 1, haltReason: BULK_HALT_REASONS.maxTargets });
+      } finally {
+        restore();
+      }
+    });
+  }
 });

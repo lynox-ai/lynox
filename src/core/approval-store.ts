@@ -42,6 +42,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { EngineDb } from './engine-db.js';
 import { isFeatureEnabled } from './features.js';
+import { planIsErased } from './erased-plans.js';
+import { processErrorText } from './error-egress.js';
 
 /** Every kind of entry; the type is read from this list, so a new kind is listed wherever it is. */
 export const APPROVAL_KINDS = ['mail_reply', 'mail_send'] as const;
@@ -103,6 +105,8 @@ export interface MailReplyPayload {
   /** `replyTo`: the original's Reply-To addresses. Stored from this field's introduction on; an
    *  entry filed before has none. */
   original: { from: string; to: string[]; cc: string[]; replyTo?: string[] | undefined; subject: string; date: string };
+  /** The sending account's persona. No longer written and never shown: it is an instruction for
+   *  writing, not a detail of the sender. Kept readable for entries filed before. */
   persona?: string | undefined;
 }
 
@@ -161,7 +165,9 @@ export type FileResult =
   | { ok: false; reason: 'flood'; pending: number }
   /** The body, or the payload as stored, is larger than an entry may hold
    *  ({@link APPROVAL_MAX_BODY_BYTES}, {@link APPROVAL_MAX_PAYLOAD_BYTES}). */
-  | { ok: false; reason: 'too_large' };
+  | { ok: false; reason: 'too_large' }
+  /** The trigger is a plan a store connection's erasure deletes (`erased-plans.ts`). */
+  | { ok: false; reason: 'plan_erased' };
 
 /**
  * An entry as read. `origin` is null and `executable` false when the stored origin is not one
@@ -451,7 +457,7 @@ export type DecideAction =
 
 export type DecideResult =
   | { ok: true }
-  | { ok: false; reason: 'not_found' | 'not_pending' | 'not_unknown' | 'expired' | 'checksum' | 'not_executable' };
+  | { ok: false; reason: 'not_found' | 'not_pending' | 'not_unknown' | 'expired' | 'checksum' | 'not_executable' | 'plan_erased' };
 
 export type ClaimResult =
   | { ok: true; entry: ApprovalEntry }
@@ -550,6 +556,16 @@ export class ApprovalStore {
     this.onFiled = options.onFiled;
   }
 
+  /** {@link planIsErased}, with a record that does not read counted as naming the plan. */
+  #planErasedOrUnread(triggerId: unknown): boolean {
+    try {
+      return planIsErased(this.db, triggerId);
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:approvals] could not read whether a mail's plan is being deleted, so it is not sent now: ${processErrorText(err)}\n`);
+      return true;
+    }
+  }
+
   private checksumOf(kind: ApprovalKind, payloadJson: string, originJson: string): string {
     return this.engine.keyedHash(['approval-entry-v1', kind, payloadJson, originJson]);
   }
@@ -621,6 +637,10 @@ export class ApprovalStore {
     };
 
     return this.db.transaction((): FileResult => {
+      // A run of a plan an erasure deletes may still be going: what it queues names that plan
+      // alone. Read under the same write lock as the insert, so an erasure in another process
+      // cannot record the plan between this read and the insert.
+      if (planIsErased(this.db, origin.triggerId)) return { ok: false, reason: 'plan_erased' };
       const refused = duplicate();
       if (refused) return refused;
       if (input.maxPendingPerTrigger !== undefined) {
@@ -778,7 +798,9 @@ export class ApprovalStore {
         return res.changes === 1 ? { ok: true } : { ok: false, reason: 'not_pending' };
       }
       if (reached(r.expires_at, now)) return { ok: false, reason: 'expired' };
-      if (!this.toEntry(r).executable) return { ok: false, reason: 'not_executable' };
+      const entry = this.toEntry(r);
+      if (planIsErased(this.db, entry.origin?.triggerId)) return { ok: false, reason: 'plan_erased' };
+      if (!entry.executable) return { ok: false, reason: 'not_executable' };
       if (decision.checksum !== r.checksum || !this.checksumMatches(id)) return { ok: false, reason: 'checksum' };
       const res = this.db.prepare(
         `UPDATE approval_entries SET status = 'approved', decided_at = ?, decided_by = ?, decided_reason = NULL
@@ -831,13 +853,19 @@ export class ApprovalStore {
   }
 
   /** The executor's claim, `approved → executing`, before any side effect. Exactly one caller
-   *  wins it. An entry at or past its expiry, or one this engine cannot execute, is not claimed. */
+   *  wins it. An entry at or past its expiry, one this engine cannot execute, or one whose plan an
+   *  erasure recorded (`erased-plans.ts`) is not claimed. */
   claim(id: string, now: number = Date.now(), cap?: ClaimCap): ClaimResult {
     return this.db.transaction((): ClaimResult => {
       const r = this.db.prepare('SELECT * FROM approval_entries WHERE id = ?').get(id) as ApprovalDbRow | undefined;
       if (!r || r.status !== 'approved') return { ok: false, reason: 'not_claimable' };
       if (reached(r.expires_at, now)) return { ok: false, reason: 'expired' };
-      if (!this.toEntry(r).executable) return { ok: false, reason: 'not_executable' };
+      const entry = this.toEntry(r);
+      // Approved before an erasure recorded its plan: not sent now. The erasure removes it. A
+      // record that does not read refuses too, as an answer for this entry: thrown, it would end
+      // the executor's tick as a failure, at every tick, for as long as the record stays so.
+      if (this.#planErasedOrUnread(entry.origin?.triggerId)) return { ok: false, reason: 'not_claimable' };
+      if (!entry.executable) return { ok: false, reason: 'not_executable' };
       if (cap !== undefined) {
         const since = (ms: number): number => (this.db.prepare(
           `SELECT COUNT(*) AS n FROM approval_entries WHERE kind = ? AND status IN ('executing', 'done', 'unknown') AND claimed_at > ?`,

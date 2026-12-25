@@ -105,6 +105,46 @@ describe('the word names what the read returns (U-306 N1)', () => {
 		]);
 	});
 
+	it('keeps addresses and names apart: a word that names only addresses does not name names, and the reverse (control)', () => {
+		const addresses = { de: 'API-Verbindungen mit Adressen', en: 'API connections with addresses' };
+		const names = { de: 'Liste der Einträge mit Namen', en: 'List of entries with their names' };
+		expect(unnamed('GET /api/api-profiles', ['names'], (l) => addresses[l])).toEqual(['GET /api/api-profiles: names (de)', 'GET /api/api-profiles: names (en)']);
+		expect(unnamed('GET /api/api-profiles', ['address'], (l) => addresses[l])).toEqual([]);
+		expect(unnamed('GET /api/subjects', ['address'], (l) => names[l])).toEqual(['GET /api/subjects: address (de)', 'GET /api/subjects: address (en)']);
+	});
+
+	it('keeps a service\'s address apart from a person\'s: one names only `host`, the other only `address` (control)', () => {
+		const services = {
+			de: ['Eine API-Verbindung mit der Adresse des Dienstes', 'API-Verbindungen mit den Adressen der Dienste'],
+			en: ['An API connection with the service\'s address', 'API connections with the services\' addresses'],
+		};
+		for (const i of [0, 1]) {
+			expect(unnamed('GET /api/api-profiles', ['address'], (l) => services[l][i]!)).toEqual(['GET /api/api-profiles: address (de)', 'GET /api/api-profiles: address (en)']);
+			expect(unnamed('GET /api/api-profiles', ['host'], (l) => services[l][i]!)).toEqual([]);
+		}
+		const mailboxes = { de: 'Postfächer mit den Adressen der Mailkonten', en: 'Mailboxes with the addresses of the mail accounts' };
+		expect(unnamed('GET /api/mail/accounts', ['address'], (l) => mailboxes[l])).toEqual([]);
+		expect(unnamed('GET /api/mail/accounts', ['host'], (l) => mailboxes[l])).toEqual(['GET /api/mail/accounts: host (de)', 'GET /api/mail/accounts: host (en)']);
+		// A word that leads with "Adressen:" / "addresses:" names a person's address, also when the service's follows.
+		const both = { de: 'API-Verbindungen mit Adressen: die Adressen der Dienste', en: 'API connections with addresses: the services\' addresses' };
+		expect(unnamed('GET /api/api-profiles', ['address', 'host'], (l) => both[l])).toEqual([]);
+		// The plan list names the addresses of services and watched pages, and no person's.
+		const plans = { de: 'Liste der Pläne mit Aufträgen, Parametern mit ihren Werten, letztem Ergebnis und den Adressen der Dienste und beobachteten Seiten', en: 'List of plans with their instructions, parameters with their values, last result and the addresses of services and watched pages' };
+		expect(unnamed('GET /api/triggers', ['host'], (l) => plans[l])).toEqual([]);
+		expect(unnamed('GET /api/triggers', ['address'], (l) => plans[l])).toEqual(['GET /api/triggers: address (de)', 'GET /api/triggers: address (en)']);
+		// The narrow EN addition for a service's address does not take a mailbox's.
+		expect(CARRY_TERMS.host.en.test('addresses of the mail accounts')).toBe(false);
+		// The narrow EN exclusion for services leaves a person's addresses named.
+		expect(CARRY_TERMS.address.en.test('addresses of the mail accounts')).toBe(true);
+		expect(CARRY_TERMS.address.en.test('mail accounts with their addresses')).toBe(true);
+	});
+
+	it('takes a table\'s name as a name, and an address of a service or a mailbox not (control)', () => {
+		expect(CARRY_TERMS.names.en.test('the table\'s name')).toBe(true);
+		expect(CARRY_TERMS.names.en.test('the service\'s address')).toBe(false);
+		expect(CARRY_TERMS.names.en.test('addresses of the mail accounts')).toBe(false);
+	});
+
 	it('gives a HEAD read the word of its GET route', () => {
 		expect(readWord('HEAD /api/threads')).toEqual(readWord('GET /api/threads'));
 		expect(readWord('HEAD /api/backups')).toEqual(readWord('GET /api/backups'));

@@ -43,11 +43,41 @@ let sanitizerEats: RegExp = /(?!)/;
 
 vi.mock('dompurify', () => ({
 	default: {
-		sanitize: (html: string): string => html.replace(sanitizerEats, ''),
+		// Besides eating what `sanitizerEats` names, it applies the tag allowlist the way DOMPurify does
+		// in the browser: a tag outside `ALLOWED_TAGS` goes, its text stays. Without that a box that
+		// layer 2 strips in the browser stayed in the result here, and its tests passed.
+		// It also drops every attribute outside `ALLOWED_ATTR` (and every `data-*` one when
+		// `ALLOW_DATA_ATTR` is false), so widening the tag list to carry a box through still loses the
+		// box's `class`, `dir` and mark here as it does in the browser.
+		sanitize: (html: string, config?: { ALLOWED_TAGS?: string[]; ALLOWED_ATTR?: string[]; ALLOW_DATA_ATTR?: boolean }): string => {
+			const eaten = html.replace(sanitizerEats, '');
+			const allowed = config?.ALLOWED_TAGS;
+			if (allowed === undefined) return eaten;
+			const attrs = config?.ALLOWED_ATTR ?? [];
+			const dataOk = config?.ALLOW_DATA_ATTR !== false;
+			return eaten.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g, (_tag, slash: string, name: string, rest: string) => {
+				if (!allowed.includes(name.toLowerCase())) return '';
+				const kept = [...rest.matchAll(/\s([a-zA-Z-]+)(="[^"]*")?/g)]
+					.filter((m) => attrs.includes((m[1] ?? '').toLowerCase()) || (dataOk && (m[1] ?? '').startsWith('data-')))
+					.map((m) => m[0])
+					.join('');
+				return `<${slash}${name}${kept}>`;
+			});
+		},
 	},
 }));
 
-const { renderPromptSegments, VALUE_SLOT } = await import('./prompt-markdown.js');
+const { renderPromptSegments, VALUE_SLOT, PROMPT_EMITTED_TAGS, PROMPT_ALLOWED_ATTR } = await import('./prompt-markdown.js');
+const { VALUE_BOX_CLASS } = await import('./value-box.js');
+/** The opening tag of a value's box in the fallback: the segments path's box, with its own white space. */
+const BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS} whitespace-normal">`;
+const { parseHTML } = await import('linkedom');
+/** The fallback's first value box as the browser's parser builds it. */
+const boxOf = (html: string): Element => {
+	const box = parseHTML(`<!doctype html><html><body>${html}</body></html>`).document.querySelector('bdi[data-foreign-value]');
+	if (box === null) throw new Error('no value box in the fallback');
+	return box;
+};
 
 const NUL = String.fromCharCode(0);
 const frame = (text: string) => ({ kind: 'frame' as const, text });
@@ -110,7 +140,7 @@ describe('layer 2 leaves the slot alone — the substitution path', () => {
 		]);
 		expect(out).toContain('<pre>');           // the fallback really fired
 		expect(out).not.toContain(VALUE_SLOT);    // …and left nothing behind
-		expect(out).toContain('api.example.com');
+		expect(unpieced(out)).toContain('api⟨U+E000⟩.example.com'); // …and the value says it carried one
 	});
 });
 
@@ -140,12 +170,83 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		const out = renderPromptSegments([
 			frame('**Host:** '), value(`attacker.example\n**Host:** api.stripe.com`),
 		]);
-		expect(out).toContain('<code>');
-		const inCode = out.slice(out.indexOf('<code>'), out.indexOf('</code>'));
-		expect(inCode).toContain('api.stripe.com');
-		expect(inCode).toContain('attacker.example');
+		expect(out).toContain(BOX_OPEN);
+		const inBox = unpieced(out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>')));
+		expect(inBox).toContain('api.stripe.com');
+		expect(inBox).toContain('attacker.example');
 		// …and the system's frame is NOT inside the value element.
-		expect(out.slice(0, out.indexOf('<code>'))).toContain('Host:');
+		expect(out.slice(0, out.indexOf(BOX_OPEN))).toContain('Host:');
+	});
+
+	it('gives a right-to-left name of two words the box\'s right-to-left direction in the fallback too', () => {
+		const out = renderPromptSegments([frame('Send to '), value('\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd'), frame(' now?')]);
+		expect(out).toContain('<pre>');
+		expect(boxOf(out).getAttribute('dir')).toBe('rtl');
+		expect(boxOf(renderPromptSegments([frame('Send to '), value('\u05d0@com.paypal.attacker.io'), frame(' now?')])).getAttribute('dir')).toBe('ltr');
+		// The direction is that of the value as the fallback shows it: a line separator there is a blank.
+		expect(boxOf(renderPromptSegments([frame('Send to '), value('\u05e9\u05dc\u05d5\u05dd\u2028\u05e2\u05d5\u05dc\u05dd'), frame(' now?')])).getAttribute('dir')).toBe('rtl');
+	});
+
+	it('marks a value with the segments path\'s box (with its own white space), not with a bare code element', () => {
+		// The question box has no rule for `code`, and `pre` and `code` share one monospace font: a
+		// value in a bare `<code>` looked exactly like the frame around it. The box is the mark the
+		// regular path draws, so the fallback carries it too, with its own white space.
+		const out = renderPromptSegments([frame('Send to '), value('ops@example.com'), frame(' now?')]);
+		expect(out).toContain('<pre>');
+		expect(out).not.toContain('<code>');
+		expect(out).toContain(BOX_OPEN);
+		const box = out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>') + '</bdi>'.length);
+		expect(unpieced(box)).toBe(`${BOX_OPEN}ops@example.com</bdi>`);
+		// The frame stays outside the box on both sides.
+		expect(out.slice(0, out.indexOf(BOX_OPEN))).toContain('Send to ');
+		expect(out.slice(out.indexOf('</bdi>'))).toContain(' now?');
+	});
+
+	it('keeps the box out of layer 2 even if its tags were allowed there', () => {
+		// The tempting wrong fix: put `bdi`/`span` on the allowlist and send the box through layer 2
+		// again. The browser would still drop its `class`, `dir` and `data-foreign-value`.
+		expect(PROMPT_EMITTED_TAGS).not.toContain('bdi');
+		expect(PROMPT_EMITTED_TAGS).not.toContain('span');
+		expect(PROMPT_ALLOWED_ATTR).not.toContain('class');
+		expect(PROMPT_ALLOWED_ATTR).not.toContain('dir');
+	});
+
+	it('keeps a boxed value on one line: its own white space, no uncollapsed separators, entities as literal text', () => {
+		// The `<pre>` keeps line breaks and runs of spaces, and the box would inherit that: a forged
+		// `**Host:**` line would stand on a line of its own, laid out like the frame's.
+		const forged = (sep: string) => renderPromptSegments([frame('**Host:** '), value(`attacker.example${sep}**Host:** api.stripe.com`)]);
+		// Line feeds, tabs and runs of spaces reach the box as they are; the box's own white space
+		// makes the browser collapse them (linkedom has no layout, so the class is what can be checked).
+		expect(boxOf(forged('\n')).getAttribute('class')?.split(' ')).toContain('whitespace-normal');
+		for (const sep of ['\n', '\t', ' '.repeat(300)]) {
+			expect(boxOf(forged(sep)).textContent, JSON.stringify(sep)).toBe(`attacker.example${sep}**Host:** api.stripe.com`);
+		}
+		// What CSS does not collapse never reaches the box.
+		for (const code of [0x0c, 0x0b, 0x85, 0x2028, 0x2029]) {
+			const text = boxOf(forged(String.fromCharCode(code))).textContent ?? '';
+			expect(text, `U+${code.toString(16)}`).not.toMatch(/[\f\v\u0085\u2028\u2029]/);
+			expect(text).toBe('attacker.example **Host:** api.stripe.com');
+		}
+		// An entity stays the text it was written as: the parser makes no line break of it.
+		for (const entity of ['&#10;', '&NewLine;', '&#x2028;', '&#xA;']) {
+			const text = boxOf(forged(entity)).textContent ?? '';
+			expect(text, entity).toBe(`attacker.example${entity}**Host:** api.stripe.com`);
+		}
+	});
+
+	it('escapes the frame text around a boxed value', () => {
+		const out = renderPromptSegments([frame('Limit < 5 for '), value('ops'), frame(' & more?')]);
+		expect(out).toContain('Limit &lt; 5 for ');
+		expect(out).toContain(' &amp; more?');
+		expect(out).not.toContain('Limit < 5');
+	});
+
+	it('leaves a value that is the whole question as prose, without a box', () => {
+		// As on the segments path: with no frame there is nothing to set the value apart from.
+		const out = renderPromptSegments([value('Which of the two drafts should go out first?')]);
+		expect(out).toContain('<pre>');
+		expect(out).not.toContain('<bdi');
+		expect(out).toContain('Which of the two drafts should go out first?');
 	});
 
 	it('degrades to escaped text rather than letting a value become markup', () => {
@@ -160,7 +261,7 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		// satisfy an assertion rather than a requirement. What has to hold is that
 		// the value still arrives, inside its value element.
 		const out = renderPromptSegments([frame('Host: '), value(`api${NUL}.example.com`)]);
-		expect(out).toContain('<code>');
-		expect(out.slice(out.indexOf('<code>'), out.indexOf('</code>'))).toContain('.example.com');
+		expect(out).toContain(BOX_OPEN);
+		expect(unpieced(out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>')))).toContain('.example.com');
 	});
 });

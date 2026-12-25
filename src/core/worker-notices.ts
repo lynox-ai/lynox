@@ -13,13 +13,15 @@
  * translated only when it is said ({@link WorkerNotices.eventReason}), so a row stored in English
  * before, or by an instance in the other language, is said in the owner's language too.
  */
+import type { NotRunNext } from './not-run-cause.js';
 import type { NoticeLanguage } from './notice-language.js';
 import type { BudgetCapName } from './session-budget.js';
 import type { WatchFetchCause } from './watch-fetch-cause.js';
 import { watchPolicyWordsDe, watchPolicyWordsEn, type WatchPolicyReason, type WatchPolicyWords } from './watch-policy-reason.js';
 import type { ShownMandate } from './request-principal.js';
 import { RUN_QUESTION_OPENER, RUN_REPORT_OPENER, type BudgetNoteRef } from './render-projection.js';
-import { ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
+import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
+import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT } from './erased-plans.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { PUSH_BODY_MAX } from './escalation.js';
@@ -35,8 +37,28 @@ export const EVENT_VALUES_UNREADABLE = 'The event\'s values could not be read wi
 export const MANDATE_UNSTAMPED_RESULT = 'This schedule was set up or changed by someone you let in, and runs only after you confirm it — skipped.';
 export const EVENT_MAPPING_REFUSED = 'Not run: in this workflow, a value from the event decides what a step runs with, not only what its task says. Change the workflow so event values appear only in a step\'s task text, or ask lynox in a chat to find the step. Later events run once that is changed; this one does not run again.';
 export const EVENT_OUTCOME_UNKNOWN = 'An event was being run when the engine stopped. It may have run, and it is not run again by itself. Check whether it took effect before you do the same by hand.';
+/** Why an event's run failed whose workflow was refused a page, and in the second one failed on something
+ *  else too: no chat holds more of it. Neither names a host (`workflowReadRefused`). */
+export const EVENT_READ_REFUSED = 'An event\'s run failed: it did not read a page that needed a yes (see Automation › Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.';
+export const EVENT_READ_REFUSED_AND_FAILED = 'An event\'s run failed: it did not read a page that needed a yes (see Automation › Triggers), and it also reported a failure. lynox does not run this event again. Check whether a change is missing.';
+/** The same two for a run that acts for someone the owner let in: lynox refuses that person's page without
+ *  asking anyone, so no yes would have let it through. Own sentences, so a stored event keeps its words. */
+export const EVENT_READ_LEFT_OUT = 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.';
+export const EVENT_READ_LEFT_OUT_AND_FAILED = 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers), and the run also reported a failure. lynox does not run this event again. Check whether a change is missing.';
 /** Why a webhook run of a workflow that asks its owner did not start. */
 export const WEBHOOK_ASKS_RESULT = 'Not run: this workflow asks you a question while it runs, and a run started by a webhook event cannot wait for an answer. Change the workflow so it does not ask; later events then run, this one does not run again.';
+/**
+ * Why a webhook event's workflow run did not start: nothing of the AI budget was free for it. Said
+ * by the drain inside `eventsNotRun`, together with every other event of the trigger it stopped, so
+ * it opens in lower case in English.
+ */
+export const EVENT_HOLD_NOT_STARTED = 'none of the AI budget was free. lynox does not make up for it. Make any change by hand or in a chat. Budget frees up when another task ends, with a credit pack or in the next billing period.';
+/** As {@link EVENT_HOLD_NOT_STARTED}, for a run the daily or monthly budget, used up, did not let start. */
+export const EVENT_CAP_NOT_STARTED = 'the daily or monthly AI budget was used up. lynox does not make up for it. Make any change by hand or in a chat. Later events run again the next day or the next month.';
+/** As {@link EVENT_HOLD_NOT_STARTED}, for a run a check before the start did not let begin. */
+export const EVENT_HOOK_NOT_STARTED = 'a check before the start did not let the run begin. lynox does not make up for it. Make any change by hand or in a chat.';
+/** The reasons a webhook event's workflow run did not start for; the drain tells them grouped. */
+export const EVENT_NOT_STARTED_REASONS: ReadonlySet<string> = new Set([EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED]);
 /** The fixed result of a mandate's start by hand of a plan that acts for another mandate. */
 export const PLAN_OF_ANOTHER_RESULT = 'Not run: this plan acts for another person with delegated access, so only the owner may start it by hand.';
 /** The fixed result of a plan's run that did not start because its start could not be recorded. */
@@ -49,6 +71,17 @@ export const RESUMED_RUN_NOT_CONTAINED = 'This run\'s chat was marked as holding
 /** What a swept run's result reads as. It is a RESULT, not a status: the status
  *  the sweep writes is `failed`, and this is the line a human sees next to it. */
 export const WAIT_EXPIRED_RESULT = 'The run asked a question and the wait ran out before an answer arrived.';
+export const EVENT_STOPPED = 'An event\'s run was stopped on your instruction. It does not run again.';
+/**
+ * lynox's own sentences for how a run ended, on the trigger and on a webhook event. They carry
+ * nothing the run read, and other paths compare with them (the drain's push, a plan's takeover,
+ * the once-only notice of an ended plan), so a run a store erasure overlapped keeps them where its
+ * own words give way to STORE_ERASED_RESULT (`TaskManager.recordTaskRun`, `WorkerLoop#settleEvent`).
+ */
+export const LYNOX_END_SENTENCES: ReadonlySet<string> = new Set([
+  PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, WAIT_EXPIRED_RESULT,
+  ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, EVENT_STOPPED,
+]);
 /** A run whose question was asked under a delegated access that ended before the answer. */
 export const MANDATE_ENDED_RESULT = 'The run asked a question under a delegated access, and that access ended before the run could continue.';
 /** What a run records that only an answer from another chat made due, and that does not take it (U-484). */
@@ -181,7 +214,8 @@ export interface WorkerNotices {
   readonly consentManyBody: string;
   readonly consentOneTitle: string;
   /** `title` is already cleaned by `reminderTitle`. */
-  consentOneBody(title: string, setUpAfterOutsideContent: boolean): string;
+  /** `title` null: the plan's name is withheld, and the sentence names it as {@link planNameWithheldInSentence}. */
+  consentOneBody(title: string | null, setUpAfterOutsideContent: boolean): string;
   /** A run that failed or was stopped, with the error as it came. */
   failed(message: string): string;
   /** A saved workflow that did not run because step `step` (1-based) refers to the output of a step
@@ -364,6 +398,22 @@ export interface WorkerNotices {
   /** The ids the agent needs to diagnose the run when the owner replies. */
   workflowRef(runId: string | undefined, workflowId: string | undefined): string;
   workflowReply(ref: string): string;
+  /** Why a scheduled workflow failed that was refused a page. Names no host: it goes to devices and into
+   *  the owner's next chat turn. The Triggers view names it. `only`: that
+   *  is all the run failed on, as far as it can tell; else the notice says there was another failure.
+   *  `scheduled`: its schedule is on, so it runs again and is told again. `chatAsks`: started in the
+   *  owner's chat, the workflow runs for them, so they can be asked; one another person made or changed
+   *  runs for that person there too, and asks no one. */
+  workflowReadRefused(at: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }): string;
+  /** In place of `workflowReply` where that is all the run failed on. */
+  workflowReadRefusedReply(ref: string): string;
+  /** Why a scheduled task of its own failed that was refused a page, for its push. Names no host: the Triggers
+   *  view does. `ownerAsked`: the run is the owner's, whose yes it needed and could not ask for; else it acts for
+   *  someone the owner let in, and lynox refuses that page without asking anyone. Read by both: no way out. */
+  taskReadRefused(ownerAsked: boolean): string;
+  /** In place of `taskReadRefused` in the push to the person a run acts for, which leaves the run's report out:
+   *  it says why, and points them nowhere they may not see. */
+  readonly taskReadRefusedOwnerReport: string;
   /** The title of a standalone reminder. */
   readonly reminderTitle: string;
   /** A run the engine's restart cut off; recorded and pushed (ux U-099 A). */
@@ -426,6 +476,12 @@ export interface WorkerNotices {
    * title as it came, and the sentences of its body.
    */
   notRunTitle(title: string): string;
+  /** The name a notice of lynox's own gives a plan while a store erasure may still find the shop in its title. */
+  readonly planNameWithheld: string;
+  /** The same, where a sentence names the plan as its object (the confirmation reminder's “Review …”), U-771. */
+  readonly planNameWithheldInSentence: string;
+  /** A dropped event's reason that is not one of lynox's own sentences, said in its place (U-771); the reason stays on the event, which no view shows. */
+  readonly eventReasonWithheld: string;
   /** The budget reached, its amount and the spend against it. */
   capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
   /** The owner's own budget, set below the ceiling, reached: named as the owner's own. */
@@ -464,6 +520,10 @@ export interface WorkerNotices {
   readonly notRunByHand: string;
   /** A webhook event's run stopped inside it: the event is not run again, and the way out. */
   readonly notRunEventNotAgain: string;
+  /** A one-shot stopped inside its run after it picked up an answer: it ends, as a new start would not carry the answer. */
+  readonly notRunEndsAnswer: string;
+  /** A one-shot the content check stopped inside its run: it ends, as the same text would be refused again. */
+  readonly notRunEndsContent: string;
   /**
    * Recorded spend leaves less under a cap than a run of this kind is given: `need` is what it
    * reserves (`atLeast` false: "up to") or the least a run is started with (`atLeast` true).
@@ -587,12 +647,16 @@ const DE_RUN_ENDS: Readonly<Record<MemberEnd, string>> = Object.freeze({
   ended: 'Der Lauf ist beendet.',
 });
 
+/** The plan named as a sentence's object while its name is withheld (U-771). */
+const EN_WITHHELD_IN_SENTENCE = 'the plan (name hidden for now)';
+const DE_WITHHELD_IN_SENTENCE = 'den Plan (Name vorerst verborgen)';
+
 const EN: WorkerNotices = Object.freeze({
   consentManyTitle: (count: number) => `⏸ ${String(count)} scheduled actions are waiting for your confirmation`,
   consentManyBody: 'They came due and have not run. Review each one under Automation › Triggers before you confirm it.',
   consentOneTitle: '⏸ A scheduled action is waiting for your confirmation',
-  consentOneBody: (title: string, outside: boolean) =>
-    `It came due and has not run.${outside ? ' It was set up after reading content from outside.' : ''} Review “${title}” under Automation › Triggers before you confirm it.`,
+  consentOneBody: (title: string | null, outside: boolean) =>
+    `It came due and has not run.${outside ? ' It was set up after reading content from outside.' : ''} Review ${title === null ? EN_WITHHELD_IN_SENTENCE : `“${title}”`} under Automation › Triggers before you confirm it.`,
   failed: (message: string) => `Task failed: ${message}`,
   workflowRefUnresolved: (step: number) => `Step ${String(step)} of this workflow uses the result of a step it does not read, so the workflow did not run. Ask lynox in a chat to fix that step.`,
   workflowStepIdReserved: (step: number) => `Step ${String(step)} of this workflow has a name lynox uses for something else, so the workflow did not run, and it will not run until that step is renamed or removed. Ask lynox in a chat to rename that step.`,
@@ -673,6 +737,17 @@ const EN: WorkerNotices = Object.freeze({
   workflowRef: (runId: string | undefined, workflowId: string | undefined) => runId
     ? `(run ${runId}${workflowId ? ` · workflow ${workflowId}` : ''})`
     : (workflowId ? `(workflow ${workflowId})` : ''),
+  workflowReadRefused: ({ only, scheduled, chatAsks }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }) => (chatAsks
+    ? 'A step did not read a page. lynox needed your yes for that, and this run could not ask you. lynox asks like this when a workflow, or the chat it was made in, has read content from outside, even if the address is in the workflow.\n\nWhich website the page is on is shown under Automation › Triggers.'
+    : 'A step did not read a page. lynox left it out because the workflow, or the chat it was made in, has read content from outside. This also applies if the address is in the workflow. For this workflow lynox does not ask, not even in the chat.\n\nWhich website the page is on is shown under Automation › Triggers.')
+    + (scheduled ? ' There you can also pause the schedule. Until the workflow leaves the page out, you get this message after every such run.' : '')
+    + (chatAsks ? ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.' : '')
+    + (only ? '' : '\n\nThe run also reported a failure, which can be about this page or about something else.'),
+  workflowReadRefusedReply: (ref: string) => `Reply here if you want to change the workflow, for example so that it leaves this page out. I have this run loaded${ref ? ` ${ref}` : ''}.`,
+  taskReadRefused: (ownerAsked: boolean) => ownerAsked
+    ? 'The run did not read a page. lynox needed your yes for that, and a scheduled run cannot ask you. The website is shown under Automation → Triggers. If the page should be read, ask lynox in the chat.'
+    : 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. The website is shown under Automation → Triggers.',
+  taskReadRefusedOwnerReport: 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. That is why only the owner of this instance gets this run\'s report.',
   workflowReply: (ref: string) => `Reply here and I'll help you fix it. I have this run loaded${ref ? ` ${ref}` : ''}.`,
   reminderTitle: 'Reminder',
   interrupted: 'lynox restarted while this run was in progress. It is recorded as interrupted and does not continue by itself, so that nothing it already did happens twice. Check what it already did, and start it again if needed.',
@@ -701,6 +776,9 @@ const EN: WorkerNotices = Object.freeze({
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonEn(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('The watched page was not read:', watchPolicyWordsEn(reason, alsoHttps)),
   notRunTitle: (title: string) => `${title} did not run`,
+  planNameWithheld: 'A plan (name hidden for now)',
+  planNameWithheldInSentence: EN_WITHHELD_IN_SENTENCE,
+  eventReasonWithheld: 'this message does not show the reason.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `The daily budget of ${limit} is reached (today ${spent}).`
     : `The monthly budget of ${limit} is reached (this month ${spent}).`,
@@ -726,6 +804,8 @@ const EN: WorkerNotices = Object.freeze({
   notRunRetryAt: (when: string) => `Next try ${when}.`,
   notRunByHand: 'The schedule stays as it was. Start again by hand as soon as a start is possible.',
   notRunEventNotAgain: 'lynox does not run this event again; later events run as usual. If it should have changed something, make that change by hand or ask lynox in a chat.',
+  notRunEndsAnswer: 'The task ends here because the answer to its question no longer reached the run. Tap “Run now” once the reason above no longer applies. The task then starts from the beginning and asks its question again.',
+  notRunEndsContent: 'lynox does not try again, because the same text would be refused again. Once you have changed it, tap “Run now”.',
   capTooSmall: (cap: 'daily' | 'monthly', limit: string, left: string, need: string, atLeast: boolean) => cap === 'daily'
     ? `Only ${left} of the daily budget of ${limit} is left today, too little for a run of this kind (${atLeast ? 'at least' : 'up to'} ${need}).`
     : `Only ${left} of the monthly budget of ${limit} is left this month, too little for a run of this kind (${atLeast ? 'at least' : 'up to'} ${need}).`,
@@ -752,22 +832,7 @@ export function resumedRunNotContained(provisioned: boolean = isProvisionedInsta
  */
 let deEventReasons: Readonly<Record<string, string>> | undefined;
 function deEventReason(stored: string): string {
-  deEventReasons ??= Object.freeze({
-    [NO_REASON_RECORDED]: 'kein Grund festgehalten',
-    [EVENT_RUN_FAILED_EN]: DE_EVENT_RUN_FAILED,
-    [EVENT_TRIGGER_NOT_LIVE]: 'Sein Auslöser nimmt keine Ereignisse an, darum laufen sie nicht. Sieh dir den Auslöser unter Automation → Trigger an.',
-    [EVENT_SHOP_MOVED]: 'Das Ereignis kam von einem anderen Shop als dem, mit dem der Auslöser jetzt verbunden ist; darum lief es nicht.',
-    [EVENT_VALUES_UNREADABLE]: 'Die Werte des Ereignisses liessen sich mit dem Schlüssel dieser Instanz nicht lesen; es lief nicht und läuft auch später nicht.',
-    [EVENT_MAPPING_REFUSED]: 'Nicht ausgeführt: Ein Wert aus dem Ereignis bestimmt in diesem Workflow, womit ein Schritt läuft; erlaubt ist er nur im Aufgabentext. Ändere den Workflow oder bitte lynox im Chat, den Schritt zu finden. Dieses Ereignis läuft nicht mehr.',
-    [WEBHOOK_ASKS_RESULT]: 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
-    [ACCESS_ENDED_RESULT]: 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
-    [MANDATE_UNSTAMPED_RESULT]: DE_MANDATE_UNSTAMPED,
-    [PLAN_ENDED_RESULT]: DE_PLAN_ENDED,
-    // Stored by the webhook receiver when it does not keep a delivery (ux Rest-P, refuter 05.11.).
-    [QUEUE_FULL_REASON]: `Der Auslöser hatte schon ${String(MAX_WAITING_EVENTS)} Ereignisse in der Warteschlange; was darüber hinaus kam, hat lynox nicht aufbewahrt. Prüf, ob dabei Änderungen fehlen.`,
-    [SHOP_MISMATCH_REASON]: 'Die Lieferung nennt einen anderen Shop als die Verbindung des Auslösers. Prüf unter Automation → Trigger, mit welchem Shop er verbunden ist.',
-  });
-  const own = deEventReasons[stored];
+  const own = deEventReasonTable()[stored];
   if (own !== undefined) return own;
   const workflowId = firstRunUnconfirmedId(stored);
   if (workflowId !== undefined) {
@@ -784,6 +849,40 @@ function deEventReason(stored: string): string {
   return stored;
 }
 
+/**
+ * Whether an event's stored reason is one of lynox's own sentences (with at most a workflow's
+ * generated id in it), and so may be told: any other text can be a run's or a third party's.
+ */
+export function isOwnEventReason(stored: string): boolean {
+  return deEventReasonTable()[stored] !== undefined || firstRunUnconfirmedId(stored) !== undefined
+    || webhookAwaitsStampId(stored) !== undefined || eventModeRefusedId(stored) !== undefined;
+}
+
+function deEventReasonTable(): Readonly<Record<string, string>> {
+  return deEventReasons ??= Object.freeze({
+    [NO_REASON_RECORDED]: 'kein Grund festgehalten',
+    [EVENT_RUN_FAILED_EN]: DE_EVENT_RUN_FAILED,
+    [EVENT_TRIGGER_NOT_LIVE]: 'Sein Auslöser nimmt keine Ereignisse an, darum laufen sie nicht. Sieh dir den Auslöser unter Automation → Trigger an.',
+    [EVENT_SHOP_MOVED]: 'Das Ereignis kam von einem anderen Shop als dem, mit dem der Auslöser jetzt verbunden ist; darum lief es nicht.',
+    [EVENT_VALUES_UNREADABLE]: 'Die Werte des Ereignisses liessen sich mit dem Schlüssel dieser Instanz nicht lesen; es lief nicht und läuft auch später nicht.',
+    [EVENT_MAPPING_REFUSED]: 'Nicht ausgeführt: Ein Wert aus dem Ereignis bestimmt in diesem Workflow, womit ein Schritt läuft; erlaubt ist er nur im Aufgabentext. Ändere den Workflow oder bitte lynox im Chat, den Schritt zu finden. Dieses Ereignis läuft nicht mehr.',
+    [EVENT_READ_REFUSED]: 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
+    [EVENT_READ_REFUSED_AND_FAILED]: 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger), und meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
+    [EVENT_READ_LEFT_OUT]: 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
+    [EVENT_READ_LEFT_OUT_AND_FAILED]: 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger), und der Lauf meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
+    [EVENT_HOLD_NOT_STARTED]: 'Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.',
+    [EVENT_CAP_NOT_STARTED]: 'Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.',
+    [EVENT_HOOK_NOT_STARTED]: 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.',
+    [WEBHOOK_ASKS_RESULT]: 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
+    [ACCESS_ENDED_RESULT]: 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
+    [MANDATE_UNSTAMPED_RESULT]: DE_MANDATE_UNSTAMPED,
+    [PLAN_ENDED_RESULT]: DE_PLAN_ENDED,
+    // Stored by the webhook receiver when it does not keep a delivery.
+    [QUEUE_FULL_REASON]: `Der Auslöser hatte schon ${String(MAX_WAITING_EVENTS)} Ereignisse in der Warteschlange; was darüber hinaus kam, hat lynox nicht aufbewahrt. Prüf, ob dabei Änderungen fehlen.`,
+    [SHOP_MISMATCH_REASON]: 'Die Lieferung nennt einen anderen Shop als die Verbindung des Auslösers. Prüf unter Automation → Trigger, mit welchem Shop er verbunden ist.',
+  });
+}
+
 const DE_EVENT_RUN_FAILED = 'Der Lauf zu einem Ereignis wurde nicht fertig. lynox führt dieses Ereignis nicht noch einmal aus; spätere Ereignisse laufen wie gewohnt. Sollte es etwas ändern, prüf, ob das fehlt, und erledige es von Hand oder bitte lynox im Chat darum.';
 const DE_MANDATE_UNSTAMPED = 'Diesen Zeitplan hat jemand eingerichtet oder geändert, dem du Zugang gegeben hast. Er läuft erst nach deiner Bestätigung unter Automation → Trigger; übersprungen.';
 const DE_PLAN_ENDED = 'Diesen Zeitplan oder seinen Workflow hat jemand eingerichtet oder geändert, dessen Zugang beendet ist; darum läuft er nicht.';
@@ -793,8 +892,8 @@ const DE: WorkerNotices = Object.freeze({
   consentManyTitle: (count: number) => `⏸ ${String(count)} geplante Aktionen warten auf deine Bestätigung`,
   consentManyBody: 'Sie waren fällig und sind nicht gelaufen. Prüf jede unter Automation → Trigger, bevor du sie bestätigst.',
   consentOneTitle: '⏸ Eine geplante Aktion wartet auf deine Bestätigung',
-  consentOneBody: (title: string, outside: boolean) =>
-    `Fällig, aber nicht gelaufen.${outside ? ' Eingerichtet, nachdem ein Lauf Inhalte von aussen gelesen hatte.' : ''} Prüf „${title}“ unter Automation → Trigger, bevor du bestätigst.`,
+  consentOneBody: (title: string | null, outside: boolean) =>
+    `Fällig, aber nicht gelaufen.${outside ? ' Eingerichtet, nachdem ein Lauf Inhalte von aussen gelesen hatte.' : ''} Prüf ${title === null ? DE_WITHHELD_IN_SENTENCE : `„${title}“`} unter Automation → Trigger, bevor du bestätigst.`,
   failed: (message: string) => `Aufgabe fehlgeschlagen: ${message}`,
   workflowRefUnresolved: (step: number) => `Schritt ${String(step)} dieses Workflows nutzt das Ergebnis eines Schritts, den er nicht liest. Darum lief der Workflow nicht. Bitte lynox im Chat, diesen Schritt zu reparieren.`,
   workflowStepIdReserved: (step: number) => `Schritt ${String(step)} dieses Workflows trägt einen Namen, den lynox für etwas anderes braucht. Darum lief der Workflow nicht, und er läuft erst wieder, wenn der Schritt anders heisst oder entfernt ist. Bitte lynox im Chat, diesen Schritt umzubenennen.`,
@@ -878,6 +977,17 @@ const DE: WorkerNotices = Object.freeze({
   workflowRef: (runId: string | undefined, workflowId: string | undefined) => runId
     ? `(Lauf ${runId}${workflowId ? ` · Workflow ${workflowId}` : ''})`
     : (workflowId ? `(Workflow ${workflowId})` : ''),
+  workflowReadRefused: ({ only, scheduled, chatAsks }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }) => (chatAsks
+    ? 'Ein Schritt hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen. lynox fragt so, wenn ein Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat, auch wenn die Adresse im Workflow steht.\n\nVon welcher Website die Seite ist, steht unter Automation → Trigger.'
+    : 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen, weil der Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat. Das gilt auch, wenn die Adresse im Workflow steht. Bei diesem Workflow fragt lynox nicht nach, auch nicht im Chat.\n\nVon welcher Website die Seite ist, steht unter Automation → Trigger.')
+    + (scheduled ? ' Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt, kommt diese Meldung nach jedem solchen Lauf.' : '')
+    + (chatAsks ? ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.' : '')
+    + (only ? '' : '\n\nDer Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'),
+  workflowReadRefusedReply: (ref: string) => `Antworte hier, wenn du den Workflow ändern willst, etwa so, dass er diese Seite auslässt. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
+  taskReadRefused: (ownerAsked: boolean) => ownerAsked
+    ? 'Der Lauf hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und ein geplanter Lauf kann dich nicht fragen. Die Website steht unter Automation → Trigger. Soll die Seite gelesen werden, bitte lynox im Chat darum.'
+    : 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Die Website steht unter Automation → Trigger.',
+  taskReadRefusedOwnerReport: 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Den Bericht dieses Laufs bekommt deshalb nur der Inhaber dieser Instanz.',
   workflowReply: (ref: string) => `Antworte hier, dann helfe ich dir, ihn zu reparieren. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   reminderTitle: 'Erinnerung',
   interrupted: 'lynox wurde während dieses Laufs neu gestartet. Er gilt als unterbrochen und läuft nicht von selbst weiter, damit Erledigtes nicht doppelt geschieht. Prüf, was schon erledigt ist, und starte ihn bei Bedarf neu.',
@@ -906,6 +1016,9 @@ const DE: WorkerNotices = Object.freeze({
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonDe(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('Die beobachtete Seite wurde nicht gelesen:', watchPolicyWordsDe(reason, alsoHttps)),
   notRunTitle: (title: string) => `${title} ist nicht gelaufen`,
+  planNameWithheld: 'Ein Plan (Name vorerst verborgen)',
+  planNameWithheldInSentence: DE_WITHHELD_IN_SENTENCE,
+  eventReasonWithheld: 'Diese Meldung zeigt den Grund nicht.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `Das Tagesbudget von ${limit} ist erreicht (heute ${spent}).`
     : `Das Monatsbudget von ${limit} ist erreicht (diesen Monat ${spent}).`,
@@ -934,6 +1047,8 @@ const DE: WorkerNotices = Object.freeze({
   notRunRetryAt: (when: string) => `Neuer Versuch ab ${when}.`,
   notRunByHand: 'Der Zeitplan bleibt, wie er war. Von Hand neu starten, sobald ein Start möglich ist.',
   notRunEventNotAgain: 'lynox führt dieses Ereignis nicht noch einmal aus; spätere Ereignisse laufen wie gewohnt. Sollte es etwas ändern, mach das von Hand oder bitte lynox in einem Chat darum.',
+  notRunEndsAnswer: 'Die Aufgabe endet hier, weil die Antwort auf ihre Frage nicht mehr in den Lauf kam. Tippe auf „Jetzt ausführen“, sobald der Grund oben nicht mehr gilt. Die Aufgabe beginnt dann von vorn und stellt ihre Frage noch einmal.',
+  notRunEndsContent: 'lynox versucht es nicht noch einmal, weil derselbe Text wieder abgelehnt würde. Hast du ihn geändert, tippe auf „Jetzt ausführen“.',
   capTooSmall: (cap: 'daily' | 'monthly', limit: string, left: string, need: string, atLeast: boolean) => cap === 'daily'
     ? `Vom Tagesbudget von ${limit} ist heute nur noch ${left} übrig, zu wenig für einen Lauf dieser Art (${atLeast ? 'mindestens' : 'bis zu'} ${need}).`
     : `Vom Monatsbudget von ${limit} ist diesen Monat nur noch ${left} übrig, zu wenig für einen Lauf dieser Art (${atLeast ? 'mindestens' : 'bis zu'} ${need}).`,
@@ -1069,6 +1184,16 @@ export function resetWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: 
   const n = WORKER_NOTICES[lang];
   const r = resetAt(at, now, lang, timeZone);
   return r.day === 'today' ? n.resetToday(r.time) : r.day === 'tomorrow' ? n.resetTomorrow(r.time) : n.resetOn(r.date, r.time);
+}
+
+/**
+ * The sentence after the reason of a one-shot that never started inside its run: when it is due
+ * again, or why it ends. The notice and the Triggers card say it from the same stored step.
+ */
+export function notRunNextSentence(lang: NoticeLanguage, next: NotRunNext, now: Date, timeZone?: string): string {
+  const n = WORKER_NOTICES[lang];
+  if (next.kind === 'retry') return n.notRunRetryAt(resetWhen(new Date(next.atMs), now, lang, timeZone));
+  return next.why === 'answer' ? n.notRunEndsAnswer : n.notRunEndsContent;
 }
 
 /** {@link resetAt} after "since": a moment that has passed, so today or a date ("since June 12 at …"). */

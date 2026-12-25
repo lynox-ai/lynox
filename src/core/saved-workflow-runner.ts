@@ -5,15 +5,19 @@ import { lockedTierSlots, LockedSlotError } from './config.js';
 import type { UntrustedCause } from './untrusted-signals.js';
 
 import type { Engine, RunContext } from './engine.js';
-import { checkPersistentBudget, budgetRefusal, getSessionCostCeiling } from './session-budget.js';
+import { checkPersistentBudget, budgetRefusal, budgetNoteRef, getSessionCostCeiling } from './session-budget.js';
 import { formatUsdAmount } from './utils.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
 import { noticeLanguage, RUN_BLOCKED_PREFIX } from './notice-language.js';
 import { toolLockFor } from './mandate-tool-lock.js';
 import type { RequestPrincipal } from './request-principal.js';
 import { runSavedWorkflow, type RunSavedWorkflowResult } from '../tools/builtin/pipeline.js';
+import { noteWorkflowWordsRead } from '../tools/builtin/private-thread.js';
+import { runCarryingWorkflowWords } from './plan-run-context.js';
 import { decideRunGrant, startedVia, type GrantDecision, type GrantRunOrigin } from './workflow-grant.js';
 import { workflowStampRefusal } from './workflow-stamp.js';
+import { grantIdOf } from '../types/capability-contract.js';
+import { issueWorkflowBrand } from '../tools/contract-proof.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
 import type { SubAgentPromptHandles } from '../orchestrator/runtime-adapter.js';
 import type { ApprovalFilingContext } from './approval-filing.js';
@@ -28,18 +32,32 @@ export function workflowHoldRefusal(capUsd: number): string {
   return `This workflow was not started: what is left of your AI budget is less than the ${formatUsdAmount(capUsd)} a workflow run may spend at most. Start it again after buying a credit pack or in your next billing period, or once a running task has finished.`;
 }
 
-/** `decideRunGrant` bound to this engine's schedules and keyed hash. */
-function grantDecider(engine: Engine, origin: GrantRunOrigin): (planned: PlannedPipeline) => GrantDecision {
-  return (planned) => planned.capabilityContract === undefined ? { contract: undefined, note: null } : decideRunGrant(
-    planned,
-    origin,
-    (id) => {
-      const t = engine.getTaskManager()?.getTrigger(id);
-      return t === undefined ? undefined : { workflowId: t.pipeline_id ?? null, cron: t.schedule_cron ?? null, paramsJson: t.pipeline_params ?? null };
-    },
-    engine.getEngineDb(),
-    (grantId) => engine.getRunHistory()?.readWorkflowGrant(grantId) ?? { state: 'unavailable', grantId },
-  );
+/** Why a saved workflow was not started when the chats it comes from, or whether a chat made it, cannot be read. */
+export const WORKFLOW_RUN_WORDS_UNNOTED = 'This workflow was not started: lynox could not read where it was made, so it cannot check what its steps would write. None of its steps ran. Start it again later.';
+
+/**
+ * `decideRunGrant` bound to this engine's schedules, keyed hash and grant records, and the one
+ * place a workflow's contract is branded as accepted (`contract-proof.ts`). The brand is put here,
+ * not in `decideRunGrant`: that function checks what its caller hands it, and only this binding
+ * reads the records it checks against from the engine itself. The branded contract is the one
+ * object the run is handed, so the brand reaches each step's agent with it.
+ */
+export function grantDecider(engine: Engine, origin: GrantRunOrigin): (planned: PlannedPipeline) => GrantDecision {
+  return (planned) => {
+    if (planned.capabilityContract === undefined) return { contract: undefined, note: null };
+    const decision = decideRunGrant(
+      planned,
+      origin,
+      (id) => {
+        const t = engine.getTaskManager()?.getTrigger(id);
+        return t === undefined ? undefined : { workflowId: t.pipeline_id ?? null, cron: t.schedule_cron ?? null, paramsJson: t.pipeline_params ?? null };
+      },
+      engine.getEngineDb(),
+      (grantId) => engine.getRunHistory()?.readWorkflowGrant(grantId) ?? { state: 'unavailable', grantId },
+    );
+    const grantId = grantIdOf(decision.contract);
+    return decision.contract === undefined || grantId === undefined ? decision : { ...decision, contract: issueWorkflowBrand(decision.contract, grantId) };
+  };
 }
 
 /**
@@ -133,7 +151,7 @@ export async function runGuardedSavedWorkflow(
   const budgetCheck = checkPersistentBudget();
   if (!budgetCheck.allowed) {
     // Read by a person, in the instance's language, as a chat's refusal is.
-    return { ok: false, error: budgetRefusal(budgetCheck, noticeLanguage(engine.config.language)) };
+    return { ok: false, error: budgetRefusal(budgetCheck, noticeLanguage(engine.config.language)), notStarted: { kind: 'cap', ref: budgetNoteRef(budgetCheck) } };
   }
 
   const config = engine.getUserConfig();
@@ -181,10 +199,20 @@ export async function runGuardedSavedWorkflow(
     }
     const reason = err instanceof Error ? err.message : String(err);
     // The hook words its reason in the instance's language; the prefix follows it.
-    return { ok: false, error: `${RUN_BLOCKED_PREFIX[noticeLanguage(engine.config.language)]}${reason}` };
+    return { ok: false, error: `${RUN_BLOCKED_PREFIX[noticeLanguage(engine.config.language)]}${reason}`, notStarted: { kind: 'hook' } };
   }
   try {
-    return await runAdmittedWorkflow(engine, workflowId, params, opts, config, runContext);
+    // Its steps are the workflow's words: outside a plan's run, what they write records the chats
+    // that wrote the workflow and, where a chat made it, is marked as the chat's, as a step of a plan
+    // that runs it would be (`runCarryingWorkflowWords`). Without that, the library's Run of a
+    // workflow a chat made writes plans and workflows that no chat wrote and no chat made, and a
+    // store connection's erasure of that chat never reaches them. A run whose words cannot be noted
+    // does not start.
+    return await runCarryingWorkflowWords(
+      () => { noteWorkflowWordsRead({ toolContext: { runHistory: engine.getRunHistory() } }, workflowId); },
+      () => runAdmittedWorkflow(engine, workflowId, params, opts, config, runContext),
+      () => Promise.resolve<RunSavedWorkflowResult>({ ok: false, error: WORKFLOW_RUN_WORDS_UNNOTED }),
+    );
   } finally {
     admission.release();
   }

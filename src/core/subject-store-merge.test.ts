@@ -36,7 +36,7 @@ describe('SubjectStore.mergeSubjects (PR-C dedup)', () => {
   it('migration v7 adds merged_into (schema at latest version)', () => {
     const { db, engine } = makeStore();
     const v = (db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v;
-    expect(v).toBe(96); // v58 (bulk_runs.start_domains) + v59 (bulk_targets.deselected_at) + v60 (covered_* and paused_db_at for the takeover) + v61/v62 (the webhook drain) + v63 (connections.trail_id) + v64 (plan_advance_warnings) + v65 (bulk_targets.shop_added_markup) + v66 (bulk_targets.host_rewrote) + v67 (bulk_targets.context) + v68 (bulk_targets.link_domain) + v69 (workflow_stamp_marker) + v70 (idx_audit_log_mandate) + v73 (triggers.last_run_cause) + v74 (owner_sessions) + v75 (bulk_targets.target_title) + v76 (bulk_targets.refusal_detail) + v79 (bulk_runs.phase_before_undo) + v80 (triggers.last_run_member_notes) + v81 (bulk_runs.planner_grants, bulk_targets.before_grants/write_grants) + v82 (bulk_runs.planner_untrusted) + v83 (bulk_runs.stop_requested_at) + v84 (bulk_runs.markup_rule_version) + v85 (connection epochs, connection_records rebuild) + v86 (triggers.text_by) + v87 (content_chats) + v88 (bulk_targets.seen_at, bulk_runs.first_approved_max/seen_confirmed_at) + v89 (triggers.text_by_mandate_id) + v90 (audit_log.target_named) + v91 (bulk retention) + v92 (bulk_runs.metafield_types) + v93 (containment_erasures) + v94 (bulk_targets.source_numbers/unsourced_ack) + v95 (workflows.created_untrusted) + v96 (triggers.confirmed_hosts); v96 is the latest migration
+    expect(v).toBe(110); // the latest migration (engine-db.ts MIGRATIONS); engine-db.test.ts names what each one adds
     const cols = (db.prepare("PRAGMA table_info('subjects')").all() as Array<{ name: string }>).map(c => c.name);
     expect(cols).toContain('merged_into');
     engine.close();
@@ -469,20 +469,20 @@ describe('DataStore.repointSubjectId (Record-on-spine merge follow-through)', ()
         { name: 'vendor', type: 'subject', subjectKind: 'organization' },
         { name: 'amount', type: 'number' },
       ],
-    });
+    }, { kind: 'owner' });
     ds.insertRecords({ collection: 'invoices', records: [
       { client: 'old-id', vendor: 'x', amount: 10 },
       { client: 'other', vendor: 'old-id', amount: 20 },
       { client: 'other', vendor: 'other', amount: 30 },
-    ], stamp: TEST_STAMP });
+    ], stamp: TEST_STAMP }, { kind: 'owner' });
     // A 2nd collection with NO subject column — exercises the skip branch + multi-collection walk.
-    ds.createCollection({ name: 'notes', scope: { type: 'global', id: 'g' }, columns: [{ name: 'body', type: 'string' }] });
-    ds.insertRecords({ collection: 'notes', records: [{ body: 'old-id' }], stamp: TEST_STAMP });   // literal string, NOT a subject cell
+    ds.createCollection({ name: 'notes', scope: { type: 'global', id: 'g' }, columns: [{ name: 'body', type: 'string' }] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'notes', records: [{ body: 'old-id' }], stamp: TEST_STAMP }, { kind: 'owner' });   // literal string, NOT a subject cell
 
     const rec = ds.repointSubjectId('old-id', 'new-id');
     expect(rec.every(r => r.collection === 'invoices')).toBe(true);   // notes untouched (no subject column)
-    expect(ds.queryRecords({ collection: 'notes' }).rows[0]!['body']).toBe('old-id');
-    const rows = () => ds.queryRecords({ collection: 'invoices' }).rows;
+    expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'notes' }).rows[0]!['body']).toBe('old-id');
+    const rows = () => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows;
     expect(rows().filter(r => r['client'] === 'new-id' || r['vendor'] === 'new-id')).toHaveLength(2);
     expect(rows().some(r => r['client'] === 'old-id' || r['vendor'] === 'old-id')).toBe(false);
 
@@ -496,8 +496,8 @@ describe('DataStore.repointSubjectId (Record-on-spine merge follow-through)', ()
     ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [
       { name: 'client', type: 'subject', subjectKind: 'organization' },
       { name: 'note', type: 'string' },
-    ] });
-    ds.insertRecords({ collection: 'invoices', records: [{ client: 'new-id', note: 'new-id' }], stamp: TEST_STAMP });
+    ] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'invoices', records: [{ client: 'new-id', note: 'new-id' }], stamp: TEST_STAMP }, { kind: 'owner' });
 
     expect(ds.repointRecordState({ collection: 'invoices', column: 'client' })).toBe('ok');
     expect(ds.repointRecordState({ collection: 'invoices', column: 'note' })).toBe('foreign');
@@ -510,7 +510,7 @@ describe('DataStore.repointSubjectId (Record-on-spine merge follow-through)', ()
       { collection: 'invoices', column: 'client', ids: [1] },
       { collection: 'invoices', column: 'note', ids: [1] },
     ])).toThrow(/not a subject column/);
-    const row = ds.queryRecords({ collection: 'invoices' }).rows[0]!;
+    const row = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!;
     expect(row['client']).toBe('new-id');
     expect(row['note']).toBe('new-id');
   });
@@ -519,14 +519,14 @@ describe('DataStore.repointSubjectId (Record-on-spine merge follow-through)', ()
     const ds = makeDs();
     ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [
       { name: 'client', type: 'subject', subjectKind: 'organization' },
-    ] });
-    ds.insertRecords({ collection: 'invoices', records: [{ client: 'new-id' }], stamp: TEST_STAMP });
+    ] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'invoices', records: [{ client: 'new-id' }], stamp: TEST_STAMP }, { kind: 'owner' });
     ds.rollbackRepoint('old-id', 'new-id', [
       { collection: 'quotes', column: 'client', ids: [1] },      // collection dropped since
       { collection: 'invoices', column: 'vendor', ids: [1] },    // column no longer in the schema
       { collection: 'invoices', column: 'client', ids: [1] },
     ]);
-    expect(ds.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe('old-id');
+    expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!['client']).toBe('old-id');
   });
 });
 

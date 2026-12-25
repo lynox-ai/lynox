@@ -1,8 +1,11 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
 import { containsEvictionMarker } from '../../core/artifact-eviction.js';
-import { ArtifactFileRefusedError, ArtifactPlaceholderError, ArtifactVersionRefusedError, isArtifactId } from '../../core/artifact-store.js';
+import { ArtifactFileRefusedError, ArtifactPlaceholderError, ArtifactVersionRefusedError, isArtifactId, type ArtifactStore } from '../../core/artifact-store.js';
 import { artifactRefusal } from './fs.js';
-import { chatThreadOf } from './private-thread.js';
+import { singleLine } from '../../core/prompt-value.js';
+import { chatThreadOf, stampWriterOf } from './private-thread.js';
+import { StampedReadRefused } from '../../core/stamp-read-rule.js';
+import { StampedWriteRefused } from '../../core/stamp-write-rule.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
 
 interface ArtifactSaveInput {
@@ -45,6 +48,42 @@ function restoreRefusal(err: ArtifactFileRefusedError, id: string, version: numb
     `Tell the user that artifact ${id} could not be restored to v${version}, and that you are keeping v${version} as a new artifact instead. ` +
     `Read v${version} with read_file at ${versionPath}, then call artifact_save without an id, with that content: passing ${id} would write to the same file. ` +
     `In your reply, name the new artifact as the one that holds v${version}.`;
+}
+
+/** The longest title a refusal quotes back to the model. */
+const REFUSAL_TITLE_MAX = 120;
+
+/**
+ * The same refusal for a stamped report (U-717). Its file and versions lie where no file tool
+ * reads, so it names no path and offers no copy. It names the report by its title, which a later
+ * chat cannot look up: the title is the model's or the user's own text, so it is put on one line
+ * and cut before it goes back to the model.
+ */
+function stampedRestoreRefusal(err: ArtifactFileRefusedError, version: number, title: string | undefined): string {
+  const why = err.reason === 'link'
+    ? 'A link on the way to the report\'s file is not followed.'
+    : 'The report\'s file has more than one name (a hard link), and artifact_restore does not write such a file.';
+  // Cut by code point, so no half of a pair is left before the ellipsis; a quote in the title is
+  // escaped, and so is a backslash, so neither can end the quotation the sentence puts around it.
+  const points = [...(title === undefined ? '' : singleLine(title).trim())];
+  const cut = points.length > REFUSAL_TITLE_MAX ? `${points.slice(0, REFUSAL_TITLE_MAX).join('')}…` : points.join('');
+  const shown = cut.replace(/[\\"]/g, '\\$&');
+  const tell = shown === ''
+    ? `Tell the user that the report could not be restored to version ${version}.`
+    : `Tell the user that the report "${shown}" could not be restored to version ${version}.`;
+  return `${why} Nothing was restored, and the report is unchanged. ${tell}`;
+}
+
+/**
+ * A stamped report's title for {@link stampedRestoreRefusal}, from its index entry only (the file
+ * is what was just refused, and nothing is written on the way), or undefined when it cannot be read.
+ */
+function stampedTitle(store: ArtifactStore, id: string): string | undefined {
+  try {
+    return store.stampedTitleOf(id);
+  } catch {
+    return undefined;
+  }
 }
 
 export const artifactSaveTool: ToolEntry<ArtifactSaveInput> = {
@@ -115,7 +154,7 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
         // or for a spawn_agent child or a workflow step the chat it runs for. The store keeps it on
         // later saves: an edit from another chat does not move where the artifact came from.
         ...(threadId ? { threadId } : {}),
-      }), ifReturned);
+      }, stampWriterOf(agent)), ifReturned);
       // A run with no chat names its own set of link targets instead (`AllowedTargets.runId`). Which
       // run saved this version is noted in run history; any other save clears the note for its
       // version. Best-effort: the save already holds, and a version with no note shows every
@@ -132,12 +171,13 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       // id from that line end, and the eviction its start.
       // Unless a file already stood under that id: the store kept it as a version and replaced
       // it, and that is reported as the update it is.
-      const path = store.pathFor(artifact.id);
+      // A stamped report lies where no file tool reads: no path is named for it, nor for its versions.
+      const stamped = artifact.stamped === true;
       const lines = artifact.overwrite
         ? [`Updated artifact "${artifact.title}" (id: ${artifact.id}, v${artifact.version}).`]
         : [`Created a new artifact "${artifact.title}" (id: ${artifact.id}, v${artifact.version}).`];
       if (!artifact.overwrite && input.id) lines.push(`No artifact with id ${input.id} existed, so this is a new one.`);
-      lines.push(`File: ${path}`);
+      if (!stamped) lines.push(`File: ${store.pathFor(artifact.id)}`);
 
       // Make an overwrite VISIBLE (it replaced existing content) and recoverable,
       // instead of silently clobbering a good version (2026-06-04).
@@ -149,21 +189,23 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
           : '';
         lines.push(
           `Replaced v${ow.previousVersion}: ${kb(ow.previousBytes)} → ${kb(ow.newBytes)}${pct}.` +
-          (ow.backupPath ? ` Previous version backed up to ${ow.backupPath} — read_file it to recover.` : ''),
+          (ow.backupPath && !stamped ? ` Previous version backed up to ${ow.backupPath} — read_file it to recover.` : ''),
         );
         if (ow.significant) {
           lines.push(
             `⚠ Large rewrite — the new content is less than half the previous size. ` +
             `If you meant to make a targeted change rather than replace the whole document, ` +
-            `recover from the backup above and apply a find/replace edit instead.`,
+            (stamped
+              ? `go back with artifact_restore to v${ow.previousVersion} and save the change again.`
+              : `recover from the backup above and apply a find/replace edit instead.`),
           );
         }
       }
 
-      lines.push(
-        `To revise it, read_file this path and apply a targeted edit (find/replace) instead of ` +
-        `re-sending the whole document — the gallery picks up the change automatically.`,
-      );
+      lines.push(stamped
+        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document. It has no file path, because it holds data read through a store connection. The owner of this lynox can open it in the gallery like any other report. It is deleted when that store connection is removed.`
+        : `To revise it, read_file this path and apply a targeted edit (find/replace) instead of ` +
+          `re-sending the whole document — the gallery picks up the change automatically.`);
       return lines.join('\n');
     });
 }
@@ -181,15 +223,16 @@ export const artifactListTool: ToolEntry<ArtifactListInput> = {
     const store = agent.toolContext.artifactStore;
     if (!store) return 'Artifact store not available.';
 
-    const artifacts = store.list();
+    const artifacts = store.list(stampWriterOf(agent));
     if (artifacts.length === 0) return 'No saved artifacts.';
 
     // Include the on-disk path so a revise/read doesn't guess it wrong — the
     // agent burned two failed read_file calls + a `find` guessing the path in
-    // the lynox Marktanalyse thread (2026-06-04).
+    // the lynox Marktanalyse thread (2026-06-04). A stamped report has no path a file tool reads.
     return artifacts.map(a =>
       `[${a.type}] ${a.id} "${a.title}" (v${a.version}, updated ${a.updatedAt.slice(0, 10)})` +
-      `${a.description ? ` — ${a.description}` : ''}\n  path: ${store.pathFor(a.id)}`
+      `${a.description ? ` — ${a.description}` : ''}\n  ` +
+      (a.stamped === true ? 'holds data read through a store connection: no file path; revise it with artifact_save' : `path: ${store.pathFor(a.id)}`)
     ).join('\n');
   },
 };
@@ -212,14 +255,19 @@ export const artifactDeleteTool: ToolEntry<ArtifactDeleteInput> = {
     const store = agent.toolContext.artifactStore;
     if (!store) return 'Artifact store not available.';
 
-    return withInstanceWrite(agent, { site: 'artifact_delete#delete', kind: 'delete', store: 'artifacts', target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined]], main: ['delete'] }, (w) => {
-      const deleted = w.run('delete', () => store.delete(input.id), ifTrue);
-      // The notes of which run saved which version go with the artifact.
-      if (deleted) {
-        try { agent.toolContext.runHistory?.forgetArtifactRuns(input.id); } catch { /* a leftover note binds only the text its run saved */ }
-      }
-      return deleted ? `Deleted artifact ${input.id}.` : `Artifact ${input.id} not found.`;
-    });
+    let deleted: boolean;
+    try {
+      deleted = withInstanceWrite(agent, { site: 'artifact_delete#delete', kind: 'delete', store: 'artifacts', target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined]], main: ['delete'] }, (w) =>
+        w.run('delete', () => store.delete(input.id, stampWriterOf(agent)), ifTrue));
+    } catch (err) {
+      if (err instanceof StampedReadRefused || err instanceof StampedWriteRefused) return err.message;
+      throw err;
+    }
+    // The notes of which run saved which version go with the artifact.
+    if (deleted) {
+      try { agent.toolContext.runHistory?.forgetArtifactRuns(input.id); } catch { /* a leftover note binds only the text its run saved */ }
+    }
+    return deleted ? `Deleted artifact ${input.id}.` : `Artifact ${input.id} not found.`;
   },
 };
 
@@ -247,9 +295,17 @@ export const artifactHistoryTool: ToolEntry<ArtifactHistoryInput> = {
   handler: async (input: ArtifactHistoryInput, agent: IAgent): Promise<string> => {
     const store = agent.toolContext.artifactStore;
     if (!store) return 'Artifact store not available.';
-    const current = store.get(input.id);
-    if (!current) return `Artifact ${input.id} not found.`;
-    const hist = store.history(input.id);
+    const reader = stampWriterOf(agent);
+    let current: ReturnType<typeof store.get>;
+    let hist: ReturnType<typeof store.history>;
+    try {
+      current = store.get(input.id, reader);
+      if (!current) return `Artifact ${input.id} not found.`;
+      hist = store.history(input.id, reader);
+    } catch (err) {
+      if (err instanceof StampedReadRefused) return err.message;
+      throw err;
+    }
     if (hist.length === 0) {
       return `Artifact "${current.title}" is at v${current.version} with no earlier versions stored yet.`;
     }
@@ -286,10 +342,13 @@ export const artifactRestoreTool: ToolEntry<ArtifactRestoreInput> = {
         site: 'artifact_restore#change', kind: 'change', store: 'artifacts',
         target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined], ['version', Number.isInteger(input.version) ? input.version : undefined]],
         main: ['restore'],
-      }, (w) => w.run('restore', () => store.restore(input.id, input.version), ifNonNull));
+      }, (w) => w.run('restore', () => store.restore(input.id, input.version, stampWriterOf(agent)), ifNonNull));
     } catch (err) {
       if (err instanceof ArtifactFileRefusedError) {
-        throw new Error(restoreRefusal(err, input.id, input.version, store.versionPathFor(input.id, input.version)), { cause: err });
+        const message = store.stampOf(input.id) === null
+          ? restoreRefusal(err, input.id, input.version, store.versionPathFor(input.id, input.version))
+          : stampedRestoreRefusal(err, input.version, stampedTitle(store, input.id));
+        throw new Error(message, { cause: err });
       }
       if (err instanceof ArtifactVersionRefusedError) {
         return `v${String(input.version)} of artifact ${input.id} is a link or has more than one name, so it was not read; nothing was restored, and the artifact is unchanged. Use artifact_history to pick another version.`;

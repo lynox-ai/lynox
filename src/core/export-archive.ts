@@ -2,6 +2,9 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { DATA_DIR_INVENTORY } from './data-dir-inventory.js';
+import { classifyStamp } from './data-store.js';
+import { STORE_CONNECTION_EXPORT_NOTE } from './stamp-read-rule.js';
+import { isStampedDirName } from './stamped-paths.js';
 import { DATASTORE_EXPORT, DIR_JSON_STRIP, EXPORT_TABLES, type ExportedStore, type ExportTable } from './export-tables.js';
 import { readSlot, type HeldSlot } from './export-slot.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
@@ -72,7 +75,8 @@ export interface PrepareArchiveOptions {
   readonly config: Readonly<Record<string, unknown>> | null;
   /** The vault's secret names (never values). */
   readonly secretNames: readonly string[];
-  readonly isolation?: ShellIsolation;
+  /** The process's shell mode; `shellIsolation()` when absent. Only its kind is read: in sidecar mode the archive leaves the workspace out. */
+  readonly isolation?: Pick<ShellIsolation, 'kind'>;
   /** Whether the control plane provisioned this instance (`isProvisionedInstance`): picks the README's sidecar sentence. */
   readonly provisioned?: boolean;
   readonly now?: () => number;
@@ -100,6 +104,8 @@ export interface StorePart {
   readonly not_included: Array<{ readonly table: string; readonly why: string }>;
   /** Tables the decisions do not know (a newer software version made them): not carried, and the export says it may be incomplete. */
   readonly undecided: string[];
+  /** Carried tables that hold data read through a store connection (`STORE_CONNECTION_EXPORT_NOTE`). */
+  readonly from_store_connections?: string[];
 }
 
 export interface DirectoryPart {
@@ -127,6 +133,11 @@ export interface ArchiveManifest {
   readonly config: boolean;
   /** Data-directory entries not carried, with the reason. Credentials are not listed by content. */
   readonly not_included: Array<{ readonly entry: string; readonly why: string }>;
+  /**
+   * The carried tables and directories that hold data read through a store connection, with what
+   * that means for this copy; null when the archive carries none.
+   */
+  readonly store_connection_data: { readonly note: string; readonly tables: string[]; readonly directories: string[] } | null;
   readonly may_be_incomplete: boolean;
 }
 
@@ -289,24 +300,51 @@ async function exportStore(
   const tables: TablePart[] = [];
   const notIncluded: Array<{ table: string; why: string }> = [];
   const undecided: string[] = [];
+  const fromStore: string[] = [];
   const db = new Database(snap, { readonly: true });
   try {
     const names = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map(r => r.name).filter(n => !isMigrationTemp(n));
-    let carry: (name: string) => { decision: ExportTable | null } | { why: string } | null;
+    // `fromStore`: named under store_connection_data; `rows` only once it carried a row (a table
+    // that holds such data in every row, but may hold none).
+    let carry: (name: string) => { decision: ExportTable | null; fromStore?: true | 'rows' } | { why: string } | null;
+    /** A row of a carried table that is left out: the registry row of a damaged CRM table. */
+    let leaveOut: (table: string, row: Record<string, unknown>) => boolean = () => false;
     if (store === 'datastore.db') {
       const registered = names.includes(DATASTORE_EXPORT.registry)
         ? new Set((db.prepare(`SELECT name FROM "${DATASTORE_EXPORT.registry}"`).all() as Array<{ name: string }>).map(r => String(r.name)))
         : new Set<string>();
+      // Every table with a stamp row, readable or not, is the owner's to read in lynox
+      // (`stamp-read-rule.ts`), so the owner's copy carries it and the manifest names it as data
+      // read through a store connection. Classified as the store does (`classifyStamp`): a CRM table
+      // with a stamp row is `corrupt` and named with its own reason; the erasure of a store
+      // connection drops it when its stamp is unreadable or names that connection, as for any table
+      // (`dropStampedFor`).
+      const stamped = new Map<string, 'stamped' | 'corrupt'>();
+      if (names.includes('collection_stamps')) {
+        for (const r of db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: unknown }>) {
+          const name = String(r.collection);
+          stamped.set(name, classifyStamp(name, 'stamped') === 'corrupt' ? 'corrupt' : 'stamped');
+        }
+      }
+      leaveOut = (table, row) => table === DATASTORE_EXPORT.registry && stamped.get(String(row['name'])) === 'corrupt';
       carry = (name) => {
         if (name === DATASTORE_EXPORT.registry) return { decision: null };
-        if (name.startsWith(DATASTORE_EXPORT.tablePrefix) && registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) return { decision: null };
+        const why = (DATASTORE_EXPORT.name as Readonly<Record<string, string>>)[name];
+        if (why !== undefined) return { why };
+        if (name.startsWith(DATASTORE_EXPORT.tablePrefix)) {
+          // Before the registry: a stamped table without its registry row (a damaged datastore)
+          // is carried too, never listed as undecided.
+          const kind = stamped.get(name.slice(DATASTORE_EXPORT.tablePrefix.length));
+          if (kind !== undefined) return kind === 'corrupt' ? { why: DATASTORE_EXPORT.corrupt } : { decision: null, fromStore: true };
+          if (registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) return { decision: null };
+        }
         return null;
       };
     } else {
       const list = EXPORT_TABLES[store as ExportedStore];
       carry = (name) => {
         const inc = list.include[name];
-        if (inc !== undefined) return { decision: inc };
+        if (inc !== undefined) return inc.fromStoreConnections === true ? { decision: inc, fromStore: 'rows' } : { decision: inc };
         const why = list.name[name];
         if (why !== undefined) return { why };
         return null;
@@ -317,6 +355,7 @@ async function exportStore(
       const c = carry(name);
       if (c === null) { undecided.push(name); continue; }
       if ('why' in c) { notIncluded.push({ table: name, why: c.why }); continue; }
+      if (c.fromStore === true) fromStore.push(name);
       const file = `stores/${store}/${name}.jsonl`;
       const partPath = join(dir, `part-${tables.length}.jsonl`);
       const w = new PartWriter(partPath, dir);
@@ -324,6 +363,7 @@ async function exportStore(
       let rows = 0;
       try {
         for (const row of db.prepare(`SELECT * FROM "${name.replace(/"/g, '""')}"`).iterate() as Iterable<Record<string, unknown>>) {
+          if (leaveOut(name, row)) continue;
           w.line(JSON.stringify(exportRow(row, c.decision, key, opts.guard, counts)));
           rows++;
           if (rows % 1000 === 0) await turn();
@@ -332,13 +372,14 @@ async function exportStore(
         w.close();
       }
       await moveIntoTar(tar, file, partPath, mtime, dir);
+      if (c.fromStore === 'rows' && rows > 0) fromStore.push(name);
       tables.push({ table: name, file, rows, ...counts });
     }
   } finally {
     db.close();
     rmSync(snap, { force: true });
   }
-  return { store, present: true, tables, not_included: notIncluded, undecided };
+  return { store, present: true, tables, not_included: notIncluded, undecided, ...(fromStore.length > 0 ? { from_store_connections: fromStore } : {}) };
 }
 
 /**
@@ -468,21 +509,34 @@ async function exportDirectory(tar: TarWriter, dataDir: string, dir: string, nam
   return { directory: name, present: true, files, bytes, skipped, unreadable, not_masked: notMasked, held_back_secret: heldBack };
 }
 
+/**
+ * The carried tables and directories that hold data read through a store connection, for the
+ * manifest; null when there are none. `directories` are the carried stamped ones that hold reports.
+ */
+function storeConnectionData(stores: readonly StorePart[], directories: readonly DirectoryPart[]): ArchiveManifest['store_connection_data'] {
+  const tables = stores.flatMap((s) => (s.from_store_connections ?? []).map((t) => `${s.store}/${t}`));
+  const dirs = directories.map((d) => d.directory);
+  return tables.length === 0 && dirs.length === 0 ? null : { note: STORE_CONNECTION_EXPORT_NOTE, tables, directories: dirs };
+}
+
 /** Each included directory in plain words, for the README. */
 const DIR_ABOUT: Readonly<Record<string, string>> = {
   memory: 'the notes the assistant keeps, one text file per area, and for each project a list of the files it has already read',
-  artifacts: 'the documents and pages the assistant made for you, as files (artifacts.jsonl describes them)',
+  artifacts: 'the documents and pages the assistant made for you, as files (index.json describes them)',
+  'artifacts-contained': 'the reports lynox made in a chat from data read through a store connection, as files (index.json describes them)',
   apis: 'the descriptions of the services you connected, one file each, without passwords or keys',
   sweeps: 'records of clean-ups in which duplicate people, companies or topics were merged or archived; each keeps the state from before, so the clean-up can be undone',
 };
 
 /** The README, in plain words, from the same decisions the archive follows. */
-export function renderReadme(isolation: ShellIsolation, provisioned = false): string {
+export function renderReadme(isolation: Pick<ShellIsolation, 'kind'>, provisioned = false): string {
   const lines: string[] = [];
   lines.push('YOUR DATA FROM LYNOX');
   lines.push('');
   lines.push('This archive is a copy of the data this lynox installation holds for you. A few parts are left out;');
-  lines.push('manifest.json lists each one under "not_included", with the reason.');
+  lines.push('manifest.json lists them under "not_included", with the reason.');
+  lines.push('Tables and reports that hold data read through a store connection are in this archive, and manifest.json');
+  lines.push(`names them under "store_connection_data". ${STORE_CONNECTION_EXPORT_NOTE}`);
   lines.push('The quick JSON export in your account is a smaller summary; this archive holds much more.');
   lines.push('');
   lines.push('How to read it:');
@@ -565,7 +619,23 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       for (const store of INCLUDED_STORES) stores.push(await exportStore(tar, dataDir, dir, store, opts, mtime));
       const secrets = secretInodes(dataDir);
       const directories: DirectoryPart[] = [];
-      for (const name of INCLUDED_DIRS) directories.push(await exportDirectory(tar, dataDir, dir, name, secrets, opts.guard));
+      // A stamped directory holds reports when a report's file is there (`<id>.html`, or a prior
+      // version under `versions/`, which an erasure empties but leaves), looked at before and after
+      // the copy: a report saved or erased while it ran is named rather than missed.
+      const holdsReports = (name: string): boolean => {
+        const html = (rel: string): boolean => {
+          try { return readdirSync(join(dataDir, rel)).some((f) => f.endsWith('.html')); } catch { return false; }
+        };
+        return html(name) || html(join(name, 'versions'));
+      };
+      const withReports = new Set<string>();
+      for (const name of INCLUDED_DIRS) {
+        const stamped = isStampedDirName(name);
+        if (stamped && holdsReports(name)) withReports.add(name);
+        const part = await exportDirectory(tar, dataDir, dir, name, secrets, opts.guard);
+        if (stamped && part.files > 0 && holdsReports(name)) withReports.add(name);
+        directories.push(part);
+      }
       const workspace = await appendWorkspace(tar, dataDir, path, isolation, opts.guard);
       if (opts.config !== null) tar.addBuffer(CONFIG_PART, Buffer.from(opts.guard.mask(JSON.stringify(opts.config, null, 2)), 'utf8'), mtime);
       tar.addBuffer(SECRET_NAMES_PART, Buffer.from(JSON.stringify([...opts.secretNames].sort(), null, 2), 'utf8'), mtime);
@@ -582,6 +652,7 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
         workspace,
         config: opts.config !== null,
         not_included: notIncluded,
+        store_connection_data: storeConnectionData(stores, directories.filter((d) => withReports.has(d.directory) && d.files > 0)),
         may_be_incomplete: incomplete,
       };
       tar.addBuffer(MANIFEST_NAME, Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'), now() / 1000);

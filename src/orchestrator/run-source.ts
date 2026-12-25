@@ -14,12 +14,15 @@ import type { WorkflowAuthorship } from '../core/workflow-store.js';
 /** A saved workflow. `authors` is resolved by the caller, which already holds the workflow:
  *  the mandates it depends on (none for the owner's), or `'unreadable'` when its authorship could
  *  not be read. `ends` is the engine's store of mandate ends; without it no mandate can be told
- *  live. */
+ *  live. `erased` reads whether a store connection's erasure recorded the workflow as one it
+ *  deletes (`workflowIsErased`), at the run's start and before each step; it throws when that
+ *  cannot be read. Null where the run has no engine database to read it from. */
 export interface SavedRunSource {
   readonly kind: 'saved';
   readonly workflowId: string;
   readonly authors: readonly RequestPrincipal[] | 'unreadable';
   readonly ends: Pick<MandateEnds, 'isLive'> | null;
+  readonly erased: ((workflowId: string) => boolean) | null;
 }
 
 export type RunSource =
@@ -79,9 +82,55 @@ export class NestedRunEndedError extends Error {
   }
 }
 
-/** Whether a run's error is one of the two that stop a run before a step for its makers' access. */
+/**
+ * A saved workflow a store connection's erasure deletes (`erased_workflows`): its title, steps and
+ * results carry what the erasure removes, so no run of it starts, and a run that is going stops
+ * before its next step. Fixed sentences with no word of the workflow; no way on, because the steps
+ * come from the data being deleted. A check that cannot be read is the instance's fault, said so,
+ * with no invitation to try again. U-777.
+ */
+export const WORKFLOW_ERASED_REFUSAL = 'This workflow is being deleted together with the data of a removed connection, so it does not run.';
+export const WORKFLOW_ERASED_UNREAD_REFUSAL = 'Whether this workflow is being deleted could not be checked, so it did not run. This is a fault of this instance, not of the workflow.';
+/** The run's stored error when the erasure recorded the workflow while it ran. */
+export const WORKFLOW_ERASED_MID_RUN_ERROR = 'This workflow is being deleted together with the data of a removed connection, so it stopped before its next step.';
+/** The run's stored error when that record could not be read before a step. */
+export const WORKFLOW_ERASED_CHECK_FAILED_ERROR = 'Whether this workflow is being deleted could not be checked, so it stopped before its next step. This is a fault of this instance, not of the workflow.';
+/** What the model is told, as the result's `endedBecause`, for {@link WORKFLOW_ERASED_MID_RUN_ERROR}. */
+export const WORKFLOW_ERASED_MID_RUN = 'This workflow stopped before its next step because it is being deleted together with the data of a removed connection. '
+  + 'The steps listed in this result ran, the others did not. Do not start it again, and do not repeat or describe what its steps did.';
+/** What the model is told for {@link WORKFLOW_ERASED_CHECK_FAILED_ERROR}: one text per cause, so a failed check is never told as a deletion. */
+export const WORKFLOW_ERASED_CHECK_FAILED = 'This workflow stopped before its next step because lynox could not check whether it is being deleted. This is a fault of this instance. '
+  + 'The steps listed in this result ran, the others did not. Do not start it again, and do not repeat or describe what its steps did.';
+
+/** Whether a run's error is one of those that stop a run before a step: its makers' access, or the store erasure of its workflow. */
 export function isAuthorStop(error: string | undefined): error is string {
-  return error === WORKFLOW_ENDED_MID_RUN_ERROR || error === WORKFLOW_END_CHECK_FAILED_ERROR;
+  return error === WORKFLOW_ENDED_MID_RUN_ERROR || error === WORKFLOW_END_CHECK_FAILED_ERROR
+    || error === WORKFLOW_ERASED_MID_RUN_ERROR || error === WORKFLOW_ERASED_CHECK_FAILED_ERROR;
+}
+
+/**
+ * Whether a run of `source` is refused because a store connection's erasure deletes its workflow:
+ * `'erased'`, `'unread'` when the record cannot be read (the workflow may be one), or undefined.
+ */
+export function erasedSource(source: Pick<SavedRunSource, 'workflowId' | 'erased'>): 'erased' | 'unread' | undefined {
+  if (source.erased === null) return undefined;
+  try {
+    return source.erased(source.workflowId) ? 'erased' : undefined;
+  } catch {
+    return 'unread';
+  }
+}
+
+/**
+ * The refusal of a start of the saved workflow `workflowId` because a store connection's erasure
+ * deletes it, or undefined. `sourceRefusal` asks it first; a caller asks it also before it binds the
+ * run's parameters, whose refusals name parameters and their allowed values, which are the
+ * workflow's words.
+ */
+export function erasedRefusal(erased: SavedRunSource['erased'], workflowId: string): string | undefined {
+  const found = erasedSource({ workflowId, erased });
+  if (found === undefined) return undefined;
+  return found === 'erased' ? WORKFLOW_ERASED_REFUSAL : WORKFLOW_ERASED_UNREAD_REFUSAL;
 }
 
 export const WORKFLOW_UNREADABLE_REFUSAL = 'Could not read who set up this workflow, so it did not run.';
@@ -97,6 +146,7 @@ export function savedWorkflowSource(
   workflowId: string,
   read: ((id: string) => WorkflowAuthorship | undefined) | undefined,
   ends: Pick<MandateEnds, 'isLive'> | null | undefined,
+  erased: ((workflowId: string) => boolean) | null | undefined,
 ): RunSource {
   let a: WorkflowAuthorship | undefined;
   try {
@@ -104,9 +154,9 @@ export function savedWorkflowSource(
   } catch {
     a = undefined;
   }
-  if (a === undefined) return { kind: 'saved', workflowId, authors: 'unreadable', ends: ends ?? null };
+  if (a === undefined) return { kind: 'saved', workflowId, authors: 'unreadable', ends: ends ?? null, erased: erased ?? null };
   const mark = planMandate(planAuthorshipOfWorkflow(a));
-  return { kind: 'saved', workflowId, authors: planMembers(undefined, mark).members, ends: ends ?? null };
+  return { kind: 'saved', workflowId, authors: planMembers(undefined, mark).members, ends: ends ?? null, erased: erased ?? null };
 }
 
 /**
@@ -199,13 +249,18 @@ export function sourceRefusal(source: RunSource, depth: number): string | undefi
     case 'adhoc': return undefined;
     case 'nested': return depth > 0 ? undefined : NESTED_AT_TOP_REFUSAL;
     case 'saved': {
-      if (source.authors === 'unreadable') return WORKFLOW_UNREADABLE_REFUSAL;
-      const isLive = liveIn(source.ends);
-      return source.authors.some((p) => principalHasEnded(p, isLive)) ? WORKFLOW_ENDED_REFUSAL : undefined;
+      return erasedRefusal(source.erased, source.workflowId) ?? authorRefusal(source);
     }
     default: {
       const never: never = source;
       throw new Error(`Unhandled run source: ${String((never as { kind?: unknown }).kind)}`);
     }
   }
+}
+
+/** Why a run of `source` is refused for its makers' access, or undefined when it is not. */
+export function authorRefusal(source: SavedRunSource): string | undefined {
+  if (source.authors === 'unreadable') return WORKFLOW_UNREADABLE_REFUSAL;
+  const isLive = liveIn(source.ends);
+  return source.authors.some((p) => principalHasEnded(p, isLive)) ? WORKFLOW_ENDED_REFUSAL : undefined;
 }

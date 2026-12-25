@@ -36,8 +36,9 @@ export interface ParamConstraint {
  * `PlannedPipeline` JSON blob (PRD §8.1),
  * declared at save, confirmed once by a human at promote-to-cron (Slice B2).
  *
- * **Additive grant, never a lift of a `[BLOCKED]` critical.** A present contract
- * lifts a *warn-level* autonomous denial for an explicitly declared
+ * **Additive grant, never a lift of a `[BLOCKED]` critical.** A contract the engine
+ * marked as accepted by a person (`tools/contract-proof.ts`; its fields alone are no
+ * such mark) lifts a *warn-level* autonomous denial for an explicitly declared
  * `(tool, method, host, path)` tuple — and only that tuple. It does NOT restrict
  * otherwise-allowed benign ops (the default posture already does that), and it
  * never lifts a `[BLOCKED]` critical (CRITICAL_BASH, sensitive-path, http
@@ -54,9 +55,10 @@ export interface ParamConstraint {
 /**
  * How a contract came to exist. It is NOT a permission level — it never widens what
  * the tuple grants — it is the answer to "did a human look at it?", which the grant
- * alone cannot express. It narrows in one place: `contractGrants` holds a `reviewed`
- * grant to the URL rules the person was shown (https, no port, no credentials, no
- * query, no fragment), which the tuple does not carry.
+ * alone cannot express. It is stored data, so it is not proof of that look either: a write
+ * is granted only on the engine's own mark (`isHumanAccepted`). It narrows in one place:
+ * `contractGrants` holds a `reviewed` grant to the URL rules the person was shown (https,
+ * no port, no credentials, no query, no fragment), which the tuple does not carry.
  *
  *  - `authorship`: derived automatically at save time from a workflow the user
  *    built in their own session. Note what the engine no longer does: saving used
@@ -114,6 +116,26 @@ export interface ContractTargets {
   documents: string[];
   /** Google calendar IDs, in the normal form of an address (`calendarTargets`). */
   calendars: string[];
+  /**
+   * The one sheet of each spreadsheet a run may write to without asking, by the sheet's stable
+   * ID (`sheetId`, the `gid` of its link), keyed by the spreadsheet's file ID. A sheet's name is
+   * only shown; it can change, the ID cannot. A grant made in the dialog names one for every file
+   * in `documents`. Absent on contracts that predate it: such a file is still named, but no write
+   * to it is lifted, since nothing says which of its sheets the person meant.
+   */
+  sheets?: Record<string, number> | undefined;
+}
+
+/**
+ * The sheet ID a contract's targets bind for the spreadsheet `id`, or `undefined` when they bind
+ * none: no `sheets` (a contract from before sheets were bound), no own entry for the file, or a
+ * value that is not a sheet ID. Read as stored data, so nothing a prototype carries counts.
+ */
+export function boundSheetId(targets: ContractTargets, id: string): number | undefined {
+  const sheets: unknown = (targets as { sheets?: unknown }).sheets;
+  if (sheets === null || typeof sheets !== 'object' || Array.isArray(sheets) || !Object.hasOwn(sheets, id)) return undefined;
+  const value: unknown = (sheets as Record<string, unknown>)[id];
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 /**
@@ -186,7 +208,10 @@ export interface ReviewedGrantStamp {
  * The contract that governs a tool call dispatched now, as the agent decides it — or why
  * none does: `none` (the run has no contract) or `untrusted` (it has one, but the run read
  * external content before this call and the grant does not cover that case).
+ * `unrecordedOrigin`: the run counts as after external content only because nothing records
+ * where its saved workflow came from, and it read nothing itself (`RunTaint.unrecordedOrigin`).
  */
 export type GoverningContract =
   | { contract: CapabilityContract; withheld: null }
-  | { contract: undefined; withheld: 'none' | 'untrusted' };
+  | { contract: undefined; withheld: 'none' }
+  | { contract: undefined; withheld: 'untrusted'; unrecordedOrigin?: true | undefined };

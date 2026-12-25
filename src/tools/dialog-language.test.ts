@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDangerousDetailed, type DangerSignal } from './permission-guard.js';
 import { flattenPrompt } from '../core/prompt-value.js';
-import { ACTION_WORDS, API_SETUP_DIALOG, CONSENT_LABELS, GUARD_TEXT, RULE_LABELS_DE, SECRET_DIALOG, SPAWN_DIALOG, endsSentence, exfilWarning, type DialogLanguage } from './dialog-text.js';
+import { OUTBOUND_EFFECT_FIELDS, TOOL_CALL_SAYS, UNCLEAR_SAYS } from '../core/outbound-write.js';
+import { effectSaysIn } from './dialog-text.js';
+import { ACTION_WORDS, API_SETUP_DIALOG, CONSENT_LABELS, EFFECT_SAYS_DE, GUARD_TEXT, RULE_LABELS_DE, SECRET_DIALOG, SPAWN_DIALOG, endsSentence, exfilWarning, type DialogLanguage } from './dialog-text.js';
 import { DIALOG_ONLY_WORDS, DIALOG_ONLY_WORDS_DE, TOOL_LINE_WORDS, TOOL_LINE_WORDS_DE, dialogToolHead } from './tool-words.js';
 import type { ToolEntry } from '../types/index.js';
 
@@ -142,6 +144,17 @@ describe('the German texts are complete', () => {
     for (const label of Object.keys(RULE_LABELS_DE)) expect(labels.includes(label), label).toBe(true);
   });
 
+  it('has German words for every reason the field table gives a held write, and none for a reason that is gone', () => {
+    const said = [...new Set([...OUTBOUND_EFFECT_FIELDS.map((entry) => entry.says), ...Object.values(UNCLEAR_SAYS), TOOL_CALL_SAYS])];
+    expect(said.length, 'positive control: the reasons are found').toBeGreaterThanOrEqual(39);
+    expect(Object.keys(EFFECT_SAYS_DE).sort()).toEqual([...said].sort());
+    for (const says of said) {
+      expect(EFFECT_SAYS_DE[says], says).not.toBe(says);
+      expect(flattenPrompt(effectSaysIn('de', says)), says).toBe(EFFECT_SAYS_DE[says]);
+      expect(flattenPrompt(effectSaysIn('en', says)), says).toBe(says);
+    }
+  });
+
   it('has the same keys in both languages for every word and action', () => {
     expect(Object.keys(TOOL_LINE_WORDS_DE).sort()).toEqual(Object.keys(TOOL_LINE_WORDS).sort());
     expect(Object.keys(DIALOG_ONLY_WORDS_DE).sort()).toEqual(Object.keys(DIALOG_ONLY_WORDS).sort());
@@ -166,7 +179,7 @@ describe('every place a question is posed hands it the language', () => {
     expect(src('core/session.ts')).toContain('language: this.engine.config.language,');
     expect(src('orchestrator/runtime-adapter.ts').match(/language: config\.language,/g)?.length).toBe(2);
     expect(src('tools/builtin/spawn.ts')).toContain('language: parentAgent.dialogLanguage,');
-    expect(src('core/agent.ts')).toContain('this.dialogLanguage = noticeLanguage(config.language);');
+    expect(src('core/agent.ts')).toContain('this._instanceDialogLanguage = noticeLanguage(config.language);');
   });
 
   it('every dialog table is indexed by the language handed in, never by a fixed one', () => {

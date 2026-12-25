@@ -189,6 +189,13 @@ async function render(): Promise<void> {
 	await settle();
 }
 
+/** Takes the page down within a test, so a second render starts from an empty target. */
+function unmountNow(): void {
+	if (component) unmount(component);
+	component = undefined;
+	target.textContent = '';
+}
+
 const buttonByText = (text: string): HTMLButtonElement | undefined =>
 	[...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
 
@@ -246,6 +253,78 @@ describe('approving a preview', () => {
 			run = makeRun({ phase: 'planned', haltKey: 'listed', haltReason: 'engine English', total: 1, listFirstPage: 'https://demo.myshopify.com/products.json', listStartChecksum: 'l1', listFilters: { status: 'active' }, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 			await render();
 			expect(texts()).toContain('Gelesen werden nur Produkte mit dem Status „aktiv“.');
+		});
+		it('names the titles no product holds after the title line, before the approval, and no status (U-670)', async () => {
+			german();
+			run = makeRun({ listFilters: { title: ['Bio Tee', 'Gibt es nicht'] }, listTitlesNotFound: ['Gibt es nicht'] });
+			await render();
+			const all = texts();
+			const line = 'Im Shop gibt es kein Produkt mit dem Titel „Gibt es nicht“. Es ist nicht in diesem Lauf. lynox sucht nach dem ganzen Titel, nicht nach einem Teil davon oder einem ähnlichen. Prüf den Titel im Shop und bitte lynox im Chat, dafür einen neuen Lauf zu planen.';
+			expect(all[all.indexOf('Gelesen werden nur die Produkte mit einem dieser Titel: „Bio Tee“ oder „Gibt es nicht“.') + 1]).toBe(line);
+			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent?.replace(/[\u2068\u2069]/g, '')).toBe(line);
+			expect(target.textContent).not.toContain('Status');
+		});
+		it('names the missing titles also where nothing is left to write', async () => {
+			german();
+			// The one listed product holds the first title under another spelling: left out, and its row says why.
+			run = makeRun({ listFilters: { title: ['Gruntee', 'Gibt es nicht'] }, listTitlesNotFound: ['Gibt es nicht'], total: 1, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 1 } });
+			targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error: 'not_in_filter', deselected: false }];
+			await render();
+			expect(target.querySelector('#bulk-approve-nothing')).not.toBeNull();
+			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).toContain('Gibt es nicht');
+			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).not.toContain('Gruntee');
+			// Two causes, two pieces of advice, each where its cause is: the note asks for a new run for
+			// the missing title, the row to plan this run again with the store's spelling; the line above
+			// them asks nothing (U-685).
+			expect([...target.querySelectorAll('[data-testid="bulk-invalid-text"]')].map((p) => p.textContent)).toEqual([t('bulk.invalid.not_in_filter_title')]);
+			expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt das einzige Produkt aus. Der Grund steht beim Produkt.');
+			expect(target.textContent!.split('lynox im Chat').length - 1).toBe(2);
+			// The titles the sentences speak of stand first, so the owner can compare the spelling (U-676).
+			const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title_nothing'))!.parentElement!;
+			const lines = [...block.querySelectorAll('p')].map((p) => p.textContent?.replace(/[\u2068\u2069]/g, '') ?? '');
+			expect(lines[0]).toBe('Gelesen werden nur die Produkte mit einem dieser Titel: „Gruntee“ oder „Gibt es nicht“.');
+			expect(block.querySelector('p')?.nextElementSibling?.id).toBe('bulk-approve-nothing');
+		});
+		it('without a note on missing titles, leaves the advice to the rows where each one carries its own, and keeps it above them where one does not', async () => {
+			german();
+			const row = (seq: number, error: string): BulkTarget => ({ seq, key: `gid://shopify/Product/${String(seq)}`, change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error, deselected: false });
+			const filters = { title: ['Gruntee', 'Bio Tee'] };
+			const nothing = (n: number) => ({ total: n, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: n } });
+			const head = (): string | null | undefined => target.querySelector('#bulk-approve-nothing')?.textContent;
+			const replan = 'Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.';
+			// Every product left out is one listed under another spelling, and each row asks: the line above does not.
+			run = makeRun({ listFilters: filters, listTitlesNotFound: [], ...nothing(2) });
+			targets = [row(1, 'not_in_filter'), row(2, 'not_in_filter')];
+			await render();
+			expect(head()).toBe('lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt.');
+			expect(target.textContent!.split('den Lauf mit dem Titel neu zu planen').length - 1).toBe(2);
+			expect(target.textContent).not.toContain(replan);
+			// One of them left out for another reason: that row has no advice, so the line above keeps it.
+			unmountNow();
+			targets = [row(1, 'not_in_filter'), row(2, 'not_found')];
+			await render();
+			expect(head()).toBe(`lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt. ${replan}`);
+			// Whether all of them are loaded is bulkRowsAdvise's to say; its own test covers a run with more.
+		});
+		it('with a reason every product shares over the table, says only how many it leaves out and lets that reason ask to plan again', async () => {
+			german();
+			// The shared reason is one a Shopify run records too, never a spelling of its own: the rows carry
+			// no advice, the reason over the table does, so the line above them asks nothing.
+			const big = (seq: number): BulkTarget => ({ seq, key: `gid://shopify/Product/${String(seq)}`, change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error: 'target_too_large', deselected: false });
+			run = makeRun({ listFilters: { title: ['Gruntee', 'Bio Tee'] }, listTitlesNotFound: [], total: 2, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 2 } });
+			targets = [big(1), big(2)];
+			await render();
+			// The sentence over the table says products, as the line does: one noun for the same things.
+			expect(target.querySelector('[data-testid="bulk-invalid-shared"]')?.textContent).toBe('Alle 2 Produkte sind zu gross, als dass lynox sie sicher ändern könnte. lynox ändert sie nicht. Ändere sie selbst, oder bitte lynox im Chat, den Lauf neu zu planen.');
+			// The rows do not show the reason, so the line does not send the owner to them.
+			expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt alle 2 Produkte aus.');
+			expect(target.textContent!.split('lynox im Chat').length - 1).toBe(1);
+		});
+		it('names no missing title where every title was found', async () => {
+			german();
+			run = makeRun({ listFilters: { title: 'Bio Tee' }, listTitlesNotFound: [] });
+			await render();
+			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')).toBeNull();
 		});
 		it('names no status for a list that is not a store\'s products', async () => {
 			german();
@@ -349,6 +428,28 @@ describe('approving a preview', () => {
 		expect(text).not.toContain('ackslash \\\\');
 	});
 
+	it('advises no new plan where every text is left out for a reason a new plan meets again, and does where one is not', async () => {
+		const left = (errors: string[]): BulkTarget[] => errors.map((error, seq) => ({ ...TARGETS[0]!, seq, change: 'invalid', error, diff: { kind: 'none' }, before: null, after: null }) as BulkTarget);
+		const show = async (errors: string[]): Promise<string> => {
+			targets = left(errors);
+			run = makeRun({ total: errors.length, changes: { ...run.changes, update: 0, create: 0, delete: 0, unchanged: 0, invalid: errors.length }, judge: { tier: 'standard', unjudged: 0 } as BulkRunDetailData['judge'] });
+			await render();
+			const text = target.textContent ?? '';
+			unmountNow();
+			return text;
+		};
+		const replan = t('bulk.nothing.replan');
+		const one = await show(['translation_price']);
+		expect(one).not.toContain(replan);
+		expect(one).not.toContain(t('bulk.skipped.judged'));
+		expect(await show(['translation_price', 'translation_source_too_long'])).not.toContain(replan);
+		// Every target with this one reason: said once for all of them, and no advice either.
+		const shared = await show(['translation_price', 'translation_price']);
+		expect(shared).toContain(tf('bulk.invalid_all.translation_price', { n: '2' }));
+		expect(shared).not.toContain(replan);
+		expect(await show(['translation_price', 'translation_new_number'])).toContain(replan);
+	});
+
 	it('approves a run of one target whole, takes the product out against the checksum it showed, and then keeps only why nothing is left', async () => {
 		await render();
 		// One target to write: no probe first, the approval covers the whole run.
@@ -365,8 +466,9 @@ describe('approving a preview', () => {
 		expect(gets.slice(asked)).toEqual([expect.stringMatching(/\/bulk\/runs\/r1$/) as unknown as string]);
 		expect(target.textContent).toContain(t('bulk.deselect.taken_out'));
 		expect(buttonByText(t('bulk.deselect.on'))).toBeDefined();
-		// Nothing left to write: the sentence and a way back, no button that cannot act and no note on a write.
-		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+		// Nothing left to write: the heading says so (U-685), then the sentence and a way back, no button that cannot act and no note on a write.
+		expect([...target.querySelectorAll('h2')].map((h) => h.textContent)).not.toContain(t('bulk.approve.title'));
+		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title_nothing'))!.parentElement!;
 		expect(block.querySelector('#bulk-approve-nothing')?.textContent).toBe(t('bulk.nothing.products'));
 		expect([...block.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual([t('bulk.not_now')]);
 		for (const key of ['bulk.approve.only_one', 'bulk.approve.one_first', 'bulk.approve.shopify_visible']) expect(block.textContent).not.toContain(t(key));
@@ -376,7 +478,7 @@ describe('approving a preview', () => {
 		run = makeRun({ targetSystem: 'http:api.example.com', writeForm: 'unmeasured', listFilters: { product_type: 'Tee' }, total: 1, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 1 } });
 		targets = [{ seq: 1, key: 'https://api.example.com/items/1', change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error: 'not_found', deselected: false }];
 		await render();
-		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title_nothing'))!.parentElement!;
 		expect(block.querySelector('#bulk-approve-nothing')).not.toBeNull();
 		expect(block.querySelectorAll('input')).toHaveLength(0);
 		for (const key of ['bulk.approve.unmeasured_note', 'bulk.approve.unmeasured_confirm']) expect(block.textContent).not.toContain(t(key));
@@ -765,7 +867,7 @@ describe('the sentence and the way on for a halt', () => {
 
 	it('tells someone other than the owner that only the owner can start a judged run', async () => {
 		run = makeRun({ phase: 'planned', haltKey: 'awaitingStart', haltReason: 'engine English', judge: {} as BulkRunDetailData['judge'],
-			judgeServedBy: { provider: 'anthropic', label: 'm' } as unknown as BulkRunDetailData['judgeServedBy'], judgeRule: null });
+			judgeServedBy: { provider: 'anthropic', label: 'm' } as unknown as BulkRunDetailData['judgeServedBy'], judgeModel: 'claude-haiku-4-5', judgeRule: null });
 		await render();
 		expect(target.textContent).toContain(t('bulk.halt.wait_owner_only'));
 		expect(buttonByText(t('bulk.start.judge'))).toBeUndefined();
@@ -793,7 +895,7 @@ describe('the sentence and the way on for a halt', () => {
 	it('shows before the start the fields the judge only reads: readable on a store, the owner\'s column names elsewhere (U-140)', async () => {
 		const judged = (o: Partial<BulkRunDetailData>): BulkRunDetailData => makeRun({
 			phase: 'planned', haltKey: 'awaitingStart', haltReason: 'engine English', judge: {} as BulkRunDetailData['judge'],
-			judgeServedBy: { provider: 'anthropic', label: 'm' } as unknown as BulkRunDetailData['judgeServedBy'], ...o,
+			judgeServedBy: { provider: 'anthropic', label: 'm' } as unknown as BulkRunDetailData['judgeServedBy'], judgeModel: 'claude-haiku-4-5', ...o,
 		});
 		const rule = { rule: 'Write SEO texts.', schema: { properties: { seo_title: { type: 'string', maxLength: 70 } } }, tier: 'fast' };
 		run = judged({ judgeRule: { ...rule, context: ['vendor', 'tags'] } });
@@ -897,6 +999,39 @@ describe('the markup a target changes (1010)', () => {
 		expect(blocks[0]!.querySelectorAll('a, img')).toHaveLength(0);
 		// A write is not an undo: no sentence about markup from before the run.
 		expect(target.querySelector('[data-testid="bulk-markup-restores-note"]')).toBeNull();
+	});
+
+	it('shows a hidden character in an item once as its mark, not the mark marked again', async () => {
+		const shy = { ...link, attributes: [['href', `https://pay${String.fromCodePoint(0xad)}pal.example/`]] as [string, string][] };
+		targets = targets.map((x) => (x.seq === 1 ? { ...x, markupChanges: [{ field: 'descriptionHtml', added: [shy], removed: [], addsOutsideAllowlist: true }] } : x));
+		await render();
+		const [code] = codes(target.querySelector('[data-testid="bulk-markup"]')!);
+		expect(code).toBe(`<a href="https://pay${String.fromCodePoint(0x27e8)}U+00AD${String.fromCodePoint(0x27e9)}pal.example/">`);
+		expect(code).not.toContain('U+27E8');
+	});
+
+	it('sets each name and value of an item apart, so letters written right to left cannot reorder the line', async () => {
+		const he = (s: string): string => s.replace(/[a-e]/gu, (c) => String.fromCodePoint(0x5d0 + c.charCodeAt(0) - 97));
+		const item = { ...link, attributes: [['title', he('abc 1')], [he('de'), '2']] as [string, string][] };
+		targets = targets.map((x) => (x.seq === 1 ? { ...x, markupChanges: [{ field: 'descriptionHtml', added: [item], removed: [], addsOutsideAllowlist: true }] } : x));
+		await render();
+		const code = target.querySelector('[data-testid="bulk-markup"] code')!;
+		// The line runs left to right, and each name and value stands in its own isolate, in order.
+		expect(code.getAttribute('dir')).toBe('ltr');
+		expect([...code.querySelectorAll('bdi')].map((b) => [b.textContent, b.getAttribute('dir')]))
+			.toEqual([['a', 'ltr'], ['title', 'ltr'], [he('abc 1'), 'auto'], [he('de'), 'ltr'], ['2', 'ltr']]);
+		expect([...code.childNodes].filter((n) => n.nodeType === 3 && n.textContent !== '').map((n) => n.textContent)).toEqual(['<', ' ', '="', '"', ' ', '="', '"', '>']);
+		expect(code.textContent).toBe(`<a title="${he('abc 1')}" ${he('de')}="2">`);
+	});
+
+	it('indents every line of an item after its first, so a line break or a wrap cannot read as the next item', async () => {
+		const styled = { kind: 'element' as const, namespace: 'html', element: 'style', attributes: [] as [string, string][], text: '.a{}\nneu <a href="x">', inTemplate: false };
+		targets = targets.map((x) => (x.seq === 1 ? { ...x, markupChanges: [{ field: 'descriptionHtml', added: [styled, link], removed: [], addsOutsideAllowlist: true }] } : x));
+		await render();
+		const lines = [...target.querySelectorAll('[data-testid="bulk-markup"] [data-testid="bulk-markup-line"]')];
+		expect(lines).toHaveLength(2);
+		for (const line of lines) expect([...line.classList]).toEqual(expect.arrayContaining(['ps-4', '-indent-4']));
+		expect(lines[0]!.querySelector('code')!.textContent).toBe('<style>.a{}\nneu <a href="x"></style>');
 	});
 
 	it('sets a space between an item and the note that it lies in a template', async () => {
@@ -1023,10 +1158,10 @@ describe('a hidden character a target adds in place', () => {
 	it('marks a soft hyphen in a title and in an HTML description, counts the targets, and names the kind only in the label', async () => {
 		run = makeRun({ hiddenAddsTargets: 2, total: 2, changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		targets = [
-			{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Wasserfilter', 'Wasser\u00adfilter'), error: null, deselected: false,
+			{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Glaskaraffe', 'Glas\u00adkaraffe'), error: null, deselected: false,
 				hiddenAdds: [{ field: 'title', codePoints: [0x00ad] }] },
 			{ seq: 2, key: 'gid://shopify/Product/2', change: 'update', error: null, deselected: false,
-				diff: { kind: 'fields', fields: [{ field: 'descriptionHtml', before: '<p>Wasserfilter</p>', after: '<p>Wasser\u00adfilter</p>' }] } as BulkTarget['diff'],
+				diff: { kind: 'fields', fields: [{ field: 'descriptionHtml', before: '<p>Glaskaraffe</p>', after: '<p>Glas\u00adkaraffe</p>' }] } as BulkTarget['diff'],
 				hiddenAdds: [{ field: 'descriptionHtml', codePoints: [0x00ad] }] },
 		];
 		await render();
@@ -1048,7 +1183,7 @@ describe('a hidden character a target adds in place', () => {
 	// record of what was written, but turns grey with it and warns no more; it calls for no legend.
 	it('greys the mark of a value taken back, and shows the legend only for a value that still stands', async () => {
 		const marked = (seq: number, undone: boolean): BulkTarget => ({ seq, key: `gid://shopify/Product/${String(seq)}`, change: 'update', error: null, deselected: false,
-			written: true, undone, diff: fieldsDiff('Wasserfilter', 'Wasser\u00adfilter'), hiddenAdds: [{ field: 'title', codePoints: [0x00ad] }] } as BulkTarget);
+			written: true, undone, diff: fieldsDiff('Glaskaraffe', 'Glas\u00adkaraffe'), hiddenAdds: [{ field: 'title', codePoints: [0x00ad] }] } as BulkTarget);
 		run = makeRun({ phase: 'done', applied: 2, undone: 1, total: 2, changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		targets = [marked(1, true), marked(2, false)];
 		await render();
@@ -1071,7 +1206,7 @@ describe('a hidden character a target adds in place', () => {
 	it('shows no legend where every marked value is taken back', async () => {
 		run = makeRun({ phase: 'done', applied: 1, undone: 1, total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', error: null, deselected: false, written: true, undone: true,
-			diff: fieldsDiff('Wasserfilter', 'Wasser\u00adfilter'), hiddenAdds: [{ field: 'title', codePoints: [0x00ad] }] } as BulkTarget];
+			diff: fieldsDiff('Glaskaraffe', 'Glas\u00adkaraffe'), hiddenAdds: [{ field: 'title', codePoints: [0x00ad] }] } as BulkTarget];
 		await render();
 		expect(marks()).toHaveLength(1);
 		expect(marks()[0]!.className).toContain('text-text-subtle');
@@ -1080,11 +1215,11 @@ describe('a hidden character a target adds in place', () => {
 
 	it('marks a new emoji behind the whole emoji, and a single target in the singular', async () => {
 		run = makeRun({ hiddenAddsTargets: 1, total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
-		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Wasserfilter', 'Wasserfilter ❤\ufe0f'), error: null, deselected: false,
+		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Glaskaraffe', 'Glaskaraffe ❤\ufe0f'), error: null, deselected: false,
 			hiddenAdds: [{ field: 'title', codePoints: [0xfe0f] }] }];
 		await render();
 		expect(marks()).toHaveLength(1);
-		expect(marks()[0]!.closest('ins')?.textContent).toBe(`Wasserfilter \u2764\ufe0f${t('bulk.hidden.mark')}`);
+		expect(marks()[0]!.closest('ins')?.textContent).toBe(`Glaskaraffe \u2764\ufe0f${t('bulk.hidden.mark')}`);
 		expect(count()).toBe(t('bulk.hidden.count_products_one'));
 	});
 
@@ -1182,11 +1317,11 @@ describe('a hidden character a target adds in place', () => {
 	it('marks a soft hyphen an HTML description holds as its reference', async () => {
 		run = makeRun({ hiddenAddsTargets: 1, total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', error: null, deselected: false,
-			diff: { kind: 'fields', fields: [{ field: 'descriptionHtml', before: '<p>Wasserfilter</p>', after: '<p>Wasser&shy;filter</p>' }] } as BulkTarget['diff'],
+			diff: { kind: 'fields', fields: [{ field: 'descriptionHtml', before: '<p>Glaskaraffe</p>', after: '<p>Glas&shy;karaffe</p>' }] } as BulkTarget['diff'],
 			hiddenAdds: [{ field: 'descriptionHtml', codePoints: [0x00ad], html: true }] }];
 		await render();
 		expect(marks()).toHaveLength(1);
-		expect(marks()[0]!.closest('ins')?.textContent).toBe(`<p>Wasser&shy;${t('bulk.hidden.mark')}filter</p>`);
+		expect(marks()[0]!.closest('ins')?.textContent).toBe(`<p>Glas&shy;${t('bulk.hidden.mark')}karaffe</p>`);
 	});
 
 	it('marks a reference in a value to copy, which is always HTML', async () => {
@@ -1211,7 +1346,7 @@ describe('the allowed link domains of a judged list run', () => {
 	const judged = (o: Partial<BulkRunDetailData> = {}): BulkRunDetailData => makeRun({
 		phase: 'planned', haltKey: 'listed', haltReason: 'engine English', checksum: null,
 		judge: { tier: 'standard', unjudged: 3 }, judgeRuleHash: 'h1',
-		judgeServedBy: { provider: 'anthropic', label: 'Modell' },
+		judgeServedBy: { provider: 'anthropic', label: 'Modell' }, judgeModel: 'claude-haiku-4-5',
 		judgeRule: { rule: 'Schreib die Beschreibung neu.', schema: { properties: { body_html: { type: 'string' } } }, tier: 'standard' },
 		list: { state: 'done' }, startDomains: null,
 		...o,
@@ -1234,7 +1369,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', costCapUsd: 5, startDomains: ['mein-shop.ch', 'b.example'] }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5, startDomains: ['mein-shop.ch', 'b.example'] }]);
 	});
 
 	it('sends no list when the field is left empty', async () => {
@@ -1243,7 +1378,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 	});
 
 	it('holds the start while a line does not read as a domain', async () => {
@@ -1272,8 +1407,8 @@ describe('the allowed link domains of a judged list run', () => {
 		supersede().click();
 		await settle();
 		expect(resumes()).toEqual([
-			{ judgeRuleHash: 'h1', costCapUsd: 5, startDomains: ['mein-shop.ch'] },
-			{ judgeRuleHash: 'h1', costCapUsd: 5, startDomains: ['mein-shop.ch'], supersedes: 'r0' },
+			{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5, startDomains: ['mein-shop.ch'] },
+			{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5, startDomains: ['mein-shop.ch'], supersedes: 'r0' },
 		]);
 	});
 
@@ -1369,6 +1504,20 @@ describe('the allowed link domains of a judged list run', () => {
 		expect(target.textContent).not.toContain('engine English');
 	});
 
+	// U-826: the start sends the model the page shows, and a start
+	// refused because it changed since is worded by the page.
+	it('sends the model it shows with the judged start, and words a start refused for a changed model', async () => {
+		run = judged();
+		refuseResume = 'judge_model_changed';
+		await render();
+		type(capField(), '5');
+		startButton()!.click();
+		await settle();
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
+		expect(target.textContent).toContain(t('bulk.start.judge_model_changed'));
+		expect(target.textContent).not.toContain('engine English');
+	});
+
 	// The page opens another run in the same component: what was typed for one run is not the other's.
 	async function renderSwitchable(): Promise<(id: string, wait?: boolean) => Promise<void>> {
 		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
@@ -1409,7 +1558,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 		expect(resumeUrls()).toEqual([expect.stringContaining('/bulk/runs/r2/resume')]);
 	});
 
@@ -1458,7 +1607,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 		expect(resumeUrls()).toEqual([expect.stringContaining('/bulk/runs/r1/resume')]);
 	});
 
@@ -1655,7 +1804,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		startButton()!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 		expect(resumeUrls()).toEqual([expect.stringContaining('/bulk/runs/r1/resume')]);
 	});
 
@@ -1678,7 +1827,7 @@ describe('the allowed link domains of a judged list run', () => {
 			.toBe(tf('bulk.start_domains.shown', { list: 'mein-shop.ch', store: 'demo.myshopify.com' }));
 		buttonByText(t('bulk.restart.judge'))!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1' }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic' }]);
 	});
 
 	it('shows the fixed list at a restart over the spend limit and sends none with the higher limit', async () => {
@@ -1690,7 +1839,7 @@ describe('the allowed link domains of a judged list run', () => {
 		type(capField(), '5');
 		buttonByText(t('bulk.restart.judge'))!.click();
 		await settle();
-		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', costCapUsd: 5 }]);
+		expect(resumes()).toEqual([{ judgeRuleHash: 'h1', judgeModel: 'claude-haiku-4-5', judgeProvider: 'anthropic', costCapUsd: 5 }]);
 	});
 
 	it('shows the list in the approval of a judged list run, and none on a run without a list', async () => {
@@ -1826,7 +1975,7 @@ describe('the start of a judged run, in words', () => {
 	const judged = (o: Partial<BulkRunDetailData> = {}): BulkRunDetailData => makeRun({
 		phase: 'planned', haltKey: 'listed', haltReason: 'engine English', checksum: null,
 		judge: { tier: 'standard', unjudged: 3 }, judgeRuleHash: 'h1',
-		judgeServedBy: { provider: 'anthropic', label: 'Modell' },
+		judgeServedBy: { provider: 'anthropic', label: 'Modell' }, judgeModel: 'claude-haiku-4-5',
 		judgeRule: { rule: 'Schreib die Beschreibung neu.', schema: { properties: { body_html: { type: 'string', maxLength: 5000 } } }, tier: 'standard' },
 		list: { state: 'done' }, startDomains: null,
 		...o,

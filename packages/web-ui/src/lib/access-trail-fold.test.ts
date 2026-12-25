@@ -75,6 +75,39 @@ describe('the same read made again, one line with a count (U-306 C)', () => {
 		expect(shape(foldInterfacePolls([bulk('a', 2, 'run-2'), bulk('b', 1, 'run-1')], (e) => e.who))).toEqual(['a', 'b']);
 	});
 
+	it('spans the status polls between two equal reads: one repeat line, the polls after it as their own group', () => {
+		const out = foldInterfacePolls([
+			read('a', '2026-11-28T10:03:00.000Z'), poll('p', '2026-11-28T10:02:30.000Z'), read('b', '2026-11-28T10:02:00.000Z'),
+		], (e) => e.who);
+		expect(shape(out)).toEqual(['repeat:ab', 'p']);
+		expect(out[0]).toMatchObject({ id: 'repeat:a', from: '2026-11-28T10:02:00.000Z', to: '2026-11-28T10:03:00.000Z' });
+	});
+
+	it('keeps two lines when another read stands between the equal reads, polls or not', () => {
+		const other = read('o', '2026-11-28T10:02:40.000Z', { target: '/api/bulk/runs/b2' });
+		expect(shape(foldInterfacePolls([read('a', '2026-11-28T10:03:00.000Z'), other, read('b', '2026-11-28T10:02:00.000Z')], (e) => e.who)))
+			.toEqual(['a', 'o', 'b']);
+		expect(shape(foldInterfacePolls([
+			read('a', '2026-11-28T10:03:00.000Z'), poll('p', '2026-11-28T10:02:50.000Z'), other, poll('q', '2026-11-28T10:02:20.000Z'), read('b', '2026-11-28T10:02:00.000Z'),
+		], (e) => e.who))).toEqual(['a', 'p', 'o', 'q', 'b']);
+	});
+
+	it('keeps every poll, one group for the same person on both sides of a read the repeat took in', () => {
+		const out = foldInterfacePolls([
+			read('a', '2026-11-28T10:05:00.000Z'), poll('p', '2026-11-28T10:04:30.000Z'), poll('q', '2026-11-28T10:04:00.000Z'),
+			read('b', '2026-11-28T10:03:00.000Z'), poll('r', '2026-11-28T10:02:30.000Z'), read('c', '2026-11-28T10:02:00.000Z'),
+		], (e) => e.who);
+		expect(shape(out)).toEqual(['repeat:abc', 'polls:pqr']);
+		expect(out[1]).toMatchObject({ kind: 'polls', reads: 3, from: '2026-11-28T10:02:30.000Z', to: '2026-11-28T10:04:30.000Z' });
+	});
+
+	it('keeps the polls of two people apart when a repeat spans them', () => {
+		const out = foldInterfacePolls([
+			read('a', '2026-11-28T10:05:00.000Z'), poll('p', '2026-11-28T10:04:30.000Z', 'eva'), read('b', '2026-11-28T10:03:00.000Z'), poll('q', '2026-11-28T10:02:30.000Z'),
+		], (e) => e.who);
+		expect(shape(out)).toEqual(['repeat:ab', 'p', 'q']);
+	});
+
 	it('leaves a marked read to the status group, never to a repeat line', () => {
 		const out = foldInterfacePolls([read('a', '2026-11-28T10:02:00.000Z', { auto: true }), read('b', '2026-11-28T10:01:00.000Z', { auto: true })], (e) => e.who);
 		expect(shape(out)).toEqual(['polls:ab']);

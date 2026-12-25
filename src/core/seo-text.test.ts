@@ -41,7 +41,7 @@ describe('the SEO value rule (PRD shopify-preset §23.1 item 3)', () => {
   });
 
   it.each([
-    [null], [''], ['Wasserfilter & Kalkschutz – 20 € günstiger'], ["Kinder's Shirt"], ['5.5 l für 0.5l-Flaschen, 1.5kg'],
+    [null], [''], ['Glaskaraffe & Deckel – 20 € günstiger'], ["Kinder's Shirt"], ['5.5 l für 0.5l-Flaschen, 1.5kg'],
     ['Inkl.MwSt'], ['Inkl.MWSt'], ['GmbH & Co.KG'], ['Gr.XL'], ['Vol.II'], ['2.OG'], ['Nr.CH-123'],
     ['Bio // vegan'], ['Rot//Blau'], ['Größe 38//40'], ['Evil.Com'], ['Preis @ 5 €'], ['Team@Home'], ['Team@Home @ Mo.Fr'], ['Pipe 2" wide > 1"'],
   ])('lets %s pass', (value) => {
@@ -70,7 +70,7 @@ describe('the SEO value rule (PRD shopify-preset §23.1 item 3)', () => {
 });
 
 describe('own domains', () => {
-  it.each([['Acmewater.ch – Wasserfilter'], ['www.acmewater.ch'], ['shop.acmewater.ch'], ['Mehr auf acme.myshopify.com']])('lets %s pass', (value) => {
+  it.each([['Acmewater.ch – Glaskaraffe'], ['www.acmewater.ch'], ['shop.acmewater.ch'], ['Mehr auf acme.myshopify.com']])('lets %s pass', (value) => {
     expect(meta(value)).toEqual({ ok: true });
   });
 
@@ -85,7 +85,7 @@ describe('own domains', () => {
   });
 
   it('counts only what the caller gives', () => {
-    expect(meta('Acmewater.ch – Wasserfilter', null, ['acme.myshopify.com'])).toEqual(refused('link'));
+    expect(meta('Acmewater.ch – Glaskaraffe', null, ['acme.myshopify.com'])).toEqual(refused('link'));
   });
 });
 
@@ -135,7 +135,7 @@ describe('only what the run writes (condition A)', () => {
 });
 
 describe('order against markup_in_text (§23.1 item 5)', () => {
-  const run = { listForm: 'shopify' as const, storeHost: 'acme.myshopify.com', startDomains: ['acmewater.ch'] };
+  const run = { listForm: 'shopify' as const, storeHost: 'acme.myshopify.com', startDomains: ['acmewater.ch'], runsShortcodes: false };
   it('gives the SEO reason for a new `<` in a meta field, and S20-2 still for a `>`', () => {
     expect(verdictTextRefusal({ seo_title: 'New <b>x</b>' }, { seo_title: 'Old' }, run)).toBe('seo_text_refused');
     expect(verdictTextRefusal({ seo_title: 'A <> B, 2 m' }, { seo_title: 'A <> B' }, run)).toBe('seo_text_refused');
@@ -143,13 +143,13 @@ describe('order against markup_in_text (§23.1 item 5)', () => {
   });
 
   it('leaves a held `<` to S20-2 on a form outside the map (D-4)', () => {
-    const woo = { listForm: 'woocommerce' as const, storeHost: 'shop.example', startDomains: [] };
+    const woo = { listForm: 'woocommerce' as const, storeHost: 'shop.example', startDomains: [], runsShortcodes: true };
     expect(verdictTextRefusal({ name: 'A <> B, 2 m' }, { name: 'A <> B' }, woo)).toBeNull();
     expect(verdictTextRefusal({ name: 'A <b> B' }, { name: 'A B' }, woo)).toBe('markup_in_text');
   });
 
   it('takes the store host and the start domains as own', () => {
-    expect(verdictTextRefusal({ seo_title: 'Acmewater.ch – Wasserfilter' }, { seo_title: 'Old' }, run)).toBeNull();
+    expect(verdictTextRefusal({ seo_title: 'Acmewater.ch – Glaskaraffe' }, { seo_title: 'Old' }, run)).toBeNull();
     expect(verdictTextRefusal({ seo_title: 'acme.myshopify.com' }, { seo_title: 'Old' }, run)).toBeNull();
     expect(verdictTextRefusal({ seo_title: 'evil.com' }, { seo_title: 'Old' }, run)).toBe('seo_text_refused');
   });

@@ -4,9 +4,9 @@
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, type BackupConfigFields } from '../backup-config.js';
+	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
 	import { backupCoverageNotice, type BackupCoverageFields } from '../backup-coverage.js';
-	import { managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
+	import { isManaged, managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import OwnerOnlyNotice from './settings-readonly/OwnerOnlyNotice.svelte';
@@ -16,6 +16,16 @@
 	interface Backup extends BackupCoverageFields { backup_id: string; version: string; created_at: string; encrypted: boolean; file_count?: number; total_bytes?: number; files?: { size_bytes?: number }[]; checksum: string; }
 
 	type Config = BackupConfigFields;
+
+	/** On a hosted instance the engine keeps no backup longer than this, whatever the setting says. */
+	const MANAGED_MAX_DAYS = 30;
+
+	/** The retention as it applies: on a hosted instance a longer or switched-off one counts as the bound. */
+	function shownRetention(): string {
+		const days = config.backup_retention_days;
+		if (isManaged()) return orNotSet(days === undefined || days <= 0 || days > MANAGED_MAX_DAYS ? MANAGED_MAX_DAYS : days);
+		return neverDelete ? t('backups.retention_never_value') : orNotSet(days);
+	}
 
 	let backups = $state<Backup[]>([]);
 	let loading = $state(true);
@@ -121,9 +131,20 @@
 		creating = true;
 		try {
 			const res = await fetch(`${getApiBase()}/backups`, { method: 'POST' });
-			ensureOk(res);
-			addToast(t('backups.create'), 'success');
-			await loadBackups();
+			const answer = (await res.json().catch(() => null)) as { success?: unknown; code?: unknown } | null;
+			if (res.status === 409 && answer?.code === 'erasure_in_progress') {
+				addToast(t('backups.create_erasing'), 'error', 12000);
+			} else if (res.status === 500 || answer?.success === false) {
+				// Not every 5xx: a 502 or 504 is a proxy's, and the backup may still finish. The engine's
+				// reason is not shown: it can name files.
+				addToast(t(backupFailedKey(managedWayOut())), 'error', 12000);
+				// A backup that failed its check is on disk and listed.
+				await loadBackups();
+			} else {
+				ensureOk(res);
+				addToast(t('backups.created'), 'success');
+				await loadBackups();
+			}
 		} catch { addToast(t('common.error'), 'error'); }
 		creating = false;
 	}
@@ -316,7 +337,7 @@
 
 		{#if isMandateSession()}
 			<ReadOnlyRows rows={[
-				{ label: t('config.backup_retention'), value: neverDelete ? t('backups.retention_never_value') : orNotSet(config.backup_retention_days) },
+				{ label: t('config.backup_retention'), value: shownRetention() },
 				{ label: t('config.backup_encrypt'), value: onOff(config.backup_encrypt) },
 			]} />
 		{:else}
@@ -324,13 +345,16 @@
 
 			<div class={cardClass}>
 				<label for="backup-retention" class="block text-sm font-medium mb-1">{t('config.backup_retention')}</label>
+				{#if isManaged()}
+					<p id="backup-retention-managed" class="text-xs text-text-muted mb-2">{t('backups.retention_managed')}</p>
+				{/if}
 				{#if neverDelete}
-					<p id="backup-retention-never" class="text-xs text-text-muted mb-2">{t('backups.retention_never')}</p>
-					<input id="backup-retention" type="number" min="1" max="365" step="1" placeholder="30" aria-describedby="backup-retention-never"
+					{#if !isManaged()}<p id="backup-retention-never" class="text-xs text-text-muted mb-2">{t('backups.retention_never')}</p>{/if}
+					<input id="backup-retention" type="number" min="1" max="365" step="1" placeholder="30" aria-describedby={isManaged() ? 'backup-retention-managed' : 'backup-retention-never'}
 						bind:this={retentionInput} bind:value={newDays} oninput={() => (confirmDays = null)} class="{inputClass} font-mono" />
 					<!-- Present for as long as the field is, so the confirmation is announced when its text
 					     appears: a live region inserted together with its text often is not. -->
-					<span role="status" class="block text-xs text-warning">{#if confirmDays !== null}<span class="block mt-2">{tf('backups.retention_confirm', { days: String(confirmDays) })}</span>{/if}</span>
+					<span role="status" class="block text-xs text-warning">{#if confirmDays !== null}<span class="block mt-2">{tf(retentionConfirmKey(managedWayOut()), { days: String(confirmDays) })}</span>{/if}</span>
 					{#if confirmDays !== null}
 						<div class="mt-2 flex flex-col gap-2">
 							<div class="flex items-center gap-2">
@@ -351,7 +375,7 @@
 						</div>
 					{/if}
 				{:else}
-					<input id="backup-retention" type="number" min="1" placeholder="30"
+					<input id="backup-retention" type="number" min="1" placeholder="30" aria-describedby={isManaged() ? 'backup-retention-managed' : undefined}
 						bind:value={config.backup_retention_days} class="{inputClass} font-mono" />
 				{/if}
 			</div>

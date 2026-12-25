@@ -462,6 +462,20 @@ describe('markersOf', () => {
     expect([...markersOf('info&#64;evil.com').get('link')!]).toEqual(['evil.com']);
   });
 
+  it('reads a host whose dot stands between spaces of any width', () => {
+    for (const code of [0x20, 0xa0, 0x202f, 0x2009, 0x3000]) {
+      const gap = String.fromCodePoint(code);
+      expect([...markersOf(`Mehr auf evil${gap}.${gap}com`).get('link')!], code.toString(16)).toEqual(['evil.com']);
+    }
+  });
+
+  it('reads the host as written beside the one a restored dot would lengthen', () => {
+    for (const text of ['Mehr auf evil.com dot zz', 'Mehr auf evil.com [.] zz', 'Mehr auf evil.com . zz', 'Mehr auf evil [.] com . zz', 'Mehr auf evil . com\u00a0.\u00a0zz']) {
+      expect(markersOf(text).get('link')!.has('evil.com'), text).toBe(true);
+    }
+    expect(markersOf('Schreib an info@evil.com dot zz').get('email')!.has('evil.com')).toBe(true);
+  });
+
   it('reads no host across the end of one block and the start of the next, whatever the case of word or tag', () => {
     for (const word of ['design', 'Design', 'DESIGN', 'black', 'Black', 'bio']) {
       for (const tag of ['</p><p>', '</P><P>', '<br>', '<BR>', '<br/>', '</li><li>', '</div><div class="x">', '<hr>', '</h1><h2>']) {
@@ -689,7 +703,7 @@ describe('markersOf beyond the tree it reads', () => {
     const after = '<p>x</p>'.repeat(MARKUP_MAX_TAGS) + 'evil<p hidden></p>.com';
     // The tree is not read there, so the hidden element still leaves its gap: checkMarkup is what holds.
     expect([...markersOf(after).get('link')!]).not.toContain('evil.com');
-    expect(checkMarkup({ before: '<p>x</p>', after, storeHost: 'moebel-meier.myshopify.com', startDomains: [] }).ok).toBe(false);
+    expect(checkMarkup({ before: '<p>x</p>', after, storeHost: 'moebel-meier.myshopify.com', startDomains: [], runsShortcodes: false }).ok).toBe(false);
   });
 
   it('still reads a text beyond the reading bounds by its tags', () => {

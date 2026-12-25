@@ -259,8 +259,8 @@ describe('KnowledgeLayer erase → orphan-subject reap', () => {
     ds!.createCollection({
       name: 'kunden', scope: { type: 'context', id: '' },
       columns: [{ name: 'firma', type: 'subject', subjectKind: 'organization' }, { name: 'note', type: 'string' }],
-    });
-    ds!.insertRecords({ collection: 'kunden', records: [{ firma: 'Tabelle GmbH', note: 'x' }], stamp: TEST_STAMP });
+    }, { kind: 'owner' });
+    ds!.insertRecords({ collection: 'kunden', records: [{ firma: 'Tabelle GmbH', note: 'x' }], stamp: TEST_STAMP }, { kind: 'owner' });
     expect(ds!.hasRecordsForSubject(org)).toBe(true);       // the bridge resolved the name to THIS id
 
     expect(await layer.eraseByPattern('CRM table')).toBe(1);

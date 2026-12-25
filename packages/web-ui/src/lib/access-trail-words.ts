@@ -15,6 +15,8 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/sessions/:id/pending-prompt': 'pending_prompt',
 	'GET /api/onboarding/status': 'onboarding_status',
 	'GET /api/threads/:id/messages': 'thread_messages',
+	'GET /api/threads/:id/keyword-cards': 'keyword_cards',
+	'GET /api/keyword-settings': 'keyword_settings',
 	'GET /api/threads': 'threads',
 	'GET /api/threads/:id': 'thread',
 	'GET /api/knowledge/queue': 'knowledge_queue',
@@ -28,6 +30,8 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/history/runs': 'history_runs',
 	'GET /api/workflows': 'workflows',
 	'GET /api/bulk/runs': 'bulk_runs',
+	// The same list, of the runs planned from one chat.
+	'GET /api/threads/:id/bulk-runs': 'bulk_runs',
 	'GET /api/merges': 'merges',
 	'GET /api/bulk/runs/:id': 'bulk_run',
 	'GET /api/bulk/runs/:id/targets': 'bulk_run_targets',
@@ -95,9 +99,12 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/tasks/:id/stamp-preview': 'task_stamp_preview',
 	'GET /api/triggers/:id/takeover-preview': 'trigger_takeover_preview',
 	'GET /api/triggers/:id/confirm-recipients-preview': 'trigger_recipients_preview',
+	'GET /api/api-profiles': 'api_profiles',
 	'GET /api/api-profiles/:id': 'api_profile',
+	'GET /api/inbox/notification-prefs': 'notification_prefs',
 	'GET /api/api-profiles/:id/client': 'api_profile_client',
 	'GET /api/connections/records': 'connection_records',
+	'GET /api/connections/erasures/:id': 'connection_erasure',
 	'GET /api/oauth/connect/:id': 'oauth_connect',
 	'GET /api/google/oauth-url': 'google_oauth_url',
 };
@@ -109,8 +116,6 @@ const SETTINGS_PAGES: Readonly<Record<string, string>> = {
 	'GET /api/mail/presets': 'settings.channels.mail',
 	'GET /api/google/status': 'settings.channels.google',
 	'GET /api/search/reranker/capability': 'settings.channels.search',
-	'GET /api/inbox/notification-prefs': 'settings.channels.notifications',
-	'GET /api/api-profiles': 'settings.apis',
 	'GET /api/backups': 'settings.workspace.backups',
 	'GET /api/migration/preview': 'settings.account.migration',
 };
@@ -142,14 +147,14 @@ export type Carry =
 	| 'state' | 'messages' | 'mail' | 'other_mails' | 'task' | 'answer' | 'result' | 'io' | 'values'
 	| 'content' | 'summary' | 'title' | 'interaction' | 'cost' | 'rows' | 'memory' | 'contact'
 	| 'changes' | 'deals' | 'graph' | 'artifact' | 'file' | 'export' | 'names' | 'tasks' | 'rules'
-	| 'steps' | 'workflow';
+	| 'steps' | 'workflow' | 'thinking' | 'address' | 'host' | 'terms';
 
 /** The term a word must hold for each kind of content, DE and EN. */
 export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de: RegExp; readonly en: RegExp }>> = {
 	messages: { de: /Nachrichten/, en: /messages/i },
 	mail: { de: /Mail/, en: /email/i },
 	other_mails: { de: /Weitere Mails/, en: /Other emails/ },
-	task: { de: /Auftr(ag|äge)/, en: /instruction/i },
+	task: { de: /Auftr(ag|äge)|Anweisung/, en: /instruction/i },
 	answer: { de: /Antwort/, en: /answer/i },
 	result: { de: /Ergebnis/, en: /result/i },
 	io: { de: /Ein- und Ausgaben/, en: /inputs and outputs/ },
@@ -168,11 +173,16 @@ export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de
 	artifact: { de: /Artefakt/, en: /artifact/i },
 	file: { de: /Datei/, en: /file/i },
 	export: { de: /Export/, en: /export/i },
-	names: { de: /Namen|Personen, Firmen/, en: /names|people, companies/i },
+	names: { de: /Namen|Personen, Firmen/, en: /names|people, companies|its name|table's name/i },
 	tasks: { de: /Aufgaben/, en: /tasks/i },
 	rules: { de: /Regeln/, en: /rules/i },
+	terms: { de: /Suchbegriff/, en: /search term/i },
 	steps: { de: /Schritte/, en: /step/i },
 	workflow: { de: /Workflow/, en: /workflow/i },
+	thinking: { de: /Gedankengang/, en: /reasoning/i },
+	// A person's address: a login, a mailbox. A service's address is `host`, and does not count here.
+	address: { de: /Adressen?(?![a-zß]| de[rs] Dienste?s?)/, en: /(?<!service's |services' )address(?!es of services)/i },
+	host: { de: /Adressen? des Dienstes|Adressen der Dienste/, en: /service's address|services' addresses|addresses of services/ },
 };
 
 /** What each worded route returns (U-306 N1). Every key of `WORDS` and `SETTINGS_PAGES`, no other. */
@@ -182,30 +192,33 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/sessions/:id/pending-prompt': ['answer'],
 	'GET /api/onboarding/status': ['state'],
 	'GET /api/threads/:id/messages': ['messages'],
-	'GET /api/threads': ['title', 'summary'],
-	'GET /api/threads/:id': ['title', 'summary'],
+	'GET /api/threads/:id/keyword-cards': ['terms'],
+	'GET /api/keyword-settings': ['state'],
+	'GET /api/threads': ['title', 'summary', 'cost'],
+	'GET /api/threads/:id': ['title', 'summary', 'cost'],
 	'GET /api/knowledge/queue': ['memory'],
 	'GET /api/knowledge/queue/count': ['state'],
-	'GET /api/runs/:runId/stream': ['answer', 'io'],
+	'GET /api/runs/:runId/stream': ['answer', 'thinking', 'io', 'cost', 'workflow', 'steps', 'task', 'result', 'summary', 'memory'],
 	'GET /api/sessions/:id/changeset': ['changes', 'file'],
 	'GET /api/artifacts': ['artifact'],
 	'GET /api/usage/summary': ['cost'],
 	'GET /api/vault/key': ['state'],
 	'GET /api/history/stats': ['cost'],
 	'GET /api/history/runs': ['task', 'answer', 'cost'],
-	'GET /api/workflows': ['workflow', 'cost'],
-	'GET /api/bulk/runs': ['cost'],
+	'GET /api/workflows': ['workflow', 'result', 'cost'],
+	'GET /api/bulk/runs': ['cost', 'names', 'values'],
+	'GET /api/threads/:id/bulk-runs': ['cost', 'names', 'values'],
 	'GET /api/merges': ['names'],
-	'GET /api/bulk/runs/:id': ['cost', 'values'],
+	'GET /api/bulk/runs/:id': ['cost', 'names', 'values'],
 	'GET /api/bulk/runs/:id/targets': ['values'],
 	'GET /api/bulk/runs/:id/spread-hosts': ['values'],
 	'GET /api/approvals': ['mail'],
-	'GET /api/workflows/library': ['workflow'],
-	'GET /api/triggers': ['task', 'result'],
+	'GET /api/workflows/library': ['workflow', 'steps', 'task'],
+	'GET /api/triggers': ['task', 'result', 'host', 'values'],
 	'GET /api/inbox/items': ['mail'],
 	'GET /api/inbox/cold-start': ['state'],
 	'GET /api/inbox/rules': ['rules'],
-	'GET /api/mail/accounts': ['state'],
+	'GET /api/mail/accounts': ['names', 'address', 'task'],
 	'GET /api/knowledge/entries': ['memory'],
 	'GET /api/knowledge/blocks': ['memory'],
 	'GET /api/memory/:ns': ['content', 'memory'],
@@ -223,17 +236,17 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/inbox/items/:id/full': ['mail'],
 	'GET /api/inbox/items/:id/thread': ['mail', 'interaction'],
 	'GET /api/inbox/items/:id/context': ['other_mails'],
-	'GET /api/threads/:id/debug-export': ['export'],
-	'GET /api/history/runs/:id/tool-calls': ['io'],
+	'GET /api/threads/:id/debug-export': ['export', 'title', 'summary', 'messages', 'task', 'answer', 'io', 'cost', 'memory', 'tasks'],
+	'GET /api/history/runs/:id/tool-calls': ['io', 'cost'],
 	'GET /api/files/read': ['content', 'file'],
 	'GET /api/files/download': ['file'],
-	'GET /api/workflows/:id': ['workflow', 'steps', 'task'],
-	'GET /api/workflows/:id/steps': ['result', 'steps'],
+	'GET /api/workflows/:id': ['workflow', 'steps', 'task', 'result', 'cost'],
+	'GET /api/workflows/:id/steps': ['result', 'steps', 'cost'],
 	'GET /api/artifacts/:id': ['artifact'],
 	'GET /api/kg/entities/:id': ['graph'],
 	'GET /api/crm/contacts/:name/interactions': ['contact', 'interaction'],
 	'GET /api/crm/contacts/:name/deals': ['contact', 'deals'],
-	'GET /api/subjects/:id/footprint': ['rows', 'memory'],
+	'GET /api/subjects/:id/footprint': ['names', 'rows', 'title', 'summary', 'cost', 'memory', 'tasks'],
 	'GET /api/datastore/:collection': ['content', 'rows'],
 	'GET /api/auth/token': ['state'],
 	'GET /api/push/vapid-key': ['state'],
@@ -255,16 +268,17 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/thread-insights': ['title', 'cost'],
 	'GET /api/transcribe/info': ['state'],
 	'GET /api/crm/stats': ['deals'],
-	'GET /api/workflows/stats/cost': ['cost'],
-	'GET /api/workflows/stats/steps': ['workflow', 'steps'],
+	'GET /api/workflows/stats/cost': ['workflow', 'cost'],
+	'GET /api/workflows/stats/steps': ['workflow', 'steps', 'cost'],
 	'GET /api/workflows/:id/stamp-preview': ['steps'],
 	'GET /api/workflows/:id/takeover-preview': ['steps'],
 	'GET /api/tasks/:id/stamp-preview': ['task'],
 	'GET /api/triggers/:id/takeover-preview': ['task', 'result'],
 	'GET /api/triggers/:id/confirm-recipients-preview': ['task'],
-	'GET /api/api-profiles/:id': ['state'],
+	'GET /api/api-profiles/:id': ['task', 'address', 'host'],
 	'GET /api/api-profiles/:id/client': ['state'],
 	'GET /api/connections/records': ['state'],
+	'GET /api/connections/erasures/:id': ['state'],
 	'GET /api/oauth/connect/:id': ['state'],
 	'GET /api/google/oauth-url': ['state'],
 	'GET /api/llm/catalog': ['state'],
@@ -272,8 +286,8 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/mail/presets': ['state'],
 	'GET /api/google/status': ['state'],
 	'GET /api/search/reranker/capability': ['state'],
-	'GET /api/inbox/notification-prefs': ['state'],
-	'GET /api/api-profiles': ['state'],
+	'GET /api/inbox/notification-prefs': ['names', 'address'],
+	'GET /api/api-profiles': ['task', 'address', 'host'],
 	'GET /api/backups': ['state'],
 	'GET /api/migration/preview': ['state'],
 };
@@ -307,6 +321,18 @@ const BULK_READ_WORDS: Readonly<Record<string, string>> = {
 	shopify_media_list: 'access_trail.bulk_read.media_list',
 	shopify_metafield_definition: 'access_trail.bulk_read.metafield_definition',
 	shopify_metafield_read: 'access_trail.bulk_read.metafields',
+	shopify_metafield_value_read: 'access_trail.bulk_read.metafield_values',
+	shopify_translation_read: 'access_trail.bulk_read.translations',
+	shopify_shop_locales: 'access_trail.bulk_read.shop_locales',
+};
+
+/**
+ * The action of a read of the shop's public catalog before search terms are proposed: its own
+ * kind, not a bulk run (`CATALOG_READ_ACTION`, shop-catalog-terms.ts). Its one form has a word.
+ */
+export const CATALOG_READ_ACTION = 'catalog:read';
+const CATALOG_READ_WORDS: Readonly<Record<string, string>> = {
+	shopify_catalog_list: 'access_trail.bulk_read.catalog',
 };
 
 /**
@@ -315,12 +341,16 @@ const BULK_READ_WORDS: Readonly<Record<string, string>> = {
  * the test red until the word says it too.
  */
 export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
-	shopify_product_read: ['id', 'title', 'descriptionHtml', 'productType', 'vendor', 'status', 'tags', 'seo', 'seo.title', 'seo.description'],
+	shopify_product_read: ['id', 'title', 'handle', 'descriptionHtml', 'productType', 'vendor', 'status', 'tags', 'seo', 'seo.title', 'seo.description'],
 	shopify_media_read: ['id', 'alt'],
 	shopify_products_list: ['id'],
 	shopify_media_list: ['id', 'media', 'media.id', 'media.mediaContentType'],
 	shopify_metafield_definition: ['namespace', 'key', 'ownerType', 'type', 'type.name'],
-	shopify_metafield_read: ['id', 'title', 'descriptionHtml', 'productType', 'vendor', 'tags', 'seo', 'seo.title', 'seo.description', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
+	shopify_metafield_read: ['id', 'title', 'handle', 'descriptionHtml', 'productType', 'vendor', 'tags', 'seo', 'seo.title', 'seo.description', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
+	shopify_metafield_value_read: ['id', 'title', 'handle', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
+	shopify_translation_read: ['resourceId', 'translatableContent', 'translatableContent.key', 'translatableContent.value', 'translatableContent.digest', 'translatableContent.locale', 'translations', 'translations.key', 'translations.value', 'translations.outdated', 'translations.locale'],
+	shopify_shop_locales: ['locale', 'primary', 'published'],
+	shopify_catalog_list: ['id', 'title', 'productType', 'vendor', 'status', 'isGiftCard', 'onlineStoreUrl', 'category', 'category.name'],
 };
 
 /**
@@ -338,7 +368,8 @@ const UNPARSED_URL = '<unparsed url>';
  * technical details); the host stays, as it says which system was read.
  */
 export function bulkRead(action: string, target: string | null): BulkRead | null {
-	if (action !== BULK_READ_ACTION || target === null) return null;
+	const words = action === BULK_READ_ACTION ? BULK_READ_WORDS : action === CATALOG_READ_ACTION ? CATALOG_READ_WORDS : null;
+	if (words === null || target === null) return null;
 	const space = target.indexOf(' ');
 	if (space < 0) return null;
 	const method = target.slice(0, space);
@@ -349,13 +380,13 @@ export function bulkRead(action: string, target: string | null): BulkRead | null
 		host = null;
 		form = rest.slice(UNPARSED_URL.length + 1).split(' ')[0];
 	} else {
-		const words = rest.split(' ');
-		const at = words[0] ?? '';
+		const pieces = rest.split(' ');
+		const at = pieces[0] ?? '';
 		const slash = at.indexOf('/');
 		host = slash < 0 ? at : at.slice(0, slash);
 		if (host === '') return null;
-		form = words[1];
+		form = pieces[1];
 	}
-	const key = method === 'POST' ? BULK_READ_WORDS[form ?? ''] : undefined;
+	const key = method === 'POST' ? words[form ?? ''] : undefined;
 	return key === undefined ? null : { key, host };
 }

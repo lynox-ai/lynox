@@ -202,6 +202,7 @@ vi.mock('../tools/builtin/index.js', () => ({
   CALENDAR_FEED_PREFIX: 'CALENDAR_FEED_',
   suggestFollowUpsTool: { definition: { name: 'suggest_follow_ups' }, handler: vi.fn() },
   mediaProcessTool: { definition: { name: 'media_process' }, handler: vi.fn() },
+  keywordCardProposeTool: { definition: { name: 'keyword_card_propose' }, handler: vi.fn() },
 }));
 
 vi.mock('../integrations/mail/state.js', () => ({
@@ -271,6 +272,8 @@ vi.mock('./artifact-store.js', () => ({
     // @ts-expect-error mock constructor
     this.save = vi.fn();
     // @ts-expect-error mock constructor
+    this.setStampGate = vi.fn();
+    // @ts-expect-error mock constructor
     this.list = vi.fn().mockReturnValue([]);
     // @ts-expect-error mock constructor
     this.delete = vi.fn();
@@ -287,6 +290,8 @@ vi.mock('./data-store.js', () => ({
     this.listCollections = vi.fn().mockReturnValue([]);
     // @ts-expect-error mock constructor
     this.createCollection = vi.fn();
+    // @ts-expect-error mock constructor
+    this.setStampGate = vi.fn();
     // @ts-expect-error mock constructor
     this.insertRecord = vi.fn();
     // @ts-expect-error mock constructor

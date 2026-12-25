@@ -1,7 +1,7 @@
 import { realpathSync, existsSync } from 'node:fs';
-import { bodyMayWriteGraphql, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql } from '../core/outbound-write.js';
+import { bodyMayWriteGraphql, bodyOverrideUnread, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql, writeMethodShown } from '../core/outbound-write.js';
 import { isShopifyAdminHost } from '../core/shopify-host.js';
-import { isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifyWrite } from '../core/shopify-graphql.js';
+import { isShopifyStoreHostName, shopifyCatalogListBody, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTranslationReadBodies, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifySingleDocumentWriteForm, type ShopifyWrite, type ShopifyWriteForm } from '../core/shopify-graphql.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
 import { resolve, dirname, basename, join } from 'node:path';
 import type { AutonomyLevel, ProviderConfigSnapshot, ToolEntry, WarningPayload } from '../types/index.js';
@@ -11,6 +11,8 @@ import { proveBashCommand, BASH_OBSERVE_EVENT, type BashProof } from './bash-all
 import { shellIsolation } from '../core/shell-isolation.js';
 import { namesSidecarLabel } from '../core/workspace-root.js';
 import { getLynoxDir } from '../core/config.js';
+import { isStampedPath, namesStampedDir } from '../core/stamped-paths.js';
+import { isStampHoldingDbPath, reachesStampHoldingDb, stampedDataOnDisk } from '../core/stamped-presence.js';
 import { channels } from '../core/observability.js';
 import { globToRegex } from '../core/glob.js';
 import { detectInjectionAttempt } from '../core/data-boundary.js';
@@ -20,6 +22,7 @@ import { onBoxBlock, promptSegments, promptValue, pv, singleLine } from '../core
 import { dialogToolHead, dialogToolWord } from './tool-words.js';
 import { GUARD_TEXT, QUOTE_MARKS, actionWords, endsSentence, escapeQuoted, ruleLabel, type DialogLanguage } from './dialog-text.js';
 import { BUILTIN_TOOL_NAMES } from '../core/builtin-tool-names.js';
+import { brandOf, followsReviewedRules, inheritBrand, isHumanAccepted, issueCatalogReadBrand, type ContractBrand } from './contract-proof.js';
 
 // lynox-internal secret files. Specific names, NOT the whole `~/.lynox/` dir — the agent may
 // still read the entries that are not marked secret, `apis/` among them. Prefix is fuzzy
@@ -80,6 +83,17 @@ const LYNOX_DB_FILES = new RegExp(
   String.raw`${LYNOX_DIR_AT}(?:${LYNOX_PATH_CHAR}+\/+)*${LYNOX_PATH_CHAR}*\.(?:db|db3|sqlite3?)(?![\w.])`,
   'i',
 );
+
+/**
+ * Whether the databases that can hold stamped data, and their copies in the data dir, are closed to
+ * the file tools at `reaches`: the shell does not run apart from lynox, the path reaches such a
+ * database (`reaches` answers it without touching the disk), and the data dir holds data a chat read
+ * through a store connection (`stamped-presence.ts`). In that order: in sidecar mode nothing is
+ * looked up, and the data dir is read only for a path that reaches such a database.
+ */
+function stampedDbClosed(reaches: () => boolean): boolean {
+  return shellIsolation().kind !== 'sidecar' && reaches() && stampedDataOnDisk();
+}
 
 const WORKSPACE_IN_LYNOX = '.lynox/workspace/';
 const UP_A_DIR = '/../';
@@ -586,6 +600,13 @@ const SENSITIVE_PATHS: RegExp[] = [
 
 const AGENT_FILE_DIRS = ['artifacts', 'workspace'] as const;
 
+/**
+ * The shell rule for the directories of the data dir that hold stamped data (`stamped-paths.ts`):
+ * a command that spells one is blocked in every mode, in a chat too. A best effort, not a boundary:
+ * stamped data is kept only where the shell runs apart from the data dir (`StampGate.isolated`).
+ */
+const STAMPED_BASH = { label: 'access artifacts with store data that lynox keeps apart (use the artifact tools instead)' } as const;
+
 /** Whether a path is one the guard asks about before it is read or written: a rule in
  *  `SENSITIVE_PATHS`, with `/root/` and `.config/` stepping aside in the data dir's
  *  `artifacts/` and `workspace/` (spelled as configured or resolved). */
@@ -684,9 +705,13 @@ function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel
   // Critical ops ([BLOCKED]) are never auto-approved — they carry the "[BLOCKED"
   // marker and fall straight through to the audit publish below.
   if (!warning.includes('[BLOCKED')) {
-    // Capability-contract grant (Slice B): a confirmed contract lifts a
-    // warn-level autonomous denial for an explicitly declared (tool, method,
-    // host, path) tuple — and only that tuple. The grant requires host AND path
+    // Capability-contract grant (Slice B): a contract lifts a warn-level autonomous
+    // denial for an explicitly declared (tool, method, host, path) tuple — and only
+    // that tuple; for a write method only a contract a person accepted, which the
+    // engine's own proof shows (`contract-proof.ts`). The method asked about is the
+    // one sent: a write that rides on a GET as an override is refused by
+    // http_request's own gate, which asks about every write the request names.
+    // The grant requires host AND path
     // AND method to all match, so a re-target param that resolved into a
     // different host/path/method is NOT granted → the warning stands → denied
     // (the S1 fix the host-only assertHostPolicy misses). Never reached for a
@@ -789,9 +814,16 @@ function _matchesAnyGlob(value: string, patterns: string[] | undefined): boolean
  * Any other tool is never granted (so e.g. a spawn_agent injection warning or a
  * non-workspace write can't be laundered through a contract).
  *
+ * A write is granted only on a contract the engine itself marked as accepted by a person: an
+ * accepted workflow's or an approved bulk run's (`isHumanAccepted`). The `origin` field of a
+ * contract never grants one, and a contract that arrives without that mark (stored, imported,
+ * handed in through `AgentConfig`, or a copy) grants reads at most. "Write" is the `method`
+ * passed in: a caller that sends a GET naming another method must ask about that method too,
+ * as http_request's consent gate does.
+ *
  * Exported because the `http_request` tool has a SECOND, independent
  * first-use-consent gate (`http.ts`) that the `isDangerous` grant alone doesn't
- * satisfy — a contract that grants a write IS the pre-declared consent, so that
+ * satisfy — an accepted contract that grants a write IS the pre-declared consent, so that
  * gate (and its redirect re-validation) calls this to recognise the grant.
  */
 export function contractGrants(toolName: string, input: unknown, contract: CapabilityContract): boolean {
@@ -817,6 +849,10 @@ export function contractGrants(toolName: string, input: unknown, contract: Capab
   }
   if (!(contract.httpMethods ?? []).some(m => m.toUpperCase() === method)) return false;
   if (typeof obj.url !== 'string') return false;
+  // A write rests on a person's acceptance, and only the engine's own proof says there was one: a
+  // workflow grant whose stamp it checked, or an approved bulk run. What the contract's `origin`
+  // says is plain data and grants no write, and neither does the contract of a run's reads.
+  if (!isReadMethod(method) && !isHumanAccepted(contract)) return false;
   // No other contract grants a write to a GraphQL endpoint: there a read and every mutation the
   // token can run are the same POST to the same path, and nothing here reads the document. Read
   // from the URL alone, so it holds for the callers that never pass a body.
@@ -842,11 +878,11 @@ export function contractGrants(toolName: string, input: unknown, contract: Capab
   if (isMailProviderTarget(obj.url)) return false;
   const listQuery = LIST_QUERIES.get(contract);
   if (listQuery === undefined) {
-    if (contract.origin === 'reviewed' && !isReviewableUrl(parsed, obj.url)) return false;
+    if (followsReviewedRules(contract) && !isReviewableUrl(parsed, obj.url)) return false;
   } else if (!grantsListRead(input, obj.url, method, listQuery)) {
     return false;
   }
-  if (contract.origin === 'reviewed' && carriesUnreviewedHeader((input as { headers?: unknown }).headers)) return false;
+  if (followsReviewedRules(contract) && carriesUnreviewedHeader((input as { headers?: unknown }).headers)) return false;
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
   if (!_matchesAnyGlob(host, contract.hostPatterns)) return false;
   if (!_matchesAnyGlob(parsed.pathname, contract.pathPatterns)) return false;
@@ -928,13 +964,17 @@ const LIST_QUERIES = new WeakMap<CapabilityContract, ListQueryConstraints>();
 /**
  * A reviewed contract that also admits the query `constraints` describe, on a GET — the read
  * of one paginated list by a bulk run, whose address the engine built (`bulk-list.ts`).
- * The returned contract is a frozen copy; only it carries the constraints. That a query only
- * ever rides on a GET is decided per request ({@link grantsListRead}), not here, so it holds
- * whatever contract the constraints were attached to.
+ * Reviewed means branded, not the field (`contract-proof.ts`): a bulk run's contract as the
+ * ledger hands it out, for its reads or after its approval, or a checked workflow grant. The
+ * returned contract is a frozen copy that keeps the brand; only it carries the constraints. That
+ * a query only ever rides on a GET is decided per request ({@link grantsListRead}), not here, so
+ * it holds whatever contract the constraints were attached to.
  */
 export function withListQuery(contract: CapabilityContract, constraints: ListQueryConstraints): CapabilityContract {
-  if (contract.origin !== 'reviewed') throw new Error('a list read is only granted by a reviewed contract');
+  const kind = brandOf(contract)?.kind;
+  if (kind !== 'workflow' && kind !== 'bulk' && kind !== 'engine_read') throw new Error('a list read is only granted by a reviewed contract');
   const copy = Object.freeze({ ...contract });
+  inheritBrand(contract, copy);
   LIST_QUERIES.set(copy, Object.freeze({ ...constraints }));
   return copy;
 }
@@ -1031,12 +1071,19 @@ export type ShopifyReadPhase =
   | { readonly phase: 'list'; readonly afterId: number; readonly form?: 'shopify_products_list'; readonly filters: ShopifyListFilters }
   /** A list of the products' images: it has no filters. */
   | { readonly phase: 'list'; readonly afterId: number; readonly form: 'shopify_media_list' }
-  /** Each target is read by the document its GID's type names: a product's or an image's. */
-  | { readonly phase: 'read'; readonly targets: readonly string[] }
-  /** Each product target's metafields `fields`, read by one document. */
-  | { readonly phase: 'metafields'; readonly targets: readonly string[]; readonly fields: readonly string[] }
+  /** Each target is read by the document of the form its run writes with: a product's or an
+   *  image's. A GID that is not of that form's type is no read of it. */
+  | { readonly phase: 'read'; readonly form: ShopifySingleDocumentWriteForm; readonly targets: readonly string[] }
+  /** Each product target's metafields `fields`, read by one document: with the product's texts
+   *  only when `texts` (a judged run, whose judge reads them). */
+  | { readonly phase: 'metafields'; readonly targets: readonly string[]; readonly fields: readonly string[]; readonly texts: boolean }
   /** The definition of each metafield `fields` names, in `custom` and of products only. */
-  | { readonly phase: 'definitions'; readonly fields: readonly string[] };
+  | { readonly phase: 'definitions'; readonly fields: readonly string[] }
+  /** A translation run's targets (`shopifyTranslationTargetKey`): the store's locales, and each
+   *  product once in the run's one locale. */
+  | { readonly phase: 'translations'; readonly targets: readonly string[] }
+  /** One page of a chat's catalog after `afterId`: active, public products, the rule's fields only. */
+  | { readonly phase: 'catalog'; readonly afterId: number };
 
 /** The definition read of each field, or null for one that is not a metafield field the engine writes. */
 function definitionReadBodies(fields: readonly string[]): (string | null)[] {
@@ -1051,32 +1098,68 @@ function definitionReadBodies(fields: readonly string[]): (string | null)[] {
  * to the pinned endpoint whose body is, byte for byte, one the
  * engine builds here from its own documents — the list page after `afterId` in the list phase
  * (of products within the run's filters, or of their images), one read per target GID in the
- * preview (a product's or an image's, by the GID's type). Nothing else reaches that endpoint
+ * preview (a product's or an image's, by the run's form). Nothing else reaches that endpoint
  * under it, no `GET` included. The documents and variables are built here, never taken from the
  * caller: it names a phase, a host and the ledger's values, and a value that does not fit (a
  * host that is not exactly a store host, a cursor that is not a safe integer, filters the value
- * rule refuses, a key that is neither a product's nor an image's GID) throws. So does a contract
+ * rule refuses, a key that is not a GID of the form's type) throws. So does a contract
  * that grants a write verb: a run whose contract names one is read everywhere else as a run that
  * writes (`writeMethodOf`, the probe), and a contract whose hosts are not exactly `host`: the
  * grant's host is the contract's own. The returned contract is a frozen copy; only it carries
  * the grant, and copying it again (as `withListQuery` does) drops the grant.
  */
 export function withShopifyRead(contract: CapabilityContract, host: string, read: ShopifyReadPhase): CapabilityContract {
+  // A bulk run's reads: on its contract as the ledger hands it out, for its reads or after its
+  // approval. A catalog page is never read on a contract from outside: `withShopifyCatalogRead`.
+  // Not bound to one run, unlike an apply: whichever run the brand names, what it grants is only the
+  // engine's own read documents, on the one store host of the contract that carries the brand.
+  const fits = (brand: ContractBrand | undefined): boolean => read.phase !== 'catalog' && (brand?.kind === 'bulk' || brand?.kind === 'engine_read');
   const bodies = shopifyReadBodies(read);
   if (bodies.some((b) => b === null)) {
-    mintShopify(contract, host, [], []);
-    throw new Error('a Shopify read is only granted for a safe cursor, filters the value rule takes, product or image GIDs and metafields of custom');
+    mintShopify(contract, host, [], [], fits);
+    throw new Error('a Shopify read is only granted for a safe cursor, filters the value rule takes, GIDs of the form the run writes and metafields of custom');
   }
-  return mintShopify(contract, host, bodies as string[], []);
+  return mintShopify(contract, host, bodies as string[], [], fits);
+}
+
+/**
+ * The grant a chat's catalog page after `afterId` is read with, on the store `host`: the reviewed,
+ * read-only contract of the store's one host and its GraphQL path, built here and nowhere else, and
+ * minted on the spot, so it never leaves the guard without its one body. Its brand admits the
+ * catalog page and nothing else: no other read phase, no list query, no write. Throws as
+ * {@link withShopifyRead} does for a host that is not a store's.
+ */
+export function withShopifyCatalogRead(host: string, afterId: number): CapabilityContract {
+  const endpoint = shopifyGraphqlEndpoint(host);
+  if (endpoint === null) throw new Error('the Shopify preset pins no API version');
+  const base = issueCatalogReadBrand({
+    version: 1,
+    origin: 'reviewed',
+    grantedTools: ['http_request'],
+    httpMethods: ['GET'],
+    hostPatterns: [host],
+    pathPatterns: [new URL(endpoint).pathname],
+    paramConstraints: {},
+  });
+  const read: ShopifyReadPhase = { phase: 'catalog', afterId };
+  const fits = (brand: ContractBrand | undefined): boolean => brand?.kind === 'catalog_read';
+  const bodies = shopifyReadBodies(read);
+  if (bodies.some((b) => b === null)) {
+    mintShopify(base, host, [], [], fits);
+    throw new Error('a Shopify read is only granted for a safe cursor, filters the value rule takes, GIDs of the form the run writes and metafields of custom');
+  }
+  return mintShopify(base, host, bodies as string[], [], fits);
 }
 
 /** The bodies of one read phase, built from the engine's documents; null for a value that does not fit. */
 function shopifyReadBodies(read: ShopifyReadPhase): (string | null)[] {
   switch (read.phase) {
     case 'list': return [read.form === 'shopify_media_list' ? shopifyMediaListBody(read.afterId) : shopifyListBody(read.afterId, read.filters)];
-    case 'read': return read.targets.map(shopifyTargetReadBody);
-    case 'metafields': return read.targets.map((t) => shopifyMetafieldReadBody(t, read.fields));
+    case 'read': return read.targets.map((t) => shopifyTargetReadBody(read.form, t));
+    case 'metafields': return read.targets.map((t) => shopifyMetafieldReadBody(t, read.fields, read.texts));
     case 'definitions': return definitionReadBodies(read.fields);
+    case 'translations': return shopifyTranslationReadBodies(read.targets) ?? [null];
+    case 'catalog': return [shopifyCatalogListBody(read.afterId)];
   }
 }
 
@@ -1086,6 +1169,8 @@ function shopifyReadBodies(read: ShopifyReadPhase): (string | null)[] {
  * and each field's definition is read again before the first write.
  */
 export interface ShopifyApplyPhase {
+  /** The form the run writes with: every write must be of it, and its reads are this form's. */
+  readonly form: ShopifyWriteForm;
   readonly reads: readonly string[];
   readonly writes: readonly ShopifyWrite[];
   /** A metafield run: its fields, and the targets it has no write for because an earlier write left
@@ -1103,31 +1188,39 @@ export interface ShopifyApplyPhase {
  * run's ledger rows; the same checks on the contract as for a read, and the same throw for a
  * value that does not fit.
  */
-export function withShopifyApply(contract: CapabilityContract, host: string, apply: ShopifyApplyPhase): CapabilityContract {
-  const metafields = apply.metafields;
-  // A metafield write only with its fields named, and named fields only for metafield writes: a
-  // product read must never stand in for the read a metafield write is checked against.
-  const formsFit = apply.writes.every((w) => (w.form === 'shopify_product_metafields') === (metafields !== undefined));
-  const reads = metafields === undefined
-    ? apply.reads.map(shopifyTargetReadBody)
-    : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields)), ...definitionReadBodies(metafields.fields)];
+export function withShopifyApply(contract: CapabilityContract, host: string, apply: ShopifyApplyPhase, runId: string): CapabilityContract {
+  // Only the contract the ledger read back from this very run's approved row: no read-only brand,
+  // no workflow grant, no other run's approval.
+  const fits = (brand: ContractBrand | undefined): boolean => brand?.kind === 'bulk' && brand.runId === runId;
+  const { form, metafields } = apply;
+  // Every write of the run's one form, and fields named exactly for the metafield form: a product
+  // read must never stand in for the read a metafield write is checked against.
+  const formsFit = apply.writes.every((w) => w.form === form) && (form === 'shopify_product_metafields') === (metafields !== undefined);
+  // A translation run reads its targets as its preview did: the locales, then each product once in its one locale.
+  const reads = form === 'shopify_product_metafields'
+    // An apply or undo compares and writes the metafields only: it reads no texts, judged or not.
+    ? (metafields === undefined ? [null] : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields, false)), ...definitionReadBodies(metafields.fields)])
+    : form === 'shopify_product_translation' ? shopifyTranslationReadBodies(apply.reads) ?? [null] : apply.reads.map((t) => shopifyTargetReadBody(form, t));
   const writes = apply.writes.map(shopifyWriteRequest);
   if (!formsFit || reads.some((b) => b === null) || writes.some((b) => b === null)) {
-    mintShopify(contract, host, [], []);
-    throw new Error('a Shopify write is only granted for product or image GIDs and after-states their form can write');
+    mintShopify(contract, host, [], [], fits);
+    throw new Error('a Shopify write is only granted for GIDs of the form the run writes, after-states that form can write and, for the metafield form only, metafields of custom');
   }
-  return mintShopify(contract, host, reads as string[], writes as string[]);
+  return mintShopify(contract, host, reads as string[], writes as string[], fits);
 }
 
 /**
  * The checks every Shopify grant makes on the contract it is minted on, then the frozen copy that
- * carries it. A contract that is not reviewed, a host that is not exactly a store host, a contract
+ * carries it, with the contract's brand. A contract whose brand does not fit the grant (`fits`, from
+ * `contract-proof.ts`: the field `origin` says nothing here), a host that is not exactly a store host, a contract
  * whose hosts are not exactly `host`, or one that grants a write verb throws: a run whose contract
  * names a write verb is read everywhere else as a run that writes with it (`writeMethodOf`, the
  * probe), while a Shopify run writes only through its form.
  */
-function mintShopify(contract: CapabilityContract, host: string, reads: readonly string[], writes: readonly string[]): CapabilityContract {
-  if (contract.origin !== 'reviewed') throw new Error('a Shopify read is only granted by a reviewed contract');
+function mintShopify(
+  contract: CapabilityContract, host: string, reads: readonly string[], writes: readonly string[], fits: (brand: ContractBrand | undefined) => boolean,
+): CapabilityContract {
+  if (!fits(brandOf(contract))) throw new Error('a Shopify read is only granted by a reviewed contract');
   if (!isShopifyAdminHost(host) || !isShopifyStoreHostName(host)) throw new Error('a Shopify read is only granted on a store host');
   if (contract.hostPatterns.length !== 1 || contract.hostPatterns[0] !== host) throw new Error('a Shopify read is only granted on the contract\'s one host');
   if ((contract.httpMethods ?? []).some((m) => !isReadMethod(m.toUpperCase()))) {
@@ -1136,6 +1229,7 @@ function mintShopify(contract: CapabilityContract, host: string, reads: readonly
   const endpoint = shopifyGraphqlEndpoint(host);
   if (endpoint === null) throw new Error('the Shopify preset pins no API version');
   const copy = Object.freeze({ ...contract });
+  inheritBrand(contract, copy);
   SHOPIFY_GRANTS.set(copy, Object.freeze({ endpoint, reads: new Set(reads), writes: new Set(writes) }));
   return copy;
 }
@@ -1967,6 +2061,15 @@ function _scanBashDanger(
   return null;
 }
 
+/** Whether a window of the command, as written or normalized, names a stamped directory. */
+function stampedNamedIn(rawCmd: string, surfaces: BashSurfaces): boolean {
+  if (rawCmd.length <= BASH_SCAN_WINDOW) return surfaces(0, false).some(namesStampedDir);
+  for (let start = 0; start < rawCmd.length; start += BASH_SCAN_WINDOW - BASH_SCAN_OVERLAP) {
+    if (surfaces(start, false).some(namesStampedDir)) return true;
+  }
+  return false;
+}
+
 /** Text the agent wrote, interpolated into a danger prompt (see {@link agentText}). */
 interface AgentText { readonly agentText: string }
 /** The system's own text, interpolated into a danger prompt (see {@link system}). */
@@ -2141,6 +2244,12 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // One pass per class, strictest first, each over the whole command: in a chain, the
     // strictest rule any segment matches decides, wherever that segment stands.
     const surfaces = bashSurfaces(rawCmd);
+    // The name read in each window as written and normalized (quotes and escapes the shell joins
+    // taken out), never with options dropped: one fixed word, so linear. Not a boundary; see
+    // `namesStampedDir`.
+    if (stampedNamedIn(rawCmd, surfaces)) {
+      return hardBlock(framed`⚠ ${tool(toolName)}: ${system(L(STAMPED_BASH.label))} — "${agentText(preview)}" [${system(T.blocked)}]`);
+    }
     if (autonomy === 'autonomous') {
       const hit = _scanBashDanger(rawCmd, CRITICAL_BASH, surfaces);
       if (hit) {
@@ -2174,6 +2283,11 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // link set after this judgement is refused by the read, never followed to a file judged by nobody.
     const target = readTarget !== undefined ? readTarget : entry?.readTarget?.(path) ?? null;
     // Check both raw (pre-symlink) and resolved path — /etc/ → /private/etc/ on macOS
+    for (const judged of [rawPath, filePath, ...(target !== null ? [target] : [])]) {
+      if (isStampedPath(judged) || stampedDbClosed(() => isStampHoldingDbPath(judged))) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.readSensitive)} — "${agentText(judged)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
+      }
+    }
     const shown = target !== null && isSensitivePath(target) ? target : filePath;
     if (isSensitivePath(rawPath) || isSensitivePath(filePath) || (target !== null && isSensitivePath(target))) {
       if (autonomy === 'autonomous') {
@@ -2197,6 +2311,11 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // The engine resolves it once for the call and hands the same file to the handler, which then
     // writes exactly it (`ToolCallContext`); a caller that hands none gets it resolved here.
     const target = writeTarget !== undefined ? writeTarget : entry?.writeTarget?.(rawPath) ?? null;
+    for (const judged of [rawPath, filePath, ...(target !== null ? [target] : [])]) {
+      if (isStampedPath(judged) || stampedDbClosed(() => isStampHoldingDbPath(judged))) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.writeSensitive)} — "${agentText(judged)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
+      }
+    }
     for (const judged of target !== null && target !== filePath ? [filePath, target] : [filePath]) {
       if (isSensitivePath(judged)) {
         if (autonomy === 'autonomous') {
@@ -2228,6 +2347,11 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const dirPath = dirRaw ? resolveRealPath(dirRaw) : '';
 
     if (dirPath) {
+      // A walk from the data dir, above it or through its copies reaches a stamp-holding database.
+      if (isStampedPath(dirRaw) || isStampedPath(dirPath)
+        || stampedDbClosed(() => reachesStampHoldingDb(dirRaw, true) || reachesStampHoldingDb(dirPath, true))) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.sensitiveDirectory)} — "${agentText(dirPath)}" [${system(T.blocked)}]`);
+      }
       if (isSensitivePath(dirRaw) || isSensitivePath(dirPath) || LYNOX_DIR.test(dirRaw) || LYNOX_DIR.test(dirPath)) {
         if (autonomy === 'autonomous') {
           return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.sensitiveDirectory)} — "${agentText(dirPath)}" [${system(T.blocked)}]`);
@@ -2239,6 +2363,11 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     if (obj.operation === 'move' && typeof obj.destination === 'string') {
       const destRaw = resolveToolPath(asPath('destination', obj.destination));
       const destPath = resolveRealPath(destRaw);
+      // A file moved into the data dir or its copies lands beside such a database, under its name too.
+      if (isStampedPath(destRaw) || isStampedPath(destPath)
+        || stampedDbClosed(() => reachesStampHoldingDb(destRaw, false) || reachesStampHoldingDb(destPath, false))) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.moveIntoSensitive)} — "${agentText(destPath)}" [${system(T.blocked)}]`);
+      }
       if (isSensitivePath(destRaw) || isSensitivePath(destPath) || LYNOX_DIR.test(destRaw) || LYNOX_DIR.test(destPath)) {
         if (autonomy === 'autonomous') {
           return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.moveIntoSensitive)} — "${agentText(destPath)}" [${system(T.blocked)}]`);
@@ -2339,9 +2468,16 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const headers = req.headers !== null && typeof req.headers === 'object'
       ? Object.fromEntries(Object.entries(req.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]))
       : {};
-    const method = effectiveWriteMethod(String(req.method ?? 'GET'), headers, String(req.url ?? ''), typeof req.body === 'string' ? req.body : undefined) ?? 'OVERRIDE';
+    const reqBody = typeof req.body === 'string' ? req.body : undefined;
+    const method = effectiveWriteMethod(String(req.method ?? 'GET'), headers, String(req.url ?? ''), reqBody) ?? 'OVERRIDE';
     if (method === 'DELETE') {
       if (autonomy === 'autonomous') {
+        // Held as a DELETE only because the body may name a method that cannot be read: the
+        // owner is told that, with the write the request names, never a delete it does not name.
+        if (bodyOverrideUnread(String(req.method ?? 'GET'), headers, String(req.url ?? ''), reqBody)) {
+          const shown = writeMethodShown(String(req.method ?? 'GET'), headers, String(req.url ?? ''), reqBody) ?? method;
+          return askable(framed`⚠ ${tool(toolName)}: HTTP ${system(shown)} [${system(T.blocked)} — ${system(T.unreadMethod)}]`);
+        }
         return askable(framed`⚠ ${tool(toolName)}: HTTP DELETE [${system(T.blocked)} — ${system(T.destructiveOperation)}]`);
       }
     }

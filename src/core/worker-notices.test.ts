@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { noticeLanguage } from './notice-language.js';
 import {
-  EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
+  EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
   MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, SAID_WORKFLOW_ID_MAX, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventModeRefusedReason, inQuotes, firstRunUnconfirmedReason,
   MEMBER_ENDS, memberEndOfStatus, type WorkerNotices, watchChangedSeed,
 } from './worker-notices.js';
@@ -69,7 +69,8 @@ const STORED_EVENT_REASONS = {
   noReason: NO_REASON_RECORDED, runFailed: EVENT_RUN_FAILED_EN, triggerNotLive: EVENT_TRIGGER_NOT_LIVE, shopMoved: EVENT_SHOP_MOVED,
   valuesUnreadable: EVENT_VALUES_UNREADABLE, mappingRefused: EVENT_MAPPING_REFUSED, asks: WEBHOOK_ASKS_RESULT,
   accessEnded: ACCESS_ENDED_RESULT, mandateUnstamped: MANDATE_UNSTAMPED_RESULT, planEnded: PLAN_ENDED_RESULT,
-  firstRun: firstRunUnconfirmedReason('wf-orders'),
+  firstRun: firstRunUnconfirmedReason('wf-orders'), holdNotStarted: EVENT_HOLD_NOT_STARTED, readRefused: EVENT_READ_REFUSED, readRefusedAndFailed: EVENT_READ_REFUSED_AND_FAILED,
+  readLeftOut: EVENT_READ_LEFT_OUT, readLeftOutAndFailed: EVENT_READ_LEFT_OUT_AND_FAILED,
 } as const;
 /** The German of each worker sentence, as ux wrote it (Rest-P), compared whole. */
 const DE_WORKER: Readonly<Record<string, string>> = {
@@ -92,6 +93,8 @@ const DE_WORKER: Readonly<Record<string, string>> = {
   declinedWhere: 'Den Grund der Ablehnung kannst du hier erfragen; er steht im Protokoll des Laufs.',
   errorsAndDeclinedWhere: 'Fehler und Ablehnungsgründe kannst du hier erfragen; sie stehen im Protokoll des Laufs.',
   'eventReason.noReason': 'kein Grund festgehalten',
+  'eventReason.readRefused': 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
+  'eventReason.readRefusedAndFailed': 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger), und meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
   'eventReason.runFailed': 'Der Lauf zu einem Ereignis wurde nicht fertig. lynox führt dieses Ereignis nicht noch einmal aus; spätere Ereignisse laufen wie gewohnt. Sollte es etwas ändern, prüf, ob das fehlt, und erledige es von Hand oder bitte lynox im Chat darum.',
   'eventReason.triggerNotLive': 'Sein Auslöser nimmt keine Ereignisse an, darum laufen sie nicht. Sieh dir den Auslöser unter Automation → Trigger an.',
   'eventReason.shopMoved': 'Das Ereignis kam von einem anderen Shop als dem, mit dem der Auslöser jetzt verbunden ist; darum lief es nicht.',
@@ -338,7 +341,7 @@ describe('the notice tables', () => {
       expect([k, BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS[k])]).toEqual([k, own.en]);
     }
     // The reasons whose German push is the page's sentence word for word: the comparison above ran on them.
-    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing', 'discarded']);
+    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing', 'targetCollectionChanged', 'discarded']);
   });
 
   // A metafield's definition: the page's sentence is too long for a push (U-618), so the push says
@@ -562,6 +565,13 @@ describe('the notice tables', () => {
         expect([lang, body.length <= REMINDER_BODY_MAX]).toEqual([lang, true]);
       }
     }
+    // Events the hold stopped are told together, so any number of them fits with its reason.
+    for (const lang of ['de', 'en'] as const) {
+      const n = WORKER_NOTICES[lang];
+      for (const count of [1, 99_999]) {
+        expect([lang, count, n.eventsNotRun(count, n.eventReason(EVENT_HOLD_NOT_STARTED)).length <= REMINDER_BODY_MAX]).toEqual([lang, count, true]);
+      }
+    }
   });
 
   it('keeps every German push of an event, a plan and a bulk refusal within the web-push cut, frame included', () => {
@@ -569,7 +579,7 @@ describe('the notice tables', () => {
     const b = BULK_NOTICES.de;
     // A dropped event's reason is said in its frame, one event or many. A first-run refusal switches
     // its trigger off, so the events after the first are dropped as not live: up to 999 of it fit.
-    for (const r of [NO_REASON_RECORDED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, MANDATE_UNSTAMPED_RESULT, PLAN_ENDED_RESULT,
+    for (const r of [NO_REASON_RECORDED, EVENT_HOLD_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, MANDATE_UNSTAMPED_RESULT, PLAN_ENDED_RESULT,
       firstRunUnconfirmedReason('w'.repeat(SAID_WORKFLOW_ID_MAX)), firstRunUnconfirmedReason('w'.repeat(60)),
       QUEUE_FULL_REASON, SHOP_MISMATCH_REASON, eventModeRefusedReason('w'.repeat(SAID_WORKFLOW_ID_MAX), 'interactive'), eventModeRefusedReason('w'.repeat(60), 'interactive')]) {
       for (const count of r.startsWith('Workflow "') ? [1, 999] : [1, 99_999]) {
@@ -578,7 +588,7 @@ describe('the notice tables', () => {
       }
     }
     // A failed event's reason, the unknown outcome and the plan refusals are said on their own.
-    for (const body of [...[EVENT_RUN_FAILED_EN, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT].map((r) => n.eventReason(r)),
+    for (const body of [...[EVENT_RUN_FAILED_EN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT].map((r) => n.eventReason(r)),
       n.eventOutcomeUnknown, n.mandateUnstamped, n.planAuthorsUnreadable, n.planEnded, n.planOfAnother, n.planRunUnrecorded,
       n.unknownEffect('x'.repeat(40)), b.bulkOff, b.previewEnded, b.judgeEnded, b.noRun, b.effectMismatch, b.noJudgedRun,
       b.nothingToJudge, b.noExternalTargets, n.failed(b.writeError)]) {
@@ -784,6 +794,16 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
       de: goesOn('lynox konnte nicht festhalten, dass dieser Lauf den Shop liest; gesendet wurde nichts.', 'Der Inhaber kann den Lauf später fortsetzen.'),
       en: goesOn('lynox could not record that this run reads the store; nothing was sent.', 'The owner can continue the run later.'),
     },
+    // The fact is the owner's alone: the history and the mandate read only the way.
+    writeFormUnconfirmed: {
+      de: ['Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.', 'Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.'],
+      en: ['The run waits for the owner. What it takes to go on is shown on the run page.', 'The run waits for the owner. What it takes to go on is shown on the run page.'],
+    },
+    // Its cause (a table created again, or holding data a store chat read) is the owner's alone.
+    targetCollectionChanged: {
+      de: ['Dieser Lauf kann nicht weitergehen. Der Grund steht auf der Seite des Laufs.', 'Dieser Lauf kann nicht weitergehen. Der Grund steht auf der Seite des Laufs.'],
+      en: ['This run cannot go on. Its run page shows why.', 'This run cannot go on. Its run page shows why.'],
+    },
   };
   // Whose sentence has no part this split takes off. Some of them still speak to the reader as
   // "you" or name a step (awaitingStart, discarded, listTooLarge, markupAddedByShop, the rollbacks
@@ -794,8 +814,8 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'bulkRunsOff',
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
     'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff',
-    'shopifySelfHosted', 'storeRequestRefused', 'shopifyNoApiVersion', 'connectionErasing', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
-    'creditRefused', 'judgeModel', 'judgeProvider',
+    'shopifySelfHosted', 'storeRequestRefused', 'shownFormOnly', 'shopifyNoApiVersion', 'connectionErasing', 'containedTarget', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
+    'creditRefused', 'judgeModel', 'judgeProvider', 'judgeModelChanged',
   ]);
 
   it('sorts every stored halt reason into one whose way only the owner takes or one that holds for any reader', () => {
@@ -818,6 +838,42 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
           expect(got, `${key} ${phase} ${lang}`).toEqual({ record: `${record}${COUNTS[lang]}`, mandate: `${mandate}${COUNTS[lang]}` });
         }
       }
+    }
+  });
+
+  it('leaves the fact of a form no approval confirmed out of the history and the mandate, and keeps it in the owner\'s push', () => {
+    const FACT = {
+      de: ['Bei der Freigabe galt diese Art Änderung bei diesem Anbieter als geprüft, inzwischen als ungeprüft.'],
+      en: ['When the run was approved, lynox had checked this kind of change with this provider.', 'lynox now counts it as unchecked.'],
+    } as const;
+    for (const lang of ['de', 'en'] as const) {
+      const push = `${BULK_NOTICES[lang].halted('apply', R.writeFormUnconfirmed)}${COUNTS[lang]}`;
+      const readers = bulkHaltForReaders(R.writeFormUnconfirmed, push, lang)!;
+      for (const fact of FACT[lang]) {
+        expect(push, lang).toContain(fact);
+        expect(readers.record, lang).not.toContain(fact);
+        expect(readers.mandate, lang).not.toContain(fact);
+      }
+    }
+  });
+
+  it('pushes the owner the whole approved sentence of a form no approval confirmed, the way last, and the readers the way alone', () => {
+    const PUSH = {
+      de: 'Bei der Freigabe galt diese Art Änderung bei diesem Anbieter als geprüft, inzwischen als ungeprüft. Was es zum Weitermachen braucht, steht auf der Laufseite.',
+      en: 'When the run was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked. What it takes to go on is shown on the run page.',
+    } as const;
+    const WAY = {
+      de: 'Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.',
+      en: 'The run waits for the owner. What it takes to go on is shown on the run page.',
+    } as const;
+    for (const lang of ['de', 'en'] as const) {
+      const lead = BULK_NOTICES[lang].halted('apply', R.writeFormUnconfirmed);
+      expect(lead, lang).toBe(PUSH[lang]);
+      // The sentence that names the way is the push's last one, and the readers' as well.
+      const last = lang === 'de' ? 'Was es zum Weitermachen braucht, steht auf der Laufseite.' : 'What it takes to go on is shown on the run page.';
+      expect(lead.endsWith(last), lang).toBe(true);
+      const readers = bulkHaltForReaders(R.writeFormUnconfirmed, `${lead}${COUNTS[lang]}`, lang)!;
+      expect(readers, lang).toEqual({ record: `${WAY[lang]}${COUNTS[lang]}`, mandate: `${WAY[lang]}${COUNTS[lang]}` });
     }
   });
 

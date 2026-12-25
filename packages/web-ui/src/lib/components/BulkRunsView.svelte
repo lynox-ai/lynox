@@ -17,7 +17,7 @@
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import BulkHost from './BulkHost.svelte';
-	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkWhen, bulkUsd, bulkIsolatedName, bulkVisibleName, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
+	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkNothingToApprove, bulkSystemName, bulkTableOf, bulkTemplateParts, bulkWhen, bulkUsd, bulkIsolatedName, bulkVisibleName, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
 
 	let runs = $state<BulkRun[]>([]);
 	let merges = $state<BulkMerge[]>([]);
@@ -28,6 +28,9 @@
 	let runsRead = $state(false);
 	// Emptying idle runs is on and has no effect here (no vault key): said under the intro.
 	let retentionBlocked = $state<'no_vault_key' | null>(null);
+	// Whether the engine answered that bulk runs are off on this instance (the list route's 404):
+	// the page says so and where they are switched on, instead of "no runs yet".
+	let runsOff = $state(false);
 	let mergeAnswer = $state<{ text: string; ok: boolean; goTo: string | null } | null>(null);
 	// The merge a refusal sent the owner to, marked in the list until the next action.
 	let markedMerge = $state<string | null>(null);
@@ -54,7 +57,8 @@
 	/** The status chip in its two unbreakable parts: the phase with the suffix's „·“, and the suffix's word.
 	 *  „schreibt · gestoppt“ → „schreibt ·“ + „gestoppt“; without a suffix the phase alone. */
 	function chipParts(run: BulkRun): { head: string; tail: string | null } {
-		const phase = t(bulkPhaseKey(run));
+		// A preview with nothing to approve says so, not „Vorschau bereit“, so it reads apart from one that has.
+		const phase = t(bulkNothingToApprove(run) ? 'bulk.phase.nothing' : bulkPhaseKey(run));
 		if (!bulkPhaseHasSuffix(run) || bulkWaitsForStart(run)) return { head: phase, tail: null };
 		const suffix = t(bulkHaltSuffixKey(run));
 		const dot = /^·\s*/.exec(suffix);
@@ -73,6 +77,7 @@
 		error = '';
 		// Whether this load read the run list; written once, after its answers, like the rest.
 		let read = false;
+		let off = false;
 		try {
 			const [runRes, mergeRes] = await Promise.all([
 				fetch(`${getApiBase()}/bulk/runs`),
@@ -88,6 +93,7 @@
 			} else if (runRes.status === 404) {
 				runs = [];
 				read = true;
+				off = true;
 			}
 			// No subject store answers 404: no merges. Any other failure keeps the list as it was
 			// and says so, so an answer read against it is not read against an empty list.
@@ -99,6 +105,7 @@
 			error = t(bulkLoadErrorKey([null]));
 		}
 		runsRead = read;
+		runsOff = off;
 		loading = false;
 	}
 
@@ -141,8 +148,9 @@
 	const chipClass = 'inline-block rounded-full px-2 py-0.5 text-[11px]';
 </script>
 
-<!-- Where a run writes: the host of an external run boxed as code, a system lynox names as text. -->
-{#snippet system(run: BulkRun)}{#if bulkHostOf(run.targetSystem)}<BulkHost value={bulkHostOf(run.targetSystem) ?? ''} />{:else}{bulkSystemName(run.targetSystem, i18n)}{/if}{/snippet}
+<!-- Where a run writes: the host of an external run boxed as code, a data-store run's table by its
+     boxed name, a system lynox names as text. -->
+{#snippet system(run: BulkRun)}{#if bulkHostOf(run.targetSystem)}<BulkHost value={bulkHostOf(run.targetSystem) ?? ''} />{:else if bulkTableOf(run) !== null}{t('bulk.system.table')} <BulkHost value={bulkTableOf(run) ?? ''} testid="bulk-run-table" />{:else}{bulkSystemName(run.targetSystem, i18n)}{/if}{/snippet}
 
 {#if selectedRun !== null}
 	<BulkRunDetail runId={selectedRun} onBack={() => openRun(null)} onOpen={(id) => openRun(id)} />
@@ -162,6 +170,8 @@
 
 			{#if loading}
 				<p class="text-text-subtle text-sm">{t('common.loading')}</p>
+			{:else if runs.length === 0 && runsRead && runsOff}
+				<p class="text-sm text-text-muted py-6 text-center" data-testid="bulk-off">{#if mandate}{t('bulk.off_mandate')}{:else}{#each bulkTemplateParts(t('bulk.off'), ['settings'], {}) as part, i (i)}{#if 'text' in part}{part.text}{:else}<a href="/app/settings/policy-tools" class="text-accent-text underline">{t('bulk.off.settings')}</a>{/if}{/each}{/if}</p>
 			{:else if runs.length === 0 && runsRead}
 				<p class="text-sm text-text-subtle py-6 text-center">{t('bulk.empty')}</p>
 			{:else if runs.length === 0}
@@ -249,7 +259,7 @@
 											<span class="{chipClass} bg-bg-muted text-text-muted">{t(`bulk.merges.${bulkMergeState(merge)}`)}</span>
 										{/if}
 									</td>
-									<td class="py-2 pr-2 sm:pr-3 hidden sm:table-cell text-xs text-text-muted">{tf('bulk.merges.linked', { n: String(merge.dataStoreRows), m: String(merge.threadRows) })}</td>
+									<td class="py-2 pr-2 sm:pr-3 hidden sm:table-cell text-xs text-text-muted">{bulkMergeLinkedText(merge, { tf })}</td>
 									<td class="py-2 text-right">
 										{#if bulkMergeTakeable(merge) && ownerActs}
 											{#if confirmingMerge === merge.id}

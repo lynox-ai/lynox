@@ -31,6 +31,8 @@ comment says so.
 |---|---|---|---|
 | `usage-flush-request.json` | `UsageFlushRequest` | engine `src/core/managed-hook.ts` `flush()` — captured in `src/core/managed-hook.test.ts` | control plane (pair test in the private repo) |
 | `usage-flush-request.grouped.json` | `UsageFlushRequest` (reports carrying `run_group_id`) | engine `src/core/managed-hook.ts` `flush()` — captured in `src/core/managed-hook.test.ts` | control plane (pair test in the private repo) |
+| `setup-pot-flush-request.json` | `SetupPotFlushRequest` (POST `…/setup-pot`) | engine `src/core/managed-hook.ts` `flushPot()` — captured in `src/core/managed-hook.test.ts` | control plane (pair test in the private repo) |
+| `setup-pot-flush-response.json` | `SetupPotFlushResponse` | control plane (pair test in the private repo) | engine `managed-hook.ts` `flushPot()` — driven in `src/core/managed-hook.test.ts` |
 | `usage-flush-response.json` | `UsageFlushResponse` | control plane (pair test in the private repo) | engine `managed-hook.ts` `flush()` — driven in `src/core/managed-hook.test.ts` |
 | `usage-status-request-headers.json` | `UsageStatusRequestHeaders` (a key from the environment, 64 characters) | engine `src/core/vault-key-source.ts` `keyDeliveryHeaders()`, sent by `managed-hook.ts` `syncStatus()` — captured in `src/core/vault-key-source.test.ts` | control plane (pair test in the private repo) |
 | `usage-status-request-headers.none.json` | `UsageStatusRequestHeaders` (no key: no length header) | same serializer — captured in `src/core/vault-key-source.test.ts` | control plane (pair test in the private repo) |
@@ -38,6 +40,7 @@ comment says so.
 | `usage-status-response.hosted.json` | `UsageStatusResponse` | control plane, non-managed branch (pair test in the private repo) | engine `managed-hook.ts` `syncStatus()` |
 | `usage-status-response.comp.json` | `UsageStatusResponse` (comp account: metered balance, `spend_gate: none`) | control plane, comp branch (pair test in the private repo) | engine `managed-hook.ts` `syncStatus()` — driven in `src/core/managed-hook.test.ts` (clears the mirror) |
 | `usage-summary-response.managed.json` | `UsageSummaryResponse` | control plane (pair test in the private repo) | engine `src/core/managed-usage-summary.ts` — driven in its test |
+| `usage-summary-response.managed.plan-switch.json` | `UsageSummaryResponse` | control plane, rest of a period after a mid-period upgrade (pair test in the private repo) | engine `src/core/managed-usage-summary.ts` — driven in its test |
 | `usage-summary-response.not-managed.json` | `UsageSummaryResponse` | control plane, non-managed branch (pair test in the private repo) | engine `src/core/managed-usage-summary.ts` |
 | `health-body.json` | `HealthBody` | engine `src/server/http-api.ts` `_collectHealthMetrics()` — shape-verified in `src/server/http-api.test.ts` | control plane (pair test in the private repo) |
 | `health-body.with-sha.json` | `HealthBody` (non-null `build_sha` variant) | same serializer, `BUILD_SHA` build-arg set | control plane (pair test in the private repo) |
@@ -50,3 +53,4 @@ comment says so.
 | `chat-run-conflict.turn-in-progress.reserved.json` | `ChatRunConflictBody` (`turn_in_progress` still being prepared: `retryAfterMs`, no run id) | same serializer — captured in `src/server/chat-turn-key.test.ts` | web-ui chat store (browser) |
 | `chat-run-conflict.turn-already-ran.json` | `ChatRunConflictBody` (`turn_already_ran`: no id, nothing started) | same serializer — captured in `src/server/chat-turn-key.test.ts` | web-ui chat store (browser) |
 | `chat-run-conflict.turn-unknown.json` | `ChatRunConflictBody` (`turn_unknown`, sent with 503: whether the turn ran could not be read; `retryAfterMs`, nothing started) | same serializer — captured in `src/server/chat-turn-key.test.ts` | web-ui chat store (browser) |
+| `chat-run-conflict.turn-stopped.json` | `ChatRunConflictBody` (`turn_stopped`: stopped while it was being prepared; no id, nothing started) | same serializer — captured in `src/server/chat-turn-key.test.ts` | web-ui chat store (browser) |

@@ -133,6 +133,7 @@ export function createWebSearchTool(provider: SearchProvider): ToolEntry<WebSear
     sendTargetsWhenLatched: (input) => (input.action === 'read' && typeof input.url === 'string' ? hostTargets(input.url) : null),
     readCarriesAddress: (input) => input.action === 'read' && typeof input.url === 'string' && carriesAddress(input.url),
     readAddress: (input) => (input.action === 'read' && typeof input.url === 'string' ? input.url : null),
+    readUrl: (input) => (input.action === 'read' && typeof input.url === 'string' ? input.url : null),
     definition: {
       name: 'web_research',
       description: `Search the web or read a URL. Provider: ${provider.name}.

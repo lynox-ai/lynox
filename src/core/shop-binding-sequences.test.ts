@@ -123,7 +123,7 @@ class World {
         if (p === undefined || p.auth?.oauth === undefined) return false;
         return this.store.save({ ...p, auth: { ...p.auth, oauth: { ...p.auth.oauth, token_expires_at: 1 } }, oauth_grant: { ...p.oauth_grant, refresh_expires_at: 2 } }).ok;
       }
-      case 'remove': return this.store.remove(X);
+      case 'remove': return this.store.remove(X, undefined, { record: 'closing' });
       case 'data held': this.data = 'held'; return true;
       case 'data erased': this.data = 'none'; return true;
       case 'data read fails': this.data = 'read fails'; return true;

@@ -1,27 +1,794 @@
 # Changelog
 
-## Unreleased
+## 2.25.3 — 2026-12-23
+
+### Changed
+
+- The HTML parser that bulk runs use to read and compare product texts is
+  updated to parse5 8.1.1, and the decoder for HTML character references to
+  entities 9.0.0.
+- The markup check of bulk runs is stricter for some product texts: such a
+  text no longer counts as the source of the markup a new value keeps, and a
+  translation of it is refused.
+- After a write of such a text to Shopify, markup that the store sends back
+  in other bytes than lynox sent now counts as markup the store added, and the
+  run stops. This also holds for undo runs.
+
+### Upgrade notes
+
+- A bulk run planned before 2.25.3 writes nothing more if a product text it
+  still has to write changes (WooCommerce), or, in a Shopify store, if such a
+  value does not pass the updated check or would now be sent in other bytes
+  than were checked. What the run already wrote stays; ask lynox in the chat to
+  plan the run again. This hold does not apply to undo runs.
+- A product that a run marked as holding markup the store added, where that
+  run's details were cleared before 2.25.3, now counts as marked whatever its
+  text holds: bulk runs and undo runs planned on 2.25.3 leave the product out,
+  and an undo run planned before 2.25.3 that would write it stops before it
+  does.
+- 2.25.3 changes no schema and no setting.
+
+## 2.25.2 — 2026-12-22
+
+This release contains everything in 2.25.1 and 2.25.0. Both versions were tagged
+on 2026-12-21, but neither a container image nor an npm package was published
+for them: in each case a security advisory for a library, reviewed by GitHub
+that evening, stopped the release build.
+
+### Fixed
+
+- Bulk runs now refuse a product text they cannot read instead of failing on it.
+
+### Upgrade notes
+
+- Coming from 2.24.0 or earlier, read the upgrade notes of 2.25.0 below. 2.25.2
+  itself changes no schema and no setting.
+
+## 2.25.1 — 2026-12-21
+
+This release contains everything in 2.25.0. That version was tagged on
+2026-12-21, but neither a container image nor an npm package was published for
+it: a security advisory for one of its libraries, reviewed by GitHub that
+evening, stopped the release build.
+
+### Security
+
+- `mammoth`, the library that reads `.docx` files, moves from 1.12.0 to 1.12.3,
+  which fixes several problems with crafted files, GHSA-fp33-4hh4-xjj5 among
+  them. We recommend updating.
+
+### Upgrade notes
+
+- Coming from 2.24.0 or earlier, read the upgrade notes of 2.25.0 below. 2.25.1
+  itself changes no schema and no setting.
+
+## 2.25.0 — 2026-12-21
+
+Each workflow run has its own progress card in the chat. A Shopify translation
+run names its targets by product and language. Keyword lists the owner approved
+can be sent, behind two switches that are off by default. On managed hosting,
+lynox can bring its own web search key. Store erasure is tightened further and
+stays switched off.
+
+### Added
+
+- With `keyword_cards_enabled` and `LYNOX_FEATURE_CONTAINED_TOOLS` both on (both
+  off by default), a keyword list the owner approved can be sent to DataForSEO
+  from the chat it was proposed in. The model gets numbers per approved term and
+  no provider text. The engine can store further search rounds and a cost cap
+  with a list; they cannot be run yet. (#3371, #3399, #3402, #3415)
+- A settings page "Search terms" sets the country and language for keyword
+  searches, and the card sends the values it showed. Without them no list can be
+  approved. Sending also needs an API profile on `api.dataforseo.com` with basic
+  sign-in, the login and the password stored as two separate secrets. (#3387)
+- With both switches on, a chat that has already read exactly one store can
+  propose and send search terms for that store. (#3417)
+- On managed hosting, lynox can provide a Brave Search key. An operator's key
+  and the owner's own key come first. On lynox's key an instance makes at most
+  100 Brave searches per UTC day; past that the other search providers answer.
+  (#3419)
+
+### Changed
+
+- Each workflow run has its own progress card in the chat, even when two run at
+  the same time. If you leave the chat while a workflow is running and open it
+  again, its card is back. The head of the card shows the workflow's name and
+  how far it is, such as "step 1 of 2". While a question waits for your answer,
+  cards fold so the question stays in view, unless you opened one yourself.
+  (#3450)
+- A translation run names each target by its product and language instead of an
+  internal id. (#3431)
+- A translation plan is refused when it is planned if its store connection
+  cannot write translations; the refusal says what to do. (#3408)
+- Bulk translation of product descriptions is not available yet, on any
+  instance. Bulk translation of titles, SEO titles and SEO descriptions is not
+  available yet where the included budget pays for the model calls; with your
+  own key, and self-hosted, it stays available. (#3447, #3448)
+- With bulk runs off, a chat asked to change products asks before its first
+  read of the store. (#3386)
+- The bulk preview reads units and marks the way the page shows them, with
+  hidden characters, long unit words and fullwidth letters included. It also
+  marks a claim that tags or character references split. (#3416, #3427, #3441)
+- The undo of a metafield run sets fields before it removes any, so a refused
+  set leaves the product as it was. A run with fixed values no longer reads the
+  product texts. (#3398)
+- A finished undo says on how many targets sending failed and how to take those
+  back. (#3398)
+- The question before a read from an API connection no longer suggests saving
+  that connection again. It names one way: write the host in the chat, and lynox
+  does not ask about it again in that conversation. (#3444)
+- When a shell command is refused a host, the model says what writing that host
+  in the chat would allow. (#3425)
+- On a hosted instance backups older than 30 days are removed at every start and
+  after every scheduled backup, leftover backup folders included; the newest
+  backup always stays. Self-hosted instances keep their setting. (#3400)
+- A workflow run that the managed budget hold stops before it starts is shown
+  as not run, no longer as failed. (#3422)
+
+### Fixed
+
+- The chip for the first fact remembered during an answer shows at once. (#3450)
+- A stopped message is not sent again after a rate limit, a provider error or
+  a wait, and a stop reaches only its own chat. (#3393, #3401, #3420)
+- A question card shows a value as the text it is, also when it holds an HTML
+  entity. (#3409)
+- A search term built from two catalog parts is sent in the order it was typed,
+  and long titles no longer slow the check down. (#3394)
+- A value holding a reference such as `&toString;` no longer keeps a bulk
+  preview from being shown. (#3437)
+- The export command (`node dist/scripts/export-archive.js`) also works when it
+  is started beside an engine that runs its shell in a sidecar; it used to stop
+  without an archive. The archive leaves the workspace files out there and says
+  so. (#3451)
+- A bulk value whose stored form is too large to check is refused in the
+  preview. Before, it passed there and halted the run at the send. (#3442)
+
+### Security
+
+- A spending ceiling set in the environment to a value lynox cannot read as an
+  amount above 0 now holds at $0. Before, it counted as no ceiling, or as the
+  number it starts with (`25 USD` as $25, `1,000` as $1); see the upgrade notes.
+  (#3397)
+- On shops that run shortcodes, links in shortcodes are checked on plain-text
+  fields too, and a link the field already held passes only at the place it was
+  held. (#3426, #3434)
+- A request body that declares another encoding or character set is treated as
+  one whose fields cannot be read. (#3438)
+- Without shell isolation, the shell, the file tools, a restore and a migration
+  import keep away from data a store chat stamped. (#3407)
+- The table limit no longer tells a run without a chat about tables it cannot
+  list, and the request log no longer holds table names. (#3403, #3439)
+- Store erasure stays switched off in this release. It now records the plans
+  and workflows it deletes in tables of their own, keeps them from starting,
+  keeps their results and notices back, and removes the shop's host from kept
+  plans and the audit log. (#3406, #3413, #3418, #3421, #3433)
+
+### Upgrade notes
+
+- On first start `engine.db` moves from schema **104** to **107**. There is no
+  down path. Version 105 adds three columns to `keyword_cards`; 106 adds
+  `erased_plans` and `erased_plans_unknown` and copies the plans each store
+  erasure recorded; 107 adds `erased_workflows`. `history.db` stays at 82.
+  (#3399, #3413, #3418)
+  The backup taken at the first start already has the new schema; take one
+  before the upgrade to keep a way back.
+- On a hosted instance the first start deletes backups older than 30 days, also
+  where a longer retention or no deletion is set. This cannot be undone. The
+  newest backup stays. (#3400)
+- Check `LYNOX_MAX_SESSION_COST_USD`, `LYNOX_MAX_DAILY_COST_USD` and
+  `LYNOX_MAX_MONTHLY_COST_USD` before the upgrade. A value such as `0`, a
+  negative amount, `Infinity`, or an amount with a unit or a thousands separator
+  (`25 USD`, `1,000`) now holds as $0: a daily or monthly ceiling of $0 refuses
+  every run. Unset the variable for no ceiling from the environment. (#3397)
+- The markup rule version is raised. A Shopify run previewed or approved before
+  the upgrade halts where the current rule refuses a value it still has to send;
+  plan it again. What it already wrote stays. (#3434)
+- With shell isolation off and data a store chat wrote on disk (tables, reports
+  or keyword cards), the shell refuses every command. Turn shell isolation on
+  again to use it. A backup that carries such data is not restored there.
+  (#3407)
+- New 409 codes for API clients: `turn_stopped` for a message stopped before its
+  run began, which must not be sent again, and `stamped_without_isolation` for a
+  restore or an import that carries store data to an instance without shell
+  isolation. (#3401, #3407)
+- An instance that goes back to 2.24.0 starts on the upgraded files. 2.24.0 does
+  not read the new tables and columns, and a ceiling set to `0`, to a negative
+  amount or to text that does not start with a number counts as no ceiling there
+  again.
+- A later 2.24.x patch, if one is released, changes no schema: an `engine.db`
+  migration in it would be skipped on an instance that already ran 2.25.0.
+
+## 2.24.0 — 2026-12-18
+
+This release lets a chat that read a store connection do more of its own work
+and keeps more of it tied to that connection. Behind a new switch, such a chat
+can create tables and reports; the bulk runs planned from it show up in that
+chat, and it has a way back from the new chat it opened. Chats on Mistral are
+offered bulk-run planning again. A bulk run from before the upgrade that is
+tied to a store connection it never reached its targets through is held.
+Store erasure, workflow plans and mail confirmations are tightened further.
+
+### Added
+
+- Behind the new `LYNOX_FEATURE_CONTAINED_TOOLS` switch (off by default, set
+  by the operator), a chat that read data through a store connection can
+  create and use tables and reports. What it writes is stamped, so it is
+  erased with that connection once store erasure is switched on. With the
+  switch off these tools stay refused and the texts are the ones they were.
+  With it on, the model says what such a chat still does not do. (#3352)
+- The bulk runs planned from a chat that read store data show in that chat,
+  one card per run with its status and a "Show details" fold. In such a chat,
+  `bulk_status` without a run id lists only those runs. Above every button
+  that writes a run's values into a store, a short notice says what is
+  approved becomes public. (#3353)
+- A chat opened with "Plan in a new chat" can send its results back to the
+  shop chat: after its first answer, a strip above the input offers "Remember
+  the results for the shop chat". (#3355)
+- The "Plan in a new chat" button now also stands under a refused call to
+  another service or to a tool the chat may not call, not only under a refused
+  write or bulk plan. (#3346)
+- A judged Shopify bulk run can translate a product's texts into French or
+  Italian, one field per run. A source text over 4000 characters with its
+  markup is not translated, because a cut source would give a cut translation.
+  (#3344)
+- The rule a translated product description has to pass before it is written
+  is in the engine: the target may carry only the elements, attributes and
+  links its source carries. Nothing calls it yet. (#3372)
+- Keyword cards, behind the setting `keyword_cards_enabled`, off by default
+  and read at start: a store chat can propose search terms for a connected
+  store with `keyword_card_propose`. Only terms the catalog holds are kept, on
+  a card the owner decides on, term by term, above the input. Nothing is
+  ticked at first. Cards are stamped for erasure with the store connection and
+  are part of the data archive. Approving a card does not work yet. (#3356,
+  #3364, #3367, #3380, #3389)
+- A workflow plan whose last run failed without a known cause says "The run
+  shows the error." and links to that run. Only a reader who may read the run
+  gets the link. (#3361)
+
+### Changed
+
+- The Shopify prompt plans a change to many products first: on a request in
+  your own message, the model plans the bulk run in the same turn instead of
+  reading the store first, and asks back only when the request names neither
+  the field nor the products. (#3368)
+- Chats on the Mistral API are offered bulk-run planning again, which 2.23.0
+  had stopped. In measurement Mistral plans a run now that the Shopify prompt
+  plans first. (#3374)
+- A refusal in a store chat on a model that may not plan a bulk run names the
+  model switch first and then the new chat the user opens themselves. (#3342)
+- A bulk run halted for a cause meant for the owner alone reads a neutral
+  sentence for everyone else, on every route that answers with a run; what
+  such a reader sees of a run is a fixed list of fields. (#3375)
+- A bulk run halted by the store lock says so and says to plan it again in a
+  new chat; one halted while its connection is being erased says that. (#3363)
+- The mail confirmation and the approval card show the address and the account
+  name in "From", not the account's writing style. The body keeps its
+  paragraphs, and characters that cannot be seen or that reorder text are
+  printed as their code point. (#3350)
+- Mail follows the current Google credential: a new grant, a disconnect or a
+  change of account attaches or detaches the Google mailbox without a restart,
+  and a mailbox that is out of step is retried (5 s, 30 s, 2 min, then every
+  15 minutes). (#3381)
+- Plans and workflows that a run creates or reads from words a chat made carry
+  that chat's mark, also when the owner runs a saved workflow, so removing a
+  store connection will reach them once store erasure is switched on. (#3354,
+  #3365)
+
+### Fixed
+
+- A message with up to ten text uploads counts them all toward the inline
+  budget; past it, all of them go to the files area. Before, only an upload
+  past the limit on its own went there. (#3347)
+- After a 404 the chat is reopened for the turn's own thread, and it binds the
+  chat only while that thread is still open; a chat the user left is not taken
+  over. (#3382)
+- A product write that had landed was reported as failed when the read-back
+  held a `template` element in SVG or MathML. (#3378)
+- Catalog terms: ordinary Burmese words are no longer refused for their
+  spacing marks, and a soft hyphen or zero width joiner before a combining
+  mark no longer leaves the term decomposed. (#3379)
+- Every bulk halt now carries its reason to the worker, so the end of a run is
+  told by the reason and not by a row a resume may have cleared. (#3369)
+
+### Security
+
+- A call a store chat may not make is checked again right before the work is
+  done, and a question the user answered while the chat became contained
+  counts as no. (#3357)
+- A bulk run planned from data a store chat wrote is held to the stamps on
+  what it reads: it may write only to that store, and a stamp that cannot be
+  read plans no run. (#3332)
+- A bulk run from before the upgrade keeps a store host only where it read or
+  wrote one of its targets through that connection; see the upgrade notes.
+  (#3363)
+- Store erasure stays switched off in this release. The erasure run now
+  refuses every start of a plan the connection recorded (due time, event, "Run
+  now"), stops the plan's runs, the approval queue reads the record inside its
+  write lock, and the shop's host is removed from grants, workflow contracts,
+  trigger parameters and connection labels once the data is gone. (#3349,
+  #3366, #3370, #3384)
+- The HTML parser bounds the work it does while it reads a value, not only the
+  bytes, tags and nodes it returns. (#3348)
+
+### Upgrade notes
+
+- On first start `engine.db` moves from schema **101** to **104**.
+  `history.db` stays at **82**; `agent-memory.db`, `mail-state.db` and the
+  data store keep their schema. There is no down path. Version 102 adds the
+  table `planner_origin` (the shop chat a planner chat was opened from,
+  written once) and the column `planning_thread_id` on bulk runs; 103 adds the
+  table `keyword_cards`; 104 rewrites the store host of every contained bulk
+  run: where a run did not read or write a target through a connection, the
+  unknown host is added beside its host, so the connection counts twice.
+  (#3353, #3356, #3363)
+- After the upgrade, a contained bulk run planned before 2.24.0, also one
+  planned under 2.23.0, that did not read or write any of its targets through
+  its connection (such as one planned but not yet previewed) is held: it halts
+  when it is next previewed or written, its undo and a further approval are
+  refused, and its owner plans it again in a new chat. What it wrote stays. A
+  run that is writing during the upgrade stops part way. Going back to 2.23.0
+  does not release a held run. Finish or undo such runs before the upgrade.
+  (#3363)
+- An instance that goes back to 2.23.0 starts on the upgraded files. 2.23.0
+  does not read `planner_origin`, `keyword_cards` or `planning_thread_id`:
+  shop chats show no runs planned from them and keyword cards are not erased
+  with a connection. An archive export marks itself as possibly incomplete. A
+  Google mailbox the owner removed under 2.24.0 is attached again. The host
+  rows written by 104 stay, so a run held after the upgrade stays held.
+- A later 2.23.x patch, if one is released, changes no schema: a migration in
+  it would be skipped on an instance that already ran 2.24.0.
+- A translation run writes only through a store connection whose grant holds
+  `write_translations`, `read_translations` and `read_locales` and whose
+  confirmed customer text names translations. Without the read scope the
+  preview cannot read the translations; without the rest the run halts at its
+  first write after approval. Reconnect the store connection with the
+  translation scopes first. (#3344)
+- New environment flag `LYNOX_FEATURE_CONTAINED_TOOLS`, default off: the
+  tables and reports of a store chat stay refused until the operator sets it.
+  No default changes. (#3352)
+- New setting `keyword_cards_enabled` in `config.json`, default off and read
+  at start: `keyword_card_propose` is not registered until it is set. (#3389)
+- The Mistral line in the 2.23.0 notes no longer applies: `bulk_plan` is
+  offered on Mistral again, and the lock stays in the code with an empty list.
+  (#3374)
+- New routes: `GET /api/threads/:id/bulk-runs`,
+  `GET /api/threads/:id/keyword-cards`, `POST` on
+  `/api/threads/:id/keyword-cards/:cardId/decide` (owner only) and
+  `GET /api/keyword-settings`. The config route takes `keyword_settings`
+  and answers 400 for an unsupported country or language. (#3353, #3356,
+  #3380)
+
+## 2.23.0 — 2026-12-16
+
+This release makes a connected store safe to read and to erase. Chats that
+read a store connection's data are tracked. The tables and reports they write
+are kept apart, and what they leave behind (tables, reports, queued mails,
+plans, workflows, memories, subjects) is removed when the connection is
+erased. A bulk run that holds such data writes only to its own store.
+Reading your own Shopify store in chat no longer asks each time, WooCommerce
+products are read as stored, and follow-up chips arrive after the answer
+instead of before it. Product translations get their
+checks and write path in the engine, but are not offered to the planner yet.
+
+### Added
+
+- A Shopify bulk run can carry the product translation form: the engine can
+  read a product's translations per locale, write one only under its own
+  consent text and undo it against what the write left. Each translated text
+  is checked against the source text it translates (links, addresses, phone
+  numbers, numbers with their units, length, script characters), and a
+  refused translation is not sent. Planning such a run is not offered yet and
+  no preset grants it, so nothing changes for a current run. (#3315, #3316,
+  #3334, #3337, #3311)
+- Tables and reports written by a chat that read store data are stamped with
+  the store connection they came from. A stamped report is kept in its own
+  directory, only as markdown or mermaid, and is not shown in the gallery
+  yet. Only the owner reads stamped data freely; chats and runs without a
+  chat read it only as its stamp allows, and file tools and the shell are
+  kept away from the stamped reports directory. Stamped data is kept only
+  where the shell is isolated; otherwise a write that would leave a stamp is
+  refused. The owner's archive and JSON export now carry stamped tables and
+  reports, with a note on what deleting them in lynox does and does not
+  reach. (#3318, #3322, #3323, #3331)
+- A contained bulk run writes only to the one store connection, at the one
+  store host, its chat read from. (#3317)
+- A WordPress user or WooCommerce customer deletion is held for approval
+  like the other writes that reach people. (#3324)
+- A bulk run on a WooCommerce variation names it by its attributes in the
+  probe. (#3320)
+- An instance provisioned by a control plane reports which shop each Shopify
+  store connection holds: after a completed connect, after a complete erasure
+  and once at boot. Reports are best effort, time out after 5 seconds and
+  never block the request. Elsewhere nothing is sent. (#3314)
+- A saved workflow is judged by the chats that wrote it, like a plan: a
+  person with access who may not read such a chat gets the workflow without
+  its words in the library, and export, edit, chat loading, scheduling and the
+  grant preview refuse it. A plan on such a workflow is refused from chat as
+  well. (#3302, #3306)
+- A fixed spreadsheet target of a workflow can be bound to one sheet by its
+  ID, so a renamed sheet does not move the grant. A contract made before this
+  version still names its files but lifts no write until it is set up again.
+  (#3307)
+- A `run_workflow` trigger records the id of its last run, the one
+  `diagnose_workflow_run` opens. Every other trigger kind stores none.
+  (#3326)
+- The Google files a conversation read are kept in its thread, so a write to
+  one of them after outside content is still asked about after a reload or a
+  compaction. (#3305)
+
+### Changed
+
+- Reading your connected Shopify store in chat no longer asks for approval
+  each time. A GraphQL query that only reads, sent by you to your store's own
+  API, goes out without a question; the URL, method, headers and body must
+  all leave no room for a write. A request that could write is asked or
+  refused as before, and so is any such request from someone with access to
+  your instance. (#3341)
+- Follow-up chips arrive after the answer is done. On the Web UI the model is
+  no longer offered `suggest_follow_ups`; once a run ends, one small call
+  writes the chips and the stream sends them after `done`, so the input is
+  free at `done`. A new message cancels a chip call still out; its cost is
+  booked on the run. Other API clients get no chips and no extra wait. (#3308)
+- Erasing a store connection now also removes the knowledge its contained
+  chats wrote (memories and durable entries), the subjects they created that
+  nothing else holds, mails they queued for approval, and the plans and
+  workflows they made. A subject something else still holds is kept and
+  named to the owner by id. An erased plan's queued mail is refused. Closing
+  the connection for good keeps a chat that is still running from attaching
+  it again. (#3318, #3328, #3335, #3338)
+- Bulk runs on a Shopify store choose their reads and writes by the run's
+  form, never by a default. A run of unknown form is checked as a product's
+  HTML, and a read without a form halts. (#3304)
+- A bulk run whose write form is no longer checked is held until the owner
+  confirms it again, on resume, re-entry and undo. (#3300)
+- A bulk run whose target table is stamped, or created again after planning,
+  halts before it reads a row. The reason shown to chats and mandates is one
+  fixed sentence; the specific cause is shown to the owner only. (#3339)
+- On Mistral with bulk runs on, `bulk_plan` is no longer offered. The model
+  keeps `bulk_status` and can look at planned runs, and answers with the
+  settings path instead. (#3336)
+- The refusals for a run without a chat answer alike for a table
+  that does not exist and one that is stamped, so a write cannot learn which
+  stamped names exist. (#3329)
+- The inbox overview says when it looked at unread mail only, and names a
+  failed account or a reached limit. (#3333)
+- A reopened chat shows its attached files by name. (#3330)
+- On an instance with a connected store, run text is kept out
+  of records no erasure reaches: security events carry no input preview and
+  name only the kind of a source, the write diff preview is not printed, and
+  a read-aloud's cost line keeps its character count. Older security rows are
+  rewritten once to the reduced form. (#3319)
+
+### Fixed
+
+- WooCommerce products and reviews are read as stored in bulk runs. Before,
+  descriptions came back with paragraphs added and shortcodes run, and an undo
+  wrote that shown form back into the field. A write to a field WooCommerce
+  returns only as shown is refused, and a run planned before or an undo that
+  hits it halts with a sentence that says why. (#3310)
+- Copying an Allow/Deny question in Firefox keeps the line break after a
+  value boxed at the end of a line. (#3321)
+- The prompt fallback shows each value in its own box and on one line.
+  (#3325)
+
+### Security
+
+- Store requests that may write a product translation are refused in the HTTP
+  tool, and the whole body is read for it, including bodies that are
+  encoded in layers or cannot be read. (#3311)
+- Stamped data and its directory are held to the read rule on every route the
+  API registers, in the file tools and in `batch_files`. The shell is kept
+  away from them by its isolation; its own path check is a best effort.
+  (#3323, #3331)
+- A contained chat's bulk run cannot be pointed at another store, host or
+  connection than the one its data came from. (#3317, #3318)
+
+### Upgrade notes
+
+- On first start `engine.db` moves from schema **97** to **101** and
+  `history.db` from **81** to **82**; `agent-memory.db` and `mail-state.db`
+  are unchanged. There is no down path. Version 98 adds the store host of
+  each contained chat, 99 tightens when it can be written, 100 marks whether
+  a plan or workflow was made from a chat, 101 stores the collection id a
+  data-store run was planned on; 82 in `history.db` adds the Google files a
+  thread read. The data store gains two tables when it opens,
+  `collection_stamps` and `stamp_scrub_owed`. (#3317, #3318, #3328, #3339,
+  #3305, #3322, #3338)
+- A chat that read a store connection before the upgrade has no recorded
+  store host. It reads on, but feeds no bulk run; start a new chat to plan
+  one. (#3317)
+- An instance that goes back to 2.22.0 after 2.23.0 has run starts on the
+  upgraded files. While 2.22.0 runs, it does not read the new columns and
+  tables: a contained chat's bulk run is not held to its one store; plans
+  and workflows made from a chat are not told apart from the owner's own;
+  stamps on tables and reports
+  are not honoured, so a report in the stamped directory is not shown and
+  such data is not erased with a store connection. Keep 2.23.0 or later
+  running once a store connection's data has been stamped.
+- A later 2.22.x patch, if one is released, changes no schema: a migration in
+  it would be skipped on an instance that already ran 2.23.0.
+- No new environment flag and no changed default. The existing
+  `LYNOX_FEATURE_SHOPIFY_BULK_READ`, `LYNOX_FEATURE_BULK_RUNS`,
+  `LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS` and
+  `LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT` keep their defaults.
+- A workflow's reviewed contract made before this release binds no sheet:
+  its spreadsheet writes ask again until the target is set up once more in
+  the scheduling dialog. (#3307)
+- The run route accepts `follow_ups_after_done: true` in its body to get the
+  chips after `done`; clients that omit it see no change. New 409 codes:
+  `artifact_stamp_unreadable`, `artifact_stamp_no_isolation` and
+  `artifact_stamp_type` on saving an artifact that holds store data, and a
+  `plan_erased` refusal for a queued mail of an erased plan. (#3308, #3322,
+  #3328)
+- Bulk runs from before the upgrade keep the target they were recorded
+  with. A contained run against a workspace file or a data-store table that
+  was planned before the upgrade is refused after it, its undo included;
+  plan it again. (#3317, #3339)
+- After going back to 2.22.0, every archive export from 2.22.0 is marked as
+  possibly incomplete, because the data store now holds tables 2.22.0 does
+  not know.
+
+## 2.22.0 — 2026-12-14
+
+This release lets bulk runs on a Shopify store write a product's own
+metafields, try a change on a few products by title, and adds Brave as a web
+search backend. Bulk runs move to their own Automation section and name
+products and fields as the shop does. After outside content has entered a
+conversation, shell commands and writes to a Google file it read are asked
+about first, and a schedule set up there reads without asking only from the
+sites its owner confirmed. More WooCommerce and WordPress writes that reach
+other people are held, and people with access see less of chats they may not
+read.
+
+### Added
+
+- Bulk runs on a Shopify store can write a product's own metafields, with the
+  same approval, history and undo as the other write forms. Each field's
+  definition is read first and its type is pinned into the approval; a run
+  halts and says so if a definition changes. A metafield run can carry a judge
+  that decides each product's text metafields from that product's own data,
+  and the owner approves the preview before anything is written. (#3205,
+  #3248)
+- A Shopify bulk run can be planned on one to five products named by their
+  whole title, to try a change on a few products before a whole group. (#3275)
+- Bulk runs have a retention sweep: a run family idle for 90 days has its
+  targets, values and rule emptied. It is behind
+  `LYNOX_FEATURE_BULK_RETENTION` and off by default. A run that may still
+  write no longer holds its family for good, and an act on a run emptied in
+  the meantime is refused under the lock. (#3033, #3233, #3242)
+- A store connection can no longer be removed in Settings: removing it has
+  to erase what lynox read from the store, so the request is refused and
+  nothing changes. On a hosted instance the note points to lynox support; on
+  a self-hosted one the data stays until a later version can erase it. That
+  erasure is built (bulk runs and their triggers stopped first, then chats,
+  run history, bulk runs, targets, host probes, audit rows, profile and
+  tokens) and stays switched off in this release. A connection is bound to
+  the shop its first connect signed for, and reconnecting it to another shop
+  is refused. (#3244, #3256, #3270, #3277)
+- The Brave Search API is available as a web search backend. Set
+  `BRAVE_SEARCH_API_KEY` (or enter the key in Settings); optional
+  `LYNOX_SEARCH_COUNTRY` and `LYNOX_SEARCH_LANG` narrow results. A key entered
+  in Settings takes effect after a restart. If Brave fails, search falls back
+  to a healthy SearXNG, or else to DuckDuckGo. Without a key nothing changes.
+  (#3227)
+- Web search is probed on a timer and its state is reported in the health body
+  for the uptime monitor. (#3225)
+- Claude Sonnet 5.5 can be set as `balanced_model`, and Opus 5.5 can be
+  chosen as a deep-tier model in the Anthropic catalog. No default and no
+  preset points at them; the balanced tier keeps running Sonnet 4.6 unless set
+  otherwise. (#3271, #3282, #3290)
+- With `LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS` (off by default, set by the
+  operator), the scheduling dialog of a saved workflow can name fixed
+  spreadsheets and calendars of the connected account. That workflow's own
+  run may then write values as plain text to a named spreadsheet or add an
+  event without guests to a named calendar, also after reading outside
+  content. With `LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT` off, a stored grant
+  for requests no longer lifts a write either. (#3208, #3237)
+- The Triggers view says on a trigger's card why a background run never
+  started: a spending cap reached, too little left under a cap, other runs
+  holding the budget, no AI budget free, or a check before the start. (#3187)
+- A reminder now records whether its push was sent and why not, and shows its
+  delivery to the owner only; a reminder that reached no device no longer
+  reads as delivered. (#3154)
+- The owner's access log words what each step did ("Event created · Google
+  Calendar") and what each read returned, in German and English. A chat of a
+  person whose access ended locks its input. (#3274, #3281)
 
 ### Changed
 
 - After content from outside has entered a conversation, a write to a Google
   document or spreadsheet that the conversation read is asked about first,
-  even when the owner typed its ID or link. The question names the file by
-  its title and its ID. A helper's session and a run nobody watches refuse
-  the write; a trigger whose instruction names the file word for word may
-  still write to it. A Docs or Sheets read takes only a bare file ID, as a
-  Drive read does. (#3159)
+  even when the owner typed its ID or link. The question names the file by its
+  title and its ID. A helper's session and a run nobody watches refuse the
+  write; a trigger whose instruction names the file word for word may still
+  write to it. A Docs or Sheets read takes only a bare file ID, as a Drive
+  read does. (#3159)
+- Once a conversation has read outside content, a shell command is asked about
+  first, also after the chat is reloaded. A schedule set up in such a
+  conversation starts each run with that mark, so its shell commands wait for
+  the owner's answer. Its confirmation now lists the sites its title and
+  description name, and a plain read from those sites goes ahead without
+  asking; a read that sends its own headers or a body asks, as do other
+  reads, and a run nobody watches refuses them. A schedule set up
+  before this release has no confirmed sites; when its title or description
+  names a site, the trigger list shows "Check sites", and confirming it again
+  lets its runs read from them. (#3153, #3262)
+- On a managed plan the owner can set session, daily and monthly spending caps
+  below the plan's ceiling, as on the other tiers; an own value can only lower
+  a cap. (#3147)
+- A judged bulk run is held to a first run of at most 50 targets until its
+  verdicts were seen, and a later judged run waits until its page showed a
+  sample. A judge writes a field only as its source states it, and judge and
+  plan rule keep to facts the data holds; before, thin product data produced
+  claims such as "hochwertig" or "nachhaltig". Bulk writes are bounded by the
+  approval's expiry. (#3149, #3166, #3186, #3216, #3158)
+- Bulk runs on the Fireworks presets are judged by NVIDIA Nemotron 3 Ultra,
+  since the earlier judge model, GPT-OSS 120B, is no longer served there; it
+  is also gone from the Fireworks model picker. The judge's output budget has
+  a measured floor so the reasoning no longer cuts the verdict off. (#3223,
+  #3232)
+- Bulk runs moved from Activity & Cost to a fourth Automation section
+  (`/app/hub?section=bulk`). With bulk runs off, the tab and the chat say so
+  and point to Settings -> Tool permissions -> Bulk runs, and the chat no
+  longer offers follow-up chips that go around the switch. A bulk plan that
+  would push the unapproved runs over the cap is refused instead of silently
+  pruning an older one, and a spread line's hosts are sent a page at a time.
+  (#3229, #3269, #3273, #3197, #3181)
+- The chat steers an ordinary request to change many rows, or a few products
+  by title, to a bulk run instead of writing the rows itself, and no longer
+  promises a preview, approval or undo that no run stands behind. It also
+  tells the owner where an undo stops (a target changed since keeps its newer
+  value, an atomic undo changes nothing once one target moved). (#3258, #3260,
+  #3292)
+- A bulk run's page names things as the owner knows them: WooCommerce products
+  by title and fields as the shop's admin does ("Regulärer Preis"), data-store
+  rows by their first text column with the value a plan refused, and a data-
+  store run's table. Two products of one title are told apart, a run with
+  nothing to approve says so, and reads are worded with the product named.
+  (#3163, #3170, #3252, #3288, #3279, #3291, #3097, #2949, #3087, #3183)
+- The bulk preview prints markup names, attribute values, hidden characters
+  and box marks so that two values that differ cannot read alike (ampersands
+  as entities, hidden characters as code points, right-to-left names set
+  apart), and keeps product names whole in a column that fits a phone. (#3250,
+  #3265, #3276, #3280, #3240, #3245, #3251, #3268, #3284, #3287, #2958, #3086,
+  #3243, #2756)
+- Confirmation and approval screens read more clearly: the sender of a mail
+  shows as address and name in the language's quotation marks, an answered
+  confirmation shows its decided state, "read more" opens the box instead of
+  scrolling it and counts the same on both boxes, the inbox action is called
+  Hide, the changed-files card is titled "Review changed files" and no longer
+  covers the answer on a phone, and a trigger with an unreadable time says
+  "Datum unbekannt". (#3064, #3176, #3178, #3056, #3189, #3299, #3057, #3055,
+  #3188, #3129, #3182)
+- A workflow run keeps the first cause that ended it, runs a saved workflow
+  with the failure handling it was saved with, and starts no queued step of a
+  capped phase after a gate halt. `on_failure: notify` now runs as `continue`
+  and is no longer offered by `run_workflow`. A scheduled run executes only
+  the workflow version its stamp was checked against. (#3171, #3156, #3184,
+  #3193, #3249)
+- A 403 from a target system is reported as the host's refusal, with the
+  refused target marked, instead of as a refused credential that sends the
+  owner to reconnect. (#3235)
+- Notices of runs and reminders go to the owner's devices only, and a person
+  with access gets a fixed sentence of how a run ended, never its result. The
+  owner's test push no longer counts a helper's phone. (#3161, #3172)
+- Mistral tier slots and presets stay off while the Shopify store exchange is
+  on. Backups past the retention period are pruned by the backup taken when
+  the engine starts on a new version, keeping the newest two and those of the
+  previous version. (#3195, #3230)
+- Reminders, run states and a request for no memory are kept out of memory. A
+  thread the engine opens (a workflow's question, a failed run's report, a
+  watched page) no longer shows an invented opener in the owner's bubble.
+  (#3192, #3174)
 
 ### Fixed
 
 - A Google credential refused as revoked no longer deletes a newer token that
   a reconnect stored in the meantime, and records no revocation for a
-  connection that still lives. (#3043)
+  connection that still lives. The engine holds one Google credential for its
+  lifetime, so tools, mail and requests in flight see the same one. (#3043,
+  #3226)
 - A bulk run on an internal target whose read ended with no trigger left to
   continue it is now halted, so the owner can resume it; before, it stayed
   planned and could not be resumed. When halting a stopped bulk preview or
   judge fails, the owner still gets the fixed stop sentence, not the raw
   error. (#3185)
+- A turn that ended with only follow-up chips now gets one request for the
+  reply, also when the model wrote remarks between tool calls but no answer
+  after the last result. Chips recovered after a turn follow the language of
+  the user's message. (#3286, #3296, #3150)
+- Deleting a chat retries a cleanup step that failed after the commit; before,
+  the chat was gone, the delete answered 200 and the step never ran again. A
+  message the user stopped while it waited no longer resends when the
+  connection returns, the re-attach stream is bound to its own thread, and
+  chat stop and stream writes are placed by bubble. Deleting a chat also
+  deletes the question chats of its workflows and the debug captures of its
+  runs. (#3264, #3160, #3217, #3207, #3256)
+- "Confirm the probe and keep writing" says so when the probe is confirmed but
+  the resume meets the rate limit. A judged start that finds its run moved on
+  ends and links no run. A run that is gone says it is gone. (#3165, #3069,
+  #3046)
+- The system prompt describes web search by the current network settings, and
+  counts a plugin's tool as a way to the web; before, an agent whose only way
+  out was a plugin was told it could not open pages. (#3196, #3191)
+- A person with access no longer sees a Run now button on a plan they cannot
+  start, an ambiguous short plan id is refused on every plan edit, and a mark
+  on a plan resolves by one rule. (#3169, #3162, #3180)
+- A trigger list reads workflow origin chats once instead of per plan;
+  artifact links and a step sub-agent's answer links come from the run
+  history; an artifact's metadata is read through held handles. (#3222, #3155,
+  #3168)
+- The profile's token endpoint mark, a stored profile read, and a built-in
+  provider's profile base are kept to the provider's API. A built-in
+  provider's client secret is refused before its dialog opens instead of
+  ending in a 403. (#3164, #3175, #3088, #3204)
+- A provider's refusal of an OAuth grant starts the 14-day erasure it was
+  built for. (#3157)
+- Two log lines no longer carry run text. (#3209)
+
+### Security
+
+- An instance hosted by the lynox platform starts only on the vault key
+  delivered in the container environment. The start is stopped when
+  `LYNOX_VAULT_KEY` does not open the vault on disk, before anything is
+  written under that key; no vault opens without a key, and one key is pinned
+  when two first opens race. Operator backfill scripts check the key before a
+  store opens. (#2598, #2609, #2620, #2811)
+- More WooCommerce and WordPress writes whose effect reaches someone else are
+  held despite a grant or a remembered yes, and bulk runs cannot write them:
+  settings and payment gateways, stock fields, refunds, notes, paid orders and
+  fulfillment, store checkout and the batch route, PayPal, templates, XML-RPC,
+  blueprints, store launch, the store currency, WooCommerce.com, shop emails,
+  code installs and activations, the abilities run, MCP and mobile app sign-in
+  routes, however the request body is shaped. Held writes say why they are
+  held, to the owner and the model. A bulk run no longer writes a new
+  shortcode into a shop that runs them. (#3135, #3173, #3190, #3257, #3263,
+  #3267, #3272, #3278, #3285, #3289, #3294, #3298, #3297, #3283)
+- A person with access no longer reaches words of a chat they may not read:
+  plan words are judged by every chat that wrote the plan or its workflow,
+  runs record those chats on what they write, `save_workflow`,
+  `diagnose_workflow` and `run_workflow` judge the person first, unreadable
+  stored words are not scanned, and refused-step targets are named by kind and
+  count. A plan records who wrote its text. (#3062, #3148, #3066, #3213,
+  #3219, #3224, #3228, #3234, #3293, #3295)
+- An autonomous caller is refused every interactive workflow, and a workflow
+  written in a chat that had read outside content keeps that mark on every
+  start. (#3253, #3203)
+- `read_file` reads exactly the file the permission guard judged, and the diff
+  preview and artifact store open files from a held root without following
+  swapped links. (#3206, #3211, #3221)
+- Sheets and Docs IDs and ranges are checked before any question, a Google
+  sign-in token goes only to a Google endpoint, and a write to a Google target
+  the owner did not name shows only its mark. (#3236, #3218, #3215)
+- A judged record is framed with a nonce no value can know, run ids the
+  workflow lookup cannot carry fail closed, and write requests are read as
+  WordPress reads them. (#3238, #3246, #3254, #3259)
+- A manifest name is checked and nested pipeline lists are capped in the
+  runner. (#3151)
+
+### Upgrade notes
+
+- On first start `engine.db` moves from schema **85** to **97** and
+  `history.db` from **78** to **81**; `agent-memory.db` and `mail-state.db`
+  are unchanged. There is no down path. (#3033, #3062, #3066, #3148, #3149,
+  #3155, #3203, #3205, #3213, #3215, #3243, #3244, #3262, #3264, #3291)
+- An instance that goes back to 2.21.1 after 2.22.0 has run starts on the
+  upgraded files, but its data export is marked incomplete until 2.22.0 or
+  later runs again. While 2.21.1 runs, it does not read what 2.22.0 recorded
+  in new columns, such as a workflow's outside-content mark or the cap a bulk
+  run was first approved with.
+- A later 2.21.x patch, if one is released, changes no schema: a migration in
+  it would be skipped on an instance that already ran 2.22.0.
+- A schedule set up before this release in a conversation that had read
+  outside content has no confirmed sites. Its runs ask before a read from a
+  site its owner did not name, as before, and now also before every shell
+  command; a run nobody watches refuses such a read. When its title or
+  description names a site, confirm it again from the trigger list ("Check
+  sites") to let it read from those sites. (#3153, #3262)
+- `DELETE /api/api-profiles/:id` answers 409 `store_erasure_support` for a
+  store connection and keeps it. A short plan id that names more than one
+  plan is answered with 409 `ambiguous_id` on every edit and switch, for the
+  owner as for anyone with access. (#3162, #3244)
 
 ## 2.21.1 — 2026-12-09
 
@@ -192,10 +959,12 @@ bulk runs, backups and restores are hardened.
   line longer than three lines is cut with "Show more". Each changed part is
   brought into sight below it, is a Tab stop before the buttons, and is
   announced by its mark and title. (#2890, #3008, #3018)
-- The review card is titled "Review changes" and says that waiting messages
-  go out once the changes are decided. Toasts appear at the top of the screen
-  and above overlays, no longer covering the chat input, and the command
-  palette no longer opens over an open dialog. (#2916, #2953)
+- The review card is titled "Review changed files", its buttons keep or
+  revert files, and it says that waiting messages go out once the files
+  are decided. On a phone it starts folded to its head line, and the end of
+  the answer above it stays in sight when it opens. Toasts appear at the top
+  of the screen and above overlays, no longer covering the chat input, and
+  the command palette no longer opens over an open dialog. (#2916, #2953)
 - When a send is refused, the chat now says why instead of showing a general
   error: the instance is restarting, it is restoring data and will restart
   afterwards, or (on a 502 or 503 without a known code) it did not respond. A

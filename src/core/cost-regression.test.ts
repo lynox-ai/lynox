@@ -102,7 +102,8 @@ const DK1_SWAP_TOOL_NAMES = new Set(['remember', 'recall', 'memory_block_edit', 
 // `bulk_plan`/`bulk_status` are the same case behind `bulk_runs_enabled` (ships OFF): the dry
 // run lands before the approval and apply slices, so no default tenant is offered a tool that
 // can only ever preview.
-const FLAG_GATED_TOOL_NAMES = new Set(['calendar_read', 'bulk_plan', 'bulk_status']);
+// `keyword_card_propose` likewise, behind `keyword_cards_enabled` (ships OFF).
+const FLAG_GATED_TOOL_NAMES = new Set(['calendar_read', 'bulk_plan', 'bulk_status', 'keyword_card_propose']);
 
 /** All builtin `ToolEntry` objects exported from the builtin tools barrel (minus the DK.1
  *  swap tools and the flag-gated ones — see above; neither is on a default turn's wire). */
@@ -511,10 +512,28 @@ function measureStaticPrefixTokens(): number {
 // one-column key that is not a subject column, and that rows carrying their own id get it. A table
 // made in chat without one cannot be changed by a bulk run, and the model learns that only here,
 // before it creates the table.
+// 2026-12-13: +17 (24216 → 24233, both measured the same run with the budget set to 1, the base
+// main 3c03b5eea7, prompts.ts the only prefix file that differs) — the Web UI suffix says to write
+// the reply as text before `suggest_follow_ups`. Models that put the reply in a response of its
+// own skipped it and ended the turn with tool steps and chips alone; the engine now asks once for
+// the missing reply, and this sentence keeps that extra call rare.
 // A run that holds bulk_plan gets `data_store_insert` with one more sentence (`insertMatchedToBulk`,
 // ~69 tokens). bulk_plan is flag-gated and not measured here, so neither is that sentence: a default
 // tenant does not pay it.
-const STATIC_PREFIX_BUDGET = 24216;
+// 2026-12-14: −245 (24233 → 23988, measured) — the Web UI suffix is empty: the chips no longer
+// come from the turn model but from one call after the run (`followUpsAfterRun`), so the turn's
+// prompt no longer asks for `suggest_follow_ups` or for the reply before it.
+// 2026-12-16: +126 (23988 → 24114, measured with the budget set to 1, the new tool the only
+// prefix change) — `keyword_card_propose`, registered wherever engine.db is: the model proposes
+// search terms for a connected store, the engine checks them against the catalog and the owner
+// decides on the card. Its description was cut to two sentences before the bump.
+// 2026-12-17: −140 (24114 → 23974, measured) — `keyword_card_propose` moved behind
+// `keyword_cards_enabled` (ships OFF), so a default tenant's prefix no longer carries it.
+// 2026-12-22: +108 (23974 → 24082, measured on the full suite at this change, task.ts the only
+// prefix file that differs) — the `schedule` field of task_create and task_update says that cron
+// is read in UTC and how to convert the user's local hour. It used to give '0 8 * * *' as "daily
+// at 8am", and the model wrote the user's local hour as UTC.
+const STATIC_PREFIX_BUDGET = 24082;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a

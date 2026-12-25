@@ -5,16 +5,17 @@ import { randomUUID } from 'node:crypto';
 import { validateManifest, maxStepsFor, parallelStepCapFor } from '../../orchestrator/validate.js';
 import { runManifest, retryManifest, buildRunCtx } from '../../orchestrator/runner.js';
 import { isFilingResult } from '../../core/approval-filing.js';
-import { WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED, WORKFLOW_END_CHECK_FAILED_ERROR, callerWorkflowRunAs, savedWorkflowSource } from '../../orchestrator/run-source.js';
+import { WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED, WORKFLOW_END_CHECK_FAILED_ERROR, WORKFLOW_ERASED_CHECK_FAILED, WORKFLOW_ERASED_CHECK_FAILED_ERROR, WORKFLOW_ERASED_MID_RUN, WORKFLOW_ERASED_MID_RUN_ERROR, callerWorkflowRunAs, erasedRefusal, isAuthorStop, savedWorkflowSource } from '../../orchestrator/run-source.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from '../../orchestrator/result-truncate.js';
 import { estimatePipelineCost } from '../../core/dag-planner.js';
 import type { Manifest, AgentOutput, RunState, RunHooks } from '../../types/orchestration.js';
-import { reportedErrorStep, reportedFailureForCaller } from '../../types/orchestration.js';
+import { failedOnlyOnRefusedReads, reportedErrorStep, reportedFailureForCaller } from '../../types/orchestration.js';
 import type { RunHistory } from '../../core/run-history.js';
+import type { BudgetNoteRef } from '../../core/render-projection.js';
 import { formatUsdAmount, getErrorMessage } from '../../core/utils.js';
 import { getSessionCostCeiling } from '../../core/session-budget.js';
 import { asksOnlyViaAskUser, isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
-import { withWorkflowDefaults, workflowAwaitsStampResult, workflowStampState } from '../../core/workflow-stamp.js';
+import { withWorkflowDefaults, workflowAwaitsStampResult, workflowStampState, workflowStepHosts } from '../../core/workflow-stamp.js';
 import { bindWorkflowParameters } from '../../orchestrator/workflow-params.js';
 import { applyModifications, type StepModification } from '../../orchestrator/workflow-edit.js';
 import { DEFAULT_STEP_TIMEOUT_MS, undeclaredInlineStepTier, newRunTaint, runGrantSet, chatOriginOf, type RunTaint, type SubAgentPromptHandles } from '../../orchestrator/runtime-adapter.js';
@@ -22,7 +23,8 @@ import { CreatedDocuments } from '../../core/created-documents.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import type { UntrustedCause } from '../../core/untrusted-signals.js';
 import { heldTakenIn } from './taken-in.js';
-import { normalizeTier } from '../../types/index.js';
+import { isRefusedRead, takesUnrecordedSendReason } from '../../core/origin-notices.js';
+import { liftsAfterUntrusted, normalizeTier } from '../../types/index.js';
 import { modelCapability } from '../../types/models.js';
 import type { ToolContext } from '../../core/tool-context.js';
 import type { IMemory } from '../../types/memory.js';
@@ -32,8 +34,8 @@ import { stepIdCollision, templateRefIssue, templateRefStep } from '../../orches
 import { isStepIdShape, runStepIds, shownStepId, stepIdIssue, stepRunNames } from '../../orchestrator/step-id.js';
 import { maskSecretPatterns } from '../../core/secret-store.js';
 import { chatIsContained, CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained } from '../../core/containment.js';
-import { chatThreadOf } from './private-thread.js';
-import { UNGRANTED_WRITE_PREFIX, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+import { chatThreadOf, noteWorkflowWordsRead, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
+import { UNGRANTED_WRITE_PREFIX, UNRECORDED_GRANT_NOTE, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 import { MEMBER_CONNECTION_PREFIX, collectingMemberNotes, runCollectingMemberNotes } from '../../core/member-connection-notes.js';
 import { namedTarget, newCorrelationId, type AuditLog, type AuditPhase } from '../../core/audit-log.js';
 import { isOwnerPrincipal, mandateIdOf, principalTag, type RequestPrincipal } from '../../core/request-principal.js';
@@ -293,6 +295,8 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
   const handler = pipelineStreamHandler;
   if (!handler) return {};
 
+  // One id per run: what tells the events of two runs apart that go on at the same time.
+  const pipelineId = randomUUID();
   const HEARTBEAT_INTERVAL = 15_000;
   const heartbeats = new Map<string, { timer: ReturnType<typeof setInterval>; startedAt: number }>();
 
@@ -301,7 +305,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
     const timer = setInterval(() => {
       const elapsed = Math.round((Date.now() - startedAt) / 1000);
       void handler({
-        type: 'pipeline_progress', stepId, status: 'started',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'started',
         detail: `running`, elapsed, agent: 'pipeline',
       });
     }, HEARTBEAT_INTERVAL);
@@ -321,7 +325,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
       if (!manifest) return;
       void handler({
         type: 'pipeline_start',
-        pipelineId: manifest.name,
+        pipelineId,
         name: manifest.name,
         steps: manifest.agents.map(a => ({
           id: a.id,
@@ -336,7 +340,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
     },
     onStepStart: (stepId: string, agentName: string) => {
       void handler({
-        type: 'pipeline_progress', stepId, status: 'started',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'started',
         detail: agentName, agent: 'pipeline',
       });
       startHeartbeat(stepId);
@@ -344,7 +348,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
     onStepComplete: (output: AgentOutput) => {
       stopHeartbeat(output.stepId);
       void handler({
-        type: 'pipeline_progress', stepId: output.stepId, status: 'completed',
+        type: 'pipeline_progress', pipelineId, stepId: output.stepId, status: 'completed',
         durationMs: output.durationMs,
         // Per-step summary for the live checklist (R1) — a one-line condensation
         // of the step's output. Replaces the inline narration the removed
@@ -353,21 +357,35 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
         agent: 'pipeline',
       });
     },
+    // A retry takes this step from the run before it: done, though nothing ran.
+    onStepRetrySkipped: (stepId: string) => {
+      void handler({ type: 'pipeline_progress', pipelineId, stepId, status: 'completed', agent: 'pipeline' });
+    },
     onStepSkipped: (stepId: string, reason: string) => {
       stopHeartbeat(stepId);
       void handler({
-        type: 'pipeline_progress', stepId, status: 'skipped',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'skipped',
         detail: reason, agent: 'pipeline',
       });
     },
     onError: (stepId: string, error: Error) => {
+      const startedAt = heartbeats.get(stepId)?.startedAt;
       stopHeartbeat(stepId);
       void handler({
-        type: 'pipeline_progress', stepId, status: 'failed',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'failed',
         detail: error.message, agent: 'pipeline',
+        ...(startedAt !== undefined ? { durationMs: Date.now() - startedAt } : {}),
       });
     },
   };
+}
+
+/** The sentence the model reads for a stop for the makers' access (`isAuthorStop`), by its stored error. */
+function endedSentence(error: string): string {
+  return error === WORKFLOW_ENDED_MID_RUN_ERROR ? WORKFLOW_ENDED_MID_RUN
+    : error === WORKFLOW_END_CHECK_FAILED_ERROR ? WORKFLOW_END_CHECK_FAILED
+    : error === WORKFLOW_ERASED_MID_RUN_ERROR ? WORKFLOW_ERASED_MID_RUN
+    : WORKFLOW_ERASED_CHECK_FAILED;
 }
 
 /** @internal exported for tests: the run's result as the calling model reads it. */
@@ -387,11 +405,48 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
   const steps: PipelineStepResult[] = [];
   let totalDuration = 0;
   let totalCost = 0;
+  // A run stopped because a store connection's erasure deletes its workflow: its name and what its
+  // steps wrote, results and errors alike, carry that workflow's words, which the erasure removes,
+  // so the caller gets none of them.
+  const erasedStop = state.error === WORKFLOW_ERASED_MID_RUN_ERROR || state.error === WORKFLOW_ERASED_CHECK_FAILED_ERROR;
 
-  for (const [, output] of state.outputs) {
+  // The steps as the run recorded them, so the list, its sums and the run's own row agree: a failed
+  // step's record carries what it really took and cost (its `outputs` entry under `continue` carries
+  // none), and a step that ended the run under `on_failure: stop` has a record but no `outputs`
+  // entry, so it is listed from the record, in the place its end puts it among the others.
+  const failedById = new Map<string, AgentOutput>();
+  for (const r of state.failedSteps ?? []) failedById.set(r.stepId, r);
+  const listed: AgentOutput[] = [];
+  for (const [id, o] of state.outputs) {
+    const r = o.error !== undefined ? failedById.get(id) : undefined;
+    listed.push(r === undefined ? o : { ...o, durationMs: r.durationMs, tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: r.costUsd });
+  }
+  const inOutputs = new Set(listed.map(o => o.stepId));
+  const fromRecord = new Set<AgentOutput>();
+  for (const [id, r] of failedById) {
+    if (inOutputs.has(id)) continue;
+    const after = listed.findIndex(o => o.completedAt > r.completedAt);
+    listed.splice(after === -1 ? listed.length : after, 0, r);
+    fromRecord.add(r);
+  }
+  // Under a stop for its makers' access the model reads why in `endedBecause` alone (1184): a step
+  // listed from its record then carries no error text, since it failed with that stop or after it.
+  // A step's reported reason is model text and may copy the stored error word for word: then it is
+  // the step's report, never a stop for its makers' access (as `endedBecause` below reads it).
+  const authorStop = reportedErrorStep(state) === undefined && isAuthorStop(state.error);
+  // A sub-run that stopped for its makers' access failed with the stored error written for the person
+  // (`NestedRunEndedError`), whatever the run's own cause: its entry reads the sentence written for
+  // the model instead, unless `endedBecause` already says it.
+  const stepError = (output: AgentOutput): string | undefined => {
+    if (erasedStop || (authorStop && fromRecord.has(output))) return undefined;
+    if (output.endedForMakers !== undefined) return authorStop ? undefined : endedSentence(output.endedForMakers);
+    return output.reportedFailure === true ? reportedFailureForCaller(asStepId(output.stepId)) : output.error;
+  };
+
+  for (const output of listed) {
     steps.push({
       stepId: asStepId(output.stepId),
-      result: truncateResult(output.result, resultLimit),
+      result: erasedStop ? '' : truncateResult(output.result, resultLimit),
       durationMs: output.durationMs,
       tokensIn: output.tokensIn,
       tokensOut: output.tokensOut,
@@ -402,7 +457,7 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
       // fixed sentence instead, as one level up in a nested run (`spawnPipeline`), and where the
       // reason is: diagnose_workflow_run shows it, quoted (U-192).
       // The step id inside it is a name too: escaped like the `stepId` field (`asName`).
-      error: output.reportedFailure === true ? reportedFailureForCaller(asStepId(output.stepId)) : output.error,
+      error: stepError(output),
     });
     totalDuration += output.durationMs;
     totalCost += output.costUsd;
@@ -412,15 +467,15 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
   // becomes lynox's own account of why the run ended.
   const reportedBy = reportedErrorStep(state);
   const reportedEnd = reportedBy !== undefined;
-  // Under `on_failure: stop` the runner ends on the reporting step without an entry in `outputs`,
-  // so the steps above never name it: the run says it once, in the same fixed sentence, and the
-  // run's error (the reason) stays out (U-192 1b). A step already named above is not named twice.
+  // The reporting step is named on its own entry above, from its record. Only a run with no record
+  // of it (a state built without the runner) names it here, once, in the same fixed sentence, and
+  // the run's error (the reason) stays out (U-192 1b). A step already named above is not named twice.
   const runLevelNotice = reportedBy !== undefined
-    && ![...state.outputs.values()].some(o => o.stepId === reportedBy && o.reportedFailure === true)
+    && !listed.some(o => o.stepId === reportedBy && o.reportedFailure === true)
     ? reportedFailureForCaller(asStepId(reportedBy)) : undefined;
   const result: PipelineResult = {
     pipelineId: state.runId,
-    name: asName(name),
+    name: erasedStop ? '' : asName(name),
     status: state.status === 'completed' ? 'completed' : state.status === 'rejected' ? 'rejected' : 'failed',
     steps,
     totalDurationMs: totalDuration,
@@ -428,9 +483,7 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
     // A fixed sentence, never stored text: the model is told why the run stopped, so it does not
     // retry it or report a step's failure (1100). The stored error is the short one; only here
     // does the model read what to tell the user (1184).
-    ...(reportedEnd ? {}
-      : state.error === WORKFLOW_ENDED_MID_RUN_ERROR ? { endedBecause: WORKFLOW_ENDED_MID_RUN }
-      : state.error === WORKFLOW_END_CHECK_FAILED_ERROR ? { endedBecause: WORKFLOW_END_CHECK_FAILED } : {}),
+    ...(reportedEnd || !isAuthorStop(state.error) ? {} : { endedBecause: endedSentence(state.error) }),
     ...(runLevelNotice !== undefined ? { reportedFailure: runLevelNotice } : {}),
   };
 
@@ -706,6 +759,10 @@ export interface RunSavedWorkflowResult {
   /** A refusal the run's starter shows in the owner's own language: its code and the values
    *  its sentence needs. `error` keeps the engine's English sentence for every other reader. */
   refusal?: { code: 'hold_exhausted'; cap: string } | undefined;
+  /** The daily or monthly cap (`cap`, with its figures) or a check before the run (`hook`) did not
+   *  let the run start, so no step ran. The worker records such a run as not started rather than
+   *  failed. Kept apart from `refusal`, whose code the library's Run answers with. */
+  notStarted?: { kind: 'cap'; ref: BudgetNoteRef } | { kind: 'hook' } | undefined;
   /** Total USD cost of the run, so a caller can report it to the managed
    *  credit hook (onAfterRun) — the pipeline path otherwise bypasses billing. */
   costUsd?: number | undefined;
@@ -718,12 +775,20 @@ export interface RunSavedWorkflowResult {
   /** The sends its steps refused because a target was not one the owner named, for the run's
    *  result: a run with no calling conversation has nobody else to tell. */
   originRefusals?: import('../../core/origin-notices.js').OriginRefusal[] | undefined;
+  /** Pages its steps were refused are all the run failed on (`failedOnlyOnRefusedReads`). */
+  readsRefusedOnly?: true | undefined;
+  /** A step failed because it did not make its recorded call (`RunState.replayRefused`): a retry
+   *  would fail at the same step. */
+  replayRefused?: true | undefined;
   /** The step whose reported failure (`fail_step`) is `error`: `error` is then the model's text,
    *  and a sink that may not carry it (the escalation thread) names the step instead. A
    *  `stepErrors` entry with `reported` is the same for that entry. */
   errorReportedBy?: string | undefined;
   /** Why the run went ahead without the workflow's write grant, when it has one. */
   grantNote?: string | undefined;
+  /** `grantNote` is the one for writes withheld only for the workflow's unrecorded origin
+   *  (`UNRECORDED_GRANT_NOTE`): a reader that speaks the owner's language says it in that. */
+  grantWithheldUnrecorded?: true | undefined;
   /** Writes a top-level step was refused, or that may have landed before a refused
    *  redirect — one line each, as the refusal reported it (`collectWriteNotes`). For the
    *  owner's run report: a refused write leaves its step `completed`, so nothing else
@@ -905,11 +970,35 @@ export function headlessRunTaint(seed: UntrustedCause | undefined, params: Recor
  * `created_untrusted`, `RunHistory.workflowTakenIn`). The writing chat's grants are not stored, so
  * a mark adds `unknown` to the run's set, also for a run in a conversation that read nothing; the
  * cause fills only a run that has none of its own.
+ *
+ * `unrecordedHosts`: the mark is read because nothing records where the workflow came from
+ * (`RunHistory.workflowOriginUnrecorded`), and the run is for the owner; the set holds the hosts
+ * its steps name (`workflowStepHosts`), which the workflow's stamp preview lists. Where the mark is
+ * the run's only cause and the run has read nothing outside itself yet, a page refused in the form
+ * the stamp lets through (`OriginRefusal.plainHostRead`) and on hosts that list holds tells the
+ * run's result so (`OriginRefusal.reason`), and the notice names the owner's way there. Any other
+ * refusal of a page keeps its own text: the stamp would not let it through. A send to targets that
+ * was refused while the grant was withheld only for that (`OriginRefusal.grantWithheldUnrecorded`)
+ * gets the reason too (`takesUnrecordedSendReason`), without the stamp. A write a clean-only grant
+ * withholds says why too (`RunTaint.unrecordedOrigin`). Call it after the run's `onOriginRefused`
+ * is set: it is that hook it tells.
  */
-export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause): void {
+export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecordedHosts?: ReadonlySet<string>): void {
   if (takenIn === 'none') return;
-  if (taint.seeded === 'none') taint.seeded = takenIn;
+  const onlyCause = taint.seeded === 'none';
+  if (onlyCause) taint.seeded = takenIn;
   runGrantSet(taint)?.add(UNKNOWN_GRANT);
+  if (unrecordedHosts === undefined || !onlyCause) return;
+  taint.unrecordedOrigin = true;
+  const told = taint.onOriginRefused;
+  if (told === undefined) return;
+  taint.onOriginRefused = (r) => {
+    // Read when the refusal comes: a page the run read since then is a cause of its own.
+    const own = taint.earned === 'none' && r.reason === undefined && r.asksNoOne !== true;
+    const stampWay = own && isRefusedRead(r) && r.plainHostRead === true && r.targets.values.every((h) => unrecordedHosts.has(h));
+    // A send says why the run counts as after outside content, not that a target came from it.
+    told(stampWay || (own && r.grantWithheldUnrecorded === true && takesUnrecordedSendReason(r)) ? { ...r, reason: 'originUnrecorded' } : r);
+  };
 }
 
 export async function runSavedWorkflow(
@@ -980,6 +1069,10 @@ export async function runSavedWorkflow(
   if (!planned.template) {
     return { ok: false, error: `Workflow "${planned.id}" is not a saved workflow.` };
   }
+  // A workflow a store connection's erasure deletes is refused before anything reads its steps or
+  // binds its parameters, whose refusals would quote its words; `runManifest` refuses it again.
+  const erased = erasedRefusal(erasedWorkflowReader(runHistory), planned.id);
+  if (erased !== undefined) return { ok: false, error: erased };
   // A run with the question channel may ask through `ask_user`, and through nothing else: the
   // channel reaches no consent gate, and `ask_secret` stays out of a scheduled run (G2).
   const asksItsOwner = runtime?.parentPrompt?.parentAskUserPrompt !== undefined && asksOnlyViaAskUser(planned.steps);
@@ -995,6 +1088,10 @@ export async function runSavedWorkflow(
   // A check that needs the steps as the run executes them builds that copy itself (`runStepIds`).
   const refused = runtime?.checkWorkflow?.(planned) ?? null;
   if (refused !== null) return { ok: false, error: refused };
+  // The hosts the owner was shown when stamping these steps, read off this same copy: only while
+  // the stamp holds on it (`stampedReadHosts`), and only for a run for the owner. A stamped host
+  // is known before the check that refuses a mandate's read (`Agent._ownerKnownVerdict`).
+  const stampedHosts = isOwnerPrincipal(runtime.principal) ? runHistory.workflowStampedReadHosts(planned) : undefined;
 
   // Whether this run passes the workflow's contract on — decided before binding, because a
   // granted run runs with the values the person accepted, not with the caller's.
@@ -1096,8 +1193,12 @@ export async function runSavedWorkflow(
     // grant dialog of the scheduling route while that feature is on, and its stamp
     // still matches.
     const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
-    seedFromAuthor(headlessTaint, runHistory.workflowTakenIn(planned.id));
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
+    const authorTakenIn = runHistory.workflowTakenIn(planned.id);
+    // The owner's way out is said only in a run for the owner: a mandate's run reads no stamp.
+    seedFromAuthor(headlessTaint, authorTakenIn, authorTakenIn !== 'none' && isOwnerPrincipal(runtime.principal) && runHistory.workflowOriginUnrecorded(planned.id) ? new Set(workflowStepHosts(planned)) : undefined);
+    headlessTaint.failOnRefusedRead = true;
+    if (stampedHosts !== undefined) headlessTaint.confirmedReadHosts = stampedHosts;
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
     // has its key before the first step reads anything: what a step reads with 2xx or a search
     // lists is written under `run:<id>`, exactly as a conversation writes under its thread. What
@@ -1106,7 +1207,7 @@ export async function runSavedWorkflow(
     headlessTaint.allowedTargets = new AllowedTargets(runTargetSink(() => runtime?.toolContext?.threadStore ?? null, runId), runId);
     const state = await runManifest(manifest, config, buildRunCtx({
       // A run of a saved workflow depends on the mandates that shaped it (`run-source.ts`).
-      source: savedWorkflowSource(planned.id, runHistory ? (id) => runHistory.getWorkflowAuthorship(id) : undefined, runtime?.toolContext?.mandateEnds),
+      source: savedWorkflowSource(planned.id, runHistory ? (id) => runHistory.getWorkflowAuthorship(id) : undefined, runtime?.toolContext?.mandateEnds, erasedWorkflowReader(runHistory)),
       autonomy: 'autonomous',
       runHistory,
       parentTools: runtime?.tools,
@@ -1155,12 +1256,19 @@ export async function runSavedWorkflow(
       .filter(o => o.error !== undefined && o.error !== '')
       .map(o => ({ stepId: o.stepId, error: o.error, costUsd: o.costUsd, ...(o.reportedFailure === true ? { reported: true as const } : {}) }));
     const errorReportedBy = reportedErrorStep(state);
+    // Writes the grant withheld only because nothing records where the workflow came from: the
+    // owner's way is to accept it again for writes after external content (`RunTaint.unrecordedOrigin`).
+    // Recorded by the refusal itself (`IAgent.noteUnrecordedWithheld`), not read off a result's text.
+    const withheldForUnrecorded = grant.contract !== undefined && !liftsAfterUntrusted(grant.contract)
+      && headlessTaint.unrecordedOrigin === true && headlessTaint.unrecordedWithheld === true;
     return {
       ok: true, runId: state.runId, status: state.status, costUsd, stepErrors, error: state.error,
       ...(errorReportedBy !== undefined ? { errorReportedBy } : {}),
+      ...(failedOnlyOnRefusedReads(state) ? { readsRefusedOnly: true as const } : {}),
+      ...(state.replayRefused === true ? { replayRefused: true as const } : {}),
       // The runner's note when it had to drop the whole contract (an unrecorded run) says more than
       // the decision's, which may name only a withheld part; otherwise the decision's.
-      ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : {}),
+      ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : withheldForUnrecorded ? { grantNote: UNRECORDED_GRANT_NOTE, grantWithheldUnrecorded: true as const } : {}),
       ...(writeNotes.size > 0 ? { writeNotes: [...writeNotes] } : {}),
       ...(originRefusals.length > 0 ? { originRefusals } : {}),
     };
@@ -1300,8 +1408,9 @@ function authorshipReadOnce(runHistory: RunHistory | null | undefined, id: strin
 /** Whether the caller of `run_workflow` may not read `planned`'s words; the owner reads every workflow. */
 function workflowHiddenFrom(deps: PipelineDeps, planned: PlannedPipeline): boolean {
   const reader = deps.parentAgent.principal;
-  // A saved workflow is the tenant's and reads whole for everyone with access. Which one is saved
-  // the rule reads from the stored row itself, not from the copy loaded here, so both agree.
+  // A saved workflow is judged by the chats that wrote it, one that is not saved also by the chats it
+  // ran from. Which one is saved the rule reads from the stored row itself, not from the copy loaded
+  // here, so both agree.
   if (isOwnerPrincipal(reader)) return false;
   try {
     return planHiddenFromReader(reader, { history: deps.runHistory, containment: deps.toolContext?.containment ?? null, threads: deps.toolContext?.threadStore }, { effect: 'run_workflow', pipeline_id: planned.id });
@@ -1310,13 +1419,24 @@ function workflowHiddenFrom(deps: PipelineDeps, planned: PlannedPipeline): boole
   }
 }
 
+/**
+ * What a run of a saved workflow reads to tell whether a store connection's erasure deletes it
+ * (`run-source.ts`), from the engine database the workflow is kept in (`RunHistory.workflowIsErased`).
+ * None without a run history; a run history without engine.db throws, and the run does not start.
+ */
+function erasedWorkflowReader(runHistory: RunHistory | null | undefined): ((workflowId: string) => boolean) | null {
+  if (runHistory === undefined || runHistory === null) return null;
+  return (workflowId) => runHistory.workflowIsErased(workflowId);
+}
+
 async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps): Promise<string> {
   const planned = getPipeline(input.workflow_id!, deps.runHistory, deps.parentAgent.principal);
   if (!planned) {
     return `Error: Workflow "${input.workflow_id}" not found.`;
   }
-  // A person with access does not run a workflow that is not saved and was written in or ran from a
-  // chat they may not read, or one whose writing chat is gone (`planHiddenFromReader`): its steps are
+  // A person with access does not run a workflow that was written in a chat they may not read, or
+  // one whose writing chat is gone, or one that is not saved and ran from such a chat
+  // (`planHiddenFromReader`): its steps are
   // that chat's words, and its results would carry them back. Before anything runs, is echoed or
   // marks it executed; a retry too. Fail-closed.
   if (workflowHiddenFrom(deps, planned)) return `Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`;
@@ -1332,7 +1452,11 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   const runFor = callerWorkflowRunAs(deps.parentAgent.principal, readAuthorship);
   if (runFor.kind === 'refused') return `Error: ${runFor.error}`;
   const runAs = runFor.principal;
-  const source = savedWorkflowSource(planned.id, readAuthorship, deps.toolContext?.mandateEnds);
+  const erasedReader = erasedWorkflowReader(deps.runHistory);
+  const source = savedWorkflowSource(planned.id, readAuthorship, deps.toolContext?.mandateEnds, erasedReader);
+  // Before the parameters bind, whose refusals quote the workflow's words (`erasedRefusal`).
+  const erased = erasedRefusal(erasedReader, planned.id);
+  if (erased !== undefined) return `Error: ${erased}`;
   // Set by the run: a member connection was refused in it, so it is no success in the log (1100).
   let memberRefused = false;
   const asPlanOfAuthor = async <T>(trail: WorkflowRunTrail | null, fn: () => Promise<T>): Promise<T> => {
@@ -1401,6 +1525,13 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   if (deps.autonomy === 'autonomous' && stamp === 'unconfirmed') {
     return `Error: Workflow "${planned.id}" needs first-run confirmation before it can run unattended. Schedule it (the consent step confirms it) or run it from an interactive chat.`;
   }
+  // Its steps and results come back to the run, so within the run of a plan its chats go with what
+  // the run writes after this (`noteWorkflowWordsRead`). Noted after the refusals above (whom it
+  // runs for, interactive, stamp, consent). They quote its id and say a state of it (whether it asks
+  // and how, whether it waits for a stamp or a confirmation), never its words (name, goal, steps,
+  // parameters, results): a refused call leaves what the run writes after it as readable as before.
+  // Before anything of it runs or comes back.
+  try { noteWorkflowWordsRead(deps.parentAgent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
   const resultLimit = deps.config.pipeline_step_result_limit ?? DEFAULT_RESULT_BYTES;
 
@@ -1462,6 +1593,13 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
       // wrapped marker) land a re-run step's durable write as active. Found
       // independently by two review lenses on this PR.
       const retryTaint = newRunTaint(deps.parentAgent);
+      // The workflow's own stamped hosts, never the caller's: only when the steps re-run are exactly
+      // the ones the stamp holds over now (`ranDigest`), only for a run nobody watches (as a fresh
+      // run below), and only for a run for the owner.
+      if (deps.autonomy === 'autonomous' && isOwnerPrincipal(runAs) && prev.ranDigest !== undefined && prev.ranDigest === deps.runHistory?.workflowStampDigest(planned)) {
+        const stamped = deps.runHistory.workflowStampedReadHosts(planned);
+        if (stamped !== undefined) retryTaint.confirmedReadHosts = stamped;
+      }
       if (prev.runTaint) {
         const prevEarned = prev.runTaint.earned;
         if (prevEarned === 'marker' || prevEarned === 'external-tool') {
@@ -1634,7 +1772,19 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
 
     const hooks = buildProgressHooks(deps.streamHandler, manifest);
     const runTaint = newRunTaint(deps.parentAgent);
-    seedFromAuthor(runTaint, heldTakenIn(planned) ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none');
+    const heldAuthor = heldTakenIn(planned);
+    const authorTakenIn = heldAuthor ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none';
+    seedFromAuthor(runTaint, authorTakenIn, heldAuthor === undefined && authorTakenIn !== 'none' && isOwnerPrincipal(runAs) && deps.runHistory?.workflowOriginUnrecorded(planned.id) === true ? new Set(workflowStepHosts(planned)) : undefined);
+    // The workflow's own stamped hosts, never the caller's (`RunTaint.confirmedReadHosts`): read off
+    // the copy whose stamp was asked above, only while it holds there, only when this run changes
+    // none of its steps, only for a run nobody watches (the preview says the list holds for a run on
+    // a schedule; a chat's run asks as before), and only for a run for the owner. A mandate's session
+    // running the owner's workflow runs under the mandate, and a stamped host would be known to it
+    // before the check that refuses a mandate's read (`Agent._ownerKnownVerdict`).
+    if (deps.autonomy === 'autonomous' && isOwnerPrincipal(runAs) && !input.modifications?.length) {
+      const stamped = deps.runHistory?.workflowStampedReadHosts(planned);
+      if (stamped !== undefined) runTaint.confirmedReadHosts = stamped;
+    }
     const state = await asPlanOfAuthor(trail, () => runManifest(manifest, deps.config, buildRunCtx({
       // The chat's run ending (its stop, its time limit): without it a stop between steps, or under `on_failure:
       // continue`, lets the next step start (the scope below only ends the agents already in it).

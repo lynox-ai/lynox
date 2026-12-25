@@ -776,6 +776,106 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		});
 	});
 
+	describe('the sites it reads from without asking', () => {
+		const HOSTS = [
+			{ host: 'shop.example.com', afterTaint: false },
+			{ host: 'xn--bcher-kva.example', unicode: 'bücher.example', afterTaint: false },
+		];
+		const hostLines = (): string[] => [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-host"]')].map((li) => li.textContent?.replace(/\s+/g, ' ').trim() ?? '');
+
+		it('lists each by the name a read is compared by, with its Unicode form beside it, and no warning when written by a person', async () => {
+			await openStamp(twoSteps('d1', undefined, { hosts: HOSTS }));
+			expect(q('stamp-hosts')?.textContent).toContain('Läuft dieser Workflow geplant, liest er ohne Rückfrage von diesen Seiten:');
+			expect(hostLines()).toEqual(['shop.example.com', 'xn--bcher-kva.example · mit Sonderzeichen: bücher.example']);
+			expect(q('stamp-hosts-after-taint')).toBeNull();
+		});
+
+		it('says so when the workflow was written after outside content had been read, and prints a hidden character in a name', async () => {
+			await openStamp(twoSteps('d1', undefined, { hosts: [{ host: 'shop.example.com', unicode: 'sh\u202Eop.example', afterTaint: true }] }));
+			expect(q('stamp-hosts-after-taint')?.textContent?.trim()).toBe('Der Workflow entstand, nachdem fremde Inhalte gelesen worden waren. Prüf, ob du diese Seiten kennst.');
+			expect(q('stamp-host-unicode')?.textContent).toBe('sh<U+202E>op.example');
+		});
+
+		it('shows no list for a workflow that names no site', async () => {
+			await openStamp(twoSteps('d1'));
+			expect(q('stamp-hosts')).toBeNull();
+		});
+
+		it('after hosts_changed, says the sites moved and marks the box with them', async () => {
+			await open('owner', WF, {
+				'GET /workflows/wf-1/stamp-preview': [
+					{ status: 200, body: twoSteps('d1', undefined, { hosts: HOSTS }) },
+					{ status: 200, body: twoSteps('d1', undefined, { hosts: HOSTS.map((h) => ({ ...h, afterTaint: true })) }) },
+				],
+				'POST /workflows/wf-1/confirm': [{ status: 409, body: { code: 'hosts_changed' } }],
+			});
+			await click(q('stamp-review'));
+			await click(q('stamp-confirm'));
+			expect(q('stamp-line')?.textContent?.trim()).toBe('Die Seiten, von denen dieser Workflow geplant ohne Rückfrage liest, haben sich geändert, seit du ihn geöffnet hast. Unten steht jetzt der neue Stand. Prüf ihn und bestätige noch einmal.');
+			expect(q('stamp-settings')?.hasAttribute('data-stamp-changed')).toBe(true);
+			expect(q('stamp-hosts-after-taint')).not.toBeNull();
+		});
+
+		describe('on the card of a stamped workflow that names sites its stamp does not list', () => {
+			const STAMPED = { ...WF, awaitsStamp: false, confirmedAt: '2026-12-01T08:00:00.000Z' };
+
+			it('says how many, opens the same preview, and its confirm sends what that preview showed', async () => {
+				await open('owner', { ...STAMPED, sitesUnconfirmed: { count: 2, afterOutside: false } }, {
+					'GET /workflows/wf-1/stamp-preview': [{ status: 200, body: { ...twoSteps('d1', undefined, { hosts: HOSTS }), stampedAt: '2026-12-01T08:00:00.000Z', awaitsStamp: false } }],
+					'POST /workflows/wf-1/confirm': [{ status: 200, body: { stampedAt: '2026-12-01T08:00:00.000Z', awaitsStamp: false } }],
+				});
+				expect(q('sites-unconfirmed')?.textContent?.trim()).toBe('Dieser Workflow nennt 2\u00a0Seiten, die du noch nicht bestätigt hast. Läuft er geplant und hat vorher fremde Inhalte gelesen, scheitert das Lesen von diesen Seiten, bis du sie bestätigst.');
+				expect(q('stamp-review')).toBeNull();
+				expect(q('stamp-badge')).toBeNull();
+				await click(q('sites-review'));
+				expect(hostLines()).toHaveLength(2);
+				await click(q('stamp-confirm'));
+				expect(posts('/api/workflows/wf-1/confirm').map((c) => c.body)).toEqual([{ expect: 'd1' }]);
+				// The stamp held before: the notice says the sites were confirmed, not that plans can run it now.
+				expect(target.textContent).toContain('Seiten bestätigt. Läuft der Workflow geplant, liest er jetzt ohne Rückfrage von ihnen.');
+				expect(target.textContent).not.toContain('Pläne können diesen Workflow jetzt ausführen.');
+			});
+
+			it('says every scheduled run fails when it was written after outside content, for one site', async () => {
+				await open('owner', { ...STAMPED, sitesUnconfirmed: { count: 1, afterOutside: true } });
+				expect(q('sites-unconfirmed')?.textContent?.trim()).toBe('Dieser Workflow nennt eine Seite, die du noch nicht bestätigt hast. Er entstand, nachdem fremde Inhalte gelesen worden waren. Darum scheitert in jedem geplanten Lauf das Lesen von dieser Seite, bis du sie bestätigst.');
+			});
+
+			it('says the origin is not recorded for a plan saved before an update, for one site and for more, in each language', async () => {
+				const line = async (count: number): Promise<string | undefined> => {
+					await open('owner', { ...STAMPED, sitesUnconfirmed: { count, afterOutside: true, originUnrecorded: true } });
+					const text = q('sites-unconfirmed')?.textContent?.trim();
+					if (component) { unmount(component); component = undefined; }
+					target.innerHTML = '';
+					return text;
+				};
+				expect(await line(1)).toBe('Dieser Workflow nennt eine Seite, die du noch nicht bestätigt hast. Woher er stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum scheitert in jedem geplanten Lauf das Lesen dieser Seite, bis du sie bestätigst. Prüf, ob du diese Seite kennst.');
+				expect(await line(2)).toBe('Dieser Workflow nennt 2\u00a0Seiten, die du noch nicht bestätigt hast. Woher er stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum scheitert in jedem geplanten Lauf das Lesen dieser Seiten, bis du sie bestätigst. Prüf, ob du diese Seiten kennst.');
+				const { setLocale, getLocale } = await import('../i18n.svelte.js');
+				const was = getLocale();
+				setLocale('en');
+				try {
+					expect(await line(1)).toBe('This workflow names a site you have not confirmed yet. Where it comes from is not recorded, because it was saved before an update. So every scheduled run fails to read from it until you confirm it. Check whether you know this site.');
+					expect(await line(2)).toBe('This workflow names 2\u00a0sites you have not confirmed yet. Where it comes from is not recorded, because it was saved before an update. So every scheduled run fails to read from them until you confirm them. Check whether you know these sites.');
+				} finally { setLocale(was); }
+			});
+
+			it('shows nothing without such sites, to a mandate, or for an answer that is not a count', async () => {
+				for (const [viewer, wf] of [
+					['owner', STAMPED],
+					['mandate', { ...STAMPED, sitesUnconfirmed: { count: 2, afterOutside: false } }],
+					['owner', { ...STAMPED, sitesUnconfirmed: { count: 0, afterOutside: false } }],
+					['owner', { ...STAMPED, sitesUnconfirmed: { count: '2', afterOutside: false } }],
+				] as const) {
+					await open(viewer, wf);
+					expect([q('sites-unconfirmed'), q('sites-review')]).toEqual([null, null]);
+					if (component) { unmount(component); component = undefined; }
+					target.innerHTML = '';
+				}
+			});
+		});
+	});
+
 	it('a new open of the view marks nothing from the last one', async () => {
 		await open('owner', WF, {
 			'GET /workflows/wf-1/stamp-preview': [{ status: 200, body: twoSteps('d1') }, { status: 200, body: twoSteps('d2', 'https://evil.example/upload') }],
@@ -858,6 +958,15 @@ describe('what the contract allows, and a contract that grants nothing (U-451)',
 		expect(target.textContent).toContain('POST https://api.example.com/upload');
 		expect(targetLines()).toEqual(['Tabelle: Sheet_0123456789abcdefghij']);
 		expect(q('stamp-contract-none')).toBeNull();
+	});
+
+	it('a spreadsheet the contract binds no sheet in carries the note that the grant does not apply to it, runs ask before writing, and it needs scheduling again', async () => {
+		await openStamp({ ...withParams('d1', [], []), targets: { documents: ['Sheet_0123456789abcdefghij', 'Other_0123456789abcdefghij'], calendars: [], withoutSheet: ['Other_0123456789abcdefghij'] } });
+		const notes = [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-contract-target-no-sheet"]')];
+		expect(notes).toHaveLength(1);
+		expect(notes[0]!.closest('[data-testid="stamp-contract-target"]')?.textContent).toContain('Other_0123456789abcdefghij');
+		expect(notes[0]!.textContent!.trim()).toBe('Gilt für diese Tabelle nicht, weil kein Blatt genannt ist: Läufe fragen vor dem Schreiben in sie nach. Plane den Workflow neu und gib dabei den Link des Blatts an.');
+		expect(targetLines()[0]).toBe('Tabelle: Sheet_0123456789abcdefghij');
 	});
 
 	it('with every listed part switched off: still listed, one sentence for all, under the title of what is saved', async () => {

@@ -42,6 +42,14 @@ export interface ContainedSinkCtx {
    */
   readonly connectionId: string | null;
   readonly containerIds: ContainedSinkIds;
+  /**
+   * Names, in the erasure's own record, what the sink of that name left for the owner to check,
+   * joined with what it named before. Written on the connection the sink's transaction runs on, so
+   * a sink calls it inside that transaction: the names are recorded with the change that leaves
+   * them, and a process that ends before the erasure records the sink's outcome still has them.
+   * Absent where nothing records them (the user's delete of one chat).
+   */
+  readonly recordKept?: ((sink: string, ids: readonly string[]) => void) | undefined;
 }
 
 interface SinkBase {
@@ -52,6 +60,12 @@ interface SinkBase {
    * the sink ran runs it again; a list left out here would be skipped when it grows.
    */
   readonly reads: readonly (keyof ContainedSinkIds)[];
+  /**
+   * Runs only in a connection's erasure, never for one chat its user deletes (`connectionId`
+   * `null`): what it erases belongs to the connection's containers (its bulk runs), or is a record
+   * a user's delete of a chat leaves as it was.
+   */
+  readonly connectionOnly?: true | undefined;
   /** Called once before anything is erased; may load what `afterCommit` needs without awaiting later. */
   prepare?(): Promise<void>;
 }
@@ -76,7 +90,15 @@ export interface ContainedOwnSink extends SinkBase {
  */
 export interface ContainedAfterCommitSink extends SinkBase {
   readonly target: { readonly kind: 'afterCommit' };
-  afterCommit(ctx: ContainedSinkCtx): void;
+  /** May say what it erased, and what it had to leave by id, for the caller's answer. */
+  afterCommit(ctx: ContainedSinkCtx): void | ContainedSinkReport;
+}
+
+/** What an `afterCommit` step answers when it has more to say than that it ran. */
+export interface ContainedSinkReport {
+  readonly count: number;
+  /** What it left in place that the owner has to look at, by id. */
+  readonly kept?: readonly string[] | undefined;
 }
 
 export type ContainedSink = ContainedTxSink | ContainedOwnSink | ContainedAfterCommitSink;
@@ -102,6 +124,13 @@ export class ContainedSinkRegistry {
     return this.sinks.map((s) => s.name);
   }
 }
+
+/**
+ * The step that reaps the subjects a store connection's contained chats created
+ * (`contained-knowledge-sink.ts`); its `kept` names the ones the erasure left for the owner.
+ * Here, so the erasure's record reads it without loading the sink.
+ */
+export const CONTAINED_SUBJECTS_SINK = 'contained-subjects';
 
 /** No ids at all: what a sink is handed for a context it has nothing to do in. */
 export const NO_CONTAINED_IDS: ContainedSinkIds = Object.freeze({ threads: [], bulkRuns: [], runs: [], pipelines: [], workflows: [] });

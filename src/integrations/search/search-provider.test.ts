@@ -1163,6 +1163,47 @@ describe('BraveSearchProvider', () => {
   });
 });
 
+describe('BraveSearchProvider — the daily bound on a shared key', () => {
+  const KEY = 'BSA-test-secret-xyz';
+  const ok = { ok: true, status: 200, json: async () => ({ web: { results: [{ title: 't', url: 'https://brave.example.test/', description: 'd' }] } }) };
+
+  it('counts every search, and past the bound sends nothing and fails', async () => {
+    mockFetch.mockResolvedValue(ok);
+    let left = 1;
+    const take = vi.fn((): 'ok' | 'limit' => (left-- > 0 ? 'ok' : 'limit'));
+    const brave = new BraveSearchProvider(KEY, { quota: { take } });
+    await brave.search('first');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    await expect(brave.search('second')).rejects.toThrow('Brave Search daily limit for this instance reached');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(take).toHaveBeenCalledTimes(2);
+  });
+
+  it('names an unavailable count as such, not as a reached limit, and sends nothing', async () => {
+    const brave = new BraveSearchProvider(KEY, { quota: { take: () => 'unavailable' } });
+    await expect(brave.search('q')).rejects.toThrow('Brave Search count for this instance unavailable');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('past the bound, the search is answered by the provider behind Brave', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const secondary = { name: 'searxng', search: vi.fn(async () => [{ title: 's', url: 'https://searxng.example.test/', snippet: 's', source: 'searxng' }]) };
+    const chain = new FallbackSearchProvider(new BraveSearchProvider(KEY, { quota: { take: () => 'limit' } }), secondary);
+    const out = await chain.search('q', { maxResults: 3 });
+    expect(out.map((r) => r.source)).toEqual(['searxng']);
+    expect(secondary.search).toHaveBeenCalledWith('q', { maxResults: 3 }, undefined);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(chain.primaryFailing).toBe(true);
+  });
+
+  it('has no bound without a quota (an operator\'s or the owner\'s own key)', async () => {
+    mockFetch.mockResolvedValue(ok);
+    const brave = new BraveSearchProvider(KEY);
+    for (let i = 0; i < 5; i++) await brave.search(`q${String(i)}`);
+    expect(mockFetch).toHaveBeenCalledTimes(5);
+  });
+});
+
 describe('FallbackSearchProvider', () => {
   const result = (source: string): SearchResult => ({ title: 't', url: 'https://example.com', snippet: 's', source });
   const provider = (name: string, impl: () => Promise<SearchResult[]>): SearchProvider & { search: ReturnType<typeof vi.fn> } => ({

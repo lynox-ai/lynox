@@ -136,21 +136,21 @@ describe('the mark refuses every writer of a contained row for its connection', 
 
   it('contain of a thread for X throws, writes no row in either record, and Y is still contained (kills: drop the mark INSERT)', async () => {
     await markX();
-    expect(() => containment.contain({ kind: 'thread', id: 't-new' }, { kind: 'api', connectionId: X })).toThrow(/connection is being erased/);
+    expect(() => containment.contain({ kind: 'thread', id: 't-new' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com')).toThrow(/connection is being erased/);
     expect(containedOf(X)).toEqual([]);
     expect(mirror.connections('t-new')).toEqual([]);
-    containment.contain({ kind: 'thread', id: 't-new' }, { kind: 'api', connectionId: Y });
+    containment.contain({ kind: 'thread', id: 't-new' }, { kind: 'api', connectionId: Y }, 'acme.myshopify.com');
     expect(containedOf(Y)).toEqual([{ container_kind: 'thread', container_id: 't-new' }]);
   });
 
   it('contain of a bulk run for X throws and writes no row', async () => {
     await markX();
-    expect(() => containment.contain({ kind: 'bulk_run', id: 'run-new' }, { kind: 'api', connectionId: X })).toThrow(/connection is being erased/);
+    expect(() => containment.contain({ kind: 'bulk_run', id: 'run-new' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com')).toThrow(/connection is being erased/);
     expect(containedOf(X)).toEqual([]);
   });
 
   it('containFromThread and containThreadFrom from a thread contained for X throw and contain the reader for nothing', async () => {
-    containment.contain({ kind: 'thread', id: 't-src' }, { kind: 'api', connectionId: X });
+    containment.contain({ kind: 'thread', id: 't-src' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
     await markX();
     expect(() => containment.containFromThread('t-src', 't-reader')).toThrow(/connection is being erased/);
     const threadStore = { getThread: () => ({ skip_extraction: 1 }), updateThread: () => undefined } as never;
@@ -160,7 +160,7 @@ describe('the mark refuses every writer of a contained row for its connection', 
   });
 
   it('containRunFromThread aborts the transaction that plans the run: neither the row nor the plan lands', async () => {
-    containment.contain({ kind: 'thread', id: 't-plan' }, { kind: 'api', connectionId: X });
+    containment.contain({ kind: 'thread', id: 't-plan' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
     await markX();
     const db = engine.getDb();
     db.exec('CREATE TABLE plan_probe (id TEXT)');
@@ -173,7 +173,7 @@ describe('the mark refuses every writer of a contained row for its connection', 
   });
 
   it('containRunFromRun aborts the transaction that plans an undo', async () => {
-    containment.contain({ kind: 'bulk_run', id: 'run-src' }, { kind: 'api', connectionId: X });
+    containment.contain({ kind: 'bulk_run', id: 'run-src' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
     await markX();
     const db = engine.getDb();
     expect(() => db.transaction(() => { containRunFromRun(db, 'run-src', 'run-undo'); })()).toThrow(/connection is being erased/);
@@ -185,14 +185,14 @@ describe('the mark refuses every writer of a contained row for its connection', 
     expect(() => engine.getDb().prepare(
       "INSERT OR IGNORE INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('thread', 't-raw', 'api', ?, datetime('now'))",
     ).run(X)).toThrow(/connection is being erased/);
-    expect(containment.holds({ kind: 'thread', id: 't-raw' }, { kind: 'api', connectionId: X })).toBe(false);
+    expect(containment.holds({ kind: 'thread', id: 't-raw' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com')).toBe(false);
   });
 
   it('the trigger itself refuses: a mark row written without begin fences the connection too (kills: drop the trigger)', () => {
     engine.getDb().prepare(
       "INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('raw', 'api', ?, 'owner_remove', 'marked', 0, 'running', 'now', 'later')",
     ).run(X);
-    expect(() => containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X })).toThrow(/connection is being erased/);
+    expect(() => containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com')).toThrow(/connection is being erased/);
     expect(containment.erasing({ kind: 'api', connectionId: X })).toBe(true);
     expect(containment.erasing({ kind: 'api', connectionId: Y })).toBe(false);
   });
@@ -201,7 +201,7 @@ describe('the mark refuses every writer of a contained row for its connection', 
     engine.getDb().prepare(
       "INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, released_at, deadline) VALUES ('raw', 'api', ?, 'owner_remove', 'done', 9, 'done', 'now', 'now', 'later')",
     ).run(X);
-    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X });
+    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
     expect(containedOf(X)).toEqual([{ container_kind: 'thread', container_id: 't-1' }]);
     expect(containment.erasing({ kind: 'api', connectionId: X })).toBe(false);
   });
@@ -273,7 +273,7 @@ describe('isStoreProfileId', () => {
 
   it('an id with no readable profile is one only when a contained row names it, and asks without throwing', () => {
     expect(isStoreProfileId(store, containment, 'gone')).toBe(false);
-    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: 'gone' });
+    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: 'gone' }, 'acme.myshopify.com');
     expect(isStoreProfileId(store, containment, 'gone')).toBe(true);
     // No store and no containment at all: no throw, not a store connection.
     expect(isStoreProfileId(null, null, 'gone')).toBe(false);
@@ -301,13 +301,13 @@ describe('an unreadable store profile', () => {
   it('is a store connection when a contained row names it, and only then', () => {
     unreadableX();
     expect(isStoreProfileId(store, containment, X)).toBe(false);
-    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X });
+    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
     expect(isStoreProfileId(store, containment, X)).toBe(true);
   });
 
   it('sets no mark, writes one failed profile_unreadable record, and leaves the contained rows, the copy and the vault names as they were (kills: the delete/purge proceeds blind)', () => {
-    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X });
-    containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: X });
+    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
+    containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
     unreadableX();
     const snapshot = (): string => JSON.stringify({
       contained: engine.getDb().prepare('SELECT * FROM contained ORDER BY container_kind, container_id').all(),
@@ -334,9 +334,9 @@ describe('an unreadable store profile', () => {
 
 describe('the mark and the frozen containers', () => {
   it('freezes the threads and bulk runs of X from both records, a thread whose engine row was lost included', async () => {
-    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X });
-    containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: X });
-    containment.contain({ kind: 'thread', id: 't-y' }, { kind: 'api', connectionId: Y });
+    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
+    containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
+    containment.contain({ kind: 'thread', id: 't-y' }, { kind: 'api', connectionId: Y }, 'acme.myshopify.com');
     // Only in history.db's copy: its engine.db row was lost.
     mirror.write('t-mirror-only', { kind: 'api', connectionId: X });
     const e = erasureWith();
@@ -434,8 +434,8 @@ describe('one runner per row', () => {
 
 describe('step 2: what runs in the containers is stopped', () => {
   it('aborts the chat turns of the frozen threads, stops the server\'s hold on each, and waits until the runs ended', async () => {
-    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X });
-    containment.contain({ kind: 'thread', id: 't-y' }, { kind: 'api', connectionId: Y });
+    containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
+    containment.contain({ kind: 'thread', id: 't-y' }, { kind: 'api', connectionId: Y }, 'acme.myshopify.com');
     const active = new Set(['run-a']);
     const asked: string[][] = [];
     const runs: ErasureRunStopper = {
@@ -623,7 +623,7 @@ describe('api_setup delete of a store connection', () => {
   });
 
   it('an id with no stored profile, only chats that hold what it read, is asked about by its id before anything starts (kills: skip the question when no profile)', async () => {
-    containment.contain({ kind: 'thread', id: 't-held' }, { kind: 'api', connectionId: 'gone' });
+    containment.contain({ kind: 'thread', id: 't-held' }, { kind: 'api', connectionId: 'gone' }, 'acme.myshopify.com');
     expect(store.storedProfile('gone')).toBeUndefined();
     const out = await del({}, 'gone');
     expect(asked).toHaveLength(1);
@@ -635,7 +635,7 @@ describe('api_setup delete of a store connection', () => {
   });
 
   it('an id with no stored profile, declined or with no way to ask, sets no mark', async () => {
-    containment.contain({ kind: 'thread', id: 't-held' }, { kind: 'api', connectionId: 'gone' });
+    containment.contain({ kind: 'thread', id: 't-held' }, { kind: 'api', connectionId: 'gone' }, 'acme.myshopify.com');
     expect(await del({ answer: 'deny' }, 'gone')).toContain('not removed');
     expect(await del({ noPrompt: true }, 'gone')).toContain('needs the user\'s confirmation');
     expect(rows()).toEqual([]);

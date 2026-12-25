@@ -73,6 +73,18 @@ export interface StampAsks {
   name: string | null;
 }
 
+/**
+ * One site a workflow's steps name, which its runs may read from without asking once stamped.
+ * `host` is the name the engine compares a read by; `unicode` the same name in Unicode letters when
+ * that reads differently (null otherwise), so a name that only looks like another shows what it is.
+ * `afterTaint`: the workflow was written after outside content had been read.
+ */
+export interface StampHost {
+  host: string;
+  unicode: string | null;
+  afterTaint: boolean;
+}
+
 export interface StampPreview {
   expect: string;
   stampedAt: string | null;
@@ -86,6 +98,9 @@ export interface StampPreview {
    * and the address only when it is one. Null when no one, or when not sent.
    */
   asks: StampAsks | null;
+  /** The sites its runs read from without asking once stamped; empty when it names none, or from an
+   *  engine that does not send them. */
+  hosts: StampHost[];
   parameters: StampParameter[];
   onFailure: string | null;
   limits: unknown;
@@ -93,8 +108,10 @@ export interface StampPreview {
    *  contract that grants nothing (no `http_request`, no host or no path). */
   contract: string[] | null;
   /** The fixed spreadsheets and calendars the contract names, by ID; null when it names none. A
-   *  contract that names targets writes to them without asking, so it never reads as granting nothing. */
-  targets: { documents: string[]; calendars: string[] } | null;
+   *  contract that names targets writes to them without asking, so it never reads as granting nothing.
+   *  `withoutSheet`: the spreadsheets it binds no sheet in, which a run asks about before writing
+   *  (empty from an engine that does not send it). */
+  targets: { documents: string[]; calendars: string[]; withoutSheet: string[] } | null;
   /** Whether each part counts on this instance now; a part whose switch is off lifts nothing. Null
    *  from an engine that does not send it. */
   contractOn: { requests: boolean; targets: boolean } | null;
@@ -113,18 +130,32 @@ const optOneOf = <T extends string>(v: unknown, values: readonly T[]): T | null 
 const optMs = (v: unknown): number | null | typeof BAD =>
   v === undefined || v === null ? null : typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : BAD;
 /** `asks` read whole: absent or null is none; one person with an address (empty: a person a person erasure took it of, named "deleted person"), or two and more with none; anything else is BAD. */
-function readTargets(v: unknown): { documents: string[]; calendars: string[] } | null | typeof BAD {
+function readTargets(v: unknown): { documents: string[]; calendars: string[]; withoutSheet: string[] } | null | typeof BAD {
   if (v === undefined || v === null) return null;
   if (!isRecord(v)) return BAD;
   const documents = optStrings(v['documents']);
   const calendars = optStrings(v['calendars']);
-  if (documents === BAD || calendars === BAD) return BAD;
-  return documents.length + calendars.length === 0 ? null : { documents, calendars };
+  const withoutSheet = optStrings(v['withoutSheet']);
+  if (documents === BAD || calendars === BAD || withoutSheet === BAD) return BAD;
+  return documents.length + calendars.length === 0 ? null : { documents, calendars, withoutSheet };
 }
 function readContractOn(v: unknown): { requests: boolean; targets: boolean } | null | typeof BAD {
   if (v === undefined || v === null) return null;
   if (!isRecord(v) || typeof v['requests'] !== 'boolean' || typeof v['targets'] !== 'boolean') return BAD;
   return { requests: v['requests'], targets: v['targets'] };
+}
+/** `hosts` read whole: absent or null is none; a list of sites each read whole is itself; anything else is BAD. */
+function readHosts(v: unknown): StampHost[] | typeof BAD {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) return BAD;
+  const out: StampHost[] = [];
+  for (const h of v) {
+    if (!isRecord(h) || typeof h['host'] !== 'string' || h['host'] === '' || typeof h['afterTaint'] !== 'boolean') return BAD;
+    const unicode = optStr(h['unicode']);
+    if (unicode === BAD) return BAD;
+    out.push({ host: h['host'], unicode, afterTaint: h['afterTaint'] });
+  }
+  return out;
 }
 function readAsks(v: unknown): StampAsks | null | typeof BAD {
   if (v === undefined || v === null) return null;
@@ -234,6 +265,8 @@ export function parseStampPreview(body: unknown): StampPreview | null {
   // present in any other shape refuses the preview, so a fault never reads as "only you".
   const asks = readAsks(body['asks']);
   if (asks === BAD) return null;
+  const hosts = readHosts(body['hosts']);
+  if (hosts === BAD) return null;
   if (mode === BAD || onFailure === BAD || stampedAt === BAD) return null;
   const changedBy = body['changedBy'];
   return {
@@ -244,6 +277,7 @@ export function parseStampPreview(body: unknown): StampPreview | null {
     mode,
     runs,
     asks,
+    hosts,
     parameters,
     onFailure,
     limits: body['limits'] ?? null,
@@ -343,7 +377,7 @@ export function stampChanges<P extends StampPreview>(before: P, after: P, stepKe
     p.onFailure === null ? null : shown(onFailureKey(p.onFailure), p.onFailure),
     // The fixed targets are in the stamp's checksum like the rest of the contract; whether a part is
     // switched off (`contractOn`) is not, so a change there is no change to what is stamped.
-    p.limits, p.parameters, p.contract, p.targets, p.asks,
+    p.limits, p.parameters, p.contract, p.targets, p.asks, p.hosts,
   ]);
   const was = new Map<string, string>();
   before.steps.forEach((s, i) => { if (!was.has(s.id)) was.set(s.id, stepKey(before, i)); });
@@ -370,11 +404,28 @@ export function offersStamp(wf: { awaitsStamp?: boolean | undefined; runs_as?: {
   return wf.awaitsStamp === true && viewer === 'owner' && wf.runs_as?.ended !== true;
 }
 
+/**
+ * The line on the card of a workflow whose stamp holds but does not list every site its steps name
+ * (`sitesUnconfirmed` in the library), and with it the way to the stamp that lists them: the owner
+ * only, and only while there are such sites. `afterOutside`: every run of it starts as having read
+ * outside content, so every scheduled run fails to read from them. `originUnrecorded`: it does so
+ * because it was saved before its origin was recorded, which the line says instead. Null otherwise, and for an
+ * answer that is not one (a count that is not a whole number above zero).
+ */
+export function sitesUnconfirmedLine(wf: { sitesUnconfirmed?: unknown }, viewer: string | undefined): { key: string; n: number } | null {
+  if (viewer !== 'owner') return null;
+  const s = wf.sitesUnconfirmed;
+  if (!isRecord(s) || typeof s['count'] !== 'number' || !Number.isInteger(s['count']) || s['count'] < 1) return null;
+  const outside = s['originUnrecorded'] === true ? '_unrecorded' : s['afterOutside'] === true ? '_outside' : '';
+  return { key: `workflow_library.sites_unconfirmed${outside}_${s['count'] === 1 ? 'one' : 'many'}`, n: s['count'] };
+}
+
 export type ConfirmOutcome =
   | { kind: 'stamped' }
   /** What was shown changed: the view loads the new version and asks again. `line` says what
-   *  moved — the steps (with the settings beside them), or only who besides the owner answers. */
-  | { kind: 'changed'; line: 'steps_changed' | 'asks_changed' }
+   *  moved — the steps (with the settings beside them), only who besides the owner answers, or
+   *  only how the sites it reads from without asking are marked. */
+  | { kind: 'changed'; line: 'steps_changed' | 'asks_changed' | 'hosts_changed' }
   | { kind: 'failed'; key: string };
 
 /**
@@ -412,13 +463,13 @@ export function awaitsLineKey(changedBy: StampPreview['changedBy']): string {
 /**
  * What an answer of `POST /api/workflows/:id/confirm` means for the view.
  *
- * Only a 2xx stamps. `steps_changed` and `asks_changed` are the refusals with a way forward inside
+ * Only a 2xx stamps. `steps_changed`, `asks_changed` and `hosts_changed` are the refusals with a way forward inside
  * the view; every other answer, including a 409 with another code or none, is a failure — never
  * read as "stamped".
  */
 export function confirmOutcome(status: number, code: string | undefined): ConfirmOutcome {
   if (status >= 200 && status < 300) return { kind: 'stamped' };
-  if (status === 409 && (code === 'steps_changed' || code === 'asks_changed')) return { kind: 'changed', line: code };
+  if (status === 409 && (code === 'steps_changed' || code === 'asks_changed' || code === 'hosts_changed')) return { kind: 'changed', line: code };
   return { kind: 'failed', key: 'common.save_failed' };
 }
 

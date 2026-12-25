@@ -96,6 +96,13 @@ export interface ToolEntry<TInput = unknown> {
    */
   secretRefs?: 'verbatim' | undefined;
   /**
+   * A check of the call as the model wrote it, asked by the agent before any gate and before its
+   * `secret:` references are resolved: a string refuses the call with that text, and nothing of
+   * the call runs. A workflow step that repeats one recorded call sets it, so the call is held to
+   * the recording in the form the recording has (`runtime-adapter.ts`, `heldToRecordedCall`).
+   */
+  admitCall?: ((input: unknown) => string | null) | undefined;
+  /**
    * The tool can hand its write to the approval queue (`Agent.fileApproval`): in a run that
    * may file, the danger check lets an askable call through, and the handler files at its
    * consent step instead of asking. Declared by the tool, not derived from the guard's sets,
@@ -118,6 +125,13 @@ export interface ToolEntry<TInput = unknown> {
    * not shown as done. The tool reads only its own answer's form, never content it passed on.
    */
   failureOf?: ((answer: string) => string | null) | undefined;
+  /**
+   * With `failureOf`: a call it reads as not carried out also reaches the model as an error
+   * result (`is_error`; the OpenAI wire marks the text instead), not only as a soft failure in
+   * the ledger. The text stays the same. For a tool whose refusal the model would otherwise
+   * read past and report as done (a schedule that was not created).
+   */
+  failureIsError?: true | undefined;
   /**
    * For a tool that writes a file named by its `path` field: the file it would write for that
    * path, resolved as its handler resolves it (the workspace, a link in it, the artifacts
@@ -231,6 +245,13 @@ export interface ToolEntry<TInput = unknown> {
    */
   sendTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
   /**
+   * True for a call that declares send targets (`sendTargets`) but is a read when the owner
+   * makes it: the origin check then reads it as a read, by `sendTargetsWhenLatched` only. Never
+   * read for anyone else, whose call keeps its send targets. A declaration that throws counts
+   * as `false`.
+   */
+  sendIsOwnerRead?: ((input: TInput) => boolean) | undefined;
+  /**
    * The item a call WRITES to or acts on: a Google file or folder ID (`documentTargets`), or a
    * calendar (`calendarTargets`). Read only while the conversation latch was set before this call's
    * batch: where `sendTargets` is absent or returns `null` for the call, in place of it; where
@@ -272,9 +293,12 @@ export interface ToolEntry<TInput = unknown> {
    * nothing else: only `true` lifts it, and a lifted write to a file this conversation read is then
    * not asked about as a read-back (`Agent._checkReadBackWrite`). Anything but `true`, a failed
    * read or a throw included, leaves the call unlifted. Absent: never lifted. `stop` is the run's
-   * own stop: once it fires, nothing more is read and the answer is not `true`.
+   * own stop: once it fires, nothing more is read and the answer is not `true`. `call` carries the
+   * call's input and the sheet the run's contract binds in the target (`Agent.contractSheetOf`,
+   * `undefined` when it binds none): a tool that writes to one sheet of a file answers `true` only
+   * when the call writes to that sheet; a tool without sheets ignores it.
    */
-  targetPrivateNow?: ((target: SendTarget, stop?: AbortSignal) => Promise<boolean>) | undefined;
+  targetPrivateNow?: ((target: SendTarget, stop?: AbortSignal, call?: { readonly input: unknown; readonly sheetId: number | undefined }) => Promise<boolean>) | undefined;
   /**
    * The address a read fetches, exactly as the input names it, when nothing else of the call can
    * carry data (no body, no header the model set); otherwise `null`. While the latch is set, a
@@ -289,6 +313,27 @@ export interface ToolEntry<TInput = unknown> {
    * such a read is asked about whatever its host, unless a search listed its exact address.
    */
   readCarriesAddress?: ((input: TInput) => boolean) | undefined;
+  /**
+   * The address a read sends, with or without headers and body; `null` for a call that reads none.
+   * While the latch is set, a read whose path or query carries data (`addressCarriesData`) is asked
+   * about whatever its host, unless a search listed its exact address, and every question about a
+   * read shows this address, masked (`shownAddress`).
+   */
+  readUrl?: ((input: TInput) => string | null) | undefined;
+  /**
+   * Set on a tool whose handler checks a read's query for data itself, for every GET and HEAD on
+   * every host, with its own question: the origin check then reads only the path, so the query is not
+   * asked about twice.
+   */
+  readQueryCheckedByHandler?: true | undefined;
+  /**
+   * The headers a read sends, as the model wrote them; `null` for none. The origin check reads them
+   * before any `secret:` reference is resolved, and never the credential the handler attaches from a
+   * connected API's profile afterwards. While the latch is set, a read whose headers carry data
+   * (`headersCarryData`) is asked about whatever its host, and its question shows them, masked
+   * (`shownHeaders`).
+   */
+  readHeaders?: ((input: TInput) => Readonly<Record<string, string>> | null) | undefined;
   /**
    * A refusal the handler would give for this call anyway, read before anyone is asked about it:
    * the call ends with this text as its error and nobody answers a question that cannot change
@@ -461,9 +506,12 @@ export type StreamEvent =
   | { type: 'cost_warning';  snapshot: CostSnapshot;               agent: string }
   | { type: 'continuation';  iteration: number; max: number;       agent: string }
 
+  // `pipelineId` names one run of a workflow, not the workflow: two runs of a turn can name their
+  // steps alike. The cost estimate before a run carries none. `elapsed` is in seconds: how long the
+  // run (or the step) has been going, set where the event is not sent at its start.
   | { type: 'pipeline_start'; pipelineId: string; name: string;
-      steps: Array<{ id: string; task: string; inputFrom?: string[] | undefined }>; agent: string }
-  | { type: 'pipeline_progress'; stepId: string; status: 'started' | 'completed' | 'skipped' | 'failed';
+      steps: Array<{ id: string; task: string; inputFrom?: string[] | undefined }>; elapsed?: number | undefined; agent: string }
+  | { type: 'pipeline_progress'; pipelineId?: string | undefined; stepId: string; status: 'started' | 'completed' | 'skipped' | 'failed';
       detail?: string | undefined; durationMs?: number | undefined; elapsed?: number | undefined;
       summary?: string | undefined; agent: string }
   | { type: 'context_pressure'; droppedMessages: number; usagePercent: number; agent: string }

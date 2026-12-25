@@ -12,7 +12,7 @@ import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
 import {
-  Containment, CONTAINED_CALL_REFUSAL, CONTAINED_CDN_HOSTS, CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_PLAN_REFUSAL, CONTAINED_READ_REFUSAL, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, containedCallAllowed, containedCallRefusal, containedThreads, containThreadFrom,
+  Containment, CONTAINED_CALL_REFUSAL, CONTAINED_CDN_HOSTS, CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_PLAN_REFUSAL, CONTAINED_KEYWORD_TOOLS, CONTAINED_READ_REFUSAL, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, KEYWORD_LIST_CONTAINED_REFUSAL, containedStoreToolsOpen, containedCallAllowed, containedCallRefusal, containedThreads, containThreadFrom,
 } from './containment.js';
 import { createToolContext } from './tool-context.js';
 import { CONTAINED_ORIGIN_CONTEXT, containedOriginContext, resolveChatContext, type ContainedWayOutState } from './chat-context.js';
@@ -41,6 +41,90 @@ describe('the calls a contained chat may make', () => {
     for (const name of ['memory_recall', 'memory_list', 'recall', 'archive_search', 'recall_tool_result', 'suggest_follow_ups', 'ask_user', 'spawn_agent', 'run_workflow', 'bulk_status']) {
       expect(containedCallAllowed(name, {}), name).toBe(true);
     }
+  });
+
+  describe('tables and reports, behind the contained-tools switch', () => {
+    const FLAG = 'LYNOX_FEATURE_CONTAINED_TOOLS';
+    let prev: string | undefined;
+    beforeEach(() => { prev = process.env[FLAG]; delete process.env[FLAG]; });
+    afterEach(() => { if (prev === undefined) delete process.env[FLAG]; else process.env[FLAG] = prev; });
+    const STORE_TOOLS = [
+      'artifact_delete', 'artifact_history', 'artifact_list', 'artifact_restore', 'artifact_save',
+      'data_store_create', 'data_store_delete', 'data_store_drop', 'data_store_insert', 'data_store_list', 'data_store_query',
+    ];
+
+    it('are exactly these names, none of them on the list that holds without the switch', () => {
+      expect([...CONTAINED_STORE_TOOLS].sort()).toEqual(STORE_TOOLS);
+      expect(Object.isFrozen(CONTAINED_STORE_TOOLS)).toBe(true);
+      for (const name of STORE_TOOLS) expect(CONTAINED_TOOLS.has(name), name).toBe(false);
+    });
+
+    it('are refused while the switch is unset or off, as every tool not on the list', () => {
+      for (const value of [undefined, '0', 'false', 'yes', '']) {
+        if (value === undefined) delete process.env[FLAG]; else process.env[FLAG] = value;
+        expect(containedStoreToolsOpen(), String(value)).toBe(false);
+        for (const name of STORE_TOOLS) expect(containedCallRefusal(name, {}), `${name} ${String(value)}`).toEqual({ reason: 'contained_call', text: CONTAINED_CALL_REFUSAL });
+      }
+    });
+
+    it('are let through with the switch on, and nothing else is', () => {
+      for (const value of ['1', 'true']) {
+        process.env[FLAG] = value;
+        expect(containedStoreToolsOpen(), value).toBe(true);
+        for (const name of STORE_TOOLS) {
+          expect(containedCallRefusal(name, {}), name).toBeNull();
+          expect(containedCallRefusal(name, {}, true), `${name} plan-locked`).toBeNull();
+        }
+        for (const name of ['write_file', 'read_file', 'memory_store', 'mail_send', 'data_store_export', 'artifact_publish', 'mcp__x__data_store_insert', 'Data_Store_Insert']) {
+          expect(containedCallRefusal(name, {})?.reason, name).toBe('contained_call');
+        }
+        expect(containedCallRefusal('bulk_plan', {})?.reason).toBe('contained_plan');
+        expect(containedCallRefusal('http_request', { url: 'https://api.example.com/x' })?.reason).toBe('contained_call');
+      }
+    });
+  });
+
+  describe('keyword lists, behind the same contained-tools switch', () => {
+    const FLAG = 'LYNOX_FEATURE_CONTAINED_TOOLS';
+    let prev: string | undefined;
+    beforeEach(() => { prev = process.env[FLAG]; delete process.env[FLAG]; });
+    afterEach(() => { if (prev === undefined) delete process.env[FLAG]; else process.env[FLAG] = prev; });
+    const KEYWORD_TOOLS = ['keyword_card_propose', 'keyword_expand', 'keyword_lookup'];
+
+    it('are exactly these names, on neither the list that holds without the switch nor the tables list', () => {
+      expect([...CONTAINED_KEYWORD_TOOLS].sort()).toEqual(KEYWORD_TOOLS);
+      expect(Object.isFrozen(CONTAINED_KEYWORD_TOOLS)).toBe(true);
+      for (const name of KEYWORD_TOOLS) {
+        expect(CONTAINED_TOOLS.has(name), name).toBe(false);
+        expect(CONTAINED_STORE_TOOLS.has(name), name).toBe(false);
+      }
+    });
+
+    it('are refused while the switch is unset or off, the proposal with its own new-chat text', () => {
+      for (const value of [undefined, '0', 'false', 'yes', '']) {
+        if (value === undefined) delete process.env[FLAG]; else process.env[FLAG] = value;
+        for (const name of KEYWORD_TOOLS) {
+          const text = name === 'keyword_card_propose' ? KEYWORD_LIST_CONTAINED_REFUSAL : CONTAINED_CALL_REFUSAL;
+          expect(containedCallRefusal(name, { card_id: 'c1' }), `${name} ${String(value)}`).toEqual({ reason: 'contained_call', text });
+          expect(containedCallAllowed(name, {}), `${name} ${String(value)}`).toBe(false);
+        }
+      }
+    });
+
+    it('are let through with the switch on, and no name like them is', () => {
+      for (const value of ['1', 'true']) {
+        process.env[FLAG] = value;
+        for (const name of KEYWORD_TOOLS) {
+          expect(containedCallRefusal(name, { card_id: 'c1' }), name).toBeNull();
+          expect(containedCallRefusal(name, {}, true), `${name} plan-locked`).toBeNull();
+        }
+        for (const name of ['keyword_card_decide', 'keyword_lookup_raw', 'keyword_expand_raw', 'Keyword_Lookup', 'mcp__x__keyword_lookup', 'keyword_card_propose ', 'dataforseo']) {
+          expect(containedCallRefusal(name, {})?.reason, name).toBe('contained_call');
+        }
+        // A keyword search the model builds itself stays a request to another service.
+        expect(containedCallRefusal('http_request', { url: 'https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', method: 'POST' })?.reason).toBe('contained_call');
+      }
+    });
   });
 
   it('http_request only over https to a store host', () => {
@@ -187,8 +271,8 @@ afterEach(() => {
 
 describe('containThreadFrom', () => {
   it('copies every connection of the source onto the reader and sets its flag', () => {
-    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-a' });
-    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-b' });
+    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
+    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-b' }, 'acme.myshopify.com');
     const t = fakeThreads(['reader']);
     containThreadFrom({ containment, threadStore: t.store }, 'src', 'reader');
     expect(rowsOf('reader')).toEqual([{ kind: 'api', connection_id: 'shop-a' }, { kind: 'api', connection_id: 'shop-b' }]);
@@ -199,7 +283,7 @@ describe('containThreadFrom', () => {
   });
 
   it('throws when the flag does not read back, there is no thread store, no store, no reader, or nothing to copy', () => {
-    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     const t = fakeThreads(['reader']);
     t.frozen.on = true;
     expect(() => containThreadFrom({ containment, threadStore: t.store }, 'src', 'reader')).toThrow(/did not hold/);
@@ -228,7 +312,7 @@ function readerAgent(threads: ReturnType<typeof fakeThreads>['store'] | null, th
 
 describe('diagnose_workflow_run on a run a contained chat started', () => {
   beforeEach(() => {
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
   });
 
   it('contains the reading chat before it answers, a spawned child\'s chat included', async () => {
@@ -266,7 +350,7 @@ describe('diagnose_workflow_run on a run a contained chat started', () => {
 
 describe('the "Fixen" chat context on a run a contained chat started', () => {
   beforeEach(() => {
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
   });
 
   it('contains the session\'s chat before the context is loaded', () => {
@@ -316,7 +400,7 @@ describe('the CLI briefing', () => {
   });
 
   it('skips the runs of a contained chat and keeps the others', () => {
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     const out = brief(containment);
     expect(out).toContain('tidy the readme');
     expect(out).not.toContain('list the store orders');
@@ -344,7 +428,7 @@ describe('pipeline_runs.origin_thread_id (history.db v64)', () => {
   it('exists on a fresh database, nullable and without a default', () => {
     const col = columns(history.getDb()).find((c) => c.name === 'origin_thread_id');
     expect(col).toMatchObject({ notnull: 0, dflt_value: null });
-    expect((history.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(81);
+    expect((history.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(84);
     seedRun('run-none', undefined);
     seedRun('run-chat', 'chat-1');
     expect(history.getPipelineRunOrigin('run-none')).toBeNull();
@@ -363,7 +447,7 @@ describe('pipeline_runs.origin_thread_id (history.db v64)', () => {
     before.close();
     const after = new RunHistory(path);
     try {
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(81);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(84);
       expect(after.getPipelineRunOrigin('old-run')).toBeNull();
       after.insertPipelineRun({ id: 'new-run', manifestName: 'x', status: 'running', manifestJson: '{}', originThreadId: 'chat-2' });
       expect(after.getPipelineRunOrigin('new-run')).toBe('chat-2');
@@ -380,7 +464,7 @@ describe('run_workflow without a run history', () => {
   };
 
   it('is refused in a contained chat before anything runs, and goes on elsewhere (control)', async () => {
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     const steps = [{ id: 's', task: 't' }];
     expect(await runWorkflowTool.handler({ steps }, agentIn('chat-shop', false))).toMatch(/^Error: Not run: this chat has read data through a store connection/);
     // Past the check, to the next refusal: no tools to give the steps.
@@ -391,9 +475,9 @@ describe('run_workflow without a run history', () => {
 
 describe('the contained threads among many, in one read (the thread list)', () => {
   it('names exactly the contained threads, not a bulk run of the same id', () => {
-    containment.contain({ kind: 'thread', id: 't-a' }, { kind: 'api', connectionId: 'shop-acme' });
-    containment.contain({ kind: 'thread', id: 't-a' }, { kind: 'api', connectionId: 'shop-other' });
-    containment.contain({ kind: 'bulk_run', id: 't-b' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't-a' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
+    containment.contain({ kind: 'thread', id: 't-a' }, { kind: 'api', connectionId: 'shop-other' }, 'acme.myshopify.com');
+    containment.contain({ kind: 'bulk_run', id: 't-b' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     expect([...containment.containedThreadIds(['t-a', 't-b', 't-c'])].sort()).toEqual(['t-a']);
     expect([...containedThreads(containment, ['t-a', 't-c'])]).toEqual(['t-a']);
     expect(containment.containedThreadIds([]).size).toBe(0);
@@ -420,7 +504,7 @@ describe('a chat opened from a contained one (contained-origin)', () => {
     const engineDb = new EngineDb(join(dir, 'engine.db'), '');
     try {
       const containment = new Containment(engineDb.getDb(), null);
-      containment.contain({ kind: 'thread', id: 'old-chat' }, { kind: 'api', connectionId: 'shop-a' });
+      containment.contain({ kind: 'thread', id: 'old-chat' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
       // Every store this kind could read throws: the text comes from none of them.
       const boom = new Proxy({}, { get: () => { throw new Error('read'); } });
       const threads = fakeThreads(['new-chat']);

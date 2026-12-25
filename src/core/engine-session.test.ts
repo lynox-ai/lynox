@@ -294,6 +294,7 @@ vi.mock('../tools/builtin/index.js', () => ({
   CALENDAR_FEED_PREFIX: 'CALENDAR_FEED_',
   suggestFollowUpsTool: { definition: { name: 'suggest_follow_ups' }, handler: vi.fn() },
   mediaProcessTool: { definition: { name: 'media_process' }, handler: vi.fn() },
+  keywordCardProposeTool: { definition: { name: 'keyword_card_propose' }, handler: vi.fn() },
 }));
 
 vi.mock('../integrations/mail/state.js', () => ({
@@ -371,6 +372,8 @@ vi.mock('./artifact-store.js', () => ({
     // @ts-expect-error mock constructor
     this.save = vi.fn();
     // @ts-expect-error mock constructor
+    this.setStampGate = vi.fn();
+    // @ts-expect-error mock constructor
     this.list = vi.fn().mockReturnValue([]);
     // @ts-expect-error mock constructor
     this.delete = vi.fn();
@@ -389,6 +392,8 @@ vi.mock('./data-store.js', () => ({
     ]);
     // @ts-expect-error mock constructor
     this.createCollection = vi.fn();
+    // @ts-expect-error mock constructor
+    this.setStampGate = vi.fn();
     // @ts-expect-error mock constructor
     this.insertRecord = vi.fn();
     // @ts-expect-error mock constructor
@@ -517,6 +522,7 @@ import { tmpdir as tmpdirForWorkspace } from 'node:os';
 import { join as joinForWorkspace } from 'node:path';
 import { _resetVaultKeySource } from './vault-key-source.js';
 import { WORKER_NOTICES } from './worker-notices.js';
+import { runAsRunOfPlan, runReadChats, runReadMadeFromChat } from './plan-run-context.js';
 // === Helper ===
 
 async function createEngineAndSession(config: Record<string, unknown> = {}): Promise<{ engine: Engine; session: Session }> {
@@ -686,6 +692,7 @@ describe('Engine + Session (Orchestrator)', () => {
       // user to connect it). They answer GOOGLE_NOT_CONNECTED until there is a
       // credential. This pin exists to catch tool-surface growth nobody decided,
       // so the number moves WITH the reason, never alone.
+      // `keyword_card_propose` is NOT here: it ships behind `keyword_cards_enabled`, default off.
       expect([45, 50]).toContain(mockRegister.mock.calls.length);
 
       // Agent should have been created by Session
@@ -810,7 +817,7 @@ describe('Engine + Session (Orchestrator)', () => {
       const spy = vi.spyOn(engine, 'getTaskBriefing').mockReturnValue(undefined);
       const EVA = { kind: 'mandate' as const, email: 'eva@firm.example', mandateId: 'grant-eva' };
       engine.createSession({ principal: EVA });
-      expect(spy).toHaveBeenCalledWith(undefined, EVA);
+      expect(spy).toHaveBeenCalledWith(undefined, EVA, expect.any(Function));
     });
 
     it('names the overview\'s plans for the reader it is asked for: another reader gets the notice where the chats cannot be read, the owner every title', async () => {
@@ -829,6 +836,29 @@ describe('Engine + Session (Orchestrator)', () => {
       expect(tm.getBriefingSummary.mock.calls[1]![1]).toBeUndefined();
     });
 
+    it('reports to `named` exactly the plans the overview names whole: every plan for the owner, only the readable ones for another reader', async () => {
+      const { engine } = await createEngineAndSession();
+      const tm = (engine as unknown as { _taskManager: { getBriefingSummary: ReturnType<typeof vi.fn> } })._taskManager;
+      const ctx = (engine as unknown as { _toolContext: { runHistory: unknown; threadStore: unknown } })._toolContext;
+      // `t-gone` was written from a chat that is gone: hidden from a person with access. `t-open` records no chat.
+      ctx.runHistory = {
+        getContentChats: (kind: string, id: string): string[] => (kind === 'trigger' && id === 't-gone' ? ['c-gone'] : []),
+        getWorkflowExact: (): undefined => undefined,
+        getWorkflowOriginChats: (): string[] => [],
+      };
+      ctx.threadStore = { getThread: (): null => null };
+      const open = { id: 't-open', effect: 'run_agent', title: 'Open plan' };
+      const gone = { id: 't-gone', effect: 'run_agent', title: 'Gone plan' };
+      tm.getBriefingSummary.mockImplementation((_s: unknown, titleOf?: (t: unknown) => string) => [open, gone].map((t) => (titleOf ? titleOf(t) : t.title)).join('|'));
+      const EVA = { kind: 'mandate' as const, email: 'eva@firm.example', mandateId: 'grant-eva' };
+      const forEva: unknown[] = [];
+      expect(engine.getTaskBriefing(undefined, EVA, (t) => { forEva.push(t.id); })).toBe(`Open plan|${WORKER_NOTICES.en.unsharedChatPlan}`);
+      expect(forEva).toEqual(['t-open']);
+      const forOwner: unknown[] = [];
+      expect(engine.getTaskBriefing(undefined, undefined, (t) => { forOwner.push(t.id); })).toBe('Open plan|Gone plan');
+      expect(forOwner).toEqual(['t-open', 't-gone']);
+    });
+
     it('leaves the overview out for a reader whose plans cannot be judged', async () => {
       const { engine } = await createEngineAndSession();
       const tm = (engine as unknown as { _taskManager: { getBriefingSummary: ReturnType<typeof vi.fn> } })._taskManager;
@@ -839,6 +869,61 @@ describe('Engine + Session (Orchestrator)', () => {
       });
       expect(engine.getTaskBriefing(undefined, EVA)).toBeUndefined();
       expect(engine.getTaskBriefing()).toBe('OVERVIEW');
+    });
+
+    // Within the run of a plan, the overview gives the run the plans it names whole: the session
+    // notes them for the run it delivers the overview to, not when it is built, since a session is
+    // built outside a run and reused across runs (`Session._turnBriefing`).
+    describe('the plans the task overview names, in the run of a plan', () => {
+      const named = { id: 't-named', effect: 'run_agent', title: 'Named plan' };
+      const reads = {
+        getContentChats: (kind: string, id: string): string[] => (kind === 'trigger' && id === 't-named' ? ['c-named'] : []),
+        getWorkflowExact: (): undefined => undefined,
+        getWorkflowOriginChats: (): string[] => [],
+        triggerMadeFromChat: (): boolean => false,
+        workflowMadeFromChat: (): undefined => undefined,
+      };
+      const overviewOf = (engine: Engine, history: unknown): void => {
+        vi.spyOn(engine, 'getTaskBriefing').mockImplementation((_s, _r, note) => { note?.(named as never); return 'OVERVIEW'; });
+        vi.spyOn(engine, 'getRunHistory').mockReturnValue(history as never);
+        // A short base, so the cut of a long one does not take the overview with it.
+        vi.spyOn(engine, 'getBriefing').mockReturnValue('BASE');
+      };
+      const briefingsOf = (session: Session): unknown[] => (session as unknown as { agent: { setBriefing: ReturnType<typeof vi.fn> } }).agent.setBriefing.mock.calls.map((c) => c[0]);
+      afterEach(() => { mockSend.mockResolvedValue('response'); });
+
+      it('notes them for the run it is delivered to, and a later run of the same session notes nothing', async () => {
+        const { engine } = await createEngineAndSession();
+        overviewOf(engine, reads);
+        const session = engine.createSession();
+        const seen: string[][] = [];
+        mockSend.mockImplementation(async () => { seen.push(runReadChats()); return 'response'; });
+        await runAsRunOfPlan('t-run', () => session.run('first'));
+        await runAsRunOfPlan('t-later', () => session.run('second'));
+        expect(seen).toEqual([['c-named'], []]);
+      });
+
+      it('never marks what a plan run creates for a plan the overview names that a chat made; its chats are still noted', async () => {
+        const { engine } = await createEngineAndSession();
+        overviewOf(engine, { ...reads, triggerMadeFromChat: (id: string): boolean => id === 't-named' });
+        const session = engine.createSession();
+        const seen: Array<{ made: boolean; chats: string[] }> = [];
+        mockSend.mockImplementation(async () => { seen.push({ made: runReadMadeFromChat(), chats: runReadChats() }); return 'response'; });
+        await runAsRunOfPlan('t-run', () => session.run('first'));
+        expect(seen).toEqual([{ made: false, chats: ['c-named'] }]);
+      });
+
+      it('leaves the overview out of a plan run\'s turn when the plans it names cannot be judged; outside a plan\'s run it is given', async () => {
+        const { engine } = await createEngineAndSession();
+        overviewOf(engine, null);
+        const inRun = engine.createSession();
+        await runAsRunOfPlan('t-run', () => inRun.run('first'));
+        expect(briefingsOf(inRun).some((b) => typeof b === 'string' && b.includes('OVERVIEW'))).toBe(false);
+        expect(briefingsOf(inRun)).toContain('BASE');
+        const inChat = engine.createSession();
+        await inChat.run('first');
+        expect(briefingsOf(inChat).some((b) => typeof b === 'string' && b.includes('OVERVIEW'))).toBe(true);
+      });
     });
 
     it('recomputes the task overview per Session (B2) — not frozen at engine boot', async () => {
@@ -1085,6 +1170,23 @@ describe('Engine + Session (Orchestrator)', () => {
           : '⚠ Flagged message: lynox found signs of an attack on credentials in it. Send it to the AI model anyway?' }]);
         expect(mockSend).not.toHaveBeenCalled();
       }
+    });
+
+    // The question goes to the person who sent the message, in the language of their page;
+    // a run whose client says none asks in the instance's, never in an earlier run's.
+    it('a flagged request is asked in the page language of its run, and says which', async () => {
+      mockSend.mockClear();
+      const { session } = await createEngineAndSession({ language: 'de' });
+      const promptUser = vi.fn().mockResolvedValue('deny');
+      session.promptUser = promptUser;
+      const frame = (call: number): string => (promptUser.mock.calls[call]?.[0] as { segments: Array<{ text: string }> }).segments.map((g) => g.text).join('');
+      await session.run('brute force the password on this login page', { pageLanguage: 'en' });
+      expect(frame(0)).toBe('⚠ Flagged message: lynox found signs of an attack on credentials in it. Send it to the AI model anyway?');
+      expect(promptUser.mock.calls[0]?.[2]).toMatchObject({ consent: 'guard', consentLanguage: 'en' });
+      await session.run('brute force the password on this login page');
+      expect(frame(1)).toBe('⚠ Auffällige Nachricht: lynox hat darin Hinweise auf einen Angriff auf Zugangsdaten gefunden. Trotzdem an das KI-Modell schicken?');
+      expect(promptUser.mock.calls[1]?.[2]).toMatchObject({ consent: 'guard', consentLanguage: 'de' });
+      expect(mockSend).not.toHaveBeenCalled();
     });
 
     it('…the same request with NO prompt path at all goes through — why the HTTP engine wires one that throws', async () => {
@@ -1934,6 +2036,7 @@ describe('Engine + Session (Orchestrator)', () => {
       // user to connect it). They answer GOOGLE_NOT_CONNECTED until there is a
       // credential. This pin exists to catch tool-surface growth nobody decided,
       // so the number moves WITH the reason, never alone.
+      // `keyword_card_propose` is NOT here: it ships behind `keyword_cards_enabled`, default off.
       expect([45, 50]).toContain(mockRegister.mock.calls.length);
     });
 
@@ -1960,6 +2063,35 @@ describe('Engine + Session (Orchestrator)', () => {
       } finally {
         // loadConfig() memoises a singleton — reset so the flag does not leak into later tests.
         delete engine.getUserConfig().calendar_enabled;
+      }
+    });
+
+    it('does NOT register keyword_card_propose, keyword_lookup or keyword_expand while keyword_cards_enabled is off', async () => {
+      // Off must be byte-identical: absent from the decision space, so no chat model can call it,
+      // and no store handle on the tool context either.
+      const { engine } = await createEngineAndSession();
+      const names = mockRegister.mock.calls.map(c => (c[0] as { definition?: { name?: string } })?.definition?.name);
+      expect(names).not.toContain('keyword_card_propose');
+      expect(names).not.toContain('keyword_lookup');
+      expect(names).not.toContain('keyword_expand');
+      expect(engine.getToolContext().keywordCards ?? null).toBeNull();
+    });
+
+    it('registers keyword_card_propose with its store, keyword_lookup and keyword_expand, when keyword_cards_enabled is on', async () => {
+      // Driven through the user config the engine reads at init, like the calendar test above.
+      const engine = new Engine({} as import('../types/index.js').LynoxConfig);
+      engine.getUserConfig().keyword_cards_enabled = true;
+      try {
+        await engine.init();
+        const names = mockRegister.mock.calls.map(c => (c[0] as { definition?: { name?: string } })?.definition?.name);
+        expect(names).toContain('keyword_card_propose');
+        expect(names).toContain('keyword_lookup');
+        expect(names).toContain('keyword_expand');
+        expect(engine.getToolContext().keywordCards).not.toBeNull();
+        expect(engine.getToolContext().keywordCards).toBe(engine.getKeywordCardStore());
+      } finally {
+        // loadConfig() memoises a singleton — reset so the flag does not leak into later tests.
+        delete engine.getUserConfig().keyword_cards_enabled;
       }
     });
 
@@ -4912,6 +5044,22 @@ describe('the changeset belongs to the user run, from its start to its end', () 
     }
   });
 
+  // The page language of a run reaches the agent that sends, for that run only, and an agent
+  // rebuilt after it was said keeps it.
+  it('the page language a client said is on the agent for its run only, a rebuilt agent included', async () => {
+    const { session } = await createEngineAndSession();
+    const sending = (): { runLanguage?: unknown } => (session as unknown as { agent: { runLanguage?: unknown } }).agent;
+    const built = (): unknown => (vi.mocked(Agent).mock.calls.at(-1)?.[0] as { runLanguage?: unknown } | undefined)?.runLanguage;
+    await session.run('first', { pageLanguage: 'en' });
+    expect(sending().runLanguage).toBe('en');
+    session._recreateAgent({});
+    expect(built(), 'a rebuild after the run keeps its page language').toBe('en');
+    await session.run('second');
+    expect(sending().runLanguage).toBeUndefined();
+    session._recreateAgent({});
+    expect(built()).toBeUndefined();
+  });
+
   it('what a client said holds for its run only, not for the next one', async () => {
     const { session } = await createEngineAndSession();
     await session.run('shown', { showsChangesetReview: true });
@@ -4968,5 +5116,167 @@ describe('the changeset belongs to the user run, from its start to its end', () 
     expect(session.getChangesetManager()).toBe(userRun);
     expect(userRun!.cleanup).not.toHaveBeenCalled();
     expect(userRun!.settle).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the follow-up chip call after a run', () => {
+  type ChipAgent = {
+    followUpsAfterRun?: (signal?: AbortSignal) => Promise<unknown>;
+    getHelperCostUsd?: () => number;
+  };
+  const CHIPS = { suggestions: [{ label: 'Weiter', task: 'Mach weiter.' }] };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetMessages.mockReturnValue([]);
+    mockGetUnpersistedTail.mockReturnValue([]);
+    mockRegister.mockReturnThis();
+    mockSend.mockResolvedValue('response');
+  });
+
+  /** A session after one finished run, whose chip call ends only when it is cancelled. */
+  async function sessionWithChipsOut(): Promise<{ session: Session; engine: Engine; chipSignal: () => AbortSignal | undefined; release: () => void; chips: Promise<unknown> }> {
+    const { engine, session } = await createEngineAndSession();
+    await session.run('first');
+    let seen: AbortSignal | undefined;
+    let release: () => void = () => {};
+    const agent = (session as unknown as { agent: ChipAgent }).agent;
+    agent.getHelperCostUsd = () => 0;
+    agent.followUpsAfterRun = (signal) => {
+      seen = signal;
+      // Cancelled, the call still takes a moment to come back; the test says when.
+      return new Promise((resolve) => { signal?.addEventListener('abort', () => { release = () => { resolve(null); }; }); });
+    };
+    const chips = session.followUpsAfterRun();
+    mockSend.mockClear();
+    return { session, engine, chipSignal: () => seen, release: () => { release(); }, chips };
+  }
+
+  it('a stop that lands while a new run waits for the chips to clear ends that run before it sends', async () => {
+    // Every way a run is stopped ends in `session.abort()`: the stop button, a mandate whose
+    // grant ended (`RunExecutor.abortEnded`) and the erasure of a thread (`reclaimRunSlot`),
+    // through the route's takeover. The wait for the chips comes after the run's stop flag is
+    // reset, so a stop in that window is the one this run sees.
+    const { session, chipSignal, release, chips } = await sessionWithChipsOut();
+    const next = session.run('second');
+    // The run has reached the wait: it cancelled the chip call there.
+    await vi.waitFor(() => expect(chipSignal()?.aborted).toBe(true));
+    session.abort();
+    release();
+    await expect(next).rejects.toBeInstanceOf(RunAbortedError);
+    expect(mockSend, 'the stopped run never reaches the model').not.toHaveBeenCalled();
+    await expect(chips).resolves.toBeNull();
+  });
+
+  it('a run stopped before it sends records none of the last run\'s helper spend: that is on the last run\'s row', async () => {
+    // The agent zeroes its helper total only when it gets the turn. Until then it holds the last
+    // run's helper spend, chip call included, which the chip call already added to that run's row.
+    const { engine, session, chipSignal, release } = await sessionWithChipsOut();
+    const LAST_RUN_HELPER_USD = 0.5;
+    const CHIP_ESTIMATE_USD = 0.1;
+    // The cancelled chip call books its estimate only when it comes back, inside the wait; the
+    // last run's row takes it. A snapshot taken before the wait would count it a second time.
+    let chipBack = false;
+    (session as unknown as { agent: ChipAgent }).agent.getHelperCostUsd = () =>
+      chipBack ? LAST_RUN_HELPER_USD : LAST_RUN_HELPER_USD - CHIP_ESTIMATE_USD;
+    const rh = engine.getRunHistory()!;
+    const updates = (rh.updateRun as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const before = updates.length;
+    const next = session.run('second');
+    await vi.waitFor(() => expect(chipSignal()?.aborted).toBe(true));
+    session.abort();
+    chipBack = true;
+    release();
+    await expect(next).rejects.toBeInstanceOf(RunAbortedError);
+    const stopped = updates.slice(before)
+      .map((c) => c[1] as { costUsd?: number; status?: string })
+      .find((u) => u?.status === 'aborted' || u?.status === 'failed');
+    expect(stopped, 'the stopped run is recorded').toBeDefined();
+    expect(stopped!.costUsd ?? 0, 'none of the last run\'s helper spend, the chip estimate included').toBe(0);
+  });
+
+  it('without a stop, the new run goes on once the chips have cleared, and only then', async () => {
+    const { session, chipSignal, release } = await sessionWithChipsOut();
+    const next = session.run('second');
+    await vi.waitFor(() => expect(chipSignal()?.aborted).toBe(true));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockSend, 'not before the chip call has cleared').not.toHaveBeenCalled();
+    release();
+    await expect(next).resolves.toBe('response');
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('a compaction waits for the chips to clear as well', async () => {
+    const { session, chipSignal, release } = await sessionWithChipsOut();
+    const compaction = session.compact();
+    expect(chipSignal()?.aborted, 'the chip call is cancelled').toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockSend).not.toHaveBeenCalled();
+    release();
+    await compaction;
+  });
+
+  it('adds what the chip call cost to the run\'s stored cost and the thread total, once, and books nothing else', async () => {
+    const { engine, session } = await createEngineAndSession();
+    const after = vi.fn();
+    engine.registerHooks({ onAfterRun: after });
+    await session.run('first');
+    const afterCalls = after.mock.calls.length;
+    const rh = engine.getRunHistory() as unknown as { addRunCost: ReturnType<typeof vi.fn>; getThreadTotals: ReturnType<typeof vi.fn> };
+    rh.addRunCost = vi.fn().mockReturnValue(true);
+    rh.getThreadTotals.mockReturnValue({ tokens_in: 0, tokens_out: 0, cost_usd: 1.25 });
+    const updateSpy = vi.spyOn(engine.getThreadStore()!, 'updateThread');
+    // The agent's helper total moves by what the call cost — the same amount the agent debits.
+    let helper = 0.5;
+    const agent = (session as unknown as { agent: ChipAgent }).agent;
+    agent.getHelperCostUsd = () => helper;
+    agent.followUpsAfterRun = async () => { helper += 0.25; return CHIPS; };
+
+    await expect(session.followUpsAfterRun()).resolves.toEqual(CHIPS);
+
+    expect(rh.addRunCost).toHaveBeenCalledTimes(1);
+    expect(rh.addRunCost).toHaveBeenCalledWith('run-123', 0.25);
+    expect(updateSpy).toHaveBeenCalledWith(session.sessionId, { total_cost_usd: 1.25 });
+    // The debit is the agent's own (`debitInRunHelperCost`); the session adds no second one.
+    expect(after.mock.calls.length).toBe(afterCalls);
+  });
+
+  it('writes nothing when the call cost nothing, or the run has no row, and never throws', async () => {
+    const { engine, session } = await createEngineAndSession();
+    await session.run('first');
+    const rh = engine.getRunHistory() as unknown as { addRunCost: ReturnType<typeof vi.fn> };
+    const updateSpy = vi.spyOn(engine.getThreadStore()!, 'updateThread');
+    let helper = 0;
+    const agent = (session as unknown as { agent: ChipAgent }).agent;
+    agent.getHelperCostUsd = () => helper;
+
+    rh.addRunCost = vi.fn().mockReturnValue(true);
+    agent.followUpsAfterRun = async () => null;
+    await session.followUpsAfterRun();
+    expect(rh.addRunCost, 'nothing spent, nothing added').not.toHaveBeenCalled();
+
+    // A run aborted before its row was finished: the row takes nothing, and the total is not touched.
+    rh.addRunCost = vi.fn().mockReturnValue(false);
+    agent.followUpsAfterRun = async () => { helper += 0.25; return CHIPS; };
+    await expect(session.followUpsAfterRun()).resolves.toEqual(CHIPS);
+    expect(rh.addRunCost).toHaveBeenCalledTimes(1);
+    expect(updateSpy).not.toHaveBeenCalledWith(session.sessionId, expect.objectContaining({ total_cost_usd: expect.anything() }));
+
+    // A store that throws costs the chips nothing.
+    rh.addRunCost = vi.fn(() => { throw new Error('SQLITE_BUSY'); });
+    await expect(session.followUpsAfterRun()).resolves.toEqual(CHIPS);
+  });
+
+  it('a cancelled chip call still adds what it cost', async () => {
+    const { engine, session } = await createEngineAndSession();
+    await session.run('first');
+    const rh = engine.getRunHistory() as unknown as { addRunCost: ReturnType<typeof vi.fn> };
+    rh.addRunCost = vi.fn().mockReturnValue(true);
+    let helper = 0;
+    const agent = (session as unknown as { agent: ChipAgent }).agent;
+    agent.getHelperCostUsd = () => helper;
+    // The aborted-call estimate the agent books (`_bookAbortedHelper`), then no chips.
+    agent.followUpsAfterRun = async () => { helper += 0.1; return null; };
+    await session.followUpsAfterRun();
+    expect(rh.addRunCost).toHaveBeenCalledWith('run-123', 0.1);
   });
 });

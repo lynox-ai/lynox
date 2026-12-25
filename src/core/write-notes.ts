@@ -8,7 +8,8 @@
 
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { contractGrants, isReviewedHeaderName } from '../tools/permission-guard.js';
-import { effectiveWriteMethod, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, writeMethodsNamed } from './outbound-write.js';
+import { followsReviewedRules } from '../tools/contract-proof.js';
+import { bodyOverrideUnread, effectiveWriteMethod, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, writeMethodsNamed, writeMethodsShown } from './outbound-write.js';
 import { maskSecretPatterns } from './secret-store.js';
 import { currentCallMask } from './call-connection.js';
 import { repairStrayCloseTag } from '../tools/builtin/model-json-body.js';
@@ -43,7 +44,8 @@ export function urlForNote(raw: string): string {
  *  - a read sent with an override naming writes: the writes first, since a grant never needs the
  *    read (`DELETE (sent as GET)`).
  */
-export function writeForNote(sentMethod: string, gatedMethod: string, named: readonly string[]): string {
+export function writeForNote(sentMethod: string, gatedMethod: string, named: readonly string[], unread = false): string {
+  if (unread) return `${writeForNote(sentMethod, sentMethod, named)}${UNREAD_OVERRIDE_NOTE}`;
   const alsoNamed = named.filter((m) => m !== sentMethod);
   if (alsoNamed.length === 0) return gatedMethod;
   return named.includes(sentMethod)
@@ -55,13 +57,22 @@ export function writeForNote(sentMethod: string, gatedMethod: string, named: rea
 const NOTE_METHODS_LISTED = 3;
 
 /**
+ * What `writeForNote` adds when the request is gated as the strongest method because its body may
+ * carry a method override that cannot be read (`bodyOverrideUnread`): `named` is then the list the
+ * request names (`writeMethodsShown`), and the text says the method was not read, not that the
+ * request deletes.
+ */
+export const UNREAD_OVERRIDE_NOTE = ' (its body may name another method, which this check cannot read, so the request counts as the strongest write)';
+
+/**
  * `writeForNote` for the one line a run report collects (`collectWriteNotes` keeps 300
  * characters): a request can name up to 26 methods, and listing them all pushes the URL out of
  * the line. The method the call is gated as and the one it sends are always named, the gated
  * one first; only the others are counted, so the write the grant is missing is never in the
  * counted rest.
  */
-export function writeForShortNote(sentMethod: string, gatedMethod: string, named: readonly string[]): string {
+export function writeForShortNote(sentMethod: string, gatedMethod: string, named: readonly string[], unread = false): string {
+  if (unread) return `${writeForShortNote(sentMethod, sentMethod, named)}${UNREAD_OVERRIDE_NOTE}`;
   const sends = named.includes(sentMethod);
   const kept = [gatedMethod, ...named.filter((m) => m !== gatedMethod)].filter((m) => !(sends && m === sentMethod));
   // Counted only when something is left over: what fits is listed as the refusals list it.
@@ -100,6 +111,15 @@ export function headerListForNote(names: readonly string[]): string {
 }
 
 /**
+ * What the model is told when a write the field table holds is refused: the entry's fixed reason
+ * (`OUTBOUND_EFFECT_FIELDS`), the words the owner's question shows. Engine text, never the
+ * caller's words.
+ */
+export function effectHeldNote(says: string): string {
+  return `Why it is held: ${says}.`;
+}
+
+/**
  * The headers a reviewed grant refused this call for, or `undefined`. Only when the headers
  * are THE reason: the same call without them would be granted, and is no write the
  * outbound-effect table holds back from every grant. Otherwise naming a header would point
@@ -107,7 +127,7 @@ export function headerListForNote(names: readonly string[]): string {
  * method-override header is then named as the header it is. Names, never values.
  */
 export function refusedReviewedHeaders(input: unknown, contract: CapabilityContract | undefined): string[] | undefined {
-  if (contract?.origin !== 'reviewed' || input === null || typeof input !== 'object') return undefined;
+  if (!followsReviewedRules(contract) || input === null || typeof input !== 'object') return undefined;
   const { headers, ...rest } = input as { headers?: unknown; url?: unknown; method?: unknown };
   if (headers === null || typeof headers !== 'object') return undefined;
   const refused = Object.keys(headers).filter((name) => !isReviewedHeaderName(name));
@@ -143,12 +163,30 @@ export function writeFollowedAsReadNote(sent: string, hopUrl: string, carried?: 
     `where it was followed as a GET without the body: ${there} Check the target system for whether the write was carried out before sending it again.`;
 }
 
+/** Why a write a clean-only grant withheld was withheld, when the run counts as after external
+ *  content only because nothing records where its workflow came from (`GoverningContract`). */
+export const UNRECORDED_ORIGIN_WITHHELD = ' The run counts as having read external content because where its workflow comes from is not recorded, and its grant does not cover writes after that.';
+
+/** `UNRECORDED_GRANT_NOTE` in `lang`. The option it names is the grant dialog's own. */
+export function unrecordedGrantNotice(lang: 'de' | 'en'): string {
+  return lang === 'de'
+    ? 'Die Freigabe hat die Schreibzugriffe dieses Laufs nicht gedeckt: Woher der Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt der Lauf, als hätte er fremde Inhalte gelesen. Öffne den Workflow unter Automation → Workflows, erteile die Freigabe neu und wähle „Auch schreiben, nachdem der Lauf fremde Inhalte gelesen hat“. Das erlaubt die Schreibzugriffe dann auch in Läufen, die wirklich fremde Inhalte gelesen haben.'
+    : 'The grant did not cover this run\'s writes: where the workflow comes from is not recorded, because it was saved before an update. So the run counts as having read external content. Open the workflow under Automation → Workflows, give the grant again and choose “Also write after the run has read external content”. That then also allows the writes in runs that really have read external content.';
+}
+
+/** Why a run's writes went without its grant when only the workflow's unrecorded origin made the run
+ *  count as after external content (`PipelineResult.grantWithheldUnrecorded`), with the owner's way. The owner's
+ *  run report says it in the instance's language (`unrecordedGrantNotice`). */
+export const UNRECORDED_GRANT_NOTE = unrecordedGrantNotice('en');
+
 /**
  * Names a refused write by verb, host and path, so the next grant can take it in, and the
  * headers when a reviewed grant refused it for them (`refusedReviewedHeaders`).
+ * `afterUntrusted`: the grant was withheld because the run counts as after external content;
+ * `'unrecorded'` when only its workflow's unrecorded origin makes it count so.
  */
-export function ungrantedWriteNote(method: string, url: string, afterUntrusted: boolean, refusedHeaders?: readonly string[], hideHost = false, mask: (text: string) => string = (text) => text): string {
-  const why = afterUntrusted ? ' The run read external content before this call, and its grant does not cover writes after that.' : '';
+export function ungrantedWriteNote(method: string, url: string, afterUntrusted: boolean | 'unrecorded', refusedHeaders?: readonly string[], hideHost = false, mask: (text: string) => string = (text) => text): string {
+  const why = afterUntrusted === 'unrecorded' ? UNRECORDED_ORIGIN_WITHHELD : afterUntrusted ? ' The run read external content before this call, and its grant does not cover writes after that.' : '';
   const header = refusedHeaders === undefined ? '' : ` It sets ${headerListForNote(refusedHeaders)}, which a run under a reviewed grant may not set.`;
   const head = `${UNGRANTED_WRITE_PREFIX} ${method} `;
   const tail = `.${why}${header}`;
@@ -362,7 +400,7 @@ function urlWithin(url: string, budget: number): string {
  * that is not a method counts as a write there; it is named without its value, which is
  * whatever the request put there.
  */
-export function headlessRefusalNote(toolName: string, input: unknown, afterUntrusted: boolean, contract?: CapabilityContract): string {
+export function headlessRefusalNote(toolName: string, input: unknown, afterUntrusted: boolean | 'unrecorded', contract?: CapabilityContract): string {
   if (toolName !== 'http_request' || input === null || typeof input !== 'object') return '';
   const req = input as { url?: unknown; method?: unknown; headers?: unknown; body?: unknown };
   if (typeof req.url !== 'string') return '';
@@ -375,6 +413,8 @@ export function headlessRefusalNote(toolName: string, input: unknown, afterUntru
   if (isReadMethod(gated)) return '';
   const shown = gated === null
     ? 'a write whose method or method override is not an HTTP method, to'
-    : writeForShortNote(sent, gated, writeMethodsNamed(sent, headers, req.url, body));
+    : bodyOverrideUnread(sent, headers, req.url, body)
+      ? writeForShortNote(sent, gated, writeMethodsShown(sent, headers, req.url, body), true)
+      : writeForShortNote(sent, gated, writeMethodsNamed(sent, headers, req.url, body));
   return `\n${ungrantedWriteNote(shown, req.url, afterUntrusted, refusedReviewedHeaders(input, contract))}`;
 }

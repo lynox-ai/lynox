@@ -2,7 +2,7 @@ import { getApiBase } from '../config.svelte.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../utils/billing-tier.js';
 import { parseBudgetNoteRef, type BudgetAudience, type BudgetNoteRef } from '../utils/budget-note.js';
 import { estimateCost } from '../format.js';
-import { t, tf } from '../i18n.svelte.js';
+import { t, tf, getLocale, type Locale } from '../i18n.svelte.js';
 import { mergeDoneUsage, type UsageInfo } from './chat-usage.js';
 import { containedReadKey, type ContainedReadKey } from '../utils/contained-read.js';
 import {
@@ -20,11 +20,11 @@ import {
 	type SubAgentActivity,
 	type ContentBlock,
 } from './chat-attribution.js';
-import { parseFollowUps, followUpsFromToolInput, stripFollowUpsFromHistory, type FollowUpSuggestion } from './follow-ups.js';
+import { parseFollowUps, followUpsFromToolInput, followUpsFromToolCalls, stripFollowUpsFromHistory, type FollowUpSuggestion } from './follow-ups.js';
 import { carryPlannedBulkRuns, plannedBulkRunId } from './planned-bulk-run.js';
 import { markCall, trimToMark, type CallMark } from './stream-attempt.js';
 import { turnEndSettlesTools, lostPromptRecheckVerdict, shouldArmRecheck } from './prompt-liveness.js';
-import { projectKnowledgeWrite, performRetire, performReview, reviewRequestBody, parseReviewFailure, carryKnowledgeWrites, allKnowledgeWrites, queueEntriesToChips, anchorKnowledgeChips, type KnowledgeWriteChip } from './knowledge-chip.js';
+import { projectKnowledgeWrite, performRetire, performReview, reviewRequestBody, parseReviewFailure, carryKnowledgeWrites, addKnowledgeChips, allKnowledgeWrites, queueEntriesToChips, anchorKnowledgeChips, type KnowledgeWriteChip } from './knowledge-chip.js';
 import { setContext, clearContext } from './context-panel.svelte.js';
 import { loadThreads, getRunStatus } from './threads.svelte.js';
 import { addToast } from './toast.svelte.js';
@@ -95,13 +95,20 @@ export interface ChatMessage {
 	/** The context this turn was opened with (an approval's "change in chat", a run's "fix"): a
 	 *  send of it again carries it too. Client-only: a chat loaded from the server carries none. */
 	context?: RunOptions['context'];
+	/** The name of the bulk target this turn was opened on, for the line over it (U-843). Client-only
+	 *  and on screen only: never sent, not saved on the device (`writePersistedRoot`) and not in the
+	 *  JSON export. */
+	reference?: string;
 	/** Set on the answer of the run that made this chat read-only; the line under it says so.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	containedNotice?: boolean;
 	toolCalls?: ToolCallInfo[];
 	/** Ordered blocks for interleaved rendering (text ↔ tool calls) */
 	blocks?: ContentBlock[];
-	pipeline?: PipelineInfo;
+	/** A bubble that stands in for a message still to be sent (see `pushPlaceholder`). */
+	placeholder?: boolean;
+	/** The workflow runs this turn started, in that order: one entry per run, not per workflow. */
+	pipelines?: PipelineInfo[];
 	/** Sub-agent delegations in this turn, keyed by the engine's `spawnId`.
 	 *  A map, not a single object: the agent loop runs several `spawn_agent`
 	 *  calls concurrently, and the old single field let the second batch
@@ -200,13 +207,15 @@ export interface PipelineStepInfo {
 	task: string;
 	inputFrom?: string[];
 	status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
-	elapsed?: number;
+	/** When the running step started, on this browser's clock. */
+	startedAt?: number;
 	durationMs?: number;
-	/** One-line summary of the step's result, shown on the live checklist. */
+	/** One-line summary of the step's result, the tooltip of its line. */
 	summary?: string;
 }
 
 export interface PipelineInfo {
+	/** Names the run, not the workflow. */
 	pipelineId: string;
 	name: string;
 	steps: PipelineStepInfo[];
@@ -216,6 +225,9 @@ export interface PipelineInfo {
 export interface PromptSegment {
 	kind: 'frame' | 'value';
 	text: string;
+	/** Shown on the instance only: a block the engine set in a code fence (`onBoxBlock`). The card
+	 *  shows it as one code block, the fence itself unseen (`splitPromptHead`). */
+	onBoxOnly?: true;
 }
 
 /**
@@ -233,7 +245,7 @@ function parsePromptSegments(raw: unknown): PromptSegment[] | undefined {
 		const kind = (item as Record<string, unknown>)['kind'];
 		const text = (item as Record<string, unknown>)['text'];
 		if ((kind !== 'frame' && kind !== 'value') || typeof text !== 'string') return undefined;
-		out.push({ kind, text });
+		out.push((item as Record<string, unknown>)['onBoxOnly'] === true ? { kind, text, onBoxOnly: true } : { kind, text });
 	}
 	return out;
 }
@@ -262,6 +274,10 @@ export interface PermissionPrompt {
 	consent?: ConsentKind;
 	/** What the card's confirming button names (a Google write); words only. */
 	consentAction?: ConsentAction;
+	/** The language the engine worded this confirmation in: the card draws its buttons and its
+	 *  other words in it, also after a reload or a switch of the page's language. Absent (an
+	 *  older engine, a question that is no confirmation): the page's language. */
+	consentLanguage?: Locale;
 }
 
 /** Question descriptor inside a multi-question tabs prompt. Mirrors the
@@ -340,6 +356,19 @@ interface PersistedChat {
 	 * writes it any more, and the entries are inert.
 	 */
 	deferredFollowUps?: Record<string, FollowUpSuggestion[]>;
+	/** A chat opened with "Plan in a new chat" → the chat that only reads it came from, kept once
+	 *  the server took the new chat's first run: the way back. On this device only. */
+	origins?: Record<string, string>;
+}
+
+/** The `origins` of a saved root, each a pair of ids; anything else in it is dropped. */
+function readOrigins(raw: unknown): Record<string, string> | undefined {
+	if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+	const out: Record<string, string> = {};
+	for (const [from, to] of Object.entries(raw as Record<string, unknown>)) {
+		if (from !== '' && typeof to === 'string' && to !== '' && to !== from) out[from] = to;
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function readPersistedRoot(): PersistedChat {
@@ -357,10 +386,12 @@ function readPersistedRoot(): PersistedChat {
 				threads: sid ? { [sid]: raw.messages } : {},
 			};
 		}
+		const origins = readOrigins(raw.origins);
 		return {
 			sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : null,
 			threads: raw.threads ?? {},
 			...(raw.queues ? { queues: raw.queues } : {}),
+			...(origins ? { origins } : {}),
 		};
 	} catch { /* corrupt data */ }
 	return { sessionId: null, threads: {} };
@@ -379,7 +410,11 @@ function loadPersistedQueue(threadId: string): QueuedMessage[] {
 
 function writePersistedRoot(root: PersistedChat): void {
 	if (typeof localStorage === 'undefined') return;
-	try { localStorage.setItem('lynox-chat', JSON.stringify(root)); }
+	try {
+		// A bulk target's name stays on screen: it is store text, and the server keeps the thread.
+		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map((m) => (m !== null && typeof m === 'object' ? (({ reference: _shown, ...rest }) => rest)(m) : m)) : list]));
+		localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads }));
+	}
 	catch { /* quota exceeded */ }
 }
 
@@ -434,15 +469,36 @@ export function forgetDroppedThread(threadId: string): void {
 	_droppedThreads.delete(threadId);
 }
 
-export function dropPersistedThread(threadId: string): void {
+/** `keepOrigin`: an archived chat keeps its way back, since restoring it cannot record it again
+ *  (its first run is long gone); a deleted or refused one loses it. */
+export function dropPersistedThread(threadId: string, opts?: { keepOrigin?: boolean }): void {
 	_droppedThreads.add(threadId);
 	const root = readPersistedRoot();
-	if (threadId in root.threads || root.queues?.[threadId]) {
+	const dropOrigin = opts?.keepOrigin !== true && root.origins?.[threadId] !== undefined;
+	if (threadId in root.threads || root.queues?.[threadId] || dropOrigin) {
 		delete root.threads[threadId];
 		if (root.queues) delete root.queues[threadId];
+		if (dropOrigin && root.origins) delete root.origins[threadId];
 		if (root.sessionId === threadId) root.sessionId = null;
 		writePersistedRoot(root);
 	}
+	if (dropOrigin && sessionId === threadId) wayBackOrigin = null;
+}
+
+/** The chat that only reads which `threadId` was opened from, if this device kept it. */
+function readOrigin(threadId: string | null): string | null {
+	if (threadId === null) return null;
+	return readPersistedRoot().origins?.[threadId] ?? null;
+}
+
+/** Keep where a chat opened with "Plan in a new chat" came from, once the server took its first
+ *  run. Not for a thread this page saw dropped or deleted: nothing writes those back. */
+function recordOrigin(threadId: string, originId: string): void {
+	if (threadId === originId || _droppedThreads.has(threadId) || _deletedOnServer.has(threadId)) return;
+	const root = readPersistedRoot();
+	root.origins = { ...(root.origins ?? {}), [threadId]: originId };
+	writePersistedRoot(root);
+	if (sessionId === threadId) wayBackOrigin = originId;
 }
 
 let _persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -724,6 +780,12 @@ let containedAtRunStart = false;
 let containedOrigin = $state<{ id: string; removedHidden: boolean } | null>(null);
 /** The input text for that chat, until its first run. */
 let containedPrefillText = $state<string | null>(null);
+/** The chat that only reads this chat was opened from, kept on this device after its first run
+ *  (`PersistedChat.origins`): "Back to the shop chat" opens it. */
+let wayBackOrigin = $state<string | null>(readOrigin(persisted.sessionId));
+/** The fixed sentence "Back to the shop chat" left for the composer of the chat it opened, until
+ *  a run is sent there or another chat opens. */
+let wayBackPrefillText = $state<string | null>(null);
 let retryStatus = $state<{ attempt: number; maxAttempts: number; reason?: 'retry' | 'busy' } | null>(null);
 // Controller for the 409 "busy" poll loop — shared so abortRun() can cut it
 // short without waiting for the 3s tick or the 6 min cap to elapse. A thread
@@ -733,7 +795,7 @@ let _queuePollController: AbortController | null = null;
 /** Held for the duration of the reconnect probe so a burst of `online` events
  *  cannot start two probes — and therefore two billed refires — for one turn. */
 let _offlineProbeInFlight = false;
-// streamEpoch of the run the user DELIBERATELY stopped (abortRun). Set
+// The streamEpochs of the runs the user DELIBERATELY stopped (abortRun). Set
 // SYNCHRONOUSLY, before the /abort round-trip: the server ends an aborted
 // run's stream cleanly WITHOUT a done/error terminal (RunAbortedError →
 // res.end(), http-api.ts), so if the stopped run's read loop unblocks
@@ -743,9 +805,24 @@ let _offlineProbeInFlight = false;
 // duplicate-run bug this store's guard tests pin). Per-run comparison: a
 // new run bumps streamEpoch, so a stale stop can never suppress a later
 // run's recovery.
-let _userStopEpoch = -1;
+/** Every stream the user stopped, not only the last: a turn still waiting to be sent again keeps
+ *  its stop when the user then sends and stops another. One number per stop, never pruned, so no
+ *  waiting turn loses its stop. Read only through `stoppedByUserStamp`. */
+const _userStoppedEpochs = new Set<number>();
+/** Whether the user stopped this turn: a stop stamps the stream it saw, and the turn claimed
+ *  that stream. Read at every end of a turn, so a stop is kept whichever way the turn ends. */
+function stoppedByUserStamp(epoch: number): boolean {
+	return epoch !== -1 && _userStoppedEpochs.has(epoch);
+}
+/** The wait of a turn before its one retry (a rate limit, a provider error), by the stream it
+ *  claimed: a stop of that turn ends the wait at once. */
+const _retryWaits = new Map<number, () => void>();
+/** The turns not yet ended, by the stream each claimed, with the thread each was sent in. A run
+ *  attached later in the same thread claims a newer stream while an earlier send there still
+ *  waits for its answer or its retry; a stop in that thread is that send's stop too. */
+const _liveTurnEpochs = new Map<number, string>();
 /** The busy polls' (and key waits') controllers the user's stop cut. Such a cut, or the stop stamp
- *  of the waiting turn (`_userStopEpoch`), marks the waiting message `stoppedByUser`: the same
+ *  of the waiting turn (`stoppedByUserStamp`), marks the waiting message `stoppedByUser`: the same
  *  controller is also cut by a review, or by a new send that finds a question open, which marks
  *  nothing. A thread switch leaves the loop without cutting it. A set, not the
  *  last one: a second stop before the loop has read the first must not unmark it. */
@@ -963,6 +1040,22 @@ if (typeof window !== 'undefined') {
  */
 export async function ensureSession(resumeThreadId?: string | null): Promise<string> {
 	if (sessionId) return sessionId;
+	return takeSession(await requestSession(resumeThreadId));
+}
+
+/** A session the server opened, before the chat takes it as its own. */
+interface OpenedSession { readonly sessionId: string; readonly model?: string; readonly contextWindow?: number }
+
+/** Make an opened session the one this chat sends to. */
+function takeSession(opened: OpenedSession): string {
+	sessionId = opened.sessionId;
+	if (opened.model) { sessionModel = opened.model; sessionTier = opened.model; }
+	if (opened.contextWindow) contextWindow = opened.contextWindow;
+	return opened.sessionId;
+}
+
+/** Ask the server for a session (see {@link ensureSession}); writes nothing of the chat's state. */
+async function requestSession(resumeThreadId?: string | null): Promise<OpenedSession> {
 	// Fire the hosting-tier probe alongside session creation — by the time
 	// any LLM error surfaces, the tier is known and error copy branches
 	// correctly.
@@ -991,10 +1084,11 @@ export async function ensureSession(resumeThreadId?: string | null): Promise<str
 	if (!res.ok) throw new SessionStartRefusedError(res.status);
 	const data = (await res.json()) as { sessionId?: unknown; model?: string; contextWindow?: number };
 	if (typeof data.sessionId !== 'string' || data.sessionId === '') throw new SessionStartRefusedError(res.status);
-	sessionId = data.sessionId;
-	if (data.model) { sessionModel = data.model; sessionTier = data.model; }
-	if (data.contextWindow) contextWindow = data.contextWindow;
-	return sessionId;
+	return {
+		sessionId: data.sessionId,
+		...(data.model ? { model: data.model } : {}),
+		...(data.contextWindow ? { contextWindow: data.contextWindow } : {}),
+	};
 }
 
 class SessionExpiredError extends Error {
@@ -1005,6 +1099,11 @@ class SessionExpiredError extends Error {
  *  started, so nothing ran; the message is kept, failed, for the user to send again. */
 class SessionStartRefusedError extends Error {
 	constructor(readonly status: number) { super(`session_refused_${status}`); this.name = 'SessionStartRefusedError'; }
+}
+
+/** The user stopped a turn before it was sent again. Whether a run started is not known. */
+class TurnStoppedBeforeSendError extends Error {
+	constructor() { super('turn_stopped_before_send'); this.name = 'TurnStoppedBeforeSendError'; }
 }
 
 /** The conversation was deleted (410). It is not opened again, so nothing retries it. */
@@ -1053,11 +1152,16 @@ export interface RunOptions {
 	 * a fresh chat referencing the object(s) being worked on. The server resolves
 	 * the ref into a context preamble it prepends to this first message, so the
 	 * agent has the object(s) loaded without the user pasting them. Kind
-	 * 'approval' is a queued mail the owner moved to chat to change it.
+	 * 'approval' is a queued mail the owner moved to chat to change it; kind 'bulk-target' is one
+	 * target of a bulk run — a target without enough data, one the owner took out, or one with claims without a source — taken to chat from the run's page.
 	 */
 	context?:
 		| { kind: 'workflow' | 'run' | 'mail' | 'approval'; id: string }
-		| { kind: 'mail-batch'; ids: string[] };
+		| { kind: 'mail-batch'; ids: string[] }
+		| { kind: 'bulk-target'; runId: string; seq: number };
+	/** The name of the bulk target the chat is opened on, shown over the message (U-843). Client-only,
+	 *  never sent: the server loads the target itself. */
+	reference?: string;
 	/** The text is what the user typed or dictated in the composer. Client-only, never sent:
 	 *  it marks the message `typed` (see `ChatMessage.typed`). */
 	typed?: boolean;
@@ -1105,7 +1209,7 @@ export async function sendMessage(task: string, displayText?: string | FileAttac
 		const fileNames = files?.map((f) => f.name).join(', ');
 		const id = newQueueId();
 		const turnKey = runOptions?.turnKey ?? newTurnKey();
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), ...(runOptions?.reference !== undefined ? { reference: runOptions.reference } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
 		messageQueue.push({ id, task, files, ...(runOptions ? { runOptions } : {}), turnKey });
 		// The message a closed question's sentence asked for is sent; the sentence goes with it.
 		if (chatError !== null && chatError === closedReplySentence) chatError = null;
@@ -1682,7 +1786,9 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
 			console.error('[chat] a run failed after its stream began', err);
 			return;
 		}
-		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context, err instanceof RunSendTimeoutError);
+		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context, err instanceof RunSendTimeoutError, runOptions?.reference);
+	} finally {
+		if (turn.epoch !== -1) _liveTurnEpochs.delete(turn.epoch);
 	}
 }
 
@@ -1693,7 +1799,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
  * whether a turn is still running (`askBeforeResend`). A session the server refused and a thread
  * it reports deleted are answers: no run started, and the message is failed only.
  */
-function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false): void {
+function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false, reference?: string): void {
 	// Still the turn's thread: its own message is in the list (the list may have been rebuilt),
 	// or, for a turn that failed before adding one, the list is the one it started in.
 	let ownMsg = turn.userMsg && messages.includes(turn.userMsg) ? turn.userMsg : null;
@@ -1714,6 +1820,9 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 	// Unconfirmed only when no answer came. A refused session or a deleted thread is the server's
 	// answer: no run started, so the message is not sent.
 	const unconfirmed = !threadDeleted && refusedStatus === null;
+	// A turn the user stopped stays stopped however it ended: nothing sends it again by itself,
+	// and it is not told as an error.
+	const stopped = stoppedByUserStamp(turn.epoch);
 	if (sameThread) {
 		let userMsg: ChatMessage | undefined = ownMsg ?? undefined;
 		if (!userMsg && queueId !== undefined) userMsg = messages.find((m) => m.role === 'user' && m.queueId === queueId);
@@ -1721,7 +1830,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			// It failed before the message was added, or the thread's saved copy predates it: add it,
 			// so the user's text is not lost.
 			const fileNames = files?.map((f) => f.name).join(', ');
-			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(context ? { context } : {}), turnKey: turn.sentKey ?? turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
+			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(context ? { context } : {}), ...(reference !== undefined ? { reference } : {}), turnKey: turn.sentKey ?? turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 			userMsg = messages[messages.length - 1];
 		}
 		if (userMsg) {
@@ -1730,6 +1839,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			userMsg.sendUnconfirmed = unconfirmed;
 			// A send cut at its bound got no answer, and is shown as such.
 			userMsg.noResponse = noAnswer;
+			if (stopped) userMsg.stoppedByUser = true;
 		}
 		let aIdx = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 		// In a reloaded copy the empty reply is a new object too: the one right after the turn.
@@ -1738,8 +1848,6 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		if (a && a.role === 'assistant' && !a.content && !a.blocks?.length && !a.toolCalls?.length) {
 			messages.splice(aIdx, 1);
 		}
-		// The 404 path drops the session to re-create it; if that failed, keep the thread.
-		if (sessionId === null && turn.sid !== null) sessionId = turn.sid;
 	}
 	// Only what this turn claimed: a turn that failed before claiming the stream leaves alone
 	// whatever is streaming now.
@@ -1757,11 +1865,17 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		// so going back shows it, can send it again, and is not replaced by the server's shorter
 		// transcript (which never got it). Not when the turn's thread is the one on screen: what
 		// is shown there is what gets saved.
-		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg, noAnswer, unconfirmed);
+		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg, noAnswer, unconfirmed, stopped);
 		return;
 	}
 	// Another turn is streaming in this thread by now: the screen and the queue are its.
 	if (isStreaming) {
+		persistChat();
+		return;
+	}
+	// Stopped: no error to tell, and the queue waits for the user, as after the other stops before
+	// a stream (the busy poll, a keyed wait).
+	if (stopped && !threadDeleted) {
 		persistChat();
 		return;
 	}
@@ -1801,7 +1915,7 @@ function isSameTurn(a: ChatMessage, b: ChatMessage): boolean {
 }
 
 /** Mark a turn failed in a thread's saved copy, adding it when the copy predates it. */
-function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = false, unconfirmed = true): void {
+function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = false, unconfirmed = true, stopped = false): void {
 	// A thread archived or deleted meanwhile stays gone.
 	if (_droppedThreads.has(threadId)) return;
 	const root = readPersistedRoot();
@@ -1817,6 +1931,7 @@ function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = 
 	saved.sendUnconfirmed = unconfirmed;
 	// As on screen: a send cut at its bound got no answer, and is shown as such.
 	saved.noResponse = noAnswer;
+	if (stopped) saved.stoppedByUser = true;
 	const next = list[i + 1];
 	if (next && next.role === 'assistant' && !next.content && !next.blocks?.length && !next.toolCalls?.length) {
 		list.splice(i + 1, 1);
@@ -1930,7 +2045,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 		msg.stoppedByUser = false;
 		// A typed message sent again is still the user's own words. It is the same message, so it
 		// goes with its key.
-		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) });
+		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), ...(msg.reference !== undefined ? { reference: msg.reference } : {}), turnKey: turnKeyOf(msg) });
 		return;
 	}
 	// The message on screen is the one sent again, not a copy added under it: it goes out as a
@@ -1953,7 +2068,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 	msg.queueId = id;
 	// A typed message sent again is still the user's own words, also if the run cannot find it
 	// by its id (the list was replaced meanwhile) and adds it anew.
-	await _executeRun(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) }, id);
+	await _executeRun(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), ...(msg.reference !== undefined ? { reference: msg.reference } : {}), turnKey: turnKeyOf(msg) }, id);
 	// A turn that stopped before its run took the message (offline, a signed-out session) leaves
 	// it queued with an id no queue holds: nothing would ever send it. It is failed again, so the
 	// tap and the reconnect can.
@@ -2060,9 +2175,9 @@ function turnKeyWaitMs(retryAfterMs: number | undefined): number {
 /** The form of a run's stream id: the engine makes it with `randomUUID()`. */
 const STREAM_RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The answer of `/run` to this message's key (`ChatRunConflictBody`): `turn_in_progress` or
- *  `turn_already_ran` on a 409, `turn_unknown` on a 503; null for any other answer. Reads the body
- *  once, through {@link errorBodyOf}. */
+/** The answer of `/run` to this message's key (`ChatRunConflictBody`): `turn_in_progress`,
+ *  `turn_already_ran` or `turn_stopped` on a 409, `turn_unknown` on a 503; null for any other
+ *  answer. Reads the body once, through {@link errorBodyOf}. */
 async function turnKeyAnswerIn(res: Response): Promise<{ code: ChatRunConflictCode; runId?: string; retryAfterMs?: number } | null> {
 	if (res.status !== 409 && res.status !== 503) return null;
 	let body: unknown;
@@ -2070,7 +2185,7 @@ async function turnKeyAnswerIn(res: Response): Promise<{ code: ChatRunConflictCo
 	if (typeof body !== 'object' || body === null) return null;
 	const { code, runId, retryAfterMs } = body as { code?: unknown; runId?: unknown; retryAfterMs?: unknown };
 	if (!isChatRunConflictCode(code)) return null;
-	const keyed = res.status === 409 ? code === 'turn_in_progress' || code === 'turn_already_ran' : code === 'turn_unknown';
+	const keyed = res.status === 409 ? code === 'turn_in_progress' || code === 'turn_already_ran' || code === 'turn_stopped' : code === 'turn_unknown';
 	if (!keyed) return null;
 	return {
 		code,
@@ -2141,7 +2256,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	} else {
 		const fileNames = files?.map((f) => f.name).join(', ');
 		// A message sent again as a new bubble keeps its key; a new message gets its own.
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), ...(runOptions?.reference !== undefined ? { reference: runOptions.reference } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 		userMsgIdx = messages.length - 1;
 	}
 	turn.userMsg = messages[userMsgIdx] ?? null;
@@ -2176,6 +2291,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	streamEpoch++;
 	const epoch = streamEpoch;
 	turn.epoch = epoch;
+	_liveTurnEpochs.set(epoch, sid);
 	isStreaming = true;
 	containedAtRunStart = threadContained;
 	// Seed liveness markers so a stale value from the previous run can't
@@ -2188,7 +2304,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// afterwards (`changeset_ready` → fetchChangeset), so the run may skip the checks before
 	// a file write. A client that does not show the review leaves it out.
 	// `client_key`: the message's key, so a send repeated after its answer was lost is not run again.
-	const payload: Record<string, unknown> = { task, protocol: 2, shows_changeset_review: true, client_key: turnKey };
+	// `follow_ups_after_done`: the server sends the follow-up chips after `done`, and this
+	// client frees the input on `done` and keeps reading for them (`drainLateFollowUps`).
+	const payload: Record<string, unknown> = { task, protocol: 2, shows_changeset_review: true, client_key: turnKey, follow_ups_after_done: true };
 	if (files && files.length > 0) {
 		payload['files'] = files;
 	}
@@ -2207,9 +2325,13 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		payload['context'] = { kind: 'contained-origin', id: containedOrigin.id };
 		containedPrefillText = null;
 	}
+	// A run sent in a chat "Back to the shop chat" opened spends its sentence, as any prefill.
+	wayBackPrefillText = null;
 	// User's local IANA timezone — server threads it into the per-turn
 	// `[Now: …]` marker so scheduled times render in user wallclock, not UTC.
 	if (USER_TIMEZONE) payload['tz'] = USER_TIMEZONE;
+	// The page's language: the run's questions to the person reading it are put in it.
+	payload['page_language'] = getLocale();
 
 	// The sends made here (the first, and the one again after a lost session, a rate limit or a
 	// provider error) each end when the headers of their answer do not come in RUN_SEND_HEADERS_MS,
@@ -2217,17 +2339,28 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// send then fails as one without an answer (RunSendTimeoutError). The bound applies to the wait
 	// for the headers.
 	const headersMs = files !== undefined && files.length > 0 ? RUN_SEND_HEADERS_FILES_MS : RUN_SEND_HEADERS_MS;
+	/** The status of the last answer to a send of this turn, null before the first. */
+	let lastStatus: number | null = null;
 	const sendRun = async (): Promise<Response> => {
+		// A stop the user gave since the turn began ends it here: nothing is sent again. After a
+		// rate limit the server said that no run started, so the turn ends as refused; after a
+		// provider error it may have run, so it ends unconfirmed. Either way it is marked stopped,
+		// and nothing sends it again by itself.
+		if (stoppedByUserStamp(epoch)) {
+			throw lastStatus === 429 ? new SessionStartRefusedError(429) : new TurnStoppedBeforeSendError();
+		}
 		const own = new AbortController();
 		// run-group-starter: the bound on one send's wait for the headers of its answer.
 		const timer = setTimeout(() => own.abort(), headersMs);
 		try {
-			return await fetch(`${getApiBase()}/sessions/${sid}/run`, {
+			const answer = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(payload),
 				signal: own.signal,
 			});
+			lastStatus = answer.status;
+			return answer;
 		} catch (err) {
 			if (own.signal.aborted) throw new RunSendTimeoutError();
 			throw err;
@@ -2235,6 +2368,20 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			clearTimeout(timer);
 		}
 	};
+
+	/** The wait before the turn's one retry. A stop of this turn ends it at once; the send after
+	 *  it then ends the turn as stopped. */
+	const retryWait = (ms: number): Promise<void> => new Promise<void>((resolve) => {
+		if (stoppedByUserStamp(epoch)) { resolve(); return; }
+		const done = (): void => {
+			clearTimeout(timer);
+			if (_retryWaits.get(epoch) === done) _retryWaits.delete(epoch);
+			resolve();
+		};
+		// run-group-starter: the wait before a turn's one retry; a stop of the turn ends it early.
+		const timer = setTimeout(done, ms);
+		_retryWaits.set(epoch, done);
+	});
 
 	let res = await sendRun();
 
@@ -2244,26 +2391,44 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// history despite the UI showing all prior messages (2026-05-18 staging
 	// QA: F-404-Recovery from our own prod instance). Distinct from 401 which is a
 	// cookie-level auth failure handled below.
+	// The session is opened again for the turn's own thread, also when the user has left it: the
+	// request is how a deleted thread is learned of (410), and its saved copy then goes. What it
+	// opens becomes the chat's only while that thread is still the open one: a new chat or another
+	// thread opened meanwhile keeps its own session, and the turn ends there as one not run. A
+	// stop the user gave meanwhile ends it too: nothing is sent again.
 	if (res.status === 404) {
 		const previousThreadId = sid;
-		sessionId = null;
+		const threadLeft = (): boolean => sessionId !== previousThreadId || _resumeGeneration !== turnGen;
+		// Both end the turn through failTurnStart, which keeps a stop the user gave meanwhile.
+		if (stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(404);
+		let opened: OpenedSession;
 		try {
-			sid = await ensureSession(previousThreadId);
+			opened = await requestSession(previousThreadId);
 		} catch (err) {
 			if (err instanceof SessionExpiredError) {
-				handleSessionExpired(assistantIdx, userMsgIdx);
+				// The positions name this turn's bubbles only in the list it started in.
+				if (threadLeft()) handleSessionExpired();
+				else handleSessionExpired(assistantIdx, userMsgIdx);
 				return;
 			}
 			throw err;
 		}
+		if (threadLeft() || stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(404);
+		sid = takeSession(opened);
+		// Defensive: the session opened again is the same thread today; were it another id, a stop
+		// there must still reach this turn.
+		_liveTurnEpochs.set(epoch, sid);
 		res = await sendRun();
 	}
 
 	// Rate limited — show feedback, wait (at most RUN_RETRY_AFTER_MAX_MS), and retry once
 	if (res.status === 429 && !retried) {
-		retryStatus = { attempt: 1, maxAttempts: 1 };
-		await new Promise(r => setTimeout(r, retryAfterWaitMs(res.headers.get('Retry-After'))));
-		retryStatus = null;
+		// A turn stopped before this answer shows no retry notice and clears none: the screen may be
+		// a newer turn's by now.
+		const notice = !stoppedByUserStamp(epoch);
+		if (notice) retryStatus = { attempt: 1, maxAttempts: 1 };
+		await retryWait(retryAfterWaitMs(res.headers.get('Retry-After')));
+		if (notice) retryStatus = null;
 		retried = true;
 		res = await sendRun();
 	}
@@ -2276,9 +2441,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// the wait the server names.
 	const keyUnchecked = res.status === 503 && bodyCode(await errorBodyOf(res)) === 'turn_unknown';
 	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun && !keyUnchecked) {
-		retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
-		await new Promise(r => setTimeout(r, 2000));
-		retryStatus = null;
+		// As after a rate limit: a turn stopped before this answer shows no notice and clears none.
+		const notice = !stoppedByUserStamp(epoch);
+		if (notice) retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
+		await retryWait(2000);
+		if (notice) retryStatus = null;
 		retried = true;
 		res = await sendRun();
 	}
@@ -2313,7 +2480,27 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			streamingToolName = null;
 			streamingToolPhase = null;
 			retryStatus = null;
+			// Saved as shown, so a reload shows the message as it ended.
+			persistChat();
+			return;
 		}
+		// The thread was opened again or left before this answer: the message is marked where it is
+		// kept now, the list shown again or the thread's saved copy. The streaming state and the
+		// error stay the other opening's. In the list shown again only while no newer turn or
+		// re-attach holds the stream (`ownUserMsg`): a run attached there may be this very message's.
+		const sent = turn.userMsg;
+		if (!sent) return;
+		if (sessionId === sid) {
+			const shown = ownUserMsg();
+			if (!shown) return;
+			shown.queued = false;
+			shown.failed = true;
+			if (mayRun) shown.sendUnconfirmed = true;
+			if (stopped) shown.stoppedByUser = true;
+			persistChat();
+			return;
+		}
+		markFailedInSavedThread(sid, sent, false, mayRun, stopped);
 	};
 	/** Clears what the bubble said went wrong, and drops the empty answer: nothing new runs here. */
 	const settleKeyedBubble = (): void => {
@@ -2346,6 +2533,12 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		for (;;) {
 			const answer = await turnKeyAnswerIn(res);
 			if (answer === null) return false;
+			if (answer.code === 'turn_stopped') {
+				// Stopped before it started, by this tab or from elsewhere: nothing ran, and nothing is
+				// sent again. It ends as a stopped message, without an error.
+				failKeyedTurn(null, false, true);
+				return true;
+			}
 			if (answer.code === 'turn_already_ran') {
 				// Run to its end already: the conversation is loaded, nothing is started.
 				settleKeyedBubble();
@@ -2372,7 +2565,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			}
 			// A stop given while no wait was open (before this answer came, or between two waits) is
 			// this turn's too: no further wait, nothing sent again.
-			if (_userStopEpoch === epoch) {
+			if (stoppedByUserStamp(epoch)) {
 				failKeyedTurn(null, answer.code === 'turn_in_progress', true);
 				return true;
 			}
@@ -2385,8 +2578,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					const timer = setTimeout(resolve, turnKeyWaitMs(answer.retryAfterMs));
 					controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 				});
-				if (controller.signal.aborted || sessionId !== sid || _userStopEpoch === epoch) {
-					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller) || _userStopEpoch === epoch);
+				if (controller.signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) {
+					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch));
 					return true;
 				}
 				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
@@ -2397,7 +2590,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				});
 			} catch (err) {
 				// Cut on its way: it may have reached the server.
-				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller) || _userStopEpoch === epoch); return true; }
+				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch)); return true; }
 				throw err;
 			} finally {
 				if (!shared && _queuePollController === controller) _queuePollController = null;
@@ -2415,6 +2608,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// answer to the review sends it. Read before the question fast-fail below and in every poll,
 	// since the review can be what answers there too.
 	const holdForReview = async (): Promise<void> => {
+		// Stopped meanwhile: the message is not put back to wait for the review, whose answer would
+		// send it. The server refused it, so it ends as refused, and stopped.
+		if (stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(409);
 		if (_queuePollController) {
 			_queuePollController.abort();
 			_queuePollController = null;
@@ -2552,14 +2748,14 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				// messages[] reactive store has been reassigned to the other thread
 				// by then, so we must not mutate userMsgIdx after this point.
 				// A stop given before this poll opened (before the first busy answer) is this turn's too.
-				if (signal.aborted || sessionId !== sid || _userStopEpoch === epoch) { bailedOut = true; break; }
+				if (signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) { bailedOut = true; break; }
 				retryStatus = { attempt, maxAttempts: MAX_POLLS, reason: 'busy' };
 				// Interruptible sleep — abort resolves immediately so stop feels instant.
 				await new Promise<void>((resolve) => {
 					const t = setTimeout(resolve, POLL_MS);
 					signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
 				});
-				if (signal.aborted || sessionId !== sid || _userStopEpoch === epoch) { bailedOut = true; break; }
+				if (signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) { bailedOut = true; break; }
 				try {
 					res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
 						method: 'POST',
@@ -2606,7 +2802,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				if (own) {
 					own.queued = false;
 					own.failed = true;
-					if (_userStoppedPolls.has(pollController) || _userStopEpoch === epoch) own.stoppedByUser = true;
+					if (_userStoppedPolls.has(pollController) || stoppedByUserStamp(epoch)) own.stoppedByUser = true;
 				}
 				const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 				if (a >= 0 && !messages[a]!.content) messages.splice(a, 1);
@@ -2669,8 +2865,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	turn.streaming = true;
 	// The server took the run, and with it where this chat came from: no later run carries it.
 	// (The prefill was spent when the payload took the origin.)
+	// This device keeps it as the chat's way back.
 	if (payload['context'] !== undefined && (payload['context'] as { kind?: unknown }).kind === 'contained-origin') {
 		containedOrigin = null;
+		const origin = (payload['context'] as { id?: unknown }).id;
+		if (typeof origin === 'string' && origin !== '') recordOrigin(sid, origin);
 	}
 	const reader = res.body.getReader();
 	const decoder = new TextDecoder();
@@ -2695,9 +2894,12 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// blind.
 	let sawTerminal = false;
 	let sawErrorEvent = false;
+	// What is left of the stream once `done` is read: the follow-up chips may still come
+	// (`follow_ups_after_done`). The turn ends here; `drainLateFollowUps` reads the rest.
+	let lateTail: string[] | null = null;
 
 	try {
-		while (true) {
+		reading: while (true) {
 			const { done, value } = await reader.read();
 			if (done) break;
 
@@ -2707,7 +2909,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 
 			let eventType = '';
 			let eventSeq = 0;
-			for (const line of lines) {
+			for (let li = 0; li < lines.length; li++) {
+				const line = lines[li]!;
 				if (line.startsWith('id: ')) {
 					// PR-D: resumable-stream seq. Captured here so a future
 					// re-subscribe (PR-E) can resume with `?since=lastAppliedSeq`.
@@ -2731,6 +2934,10 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 							if (eventSeq > 0) lastAppliedSeq = eventSeq;
 						}
 					} catch { /* skip malformed SSE events */ }
+					if (sawTerminal) {
+						lateTail = [...lines.slice(li + 1), buffer];
+						break reading;
+					}
 					eventType = '';
 					eventSeq = 0;
 				}
@@ -2749,8 +2956,23 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		// /runs/active and either takes over the live run or leaves the turn
 		// failed for the user's explicit tap-to-retry (chat.send_failed).
 	} finally {
+		// After `done` the reader is handed to `drainLateFollowUps` below, which closes it.
 		// `cancel` returns a promise: a rejection is caught by `.catch`, a synchronous throw by `try`.
-		try { void reader.cancel().catch(() => { /* already closed */ }); } catch { /* already closed */ }
+		if (lateTail === null) {
+			try { void reader.cancel().catch(() => { /* already closed */ }); } catch { /* already closed */ }
+		}
+	}
+	if (lateTail !== null) {
+		const bubble = turn.assistantMsg;
+		void drainLateFollowUps(reader, decoder, lateTail, (suggestions) => {
+			// The bubble by object: the thread may have been opened again since (a new list), or
+			// another one opened; then the chips arrive with the stored turn on reload instead.
+			const at = bubble ? messages.indexOf(bubble) : -1;
+			const target = at >= 0 ? messages[at] : undefined;
+			if (!target || target.role !== 'assistant') return;
+			target.followUps = suggestions;
+			persistChat();
+		});
 	}
 
 	// Stream ended without a terminal done/error while still marked streaming.
@@ -2774,7 +2996,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		sawDone: sawTerminal,
 		sawErrorEvent,
 		isStreaming,
-		userStopped: _userStopEpoch === epoch,
+		userStopped: stoppedByUserStamp(epoch),
 	})) {
 		if (sessionId === sid) {
 			const reattachOutcome = await reattachToActiveRun(sid, assistantIdx);
@@ -3011,6 +3233,50 @@ function syncSpawnContext(msg: ChatMessage): void {
 	});
 }
 
+/**
+ * Read what a run stream still carries after `done`: the follow-up chips, sent by the server
+ * once the run is over (`follow_ups_after_done`). Only the main agent's `suggest_follow_ups`
+ * call counts; anything else is ignored. The stream ends without one when there are no chips,
+ * and every read error ends it the same way. Closes the reader.
+ */
+export async function drainLateFollowUps(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	decoder: TextDecoder,
+	tail: string[],
+	apply: (suggestions: FollowUpSuggestion[]) => void,
+): Promise<void> {
+	let pending = tail.join('\n');
+	let eventType = '';
+	const take = (line: string): void => {
+		if (line.startsWith('event: ')) { eventType = line.slice(7); return; }
+		if (!line.startsWith('data: ') || !eventType) return;
+		const type = eventType;
+		eventType = '';
+		if (type !== 'tool_call') return;
+		try {
+			const data = JSON.parse(line.slice(6)) as Record<string, unknown>;
+			if (data['name'] !== 'suggest_follow_ups' || isChildEvent(data['subAgentId'], data['subAgent'])) return;
+			const fu = followUpsFromToolInput(data['input']);
+			if (fu.length > 0) apply(fu);
+		} catch { /* a malformed event is no chips */ }
+	};
+	try {
+		while (true) {
+			const lines = pending.split('\n');
+			pending = lines.pop() ?? '';
+			for (const line of lines) take(line);
+			const { done, value } = await reader.read();
+			if (done) break;
+			pending += decoder.decode(value, { stream: true });
+		}
+		for (const line of pending.split('\n')) take(line);
+	} catch {
+		/* the stream broke: no chips */
+	} finally {
+		try { void reader.cancel().catch(() => { /* already closed */ }); } catch { /* already closed */ }
+	}
+}
+
 /** `deferErrorDisposition`: do NOT decide the turn's fate on an `error` event —
  *  show it, but leave "is this turn dead" to the caller, which asks the server.
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
@@ -3100,18 +3366,27 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const lastThinkBlock = msg.blocks[msg.blocks.length - 1];
 			if (lastThinkBlock && lastThinkBlock.type === 'thinking') {
 				lastThinkBlock.text += thinkingText;
+				lastThinkBlock.done = false;
 			} else {
 				// A text segment that precedes thinking just became complete —
 				// emit it so auto-speak can start without waiting for turn_end.
 				if (lastThinkBlock && lastThinkBlock.type === 'text') {
 					emitCompletedTextBlock(lastThinkBlock.text, `msg-${idx}-block-${msg.blocks.length - 1}`);
 				}
-				msg.blocks.push({ type: 'thinking', text: thinkingText });
+				msg.blocks.push({ type: 'thinking', text: thinkingText, startedAt: Date.now() });
 			}
 			streamingActivity = 'thinking';
 			streamingToolName = null;
 			streamingToolPhase = null;
 			currentToolStartedAt = null;
+			break;
+		}
+		case 'thinking_done': {
+			// A long tool input follows with no event of its own until it is whole, so the block says
+			// itself that the model has stopped thinking.
+			if (isChildEvent(data['subAgentId'], data['subAgent'])) break;
+			const block = msg.blocks?.at(-1);
+			if (block?.type === 'thinking') block.done = true;
 			break;
 		}
 		case 'heartbeat':
@@ -3260,6 +3535,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				origin: originFromEvent(data),
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
+				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
 			};
 			break;
 		case 'prompt_tabs': {
@@ -3445,7 +3721,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 		}
 		case 'pipeline_start': {
 			const steps = (data['steps'] as Array<{ id: string; task: string; inputFrom?: string[] }>) ?? [];
-			msg.pipeline = {
+			const run: PipelineInfo = {
 				pipelineId: String(data['pipelineId'] ?? ''),
 				name: String(data['name'] ?? ''),
 				steps: steps.map(s => ({
@@ -3455,35 +3731,35 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 					status: 'pending' as const,
 				})),
 			};
-			runStartedAt = Date.now();
-			runPromptCount = 0;
+			// Read back after it is set: the assignment itself gives the plain array, whose changes nobody sees.
+			if (!msg.pipelines) msg.pipelines = [];
+			const runs = msg.pipelines;
+			const at = runs.findIndex(p => p.pipelineId === run.pipelineId);
+			if (at >= 0) runs[at] = run; else runs.push(run);
+			// `elapsed` is set where the run did not start just now: a re-attach opens with it.
+			const elapsed = data['elapsed'];
+			runStartedAt = Date.now() - (typeof elapsed === 'number' ? elapsed * 1000 : 0);
+			if (typeof elapsed !== 'number') runPromptCount = 0;
 			break;
 		}
 		case 'pipeline_progress': {
-			const stepId = String(data['stepId'] ?? '');
+			// Only a run whose start is known has a card, and the event names it: without a run (the
+			// cost estimate before one) there is nothing to show.
+			const step = msg.pipelines?.find(p => p.pipelineId === data['pipelineId'])?.steps.find(s => s.id === data['stepId']);
+			if (!step) break;
 			const rawStatus = String(data['status'] ?? '');
-			// Engine sends 'started', UI uses 'running'
-			const status = (rawStatus === 'started' ? 'running' : rawStatus) as PipelineStepInfo['status'];
-			const elapsed = data['elapsed'] as number | undefined;
-			const durationMs = data['durationMs'] as number | undefined;
+			const elapsed = data['elapsed'];
+			if (rawStatus === 'started') {
+				// Engine sends 'started', UI uses 'running'. Repeated as a heartbeat, with the time so far.
+				if (typeof elapsed === 'number') step.startedAt = Date.now() - elapsed * 1000;
+				else if (step.status !== 'running') step.startedAt = Date.now();
+				step.status = 'running';
+			} else {
+				step.status = rawStatus as PipelineStepInfo['status'];
+			}
+			if (typeof data['durationMs'] === 'number') step.durationMs = data['durationMs'];
 			// Per-step result summary (orchestrated onStepComplete hook).
-			const summary = typeof data['summary'] === 'string' ? data['summary'] : undefined;
-
-			// Auto-create pipeline if pipeline_start was missed
-			if (!msg.pipeline) {
-				msg.pipeline = { pipelineId: '', name: '', steps: [] };
-			}
-
-			let step = msg.pipeline.steps.find(s => s.id === stepId);
-			if (!step) {
-				// Step not yet known — add it dynamically
-				step = { id: stepId, task: stepId, status: 'pending' };
-				msg.pipeline.steps.push(step);
-			}
-			step.status = status;
-			if (elapsed !== null && elapsed !== undefined) step.elapsed = elapsed;
-			if (durationMs !== null && durationMs !== undefined) step.durationMs = durationMs;
-			if (summary) step.summary = summary;
+			if (typeof data['summary'] === 'string' && data['summary']) step.summary = data['summary'];
 			break;
 		}
 		case 'warning': {
@@ -3679,7 +3955,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// (duplicates in the existing-list are harmless — the check is a `.some`).
 			const chip = projectKnowledgeWrite(
 				[...allKnowledgeWrites(messages), ...(msg.knowledgeWrites ?? [])], data);
-			if (chip) (msg.knowledgeWrites ??= []).push(chip);
+			if (chip) addKnowledgeChips(msg, [chip]);
 			break;
 		}
 		case 'allowed_target': {
@@ -4171,6 +4447,7 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 				origin,
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
+				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
 			};
 			card = isConsentCard(pendingPermission.consent) ? 'decision' : 'question';
 		} else if (promptType === 'ask_secret') {
@@ -4223,10 +4500,23 @@ export async function abortRun(): Promise<boolean> {
 	if (_queuePollController) _userStoppedPolls.add(_queuePollController);
 	_queuePollController?.abort();
 	_queuePollController = null;
-	// Stamp the stop BEFORE the round-trip — see _userStopEpoch. The server
+	// Stamp the stop BEFORE the round-trip — see _userStoppedEpochs. The server
 	// may end the stream (terminal-less) before this fetch resolves, and the
 	// run's own cleanup then reads this flag.
-	_userStopEpoch = streamEpoch;
+	// Not the stream of a turn sent in another thread: a thread opened since claims no stream, and
+	// a send left waiting there for its retry keeps going.
+	const streamThread = _liveTurnEpochs.get(streamEpoch);
+	if (streamThread === undefined || streamThread === sessionId) {
+		_userStoppedEpochs.add(streamEpoch);
+		_retryWaits.get(streamEpoch)?.();
+	}
+	// A send of this thread that still waits under an older stream (a run attached since claimed a
+	// newer one) is stopped with it: it sends nothing again.
+	for (const [epoch, threadId] of _liveTurnEpochs) {
+		if (threadId !== sessionId || epoch === streamEpoch) continue;
+		_userStoppedEpochs.add(epoch);
+		_retryWaits.get(epoch)?.();
+	}
 	try {
 		await fetch(`${getApiBase()}/sessions/${sessionId}/abort`, { method: 'POST' });
 	} catch {
@@ -4562,7 +4852,7 @@ function noticeBlock(code: (typeof ENGINE_NOTICES)[number], result: string, budg
 /** Add a temporary placeholder message (e.g. voice transcription bubble). Returns its index. */
 export function pushPlaceholder(content: string): number {
 	const idx = messages.length;
-	messages.push({ role: 'user', content, createdAt: new Date().toISOString() });
+	messages.push({ role: 'user', content, createdAt: new Date().toISOString(), placeholder: true });
 	return idx;
 }
 /** Update placeholder content at given index (for live transcription). */
@@ -4656,6 +4946,10 @@ export interface PendingPromptHead {
 	segments?: PromptSegment[];
 	promptId?: string;
 	options?: string[];
+	/** Which of the engine's own confirmations it is, by its marker. */
+	consent?: ConsentKind;
+	/** The language that confirmation is worded in (`PermissionPrompt.consentLanguage`). */
+	consentLanguage?: Locale;
 	/** The workflow step that raised it. The anchor is the surface shown when
 	 *  the dialog is scrolled out of view — i.e. exactly when the user has the
 	 *  least context for what they are being asked. */
@@ -4848,6 +5142,29 @@ export function planInNewChat(): void {
 	containedOrigin = { id: from, removedHidden: prefill.removedHidden };
 	containedPrefillText = prefill.text;
 }
+
+/** The chat that only reads this chat was opened from, if this device kept it. Whether that chat
+ *  still exists and still only reads, the thread list says (`wayBackTarget`). */
+export function getWayBackOrigin(): string | null {
+	return wayBackOrigin;
+}
+
+/** The sentence "Back to the shop chat" left for the composer, until a run is sent there. */
+export function getWayBackPrefill(): string | null {
+	return wayBackPrefillText;
+}
+
+/**
+ * "Back to the shop chat": open the chat this one came from, with `sentence` for its composer,
+ * unsent. The sentence is fixed text of the app; nothing from this chat goes with it.
+ */
+export function returnToOriginChat(sentence: string): void {
+	const origin = wayBackOrigin;
+	if (origin === null || origin === sessionId) return;
+	// The opening clears the old sentence first (synchronously), then this one takes its place.
+	void resumeThread(origin);
+	wayBackPrefillText = sentence;
+}
 export async function toggleSkipExtraction(): Promise<void> {
 	const sid = sessionId;
 	if (!sid) return;
@@ -4893,7 +5210,8 @@ export function exportAsMarkdown(): string {
 }
 
 export function exportAsJSON(): string {
-	return JSON.stringify({ exported: new Date().toISOString(), messages }, null, 2);
+	// A bulk target's name over its chat is on screen only (`ChatMessage.reference`): not in the file either.
+	return JSON.stringify({ exported: new Date().toISOString(), messages: messages.map(({ reference: _shown, ...m }) => m) }, null, 2);
 }
 
 export function downloadExport(format: 'md' | 'json'): void {
@@ -4934,6 +5252,8 @@ export function newChat() {
 	threadReadRefusal = null;
 	containedOrigin = null;
 	containedPrefillText = null;
+	wayBackOrigin = null;
+	wayBackPrefillText = null;
 	chatError = null;
 	// Detach the interrupted-run banner too — it belongs to the thread we just
 	// left, not the empty new chat (the state otherwise leaks across as a stale
@@ -5371,11 +5691,8 @@ function hydrateServerTranscript(serverMessages: ChatMessage[]): void {
 	for (let i = serverMessages.length - 1; i >= 0; i -= 1) {
 		const m = serverMessages[i];
 		if (!m || m.role !== 'assistant') continue;
-		const tc = m.toolCalls?.find((t) => t.name === 'suggest_follow_ups');
-		if (tc) {
-			const fu = followUpsFromToolInput(tc.input);
-			if (fu.length > 0) m.followUps = fu;
-		}
+		const fu = followUpsFromToolCalls(m.toolCalls);
+		if (fu.length > 0) m.followUps = fu;
 		break; // only the last assistant turn carries the current pills
 	}
 }
@@ -5421,6 +5738,8 @@ export async function resumeThread(threadId: string): Promise<void> {
 	threadReadRefusal = null;
 	containedOrigin = null;
 	containedPrefillText = null;
+	wayBackOrigin = readOrigin(threadId);
+	wayBackPrefillText = null;
 	// Restore any pending send-queue for this thread (durable across reload).
 	messageQueue = loadPersistedQueue(threadId);
 	// Restore the deferred-follow-ups tray for this thread (durable across reload).
@@ -5653,7 +5972,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 							// transcript ending on a user turn (interrupted run) must
 							// anchor on the last ASSISTANT message, not messages[-1].
 							const anchor = anchorKnowledgeChips(messages);
-							if (chips.length > 0 && anchor) (anchor.knowledgeWrites ??= []).push(...chips);
+							if (chips.length > 0 && anchor) addKnowledgeChips(anchor, chips);
 						}
 					}
 				} catch {

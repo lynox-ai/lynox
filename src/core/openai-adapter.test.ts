@@ -1999,6 +1999,35 @@ describe('translateMessages — user content is never silently dropped', () => {
   });
 });
 
+describe('translateMessages — an assistant message after another', () => {
+  // The follow-up chips are appended after the run as their own pair, right behind the reply.
+  const reply = { role: 'assistant', content: [{ type: 'text', text: 'Die Antwort.' }] };
+  const chipUse = { role: 'assistant', content: [{ type: 'tool_use', id: 'abc123def', name: 'suggest_follow_ups', input: { suggestions: [] } }] };
+  const chipResult = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'abc123def', content: 'ok' }] };
+
+  it('joins the chip call onto the reply, so no assistant message follows another', () => {
+    const out = translateMessages(undefined, [{ role: 'user', content: 'hi' }, reply, chipUse, chipResult]);
+    expect(out.map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
+    expect(out[1]).toEqual({
+      role: 'assistant',
+      content: 'Die Antwort.',
+      tool_calls: [{ id: 'abc123def', type: 'function', function: { name: 'suggest_follow_ups', arguments: '{"suggestions":[]}' } }],
+    });
+  });
+
+  it('keeps both texts when the second one has text too', () => {
+    const out = translateMessages(undefined, [reply, { role: 'assistant', content: [{ type: 'text', text: 'Noch etwas.' }] }]);
+    expect(out).toEqual([{ role: 'assistant', content: 'Die Antwort.\nNoch etwas.' }]);
+  });
+
+  it('never joins onto an assistant message that made tool calls: its results must follow it', () => {
+    const out = translateMessages(undefined, [chipUse, reply]);
+    expect(out.map((m) => m.role)).toEqual(['assistant', 'assistant']);
+    expect(out[0]!.tool_calls).toHaveLength(1);
+    expect(out[1]!.tool_calls).toBeUndefined();
+  });
+});
+
 describe('translateMessages — empty-content edge', () => {
   it('skips an empty user text block that shares a tool_result turn (no content:"" message)', () => {
     const out = translateMessages(undefined, [

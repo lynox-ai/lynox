@@ -109,6 +109,10 @@ const SEEDS: readonly string[] = [
   '<ul><li>a<table><li>b</table></li></ul>',
   // A foreign script with elements below it: where its text sits is part of its body.
   '<svg><script>a=1;/*b()*/<g></g><g></g></script></svg>',
+  // More formatting elements alike than the list keeps: it keeps three, and reopens those.
+  '<p><b><b><b><b><b>x</p><p>y</p>',
+  // `<` and `>` in attribute values, which the serialiser writes as references.
+  '<p><a href="/x?q=a>b&amp;c<d" title="x>y">l</a></p>',
   // Every attribute through which a value links somewhere.
   '<p><a href="/products/x" ping="https://shop.example/p">a</a></p><video poster="https://shop.example/v.png"></video><object data="https://shop.example/o"></object><blockquote cite="https://shop.example/q">q</blockquote><table background="https://shop.example/t.png"><tr><td>t</td></tr></table><form action="https://shop.example/f"><button formaction="https://shop.example/g">b</button></form><iframe srcdoc="<p>s</p>"></iframe><img srcset="https://shop.example/i.png 1x">',
 ];
@@ -668,7 +672,7 @@ function endsClosedHere(v: string, wrong: { mayStayOpen?: ReadonlySet<string>; n
 }
 
 type Check = (before: string | null, after: string) => boolean;
-const a2: Check = (before, after) => checkMarkup({ before, after, storeHost: STORE_HOST, startDomains: START_DOMAINS }).ok;
+const a2: Check = (before, after) => checkMarkup({ before, after, storeHost: STORE_HOST, startDomains: START_DOMAINS, runsShortcodes: false }).ok;
 const wrongCheck = (w: WrongCheck, opts: { canonical?: false; end?: false } = {}): Check => (before, after) =>
   violations(before, after, w).length === 0 && (opts.canonical === false || idempotent(after)) && (opts.end === false || endsClosedHere(after));
 
@@ -751,7 +755,7 @@ describe(`property 2 against checkMarkup (seed ${SEED}, ${PAIRS} pairs)`, () => 
     for (const name of COUNTED_SAMPLES) {
       const [before, after] = copyPair(name);
       if (violations(before, after).length === 0) wrong.push(`oracle takes a copied ${name}`);
-      const r = checkMarkup({ before, after, storeHost: STORE_HOST, startDomains: START_DOMAINS });
+      const r = checkMarkup({ before, after, storeHost: STORE_HOST, startDomains: START_DOMAINS, runsShortcodes: false });
       // Refused for the copy and for nothing else: the value held as it is passes.
       if (r.ok || r.reason !== 'attribute_not_allowed') wrong.push(`A2 on a copied ${name}: ${JSON.stringify(r)}`);
       if (!a2(before, before)) wrong.push(`A2 refuses a held ${name}`);

@@ -79,8 +79,8 @@ async function planFiles(): Promise<string> {
 }
 
 async function planRows(): Promise<string> {
-  store.createCollection({ name: COLLECTION, scope, uniqueKey: ['sku'], columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }] });
-  store.insertRecords({ collection: COLLECTION, records: [{ sku: 'S1', price: 1 }, { sku: 'S2', price: 2 }], stamp: TEST_STAMP });
+  store.createCollection({ name: COLLECTION, scope, uniqueKey: ['sku'], columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }] }, { kind: 'owner' });
+  store.insertRecords({ collection: COLLECTION, records: [{ sku: 'S1', price: 1 }, { sku: 'S2', price: 2 }], stamp: TEST_STAMP }, { kind: 'owner' });
   writeFileSync(join(ws, 'prices.json'), JSON.stringify([{ target: 'S1', price: 10 }, { target: 'S2', price: 20 }]));
   return runIdOf(await bulkPlanAnswer({ target_system: 'data_store', target_collection: COLLECTION, source_file: 'prices.json' }, agent()));
 }
@@ -128,7 +128,7 @@ function recording(opts: { failing?: boolean; written?: () => number } = {}): Re
 }
 
 const filesWritten = (): number => ['pages/a.md', 'pages/b.md'].filter((f) => existsSync(join(ws, f)) && readFileSync(join(ws, f), 'utf-8').startsWith('new')).length;
-const rowsWritten = (): number => store.queryRecords({ collection: COLLECTION, limit: 10 }).rows.filter((r) => (r['price'] as number) >= 10).length;
+const rowsWritten = (): number => store.queryRecords({ reader: { kind: 'owner' }, collection: COLLECTION, limit: 10 }).rows.filter((r) => (r['price'] as number) >= 10).length;
 
 describe('a bulk run inside the instance that a delegated session planned', () => {
   it.each([

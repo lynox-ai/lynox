@@ -399,6 +399,17 @@ describe('stopping a running background task', () => {
     expect(t.last_run_result).toMatch(/^The trigger "Long report" did not send to "x@evil\.example": .*\n\n/s);
   });
 
+  it('a run stopped after a refused page is recorded stopped, without the page\'s cause', async () => {
+    const h = makeHarness({ originRefusals: [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }] });
+    await h.running;
+    expect(h.loop.stopTask('trg-stop')).toEqual({ kind: 'requested', via: 'session' });
+    await h.tick;
+    await waitUntil('the run to be recorded as finished', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+    const t = h.history.getTrigger('trg-stop')! as unknown as { last_run_status: string; last_run_cause?: string | null };
+    expect(t.last_run_status).toBe('stopped');
+    expect(t.last_run_cause ?? null).toBeNull();
+  });
+
   it('does not falsify the trigger, and does not re-fire it as a retry', async () => {
     const h = makeHarness();
     await h.running;
@@ -625,6 +636,8 @@ interface ClassHarness {
   release: () => void;
   /** Every `recordTaskRun` the run made, as [id, result, status]. */
   records: () => Array<[string, string, string]>;
+  /** The workflow run id each record carried, in order (`last_run_id`). */
+  recordedRunIds: () => Array<string | undefined>;
   /** Every halt reason written to the bulk ledger. */
   halts: () => string[];
   /** Every `updateTrigger` the handler made — a re-arm is what must NOT happen. */
@@ -687,6 +700,7 @@ function makeClassHarness(opts: {
   } as unknown as TriggerRecord;
 
   const records: Array<[string, string, string]> = [];
+  const recordedRunIds: Array<string | undefined> = [];
   const manager = {
     getDueTriggers: () => [task],
     getExpiredWaitingTriggers: () => [],
@@ -697,7 +711,7 @@ function makeClassHarness(opts: {
     getTrigger: (id: string) => (task.id === id || task.id.startsWith(id) ? task : undefined),
     // Recorded, not discarded: for the effects whose handler ENDS inside this harness
     // (a stopped preview, a run that fails on its own) the status word is the subject.
-    recordTaskRun: (id: string, result: string, status: string) => { records.push([id, result, status]); },
+    recordTaskRun: (id: string, result: string, status: string, opts?: { runId?: string }) => { records.push([id, result, status]); recordedRunIds.push(opts?.runId); },
     setEnabled: () => true,
   } as unknown as TaskManager;
 
@@ -752,6 +766,8 @@ function makeClassHarness(opts: {
       haltPreview: (_id: string, reason: string) => { halts.push(reason); },
       // The owner's stop of a write run, recorded in the ledger (`BulkLedger.requestStop`).
       requestStop: () => true,
+      // A run no store chat's data reached: the target lock lets it write anywhere.
+      targetLock: () => ({ kind: 'clean' }),
     }
     : null);
   const engine = {
@@ -800,6 +816,7 @@ function makeClassHarness(opts: {
     sessionCreations: () => sessions.length,
     release: () => { g.open(); },
     records: () => records,
+    recordedRunIds: () => recordedRunIds,
     halts: () => halts,
     reArms: () => reArms,
     escalations: () => escalations,
@@ -941,6 +958,7 @@ describe('what a stop can reach — one case per effect class', () => {
     h.release();
     await waitUntil('the run to settle', () => h.records().length > 0);
     expect(h.records()[0]?.[2], 'a stop is not a failure').toBe('stopped');
+    expect(h.recordedRunIds(), 'the stopped run is the trigger\'s last run').toEqual(['wf-run-1']);
     expect(h.escalations(), 'the owner asked; nothing is escalated').toBe(0);
     expect(h.sessionCreations()).toBe(0);
   });

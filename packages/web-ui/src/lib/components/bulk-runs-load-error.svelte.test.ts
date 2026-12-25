@@ -63,10 +63,13 @@ let targetLimits: number[];
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let locale: ReturnType<typeof getLocale>;
+// Who the server says the session is (`/api/config`): the owner, unless a test sets otherwise.
+let viewer: 'owner' | 'mandate';
 
 beforeEach(() => {
 	locale = getLocale();
 	setLocale('de');
+	viewer = 'owner';
 	target = document.createElement('div');
 	document.body.appendChild(target);
 	resetSettingsViewer();
@@ -89,7 +92,7 @@ beforeEach(() => {
 				? new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
 				: new Response(JSON.stringify({ error: 'Too many requests', ...(refusedCode === null ? {} : { code: refusedCode }) }), { status: a, headers: { 'Content-Type': 'application/json', 'Retry-After': '4' } });
 		};
-		if (u.endsWith('/config')) return reply(200, { managed: true, viewer: 'owner' });
+		if (u.endsWith('/config')) return reply(200, { managed: true, viewer });
 		if (u.endsWith('/bulk/runs')) {
 			if (holdRuns) return new Promise<Response>((res, rej) => heldRuns.push((a) => { try { res(reply(a, { runs: listed })); } catch (e) { rej(e); } }));
 			return reply(answers.runs, { runs: listed });
@@ -318,11 +321,85 @@ describe('the run list that could not load', () => {
 		expect(target.textContent).not.toContain(RATE);
 	});
 
-	it('says there are no runs when bulk runs are off (404)', async () => {
+	it('reads a 404 as bulk runs being off, not as a failure to load', async () => {
 		answers.runs = 404;
 		await renderList();
-		expect(target.textContent).toContain(t('bulk.empty'));
+		expect(target.querySelector('[data-testid="bulk-off"]')).not.toBeNull();
 		expect(target.textContent).not.toContain(REACHABLE);
+	});
+});
+
+describe('the run list on an instance where bulk runs are off', () => {
+	const OFF_DE = 'Massenläufe sind auf dieser Instanz aus. Ein Massenlauf ändert viele Einträge auf einmal und wird darum eigens freigeschaltet. Wie, steht unter Einstellungen → Tool-Berechtigungen → Massenläufe.';
+	const OFF_EN = 'Bulk runs are off on this instance. A bulk run changes many entries at once, so it is switched on separately. Settings → Tool permissions → Bulk runs says how.';
+	const off = (): HTMLElement | null => target.querySelector('[data-testid="bulk-off"]');
+
+	it('says bulk runs are off and links to where they are switched on, not that there are none yet', async () => {
+		answers.runs = 404;
+		await renderList();
+		expect(off()?.textContent).toBe(OFF_DE);
+		const link = off()?.querySelector('a');
+		expect(link?.getAttribute('href')).toBe('/app/settings/policy-tools');
+		expect(link?.textContent).toBe('Einstellungen → Tool-Berechtigungen → Massenläufe');
+		expect(target.textContent).not.toContain(t('bulk.empty'));
+		expect(target.textContent).not.toContain(t('common.load_failed'));
+	});
+
+	it('says it in English', async () => {
+		setLocale('en');
+		answers.runs = 404;
+		await renderList();
+		expect(off()?.textContent).toBe(OFF_EN);
+		expect(off()?.querySelector('a')?.textContent).toBe('Settings → Tool permissions → Bulk runs');
+	});
+
+	it('names the link the way the menu, the page heading and the section on that page are named', () => {
+		// The link once named a page that does not exist ("Settings → Bulk runs"): the switch sits in a
+		// section of the tool permissions page.
+		for (const locale of ['de', 'en'] as const) {
+			setLocale(locale);
+			expect(t('bulk.off.settings')).toBe(`${t('nav.settings')} → ${t('tools.heading')} → ${t('bulk.setting.title')}`);
+		}
+	});
+
+	it('tells a mandate to ask the owner, without the link to a page it does not see', async () => {
+		viewer = 'mandate';
+		answers.runs = 404;
+		await renderList();
+		expect(off()?.textContent).toBe('Massenläufe sind auf dieser Instanz aus. Ein Massenlauf ändert viele Einträge auf einmal und wird darum eigens freigeschaltet. Wende dich dafür an den Inhaber dieser Instanz.');
+		expect(off()?.querySelector('a')).toBeNull();
+	});
+
+	it('tells a mandate in English too', async () => {
+		setLocale('en');
+		viewer = 'mandate';
+		answers.runs = 404;
+		await renderList();
+		expect(off()?.textContent).toBe('Bulk runs are off on this instance. A bulk run changes many entries at once, so it is switched on separately. Ask the owner of this instance about it.');
+	});
+
+	it('says there are no runs yet, not that they are off, when the list is read empty', async () => {
+		await renderList();
+		expect(off()).toBeNull();
+		expect(target.textContent).toContain(t('bulk.empty'));
+	});
+
+	it('shows the error alone, neither off nor empty, when the list fails to load', async () => {
+		answers.runs = 500;
+		await renderList();
+		expect(target.textContent).toContain(t('common.load_failed'));
+		expect(off()).toBeNull();
+		expect(target.textContent).not.toContain(t('bulk.empty'));
+	});
+
+	it('no longer says they are off once a reload reads the list', async () => {
+		answers.runs = 404;
+		await renderList();
+		expect(off()).not.toBeNull();
+		answers.runs = 200;
+		await reloadList();
+		expect(off()).toBeNull();
+		expect(target.textContent).toContain(t('bulk.empty'));
 	});
 });
 

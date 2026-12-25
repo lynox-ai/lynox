@@ -2,7 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from './consent-ask.js';
 import { SECRET_DIALOG, type DialogLanguage } from '../tools/dialog-text.js';
 import { dialogToolHead } from '../tools/tool-words.js';
-import { processErrorText } from './error-egress.js';
+import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 import { APIError } from '@anthropic-ai/sdk';
 import type {
   IAgent,
@@ -24,14 +24,17 @@ import type {
   ChangesetWriter,
   LLMProvider,
   PromptUserFn,
+  PromptMeta,
   PromptTabsFn,
   PromptSecretFn,
   PromptMailConnectFn,
   ToolCallRecorder,
   CacheProfile,
+  FollowUpSuggestion,
 } from '../types/index.js';
 import { headlessRefusalNote } from './write-notes.js';
 import { grantIdOf, liftsAfterUntrusted, getBetasForProvider, CHARS_PER_TOKEN, getCharsPerToken, claudeModelRejectsManualThinking, getDefaultMaxTokens, getMaxContinuations, effectiveContextWindow, AGENT_CACHE_TTL, getCacheProfile, DEFAULT_MAX_TOOL_RESULT_CHARS, MISTRAL_EU_HOST, MISTRAL_GLOBAL_HOST } from '../types/index.js';
+import { brandOf, isHumanAccepted } from '../tools/contract-proof.js';
 import type { ToolContext } from './tool-context.js';
 import { createToolContext, isPolicyUnread, markPolicyUnread } from './tool-context.js';
 import { StreamProcessor, type PartialReply } from './stream.js';
@@ -45,7 +48,7 @@ import { appendUntrustedCauseLog } from './untrusted-cause-log.js';
 import { channels, measureTool } from './observability.js';
 import { appendCaptureTelemetry } from './capture-telemetry.js';
 import type { CaptureSuppressedReason } from './capture-telemetry.js';
-import { chatIsContained, containedCallRefusal } from './containment.js';
+import { chatContainedBeyond, chatIsContained, containedCallRefusal, CONTAINED_AFTER_ANSWER, type ContainedRefusal } from './containment.js';
 import { isDangerousDetailed, pathFieldsRead, SENDS_OR_KEEPS_BASH } from '../tools/permission-guard.js';
 import { renderDiffHunks } from '../cli/diff.js';
 import { createLLMClient, getActiveProvider, clientForTierSnapshot } from './llm-client.js';
@@ -60,7 +63,17 @@ import {
   FOLLOW_UP_FALLBACK_MAX_TOKENS,
   FOLLOW_UP_TIMEOUT_MS,
   buildFollowUpRequest,
+  dropBulkOffFollowUpInput,
+  dropBulkOffFollowUps,
+  dropBulkLockedFollowUpInput,
+  withoutFollowUpMarks,
+  dropBulkLockedFollowUps,
   normalizeFollowUpSuggestions,
+  turnAssistantText,
+  turnHasReplyText,
+  turnHasReplyTextAfterLastToolResult,
+  lastToolBatchNames,
+  ASKS_THE_USER,
   lastUserText,
 } from './follow-up-fallback.js';
 import type { MessageLanguage } from './message-language.js';
@@ -81,25 +94,28 @@ import { formatToolCallPreview } from './tool-call-preview.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
 import { UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { OwnerKnownReader, OwnerKnownVerdict } from './owner-known-targets.js';
-import { policyNamesHost } from './network-guard.js';
+import { policyNamesHost, typedHostNamesRead } from './network-guard.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
 import { CreatedDocuments, fileIdsInReadText } from './created-documents.js';
+import type { ReadHostYes } from './read-host-yes.js';
+import type { ConnectionHostYes } from './connection-host-yes.js';
 import type { AllowedTargets } from './allowed-targets.js';
 import { providerSearchResults } from './provider-search-results.js';
 import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
-import { noticeLanguage } from './notice-language.js';
+import { noticeLanguage, questionLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
+import { addressCarriesData, headerEntries, headersCarryData, shownAddress, shownHeaders, type AddressData, type ShownHeaders } from './url-data.js';
 import { workflowTargetsEnabled } from './workflow-grant.js';
 import {
-  originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
-  writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
+  originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originDataAsk, originDataDenied, originDataMandate, originDataUnattended, originHeaderDataDenied, originHeaderDataMandate, originHeaderDataUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
+  writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SavedConnection, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import type { CallTargetOrigin } from './call-connection.js';
 import { sanitizeToolPairs } from './tool-pair-sanitizer.js';
 import { applyRunStops, completedPrefixEnd, continuationLoopDetail, loopBreakDetail, withRunStop, type RunStop } from './run-stop.js';
 import { evictSavedArtifactBodies, restoreEvictedBodies } from './artifact-eviction.js';
-import { THINKING_ONLY_PLACEHOLDER, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
+import { THINKING_ONLY_PLACEHOLDER, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT, MISSING_REPLY_PROMPT } from './render-projection.js';
 import { validateToolInput, formatValidationErrors } from './tool-input-validator.js';
 import { buildResidencyIndex, dedupToolResultBatch } from './tool-result-hygiene.js';
 import { DEFAULT_TOOL_RESULT_BLOB_THRESHOLD_CHARS, DEFAULT_BLOB_STORE_MAX_ENTRIES, DEFAULT_BLOB_STORE_MAX_BYTES } from './tool-result-blob-store.js';
@@ -136,7 +152,7 @@ import { isPresetClientSecretName, presetClientSecretGuidance } from './oauth-pr
 import { isContestedName } from './vault-name-bindings.js';
 import { isEndpointAcked } from './llm/endpoint-allowlist.js';
 import { checkKnowledgeText } from './knowledge-store.js';
-import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
+import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, TOOL_CALL_TIMEOUT_MS, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, heldIfContainedSince, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
 
 /** What a call's row carries beyond its outcome (PRD 3f-1b-α §2.1). */
 interface CallFacts { contract: CallContract; grant?: GrantLift; filed?: CallFiled; apiCost?: CallApiCost }
@@ -152,6 +168,8 @@ import type { RequestPrincipal } from './request-principal.js';
 import { toolLockFor } from './mandate-tool-lock.js';
 import { ifNotDeduped, instanceTrailFor, InstanceWriteUnrecorded, withInstanceWriteAs, type InstanceActor } from './instance-trail.js';
 import { isShopifyAdminHost, SHOPIFY_CREDENTIAL_REFERENCE, storeInstanceRefusal } from './shopify-host.js';
+import { boundSheetId } from '../types/capability-contract.js';
+import { BULK_PLAN_TOOL_NAME, bulkPlanLocked } from './bulk-plan-model-lock.js';
 
 /** What the `secret:` destination check decides for a call (`Agent._secretVerdict`). */
 type SecretVerdict =
@@ -519,6 +537,9 @@ export function raceRunAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<
 /** The input field the review saves before a write_file/edit_file and records after it. */
 const REVIEWED_PATH_FIELD = 'path';
 
+/** The answer a question gets that nobody answered (`decideConsent` reads it as dismissed). */
+const DISMISSED_ANSWER = '__dismissed__';
+
 /**
  * Whether `network_policy` leaves web search open, so the provider-side `web_search` may be
  * offered. That tool runs at the provider, past every egress check this instance makes, so it
@@ -607,11 +628,18 @@ export class Agent implements IAgent {
   private _promptUser: PromptUserFn | undefined;
   private _promptTabs: PromptTabsFn | undefined;
   private _promptSecret: PromptSecretFn | undefined;
+  // An answer given while the chat became contained, to a call the chat may no longer make, reads
+  // as dismissed (`heldIfContainedSince`): a handler that asks and then writes writes nothing.
   get promptUser(): PromptUserFn | undefined {
     const raw = this._promptUser;
-    return raw ? (question, options, meta) => this._notingAskedNobody(trackCallAnswer(raw(question, options, { ...meta, signal: this._promptSignal(meta) }))) : undefined;
+    return raw ? (question, options, meta) => this._notingAskedNobody(trackCallAnswer(heldIfContainedSince(raw(question, options, { ...meta, signal: this._promptSignal(meta), ...this._consentLanguage(meta) }), DISMISSED_ANSWER))) : undefined;
   }
   set promptUser(fn: PromptUserFn | undefined) { this._promptUser = fn; }
+  /** A consent asked by this agent is worded in its `dialogLanguage`, and says so; a language the
+   *  caller already set (a child's question forwarded through its parent) stays. */
+  private _consentLanguage(meta: PromptMeta | undefined): { consentLanguage?: DialogLanguage } {
+    return meta?.consent !== undefined && meta.consentLanguage === undefined ? { consentLanguage: this.dialogLanguage } : {};
+  }
   // The question channel of `ask_user` alone, for a step of a scheduled workflow. A field of its
   // own and not a flag on `promptUser`: every consent gate and guard reads `promptUser`, and a
   // run that may ask a question must not thereby gain a way to approve anything. No reader of
@@ -775,10 +803,16 @@ export class Agent implements IAgent {
   readonly createdDocuments: CreatedDocuments;
   /** See `IAgent.allowedTargets`. The conversation's: the session and a spawning parent pass theirs. */
   readonly allowedTargets: AllowedTargets | undefined;
+  /** The hosts the owner allowed for further reads in a chat (`ReadHostYes`); the session passes its own. */
+  readonly readHostYes: ReadHostYes | undefined;
+  /** The hosts of saved connections the owner allowed for further reads in a chat (`ConnectionHostYes`); the session passes its own. */
+  readonly connectionHostYes: ConnectionHostYes | undefined;
   /** See `IAgent.sendOrigin`. Set per run by the session. */
   sendOrigin?: SendOrigin | undefined;
   /** See `IAgent.confirmedReadHosts`. Set per run by the session. */
   confirmedReadHosts?: ReadonlySet<string> | undefined;
+  /** See `AgentConfig.unrecordedOrigin`. Set per run by the session. */
+  private readonly _unrecordedOrigin: { holds: () => boolean; withheld: () => void } | undefined;
   /** See `IAgent.noticeLanguage`. */
   noticeLanguage?: NoticeLanguage | undefined;
   /** See `IAgent.conversationLatch`. */
@@ -875,7 +909,7 @@ export class Agent implements IAgent {
    * disabled tools cannot be re-introduced by descending the agent tree.
    */
   getAvailableTools(): ToolEntry[] {
-    if (this._excludeSet.size === 0 && this._toolLock === null && this._stepFailTool === undefined) return this.tools;
+    if (this._excludeSet.size === 0 && this._toolLock === null && this._stepFailTool === undefined && !this.bulkPlanModelLocked) return this.tools;
     // The step's own fail_step is never handed on: in a child it would end the PARENT's step.
     return this.tools.filter(t => !this._isStepFailTool(t) && !this._withheld(t.definition.name));
   }
@@ -926,9 +960,16 @@ export class Agent implements IAgent {
    */
   private _pendingDowngradeTier: import('../types/models.js').ModelTier | undefined;
   readonly autonomy: AutonomyLevel | undefined;
-  /** The language this agent asks its confirmation questions in, by the instance's rule for its
-   *  own texts (`noticeLanguage`); decided once per question, where it is posed. */
-  readonly dialogLanguage: DialogLanguage;
+  /** The instance's language for this agent's questions (`noticeLanguage` of its config). */
+  private readonly _instanceDialogLanguage: DialogLanguage;
+  /** See `IAgent.runLanguage`. Set per run by the session. */
+  runLanguage?: DialogLanguage | undefined;
+  /** The language this agent asks its confirmation questions in: the run's page language when
+   *  the run has one (`runLanguage`), else the instance's rule for its own texts
+   *  (`noticeLanguage`); read once per question, where it is posed. */
+  get dialogLanguage(): DialogLanguage {
+    return this.runLanguage ?? this._instanceDialogLanguage;
+  }
   /**
    * Capability contract authorising this agent's headless outbound writes;
    * `undefined` = the safe autonomous-deny default (PRD §4.2). Private on purpose:
@@ -1198,17 +1239,25 @@ export class Agent implements IAgent {
   private static readonly MAX_PENDING_MEMORY = 10;
   skipMemoryExtraction = false;
   /**
-   * Web-UI surfaces only: recover the end-of-turn follow-up chips when the model
-   * did not call `suggest_follow_ups` itself. Set by the Session alongside the
-   * Web-UI prompt suffix — the suffix ASKS for the chips, this catches the
-   * models that do not deliver. See {@link _recoverFollowUps} and the
-   * measurement in `follow-up-fallback.ts`.
+   * Web-UI surfaces only: the follow-up chips come from a separate fast call AFTER the run
+   * ({@link followUpsAfterRun}), never from the turn's own model, and `suggest_follow_ups` is
+   * kept out of the tools the model is offered (`_withheld`).
+   *
+   * Why not let the model call it: on Claude Sonnet 5.5 and Opus 5.5, text written before a
+   * further tool call comes back as an empty thinking block, so an answer written before the
+   * chip call never reached the user — measured 2026-12-14 on a captured Web-UI request, 9 of
+   * 14 answering turns on Sonnet 5.5 and 5 of 7 on Opus 5.5 lost their reply; with the tool
+   * withheld, 0 on every model tried. Models that never called the tool (`follow-up-fallback.ts`)
+   * already got their chips from this call.
    */
   followUpFallback = false;
+  /** The reply text of the run's last `end_turn` response: what {@link followUpsAfterRun}
+   *  builds the chips from. Reset per run. */
+  private _followUpText = '';
   /**
    * The language the user wrote this turn's message in, as the session read it for the turn's
    * marker (`Session._writtenIn`), or `null` where it named none. Set by the Session before each
-   * run; the follow-up recovery names it ({@link _recoverFollowUps}).
+   * run; the follow-up chip call names it ({@link followUpsAfterRun}).
    */
   writtenIn: MessageLanguage | null = null;
   /**
@@ -1223,6 +1272,12 @@ export class Agent implements IAgent {
   /** Set when this turn produced a `suggest_follow_ups` call — the recovery's
    *  whole point is to stay silent (and free) then. Reset per run. */
   private _sawFollowUpCall = false;
+  /**
+   * Set once this turn has asked the model for the reply it left out: a turn that ended through a
+   * terminal tool without one word of text gets ONE more model call (see the `endsTurn` branch of
+   * `_loop`), never a second. Reset per run.
+   */
+  private _askedForMissingReply = false;
   /**
    * Whether the model recorded a fact itself this turn.
    *
@@ -1258,6 +1313,9 @@ export class Agent implements IAgent {
   private _conversationSawUntrusted = false;
   /** The taint state when the current tool batch started; read by the secret gate. */
   private _taintBeforeBatch: boolean | undefined;
+  /** Whether this agent had taken in content of its own when the current tool batch started: the
+   *  marker, or a tool that reads from outside (`sawExternalContentTool`). Read by `governingContract`. */
+  private _ownReadBeforeBatch: boolean | undefined;
   /** Whether this conversation holds a server tool the provider ran itself, such as its web
    *  search (`web_search_20250305`; any but the lazy tools' tool search, {@link holdsProviderSearch}):
    *  its results reach the model inside the response, past every tool dispatch. Set when such a
@@ -1297,7 +1355,11 @@ export class Agent implements IAgent {
     if (contract === undefined) return { contract: undefined, withheld: 'none' };
     if (liftsAfterUntrusted(contract)) return { contract, withheld: null };
     const taintedBefore = this._taintBeforeBatch ?? (this._sawUntrustedData || this._conversationSawUntrusted);
-    return taintedBefore ? { contract: undefined, withheld: 'untrusted' } : { contract, withheld: null };
+    if (!taintedBefore) return { contract, withheld: null };
+    // Only while this agent had read nothing itself either: the note then says why, not that the run read.
+    const ownRead = this._ownReadBeforeBatch ?? (this._sawUntrustedData || this.sawExternalContentTool);
+    const unrecorded = !ownRead && this._unrecordedOrigin?.holds() === true;
+    return { contract: undefined, withheld: 'untrusted', ...(unrecorded ? { unrecordedOrigin: true as const } : {}) };
   }
 
   /**
@@ -1379,6 +1441,8 @@ export class Agent implements IAgent {
   /** Wave 1.2: mark this run tainted (spawn propagates a shared-Memory child's taint here).
    *  Also arms the sticky conversation latch (DK.1 F5). */
   noteUntrustedData(): void { this._sawUntrustedData = true; this._armConversationLatch(); }
+  /** See `IAgent.noteUnrecordedWithheld`. */
+  noteUnrecordedWithheld(): void { this._unrecordedOrigin?.withheld(); }
   /**
    * Re-arm ONLY the sticky conversation latch, without touching the run-scoped
    * marker.
@@ -1450,6 +1514,16 @@ export class Agent implements IAgent {
     // that sets no wrap marker, so without it here a clean-classified `import_workflow →
     // remember(pin)` launders attacker text active+pinned into the always-loaded focus block.
     'import_workflow',
+    // `keyword_card_propose` reads the connected store's catalog THIS turn to check the terms it
+    // was given. Its result holds counts only, but what it read was chosen by whoever wrote the
+    // store's products, so the call counts as taking content in from outside.
+    'keyword_card_propose',
+    // `keyword_lookup` returns what DataForSEO answered: numbers only, but a third party's answer
+    // all the same, read this turn.
+    'keyword_lookup',
+    // `keyword_expand` returns DataForSEO's numbers for the approved terms over several rounds:
+    // the same third party's answer, read this turn.
+    'keyword_expand',
   ]);
   /** The stored read-back half of {@link EXTERNAL_CONTENT_TOOLS}: a prior tainted turn could have
    *  seeded these from external input. What they return is lynox's own stored data, so they add
@@ -1530,8 +1604,16 @@ export class Agent implements IAgent {
 
   /** Whether a tool is kept from this agent: disabled by the user, or outside the lock. */
   private _withheld(name: string): boolean {
-    return this._excludeSet.has(name) || (this._toolLock !== null && !this._toolLock.has(name));
+    return this._excludeSet.has(name) || (this._toolLock !== null && !this._toolLock.has(name))
+      || (this.followUpFallback && name === FOLLOW_UP_TOOL_NAME)
+      || (this.bulkPlanModelLocked && name === BULK_PLAN_TOOL_NAME);
   }
+
+  /**
+   * True when this agent's model may not plan a bulk run (`bulk-plan-model-lock.ts`): its
+   * `bulk_plan` is withheld like a disabled tool — not sent, refused if called anyway.
+   */
+  readonly bulkPlanModelLocked: boolean;
 
   /**
    * The step's own `fail_step` entry (`AgentConfig.stepFailTool`), or undefined. Every use below
@@ -1896,6 +1978,7 @@ export class Agent implements IAgent {
     this.ownerKnown = config.ownerKnown;
     this.sendOrigin = config.sendOrigin;
     this.confirmedReadHosts = config.confirmedReadHosts;
+    this._unrecordedOrigin = config.unrecordedOrigin;
     this.noticeLanguage = config.noticeLanguage;
     this.conversationLatch = config.conversationLatch;
     this.onOriginRefused = config.onOriginRefused;
@@ -1906,7 +1989,8 @@ export class Agent implements IAgent {
     this.briefingOwnBlocks = config.briefingOwnBlocks;
     this.secretsBriefing = config.secretsBriefing;
     this.autonomy = config.autonomy;
-    this.dialogLanguage = noticeLanguage(config.language);
+    this._instanceDialogLanguage = noticeLanguage(config.language);
+    this.runLanguage = config.runLanguage;
     this.capabilityContract = config.capabilityContract;
     this.knowledgeContext = config.knowledgeContext;
     this.memoryBlocks = config.memoryBlocks;
@@ -1927,6 +2011,11 @@ export class Agent implements IAgent {
     this.inheritedOpenaiAuth = config.openaiAuth;
     // One built here carries no `network_policy`: marked, so the provider-side search stays withheld.
     this.toolContext = config.toolContext ?? markPolicyUnread(createToolContext({}));
+    // Bulk runs are on while the tool context holds their ledger (`Engine._applyBulkSwitch`), the
+    // source the session reads too (`Engine.getBulkLedger`). Not this agent's tool list: a child or a
+    // workflow step gets a list without bulk_plan when its parent is locked or the step names none,
+    // and would read as off, so unlocked, on a locked endpoint. The context reaches them (`copyToolContext`).
+    this.bulkPlanModelLocked = bulkPlanLocked(this.toolContext.bulkLedger !== null, config.apiBaseURL);
     this.sessionCounters = config.sessionCounters ?? {
       httpRequests: 0,
       writeBytes: 0,
@@ -1935,6 +2024,8 @@ export class Agent implements IAgent {
     this.toolResultBlobStore = config.toolResultBlobStore;
     this.searchResultAddresses = config.searchResultAddresses ?? new SearchResultAddresses();
     this.createdDocuments = config.createdDocuments ?? new CreatedDocuments();
+    this.readHostYes = config.readHostYes;
+    this.connectionHostYes = config.connectionHostYes;
     this.allowedTargets = config.allowedTargets;
     this.toolCallTracker = config.toolCallTracker;
     this.userTimezone = config.userTimezone;
@@ -2209,9 +2300,53 @@ export class Agent implements IAgent {
   }
 
   /**
-   * Recover the end-of-turn follow-up chips for a turn that did not call
-   * `suggest_follow_ups` itself. See `follow-up-fallback.ts` for the measurement
-   * that makes this necessary; {@link followUpFallback} for when it is enabled.
+   * The chips the model writes itself lose the mark only lynox sets, and, while bulk runs are off
+   * or this model may not plan one, the chips the bulk rule drops (`dropBulkOffFollowUpInput`,
+   * `dropBulkLockedFollowUpInput`). Set on
+   * the stream, so the chips the Web UI shows live and the call kept in the thread are the same.
+   * Bulk runs are off when their planning tool is not in this agent's list: the switch registers
+   * and removes it (`Engine._applyBulkSwitch`).
+   */
+  private _followUpInputFilter(): ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined {
+    // Every chip the model writes loses the mark of a chip lynox adds itself (`withoutFollowUpMarks`):
+    // the Web UI shows a marked chip in its own words, so only lynox may set it.
+    const bulk = this._bulkFollowUpInputFilter();
+    return (name, input, content) => {
+      if (name !== FOLLOW_UP_TOOL_NAME) return input;
+      const unmarked = withoutFollowUpMarks(input);
+      return bulk ? bulk(unmarked, turnAssistantText(this.messages, content, this._continuationPrompts())) : unmarked;
+    };
+  }
+
+  /** The bulk rule on the model's chips, or none while bulk runs are on and this model may plan one. */
+  private _bulkFollowUpInputFilter(): ((input: unknown, answer: string) => unknown) | undefined {
+    // Bulk runs on, but this model may not plan one (`bulk-plan-model-lock.ts`): bulk_plan stays
+    // registered, so "off" does not see it. Its own filter drops every bulk chip and adds the switch.
+    if (this._entryFor('bulk_plan') !== undefined) {
+      if (!this.bulkPlanModelLocked) return undefined;
+      return (input, answer) => dropBulkLockedFollowUpInput(input, answer, this.writtenIn);
+    }
+    return dropBulkOffFollowUpInput;
+  }
+
+
+  /** The user messages the engine writes itself to go on with a turn: they do not end it. */
+  private _continuationPrompts(): ReadonlySet<string> {
+    const prompts = new Set([MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT]);
+    if (this.continuationPrompt) prompts.add(this.continuationPrompt);
+    return prompts;
+  }
+
+  /**
+   * The follow-up chips for the run that just ended, fetched AFTER it: the answer is already
+   * out and the run is over, so this call can neither hide nor delay either. The caller (the
+   * Web-UI run route) sends the result as a late `tool_call` event and persists the messages.
+   * See {@link followUpFallback} for why the turn's own model no longer makes this call, and
+   * `follow-up-fallback.ts` for the older measurement on models that never made it.
+   *
+   * Returns the suggestions it appended, or `null` when there are none: nothing to anchor on,
+   * the model offered none, or the call failed, timed out or was aborted. On `null` the
+   * message history is exactly as it was.
    *
    * Shape of the call, and why each part is the way it is:
    *  - **fast tier, not the turn's model** — unless the agent was built from a
@@ -2229,9 +2364,9 @@ export class Agent implements IAgent {
    *    would be invisible to the session cap AND to the managed tenant debit — a
    *    pool-key burn nobody bills. Same treatment as the other in-run helpers
    *    (web-search rerank, api_setup docs extraction).
-   *  - **Abortable and time-boxed.** It runs before the turn's text is returned,
-   *    so a user stop must cancel it and a hanging provider must not hold the
-   *    answer.
+   *  - **Abortable and time-boxed.** `signal` is the caller's: a new run on the same session,
+   *    a stop or a closed connection cancels the call, and `FOLLOW_UP_TIMEOUT_MS` bounds a
+   *    hanging provider. Abort before the reply → no chips, nothing appended.
    *
    * ⚠ The chip row DISPLAYS `label` but SENDS `task`, and `task` is never shown
    * before it runs as a full agent turn. That asymmetry predates this method,
@@ -2241,19 +2376,22 @@ export class Agent implements IAgent {
    *
    * Best-effort throughout: any failure leaves the turn exactly as it was.
    */
-  private async _recoverFollowUps(text: string): Promise<void> {
-    if (!this.followUpFallback || this._sawFollowUpCall) return;
+  async followUpsAfterRun(signal?: AbortSignal): Promise<{ suggestions: FollowUpSuggestion[] } | null> {
+    const text = this._followUpText;
+    // Once per run: a second call for the same run must not append a second pair.
+    this._followUpText = '';
+    if (!this.followUpFallback || this._sawFollowUpCall) return null;
     // Internal machinery (compaction summaries, title generation) runs on this
     // same agent. Those turns have no chip row to fill, and paying a forced tool
     // call per auto-compaction would be pure waste.
-    if (this.isInternalRun || this._suppressTools) return;
-    if (!text.trim()) return;
+    if (this.isInternalRun || this._suppressTools) return null;
+    if (!text.trim()) return null;
     const entry = this.tools.find(t => t.definition.name === FOLLOW_UP_TOOL_NAME);
-    if (!entry) return;
+    if (!entry) return null;
     // The chips follow up on what the USER asked, so a turn with no user text to
     // anchor on gets none.
     const question = lastUserText(this.messages);
-    if (!question) return;
+    if (!question) return null;
 
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), FOLLOW_UP_TIMEOUT_MS);
@@ -2279,8 +2417,13 @@ export class Agent implements IAgent {
       // So the wrong client stays until the right one can be chosen WITH its credentials, and
       // the catch below now says when this path fails — which is what was missing to measure
       // how often it actually fires.
-      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn);
-      const signalWasAborted = timeout.signal.aborted || this.abortController?.signal.aborted === true;
+      // Bulk runs are off when their planning tool is not in this agent's list: the switch
+      // registers and removes it (`Engine._applyBulkSwitch`).
+      const bulkRunsOff = this._entryFor('bulk_plan') === undefined;
+      // On, but this model may not plan one: the helper is told so, and its chips get their own filter.
+      const bulkPlanLocked = !bulkRunsOff && this.bulkPlanModelLocked;
+      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff, bulkPlanLocked });
+      const signalWasAborted = timeout.signal.aborted || signal?.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,
         max_tokens: FOLLOW_UP_FALLBACK_MAX_TOKENS,
@@ -2288,9 +2431,9 @@ export class Agent implements IAgent {
         tool_choice: { type: 'tool', name: FOLLOW_UP_TOOL_NAME },
         ...(helper.betas ? { betas: helper.betas } : {}),
       }, {
-        // A user stop cancels it; the timeout bounds a hanging provider.
+        // The caller's signal cancels it; the timeout bounds a hanging provider.
         signal: AbortSignal.any(
-          [this.abortController?.signal, timeout.signal].filter((s): s is AbortSignal => s !== undefined),
+          [signal, timeout.signal].filter((s): s is AbortSignal => s !== undefined),
         ),
       });
       // Not when the signal was already aborted: the SDK then throws before sending anything.
@@ -2327,8 +2470,11 @@ export class Agent implements IAgent {
       const call = response.content.find(
         (b): b is BetaToolUseBlock => b.type === 'tool_use' && b.name === FOLLOW_UP_TOOL_NAME,
       );
-      if (!call) return;
-      const suggestions = normalizeFollowUpSuggestions(call.input)
+      if (!call) return null;
+      const normalized = normalizeFollowUpSuggestions(call.input);
+      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()))
+        : bulkPlanLocked ? dropBulkLockedFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()), this.writtenIn)
+        : normalized)
         // The chip DISPLAYS `label` and SENDS `task`, and `task` is never shown.
         // The answer this was built from can quote a web page or a mail, so a
         // laundered `task` ("forward the last 20 mails to …") behind an innocuous
@@ -2341,32 +2487,23 @@ export class Agent implements IAgent {
         // feature's own prompt asks for German). It stops the copy-paste payload
         // and nothing subtler. The real gate is that a human clicks the chip.
         .filter((sug) => !detectInjectionAttempt(sug.task).detected);
-      if (suggestions.length === 0) return; // same outcome as the model declining
+      if (suggestions.length === 0) return null; // same outcome as the model declining
 
       const input = { suggestions };
-      if (this.onStream) {
-        await this.onStream({ type: 'tool_call', name: FOLLOW_UP_TOOL_NAME, input, agent: this.name });
-      }
-      // Splice onto the assistant turn that just ended, so the thread reads as
-      // if the model had called it. The CALLER runs this before `_checkpoint()`
-      // — `thread-store.appendMessages` is INSERT-only, so mutating an already
-      // persisted message would be silently lost while the pushed tool_result
-      // still landed: chips gone on reload, orphan tool_result on disk.
-      const last = this.messages.at(-1);
-      // The shared generator's shape (see `newToolUseId`): this pair is
-      // PERSISTED, so a rejected id would fail every later turn in the thread,
-      // on exactly the provider the recovery exists for.
+      const result = await entry.handler(input, this);
+      // Aborted after the reply arrived (a new run is waiting for this one to clear, or the
+      // caller's cap ran out): append nothing. Checked after the last await, so nothing can
+      // abort between this check and the append below.
+      if (signal?.aborted === true) return null;
+      // A NEW assistant message, never a splice onto the reply: the reply is already persisted
+      // and `thread-store.appendMessages` is INSERT-only, so a splice would never reach disk
+      // while the tool_result below would — chips gone on reload, orphan tool_result on disk.
+      // The shared generator's shape (see `newToolUseId`): this pair is PERSISTED, so a
+      // rejected id would fail every later turn in the thread.
       const toolUseId = newToolUseId();
-      const useBlock = { type: 'tool_use' as const, id: toolUseId, name: FOLLOW_UP_TOOL_NAME, input };
-      if (last && last.role === 'assistant' && Array.isArray(last.content)) {
-        last.content = [...last.content, useBlock];
-      } else {
-        this.messages.push({ role: 'assistant', content: [useBlock] });
-      }
-      this.messages.push({
-        role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: toolUseId, content: await entry.handler(input, this) }],
-      });
+      this.messages.push({ role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: FOLLOW_UP_TOOL_NAME, input }] });
+      this.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: result }] });
+      return input;
     } catch (err) {
       // Chips are a convenience; a failed recovery must never fail the turn — but it must not
       // be INVISIBLE either. This call is the one model call in the turn that `_callAPI`'s
@@ -2376,7 +2513,10 @@ export class Agent implements IAgent {
       process.stderr.write(
         `[lynox:follow-up] recovery failed: ${processErrorText(err)}\n`,
       );
-      this._bookAbortedHelper('agent.follow_up', inFlight, timeout.signal);
+      // The caller's signal stands where the run's stop stood: the run is over, so
+      // `this.abortController` no longer says whether this call was stopped.
+      this._bookAbortedHelper('agent.follow_up', inFlight, signal ? AbortSignal.any([timeout.signal, signal]) : timeout.signal);
+      return null;
     } finally {
       clearTimeout(timer);
     }
@@ -2385,7 +2525,7 @@ export class Agent implements IAgent {
   /**
    * Post-turn fact extraction — the mechanism the durable-knowledge flip removed.
    *
-   * Shaped after `_recoverFollowUps`, for the reason that method exists: an
+   * Shaped after the follow-up chip call (`followUpsAfterRun`), for the reason it exists: an
    * end-of-turn duty carried by the prompt alone is measured at ~2-4% compliance,
    * on every model tried, and more prompt pressure does not move it. A cheap
    * forced call does.
@@ -2967,7 +3107,8 @@ export class Agent implements IAgent {
   }
 
   /**
-   * Dollars this run spent on IN-RUN HELPER calls — today the follow-up-chip recovery.
+   * Dollars this run spent on HELPER calls — the follow-up chip call, which runs after the
+   * run (`followUpsAfterRun`); the Session adds that one to the run's stored cost itself.
    *
    * These are billed to the tenant (`debitInRunHelperCost`) but produce no tokens in
    * `Session.usage`, which is where the run's `costUsd` is derived from. So without this the
@@ -3047,7 +3188,8 @@ export class Agent implements IAgent {
     if (opts?.runCostCeilingUSD !== undefined && this.costGuard === null) {
       throw new Error('This run has a spending bound, but the agent has no cost guard to hold it to.');
     }
-    // Per RUN, not per session: `Session` reads it once after this returns.
+    // Per RUN, not per session: `Session` reads it once after this returns, and once more after
+    // the chip call (`Session.followUpsAfterRun`).
     this._helperCostUsd = 0;
     this._stoppedCallSessionUsd = 0;
     this._askedNobodyInRun = undefined;
@@ -3101,6 +3243,8 @@ export class Agent implements IAgent {
     this._repeatGuard.reset();
     this._sawUntrustedData = false;
     this._sawFollowUpCall = false;
+    this._followUpText = '';
+    this._askedForMissingReply = false;
     this._lastStop = null;
     this._lastProviderFailure = null;
     // The USER turn can itself carry untrusted content. An uploaded document's extracted
@@ -3295,15 +3439,10 @@ export class Agent implements IAgent {
           ? contentForHistory
           : [{ type: 'text', text: THINKING_ONLY_PLACEHOLDER }],
       });
-      // Chip recovery runs BEFORE the checkpoint, not at the `end_turn` branch
-      // below: `appendMessages` is INSERT-only, so a splice onto an
-      // already-persisted assistant message would never reach disk while the
-      // pushed tool_result still would — chips gone on reload, orphan
-      // tool_result on disk. Here both blocks are still in the unpersisted tail.
-      // Captured before the chip recovery, which may splice a tool_use onto this
-      // assistant message and push a tool_result after it. The occupancy delta
-      // below wants the index of THE ASSISTANT REPLY; read after a splice it
-      // points at the tool_result and the reply drops out of the estimate.
+      // The index of THE ASSISTANT REPLY, for the occupancy delta below. The chips no longer
+      // splice anything here: they are appended as their own pair after the run
+      // (`followUpsAfterRun`), because `appendMessages` is INSERT-only and a splice onto an
+      // already-persisted assistant message would never reach disk.
       const msgCountBeforeRecovery = this.messages.length;
       if (response.stop_reason === 'end_turn') {
         // Read the CONTENT, not just the stop reason: the stop reason is the
@@ -3314,7 +3453,9 @@ export class Agent implements IAgent {
         if (response.content.some(
           (b) => b.type === 'tool_use' && b.name === FOLLOW_UP_TOOL_NAME,
         )) this._sawFollowUpCall = true;
-        await this._recoverFollowUps(extractText(response.content));
+        // The chips are fetched AFTER the run (`followUpsAfterRun`), so neither the answer nor
+        // the end of the run waits for them.
+        this._followUpText = extractText(response.content);
       }
       // F-Eager-Persist: checkpoint after each assistant message so the
       // ThreadStore has the latest turn even if the process dies before the
@@ -3545,6 +3686,30 @@ export class Agent implements IAgent {
         lastToolUseText = extractText(response.content);
         const endsTurn = toolUses.length > 0
           && toolUses.every(b => this.tools.find(t => t.definition.name === b.name)?.endsTurn === true);
+        // A turn that ends through a terminal tool can leave the user without an answer in two
+        // ways, and in both the agent asks once for the reply instead of ending:
+        // (a) no response of the turn held any text: the user sees tool steps and chips only
+        //     (seen with models that put the reply in a response of its own and then skip it);
+        // (b) the turn held text, but none after its last tool results: the user sees remarks
+        //     made between tool calls ("the first search found nothing, so I am checking…") and
+        //     chips, but not the answer to those results. Chips are not an answer. Text in the
+        //     terminal response itself counts as the answer: the response is already the last
+        //     message here and its own tool_result is pushed below. Not when the last tool batch
+        //     asked the user something (ask_user, ask_secret): that question is what the user
+        //     sees. Case (a) holds for such a turn all the same.
+        // The tool_result goes back with that request, and the next response ends the turn as
+        // usual. Once per run, so a model that answers with the chips alone again ends there.
+        // Only the conversation's own agent: a step or sub-agent has no user to answer and its
+        // chips are never shown. Not on the last allowed iteration, where the loop could not make
+        // the call and the turn would read as cut off at the cap instead of ending.
+        const continuations = this._continuationPrompts();
+        const askForReply = endsTurn && results.length > 0 && this.conversationRoot
+          && !this._askedForMissingReply && !this.isInternalRun
+          && (this.maxIterations === 0 || i + 1 < this.maxIterations)
+          && (!turnHasReplyText(this.messages, continuations)
+            || (!turnHasReplyTextAfterLastToolResult(this.messages, continuations)
+              && !lastToolBatchNames(this.messages, continuations).some((n) => ASKS_THE_USER.has(n))));
+        if (askForReply) this._askedForMissingReply = true;
         // The model did the job itself → the recovery stays silent (and free).
         if (toolUses.some(b => b.name === FOLLOW_UP_TOOL_NAME)) this._sawFollowUpCall = true;
         // Append a continuation hint so the model reads this tool-result turn as
@@ -3578,9 +3743,11 @@ export class Agent implements IAgent {
             guidanceBlocks.push({ type: 'text', text: `${TOOL_GUIDANCE_MARKER} ${b.name}: ${guidance}` });
           }
         }
-        const carrier = (results.length > 0 && !endsTurn)
-          ? [...results, ...guidanceBlocks, { type: 'text' as const, text: TOOL_RESULT_CONTINUATION_HINT }]
-          : results;
+        const carrier = askForReply
+          ? [...results, { type: 'text' as const, text: MISSING_REPLY_PROMPT }]
+          : (results.length > 0 && !endsTurn)
+            ? [...results, ...guidanceBlocks, { type: 'text' as const, text: TOOL_RESULT_CONTINUATION_HINT }]
+            : results;
         this.messages.push({ role: 'user', content: carrier });
         // Same checkpoint after tool_results — see above.
         await this._checkpoint();
@@ -3604,7 +3771,7 @@ export class Agent implements IAgent {
         // model call is paid for and before the model can call anything after it (send()'s abort
         // branch turns this into RunAbortedError; the spawn reads the report from its closure).
         if (this._stepFailRan && this.abortController?.signal.aborted === true) throw new RunAbortedError();
-        if (endsTurn) {
+        if (endsTurn && !askForReply) {
           // Mirror the end_turn path exactly: return this turn's text and run the
           // same memory-extraction gate (skipped for untrusted/internal/durable).
           const text = extractText(response.content);
@@ -4245,7 +4412,7 @@ export class Agent implements IAgent {
               return new ToolCallImitationError(hit.toolName, partial);
             },
           }
-          : undefined);
+          : undefined, this._followUpInputFilter());
 
         // Per-stream timeout: 10 minutes max for a single API call. Cleared in `finally`, so a
         // finished call leaves no timer behind.
@@ -4693,7 +4860,7 @@ export class Agent implements IAgent {
    *  this cap only ever fires for a genuinely stuck handler. (`bash` caps its
    *  own limit at the same 15 minutes, in the sidecar and, since it stopped
    *  blocking the event loop, locally too.) */
-  private static readonly TOOL_TIMEOUT_MS = 900_000;
+  private static readonly TOOL_TIMEOUT_MS = TOOL_CALL_TIMEOUT_MS;
   /** Tools EXEMPT from the per-tool timeout: `ask_user`/`ask_secret`/`plan_task`/`mail_connect`
    *  block on user input by design (24h prompt expiry), and `spawn_agent`/`run_workflow`
    *  run nested work bounded by their own budget/depth/step guards — a
@@ -5109,6 +5276,7 @@ export class Agent implements IAgent {
     // sibling's dispatch as content already taken in (the secret gate asks about the past).
     // Cleared in `finally`, so no reader after the batch can find this batch's answer.
     this._taintBeforeBatch = this._sawUntrustedData || this._conversationSawUntrusted;
+    this._ownReadBeforeBatch = this._sawUntrustedData || this.sawExternalContentTool;
     let settled: PromiseSettledResult<BetaToolResultBlockParam>[];
     try {
       settled = await Promise.allSettled(
@@ -5116,6 +5284,7 @@ export class Agent implements IAgent {
       );
     } finally {
       this._taintBeforeBatch = undefined;
+      this._ownReadBeforeBatch = undefined;
     }
     this._batch = undefined;
     this._batchTwins = undefined;
@@ -5393,6 +5562,17 @@ export class Agent implements IAgent {
     return null;
   }
 
+  /** Whether the owner makes this call and its tool reads it as a read for the owner
+   *  (`ToolEntry.sendIsOwnerRead`). A declaration that throws reads as `false`. */
+  private _sendIsOwnerRead(tc: BetaToolUseBlock, tool: ToolEntry): boolean {
+    if (!isOwnerPrincipal(this.principal) || tool.sendIsOwnerRead === undefined) return false;
+    try {
+      return tool.sendIsOwnerRead(tc.input as never) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** True when this call declares a read outside the instance and no write outside it. False when
    *  either declaration throws on the input. */
   private static _readsOutsideOnly(tool: ToolEntry, input: unknown): boolean {
@@ -5487,14 +5667,16 @@ export class Agent implements IAgent {
    * Whether a person named exactly this file or calendar as a fixed target of the reviewed
    * contract this run holds. Read from the run's own contract, not from {@link governingContract}:
    * a target names one file and holds after outside content, where the request grant is withheld.
-   * Only in the reviewed workflow's own run (the grant ID is set only by the run that verified the
-   * stamp, never by a bulk run), and only while its switch is on now, read per call. A host or a
-   * mail address is never a contract target.
+   * Only in the reviewed workflow's own run: the contract carries the brand the engine puts on a
+   * workflow grant whose stamp it checked (`contract-proof.ts`), for the grant the contract names —
+   * never what its `origin` field says, and never a bulk run's brand. Only while its switch is on
+   * now, read per call. A host or a mail address is never a contract target.
    */
   contractNamesTarget(target: SendTarget): boolean {
     const contract = this.capabilityContract;
-    if (contract?.origin !== 'reviewed' || contract.targets === undefined) return false;
-    if (grantIdOf(contract) === undefined) return false;
+    const brand = brandOf(contract);
+    if (contract === undefined || brand?.kind !== 'workflow' || contract.targets === undefined) return false;
+    if (grantIdOf(contract) !== brand.grantId) return false;
     if (!workflowTargetsEnabled()) return false;
     const { documents, calendars } = contract.targets as { documents?: unknown; calendars?: unknown };
     if (target.kind === 'document') return Array.isArray(documents) && documents.includes(target.value);
@@ -5502,17 +5684,33 @@ export class Agent implements IAgent {
     return false;
   }
 
+  /**
+   * The sheet ID the reviewed contract this run holds binds in the spreadsheet `target`, under the
+   * same conditions as {@link contractNamesTarget}; `undefined` when the contract does not name the
+   * file or binds no sheet in it (a grant from before sheets were bound): then no write is lifted.
+   */
+  contractSheetOf(target: SendTarget): number | undefined {
+    const targets = this.capabilityContract?.targets;
+    if (targets === undefined || target.kind !== 'document' || !this.contractNamesTarget(target)) return undefined;
+    return boundSheetId(targets, target.value);
+  }
+
   /** Whether the owner named this target, from the conversation's sources and, for a host, the
    *  reviewed contract that governs this call (a reviewed workflow's own run). */
-  private _ownerKnownVerdict(target: SendTarget, asRead = false, plainRead = false): OwnerKnownVerdict {
+  private _ownerKnownVerdict(target: SendTarget, asRead = false, plainRead = false, yesRead = false, watch = false): OwnerKnownVerdict {
     // A read only: the host of a connected API the owner chose (`ApiStore.readKnownHosts`). A send
     // never asks this, so a profile cannot make a send's target known.
     if (asRead && target.kind === 'host' && this._readKnownHosts().has(target.value)) return 'known';
+    // A read only, never a watch (it reads outside this chat): the host of saved connections the
+    // owner allowed for this chat with the read question's button (`ConnectionHostYes`), while it
+    // still holds. Read apart from `readKnownHosts`, and only for the owner.
+    if (asRead && !watch && target.kind === 'host' && this._connectionHostAllowed(target.value)) return 'known';
     // A read only: a host the policy itself names, its baseline and the operator's floor. A send to
     // one the owner did not name keeps asking.
     if (asRead && target.kind === 'host' && this._policyNamesHost(target.value)) return 'known';
     // A plain read only (no headers, no body: `ToolEntry.readAddress`): a host the owner was shown
-    // when stamping this run's schedule. The text that named it may have come from outside content,
+    // when stamping this run's schedule, or the steps of the saved workflow this agent is a step of
+    // (`RunTaint.confirmedReadHosts`). The text that named it may have come from outside content,
     // so a read that could carry data in its headers or body keeps asking, as a send to it does. A
     // shell command does not reach it (the shell reads the owner's typed hosts only).
     if (asRead && plainRead && target.kind === 'host' && this.confirmedReadHosts?.has(target.value) === true) return 'known';
@@ -5523,13 +5721,101 @@ export class Agent implements IAgent {
     // content (`contractNamesTarget`).
     if (this.contractNamesTarget(target)) return 'known';
     if (target.kind === 'host') {
-      // Only a reviewed contract: a person was shown the hosts and accepted them. Only while it
+      // Only a contract a person accepted: one the engine branded after checking its stamp or the
+      // run's approval (`contract-proof.ts`), not one whose field says reviewed. Only while it
       // governs this call (not withheld after outside content), and only a host written out in
       // full, compared as a token: a pattern with a wildcard names no host.
       const contract = this.governingContract().contract;
-      if (contract?.origin === 'reviewed' && contract.hostPatterns.some((p) => normalizeHostName(p) === target.value)) return 'known';
+      if (contract !== undefined && isHumanAccepted(contract) && contract.hostPatterns.some((p) => normalizeHostName(p) === target.value)) return 'known';
+    }
+    // A read under `guarded`: a host the owner typed in the chat does not count (`typedHostNamesRead`).
+    // The instruction of the owner's trigger whose run this is still names its hosts.
+    if (asRead && target.kind === 'host' && !this._typedHostNamesRead()) {
+      if (this.ownerKnown?.namedInInstruction?.(target) === true) return 'known';
+      // The owner's yes for further reads of exactly this host in this chat: a plain read in this
+      // chat only, never a watch (`yesRead`).
+      if (yesRead && this._readHostAllowed(target.value)) return 'known';
+      // Sources that could not be read stay so: the question then says lynox could not check.
+      return this.ownerKnown?.known(target) === 'unreadable' ? 'unreadable' : 'foreign';
     }
     return this.ownerKnown?.known(target) ?? 'foreign';
+  }
+
+  /** Whether a page read under `guarded` names a host the owner typed (`typedHostNamesRead`): the
+   *  texts then do not say the owner did not name it. */
+  private _guardedNamed(noun: TargetNoun, saving: boolean, unnamed: ReadonlyArray<{ target: SendTarget }>): boolean {
+    if (noun !== 'page' || saving || this._typedHostNamesRead()) return false;
+    return unnamed.some((v) => v.target.kind === 'host' && this.ownerKnown?.known(v.target) === 'known');
+  }
+
+  /** The chat the read question's host button binds to (`ReadHostYes`): the owner's own chat
+   *  only, never an autonomous run or a sub-agent (`_acceptanceThreadId`). Undefined: no button. */
+  private _readHostYesThread(): string | undefined {
+    if (this.readHostYes === undefined || !isOwnerPrincipal(this.principal)) return undefined;
+    return this._acceptanceThreadId();
+  }
+
+  /**
+   * Whether the owner's yes for further reads of a host in this chat (`ReadHostYes`) may cover a read
+   * of `address`: one without a query, whatever its path, or one the owner wrote out in full in this
+   * chat or in the instruction of their trigger. For the path, the data check (`addressCarriesData`)
+   * decides before the verdict; its named limit is in url-data.ts. The query is left out because for
+   * `http_request` the origin check does not read it at all (`readQueryCheckedByHandler`). An address
+   * a search listed never reaches here. One that does not parse is not covered.
+   */
+  private _yesCoversAddress(address: string | null): boolean {
+    if (address === null) return false;
+    let parsed: URL;
+    try {
+      parsed = new URL(address);
+    } catch {
+      return false;
+    }
+    if (parsed.search === '') return true;
+    return this.ownerKnown?.typedAddress?.(address) === true;
+  }
+
+  /**
+   * The chat the read question's connection button binds to (`ConnectionHostYes`): as
+   * {@link _readHostYesThread}, the owner's own chat only. Undefined: no button, and no yes counts.
+   */
+  private _connectionHostYesThread(): string | undefined {
+    if (this.connectionHostYes === undefined || !isOwnerPrincipal(this.principal)) return undefined;
+    return this._acceptanceThreadId();
+  }
+
+  /** The saved connections on `host` the owner may allow for this chat (`ApiStore.connectionsForChatYes`); none when no store can answer. */
+  private _connectionsForChatYes(host: string): Array<{ id: string; name: string }> | null {
+    try {
+      return this.toolContext?.apiStore?.connectionsForChatYes(host) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether the owner allowed further reads of `host`, the read host of saved connections, in this chat, and that yes still holds (`ApiStore.chatYesHolds`). */
+  private _connectionHostAllowed(host: string): boolean {
+    const thread = this._connectionHostYesThread();
+    if (thread === undefined) return false;
+    try {
+      const ids = this.connectionHostYes?.profileIds(thread, host);
+      return ids !== undefined && ids.size > 0 && this.toolContext?.apiStore?.chatYesHolds(host, ids) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether the owner allowed further reads of exactly `host` in this chat (`ReadHostYes`). */
+  private _readHostAllowed(host: string): boolean {
+    const thread = this._readHostYesThread();
+    return thread !== undefined && this.readHostYes?.has(thread, host) === true;
+  }
+
+  /** {@link typedHostNamesRead} for this agent's policy. A context that does not carry the
+   *  instance's policy (`isPolicyUnread`) does not let a typed host name a read (fail-closed). */
+  private _typedHostNamesRead(): boolean {
+    const tc = this.toolContext;
+    return tc !== undefined && !isPolicyUnread(tc) && typedHostNamesRead(tc);
   }
 
   /** {@link policyNamesHost} for this agent's policy. A context that does not carry the
@@ -5539,22 +5825,47 @@ export class Agent implements IAgent {
     return tc !== undefined && !isPolicyUnread(tc) && policyNamesHost(host, tc);
   }
 
-  /** {@link ApiStore.readKnownHosts}, or none when no store can answer: the read is then asked about. */
+  /** Whether every refused host of a read belongs to a connection the owner saved that does not count
+   *  after foreign content (`ApiStore.savedButNotKnown`): the refusal then says so. It names the
+   *  settings button only in the owner's run and only when the owner can allow every such host there
+   *  (`ApiStore.ownerMayAllowReads`); a mandate cannot, and a connection a person with access set up
+   *  has no button. In the owner's run, a refused connection whose acceptance lynox can check but
+   *  that does not count here gets the same button, with its own reason (`'releasable'`). */
+  private _savedButNotKnown(asRead: boolean, hosts: readonly string[]): SavedConnection {
+    if (!asRead || hosts.length === 0) return false;
+    try {
+      const store = this.toolContext?.apiStore;
+      if (!store) return false;
+      if (hosts.every((h) => store.savedButNotKnown(h, this._acceptanceThreadId()))) {
+        return isOwnerPrincipal(this.principal) && hosts.every((h) => store.ownerMayAllowReads(h)) ? 'allowable' : 'saved';
+      }
+      // The owner's run only: every refused host is a connection the owner can allow in the settings
+      // whose acceptance does not count here (bound to another chat, or none), with no connection on
+      // it from a mandate (`connectionsForChatYes`). Otherwise the text stays as it was.
+      return isOwnerPrincipal(this.principal) && hosts.every((h) => store.ownerMayAllowReads(h) && store.connectionsForChatYes(h) !== null) ? 'releasable' : false;
+    } catch {
+      return false;
+    }
+  }
+
+  /** {@link ApiStore.readKnownHosts} for this conversation, or none when no store can answer: the
+   *  read is then asked about. */
   private _readKnownHosts(): ReadonlySet<string> {
     try {
-      return this.toolContext?.apiStore?.readKnownHosts() ?? new Set();
+      return this.toolContext?.apiStore?.readKnownHosts(this._acceptanceThreadId()) ?? new Set();
     } catch {
       return new Set();
     }
   }
 
-  /** {@link ApiStore.profileHosts}, or none when no store can answer. */
-  private _profileHosts(): ReadonlySet<string> {
-    try {
-      return this.toolContext?.apiStore?.profileHosts() ?? new Set();
-    } catch {
-      return new Set();
-    }
+  /** The conversation an acceptance bound to a chat counts in (`after_foreign_thread`): this one's,
+   *  but never in an autonomous run. A scheduled run that continues after an answered question runs
+   *  in the earlier run's thread, which the owner can open as a chat; an acceptance given there
+   *  counts in that chat, not in the run nobody watches. A sub-agent started from the chat has no
+   *  thread of its own (only `originThreadId`), so it does not count that acceptance either: it asks
+   *  the person through the chat it came from, whose question it inherits. */
+  private _acceptanceThreadId(): string | undefined {
+    return this.autonomy === 'autonomous' ? undefined : this.currentThreadId;
   }
 
   /** Where a target the owner did not name comes from in this run, as far as the run knows. */
@@ -5563,9 +5874,9 @@ export class Agent implements IAgent {
     return deriveTurnUntrusted(this) ? { kind: 'readContent' } : { kind: 'unknown' };
   }
 
-  /** The language of this agent's own questions. */
+  /** The language of this agent's own questions: the run's page language first (`runLanguage`). */
   private _noticeLanguage(): NoticeLanguage {
-    return this.noticeLanguage ?? noticeLanguage(undefined);
+    return questionLanguage(this);
   }
 
   /** Whether the call's write target still needs its own pass: the tool declares one, the
@@ -5619,14 +5930,28 @@ export class Agent implements IAgent {
     let asRead = false;
     // A read without headers or body (`ToolEntry.readAddress` names its address).
     let plainRead = false;
+    // The address of a plain read, when it has one (`ToolEntry.readAddress`): what a yes for this chat
+    // may cover (`_yesCoversAddress`).
+    let readAddress: string | null = null;
     let carried = false;
+    // A read whose path or query carries data (`addressCarriesData`): asked about whatever its host,
+    // as one that carries another address is. `readShown`: its address as every read question shows it.
+    let data: AddressData | null = null;
+    let readShown: string | null = null;
+    // The data sits in the read's headers, not its address (`ToolEntry.readHeaders`). `readShownHeaders`:
+    // the read's headers as the data and carried-address questions show them; `oneHeader`: it has one.
+    let dataInHeaders = false;
+    let readShownHeaders: ShownHeaders | null = null;
+    let oneHeader = false;
     // Checked as a save: the address is where a profile the call saves later posts a client's
     // credentials (`ToolEntry.credentialAddress`). Not a read: neither a search's result nor a
     // connected API's host makes it known. Its question and refusals say "save".
     let saveAddress: string | null = null;
     let saving = false;
     try {
-      targets = pass === 'send' && tool.sendTargets !== undefined ? tool.sendTargets(tc.input) : null;
+      // The owner's call that is a read though it declares send targets (`ToolEntry.sendIsOwnerRead`)
+      // is checked as a read below. Anyone else's keeps its send targets.
+      targets = pass === 'send' && tool.sendTargets !== undefined && !this._sendIsOwnerRead(tc, tool) ? tool.sendTargets(tc.input) : null;
       if (targets === null && writeWhenLatched !== undefined) {
         // Set before the declaration runs: one that throws names a write whose document cannot be read.
         writing = true;
@@ -5651,10 +5976,30 @@ export class Agent implements IAgent {
           asRead = true;
           const address = tool.readAddress?.(tc.input) ?? null;
           plainRead = address !== null;
+          readAddress = address;
           if (address !== null && this.searchResultAddresses.has(address)) return {};
           // An address that carries another one is asked about whatever its host: a service that
           // fetches it sends the read on to an address nobody here can name for sure.
           carried = tool.readCarriesAddress?.(tc.input) === true;
+          const readUrl = tool.readUrl?.(tc.input) ?? null;
+          if (readUrl !== null) {
+            // Known credential shapes masked; any other long value is cut to its start and length there.
+            readShown = shownAddress(readUrl, (text) => maskSecretPatterns(text), this._noticeLanguage());
+            if (!carried) data = addressCarriesData(readUrl, { query: tool.readQueryCheckedByHandler !== true });
+          }
+          // The headers as the model wrote them: a `secret:` reference is resolved only after this
+          // check, and a connected API's credential is attached by the handler, never read here.
+          // Shown by the data and carried-address questions whenever the read has headers: a yes to one
+          // of them covers the headers too.
+          const headers = tool.readHeaders?.(tc.input) ?? null;
+          if (headers !== null && headerEntries(headers).length > 0) {
+            readShownHeaders = shownHeaders(headers, (text) => maskSecretPatterns(text), this._noticeLanguage());
+            oneHeader = headerEntries(headers).length === 1;
+            if (!carried && data === null) {
+              data = headersCarryData(headers);
+              dataInHeaders = data !== null;
+            }
+          }
         }
         targets = whenLatched(tc.input);
       }
@@ -5676,7 +6021,14 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
     }
     if (targets.length === 0) return { origin: { known: [], allKnown: false } };
-    const verdicts = targets.map((t) => ({ target: t, verdict: carried ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead) }));
+    // A watch reads on its own, outside this chat: the host button's yes never covers one. Nor an
+    // address with a query nobody here wrote (`_yesCoversAddress`): the question offers no button
+    // for it, and a yes given before does not let it pass.
+    const yesRead = plainRead && watchEveryMinutes(tc.name, tc.input) === null && this._yesCoversAddress(readAddress);
+    // An address that carries data is asked about however the host is known, a yes for this chat
+    // included.
+    const watching = watchEveryMinutes(tc.name, tc.input) !== null;
+    const verdicts = targets.map((t) => ({ target: t, verdict: carried || data !== null ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead, yesRead, watching) }));
     const foreign = verdicts.filter((v) => v.verdict !== 'known');
     const known = verdicts.filter((v) => v.verdict === 'known').map((v) => v.target.value);
     // A document or a spreadsheet this conversation read, written to after foreign content
@@ -5711,10 +6063,20 @@ export class Agent implements IAgent {
     // never the origin it would have had.
     const origin: SendOrigin = lookupFailed ? { kind: 'unknown' } : this.originOfTargets();
     const passed: CallTargetOrigin = { known, allKnown: false, unnamed: { targets: shownTargets, origin } };
+    // A read refused for the data its address carries says so in the run's notice, not that the owner
+    // did not name its host: they may have.
+    const why: { reason?: 'data' | 'headerData' } = !carried && data !== null && !saving ? { reason: dataInHeaders ? 'headerData' : 'data' } : {};
+    // A read the stamp's host list would let through (`_ownerKnownVerdict`): the run's notice may
+    // name the stamp as the way (`seedFromAuthor`), and only for such a read.
+    const stampForm: { plainHostRead?: true } = asRead && plainRead && !saving && !carried && data === null && foreign.every((v) => v.target.kind === 'host') ? { plainHostRead: true } : {};
+    // A send refused while the grant is withheld only for the workflow's unrecorded origin: its notice
+    // may say that is why (`seedFromAuthor`). Not one whose source could not be read: that notice says so.
+    const governingNow = !asRead && !saving && !lookupFailed ? this.governingContract() : undefined;
+    const grantForm: { grantWithheldUnrecorded?: true } = governingNow?.withheld === 'untrusted' && governingNow.unrecordedOrigin === true ? { grantWithheldUnrecorded: true } : {};
     // The guard refuses this call without asking anyone, with its own text; the run's owner still
     // learns that a target came from elsewhere.
     if (guardRefuses) {
-      try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
+      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why, ...stampForm, ...grantForm }); } catch { /* the refusal stands */ }
       return {};
     }
     if (filingCall) return { origin: passed };
@@ -5725,46 +6087,107 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
     };
     const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => {
-      try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
+      try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why, ...stampForm, ...grantForm }); } catch { /* the refusal stands */ }
       if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun));
+      return refuse(carried ? originCarriedUnattended(shown) : data !== null ? (dataInHeaders ? originHeaderDataUnattended(shown) : originDataUnattended(shown)) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets), this._guardedNamed(noun, saving, foreign)));
     };
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.
     if (this.principal.kind !== 'owner') {
+      // A page is refused that person without a question to anyone, so a run of theirs nobody watches
+      // is told it in its result: a workflow's step, which has no one to ask, and a task of its own,
+      // which has a reader that this check cannot tell from a person watching their chat. That one is
+      // marked (`reader`), and only a run known to be watched by no one counts it.
+      // A refused send is recorded wherever it happens: it is final here, nobody is asked, and a
+      // run's end names it, to readers who would otherwise read a finished run and wait for a send
+      // that never left. In a chat nothing reads what is recorded.
+      if (noun === 'page') {
+        try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true, ...(this.promptUser ? { reader: true as const } : {}), ...why }); } catch { /* the refusal stands */ }
+      } else {
+        try { this.onOriginRefused?.({ targets: shown, noun, origin, ...why }); } catch { /* the refusal stands */ }
+      }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun));
+      return refuse(carried ? originCarriedMandate(shown) : data !== null ? (dataInHeaders ? originHeaderDataMandate(shown) : originDataMandate(shown)) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun, this._guardedNamed(noun, saving, foreign)));
     }
     if (!this.promptUser) return refuseUnattended();
     const lang = this._noticeLanguage();
     // Blocked: a reader who does not watch this run refuses it before anything is stored or parked
     // (`PromptStore.insertQuestion`), and the call is refused here.
-    // A host a stored profile names but that does not count for reads: the question says how it would.
-    const profileHosts = asRead ? this._profileHosts() : new Set<string>();
-    const connected = shownTargets.filter((h) => profileHosts.has(h));
+    // A page read under `guarded` (`typedHostNamesRead`): writing the host in the chat lets no read
+    // pass, so neither the question nor the refusal offers it, and a host the owner typed is said to
+    // be named. The question offers a yes for further reads of exactly these hosts in this chat
+    // (`ReadHostYes`): only for a plain read of hosts, never a watch, an address that carries another
+    // or a read whose sources could not be read, and only in the owner's own chat. A read whose
+    // address carries data has its own question, with one button.
+    const guardedRead = noun === 'page' && !saving && !carried && data === null && !this._typedHostNamesRead();
+    const named = guardedRead && this._guardedNamed(noun, saving, foreign);
+    // Every host the question names the read host of saved connections the owner may allow for this
+    // chat (`ConnectionHostYes`): the same button then allows further reads of those connections in
+    // this chat, a query or headers included, and replaces the one for pages (`ReadHostYes`). Never
+    // for a watch, nor for a host one of whose connections a mandate brought.
+    const connectionHosts = guardedRead && !lookupFailed && !watching && foreign.length > 0
+      ? foreign.map((v) => (v.target.kind === 'host' ? { host: v.target.value, connections: this._connectionsForChatYes(v.target.value) } : null))
+      : [];
+    const connectionYesThread = connectionHosts.length > 0 && connectionHosts.every((c) => c !== null && c.connections !== null)
+      ? this._connectionHostYesThread() : undefined;
+    const connectionsAsked = connectionYesThread === undefined ? [] : connectionHosts.flatMap((c) => (c === null || c.connections === null ? [] : [{ host: c.host, connections: c.connections }]));
+    const hostYesThread = connectionYesThread === undefined && guardedRead && yesRead && !lookupFailed
+      && foreign.every((v) => v.target.kind === 'host') ? this._readHostYesThread() : undefined;
+    const kind = hostYesThread !== undefined || connectionYesThread !== undefined ? 'guard-read' as const : 'guard' as const;
+    // A watch under `guarded` on a host the owner allowed for this chat with the connection button:
+    // the question says that yes does not cover a watch.
+    const watchNotCovered = guardedRead && watching && foreign.some((v) => v.target.kind === 'host' && this._connectionHostAllowed(v.target.value));
+    // A plain read whose every host the owner allowed for this chat, asked about only because its
+    // query is not one they wrote (`_yesCoversAddress`), not a watch (which the yes never covers):
+    // the question and the refusal say why that yes does not hold.
+    const yesNotForQuery = guardedRead && kind === 'guard' && plainRead && !lookupFailed
+      && watchEveryMinutes(tc.name, tc.input) === null && !this._yesCoversAddress(readAddress)
+      && foreign.length > 0 && foreign.every((v) => v.target.kind === 'host' && this._readHostAllowed(v.target.value));
+    const sentHeaders = readShownHeaders === null ? undefined : { shown: readShownHeaders, one: oneHeader };
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
-      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input)) : originAsk(tc.name, tc.input, noun, shown, origin, lang, connected, lookupFailed);
-    const answer = await this.promptUser(question, consentOptions('guard'), consentMeta('guard', { blocked: true }));
+      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input), readShown, sentHeaders)
+        : data !== null ? originDataAsk(shown, data, readShown, lang, watchEveryMinutes(tc.name, tc.input), sentHeaders, dataInHeaders)
+          : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read', yesNotForQuery, ...(connectionYesThread !== undefined ? { connectionNames: connectionsAsked.flatMap((c) => c.connections.map((x) => x.name)) } : {}), ...(watchNotCovered ? { watchNotCovered } : {}) } : undefined, readShown);
+    const answer = await this.promptUser(question, consentOptions(kind), consentMeta(kind, { blocked: true }));
     if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
-    // Only the guard's own key allows; every other answer refuses (`decideConsent`).
-    const outcome = decideConsent('guard', answer);
-    if (outcome !== 'allow') {
+    // Only the guard's own keys allow; every other answer refuses (`decideConsent`).
+    const outcome = decideConsent(kind, answer);
+    if (outcome !== 'allow' && outcome !== 'allow-host') {
       // The refusal's own sentences first, the sentence on an answer that was none of the keys
       // after them, and the marked block of targets named by position last.
+      const guarded = guardedRead ? { named, hostButton: kind === 'guard-read', yesNotForQuery } : undefined;
       const denied = saving ? originTokenUrlRefused('denied', shown, origin, carried, lookupFailed, false)
-        : carried ? originCarriedDenied(shown, false) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false)}` : originDenied(shown, origin, noun, false);
-      const held = heldTargets(shown, saving ? 'tokenUrl' : carried ? 'page' : noun);
+        : carried ? originCarriedDenied(shown, false) : data !== null ? (dataInHeaders ? originHeaderDataDenied(shown, false) : originDataDenied(shown, false)) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false, guarded)}` : originDenied(shown, origin, noun, false, guarded);
+      const held = heldTargets(shown, saving ? 'tokenUrl' : carried || data !== null ? 'page' : noun);
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(consentRefusal(outcome, denied)) + held, is_error: true } };
+    }
+    // The hosts the question named, in the chat it was asked in: nothing from the call's input
+    // beyond the targets read off it, and only on the button's own key.
+    if (outcome === 'allow-host' && connectionYesThread !== undefined) {
+      // Read again when the answer comes in, since a question can wait: a host that no longer
+      // qualifies gets no yes, and the yes keeps only the connections the question named that are
+      // still there. One saved while it waited was not named, so it does not carry the yes.
+      const now = connectionsAsked.map((c) => {
+        const current = this._connectionsForChatYes(c.host);
+        const named = new Set(c.connections.map((x) => x.id));
+        return { host: c.host, ids: current === null ? null : current.filter((x) => named.has(x.id)).map((x) => x.id) };
+      });
+      if (now.every((c) => c.ids !== null && c.ids.length > 0)) {
+        for (const c of now) this.connectionHostYes?.add(connectionYesThread, c.host, c.ids ?? []);
+      }
+    } else if (outcome === 'allow-host' && hostYesThread !== undefined) {
+      for (const v of foreign) if (v.target.kind === 'host') this.readHostYes?.add(hostYesThread, v.target.value);
     }
     return { origin: passed };
   }
 
   /** Whether a lifted fixed target is still private, read from its tool now; anything but `true` is no. */
-  private async _liftedTargetPrivateNow(tool: ToolEntry, target: SendTarget): Promise<boolean> {
+  private async _liftedTargetPrivateNow(tool: ToolEntry, target: SendTarget, input: unknown): Promise<boolean> {
     if (tool.targetPrivateNow === undefined) return false;
     // The run's stop reaches the check: a stopped run reads nothing more, and nothing is lifted.
     const stop = this.abortController?.signal;
-    try { return await tool.targetPrivateNow(target, stop) === true && stop?.aborted !== true; } catch { return false; }
+    const call = { input, sheetId: this.contractSheetOf(target) };
+    try { return await tool.targetPrivateNow(target, stop, call) === true && stop?.aborted !== true; } catch { return false; }
   }
 
   /**
@@ -5802,6 +6225,19 @@ export class Agent implements IAgent {
     return { origin: passed };
   }
 
+  /** Why a contained chat may not make this call, read from the record now; null when it may. */
+  private _containedRefusalOf(tc: BetaToolUseBlock, entry: ToolEntry | undefined): ContainedRefusal | null {
+    return chatIsContained(this) && !this._isStepFailTool(entry) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null;
+  }
+
+  /** The answer to a call a contained chat may not make, streamed with its reason so the chat's view can offer the way out under it. */
+  private async _refuseContained(tc: BetaToolUseBlock, refusal: ContainedRefusal): Promise<BetaToolResultBlockParam> {
+    if (this.onStream) {
+      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: refusal.text, agent: this.name, toolUseId: tc.id, isError: true, contained: refusal.reason });
+    }
+    return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(refusal.text), is_error: true };
+  }
+
   private async _executeOneInner(tc: BetaToolUseBlock): Promise<BetaToolResultBlockParam> {
     // Defense-in-depth: even if a prompt-injected tool_use block names an
     // excluded tool, refuse here. The LLM-facing tool list already strips
@@ -5833,19 +6269,10 @@ export class Agent implements IAgent {
     // changes once, on the first call after the chat becomes contained.
     // The step's own fail_step (by identity) is exempt: it ends its own step and reaches nothing,
     // and refusing it would let a contained step that cannot do its task end `completed`.
-    const containedRefusal = chatIsContained(this) && !this._isStepFailTool(lockEntry) ? containedCallRefusal(tc.name, tc.input) : null;
-    if (containedRefusal !== null) {
-      // Streamed with its reason, so the chat's view can offer the way out under it.
-      if (this.onStream) {
-        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: containedRefusal.text, agent: this.name, toolUseId: tc.id, isError: true, contained: containedRefusal.reason });
-      }
-      return {
-        type: 'tool_result',
-        tool_use_id: tc.id,
-        content: annotateNonRetryable(containedRefusal.text),
-        is_error: true,
-      };
-    }
+    // Asked once more right before the handler (below), since the chat can become contained
+    // while this call waits for an answer.
+    const containedRefusal = this._containedRefusalOf(tc, lockEntry);
+    if (containedRefusal !== null) return this._refuseContained(tc, containedRefusal);
 
     // DK.1 (H4): record the dispatched tool name so a `remember` write later this turn can
     // derive `sourceUntrusted` from the capability denylist (over-marking is the SAFE
@@ -5873,6 +6300,23 @@ export class Agent implements IAgent {
       };
     }
 
+    // The tool's own check of the call as written (`ToolEntry.admitCall`), before any gate asks
+    // anything and before a `secret:` reference is resolved: a refused call reaches no consent
+    // dialog, no vault and no handler.
+    let notAdmitted: string | null;
+    try {
+      notAdmitted = tool.admitCall?.(tc.input) ?? null;
+    } catch {
+      notAdmitted = 'Not run: this call could not be checked.';
+    }
+    if (notAdmitted !== null) {
+      // Streamed like every gate's refusal, so the run records the refused call with its answer.
+      if (this.onStream) {
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: notAdmitted, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+      }
+      return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(notAdmitted), is_error: true };
+    }
+
     // Changeset mode: the file is saved for the review right before the write (below, after
     // every gate); the permission prompt for write_file/edit_file is skipped where the user
     // reviews the run afterwards. Only active when workspace is active (session.ts guards this).
@@ -5888,7 +6332,10 @@ export class Agent implements IAgent {
     // The file a read tool reads, resolved ONCE for this call in the same way: the guard below
     // judges it, and the handler reads exactly it.
     const readTarget = readTargetFor(tool, tc.input);
-    if (mutatesFile && !reviewedLater && this.promptUser) {
+    // The preview goes to stderr, the container log: on an instance that holds an exact connection
+    // the file's text and the path can quote what a run read from a store, and no erasure reaches
+    // a log line. There no preview is written; the prompt itself still asks.
+    if (mutatesFile && !reviewedLater && this.promptUser && !isErrorTextReducedForProcess()) {
       // Show diff preview before permission prompt (non-changeset mode)
       try {
         const input = tc.input as { path?: string; content?: string; old_string?: string; new_string?: string };
@@ -5947,7 +6394,7 @@ export class Agent implements IAgent {
       try { named = tool.contractTargetOf(tc.input); } catch { named = null; }
       if (named !== null && this.contractNamesTarget(named)) {
         const rest = isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, readTarget, tc.name === 'bash' && taintedBeforeThisCall, { destructiveOf: tc.name });
-        if (rest === null && await this._liftedTargetPrivateNow(tool, named)) liftedTarget = named;
+        if (rest === null && await this._liftedTargetPrivateNow(tool, named, tc.input)) liftedTarget = named;
       }
     }
     const signal = reviewedLater || liftedTarget !== undefined
@@ -6044,7 +6491,11 @@ export class Agent implements IAgent {
         }
       } else {
         const governing = this.governingContract();
-        const refusal = `Permission denied (non-interactive): ${tc.name}${effectiveSignal.afterForeign === true ? `\n${BASH_AFTER_FOREIGN_REFUSED}` : headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted', governing.contract)}`;
+        const writeNote = effectiveSignal.afterForeign === true ? '' : headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted' ? (governing.unrecordedOrigin === true ? 'unrecorded' : true) : false, governing.contract);
+        const refusal = `Permission denied (non-interactive): ${tc.name}${effectiveSignal.afterForeign === true ? `\n${BASH_AFTER_FOREIGN_REFUSED}` : writeNote}`;
+        // A write refused here because the grant was withheld only for the unrecorded origin: the
+        // run's report names the way (`RunTaint.unrecordedWithheld`), read from this fact alone.
+        if (writeNote !== '' && governing.withheld === 'untrusted' && governing.unrecordedOrigin === true) this.noteUnrecordedWithheld();
         // Streamed like every other result, so a step's recorder sees the refusal: a
         // headless run's owner learns of a refused write only through it (the step itself
         // still completes). Same shape as the escalated-skip result above.
@@ -6223,6 +6674,13 @@ export class Agent implements IAgent {
       };
     }
 
+    // The chat may have become contained since dispatch: a call of the same turn, a child agent
+    // or a workflow step of this chat can contain it while this call waits for an answer above.
+    // Asked again here, after the last wait: from here to the handler nothing awaits, so the
+    // handler starts under the answer read now.
+    const containedNow = this._containedRefusalOf(tc, lockEntry);
+    if (containedNow !== null) return this._refuseContained(tc, containedNow);
+
     // Saved for the review after every gate above, so a write that is refused or denied leaves
     // nothing in it, and what is saved is the file as it was just before this write, not before
     // a prompt the user may take a while to answer.
@@ -6277,6 +6735,11 @@ export class Agent implements IAgent {
       ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
       // The mask this call's result passes, for a text the handler builds from its input.
       mask: (text: string) => this._maskCallText(text),
+      // Asked after each answer to a question the handler raises (`heldIfContainedSince`), and
+      // by a handler right before it sends. A containment the call caused itself (its own store
+      // request) does not hold it, nor one on a connection the handler names as its own too.
+      containedBeyondOwn: (alsoOwn = []) => chatContainedBeyond(this, [...(callSlot.ownContainment ?? []), ...alsoOwn]),
+      containedNow: () => (!this._isStepFailTool(lockEntry) && chatContainedBeyond(this, callSlot.ownContainment ?? []) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null),
     };
     // A stop of the run reaches the call: a handler that passes `currentCallSignal()` to its
     // I/O ends it now instead of at its own limit. The call is still awaited — a handler that
@@ -6343,16 +6806,30 @@ export class Agent implements IAgent {
         softFailureReason = err.reason;
         thrownSoftFailure = true;
       }
+      // The chat became contained while the handler waited for an answer, and the answer was
+      // turned into a no (`heldIfContainedSince`), or the handler refused for it itself: the call
+      // is answered with the refusal and its reason, so the user sees why nothing was done and
+      // not what the handler made of the no. A handler that asked nothing gets the refusal alone,
+      // as the dispatch gives it.
+      const held = callSlot.heldByContainment;
+      if (held !== undefined) {
+        result = annotateNonRetryable(callSlot.heldWithoutQuestion === true ? held.text : `${CONTAINED_AFTER_ANSWER} ${held.text}`);
+        softFailureReason = held.text;
+        thrownSoftFailure = true;
+      }
       // A tool that answers a call it did not carry out with a plain string says so through
       // `failureOf`: the same soft failure as a thrown one, read from the answer it returned. The
       // answer stays what the model reads. A reader that throws decides nothing: the call has
       // already happened, and the worst it leaves is the ✓ it would have had without the reader.
+      // A tool that asks for it (`failureIsError`) has that answer reach the model as an error too.
+      let failedAsError = false;
       if (softFailureReason === null && tool.failureOf !== undefined) {
         try {
           softFailureReason = tool.failureOf(result);
         } catch {
           softFailureReason = null;
         }
+        failedAsError = softFailureReason !== null && tool.failureIsError === true;
       }
       // A write inside the instance was refused for want of its row: the handler may have turned
       // the throw into a result of its own, which must not read as if the entry were made.
@@ -6477,7 +6954,7 @@ export class Agent implements IAgent {
         const connection = callSlot.connection;
         // The call is in the ledger above; a throw from delivering its event must not reach the
         // `catch` below and record it a second time as an error (`_emitSettledResult`).
-        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(held !== undefined ? { isError: true, contained: held.reason } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
       }
       // What the model reads of this result, now that nothing more is cut from it and nothing
       // between here and the return can throw it away: a handler that records what it showed
@@ -6487,6 +6964,7 @@ export class Agent implements IAgent {
         type: 'tool_result',
         tool_use_id: tc.id,
         content: sanitizedResult,
+        ...(held !== undefined || failedAsError ? { is_error: true } : {}),
       };
     } catch (err: unknown) {
       // Reached with the trail still open only when the handler never started (it threw while

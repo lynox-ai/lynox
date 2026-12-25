@@ -382,9 +382,11 @@ function withoutParentLines(added, base, head) {
       for (const p of parents) {
         let blob = '';
         try {
-          blob = git(['--no-replace-objects', 'show', `${p}:${path}`]);
+          // cat-file blob, not show: where the parent has a directory at this path, show
+          // would list the tree, and its entry names would count as the parent's lines.
+          blob = git(['--no-replace-objects', 'cat-file', 'blob', `${p}:${path}`]);
         } catch {
-          continue; // the file is new to this parent
+          continue; // the file is new to this parent, or a directory there
         }
         for (const l of blob.split('\n')) set.add(l);
       }
@@ -407,6 +409,31 @@ export function main(argv) {
 }
 
 /**
+ * What base..head adds, read by the git calls the scan itself uses: the commits, every
+ * added line (a merge's as its remerge diff, without the lines a parent already has in
+ * that file) and every path a commit adds, copies or renames to. A caller outside this
+ * repository takes its lines from here instead of reading the history a second time.
+ * Returns { commits, added, pathsAdded }, or { octopus } with the first octopus merge, or
+ * { unreadable } with git's reason. Both of the last two mean no verdict, never clean.
+ * An empty `commits` is no verdict either: zero lines read must not pass as zero found.
+ * Runs git in the current directory.
+ */
+export function readRange(base, head) {
+  try {
+    // Resolved first and on its own: an unresolvable ref must not read as an
+    // empty range, i.e. as clean.
+    const commits = git(['--no-replace-objects', 'rev-list', `${base}..${head}`]).split('\n').filter(Boolean);
+    const octopus = git(['--no-replace-objects', 'rev-list', '--min-parents=3', `${base}..${head}`]).split('\n').filter(Boolean);
+    if (octopus.length > 0) return { octopus: octopus[0] };
+    const added = withoutParentLines(addedLines(patchesOf(base, head)), base, head);
+    const pathsAdded = pathsOf(base, head);
+    return { commits, added, pathsAdded };
+  } catch (e) {
+    return { unreadable: String(e?.stderr ?? '').trim().split('\n')[0] || (e instanceof Error ? e.message.split('\n')[0] : String(e)) };
+  }
+}
+
+/**
  * The scan of base..head that main runs, callable from another repository's own
  * driver: it reads the same commits, patches and names by the same git calls, prints
  * the same lines and returns the same exit code (0 clean, 1 findings, 2 unreadable).
@@ -416,26 +443,17 @@ export function main(argv) {
 export function scanRange(base, head, { allowEmpty = false, ids = true } = {}) {
   // Only an explicit false leaves the id check out; any other value keeps it.
   const checkIds = ids !== false;
-  let commits;
-  let added;
-  let pathsAdded;
-  try {
-    // Resolved first and on its own: an unresolvable ref must not read as an
-    // empty range, i.e. as clean.
-    commits = git(['--no-replace-objects', 'rev-list', `${base}..${head}`]).split('\n').filter(Boolean);
-    const octopus = git(['--no-replace-objects', 'rev-list', '--min-parents=3', `${base}..${head}`]).split('\n').filter(Boolean);
-    if (octopus.length > 0) {
-      console.error(`added-lines-guard: ${octopus[0].slice(0, 9)} is an octopus merge, which git cannot show as what its author typed — refusing to call the range clean.`);
-      return 2;
-    }
-    added = withoutParentLines(addedLines(patchesOf(base, head)), base, head);
-    pathsAdded = pathsOf(base, head);
-  } catch (e) {
-    const why = String(e?.stderr ?? '').trim().split('\n')[0] || (e instanceof Error ? e.message.split('\n')[0] : String(e));
-    console.error(`added-lines-guard: could not read ${base}..${head} — ${why}`);
+  const range = readRange(base, head);
+  if (range.octopus !== undefined) {
+    console.error(`added-lines-guard: ${range.octopus.slice(0, 9)} is an octopus merge, which git cannot show as what its author typed — refusing to call the range clean.`);
+    return 2;
+  }
+  if (range.unreadable !== undefined) {
+    console.error(`added-lines-guard: could not read ${base}..${head} — ${range.unreadable}`);
     console.error('In CI this usually means the checkout is too shallow; it needs fetch-depth: 0.');
     return 2;
   }
+  const { commits, added, pathsAdded } = range;
   if (commits.length === 0 && allowEmpty) {
     console.log(`added-lines-guard: ${base}..${head} adds no commit — nothing to check.`);
     return 0;

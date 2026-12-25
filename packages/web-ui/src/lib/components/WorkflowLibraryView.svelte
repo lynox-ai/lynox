@@ -13,11 +13,11 @@
 	import DialogStatusLine from './DialogStatusLine.svelte';
 	import { DIALOG_FOOT_CLASS, bringIntoReview, holdScrollPadding } from '../utils/dialog-sticky.js';
 	import { personName, shownValue, shownWhole } from '../utils/plan-takeover.js';
-	import { contractLines, contractTargets } from '../utils/stamp-contract.js';
+	import { contractLines, contractTargets, parseSheetLine } from '../utils/stamp-contract.js';
 	import { attemptKey, clearAttemptKey, clearAllAttemptKeys, attemptIsOver } from '../utils/run-attempt-key.js';
 	import { composeRunNotice, refusalBanner } from '../utils/run-notice.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { CONTRACT_OFF_KEY, contractOffState, awaitsLineKey, awaitsStampRefusal, confirmOutcome, offersStamp, stillOffLine, parseStampPreview, stampChanges, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
+	import { CONTRACT_OFF_KEY, contractOffState, awaitsLineKey, awaitsStampRefusal, confirmOutcome, offersStamp, sitesUnconfirmedLine, stillOffLine, parseStampPreview, stampChanges, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
 
 	// The card actions show on hover only where there is room beside the name AND a pointer that
 	// hovers. Below `md` they sit under the name and stay visible, and on a device without hover
@@ -59,6 +59,9 @@
 		// A mandate built or changed it and the owner has not stamped what it now is (register 242).
 		// Absent from an engine before the stamp: then nothing waits.
 		awaitsStamp?: boolean;
+		// The owner's own workflow whose stamp holds but does not list every site its steps name: how
+		// many, and whether every run starts as having read outside content. Read by `sitesUnconfirmedLine`.
+		sitesUnconfirmed?: unknown;
 		// Whom Run runs it as, when that is a person the owner let in (1055): the email, and whether
 		// their access ended, which refuses the run. Sent to the owner only; absent for the owner's own.
 		/** `undetermined`: the mark carries no grant id, so whose access it was cannot be told. */
@@ -66,6 +69,9 @@
 		// Sent to a mandate for a workflow it may not schedule as it is (UX-058, ux U-085): another
 		// person's, or one whose author lynox cannot read. Never whose it is.
 		schedule_refusal?: 'foreign' | 'unreadable';
+		// Written from a chat this person may not read, or from one that is gone: sent without its
+		// name, description, steps and parameters, as a plan from such a chat is (TriggersView).
+		chat_unreadable?: boolean;
 	}
 
 	let workflows = $state<SavedWorkflow[]>([]);
@@ -207,8 +213,9 @@
 	let grantAfterUntrusted = $state(false);
 	let grantDocs = $state('');
 	let grantCals = $state('');
-	/** A fixed target as the engine read it from Google for the preview; `owner` is empty for a calendar (the account's own). */
-	interface GrantTargetRow { kind: 'document' | 'calendar'; id: string; name: string; owner: string }
+	/** A fixed target as the engine read it from Google for the preview; `owner` is empty for a calendar (the account's own);
+	 *  `sheet` is the current title of the sheet a spreadsheet's grant binds. */
+	interface GrantTargetRow { kind: 'document' | 'calendar'; id: string; name: string; owner: string; sheet?: string }
 	interface GrantPreview { tuples: string[]; targets?: GrantTargetRow[]; boundParams: Record<string, unknown>; binding: 'keyed' | 'unkeyed'; checksum: string }
 	let grantPreview = $state<GrantPreview | null>(null);
 	let previewing = $state(false);
@@ -234,11 +241,16 @@
 	function grantParts(): Record<string, unknown> {
 		const paths = grantPathList();
 		const asksRequest = grantEnabled && (!targetsEnabled || grantHost.trim() !== '' || paths.length > 0);
-		const documents = targetsEnabled ? idList(grantDocs) : [];
+		// One line per spreadsheet: the link of the sheet's tab, or `<ID>#gid=<N>` (`parseSheetLine`).
+		// A line without a sheet goes without one, and the engine says what is missing.
+		const sheetLines = targetsEnabled ? idList(grantDocs).map(parseSheetLine) : [];
+		const documents = sheetLines.map((l) => l.id);
+		const sheets: Record<string, number> = {};
+		for (const l of sheetLines) if (l.sheetId !== undefined) sheets[l.id] = l.sheetId;
 		const calendars = targetsEnabled ? idList(grantCals) : [];
 		return {
 			...(asksRequest ? { method: grantMethod, host: grantHost, paths, afterUntrusted: grantAfterUntrusted } : {}),
-			...(documents.length + calendars.length > 0 ? { targets: { documents, calendars } } : {}),
+			...(documents.length + calendars.length > 0 ? { targets: { documents, calendars, sheets } } : {}),
 		};
 	}
 
@@ -463,7 +475,7 @@
 	let stamping = $state(false);
 	// Why the view is open beyond the button: the steps changed under it, or a schedule was refused
 	// because the workflow waits for this stamp.
-	let stampLine = $state<'steps_changed' | 'asks_changed' | 'awaits_at_schedule' | null>(null);
+	let stampLine = $state<'steps_changed' | 'asks_changed' | 'hosts_changed' | 'awaits_at_schedule' | null>(null);
 	// After `steps_changed`: what differs from the version shown before, marked in the steps.
 	let stampChangesShown = $state<StampChanges | null>(null);
 	let stampDialog = $state<HTMLElement | null>(null);
@@ -544,7 +556,7 @@
 		void tick().then(() => {
 			const again = back?.isConnected === true
 				? back
-				: [...document.querySelectorAll<HTMLElement>('[data-testid="stamp-review"]')].find((b) => id !== undefined && b.dataset['stampFor'] === id);
+				: [...document.querySelectorAll<HTMLElement>('[data-testid="stamp-review"], [data-testid="sites-review"]')].find((b) => id !== undefined && (b.dataset['stampFor'] ?? b.dataset['sitesFor']) === id);
 			if (again !== undefined) again.focus();
 			else libraryHeading?.focus();
 		});
@@ -607,7 +619,9 @@
 			// likely to have such plans.
 			const once = stillOffLine(body?.stillOff);
 			stampOnceLine = once ? tf(once.key, { n: String(once.n) }) : '';
-			notice = t('workflow_library.stamp.stamped');
+			// Over a stamp that held when the preview was shown, the confirm moved only its sites (a
+			// stamp that broke since is refused above as changed): say that, not that plans can run it now.
+			notice = t(shown.stampedAt !== null ? 'workflow_library.stamp.sites_confirmed' : 'workflow_library.stamp.stamped');
 			const listed = await loadWorkflows();
 			// Another view opened meanwhile is the one on screen now, and the dialog stays shut. The
 			// cards are hidden while a list loads, but a rename or delete answered meanwhile reloads
@@ -867,7 +881,7 @@
 							{:else}
 								<!-- A workflow a person with access made or last changed (`runs_as`, sent to the owner only):
 								     its name may be that person's, so it is set apart, as in the sentence below it. -->
-								<p class="text-sm font-medium line-clamp-2 break-words" data-workflow-title>{#if accessEnded(wf) || wf.runs_as}<MarkedLine text={shownValue(wf.name)} mono={false} />{:else}{wf.name}{/if}</p>
+								<p class="text-sm font-medium line-clamp-2 break-words" data-workflow-title>{#if wf.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-workflow-unreadable>{t('workflow_library.unreadable_chat_title')}</span>{:else if accessEnded(wf) || wf.runs_as}<MarkedLine text={shownValue(wf.name)} mono={false} />{:else}{wf.name}{/if}</p>
 								{#if wf.description}
 									<p class="text-xs text-text-subtle mt-1 line-clamp-2 break-words">{wf.description}</p>
 								{/if}
@@ -907,6 +921,13 @@
 										</span>
 									{/if}
 								</div>
+								{#if !offersStamp(wf, viewer)}
+									{@const sites = sitesUnconfirmedLine(wf, viewer)}
+									{#if sites}
+										<!-- Only while the steps name sites the stamp does not list: no badge that stays. -->
+										<p data-testid="sites-unconfirmed" class="mt-1 text-xs text-warning break-words">{tf(sites.key, { n: String(sites.n) })}</p>
+									{/if}
+								{/if}
 								{#if expandedCards.has(wf.id)}
 									<div class="space-y-1 mt-2">
 										{#each wf.steps as step (step.id)}
@@ -935,6 +956,18 @@
 									>
 										<Icon name="warning" size="xs" />
 										{t('workflow_library.takeover.button')}
+									</button>
+								{/if}
+								{#if !offersStamp(wf, viewer) && sitesUnconfirmedLine(wf, viewer)}
+									<!-- The same preview, whose confirm alone lists the sites: gone once it lists them all. -->
+									<button
+										data-testid="sites-review"
+										data-sites-for={wf.id}
+										onclick={() => openStamp(wf)}
+										class="flex items-center gap-1 rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 {actionSize} text-warning hover:bg-warning/20 transition-colors"
+									>
+										<Icon name="warning" size="xs" />
+										{t('workflow_library.sites_review')}
 									</button>
 								{/if}
 								{#if offersStamp(wf, viewer)}
@@ -969,6 +1002,7 @@
 										{t('workflow_library.schedule')}
 									</button>
 								{/if}
+								{#if wf.chat_unreadable !== true}
 								<button
 									onclick={() => onEditInChat(wf)}
 									disabled={accessEnded(wf)}
@@ -977,6 +1011,7 @@
 									<Icon name="chat" size="xs" />
 									{t('workflow_library.edit_in_chat')}
 								</button>
+								{/if}
 								{#if ownerActs}
 								<button onclick={() => startRename(wf)} class="flex items-center gap-1 {revealOnHover} rounded-[var(--radius-sm)] border border-border bg-bg-muted {actionSize} text-text-muted hover:bg-bg transition-opacity">
 									<Icon name="pencil" size="xs" />
@@ -1106,7 +1141,12 @@
 							<li class="break-all">{visible(line)}</li>
 						{/each}
 						{#each targetsShown?.documents ?? [] as id, i (i)}
-							<li data-contract-target="document" class="break-all">{t('workflow_library.grant_target_document')}: {visible(id)}</li>
+							<li data-contract-target="document" class="break-all">{t('workflow_library.grant_target_document')}: {visible(id)}
+								<!-- A grant from before sheets were bound: a run asks before it writes here. -->
+								{#if targetsShown?.withoutSheet.includes(id)}
+									<span data-contract-target-no-sheet class="block font-sans break-normal">{t('workflow_library.grant_target_no_sheet')}</span>
+								{/if}
+							</li>
 						{/each}
 						{#each targetsShown?.calendars ?? [] as id, i (i)}
 							<li data-contract-target="calendar" class="break-all">{t('workflow_library.grant_target_calendar')}: {visible(id)}</li>
@@ -1241,6 +1281,9 @@
 											<li data-grant-target-row={row.kind}>
 												<span class="font-medium text-text">{row.kind === 'document' ? t('workflow_library.grant_target_document') : t('workflow_library.grant_target_calendar')}: <bdi>{row.name}</bdi></span>
 												· <bdi>{row.owner}</bdi>
+												{#if row.kind === 'document' && row.sheet !== undefined}
+													<span data-grant-target-sheet class="block">{t('workflow_library.grant_target_sheet')}: <bdi>{row.sheet}</bdi></span>
+												{/if}
 												<span class="block font-mono break-all">{row.id}</span>
 											</li>
 										{/each}
@@ -1312,8 +1355,8 @@
 		<div bind:this={stampFrame} class="w-full max-w-2xl rounded-[var(--radius-md)] border border-border bg-bg p-5 shadow-lg max-h-[85vh] overflow-y-auto">
 			<!-- Where the owner approves the steps: a name a person with access gave is set apart, whole. -->
 			<h2 id="workflow-stamp-title" bind:this={stampHeading} tabindex="-1" class="text-sm font-medium mb-1 break-words" data-stamp-review-title>{#if stampWf.runs_as}<MarkedLine text={`${t('workflow_library.stamp.review')}: ${shownWhole(stampWf.name)}`} mono={false} />{:else}{t('workflow_library.stamp.review')}: {visible(stampWf.name)}{/if}</h2>
-			{#if stampLine === 'steps_changed' || stampLine === 'asks_changed'}
-				<DialogStatusLine text={t(stampLine === 'asks_changed' ? 'workflow_library.stamp.refused.asks_changed' : 'workflow_library.stamp.refused.steps_changed')} testid="stamp-line" bind:el={stampChangedLine} />
+			{#if stampLine === 'steps_changed' || stampLine === 'asks_changed' || stampLine === 'hosts_changed'}
+				<DialogStatusLine text={t(stampLine === 'asks_changed' ? 'workflow_library.stamp.refused.asks_changed' : stampLine === 'hosts_changed' ? 'workflow_library.stamp.refused.hosts_changed' : 'workflow_library.stamp.refused.steps_changed')} testid="stamp-line" bind:el={stampChangedLine} />
 			{:else if stampLine === 'awaits_at_schedule' && stampPreview}
 				<!-- Worded by who changed it, which only the preview says: the line waits for it. -->
 				<DialogStatusLine text={t(awaitsLineKey(stampPreview.changedBy))} testid="stamp-line" />

@@ -40,8 +40,11 @@ export interface AbortScope {
 export interface AgentConfig {
   name:             string;
   /** The instance's configured language (`config.language`), from which the agent's
-   *  confirmation dialogs take theirs (`noticeLanguage`). */
+   *  confirmation dialogs take theirs (`noticeLanguage`) when the run has no page language
+   *  (`runLanguage`, which comes first). */
   language?:        string | undefined;
+  /** The page language of the run this agent works in (`IAgent.runLanguage`). Absent: none. */
+  runLanguage?:     'de' | 'en' | undefined;
   model:            string;
   systemPrompt?:    string | undefined;
   tools?:           ToolEntry[] | undefined;
@@ -108,8 +111,10 @@ export interface AgentConfig {
   ownerKnown?:         import('../core/owner-known-targets.js').OwnerKnownReader | undefined;
   /** Where a target this agent sends to comes from when the owner did not name it (`IAgent.sendOrigin`). */
   sendOrigin?:         import('../core/origin-notices.js').SendOrigin | undefined;
-  /** The hosts the owner's stamp of this run's schedule showed (`IAgent.confirmedReadHosts`). Absent: none. */
+  /** The hosts the owner's stamp of this run's schedule, or of the workflow's steps this agent runs one of, showed (`IAgent.confirmedReadHosts`). Absent: none. */
   confirmedReadHosts?: ReadonlySet<string> | undefined;
+  /** The run's record of its workflow's unrecorded origin (`RunTaint.unrecordedOrigin`): `holds` says whether the run still counts as after external content only for that, `withheld` records that a write was refused for it. Absent: never. */
+  unrecordedOrigin?: { holds: () => boolean; withheld: () => void } | undefined;
   /** The language of the questions this agent asks in its own words. Absent: the engine's default. */
   noticeLanguage?:     import('../core/notice-language.js').NoticeLanguage | undefined;
   /** The thread's record that the conversation read content from outside (`IAgent.conversationLatch`). */
@@ -164,10 +169,10 @@ export interface AgentConfig {
   briefingOwnBlocks?:  readonly string[] | undefined;
   autonomy?:           AutonomyLevel | undefined;
   /**
-   * Capability contract authorising headless outbound writes. RESERVED SEAM
-   * (Slice A1): stored on the Agent + carried to the `isDangerous` enforcement
-   * point beside `autonomy`, but A1 attaches no logic —
-   * `undefined` = the safe autonomous-deny default (PRD §4.2). Slice B enforces.
+   * Capability contract authorising headless outbound writes, carried to the `isDangerous`
+   * enforcement point beside `autonomy`. It grants a write only when the engine marked it as
+   * accepted by a person (`tools/contract-proof.ts`); a contract built or copied by the caller
+   * grants none, whatever its `origin` says. `undefined` = the safe autonomous-deny default.
    */
   capabilityContract?: CapabilityContract | undefined;
   /** Knowledge context for system prompt. Truthy string = inject as Block 2. Falsy/undefined = no memory block. */
@@ -230,6 +235,10 @@ export interface AgentConfig {
   searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
   /** The files the conversation's create calls made; the session and a spawning parent pass theirs. */
   createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
+  /** The hosts the owner allowed for further reads per chat (`ReadHostYes`); the session passes its own. */
+  readHostYes?: import('../core/read-host-yes.js').ReadHostYes | undefined;
+  /** The hosts of saved connections the owner allowed for further reads per chat (`ConnectionHostYes`); the session passes its own. */
+  connectionHostYes?: import('../core/connection-host-yes.js').ConnectionHostYes | undefined;
   /** The conversation's allowed link targets (`AllowedTargets`); the session and a spawning parent pass theirs. */
   allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
   /**
@@ -469,8 +478,9 @@ export interface LynoxUserConfig {
   /**
    * Which concrete Sonnet the `balanced` tier resolves to (opt-in Sonnet
    * variant selection). One of the served Sonnet ids — `'claude-sonnet-4-6'`
-   * (default when unset) or `'claude-sonnet-5'`. An unrecognised value falls
-   * back safely to Sonnet 4.6 at `resolveBalancedModel`. Loaded from config,
+   * (default when unset), `'claude-sonnet-5'` or `'claude-sonnet-5-5'`. An
+   * unrecognised value falls back safely to Sonnet 4.6 at
+   * `resolveBalancedModel`. Loaded from config,
    * project config, or the `LYNOX_BALANCED_MODEL` env var.
    */
   balanced_model?: string | undefined;
@@ -694,6 +704,14 @@ export interface LynoxUserConfig {
    */
   calendar_enabled?: boolean | undefined;
   /**
+   * Keyword lists from a connected store's catalog (`keyword_card_propose`). When false the tool
+   * is not registered: decision space and always-on prefix byte-identical to a build without it.
+   * Ships OFF until approving a card works end to end. Operator-only; intentionally NOT in
+   * PROJECT_SAFE_KEYS — an agent-settable flag would let injected content switch on a tool that
+   * reads a store's catalog.
+   */
+  keyword_cards_enabled?: boolean | undefined;
+  /**
    * Bulk runs (`bulk_plan`, `bulk_status`; PRD bulk-changes-reversible). When false the
    * tools are not registered — decision space and always-on prefix byte-identical to a
    * build without them. Ships OFF while only the dry run exists: an agent offered a tool
@@ -871,6 +889,11 @@ export interface LynoxUserConfig {
    * without a code change.
    */
   tts_voice?: string | undefined;
+  /**
+   * The owner's country (DataForSEO location code) and language for keyword searches; a keyword
+   * card's decision binds them. Closed lists (`KEYWORD_LOCATION_CODES`, `KEYWORD_LANGUAGE_CODES`).
+   */
+  keyword_settings?: { location_code: number; language_code: string } | undefined;
 }
 
 // === DataStore ===
