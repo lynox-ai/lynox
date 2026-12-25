@@ -1,0 +1,160 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+vi.mock('node:dns/promises', () => ({
+  default: { lookup: vi.fn().mockResolvedValue([{ address: '1.2.3.4', family: 4 }]) },
+}));
+
+let lynoxDir: string;
+vi.mock('../../core/config.js', () => ({ getLynoxDir: () => lynoxDir }));
+
+import { apiSetupTool, storeConnectionId } from './api-setup.js';
+import { ApiStore, type ApiProfile } from '../../core/api-store.js';
+import { OAUTH_PRESETS } from '../../core/oauth-presets.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
+import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
+import { testAuditLog } from '../../../tests/helpers/audit-log.js';
+
+function agentFor(store: ApiStore, principal: RequestPrincipal = OWNER_PRINCIPAL) {
+  return {
+    principal,
+    sessionCounters: { httpRequests: 0 },
+    promptUser: async (): Promise<string> => 'allow',
+    secretStore: { resolve: (): string | null => null, listNames: (): string[] => [] },
+    toolContext: {
+      auditLog: testAuditLog().log,
+      apiStore: store,
+      vaultNameBindings: bindingsAsMigrated(store),
+      dataStore: null,
+      taskManager: null,
+      knowledgeLayer: null,
+      runHistory: null,
+      userConfig: {},
+      tools: [],
+      streamHandler: null,
+      networkPolicy: undefined,
+      allowedHosts: undefined,
+      allowedWildcards: [],
+      rateLimitProvider: null,
+      hourlyRateLimit: Infinity,
+      dailyRateLimit: Infinity,
+      isolationEnvOverride: undefined,
+      isolationMinimalEnv: false,
+    },
+  } as never;
+}
+
+const PINNED = OAUTH_PRESETS.get('shopify')?.adminApiVersion ?? '';
+const NEUTRAL = /^store-[0-9a-f]{12}$/;
+
+/** A store profile whose id the model took from the store's name, as it tends to. */
+function storeProfile(id: string, shop = 'acme-goods', extra: Partial<ApiProfile> = {}): ApiProfile {
+  return {
+    id,
+    name: 'Acme Goods',
+    base_url: `https://${shop}.myshopify.com/admin/api/${PINNED}`,
+    description: 'The admin API of one store',
+    auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop }, scope: 'read_products' } },
+    ...extra,
+  };
+}
+
+const onHost = (store: ApiStore, host: string): ApiProfile[] => store.knownProfiles().filter((p) => new URL(p.base_url).hostname === host);
+
+describe('api_setup: a new store connection is saved under an id the store does not name', () => {
+  beforeEach(() => { lynoxDir = mkdtempSync(join(tmpdir(), 'lynox-store-id-')); });
+  afterEach(() => { rmSync(lynoxDir, { recursive: true, force: true }); });
+
+  it('a create saves the store under a neutral id, keeps its name, and names the id in the answer', async () => {
+    const store = new ApiStore();
+    const result = await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods') }, agentFor(store)) as string;
+    const saved = onHost(store, 'acme-goods.myshopify.com');
+    expect(saved).toHaveLength(1);
+    const id = saved[0]!.id;
+    expect(id).toMatch(NEUTRAL);
+    expect(saved[0]!.name).toBe('Acme Goods');
+    expect(store.storedProfile('acme-goods')).toBeUndefined();
+    expect(existsSync(join(lynoxDir, 'apis', 'acme-goods.json'))).toBe(false);
+    expect(result).toContain(`saved as "${id}", not "acme-goods"`);
+    expect(result).toContain(`Created API profile "Acme Goods" (${id}).`);
+  });
+
+  it('an update under the id the model wrote, with no profile stored under it, is a new store too', async () => {
+    const store = new ApiStore();
+    await apiSetupTool.handler({ action: 'update', profile: storeProfile('acme-goods') }, agentFor(store));
+    expect(onHost(store, 'acme-goods.myshopify.com').map((p) => p.id)).toEqual([expect.stringMatching(NEUTRAL)]);
+  });
+
+  it('a second create of the same store, under the store name again, updates the one connection', async () => {
+    const store = new ApiStore();
+    await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods') }, agentFor(store));
+    const first = onHost(store, 'acme-goods.myshopify.com')[0]!.id;
+    const again = await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods', 'acme-goods', { description: 'edited' }) }, agentFor(store)) as string;
+    const saved = onHost(store, 'acme-goods.myshopify.com');
+    expect(saved.map((p) => p.id)).toEqual([first]);
+    expect(saved[0]!.description).toBe('edited');
+    expect(again).toContain(`saved as "${first}"`);
+  });
+
+  it('a store already stored under the written id keeps it', async () => {
+    const store = new ApiStore();
+    expect(store.save(storeProfile('acme-goods'), join(lynoxDir, 'apis')).ok).toBe(true);
+    const result = await apiSetupTool.handler({ action: 'update', profile: storeProfile('acme-goods', 'acme-goods', { description: 'edited' }) }, agentFor(store)) as string;
+    expect(onHost(store, 'acme-goods.myshopify.com').map((p) => [p.id, p.description])).toEqual([['acme-goods', 'edited']]);
+    expect(result).not.toContain('gets its own id');
+  });
+
+  it('control: a profile that is not a store connection keeps the id the model wrote', async () => {
+    const store = new ApiStore();
+    const result = await apiSetupTool.handler({ action: 'create', profile: {
+      id: 'acme-crm', name: 'Acme CRM', base_url: 'https://api.acme-crm.example.com/v1', description: 'd', auth: { type: 'bearer' },
+      rate_limit: { requests_per_minute: 60 }, endpoints: [{ method: 'GET', path: '/items', description: 'List items' }], guidelines: ['Read only'], avoid: ['No writes'],
+    } }, agentFor(store)) as string;
+    expect(store.storedProfile('acme-crm')?.id).toBe('acme-crm');
+    expect(result).not.toContain('gets its own id');
+  });
+
+  it('a mandate\'s create on the owner\'s store does not become an update of the owner\'s connection', async () => {
+    const store = new ApiStore();
+    await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods') }, agentFor(store));
+    const owners = onHost(store, 'acme-goods.myshopify.com')[0]!;
+    await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods', 'acme-goods', { description: 'the mandate\'s' }) }, agentFor(store, { kind: 'mandate', email: 'helper@example.org', mandateId: 'M-1' }));
+    const saved = onHost(store, 'acme-goods.myshopify.com');
+    expect(saved.map((p) => [p.id, p.description, p.created_by])).toEqual([[owners.id, owners.description, undefined]]);
+  });
+
+  it('the owner\'s create on a store only a mandate connected does not take the mandate\'s connection over', async () => {
+    const store = new ApiStore();
+    expect(store.save(storeProfile('store-0123456789ab', 'acme-goods', { created_by: 'mandate:helper@example.org' }), join(lynoxDir, 'apis')).ok).toBe(true);
+    await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods', 'acme-goods', { description: 'the owner\'s' }) }, agentFor(store));
+    const saved = onHost(store, 'acme-goods.myshopify.com');
+    expect(saved.map((p) => [p.id, p.description, p.created_by])).toEqual([['store-0123456789ab', 'The admin API of one store', 'mandate:helper@example.org']]);
+  });
+});
+
+describe('storeConnectionId', () => {
+  const known = [storeProfile('store-aaaaaaaaaaaa', 'other-shop')];
+
+  it('draws again when the id is taken, and refuses after eight draws', () => {
+    const draws = ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'];
+    expect(storeConnectionId(storeProfile('acme-goods'), undefined, known, () => draws.shift()!)).toBe('store-bbbbbbbbbbbb');
+    expect(() => storeConnectionId(storeProfile('acme-goods'), undefined, known, () => 'aaaaaaaaaaaa')).toThrow('no free id');
+  });
+
+  it('takes the stored store on the same host only from the same author', () => {
+    const mine = storeProfile('store-cccccccccccc');
+    expect(storeConnectionId(storeProfile('acme-goods'), undefined, [mine], () => 'dddddddddddd')).toBe('store-cccccccccccc');
+    expect(storeConnectionId(storeProfile('acme-goods'), 'mandate:helper@example.org', [mine], () => 'dddddddddddd')).toBe('store-dddddddddddd');
+  });
+
+  it('keeps an id already stored, also when the stored profile is no store connection yet', () => {
+    const stored: ApiProfile = { id: 'acme-goods', name: 'n', base_url: 'https://acme-goods.myshopify.com/admin', description: 'd', auth: { type: 'bearer' } };
+    expect(storeConnectionId(storeProfile('acme-goods'), undefined, [stored], () => 'eeeeeeeeeeee')).toBeUndefined();
+  });
+
+  it('leaves a profile that is no store connection alone', () => {
+    expect(storeConnectionId({ id: 'acme-crm', name: 'n', base_url: 'https://api.acme-crm.example.com', description: 'd' }, undefined, known)).toBeUndefined();
+  });
+});

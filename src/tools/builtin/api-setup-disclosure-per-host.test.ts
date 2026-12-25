@@ -79,6 +79,9 @@ async function save(store: ApiStore, action: 'create' | 'update', profile: ApiPr
   return { result, asked };
 }
 
+/** The store connection saved on acme's host: a new one is saved under an id of its own, not the written "shop". */
+const savedStore = (store: ApiStore): ApiProfile | undefined => store.getAll().find((p) => p.base_url.includes('acme.myshopify.com'));
+
 const paragraphsNaming = (text: string, host: string): number =>
   text.split('\n\n').filter((p) => p.startsWith(`Custom endpoint outside lynox's listed sub-processors: ${host}.`)).length;
 
@@ -91,8 +94,10 @@ describe('api_setup: the acceptance question approves only on its key', () => {
       const store = new ApiStore();
       const result = await apiSetupTool.handler({ action: 'create', profile: storeProfile(`https://acme.myshopify.com/admin/api/${PINNED}`) }, agentFor(store, async (q) =>
         flattenPrompt(q).includes('needs your acceptance') ? answer : 'allow')) as string;
-      expect(result, answer).toBe(`Blocked: profile "shop" not saved — user declined. ${CONSENT_UNRECOGNISED_SENTENCE}`);
-      expect(store.get('shop'), answer).toBeUndefined();
+      const id = /^Blocked: profile "([^"]+)"/.exec(result)?.[1];
+      expect(id, answer).toMatch(/^store-[0-9a-f]{12}$/);
+      expect(result, answer).toBe(`Blocked: profile "${id}" not saved — user declined. ${CONSENT_UNRECOGNISED_SENTENCE}`);
+      expect(savedStore(store), answer).toBeUndefined();
     }
   });
 });
@@ -153,16 +158,17 @@ describe('api_setup: a store profile is saved on the API version its provider pi
     const { result, asked } = await save(store, 'create', storeProfile(baseUrl));
     expect(result).toBe(refusal);
     expect(asked).toEqual([]);
-    expect(store.get('shop')).toBeUndefined();
+    expect(savedStore(store)).toBeUndefined();
   });
 
   it('refuses it on update and keeps the stored base', async () => {
     const store = new ApiStore();
     const pinnedBase = `https://acme.myshopify.com/admin/api/${PINNED}`;
     expect((await save(store, 'create', storeProfile(pinnedBase))).result).toContain('Created API profile');
-    const { result } = await save(store, 'update', storeProfile('https://acme.myshopify.com/admin/api/2024-01'));
+    const id = savedStore(store)!.id;
+    const { result } = await save(store, 'update', { ...storeProfile('https://acme.myshopify.com/admin/api/2024-01'), id });
     expect(result).toBe(refusal);
-    expect(store.get('shop')?.base_url).toBe(pinnedBase);
+    expect(store.get(id)?.base_url).toBe(pinnedBase);
   });
 
   it.each([
@@ -175,8 +181,9 @@ describe('api_setup: a store profile is saved on the API version its provider pi
     const store = new ApiStore();
     const { result } = await save(store, 'create', storeProfile(baseUrl));
     expect(result).toContain('Created API profile');
-    expect(store.get('shop')?.base_url).toBe(baseUrl);
-    expect((JSON.parse(readFileSync(join(lynoxDir, 'apis', 'shop.json'), 'utf8')) as ApiProfile).base_url).toBe(baseUrl);
+    const id = savedStore(store)!.id;
+    expect(store.get(id)?.base_url).toBe(baseUrl);
+    expect((JSON.parse(readFileSync(join(lynoxDir, 'apis', `${id}.json`), 'utf8')) as ApiProfile).base_url).toBe(baseUrl);
   });
 
   it('control: a profile without a built-in provider keeps any version in its path', async () => {

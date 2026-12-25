@@ -26,7 +26,7 @@ import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStop
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
-import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
+import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE, vaultSlotBase } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
@@ -173,6 +173,36 @@ function vaultKeyNamesIn(auth: ApiAuth): Array<readonly [string, unknown]> {
   return out;
 }
 const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * The id a new store connection is saved under, or `undefined` when the id stays as written.
+ *
+ * The model picks a profile's id, and for a store it tends to pick one from the shop's name. The
+ * id stays in the rows that outlive the connection's removal, so a store connection's id comes
+ * from nothing the shop names: `store-` and 12 random hex digits. A store connected on the same
+ * host keeps its id, as a save under that id did before, so a repeated create updates it rather
+ * than meeting the refusal of a second profile on one host. A profile already stored under the
+ * written id keeps it, whatever it is: an existing id is not renamed here.
+ */
+export function storeConnectionId(profile: ApiProfile, author: string | undefined, known: readonly ApiProfile[], draw: () => string = () => randomBytes(6).toString('hex')): string | undefined {
+  const host = presetStoreHost(profile);
+  if (host === null) return undefined;
+  // An id already stored is an update of that profile, whatever it was: a stored file whose
+  // store is written in capitals, or a profile updated into a store connection, keeps its id.
+  if (known.some((p) => p.id === profile.id)) return undefined;
+  // Only the author's own store: a mandate's create on the owner's store, or the owner's on a
+  // store only a mandate connected, gets a new id and meets the refusal of a second profile on
+  // one host, never a silent update of the other's connection.
+  const holder = known.find((p) => presetStoreHost(p) === host && p.created_by === author);
+  if (holder !== undefined) return holder.id;
+  const taken = new Set(known.map((p) => vaultSlotBase(p.id)));
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const id = `store-${draw()}`;
+    if (ID_PATTERN.test(id) && !taken.has(vaultSlotBase(id))) return id;
+  }
+  throw new Error('no free id for a store connection');
+}
+
 // `graphql` accepted 2026-05-18 as alias for `reduce` with GraphQL-shaped
 // include paths (e.g. "data.products.edges[*].node"). The reducer treats
 // it identically to `reduce` but the explicit name signals intent to the
@@ -2414,7 +2444,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
         },
         profile: {
           type: 'object',
-          description: 'API profile data. Required: id (lowercase, alphanumeric), name, base_url, description. Optional: auth {type: none|basic|bearer|header|query|oauth2 (use "none" for public APIs like HN-Algolia or arXiv), basic_format: user_pass_split|pre_encoded_b64, username_key, password_key, header_name, query_param, vault_keys[], oauth {preset_id: ' + OAUTH_PRESETS.ids().join('|') + ', scope, client_id_key, client_secret_key} — a built-in provider, with vault_keys listing those two keys; then action "connect"}, rate_limit, endpoints [{method, path, description}], guidelines [], avoid [], notes [], response_shape {kind, include, reduce, max_array_items, max_string_chars, max_chars}, concurrency {parallel_ok, max_in_flight, batchable_via_endpoint}, output_volume (small|medium|large|streaming), cost {model: per_call|per_token|per_unit, rate_usd, output_ratio, response_field}, provenance {source: openapi|docs_url|manual, source_url, validated_at, schema_version: 2}.',
+          description: 'API profile data. Required: id (lowercase, alphanumeric; a new store connection is saved under an id of its own, which the answer names), name, base_url, description. Optional: auth {type: none|basic|bearer|header|query|oauth2 (use "none" for public APIs like HN-Algolia or arXiv), basic_format: user_pass_split|pre_encoded_b64, username_key, password_key, header_name, query_param, vault_keys[], oauth {preset_id: ' + OAUTH_PRESETS.ids().join('|') + ', scope, client_id_key, client_secret_key} — a built-in provider, with vault_keys listing those two keys; then action "connect"}, rate_limit, endpoints [{method, path, description}], guidelines [], avoid [], notes [], response_shape {kind, include, reduce, max_array_items, max_string_chars, max_chars}, concurrency {parallel_ok, max_in_flight, batchable_via_endpoint}, output_volume (small|medium|large|streaming), cost {model: per_call|per_token|per_unit, rate_usd, output_ratio, response_field}, provenance {source: openapi|docs_url|manual, source_url, validated_at, schema_version: 2}.',
         },
         id: {
           type: 'string',
@@ -2764,6 +2794,12 @@ ${draftJson}
       if (namedPreset && profile.auth?.oauth && isPlainRecord(profile.auth.oauth.preset_params)) {
         profile.auth = { ...profile.auth, oauth: { ...profile.auth.oauth, preset_params: normalizedPresetParams(namedPreset, profile.auth.oauth.preset_params) } };
       }
+      // A new store connection is saved under an id the shop does not name (`storeConnectionId`),
+      // before anything below reads the id: the questions, the checks and the save all see it.
+      const storeKnown = agent.toolContext?.apiStore ? [...agent.toolContext.apiStore.knownProfiles(), ...agent.toolContext.apiStore.waitingProfiles()] : [];
+      const writtenId = profile.id;
+      const storeId = storeConnectionId(profile, isOwnerPrincipal(agent.principal) ? undefined : principalTag(agent.principal), storeKnown);
+      if (storeId !== undefined) profile.id = storeId;
       // `create` overwrites an existing id as well, so both ask. The author is the engine's
       // to record, never the input's: a mandate's save records the mandate.
       // The stored version, registered or held back by the boot: an update of a held-back profile is
@@ -3224,6 +3260,7 @@ ${draftJson}
           `${verb} API profile "${profile.name}" (${profile.id}).`,
           `Base URL: ${profile.base_url}`,
         ];
+        if (profile.id !== writtenId) parts.splice(1, 0, `A store connection gets its own id: it is saved as "${profile.id}", not "${writtenId}". Use "${profile.id}" from now on (connect, view, delete).`);
         if (profile.auth) parts.push(`Auth: ${profile.auth.type}`);
         if (profile.rate_limit) {
           const rl: string[] = [];
