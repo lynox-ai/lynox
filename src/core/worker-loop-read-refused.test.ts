@@ -121,7 +121,8 @@ describe('a scheduled workflow whose step was refused a page', () => {
     const row = t.row();
     expect(row['last_run_status']).toBe('failed');
     expect(row['last_run_result']).toContain(HOST);
-    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: row['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST] });
+    // The refused page alone kept it from its work, and the owner's workflow asks in the chat.
+    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: row['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], only: true, asks: true });
     // The schedule goes on.
     expect(row['next_run_at']).not.toBeNull();
     expect(row['next_run_at']).not.toBe(PAST);
@@ -153,6 +154,8 @@ describe('a scheduled workflow whose step was refused a page', () => {
     const t = boot({ cron: false, maxRetries: 3 });
     await t.run(result);
     expect(t.row()).toMatchObject({ last_run_status: 'failed', next_run_at: null });
+    // Only a run that ended on the refused page alone says so; one that threw failed for something else too.
+    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: t.row()['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], asks: true, ...(_how === 'ended' ? { only: true } : {}) });
     expect(JSON.stringify(t.pushed)).not.toContain('source.example');
     // No next run to hear of.
     expect(t.chat()).not.toContain('after every such run');
@@ -189,6 +192,7 @@ describe('a scheduled workflow whose step was refused a page', () => {
   ] as const)('says so and keeps the usual reply line when the run reported another failure too (%s)', async (lang, sentence) => {
     const t = boot({ lang });
     await t.run(refusedRun({ readsRefusedOnly: undefined, stepErrors: [] }));
+    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: t.row()['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], asks: true });
     expect(t.chat()).toContain(sentence);
     expect(t.chat()).toContain(WORKER_NOTICES[lang].workflowReply('').slice(0, 25));
   });
@@ -209,6 +213,8 @@ describe('what the report promises', () => {
     expect(body).toContain(NOT_ASKED[lang]);
     expect(t.pushed[0]!.body.startsWith(NOT_ASKED[lang].slice(0, 130))).toBe(true);
     expect(`${body}${JSON.stringify(t.pushed)}`).not.toMatch(/needed your yes|dein Ja|source\.example/);
+    // Its cause promises no question either.
+    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: t.row()['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], only: true });
     // The owner can still change it.
     expect(body).toContain(WORKER_NOTICES[lang].workflowReadRefusedReply('').slice(0, 40));
   });
@@ -270,6 +276,12 @@ describe('the stored cause', () => {
     ['a host twice', { kind: 'read_refused', hosts: ['a.example', 'a.example'] }],
     ['no host', { kind: 'read_refused', hosts: [] }],
     ['a count that is none', { kind: 'read_refused', hosts: [HOST], more: 0 }],
+    ['an only that is not true', { kind: 'read_refused', hosts: [HOST], only: false }],
+    ['an asks that is not true', { kind: 'read_refused', hosts: [HOST], asks: 'yes' }],
   ])('is none with %s', (_what, v) => { expect(read(v)).toBeNull(); });
+  it('reads back only and asks as stored', () => {
+    expect(read({ kind: 'read_refused', hosts: [HOST], only: true, asks: true })).toEqual({ kind: 'read_refused', hosts: [HOST], only: true, asks: true });
+    expect(read({ kind: 'read_refused', hosts: [HOST] })).toEqual({ kind: 'read_refused', hosts: [HOST] });
+  });
   it('is none after a run that did not fail', () => { expect(read({ kind: 'read_refused', hosts: [HOST] }, 'success')).toBeNull(); });
 });

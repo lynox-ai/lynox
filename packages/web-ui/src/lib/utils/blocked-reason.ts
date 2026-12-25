@@ -37,7 +37,7 @@ export type BlockedReason =
   // `next` only for a one-shot, and not from an engine or a row before it existed.
   | { kind: 'not_run'; cause: NotRunCause; managed: boolean; selfHosted: boolean; next?: NotRunNext }
   // The hosts of the pages a scheduled workflow was refused; `more`: how many it does not name.
-  | { kind: 'read_refused'; hosts: readonly string[]; more?: number };
+  | { kind: 'read_refused'; hosts: readonly string[]; more?: number; only?: true; asks?: true };
 
 type PolicyKind = 'watch_allow_list' | 'watch_deny_all' | 'watch_https';
 

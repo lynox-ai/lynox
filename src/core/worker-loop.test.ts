@@ -3110,9 +3110,9 @@ describe('WorkerLoop', () => {
   });
 
   it.each([
-    ['the owner\'s run, which could not ask', undefined, WORKER_NOTICES.en.taskReadRefused(true)],
-    ['a run for a person with access, whom no one asks', true, WORKER_NOTICES.en.taskReadRefused(false)],
-  ] as const)('a page the run was refused (%s) books it failed, not again, with the host in the stored result and none in the push', async (_who, asksNoOne, sentence) => {
+    ['the owner\'s run, which could not ask', undefined, WORKER_NOTICES.en.taskReadRefused(true), { only: true, asks: true }],
+    ['a run for a person with access, whom no one asks', true, WORKER_NOTICES.en.taskReadRefused(false), { only: true }],
+  ] as const)('a page the run was refused (%s) books it failed, not again, with the host in the stored result and none in the push', async (_who, asksNoOne, sentence, flags) => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
     const session = makeSession('Bericht erstellt.');
@@ -3127,6 +3127,8 @@ describe('WorkerLoop', () => {
     const [, recorded, status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     expect(status).toBe('failed');
     expect(record).toMatchObject({ noRetry: true, cause: { kind: 'read_refused', hosts: ['source.example.net'] } });
+    // The refused page alone kept the run from its work; lynox asks in the chat only for the owner's run.
+    expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], ...flags });
     expect(String(recorded)).toContain('source.example.net');
     expect(String(recorded)).toMatch(/Bericht erstellt\.$/);
     const pushed = vi.mocked(router.notify).mock.calls[0]![0] as { title: string; body: string; priority: string };
@@ -3250,6 +3252,8 @@ describe('WorkerLoop', () => {
     const [, recorded, status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     expect(status).toBe('failed');
     expect(record).toMatchObject({ noRetry: true, cause: { kind: 'read_refused', hosts: ['source.example.net'] } });
+    // It also failed for something else: not the refused page alone.
+    expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
     expect(String(recorded)).toContain('provider down');
   });
 

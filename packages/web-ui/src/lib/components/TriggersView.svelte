@@ -746,7 +746,7 @@
 		// The spending cap or a check before the run kept it from starting. Nothing went
 		// wrong in it and nothing of it happened: amber, never the success colour.
 		not_run: 'text-warning',
-		// The run kept from a page it needed a yes for: lynox chose not to read, nothing broke.
+		// A run the refused page alone kept from its work: lynox chose not to read, nothing broke.
 		// Amber, as a run that did not start, never the danger colour.
 		page_not_read: 'text-warning',
 	};
@@ -763,10 +763,12 @@
 		not_run: 'tasks.run_not_run',
 		page_not_read: 'tasks.run_page_not_read',
 	};
-	// The engine stores a run that refused a read as failed, and its cause beside it. The card
-	// shows such a run by its cause: lynox did not read on purpose, the run did not fail.
+	// The engine stores a run that refused a read as failed, and its cause beside it. Where the cause
+	// says the refused page was all that kept the run from its work (`only`), the card shows the run
+	// by it; a run that also failed for something else stays failed.
 	function shownRunStatus(trigger: Trigger): string {
-		return trigger.last_run_status === 'failed' && trigger.blocked_reason?.kind === 'read_refused' ? 'page_not_read' : trigger.last_run_status ?? '';
+		const reason = trigger.blocked_reason;
+		return trigger.last_run_status === 'failed' && reason?.kind === 'read_refused' && reason.only === true ? 'page_not_read' : trigger.last_run_status ?? '';
 	}
 
 	$effect(() => { void loadTriggers(); void loadSettingsViewer(); /* both catch their errors */ });
@@ -912,15 +914,16 @@
 								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#each parts.hosts as host, h (h)}{h > 0 ? ' ' : ''}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/each}{parts.after}</p>
 								{/if}
 								<!-- A run that needed a yes is refused again when it runs on its own, so "Run now" is no
-								     way there; the way is a chat, where lynox can ask (U-845). -->
-								{#if trigger.blocked_reason.kind === 'read_refused'}
+								     way there; the way is a chat, where lynox asks the owner (U-845). Only where the
+								     engine says it would ask (`asks`), and only to the owner, whom it asks. -->
+								{#if viewer === 'owner' && trigger.blocked_reason.kind === 'read_refused' && trigger.blocked_reason.asks === true}
 								<p class="mt-1 text-xs text-text-muted break-words" data-read-refused-way>{t('triggers.run_cause.read_refused_way')}</p>
 								{/if}
 							{/if}
 							<!-- A failed workflow run: its error is the run's own text, which this list never shows; the
 							     line points to the run, where it is shown. Only where the engine named a run the reader
 							     may open. -->
-							{#if failedRunLink(trigger)}
+							{#if failedRunLink(trigger) && shownRunStatus(trigger) !== 'page_not_read'}
 								{@const runHref = failedRunLink(trigger)!}
 								<p class="mt-1 text-xs text-text-muted break-words" data-failed-run-link>{t('tasks.run_error_in_run')} <a class="text-accent-text underline" href={runHref}>{t('tasks.open_run')}</a></p>
 							{/if}

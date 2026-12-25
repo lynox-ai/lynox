@@ -22,10 +22,12 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let rows: Record<string, unknown>[] = [];
+let viewer: string | undefined;
 
 beforeEach(() => {
 	rows = [];
-	vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ triggers: rows }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+	viewer = undefined;
+	vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ triggers: rows, ...(viewer === undefined ? {} : { viewer }) }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
 	vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
 	target = document.createElement('div');
 	document.body.appendChild(target);
@@ -94,23 +96,67 @@ describe('the last run of a trigger says how it ended in a word', () => {
 });
 
 describe('a run that refused a read', () => {
-	it.each(['en', 'de'] as const)('%s: says the page was not read, in amber, and names the way through the chat', async (locale) => {
+	const RUN = { ...BASE, last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'failed' };
+	const REFUSED = { kind: 'read_refused', hosts: ['api.example.ch'] };
+	const line = (e: Element | undefined): string => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+	const spanOf = (id: string): HTMLElement | undefined => [...target.querySelectorAll<HTMLElement>('[data-run-status]')].find((e) => e.closest('[data-trigger-id], .group')?.textContent?.includes(id) === true);
+	const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+	it.each(['en', 'de'] as const)('%s: says the page was not read, in amber, only when the refused page alone kept the run from its work', async (locale) => {
 		rows = [
-			{ ...BASE, id: 'refused', title: 'Refused', last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'failed', blocked_reason: { kind: 'read_refused', hosts: ['api.example.ch'] } },
-			{ ...BASE, id: 'failed', title: 'Failed', last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'failed' },
+			{ ...RUN, id: 'only', title: 'Only', blocked_reason: { ...REFUSED, only: true } },
+			{ ...RUN, id: 'also', title: 'Also', blocked_reason: REFUSED },
+			{ ...RUN, id: 'plain', title: 'Plain' },
 		];
 		await render(locale);
-		const spans = [...target.querySelectorAll<HTMLElement>('[data-run-status]')];
-		const refused = spans.find((e) => e.dataset['runShown'] === 'page_not_read');
-		const failed = spans.find((e) => e.dataset['runShown'] === 'failed');
-		expect((refused?.textContent ?? '').replace(/\s+/g, ' ').trim()).toMatch(new RegExp(`· ${t('tasks.run_page_not_read')}$`));
-		expect(refused?.className).toBe('text-warning');
-		expect(refused?.textContent).not.toContain(t('tasks.run_failed'));
-		// A run that failed for another cause still reads as failed, in red.
-		expect((failed?.textContent ?? '').replace(/\s+/g, ' ').trim()).toMatch(new RegExp(`· ${t('tasks.run_failed')}$`));
-		expect(failed?.className).toBe('text-danger');
+		const only = spanOf('Only');
+		expect(only?.dataset['runShown']).toBe('page_not_read');
+		expect(line(only)).toMatch(new RegExp(`· ${esc(t('tasks.run_page_not_read'))}$`));
+		expect(only?.className).toBe('text-warning');
+		// A run that also failed for something else, and one that failed without a refused page, stay failed, in red.
+		for (const title of ['Also', 'Plain']) {
+			const span = spanOf(title);
+			expect(span?.dataset['runShown'], title).toBe('failed');
+			expect(line(span), title).toMatch(new RegExp(`· ${esc(t('tasks.run_failed'))}$`));
+			expect(span?.className, title).toBe('text-danger');
+		}
+	});
+
+	it('does not change a run that did not fail', async () => {
+		rows = [{ ...RUN, id: 'ok', title: 'Ok', last_run_status: 'success', blocked_reason: { ...REFUSED, only: true } }];
+		await render('en');
+		expect(spanOf('Ok')?.dataset['runShown']).toBe('success');
+		expect(line(spanOf('Ok'))).not.toContain('·');
+	});
+
+	it.each(['en', 'de'] as const)('%s: names the way through the chat to the owner, only where lynox would ask', async (locale) => {
+		viewer = 'owner';
+		rows = [
+			{ ...RUN, id: 'asks', title: 'Asks', blocked_reason: { ...REFUSED, only: true, asks: true } },
+			{ ...RUN, id: 'silent', title: 'Silent', blocked_reason: { ...REFUSED, only: true } },
+		];
+		await render(locale);
 		const ways = [...target.querySelectorAll<HTMLElement>('[data-read-refused-way]')];
 		expect(ways.map((e) => (e.textContent ?? '').trim())).toEqual([t('triggers.run_cause.read_refused_way')]);
+		expect(ways[0]?.closest('.group')?.textContent).toContain('Asks');
+	});
+
+	it('does not name the way to someone the owner let in, whom lynox does not ask', async () => {
+		viewer = 'mandate';
+		rows = [{ ...RUN, id: 'asks', title: 'Asks', blocked_reason: { ...REFUSED, only: true, asks: true } }];
+		await render('en');
+		expect(target.querySelectorAll('[data-read-refused-way]')).toHaveLength(0);
+	});
+
+	it('does not point to an error in the run under a page that was not read', async () => {
+		viewer = 'owner';
+		rows = [
+			{ ...RUN, id: 'wf-only', title: 'WfOnly', effect: 'run_workflow', last_run_link: 'run-7', blocked_reason: { ...REFUSED, only: true } },
+			{ ...RUN, id: 'wf-also', title: 'WfAlso', effect: 'run_workflow', last_run_link: 'run-8', blocked_reason: REFUSED },
+		];
+		await render('en');
+		const links = [...target.querySelectorAll<HTMLElement>('[data-failed-run-link]')];
+		expect(links.map((e) => e.closest('.group')?.textContent?.includes('WfAlso'))).toEqual([true]);
 	});
 
 	it('words them as they are worded, in both languages', async () => {
