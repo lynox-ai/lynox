@@ -11,18 +11,25 @@ export interface ReadRefusedReason {
   readonly hosts: readonly string[];
   /** How many more there were; absent when all are named. */
   readonly more?: number;
+  /** Set when the refused page is all that kept the run from its work; absent when it also failed. */
+  readonly only?: true;
+  /** Set for the owner's run that was not refused its pages without a question to anyone (for a workflow:
+   *  one that runs for the owner when started in the chat); absent otherwise. */
+  readonly asks?: true;
 }
 
 const isHost = (h: unknown): h is string => typeof h === 'string' && h.length <= 253 && normalizeHostTarget(`https://${h}`)?.value === h;
 
-/** The cause of a workflow run that was refused a page, or null when it was refused none. */
-export function readRefusedCause(refusals: readonly OriginRefusal[] | undefined): ReadRefusedReason | null {
+/** The cause of a workflow run that was refused a page, or null when it was refused none. `only` and
+ *  `asks` are stored only when true; a cause without them reads as a run that failed and names no
+ *  question in the chat. */
+export function readRefusedCause(refusals: readonly OriginRefusal[] | undefined, at: { readonly only?: boolean; readonly asks?: boolean } = {}): ReadRefusedReason | null {
   const reads = (refusals ?? []).filter(isRefusedRead);
   if (reads.length === 0) return null;
   const all = [...new Set(reads.flatMap((r) => r.targets.values))].sort();
   const hosts = all.filter(isHost).slice(0, HOSTS_MAX);
   const more = all.length - hosts.length;
-  return { kind: 'read_refused', hosts, ...(more > 0 ? { more } : {}) };
+  return { kind: 'read_refused', hosts, ...(more > 0 ? { more } : {}), ...(at.only === true ? { only: true as const } : {}), ...(at.asks === true ? { asks: true as const } : {}) };
 }
 
 /** Every page the run was refused was refused without a question to anyone (a run for someone the owner
@@ -35,11 +42,12 @@ export function readsAskedNoOne(refusals: readonly OriginRefusal[] | undefined):
 /** The stored cause read back, or null for anything {@link readRefusedCause} does not write. */
 export function parseReadRefusedReason(value: unknown): ReadRefusedReason | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const { kind, hosts, more, ...rest } = value as Record<string, unknown>;
+  const { kind, hosts, more, only, asks, ...rest } = value as Record<string, unknown>;
   if (kind !== 'read_refused' || Object.keys(rest).length > 0) return null;
+  if ((only !== undefined && only !== true) || (asks !== undefined && asks !== true)) return null;
   if (!Array.isArray(hosts) || hosts.length > HOSTS_MAX || !hosts.every(isHost)) return null;
   if (hosts.some((h, i) => i > 0 && hosts[i - 1]! >= h)) return null;
   if (more !== undefined && (typeof more !== 'number' || !Number.isSafeInteger(more) || more < 1)) return null;
   if (more === undefined && hosts.length === 0) return null;
-  return { kind, hosts, ...(more !== undefined ? { more } : {}) };
+  return { kind, hosts, ...(more !== undefined ? { more } : {}), ...(only === true ? { only } : {}), ...(asks === true ? { asks } : {}) };
 }

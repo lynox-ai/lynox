@@ -11497,7 +11497,11 @@ export class LynoxHTTPApi {
       const blockedReasonOf = (trigger: TriggerRecord): { blocked_reason: BlockedReason } | null => {
         let refused: BlockedReason | null = null;
         try { refused = watchRefusedNow(trigger, policyContext); } catch { refused = null; }
-        const reason = refused ?? storedRunCause(trigger);
+        const stored = refused ?? storedRunCause(trigger);
+        // Whether the refused page alone ended the run and lynox would ask the owner are facts about
+        // the owner's chat: someone the owner let in reads the cause without them.
+        const reason = stored === null || stored.kind !== 'read_refused' || isOwnerPrincipal(principal) ? stored
+          : { kind: stored.kind, hosts: stored.hosts, ...(stored.more === undefined ? {} : { more: stored.more }) };
         return reason === null ? null : { blocked_reason: reason };
       };
       // The run a workflow plan's failed last run is, for a link to where that run shows its error:

@@ -37,13 +37,13 @@ export type BlockedReason =
   // `next` only for a one-shot, and not from an engine or a row before it existed.
   | { kind: 'not_run'; cause: NotRunCause; managed: boolean; selfHosted: boolean; next?: NotRunNext }
   // The hosts of the pages a scheduled workflow was refused; `more`: how many it does not name.
-  | { kind: 'read_refused'; hosts: readonly string[]; more?: number };
+  | { kind: 'read_refused'; hosts: readonly string[]; more?: number; only?: true; asks?: true };
 
 type PolicyKind = 'watch_allow_list' | 'watch_deny_all' | 'watch_https';
 
 export type BlockedReasonKey =
   | 'triggers.blocked_reason.watch_allow_list' | 'triggers.blocked_reason.watch_deny_all' | 'triggers.blocked_reason.watch_https'
-  | 'triggers.run_cause.read_refused' | 'triggers.run_cause.read_refused_more'
+  | 'triggers.run_cause.read_refused' | 'triggers.run_cause.read_refused_only' | 'triggers.run_cause.read_refused_more'
   | 'triggers.run_cause.watch.blocked' | 'triggers.run_cause.watch.refused' | 'triggers.run_cause.watch.unresolved'
   | 'triggers.run_cause.watch.unreachable' | 'triggers.run_cause.watch.tls' | 'triggers.run_cause.watch.other'
   | 'triggers.run_cause.watch.timeout' | 'triggers.run_cause.watch.http' | 'triggers.run_cause.watch.http_word'
@@ -256,7 +256,8 @@ export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReason
     return { before: next === '' ? before : `${before} ${next}`, hosts: [], after: '' };
   }
   if (reason.kind === 'read_refused') {
-    const [before = '', after = ''] = t('triggers.run_cause.read_refused').split('{hosts}');
+    // Where the status already says the page was not read (`only`), the line does not say it again (U-845).
+    const [before = '', after = ''] = t(reason.only === true ? 'triggers.run_cause.read_refused_only' : 'triggers.run_cause.read_refused').split('{hosts}');
     return { before, hosts: reason.hosts, after: `${reason.more === undefined ? '' : ` ${t('triggers.run_cause.read_refused_more').replace('{n}', String(reason.more))}`}${after}` };
   }
   // A kind this view does not know says nothing, rather than a key or "undefined".
