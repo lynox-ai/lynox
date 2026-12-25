@@ -1,4 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
+import { RUN_LEASE_LOST_RESULT, runLeaseHeld } from './run-lease-gate.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from './consent-ask.js';
 import { SECRET_DIALOG, type DialogLanguage } from '../tools/dialog-text.js';
 import { dialogToolHead } from '../tools/tool-words.js';
@@ -6259,6 +6260,18 @@ export class Agent implements IAgent {
         type: 'tool_result',
         tool_use_id: tc.id,
         content: annotateNonRetryable(`Tool not available in this session: ${tc.name}`),
+        is_error: true,
+      };
+    }
+    // A scheduled run that no longer holds its run lease makes no further call: another process
+    // may have taken the run for lost and started the next one (`run-lease-gate.ts`). Asked before
+    // every call, so a step after a stall does not go out twice. A call already running is not
+    // torn down by this.
+    if (!runLeaseHeld()) {
+      return {
+        type: 'tool_result',
+        tool_use_id: tc.id,
+        content: annotateNonRetryable(RUN_LEASE_LOST_RESULT),
         is_error: true,
       };
     }

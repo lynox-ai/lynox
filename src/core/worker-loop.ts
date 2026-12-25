@@ -48,6 +48,7 @@ import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
 import { HAND_TEST_EFFECTS, HandRunDoor, inAnyTestRun, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, runAsTestRun, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { registerRunScope } from './detached-context.js';
+import { runWithLeaseGate } from './run-lease-gate.js';
 import { fetchPinned } from './network-guard.js';
 import { RunAbortedError } from './agent.js';
 import { readBodyCapped, stripUntrustedSeparators, collapseToSingleLine } from './sanitize.js';
@@ -658,6 +659,12 @@ export interface ActiveTask {
   leaseFenced?: boolean | undefined;
   /** See {@link RunStarterSlot.displaced}. */
   displaced?: boolean | undefined;
+  /**
+   * Until when this loop knows the run's lease to be its own (epoch ms): the end it wrote with
+   * the last renewal that succeeded. Before it no other process can take the run, so the gate
+   * before a tool call reads nothing then (`#leaseGate`).
+   */
+  leaseUntil?: number | undefined;
   /**
    * Aborted by `stopTask` and by nothing else — the owner's stop as a signal of its own.
    *
@@ -2962,8 +2969,10 @@ export class WorkerLoop {
       try {
         const tm = this.engine.getTaskManager();
         const until = new Date(Date.now() + this.#leaseTtl(task.effect)).toISOString();
-        if (tm?.renewLease(task.id, this.leaseHolder, until) === false) {
-          if (!tm.getTrigger(task.id)) {
+        const renewed = tm?.renewLease(task.id, this.leaseHolder, until);
+        if (renewed === true) entry.leaseUntil = Date.parse(until);
+        if (renewed === false) {
+          if (!tm?.getTrigger(task.id)) {
             scheduleGone = true;
             process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was deleted while it ran; the run continues and its end is not recorded on the schedule\n`);
           } else if (entry.displaced === true) {
@@ -2980,10 +2989,7 @@ export class WorkerLoop {
             // (`STOPS_ON_LOST_LEASE`), nor a watch's: its analysis session may not be attached yet,
             // and what the watch writes and tells after its analysis does not read the booking.
             process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} lost its run lease to another engine process; the run stops here\n`);
-            entry.displaced = true;
-            entry.leaseFenced = true;
-            try { entry.session?.abort(); } catch { /* the controller abort below still ends the run */ }
-            entry.controller.abort();
+            this.#endForLostLease(task, entry, true);
             clearInterval(heartbeat);
           }
         }
@@ -3004,7 +3010,7 @@ export class WorkerLoop {
     try {
       // Within the run of this plan, so what the run writes records the chats that wrote the plan
       // (`sourceChatsOf`).
-      await runAsRunOfPlan(task.id, () => workerTaskStorage.run(taskCtx, async () => {
+      await runAsRunOfPlan(task.id, () => runWithLeaseGate(() => this.#leaseGate(task, entry), () => workerTaskStorage.run(taskCtx, async () => {
         // Dispatch on the EFFECT axis (S3-behaviour-a). This switch IS the
         // money-vs-deterministic boundary: run_workflow/run_agent may mint a Run
         // (→ managed onBeforeRun gate / onAfterRun debit); backup/notify never do. The one
@@ -3214,7 +3220,7 @@ export class WorkerLoop {
         const collected = runCollectingMemberNotes(() => (entry.planOf !== undefined ? runAsPlanOf(entry.planOf, dispatch, stamp, trail?.key) : dispatch()), task.title);
         entry.memberNotes = collected.notes;
         await collected.done;
-      }));
+      })));
     } catch (err: unknown) {
       // Bugsink capture for background task failures
       void import('./error-reporting.js').then(({ captureError }) => {
@@ -3448,11 +3454,56 @@ export class WorkerLoop {
     const tm = this.engine.getTaskManager();
     if (!tm) return undefined;
     try {
-      if (tm.renewLease(task.id, this.leaseHolder, new Date(Date.now() + this.#leaseTtl(task.effect)).toISOString())) return true;
+      const until = Date.now() + this.#leaseTtl(task.effect);
+      if (tm.renewLease(task.id, this.leaseHolder, new Date(until).toISOString())) {
+        const live = this.activeTasks.get(task.id);
+        if (live !== undefined) live.leaseUntil = until;
+        return true;
+      }
       return tm.getTrigger(task.id) ? false : undefined;
     } catch {
       return 'failed';
     }
+  }
+
+  /**
+   * A run that no longer holds its lease, or cannot tell: its end is booked only under its lease
+   * (`leaseFenced`), so nothing over a new holder's record. One that lost it (`lost`) does not tell
+   * its own end either (`displaced`); one whose renewal failed may still hold it, and then books and
+   * tells its end as a run that failed. A model run (`stopsOnLostLease`) is stopped as well; any
+   * other run goes on, and its further tool calls ask again (`#leaseGate`).
+   */
+  #endForLostLease(task: Pick<TriggerRecord, 'effect' | 'source'>, entry: ActiveTask, lost: boolean): void {
+    if (lost) entry.displaced = true;
+    entry.leaseFenced = true;
+    if (!stopsOnLostLease(task)) return;
+    try { entry.session?.abort(); } catch { /* the controller abort below still ends the run */ }
+    entry.controller.abort();
+  }
+
+  /**
+   * Whether a tool call of `task`'s run may go (`run-lease-gate.ts`), asked right before each
+   * call in the run, its spawned agents and its workflow steps. While this loop knows the lease
+   * to be its own (`leaseUntil`, the end of the last renewal that succeeded) nothing is read or
+   * written: before that end no other process can take the run. After it the lease is renewed
+   * first, by the same step as before an answer is taken (`#keepLease`). Renewed, or the trigger
+   * gone (the run goes on as before): the call goes. Another holder, nobody, or a renewal that
+   * failed: the call does not go, and the run ends as one that lost its lease or cannot tell
+   * (`#endForLostLease`). A call already running when the lease went is not torn down.
+   */
+  #leaseGate(task: TriggerRecord, entry: ActiveTask): boolean {
+    if (entry.displaced === true) return false;
+    if (entry.leaseUntil !== undefined && Date.now() < entry.leaseUntil) return true;
+    const kept = this.#keepLease(task);
+    if (kept === true || kept === undefined) return true;
+    const stops = stopsOnLostLease(task);
+    if (kept === 'failed') {
+      process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} could not renew its run lease before a tool call; the call is not made${stops ? ' and the run stops here' : ''}\n`);
+    } else {
+      process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} no longer holds its run lease at a tool call; the call is not made${stops ? ' and the run stops here' : ''}\n`);
+    }
+    this.#endForLostLease(task, entry, kept === false);
+    return false;
   }
 
   /**

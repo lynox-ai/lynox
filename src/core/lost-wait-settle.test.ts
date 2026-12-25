@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { WorkerLoop, stopsOnLostLease, type ActiveTask } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import { RunAbortedError } from './agent.js';
+import { runLeaseHeld } from './run-lease-gate.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager } from './task-manager.js';
@@ -1395,5 +1396,111 @@ describe('a run that does not ask and loses its lease while it runs', () => {
     for (const effect of ['run_workflow', 'backup', 'notify', 'bulk_apply', 'bulk_undo', 'bulk_preview', 'bulk_judge'] as const) {
       expect(stopsOnLostLease({ effect, source: 'cron' }), effect).toBe(false);
     }
+  });
+});
+
+describe('a tool call of a run whose lease may have gone', () => {
+  // The run's script stands in for its agent: right before each tool call the agent asks the gate
+  // (`runLeaseHeld`), and makes the call only if it lets the call go.
+  const active = (p: Proc): Map<string, ActiveTask> => (p.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks;
+  function stepper(p: Proc): { calls: boolean[]; next: () => void; waiting: () => number } {
+    const calls: boolean[] = [];
+    const gates: Array<() => void> = [];
+    let waiting = 0;
+    p.script = async (text) => {
+      p.turns.push(text);
+      for (let i = 0; i < 2; i++) {
+        waiting += 1;
+        await new Promise<void>((r) => { gates.push(r); });
+        const go = runLeaseHeld();
+        calls.push(go);
+        if (!go || p.abort.mock.calls.length > 0) throw new RunAbortedError();
+      }
+      return 'done';
+    };
+    return { calls, next: () => { gates.shift()?.(); }, waiting: () => waiting };
+  }
+
+  it('within the lease this loop renewed, a tool call reads and writes nothing', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    const s = stepper(a);
+    await a.loop.tick();
+    await until(() => s.waiting() === 1, 'the run reached its first call');
+    await vi.advanceTimersByTimeAsync(60_000);
+    const renew = vi.spyOn(a.tm, 'renewLease');
+    const read = vi.spyOn(a.tm, 'getTrigger');
+    s.next();
+    await until(() => s.calls.length === 1, 'the call asked the gate');
+    expect(s.calls, 'the call goes').toEqual([true]);
+    expect(renew, 'no renewal written').not.toHaveBeenCalled();
+    expect(read, 'nothing read').not.toHaveBeenCalled();
+  });
+
+  it('after a stall past its lease, the next call renews the lease first and goes when nobody took the run', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    const s = stepper(a);
+    await a.loop.tick();
+    await until(() => s.waiting() === 1, 'the run reached its first call');
+    const entry = active(a).get('p')!;
+    lapse(a);
+    entry.leaseUntil = Date.now() - 1;
+    const renew = vi.spyOn(a.tm, 'renewLease');
+    s.next();
+    await until(() => s.calls.length === 1, 'the call asked the gate');
+    expect(s.calls, 'the call goes').toEqual([true]);
+    expect(renew, 'one renewal, under its own lease').toHaveBeenCalledTimes(1);
+    expect(entry.leaseUntil!, 'the lease is known alive again').toBeGreaterThan(Date.now());
+    expect(entry.controller.signal.aborted).toBe(false);
+  });
+
+  it('after a stall past its lease another process took the run for lost before the heartbeat came: the next call is not made, nothing is booked over that record and nothing told', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    const s = stepper(a);
+    await a.loop.tick();
+    await until(() => s.waiting() === 1, 'the run reached its first call');
+    s.next();
+    await until(() => s.calls.length === 1 && s.waiting() === 2, 'its first call went and it reached the second');
+    const entry = active(a).get('p')!;
+    // The stall: the lease ran out, and the heartbeat has not come round since.
+    lapse(a, Date.now() - 2 * H);
+    entry.leaseUntil = Date.now() - 1;
+    await tick(b);
+    expect(row(b).last_run_status, 'the other process took it for lost').toBe('interrupted');
+    const pushedByA = a.notify.mock.calls.length;
+    s.next();
+    await until(() => !active(a).has('p'), 'the run ended');
+    await settle();
+    expect(s.calls, 'its second call was not let go').toEqual([true, false]);
+    expect(entry.controller.signal.aborted, 'and the run was stopped').toBe(true);
+    expect(row(b).last_run_status, 'the other process\'s record stands').toBe('interrupted');
+    expect(a.notify.mock.calls.length, 'and the stalled run told nothing').toBe(pushedByA);
+  });
+
+  it('a renewal that throws at a call: the call is not made, and the run, which may still hold its lease, books and tells its end as failed', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    const s = stepper(a);
+    await a.loop.tick();
+    await until(() => s.waiting() === 1, 'the run reached its first call');
+    const entry = active(a).get('p')!;
+    entry.leaseUntil = Date.now() - 1;
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    const pushed = a.notify.mock.calls.length;
+    s.next();
+    await until(() => !active(a).has('p'), 'the run ended');
+    await settle();
+    expect(s.calls, 'the call was not let go').toEqual([false]);
+    expect(entry.displaced, 'not displaced: the lease may still be its own').not.toBe(true);
+    expect(row(a).last_run_status, 'its own end, booked under its lease').toBe('failed');
+    expect(a.notify.mock.calls.slice(pushed).map(([m]) => (m as NotificationMessage).title), 'told as failed').toEqual(['\u2717 Hourly report']);
   });
 });
