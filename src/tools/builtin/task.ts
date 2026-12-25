@@ -674,42 +674,35 @@ function createdNote(task: object, byOwner: boolean): string {
   return `. It is listed under Automation › ${'effect' in task ? 'Triggers' : 'Tasks'}.`;
 }
 
-/** The kind of plan whose end `GRANT_END_OF_KIND` says, by the push path the worker takes for it. */
-export type GrantEndKind = 'run' | 'workflow' | 'watch';
-
 /**
- * What the person who set up a plan gets when it runs, as their own session tells them:
- * read off the worker's push path for each kind, never more than it sends them.
- * - run: the plan runs for them (`#runAs`), so its end goes to them and the owner, with the result;
- *   with a member connection it was refused, every grant reads a fixed sentence and the owner the
- *   result; a contained run (it may have read a connected shop's data) pushes a fixed sentence to
- *   both. After the owner's takeover it runs for
- *   the owner, and the result no longer reaches them.
- * - workflow: every grant reads how it ended in a fixed sentence (`recordAndNotify`), the owner the
- *   result.
- * - watch: the person who set it up reads that the page changed (`watchChangedForSetter`), the owner
- *   the address and the summary; after a takeover, nothing.
+ * Where someone the owner let in reads what they get when a plan runs: the plan's card, which says it
+ * per kind in fixed words (`triggers.grant_end.*`, TriggersView), never the model's retelling of it
+ * (U-837, U-853). The report only points there, in their dialog language.
  */
-export const GRANT_END_OF_KIND: Readonly<Record<'de' | 'en', Readonly<Record<GrantEndKind, string>>>> = Object.freeze({
-  en: Object.freeze({
-    run: 'When this task runs on its own, you get its result as a push, and so does the owner of this instance. If the run was not allowed to use a member\'s connection, you only get a message saying how it ended, and only the owner gets the result. If the run may have read data from a connected shop, the push leaves out its result, for you and for the owner. If the owner takes the task over, you no longer get its result after that.',
-    workflow: 'When this workflow runs on its own, you only get a message saying how it ended. Only the owner of this instance gets the result.',
-    watch: 'When the page changes, you only get a message that it has changed. Only the owner of this instance gets its address and the summary. If the owner takes the task over, you get nothing from it after that.',
-  }),
-  de: Object.freeze({
-    run: 'Wenn diese Aufgabe von selbst läuft, bekommst du ihr Ergebnis als Push, und der Inhaber dieser Instanz bekommt es auch. Durfte der Lauf die Verbindung eines Mitglieds nicht nutzen, bekommst du nur eine Nachricht, wie er endete, und das Ergebnis bekommt nur der Inhaber. Kann der Lauf Daten aus einem verbundenen Shop gelesen haben, lässt der Push das Ergebnis weg, bei dir und beim Inhaber. Übernimmt der Inhaber die Aufgabe, bekommst du ihr Ergebnis danach nicht mehr.',
-    workflow: 'Wenn dieser Workflow von selbst läuft, bekommst du nur eine Nachricht, wie er endete. Das Ergebnis bekommt nur der Inhaber dieser Instanz.',
-    watch: 'Wenn sich die Seite ändert, bekommst du nur die Nachricht, dass sie sich geändert hat. Adresse und Zusammenfassung bekommt nur der Inhaber dieser Instanz. Übernimmt der Inhaber die Aufgabe, bekommst du danach nichts mehr.',
-  }),
+export const GRANT_END_POINTER: Readonly<Record<'de' | 'en', string>> = Object.freeze({
+  en: 'What you get when it runs is shown on its card under Automation › Triggers.',
+  de: 'Was du bekommst, wenn er läuft, steht auf seiner Karte unter Automation › Trigger.',
 });
 
 /**
- * The line a created trigger's report ends with in the session of someone the owner let in: what
- * they get when it runs (`GRANT_END_OF_KIND`), in their dialog language. None in the owner's.
+ * The line a created trigger's report ends with in the session of someone the owner let in. None in
+ * the owner's, and none for a row whose card shows no such line (only a run or a workflow has one),
+ * so the pointer never sends the person to a card that says nothing (U-853).
  */
-function grantEndNote(agent: IAgent, kind: GrantEndKind): string {
+function grantEndNote(agent: IAgent, task: object): string {
   if (isOwnerPrincipal(agent.principal)) return '';
-  return `\nTell the person in this chat: ${GRANT_END_OF_KIND[agent.dialogLanguage ?? 'en'][kind]}`;
+  const effect = (task as { effect?: unknown }).effect;
+  if (effect !== 'run_agent' && effect !== 'run_workflow') return '';
+  return `\nTell the person in this chat: ${GRANT_END_POINTER[agent.dialogLanguage ?? 'en']}`;
+}
+
+/**
+ * A row someone the owner let in set up waits for the owner's stamp: it runs once the owner confirms,
+ * whenever that is, so its report names no run time (the time it would have run reads as a promise;
+ * U-837). The owner confirms their own row, so their report keeps the time.
+ */
+function waitsForOwner(task: object, byOwner: boolean): boolean {
+  return !byOwner && pendingConsent(task, false) !== '';
 }
 
 /**
@@ -999,9 +992,9 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
             // its own, it inherits what this one had taken in.
           }), ifReturned);
           w.created('create', task.id);
-          const nextRun = task.next_run_at ? ` — next run: ${task.next_run_at}` : '';
+          const nextRun = task.next_run_at && !waitsForOwner(task, byOwner) ? ` — next run: ${task.next_run_at}` : '';
           const scheduleInfo = input.schedule ? ` (schedule: ${input.schedule})` : '';
-          return `Workflow task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${scheduleInfo}${createdNote(task, byOwner)}`)}${grantEndNote(agent, 'workflow')}`;
+          return `Workflow task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${scheduleInfo}${createdNote(task, byOwner)}`)}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -1013,8 +1006,8 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
             scheduleCron,
           }), ifReturned);
           w.created('create', task.id);
-          const nextRun = task.next_run_at ? ` — next run: ${task.next_run_at}` : '';
-          return `Scheduled task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${createdNote(task, byOwner)}`)}${grantEndNote(agent, 'run')}`;
+          const nextRun = task.next_run_at && !waitsForOwner(task, byOwner) ? ` — next run: ${task.next_run_at}` : '';
+          return `Scheduled task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${createdNote(task, byOwner)}`)}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -1034,7 +1027,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
             watchIntervalMinutes: intervalMinutes,
           }), ifReturned);
           w.created('create', task.id);
-          return `Watch task created: ${formatTaskLine(task, taskReaderOf(agent), ` — it checks ${input.watch_url} every ${String(intervalMinutes)}min${createdNote(task, byOwner)}`)}${grantEndNote(agent, 'watch')}`;
+          return `Watch task created: ${formatTaskLine(task, taskReaderOf(agent), ` — it checks ${input.watch_url} every ${String(intervalMinutes)}min${createdNote(task, byOwner)}`)}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -1045,7 +1038,9 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         return withInstanceWrite(agent, { site: 'task_create#one-shot', kind: 'create', store: 'tasks', target: () => [['type', 'one-shot']], main: ['create'] }, (w) => {
           const task = w.run('create', () => managerRef.create({ ...forTrigger(), nextRunAt: input.run_at }), ifReturned);
           w.created('create', task.id);
-          return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent, 'run')}`;
+          // Waiting for the owner, it runs once they confirm, whenever that is: no time is named.
+          if (waitsForOwner(task, byOwner)) return `One-shot task created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent, task)}`;
+          return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -1055,7 +1050,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         const task = w.run('create', () => managerRef.create(createsTrigger(baseParams) ? forTrigger() : baseParams), ifReturned);
         w.created('create', task.id);
         // A to-do assigned to lynox is a trigger that runs on its own (`createsTrigger`), as a run.
-        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${'effect' in task ? grantEndNote(agent, 'run') : ''}`;
+        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent, task)}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_create', e);
@@ -1079,6 +1074,7 @@ export const TASK_CREATED_BEGINNINGS = [
   'Scheduled task created: ',
   'Watch task created: ',
   'Task scheduled for ',
+  'One-shot task created: ',
   'Created: ',
 ] as const;
 
@@ -1227,7 +1223,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         // string, which the LLM is already trained to read back).
         // Only a trigger (TriggerRecord) carries a schedule — narrow via `in`
         // since the v42 split removed these columns from the TODO (TaskRecord).
-        const scheduleNote = 'next_run_at' in task && task.next_run_at
+        const scheduleNote = 'next_run_at' in task && task.next_run_at && !waitsForOwner(task, isOwnerPrincipal(agent.principal))
           ? ` — next run: ${task.next_run_at}`
           : 'schedule_cron' in task && task.schedule_cron
             ? ` — schedule: ${task.schedule_cron}`
