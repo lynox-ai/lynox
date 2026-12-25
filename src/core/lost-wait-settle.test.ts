@@ -990,6 +990,36 @@ describe('the follow-ups', () => {
     expect(aRecords.mock.results.every((r) => r.value === false), 'nothing booked by the stopped run').toBe(true);
     expect(a.notify.mock.calls.length, 'and no push').toBe(aPushes);
   });
+  it('a live run taken for lost between its answer and the end of its wait stops instead of taking the answer, and tells nothing', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    await askAndPark(a);
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    expect(entry, 'the run is live in its loop').toBeDefined();
+    // The order is forced: the answer lands, then the other loop takes the run for lost and
+    // commits, and only then does the run's own wait read its question again.
+    expect(b.prompts.answerUser(question(b).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    lapse(a);
+    await tick(b);
+    expect(question(b).status, 'the answer stands on the row').toBe('answered');
+    const recorded = row(b);
+    expect(recorded.last_run_status, 'recorded where it was taken for lost').toBe('interrupted');
+    const aRecords = vi.spyOn(a.tm, 'recordTaskRun');
+    const aPushes = a.notify.mock.calls.length;
+    await poll();
+    await until(() => a.finished === 1, 'the run\'s turn returned');
+    await settle();
+    expect(a.answers, 'the answer was not taken').toEqual([DISMISSED]);
+    expect(entry!.controller.signal.aborted, 'its run was aborted').toBe(true);
+    expect(entry!.displaced, 'as displaced').toBe(true);
+    const after = row(a);
+    expect([after.last_run_status, after.last_run_result, after.next_run_at], 'no second end recorded').toEqual([recorded.last_run_status, recorded.last_run_result, recorded.next_run_at]);
+    expect(aRecords.mock.results.every((r) => r.value === false), 'nothing booked by the stopped run').toBe(true);
+    expect(a.notify.mock.calls.length, 'and no push').toBe(aPushes);
+  });
 });
 
 describe('the re-arm and the end of a wait, one condition each', () => {

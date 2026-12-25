@@ -4316,12 +4316,15 @@ export class WorkerLoop {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
         const outcome = await promptStore.waitForSettled(promptId, waitSignal);
-        if (outcome.status === 'answered') return outcome.row.answer ?? DISMISSED_ANSWER;
+        // An answer is taken only while the run still holds the lease it parked under: a run taken
+        // for lost meanwhile had its end recorded elsewhere, and the answer is not its to act on.
+        const answered = outcome.status === 'answered';
+        if (answered && !(active?.leaseFenced === true && this.#leaseLostAt(task.id))) return outcome.row.answer ?? DISMISSED_ANSWER;
         // Taken for lost while it waited: another process recorded the run and closed its question
         // as a lost run, or the lease it parked under is gone. The run ends here as on a park that
         // finds its lease gone: no further step, aborted as a stop aborts it (but not recorded as
         // one), and it tells nobody, because its end was recorded and told where it was taken for lost.
-        if (this.#lostWhileWaiting(task.id, promptId, active)) {
+        if (answered || this.#lostWhileWaiting(task.id, promptId, active)) {
           process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was taken for lost while it waited; the run ends here\n`);
           try {
             promptStore.expirePrompt(promptId, lostRunReason(task));
