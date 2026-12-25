@@ -1203,6 +1203,25 @@ describe('the follow-ups', () => {
     expect(row(a).last_run_status, 'no end booked over the other holder').toBeNull();
     expect(a.notify.mock.calls.length, 'and no push').toBe(pushed);
   });
+  // A plan deleted while its run waits has no lease left to renew: the run takes the answer and
+  // goes on as it did before the renewal (`#keepLease` undefined), it is not taken for lost.
+  it('a run whose plan was deleted while it waited takes the answer that comes after, as before', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    await askAndPark(a);
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    expect(a.prompts.answerUser(question(a).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    expect(a.tm.deleteSchedule('p'), 'the plan is deleted').toBe(true);
+    const pushed = a.notify.mock.calls.length;
+    await poll();
+    await until(() => a.finished === 1, 'the run\'s turn returned');
+    await settle();
+    expect(a.answers, 'the answer was taken').toEqual([ANSWER]);
+    expect(entry!.controller.signal.aborted, 'its run was not aborted').toBe(false);
+    expect(a.tm.getTrigger('p'), 'nothing brought the plan back').toBeUndefined();
+    expect(a.notify.mock.calls.length, 'a deleted plan\'s end is not pushed').toBe(pushed);
+  });
 });
 
 describe('the re-arm and the end of a wait, one condition each', () => {
