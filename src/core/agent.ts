@@ -98,6 +98,7 @@ import { policyNamesHost, typedHostNamesRead } from './network-guard.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
 import { CreatedDocuments, fileIdsInReadText } from './created-documents.js';
 import type { ReadHostYes } from './read-host-yes.js';
+import type { ConnectionHostYes } from './connection-host-yes.js';
 import type { AllowedTargets } from './allowed-targets.js';
 import { providerSearchResults } from './provider-search-results.js';
 import type { ConversationLatch } from './conversation-latch.js';
@@ -804,6 +805,8 @@ export class Agent implements IAgent {
   readonly allowedTargets: AllowedTargets | undefined;
   /** The hosts the owner allowed for further reads in a chat (`ReadHostYes`); the session passes its own. */
   readonly readHostYes: ReadHostYes | undefined;
+  /** The hosts of saved connections the owner allowed for further reads in a chat (`ConnectionHostYes`); the session passes its own. */
+  readonly connectionHostYes: ConnectionHostYes | undefined;
   /** See `IAgent.sendOrigin`. Set per run by the session. */
   sendOrigin?: SendOrigin | undefined;
   /** See `IAgent.confirmedReadHosts`. Set per run by the session. */
@@ -2022,6 +2025,7 @@ export class Agent implements IAgent {
     this.searchResultAddresses = config.searchResultAddresses ?? new SearchResultAddresses();
     this.createdDocuments = config.createdDocuments ?? new CreatedDocuments();
     this.readHostYes = config.readHostYes;
+    this.connectionHostYes = config.connectionHostYes;
     this.allowedTargets = config.allowedTargets;
     this.toolCallTracker = config.toolCallTracker;
     this.userTimezone = config.userTimezone;
@@ -5693,10 +5697,14 @@ export class Agent implements IAgent {
 
   /** Whether the owner named this target, from the conversation's sources and, for a host, the
    *  reviewed contract that governs this call (a reviewed workflow's own run). */
-  private _ownerKnownVerdict(target: SendTarget, asRead = false, plainRead = false, yesRead = false): OwnerKnownVerdict {
+  private _ownerKnownVerdict(target: SendTarget, asRead = false, plainRead = false, yesRead = false, watch = false): OwnerKnownVerdict {
     // A read only: the host of a connected API the owner chose (`ApiStore.readKnownHosts`). A send
     // never asks this, so a profile cannot make a send's target known.
     if (asRead && target.kind === 'host' && this._readKnownHosts().has(target.value)) return 'known';
+    // A read only, never a watch (it reads outside this chat): the host of saved connections the
+    // owner allowed for this chat with the read question's button (`ConnectionHostYes`), while it
+    // still holds. Read apart from `readKnownHosts`, and only for the owner.
+    if (asRead && !watch && target.kind === 'host' && this._connectionHostAllowed(target.value)) return 'known';
     // A read only: a host the policy itself names, its baseline and the operator's floor. A send to
     // one the owner did not name keeps asking.
     if (asRead && target.kind === 'host' && this._policyNamesHost(target.value)) return 'known';
@@ -5767,6 +5775,36 @@ export class Agent implements IAgent {
     return this.ownerKnown?.typedAddress?.(address) === true;
   }
 
+  /**
+   * The chat the read question's connection button binds to (`ConnectionHostYes`): as
+   * {@link _readHostYesThread}, the owner's own chat only. Undefined: no button, and no yes counts.
+   */
+  private _connectionHostYesThread(): string | undefined {
+    if (this.connectionHostYes === undefined || !isOwnerPrincipal(this.principal)) return undefined;
+    return this._acceptanceThreadId();
+  }
+
+  /** The saved connections on `host` the owner may allow for this chat (`ApiStore.connectionsForChatYes`); none when no store can answer. */
+  private _connectionsForChatYes(host: string): Array<{ id: string; name: string }> | null {
+    try {
+      return this.toolContext?.apiStore?.connectionsForChatYes(host) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether the owner allowed further reads of `host`, the read host of saved connections, in this chat, and that yes still holds (`ApiStore.chatYesHolds`). */
+  private _connectionHostAllowed(host: string): boolean {
+    const thread = this._connectionHostYesThread();
+    if (thread === undefined) return false;
+    try {
+      const ids = this.connectionHostYes?.profileIds(thread, host);
+      return ids !== undefined && ids.size > 0 && this.toolContext?.apiStore?.chatYesHolds(host, ids) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Whether the owner allowed further reads of exactly `host` in this chat (`ReadHostYes`). */
   private _readHostAllowed(host: string): boolean {
     const thread = this._readHostYesThread();
@@ -5791,13 +5829,20 @@ export class Agent implements IAgent {
    *  after foreign content (`ApiStore.savedButNotKnown`): the refusal then says so. It names the
    *  settings button only in the owner's run and only when the owner can allow every such host there
    *  (`ApiStore.ownerMayAllowReads`); a mandate cannot, and a connection a person with access set up
-   *  has no button. */
+   *  has no button. In the owner's run, a refused connection whose acceptance lynox can check but
+   *  that does not count here gets the same button, with its own reason (`'releasable'`). */
   private _savedButNotKnown(asRead: boolean, hosts: readonly string[]): SavedConnection {
     if (!asRead || hosts.length === 0) return false;
     try {
       const store = this.toolContext?.apiStore;
-      if (!store || !hosts.every((h) => store.savedButNotKnown(h, this._acceptanceThreadId()))) return false;
-      return isOwnerPrincipal(this.principal) && hosts.every((h) => store.ownerMayAllowReads(h)) ? 'allowable' : 'saved';
+      if (!store) return false;
+      if (hosts.every((h) => store.savedButNotKnown(h, this._acceptanceThreadId()))) {
+        return isOwnerPrincipal(this.principal) && hosts.every((h) => store.ownerMayAllowReads(h)) ? 'allowable' : 'saved';
+      }
+      // The owner's run only: every refused host is a connection the owner can allow in the settings
+      // whose acceptance does not count here (bound to another chat, or none), with no connection on
+      // it from a mandate (`connectionsForChatYes`). Otherwise the text stays as it was.
+      return isOwnerPrincipal(this.principal) && hosts.every((h) => store.ownerMayAllowReads(h) && store.connectionsForChatYes(h) !== null) ? 'releasable' : false;
     } catch {
       return false;
     }
@@ -5983,7 +6028,8 @@ export class Agent implements IAgent {
     const yesRead = plainRead && watchEveryMinutes(tc.name, tc.input) === null && this._yesCoversAddress(readAddress);
     // An address that carries data is asked about however the host is known, a yes for this chat
     // included.
-    const verdicts = targets.map((t) => ({ target: t, verdict: carried || data !== null ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead, yesRead) }));
+    const watching = watchEveryMinutes(tc.name, tc.input) !== null;
+    const verdicts = targets.map((t) => ({ target: t, verdict: carried || data !== null ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead, yesRead, watching) }));
     const foreign = verdicts.filter((v) => v.verdict !== 'known');
     const known = verdicts.filter((v) => v.verdict === 'known').map((v) => v.target.value);
     // A document or a spreadsheet this conversation read, written to after foreign content
@@ -6076,9 +6122,22 @@ export class Agent implements IAgent {
     // address carries data has its own question, with one button.
     const guardedRead = noun === 'page' && !saving && !carried && data === null && !this._typedHostNamesRead();
     const named = guardedRead && this._guardedNamed(noun, saving, foreign);
-    const hostYesThread = guardedRead && yesRead && !lookupFailed
+    // Every host the question names the read host of saved connections the owner may allow for this
+    // chat (`ConnectionHostYes`): the same button then allows further reads of those connections in
+    // this chat, a query or headers included, and replaces the one for pages (`ReadHostYes`). Never
+    // for a watch, nor for a host one of whose connections a mandate brought.
+    const connectionHosts = guardedRead && !lookupFailed && !watching && foreign.length > 0
+      ? foreign.map((v) => (v.target.kind === 'host' ? { host: v.target.value, connections: this._connectionsForChatYes(v.target.value) } : null))
+      : [];
+    const connectionYesThread = connectionHosts.length > 0 && connectionHosts.every((c) => c !== null && c.connections !== null)
+      ? this._connectionHostYesThread() : undefined;
+    const connectionsAsked = connectionYesThread === undefined ? [] : connectionHosts.flatMap((c) => (c === null || c.connections === null ? [] : [{ host: c.host, connections: c.connections }]));
+    const hostYesThread = connectionYesThread === undefined && guardedRead && yesRead && !lookupFailed
       && foreign.every((v) => v.target.kind === 'host') ? this._readHostYesThread() : undefined;
-    const kind = hostYesThread !== undefined ? 'guard-read' as const : 'guard' as const;
+    const kind = hostYesThread !== undefined || connectionYesThread !== undefined ? 'guard-read' as const : 'guard' as const;
+    // A watch under `guarded` on a host the owner allowed for this chat with the connection button:
+    // the question says that yes does not cover a watch.
+    const watchNotCovered = guardedRead && watching && foreign.some((v) => v.target.kind === 'host' && this._connectionHostAllowed(v.target.value));
     // A plain read whose every host the owner allowed for this chat, asked about only because its
     // query is not one they wrote (`_yesCoversAddress`), not a watch (which the yes never covers):
     // the question and the refusal say why that yes does not hold.
@@ -6089,7 +6148,7 @@ export class Agent implements IAgent {
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
       : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input), readShown, sentHeaders)
         : data !== null ? originDataAsk(shown, data, readShown, lang, watchEveryMinutes(tc.name, tc.input), sentHeaders, dataInHeaders)
-          : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read', yesNotForQuery } : undefined, readShown);
+          : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read', yesNotForQuery, ...(connectionYesThread !== undefined ? { connectionNames: connectionsAsked.flatMap((c) => c.connections.map((x) => x.name)) } : {}), ...(watchNotCovered ? { watchNotCovered } : {}) } : undefined, readShown);
     const answer = await this.promptUser(question, consentOptions(kind), consentMeta(kind, { blocked: true }));
     if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
     // Only the guard's own keys allow; every other answer refuses (`decideConsent`).
@@ -6105,7 +6164,19 @@ export class Agent implements IAgent {
     }
     // The hosts the question named, in the chat it was asked in: nothing from the call's input
     // beyond the targets read off it, and only on the button's own key.
-    if (outcome === 'allow-host' && hostYesThread !== undefined) {
+    if (outcome === 'allow-host' && connectionYesThread !== undefined) {
+      // Read again when the answer comes in, since a question can wait: a host that no longer
+      // qualifies gets no yes, and the yes keeps only the connections the question named that are
+      // still there. One saved while it waited was not named, so it does not carry the yes.
+      const now = connectionsAsked.map((c) => {
+        const current = this._connectionsForChatYes(c.host);
+        const named = new Set(c.connections.map((x) => x.id));
+        return { host: c.host, ids: current === null ? null : current.filter((x) => named.has(x.id)).map((x) => x.id) };
+      });
+      if (now.every((c) => c.ids !== null && c.ids.length > 0)) {
+        for (const c of now) this.connectionHostYes?.add(connectionYesThread, c.host, c.ids ?? []);
+      }
+    } else if (outcome === 'allow-host' && hostYesThread !== undefined) {
       for (const v of foreign) if (v.target.kind === 'host') this.readHostYes?.add(hostYesThread, v.target.value);
     }
     return { origin: passed };

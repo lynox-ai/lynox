@@ -3979,6 +3979,34 @@ export class ApiStore {
     return false;
   }
 
+  /**
+   * The saved connections whose read host is `host`, when the owner may allow reads from that host
+   * for one chat (`ConnectionHostYes`): their ids and names, or `null` when none reads from it or
+   * any of them was written by a mandate or has a token endpoint a mandate chose
+   * ({@link endpointFromMandate}). A yes for the host would let every connection on it read, so one
+   * a mandate brought keeps the host out (fail-closed).
+   */
+  connectionsForChatYes(host: string): Array<{ id: string; name: string }> | null {
+    const found: Array<{ id: string; name: string }> = [];
+    for (const profile of this.profiles.values()) {
+      if (profileReadHost(profile) !== host) continue;
+      if (endpointFromMandate(profile)) return null;
+      found.push({ id: profile.id, name: profile.name });
+    }
+    return found.length > 0 ? found : null;
+  }
+
+  /**
+   * Whether a yes the owner gave in a chat for `host`, recorded with the connections in `ids`, still
+   * holds: one of them still exists and still reads from `host`, and no connection on the host came
+   * from a mandate ({@link connectionsForChatYes}). Checked at each read, because a connection
+   * changes outside the chat too (another chat, a file, an import).
+   */
+  chatYesHolds(host: string, ids: ReadonlySet<string>): boolean {
+    const now = this.connectionsForChatYes(host);
+    return now !== null && now.some((c) => ids.has(c.id));
+  }
+
   getAcceptedEgressHosts(): Set<string> {
     const hosts = new Set<string>();
     for (const profile of this.profiles.values()) {
