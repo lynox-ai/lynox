@@ -1509,6 +1509,15 @@ export class KnowledgeLayer implements IKnowledgeLayer {
     return this.retrievalEngine.formatContext(result, maxChars);
   }
 
+  /** {@link formatRetrievalContext}, with the memories the text still holds and whether it holds
+   *  the knowledge graph (`formatContextShown`). */
+  formatRetrievalContextShown(
+    result: KnowledgeRetrievalResult,
+    maxChars?: number | undefined,
+  ): ReturnType<RetrievalEngine['formatContextShown']> {
+    return this.retrievalEngine.formatContextShown(result, maxChars);
+  }
+
   // === Entity Operations ===
 
   /**

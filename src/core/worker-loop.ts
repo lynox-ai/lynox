@@ -4777,7 +4777,8 @@ export class WorkerLoop {
       this.#carryOriginNotice(err, task, () => session.getOriginRefusals?.() ?? []);
       // A page the run was refused before it threw: booked with its cause and not tried again, as below.
       try {
-        const threwAfter = readRefusedCause(session.getOriginRefusals?.() ?? []);
+        const thrownRefusals = session.getOriginRefusals?.() ?? [];
+        const threwAfter = readRefusedCause(thrownRefusals, { asks: isOwnerPrincipal(runAs) && !readsAskedNoOne(thrownRefusals) });
         if (threwAfter !== null && typeof err === 'object' && err !== null) READ_REFUSED_OF_ERROR.set(err, threwAfter);
       } catch { /* the run's own error stands */ }
       throw err;
@@ -4887,7 +4888,9 @@ export class WorkerLoop {
         truncatedResult,
         endedByOwner ? 'stopped' : (questionWentUnanswered || budgetCut !== null || readRefused !== null ? 'failed' : 'success'),
         undefined,
-        readRefused !== null && !endedByOwner ? { cause: readRefused, noRetry: true } : undefined,
+        // The refused page is all that kept the run from its work unless an unanswered question or a cap
+        // ended it too; lynox asks in the chat only for the owner's run whose page waited for a yes.
+        readRefused !== null && !endedByOwner ? { cause: { ...readRefused, ...(questionWentUnanswered || budgetCut !== null ? {} : { only: true as const }), ...(isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals) ? { asks: true as const } : {}) }, noRetry: true } : undefined,
       );
       // A run that parked and was taken for lost meanwhile: its end was recorded and told where it
       // was taken for lost, so nothing of it is told from here either.
@@ -5355,7 +5358,7 @@ export class WorkerLoop {
       const failure = result.fixedError !== undefined ? new FixedTextError(message, result.fixedError) : new Error(message);
       // A send a step refused before the run failed is said before the error, as for a task run.
       this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
-      const threwAfter = readRefusedCause(result.originRefusals);
+      const threwAfter = readRefusedCause(result.originRefusals, { asks: !readsAskedNoOne(result.originRefusals) && this.#chatStartAsksOwner(runHistory, planned.id) });
       if (threwAfter !== null) READ_REFUSED_OF_ERROR.set(failure, threwAfter);
       throw failure;
     }
@@ -5411,7 +5414,7 @@ export class WorkerLoop {
     // before it would run twice. Nor is one whose replaying step did not make its recorded call: the
     // retry fails at the same step.
     this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${readRefused !== null ? 'failed' : result.status ?? 'unknown'}${grantReport}`, 'failed', undefined,
-      { runId: result.runId, ...(readRefused !== null ? { cause: readRefused, noRetry: true as const } : result.replayRefused === true ? { noRetry: true as const } : {}) });
+      { runId: result.runId, ...(readRefused !== null ? { cause: { ...readRefused, ...(result.readsRefusedOnly === true ? { only: true as const } : {}), ...(!readsAskedNoOne(result.originRefusals) && this.#chatStartAsksOwner(runHistory, planned.id) ? { asks: true as const } : {}) }, noRetry: true as const } : result.replayRefused === true ? { noRetry: true as const } : {}) });
     // A webhook run's failure is told by the drain, from its event, and opens no chat thread:
     // its error can carry a third party's text, which a thread would hand the owner's next
     // turn as the assistant's own.

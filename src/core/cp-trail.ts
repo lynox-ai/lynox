@@ -22,7 +22,7 @@
 import { randomUUID } from 'node:crypto';
 import { TARGET_MAX, newCorrelationId, type AuditEntry, type AuditLog } from './audit-log.js';
 import { CP_ADMIN_PRINCIPAL } from './request-principal.js';
-import { readMandateRevocation } from '../contract/http.js';
+import { isCpExportRequestId, readMandateRevocation } from '../contract/http.js';
 
 /** How many unwritten rows the trail keeps for later. */
 export const CP_TRAIL_PENDING_MAX = 256;
@@ -89,13 +89,13 @@ export class CpTrail {
 export type CpExportTargetKind = 'request-id' | 'no-request-id' | 'invalid-request-id';
 
 /**
- * The export's target: the control plane's own id for the job, sent as `X-Lynox-CP-Request`. A
+ * The export's target: the control plane's own id for the job, sent as `CP_EXPORT_REQUEST_HEADER`. A
  * missing or malformed id is named as such and never refused: the export is the customer's data
  * on its way out, and a 400 here would only stop it.
  */
 export function cpExportTarget(header: string | string[] | undefined): { kind: CpExportTargetKind; value: string } {
   if (header === undefined) return { kind: 'no-request-id', value: 'no-request-id' };
-  if (typeof header === 'string' && /^[0-9a-f]{32}$/.test(header)) return { kind: 'request-id', value: `request ${header}` };
+  if (isCpExportRequestId(header)) return { kind: 'request-id', value: `request ${header}` };
   return { kind: 'invalid-request-id', value: 'invalid-request-id' };
 }
 

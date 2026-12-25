@@ -483,7 +483,16 @@ export class RetrievalEngine {
   }
 
   formatContext(result: KnowledgeRetrievalResult, maxChars?: number | undefined): string {
-    if (result.memories.length === 0 && result.entities.length === 0) return '';
+    return this.formatContextShown(result, maxChars).text;
+  }
+
+  /** {@link formatContext}, with the memories the text still holds once it fits `maxChars`, and
+   *  whether it holds the entity names of the knowledge graph: what the model is given is read off
+   *  these, not off every memory the retrieval returned. The graph is never trimmed, and its names
+   *  carry no tier, so whoever reads the tier off `shown` treats a graph shown beside a memory cut
+   *  from outside content as coming from it. */
+  formatContextShown(result: KnowledgeRetrievalResult, maxChars?: number | undefined): { text: string; shown: KnowledgeRetrievalResult['memories']; showsGraph: boolean } {
+    if (result.memories.length === 0 && result.entities.length === 0) return { text: '', shown: [], showsGraph: false };
 
     const limit = maxChars ?? DEFAULT_MAX_KNOWLEDGE_CONTEXT_CHARS;
     const memories = [...result.memories];
@@ -525,7 +534,7 @@ export class RetrievalEngine {
       formatted = this._buildContextString(memories, result.contextGraph, flagged);
     }
 
-    return formatted;
+    return { text: formatted, shown: memories, showsGraph: Boolean(result.contextGraph) };
   }
 
   private _buildContextString(

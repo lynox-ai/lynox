@@ -45,7 +45,7 @@ import { fireBeforeRunGate, reportMeteredCost } from './metered-request.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
 import { currentRunScopeHandle, openPendingRunGroup, openRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup, type RunScopeHandle } from './run-group.js';
 import { channels } from './observability.js';
-import { containsUntrustedMarker, detectInjectionAttempt } from './data-boundary.js';
+import { containsUntrustedMarker, detectInjectionAttempt, shownProvenanceKind } from './data-boundary.js';
 import { ToolCallTracker } from './output-guard.js';
 import { workspaceChangeset, type ChangesetManager } from './changeset.js';
 import {
@@ -1805,8 +1805,16 @@ export class Session {
             threadId: this.sessionId,
           });
           this._retrievedMemoryIds = result.memories.map(m => m.id);
-          this.agent.setKnowledgeContext(knowledgeLayer.formatRetrievalContext(result, undefined, task), {
-            holdsUntrusted: result.memories.some(m => m.sourceType === 'external_unverified'),
+          // Whether the turn holds a memory stored from outside content is read off the memories
+          // the text still holds once it fits, with the tier it shows them under: one the
+          // formatting drops never reaches the model, and one it keeps does. The entity names of
+          // the knowledge graph stay in the text whatever is dropped and carry no tier, so beside
+          // any retrieved memory from outside content they count as coming from it.
+          const { text, shown, showsGraph } = knowledgeLayer.formatRetrievalContextShown(result);
+          const fromOutside = (m: { sourceType?: Parameters<typeof shownProvenanceKind>[0] }): boolean =>
+            shownProvenanceKind(m.sourceType) === 'external_unverified';
+          this.agent.setKnowledgeContext(text, {
+            holdsUntrusted: shown.some(fromOutside) || (showsGraph && result.memories.some(fromOutside)),
           });
         } catch {
           this.agent.setKnowledgeContext('');

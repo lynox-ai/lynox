@@ -763,19 +763,30 @@
 		// The spending cap or a check before the run kept it from starting. Nothing went
 		// wrong in it and nothing of it happened: amber, never the success colour.
 		not_run: 'text-warning',
+		// A run the refused page alone kept from its work: lynox chose not to read, nothing broke.
+		// Amber, as a run that did not start, never the danger colour.
+		page_not_read: 'text-warning',
 	};
 	// Colour alone does not tell these apart from the rest (and not at all to a reader
 	// who does not see colour), so every run that did not succeed carries a word. `stopped`
 	// and `halted` share the muted colour, which makes the word the only thing that
 	// separates them; `failed` and `timeout` share the danger colour.
-	const runStatusWord: Record<string, 'tasks.run_failed' | 'tasks.run_timeout' | 'tasks.run_halted' | 'tasks.run_interrupted' | 'tasks.run_stopped' | 'tasks.run_not_run'> = {
+	const runStatusWord: Record<string, 'tasks.run_failed' | 'tasks.run_timeout' | 'tasks.run_halted' | 'tasks.run_interrupted' | 'tasks.run_stopped' | 'tasks.run_not_run' | 'tasks.run_page_not_read'> = {
 		failed: 'tasks.run_failed',
 		timeout: 'tasks.run_timeout',
 		halted: 'tasks.run_halted',
 		interrupted: 'tasks.run_interrupted',
 		stopped: 'tasks.run_stopped',
 		not_run: 'tasks.run_not_run',
+		page_not_read: 'tasks.run_page_not_read',
 	};
+	// The engine stores a run that refused a read as failed, and its cause beside it. Where the cause
+	// says the refused page was all that kept the run from its work (`only`), the card shows the run
+	// by it; a run that also failed for something else stays failed.
+	function shownRunStatus(trigger: Trigger): string {
+		const reason = trigger.blocked_reason;
+		return trigger.last_run_status === 'failed' && reason?.kind === 'read_refused' && reason.only === true ? 'page_not_read' : trigger.last_run_status ?? '';
+	}
 
 	$effect(() => { void loadTriggers(); void loadSettingsViewer(); /* both catch their errors */ });
 
@@ -898,7 +909,7 @@
 									<span data-next-run={due ? 'due' : 'next'}>{due ? t('tasks.due_since') : t('tasks.next_run')}: {fmtDate(trigger.next_run_at)}</span>
 								{/if}
 								{#if trigger.last_run_at}
-									<span class={runStatusColor[trigger.last_run_status ?? ''] ?? ''} data-run-status={trigger.last_run_status}>{t('tasks.last_run')}: {fmtDate(trigger.last_run_at)}{#if Object.hasOwn(runStatusWord, trigger.last_run_status ?? '')}&nbsp;· {t(runStatusWord[trigger.last_run_status ?? '']!)}{/if}</span>
+									<span class={runStatusColor[shownRunStatus(trigger)] ?? ''} data-run-status={trigger.last_run_status} data-run-shown={shownRunStatus(trigger)}>{t('tasks.last_run')}: {fmtDate(trigger.last_run_at)}{#if Object.hasOwn(runStatusWord, shownRunStatus(trigger))}&nbsp;· {t(runStatusWord[shownRunStatus(trigger)]!)}{/if}</span>
 								{/if}
 								{#if escalationNotice(trigger)}
 									{@const notice = escalationNotice(trigger)!}
@@ -923,11 +934,17 @@
 								{#if parts.before !== '' || parts.hosts.length > 0}
 								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#each parts.hosts as host, h (h)}{h > 0 ? ' ' : ''}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/each}{parts.after}</p>
 								{/if}
+								<!-- A run that needed a yes is refused again when it runs on its own, so "Run now" is no
+								     way there; the way is a chat, where lynox asks the owner (U-845). Only where the
+								     engine says it would ask (`asks`), and only to the owner, whom it asks. -->
+								{#if viewer === 'owner' && trigger.blocked_reason.kind === 'read_refused' && trigger.blocked_reason.asks === true}
+								<p class="mt-1 text-xs text-text-muted break-words" data-read-refused-way>{t('triggers.run_cause.read_refused_way')}</p>
+								{/if}
 							{/if}
 							<!-- A failed workflow run: its error is the run's own text, which this list never shows; the
 							     line points to the run, where it is shown. Only where the engine named a run the reader
 							     may open. -->
-							{#if failedRunLink(trigger)}
+							{#if failedRunLink(trigger) && shownRunStatus(trigger) !== 'page_not_read'}
 								{@const runHref = failedRunLink(trigger)!}
 								<p class="mt-1 text-xs text-text-muted break-words" data-failed-run-link>{t('tasks.run_error_in_run')} <a class="text-accent-text underline" href={runHref}>{t('tasks.open_run')}</a></p>
 							{/if}
