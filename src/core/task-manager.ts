@@ -3,7 +3,7 @@ import type { UntrustedCause } from './untrusted-signals.js';
 import type { RunHistory } from './run-history.js';
 import type { TaskRecord, TriggerRecord, TriggerStatus, TriggerSource, TriggerEffect, TaskStatus, TaskPriority, MemoryScopeRef, PipelineMode, ModelTier } from '../types/index.js';
 import type { DeliveryDetail, DeliverySummary } from './notification-router.js';
-import type { BulkTriggerEffect } from '../types/pipeline.js';
+import type { BulkTriggerEffect, RunRefusedLines } from '../types/pipeline.js';
 import { isValidCron, nextOccurrence } from './cron-parser.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey } from '../contract/vocab.js';
@@ -1255,7 +1255,7 @@ export class TaskManager {
    */
   recordTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; refused?: RunRefusedLines | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // A run a store connection's erasure overlapped (`TriggerStore.erasureOverlapsRun`, from the
     // start of the run that holds the trigger's lease) books STORE_ERASED_RESULT, without its cause
@@ -1264,17 +1264,17 @@ export class TaskManager {
     // them before this write is seen, and one that clears them after it clears what it wrote.
     // lynox's own sentences for a run's end carry nothing the run read, and other paths compare
     // the stored result with them (a plan's takeover, the once-only notice of an ended plan), so
-    // they are booked as they are; the run's cause and member lines go either way.
+    // they are booked as they are; the run's cause, member lines and refused steps go either way.
     return this.history.underRunErasureFence(id, (overlapped) => {
       if (!overlapped) return this.#bookTaskRun(id, result, status, opts);
-      const { cause: _cause, memberNotes: _notes, ...rest } = opts ?? {};
+      const { cause: _cause, memberNotes: _notes, refused: _refused, ...rest } = opts ?? {};
       return this.#bookTaskRun(id, LYNOX_END_SENTENCES.has(result) ? result : STORE_ERASED_RESULT, status, rest);
     });
   }
 
   #bookTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; refused?: RunRefusedLines | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
     //   in one transaction with the check: for a bulk run, whose loop another engine process may
@@ -1291,7 +1291,7 @@ export class TaskManager {
     return this.#recordTaskRun(id, result, status, opts);
   }
 
-  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined }): boolean {
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; refused?: RunRefusedLines | undefined; runId?: string | undefined }): boolean {
     // Written with the status on every run end, cleared when this run has none: a cause is never
     // older than the status it explains.
     const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
@@ -1339,6 +1339,7 @@ export class TaskManager {
         lastRunStatus: status,
         lastRunCause,
         lastRunMemberNotes: opts?.memberNotes,
+        lastRunRefused: opts?.refused,
         lastRunId: opts?.runId,
         nextRunAt: !scheduleKept && oneShotNotRun ? (ends ? null : opts?.retryAt) : undefined,
         retryCount: undefined,
@@ -1438,6 +1439,7 @@ export class TaskManager {
       lastRunStatus: status,
       lastRunCause,
       lastRunMemberNotes: opts?.memberNotes,
+      lastRunRefused: opts?.refused,
       lastRunId: opts?.runId,
       nextRunAt,
       retryCount,

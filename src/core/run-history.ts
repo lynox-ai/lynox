@@ -11,6 +11,7 @@ import { ensureDirSync } from './atomic-write.js';
 import { SQLITE_BUSY_TIMEOUT_MS, corruptFileLeftInPlace, isCorruptionError, scrubFreedPages, zeroDeletedContent } from './sqlite-constants.js';
 import type { CallApiCost, CallContract, CallFiled, GrantLift } from './call-connection.js';
 import type { TaskRecord, TriggerRecord, TriggerStatus, TriggerSource, TriggerEffect, InlinePipelineStep, CapabilityContract, ReviewedGrantStamp, ModelTier, PlannedPipeline } from '../types/index.js';
+import type { RunRefusedLines } from '../types/pipeline.js';
 import { workflowStampState, type WorkflowStampState } from './workflow-stamp.js';
 import type { DeliveryDetail, DeliverySummary } from './notification-router.js';
 import type { WireSnapshot } from './wire-capture.js';
@@ -4395,6 +4396,8 @@ export class RunHistory {
     /** The cause of a failed run (`RunCause`, as JSON), or null: written on every run end. */
     lastRunCause: string | null;
     lastRunMemberNotes?: readonly string[] | undefined;
+    /** The run's refused steps as its result holds them (`RunRefusedLines`); none clears them. */
+    lastRunRefused?: RunRefusedLines | undefined;
     /** The `pipeline_runs` id of a workflow trigger's run; none clears it. */
     lastRunId?: string | undefined;
     // `undefined` leaves next_run_at unchanged; `null` clears it.

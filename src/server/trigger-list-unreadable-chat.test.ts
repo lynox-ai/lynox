@@ -212,6 +212,28 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     }
   });
 
+  it('after a refused page an agent run\'s push left its text out of, the host goes to the owner alone', async () => {
+    const history = (api as unknown as Inner).engine.getRunHistory()!;
+    const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'] });
+    const block = 'The trigger did not read the page on read.example.invalid.';
+    const end = (status: string, lastRunCause: string | null, read: boolean): void => {
+      history.updateTriggerRunResult('p-scheduled-open', {
+        lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: read ? `${block}\n\nr` : 'r', lastRunStatus: status, lastRunCause,
+        ...(read ? { lastRunRefused: { owner: block, named: null, hidden: null, read: true } } : {}),
+      } as never);
+    };
+    end('failed', cause, true);
+    try {
+      const owner = await triggers(asOwner());
+      expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'read_refused', hosts: ['read.example.invalid'] });
+      const mandate = (await triggers(asMandate())).get('p-scheduled-open')!;
+      expect(mandate).not.toHaveProperty('blocked_reason');
+      expect(JSON.stringify(mandate)).not.toContain('read.example');
+    } finally {
+      end('success', null, false);
+    }
+  });
+
   it('control: the owner reads every plan whole, by cookie and by bearer', async () => {
     for (const headers of [{ cookie: `lynox_session=${ownerCookie}` }, { authorization: `Bearer ${SECRET}` }]) {
       const rows = await triggers(headers);

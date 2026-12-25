@@ -49,7 +49,7 @@ import type Database from 'better-sqlite3';
 import type { ApiProfile } from './api-store.js';
 import { dropContentChats } from './content-chats.js';
 import { presetStoreHost } from './oauth-presets.js';
-import { MEMBER_LINES_WITHHELD } from './member-connection-notes.js';
+import { MEMBER_LINES_WITHHELD, memberNotesColumn, refusedOfColumn } from './member-connection-notes.js';
 import { credentialHosts } from './profile-secret-view.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
 import { normalizeHostForMatch } from './shopify-host.js';
@@ -285,6 +285,12 @@ function clearRuns(db: Database.Database, runs: readonly string[], hosts: Readon
   return n;
 }
 
+/** A run end's refused steps with its lines, as stored (`memberNotesColumn`); undefined for any other value. */
+function refusedFormOf(raw: string): ReturnType<typeof refusedOfColumn> {
+  const value = parsed(raw);
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? refusedOfColumn(value) : undefined;
+}
+
 function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): number {
   let n = 0;
   const rows = db.prepare(`SELECT id, confirmed_hosts, last_run_result, last_run_member_notes, params_json FROM triggers
@@ -319,6 +325,14 @@ function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): numbe
       const kept = r.last_run_result !== null && !resultGoes ? MEMBER_LINES_WITHHELD : null;
       db.prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(kept, r.id);
       changed = true;
+    } else if (resultGoes && r.last_run_member_notes !== null) {
+      // The refused steps stand for the owner's block in the result (`memberNotesColumn`): with the
+      // result gone they stand for nothing, and only the lines stay.
+      const form = refusedFormOf(r.last_run_member_notes);
+      if (form !== undefined) {
+        db.prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(memberNotesColumn(form.lines, undefined), r.id);
+        changed = true;
+      }
     }
     // A schedule's values, bound to its workflow's grant: a value that names the shop goes.
     const params = parsed(r.params_json);

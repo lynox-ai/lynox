@@ -11,7 +11,8 @@ import type { IAgent } from '../types/index.js';
 import { createToolContext } from './tool-context.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 import { MEMBER_LINES_WITHHELD, lastRunResultFor, memberNotesRepeat } from './member-connection-notes.js';
-import { WORKER_NOTICES, type MemberEnd } from './worker-notices.js';
+import { WORKER_NOTICES, endForMandates, type MemberEnd } from './worker-notices.js';
+import { grantRunNotice, originRunNotice, type OriginRefusal } from './origin-notices.js';
 import { noticeLanguage } from './notice-language.js';
 import { loadConfig } from './config.js';
 import { triggerForRoute, rowForRoute } from '../server/http-api.js';
@@ -341,7 +342,10 @@ describe("a run's end with member lines, by reader", () => {
 
   it('a column that is there but yields no line reads as the mark: a mandate the sentence, the owner the result as stored', () => {
     const withLines = `${REPLY}\n• ${LINE}`;
-    for (const [i, raw] of ['not json', '[]', '{}', '[1]', '{"withheld":1}', '{"migrated":1}'].entries()) {
+    // The refused steps' form read only whole: any part missing or of another type is the mark.
+    const malformed = ['{"owner":1,"lines":[],"named":null,"hidden":null}', '{"owner":"x","named":null,"hidden":null}', '{"owner":"x","lines":[1],"named":null,"hidden":null}',
+      '{"owner":"x","lines":[],"named":5,"hidden":null}', '{"owner":"x","lines":[],"named":null}', '{"owner":"x","lines":[],"named":null,"hidden":null,"read":1}', '{"owner":"","lines":[],"named":null,"hidden":null}'];
+    for (const [i, raw] of ['not json', '[]', '{}', '[1]', '{"withheld":1}', '{"migrated":1}', ...malformed].entries()) {
       const id = `odd-${i}`;
       seed(id);
       tm.recordTaskRun(id, withLines, 'failed');
@@ -349,6 +353,7 @@ describe("a run's end with member lines, by reader", () => {
       const row = history.getTrigger(id)!;
       expect(row.last_run_withheld, raw).toBe(true);
       expect(row.last_run_member_notes, raw).toBeUndefined();
+      expect(row.last_run_refused, raw).toBeUndefined();
       expect((triggerForRoute(row, MANDATE) as Record<string, unknown>)['last_run_result'], raw).toBe(markedHere('failed'));
       expect((triggerForRoute(row, OWNER_PRINCIPAL) as Record<string, unknown>)['last_run_result'], raw).toBe(withLines);
     }
@@ -389,3 +394,172 @@ describe("a run's end with member lines, by reader", () => {
     expect((triggerForRoute(history.getTrigger('marked')!, MANDATE) as Record<string, unknown>)['last_run_result']).toBeUndefined();
   });
 });
+
+/**
+ * A run's end with refused steps, as each reader reads it. The owner's lines name who set the plan
+ * up (another person with access), a recipient taken from what the run read, and the owner's way
+ * out; anyone else reads the lines the push gave them instead (`grantRunNotice`), with plan and
+ * recipient only as the person the run is for.
+ */
+describe("a run's end with refused steps, by reader", () => {
+  const FOR: RequestPrincipal = { kind: 'mandate', email: 'ida@example.invalid', mandateId: 'G-1' };
+  const OTHER: RequestPrincipal = { kind: 'mandate', email: 'max@example.invalid', mandateId: 'G-2' };
+  // The same address under another grant is not the person the run is for.
+  const REGRANTED: RequestPrincipal = { kind: 'mandate', email: 'ida@example.invalid', mandateId: 'G-9' };
+  const SEND: OriginRefusal = { targets: { values: ['eve@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
+  const SETUP: OriginRefusal = { targets: { values: ['bob@client.example'], unreadable: false }, noun: 'mail', origin: { kind: 'triggerRun', name: 'Plan a', setUpBy: { kind: 'other', who: 'jo@kanzlei.example' } } };
+  const PAGE: OriginRefusal = { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } };
+  const lines = (name: string | null, of: (n: string | null, r: OriginRefusal) => string, rs: readonly OriginRefusal[]): string => [...new Set(rs.map((r) => of(name, r)))].join('\n');
+  const owner = (rs: readonly OriginRefusal[]): string => lines('Plan a', (n, r) => originRunNotice(n, r, 'en'), rs);
+  const grant = (name: string | null, rs: readonly OriginRefusal[]): string => lines(name, (n, r) => grantRunNotice(n, r, 'en'), rs);
+
+  let dir: string;
+  let history: RunHistory;
+  let engine: EngineDb;
+  let tm: TaskManager;
+  const agent = (principal: RequestPrincipal): IAgent => {
+    const ctx = createToolContext({});
+    ctx.taskManager = tm;
+    ctx.runHistory = history;
+    ctx.auditLog = testAuditLog().log;
+    return { name: 't', model: 'm', memory: null, tools: [], onStream: null, activeScopes: undefined, toolContext: ctx, principal } as unknown as IAgent;
+  };
+  const route = (principal: RequestPrincipal): unknown => (triggerForRoute(history.getTrigger('a')!, principal) as Record<string, unknown>)['last_run_result'];
+  const column = (): string | null => (engine.getDb().prepare("SELECT last_run_member_notes FROM triggers WHERE id = 'a'").get() as { last_run_member_notes: string | null }).last_run_member_notes;
+  const hereNotices = (): (typeof WORKER_NOTICES)['en'] => WORKER_NOTICES[noticeLanguage(loadConfig().language)];
+  const toolNotices = (): (typeof WORKER_NOTICES)['en'] => WORKER_NOTICES[noticeLanguage(undefined)];
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-run-refused-readers-'));
+    history = new RunHistory(join(dir, 'h.db'));
+    engine = new EngineDb(join(dir, 'engine.db'));
+    history.setVerbGraph(engine);
+    tm = new TaskManager(history);
+    // A plan the person the run is for set up: their run.
+    history.insertTrigger({ id: 'a', title: 'Plan a', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', confirmedAt: '2026-01-01T00:00:00.000Z', createdBy: 'mandate:ida@example.invalid', createdMandateId: 'G-1' });
+  });
+  afterEach(() => {
+    try { engine.close(); } catch { /* already closed */ }
+    history.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a refused send: the person the run is for reads their named lines, anyone else the nameless ones, the owner the result as stored, on the routes and in task_list', async () => {
+    const block = owner([SEND, SETUP]);
+    // Positive control: the owner's block carries what no one else may read.
+    expect(block).toContain('jo@kanzlei.example');
+    expect(block).toContain('you did not name');
+    const named = grant('Plan a', [SEND, SETUP]);
+    const hidden = grant(null, [SEND, SETUP]);
+    expect(named).toContain('eve@evil.example');
+    expect(hidden).not.toContain('eve@evil.example');
+    const stored = `${block}\n\nReport done.`;
+    tm.recordTaskRun('a', stored, 'success', { refused: { owner: block, named, hidden } });
+    expect(JSON.parse(column()!)).toEqual({ lines: [], owner: block, named, hidden });
+    expect(route(OWNER_PRINCIPAL)).toBe(stored);
+    expect(route(FOR)).toBe(`${named}\n\nReport done.`);
+    expect(route(OTHER)).toBe(`${hidden}\n\nReport done.`);
+    expect(route(REGRANTED)).toBe(`${hidden}\n\nReport done.`);
+    for (const p of [FOR, OTHER, REGRANTED]) {
+      const shaped = JSON.stringify(triggerForRoute(history.getTrigger('a')!, p));
+      expect(shaped).not.toContain('jo@kanzlei.example');
+      expect(shaped).not.toContain('you did not name');
+      expect(shaped).not.toContain('last_run_refused');
+    }
+    expect(JSON.stringify(triggerForRoute(history.getTrigger('a')!, OWNER_PRINCIPAL))).not.toContain('last_run_refused');
+    // task_list shows a run's text only for an end that is no success, and never one of a plan a
+    // person with access set up (`otherRunOf`): an owner's plan that failed, read by each.
+    history.insertTrigger({ id: 'b', title: 'Plan b', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', confirmedAt: '2026-01-01T00:00:00.000Z', createdBy: 'owner' });
+    tm.recordTaskRun('b', `${block}\n\nProvider down.`, 'failed', { refused: { owner: block, named, hidden } });
+    // The line is one line, cut at its end: its start is compared.
+    const byOwner = await taskListTool.handler({}, agent(OWNER_PRINCIPAL));
+    expect(byOwner).toContain(`FAILED (`);
+    expect(byOwner).toContain(`): ${block.split('\n')[0]!.slice(0, 120)}`);
+    for (const p of [FOR, OTHER]) {
+      const listed = await taskListTool.handler({}, agent(p));
+      // Nobody's run: the owner set it up, so every person with access reads the nameless lines.
+      expect(listed).toContain(`): ${hidden.split('\n')[0]!.slice(0, 120)}`);
+      expect(listed).not.toContain('eve@evil.example');
+      expect(listed).not.toContain('jo@kanzlei.example');
+      expect(listed).not.toContain('you did not name');
+    }
+  });
+
+  it('a refused page: the person the run is for reads the sentence their push said and their lines, no run text and no host; the owner the result as stored', async () => {
+    const block = owner([PAGE, SEND]);
+    expect(block).toContain('source.example.net');
+    const named = grant('Plan a', [SEND]);
+    const hidden = grant(null, [SEND]);
+    const stored = `${block}\n\nI could not read https://source.example.net/feed.`;
+    tm.recordTaskRun('a', stored, 'failed', { refused: { owner: block, named, hidden, read: true } });
+    expect(route(OWNER_PRINCIPAL)).toBe(stored);
+    expect(route(FOR)).toBe(`${hereNotices().taskReadRefusedOwnerReport}\n\n${named}`);
+    expect(route(OTHER)).toBe(`${hereNotices().taskReadRefusedOwnerReport}\n\n${hidden}`);
+    for (const p of [FOR, OTHER]) expect(JSON.stringify(triggerForRoute(history.getTrigger('a')!, p))).not.toContain('source.example');
+    // task_list keeps the run's text of a plan a person with access set up from everyone (`otherRunOf`):
+    // an owner's plan, read by someone else, reads the sentence and the nameless lines.
+    history.insertTrigger({ id: 'b', title: 'Plan b', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', confirmedAt: '2026-01-01T00:00:00.000Z', createdBy: 'owner' });
+    tm.recordTaskRun('b', stored, 'failed', { refused: { owner: block, named, hidden, read: true } });
+    const byOther = await taskListTool.handler({}, agent(OTHER));
+    expect(byOther).toContain(`): ${toolNotices().taskReadRefusedOwnerReport}`);
+    expect(byOther).not.toContain('source.example');
+    expect(byOther).not.toContain('could not read');
+    const byOwner = await taskListTool.handler({}, agent(OWNER_PRINCIPAL));
+    expect(byOwner).toContain(`): ${block.slice(0, 80)}`);
+    // A refused page alone: the sentence, nothing else.
+    tm.recordTaskRun('a', `${owner([PAGE])}\n\nNothing found.`, 'failed', { refused: { owner: owner([PAGE]), named: null, hidden: null, read: true } });
+    expect(route(FOR)).toBe(hereNotices().taskReadRefusedOwnerReport);
+    expect(route(OWNER_PRINCIPAL)).toBe(`${owner([PAGE])}\n\nNothing found.`);
+  });
+
+  it('fails closed: an owner\'s block not found exactly once in the result gives the fixed sentence, never the result', () => {
+    const block = owner([SETUP]);
+    const refused = { owner: block, named: grant('Plan a', [SETUP]), hidden: grant(null, [SETUP]) };
+    const cases = Array.of<readonly [string, string]>(['cut short', block.slice(0, 20)], ['twice', `${block}\n\n${block}`], ['absent', 'Report done, jo@kanzlei.example.']);
+    for (const [why, stored] of cases) {
+      tm.recordTaskRun('a', stored, 'success', { refused });
+      const row = history.getTrigger('a')!;
+      expect(route(FOR), why).toBe(endForMandates(hereNotices(), row));
+      expect(route(OTHER), why).toBe(hereNotices().runEndForMandates('finished'));
+      expect(route(OWNER_PRINCIPAL), why).toBe(stored);
+    }
+  });
+
+  it('with member-connection lines too: anyone but the owner reads the fixed sentence and the nameless lines', () => {
+    const block = owner([SEND]);
+    const hidden = grant(null, [SEND]);
+    tm.recordTaskRun('a', `${block}\n\n${REPLY}`, 'halted', { memberNotes: [LINE], refused: { owner: block, named: grant('Plan a', [SEND]), hidden } });
+    expect(route(FOR)).toBe(`${forMandatesOf('ended')}\n• ${hidden}`);
+    expect(route(OWNER_PRINCIPAL)).toBe(`${block}\n\n${REPLY}\n• ${LINE}`);
+    expect(history.getTrigger('a')!.last_run_member_notes).toEqual([LINE]);
+  });
+
+  it('an engine from before reads the stored form as the mark: an object with neither the mark nor the migrated entry', () => {
+    const block = owner([SEND]);
+    tm.recordTaskRun('a', `${block}\n\nDone.`, 'success', { refused: { owner: block, named: null, hidden: null } });
+    const raw: unknown = JSON.parse(column()!);
+    expect(typeof raw === 'object' && raw !== null && !Array.isArray(raw)).toBe(true);
+    expect(raw).not.toHaveProperty('withheld');
+    expect(raw).not.toHaveProperty('migrated');
+    // The next end without refused steps writes the column anew.
+    tm.recordTaskRun('a', 'All done.', 'success');
+    expect(column()).toBeNull();
+    expect(route(FOR)).toBe('All done.');
+  });
+
+  it('a store erasure that takes the result takes the refused steps with it, and leaves the lines', () => {
+    const host = 'acme.myshopify.com';
+    const block = owner([SEND]);
+    tm.recordTaskRun('a', `${block}\n\nUpdated ${host}.`, 'halted', { memberNotes: [LINE], refused: { owner: block, named: null, hidden: null } });
+    clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
+    expect(column()).toBe(JSON.stringify([LINE]));
+    // A block that names the shop is in the result too: both go, and nothing is left.
+    const shopBlock = `The trigger "Plan a" did not write to ${host}.`;
+    tm.recordTaskRun('a', `${shopBlock}\n\nDone.`, 'success', { refused: { owner: shopBlock, named: null, hidden: null } });
+    clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
+    expect(column()).toBeNull();
+    expect(route(FOR)).toBeUndefined();
+  });
+});
+
+const forMandatesOf = (end: MemberEnd): string => WORKER_NOTICES[noticeLanguage(loadConfig().language)].memberEndForMandates(end);

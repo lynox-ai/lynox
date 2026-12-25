@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { scheduledTaskTurn } from '../../packages/web-ui/src/lib/utils/scheduled-task-turn.js';
 import { OWNER_PRINCIPAL, principalFromTag, principalTag } from './request-principal.js';
 import { WORKER_NOTICES } from './worker-notices.js';
+import { grantRunNotice, originRunNotice } from './origin-notices.js';
 import { currentWorkerRunStart, type WorkerRunStart } from './worker-run-start.js';
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
 import { PLAN_ENDED_RESULT } from './plan-pause.js';
@@ -3263,7 +3264,8 @@ describe('WorkerLoop', () => {
     await vi.advanceTimersByTimeAsync(0);
     const call = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     expect(call[2]).toBe('failed');
-    expect(call[3]).toBeUndefined();
+    // No cause and no "not again": only the refused send's lines go with the record (`runEndFor`).
+    expect(Object.keys(call[3] ?? {})).toEqual(['refused']);
   });
 
   it('CONTROL: a run refused only a send stays a success and is tried as before', async () => {
@@ -3276,7 +3278,70 @@ describe('WorkerLoop', () => {
     await vi.advanceTimersByTimeAsync(0);
     const call = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     expect(call[2]).toBe('success');
-    expect(call[3]).toBeUndefined();
+    expect(Object.keys(call[3] ?? {})).toEqual(['refused']);
+  });
+
+  it('a refused send is recorded with the owner\'s block as the result holds it, and the lines a person with access reads in its place', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [refusal];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const owner = originRunNotice('Daily Report', refusal, 'en');
+    expect(record).toEqual({ refused: { owner, named: grantRunNotice('Daily Report', refusal, 'en'), hidden: grantRunNotice(null, refusal, 'en') } });
+    expect(String(recorded)).toBe(`${owner}\n\nBericht erstellt.`);
+    expect(record?.refused?.named).toContain('x@evil.example');
+    expect(record?.refused?.hidden).not.toContain('x@evil.example');
+  });
+
+  it('a contained run records the nameless lines for the person it runs for too, as its push names no target', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [refusal];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session, containment: { isContained: () => true } as never }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, , , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(record?.refused?.named).toBe(grantRunNotice(null, refusal, 'en'));
+    expect(record?.refused?.named).not.toContain('x@evil.example');
+  });
+
+  it('a page the run was refused is recorded as read, with the lines of its other refusals only', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const page = { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } } as const;
+    const mail = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [page, mail];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const owner = [originRunNotice('Daily Report', page, 'en'), originRunNotice('Daily Report', mail, 'en')].join('\n');
+    expect(String(recorded).startsWith(`${owner}\n\n`)).toBe(true);
+    expect(record?.refused).toEqual({ owner, named: grantRunNotice('Daily Report', mail, 'en'), hidden: grantRunNotice(null, mail, 'en'), read: true });
+    expect(JSON.stringify({ named: record?.refused?.named, hidden: record?.refused?.hidden })).not.toContain('source.example.net');
+  });
+
+  it('a run that fails after a refused send records the owner\'s block before the error, with the lines a person with access reads', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [refusal];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const owner = originRunNotice('Daily Report', refusal, 'en');
+    expect(String(recorded).startsWith(`${owner}\n\n`)).toBe(true);
+    expect(record?.refused).toEqual({ owner, named: grantRunNotice('Daily Report', refusal, 'en'), hidden: grantRunNotice(null, refusal, 'en') });
   });
 
   it('a send the run tried again shows its refusal once; another target gets its own line', async () => {

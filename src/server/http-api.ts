@@ -136,7 +136,7 @@ import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandate
 import { questionMandate } from '../core/workflow-questions.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
-import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, lastRunResultFor } from '../core/member-connection-notes.js';
+import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, runEndAs } from '../core/member-connection-notes.js';
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
 import { WORKER_NOTICES, endForMandates } from '../core/worker-notices.js';
@@ -641,15 +641,17 @@ function shownMarks<T extends object>(row: T): T {
   return out as T;
 }
 
-export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_withheld' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
+export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_withheld' | 'last_run_refused' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
   // The stored run cause leaves only as `blocked_reason`, parsed (`storedRunCause`), never as stored.
-  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: _memberNotes, last_run_withheld: _withheld, last_run_id: _runId, ...shaped } = trigger;
+  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: _memberNotes, last_run_withheld: _withheld, last_run_refused: _refused, last_run_id: _runId, ...shaped } = trigger;
   // The last run's member-connection lines never leave as a column, nor the mark that its result may
-  // hold some: the owner reads the lines under the result, anyone else a fixed sentence in place of
-  // a result that has or may hold them (`lastRunResultFor`).
+  // hold some, nor its refused steps: the owner reads the lines under the result, anyone else a fixed
+  // sentence in place of a result that has or may hold them, and their own lines in place of the
+  // owner's on refused steps (`runEndFor`, as `task_list` reads it).
   const owner = isOwnerPrincipal(principal);
+  const notices = WORKER_NOTICES[noticeLanguage(loadConfig().language)];
   const lastRunResult = !hasMemberEnd(trigger) ? shaped.last_run_result
-    : lastRunResultFor(trigger, owner, endForMandates(WORKER_NOTICES[noticeLanguage(loadConfig().language)], trigger));
+    : runEndAs(trigger, principal, { forMandates: endForMandates(notices, trigger), readRefusedReport: notices.taskReadRefusedOwnerReport });
   const stored = { ...shownMarks(shaped), last_run_result: lastRunResult };
   // Whether a wakeup reached the owner, why it did not, the step to take then (their push
   // subscription) and the chat it points to are the owner's: a mandate reading them would be
@@ -11496,6 +11498,9 @@ export class LynoxHTTPApi {
         let refused: BlockedReason | null = null;
         try { refused = watchRefusedNow(trigger, policyContext); } catch { refused = null; }
         const reason = refused ?? storedRunCause(trigger);
+        // A page an agent run was refused is the owner's to read by its host: anyone else reads the run's
+        // end without it, as its push said it (`runEndAs`, `read`).
+        if (reason?.kind === 'read_refused' && trigger.last_run_refused?.read === true && !isOwnerPrincipal(principal)) return null;
         return reason === null ? null : { blocked_reason: reason };
       };
       // The run a workflow plan's failed last run is, for a link to where that run shows its error:
