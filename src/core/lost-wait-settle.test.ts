@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { WorkerLoop, type ActiveTask } from './worker-loop.js';
+import { WorkerLoop, stopsOnLostLease, type ActiveTask } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import { RunAbortedError } from './agent.js';
 import { RunHistory } from './run-history.js';
@@ -87,7 +87,7 @@ function newDir(): string {
 }
 
 /** One engine process on the files in `dir`. Its runs ask one question unless told otherwise. */
-function boot(dir: string): Proc {
+function boot(dir: string, heartbeatMs = 60_000): Proc {
   const history = new RunHistory(join(dir, 'history.db'));
   const engineDb = new EngineDb(join(dir, 'engine.db'));
   history.setVerbGraph(engineDb);
@@ -128,7 +128,7 @@ function boot(dir: string): Proc {
   } as unknown as Engine;
   const notify = vi.fn(async (_m: NotificationMessage) => []);
   const router = { hasChannels: () => true, notify } as unknown as NotificationRouter;
-  const loop = new WorkerLoop(engine, router, 60_000, 300_000, { heartbeatMs: 60_000, ttlMs: 15 * 60_000 });
+  const loop = new WorkerLoop(engine, router, 60_000, 300_000, { heartbeatMs, ttlMs: 15 * 60_000 });
   loops.push(loop);
   const p: Proc = {
     loop, history, tm, db: engineDb.getDb(), prompts, turns: [], answers: [], finished: 0, notify, abort,
@@ -1318,5 +1318,82 @@ describe('a run that does not ask and loses its lease while it runs', () => {
     expect(steps, 'no step after the lease was gone').toEqual(['first']);
     expect(row(b).last_run_status, 'the other process\'s record stands').toBe('interrupted');
     expect(a.notify.mock.calls.length, 'and the stalled run told nothing').toBe(pushedByA);
+  });
+  /** Captures the loop's own stderr lines while `body` runs. */
+  async function withWorkerLines(body: (lines: string[]) => Promise<void>): Promise<void> {
+    const lines: string[] = [];
+    const realWrite = process.stderr.write.bind(process.stderr);
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array, ...rest: unknown[]) => {
+      if (typeof chunk === 'string' && chunk.includes('[lynox:worker]')) { lines.push(chunk); return true; }
+      return (realWrite as (c: string | Uint8Array, ...r: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof process.stderr.write);
+    try { await body(lines); } finally { spy.mockRestore(); }
+  }
+  const lossLines = (lines: string[]): string[] => lines.filter((l) => l.includes('lost its run lease') || l.includes('was taken for lost while it waited'));
+  const active = (p: Proc): Map<string, ActiveTask> => (p.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks;
+
+  it('a parked run whose wait finds its lease taken first ends there; the heartbeat that comes round before the run is over says nothing more', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    let release!: () => void;
+    const after = new Promise<void>((r) => { release = r; });
+    a.script = async (text) => {
+      a.turns.push(text);
+      a.answers.push(await a.ask('Which week?'));
+      await after;
+      return 'done';
+    };
+    await withWorkerLines(async (lines) => {
+      await askAndPark(a);
+      lapse(a, Date.now() - 2 * H);
+      await tick(b);
+      const pushedByA = a.notify.mock.calls.length;
+      await poll();
+      expect(a.answers, 'its wait found the loss and ended').toEqual([DISMISSED]);
+      expect(active(a).has('p'), 'the run is not over yet').toBe(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle();
+      release();
+      await until(() => !active(a).has('p'), 'the run ended');
+      expect(lossLines(lines), 'one line for the one loss, the wait\'s').toEqual([expect.stringContaining('was taken for lost while it waited')]);
+      expect(row(b).last_run_status, 'the other process\'s record stands').toBe('interrupted');
+      expect(a.notify.mock.calls.length, 'and the stalled run told nothing').toBe(pushedByA);
+    });
+  });
+
+  it('a parked run whose heartbeat finds its lease taken first is stopped there; its wait, ended by that stop, says nothing more', async () => {
+    const dir = newDir();
+    // The heartbeat comes round before the wait's poll does.
+    const a = boot(dir, 10_000);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    await withWorkerLines(async (lines) => {
+      await askAndPark(a);
+      lapse(a, Date.now() - 2 * H);
+      await tick(b);
+      const pushedByA = a.notify.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await until(() => !active(a).has('p'), 'the run ended');
+      await settle();
+      expect(lossLines(lines), 'one line for the one loss, the heartbeat\'s').toEqual([expect.stringContaining('the run stops here')]);
+      expect(a.answers, 'its wait ended without an answer').toEqual([DISMISSED]);
+      expect(row(b).last_run_status, 'the other process\'s record stands').toBe('interrupted');
+      expect(a.notify.mock.calls.length, 'and the stalled run told nothing').toBe(pushedByA);
+    });
+  });
+
+  // Only a model run stops: a workflow's steps do not end on the run's abort and its questions read
+  // it as a teardown, and a watch writes and tells after its analysis without reading the booking.
+  it('stops a model run only: not a watch, not a workflow, nor any other effect', () => {
+    expect(stopsOnLostLease({ effect: 'run_agent', source: 'cron' })).toBe(true);
+    expect(stopsOnLostLease({ effect: 'run_agent', source: 'manual' })).toBe(true);
+    expect(stopsOnLostLease({ effect: 'run_agent', source: 'watch' })).toBe(false);
+    for (const effect of ['run_workflow', 'backup', 'notify', 'bulk_apply', 'bulk_undo', 'bulk_preview', 'bulk_judge'] as const) {
+      expect(stopsOnLostLease({ effect, source: 'cron' }), effect).toBe(false);
+    }
   });
 });

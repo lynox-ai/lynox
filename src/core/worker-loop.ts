@@ -351,14 +351,16 @@ const RESUMES_AFTER_LOSS = {
 } as const satisfies Record<TriggerEffect, boolean>;
 /**
  * Per effect: does a run stop when its heartbeat finds its lease held by another process or by
- * nobody? Only a run whose steps the model takes can repeat an outward step beside the run that
- * comes after it, so only those stop. A bulk run's sends and records hold the lease themselves,
- * per target (`BulkLedger`), and it may be resumed beside this one ({@link RESUMES_AFTER_LOSS}); a
- * backup writes a local file and is booked even when another process took its lease; a notice is
- * one push. Every effect has to answer, as in {@link RESUMES_AFTER_LOSS}.
+ * nobody? A model run (`run_agent`) does, except a watch's (see the heartbeat). Every other effect
+ * is not stopped here. A workflow run is not: its steps do not end on the run's abort, and its
+ * questions read that abort as a teardown. A bulk run's sends and records hold the lease
+ * themselves, per target (`BulkLedger`), and it may be resumed beside this one
+ * ({@link RESUMES_AFTER_LOSS}); a backup writes a local file and is booked even when another
+ * process took its lease; a notice is one push. Every effect has to answer, as in
+ * {@link RESUMES_AFTER_LOSS}.
  */
 const STOPS_ON_LOST_LEASE = {
-  run_workflow: true,
+  run_workflow: false,
   run_agent: true,
   backup: false,
   notify: false,
@@ -367,6 +369,10 @@ const STOPS_ON_LOST_LEASE = {
   bulk_preview: false,
   bulk_judge: false,
 } as const satisfies Record<TriggerEffect, boolean>;
+/** Whether the heartbeat stops `task`'s run when it finds the lease gone ({@link STOPS_ON_LOST_LEASE}, a watch's not). */
+export function stopsOnLostLease(task: Pick<TriggerRecord, 'effect' | 'source'>): boolean {
+  return STOPS_ON_LOST_LEASE[task.effect] && task.source !== 'watch';
+}
 const MAX_TASK_RESULT_CHARS = 4000; // truncate for notifications
 const DEFAULT_TASK_TIMEOUT_MS = 5 * 60_000; // 5 minutes per task execution
 // Per-run ceiling on a watch's change-analysis session — it is a single
@@ -2960,16 +2966,19 @@ export class WorkerLoop {
           if (!tm.getTrigger(task.id)) {
             scheduleGone = true;
             process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was deleted while it ran; the run continues and its end is not recorded on the schedule\n`);
-          } else if (!STOPS_ON_LOST_LEASE[task.effect]) {
+          } else if (entry.displaced === true) {
+            // The wait for its answer already ended the run for this loss, and said so.
+          } else if (!stopsOnLostLease(task)) {
             process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} lost its run lease to another engine process\n`);
           } else {
             // Another process holds the lease, or nobody does: it may have taken the run for lost,
-            // recorded it and started the next one. The run stops here, as a run that finds its lease
-            // gone while it waits for an answer does: its end is booked only under its lease
-            // (`leaseFenced`), so nothing over the new holder's, and nothing is told (`displaced`).
-            // A step it already started when the lease went is not torn down; the abort ends the run
-            // at its next turn or tool call. Only an effect whose steps the model takes stops here
-            // (`STOPS_ON_LOST_LEASE`).
+            // recorded it and started the next one. A model run stops here, as a run that finds its
+            // lease gone while it waits for an answer does: its end is booked only under its lease
+            // (`leaseFenced`), so nothing over the new holder's, and its own end is not told
+            // (`displaced`). A step it already started when the lease went is not torn down; the
+            // abort ends the run at its next turn or tool call. A workflow run is not stopped here
+            // (`STOPS_ON_LOST_LEASE`), nor a watch's: its analysis session may not be attached yet,
+            // and what the watch writes and tells after its analysis does not read the booking.
             process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} lost its run lease to another engine process; the run stops here\n`);
             entry.displaced = true;
             entry.leaseFenced = true;
@@ -4404,7 +4413,8 @@ export class WorkerLoop {
         // finds its lease gone: no further step, aborted as a stop aborts it (but not recorded as
         // one), and it tells nobody, because its end was recorded and told where it was taken for lost.
         if (answered || this.#lostWhileWaiting(task.id, promptId, active)) {
-          process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was taken for lost while it waited; the run ends here\n`);
+          // Not said again when the heartbeat already stopped the run for the same loss.
+          if (active?.displaced !== true) process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was taken for lost while it waited; the run ends here\n`);
           try {
             promptStore.expirePrompt(promptId, lostRunReason(task));
             promptStore.releaseTrigger(promptId);
