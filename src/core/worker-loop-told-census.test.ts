@@ -42,8 +42,10 @@ const JUDGED: readonly { in: string; call: string; why: string }[] = [
 ];
 
 /** The options of `recordAndNotify` that give a reader no text of their own: a halt reason picks lynox's
- *  own sentence, the rest are flags and an id. `resultNamed` and `refusedForGrants` are not here. */
-const READ_OPTIONS: ReadonlySet<string> = new Set(['haltReason', 'noRetry', 'toldOnLastAttempt', 'runId']);
+ *  own sentence, the rest are flags and an id. `booked` is a booking the caller already made
+ *  (`RunBooked`: `retry` and `displaced`, both booleans), so it carries no text either.
+ *  `resultNamed` and `refusedForGrants` are not here. */
+const READ_OPTIONS: ReadonlySet<string> = new Set(['haltReason', 'noRetry', 'toldOnLastAttempt', 'runId', 'booked']);
 
 /** Whether a call tells text that is neither judged nor lynox's own sentence. */
 function isOpen(call: Call): boolean {
