@@ -16,16 +16,20 @@ export type ClosedCode =
 	| 'plan_paused'
 	| 'plan_taken_over'
 	| 'plan_ended'
+	| 'run_lost_scheduled'
+	| 'run_lost_one_shot'
 	| 'superseded';
 
-const CODES: ReadonlySet<string> = new Set<ClosedCode>([
-	'process_restarted', 'timed_out', 'run_stopped', 'run_taken_over', 'thread_deleted',
-	'mandate_ended', 'plan_paused', 'plan_taken_over', 'plan_ended', 'superseded',
-]);
+/** Every code, as a record so the compiler asks for each new one. */
+export const CODES: Readonly<Record<ClosedCode, true>> = {
+	process_restarted: true, timed_out: true, run_stopped: true, run_taken_over: true, thread_deleted: true,
+	mandate_ended: true, plan_paused: true, plan_taken_over: true, plan_ended: true,
+	run_lost_scheduled: true, run_lost_one_shot: true, superseded: true,
+};
 
 /** The code of a 410 body, or null for a closed question the server gave no reason for. */
 export function closedCodeOf(code: unknown): ClosedCode | null {
-	return typeof code === 'string' && CODES.has(code) ? (code as ClosedCode) : null;
+	return typeof code === 'string' && Object.hasOwn(CODES, code) ? (code as ClosedCode) : null;
 }
 
 /** Who reads the sentence: the way out differs where only the owner can act. */
@@ -39,20 +43,24 @@ export function closedSentenceKey(code: ClosedCode | null, reader: ClosedReader)
 		case 'mandate_ended': return `chat.prompt_closed.mandate_ended.${reader}`;
 		case 'plan_paused': return `chat.prompt_closed.plan_paused.${reader}`;
 		case 'plan_taken_over': return `chat.prompt_closed.plan_taken_over.${reader}`;
+		case 'run_lost_scheduled': return `chat.prompt_closed.run_lost_scheduled.${reader}`;
+		case 'run_lost_one_shot': return `chat.prompt_closed.run_lost_one_shot.${reader}`;
 		default: return `chat.prompt_closed.${code}`;
 	}
 }
 
 /**
  * Whether the lost answer goes back into the message field. Not where writing it again in this
- * chat is no way out: the chat is gone, a newer question waits for the answer, or only the owner
- * can go on (an ended access, a paused plan).
+ * chat is no way out: the chat is gone, a newer question waits for the answer, only the owner
+ * can go on (an ended access, a paused plan), or the way on is in the plan's triggers (a lost run).
  */
 export function closedDraftAllowed(code: ClosedCode | null, reader: ClosedReader): boolean {
 	switch (code) {
 		case 'thread_deleted':
 		case 'superseded':
 		case 'plan_paused':
+		case 'run_lost_scheduled':
+		case 'run_lost_one_shot':
 			return false;
 		case 'mandate_ended':
 		case 'plan_taken_over':
