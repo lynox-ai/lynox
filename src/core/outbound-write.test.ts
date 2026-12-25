@@ -689,6 +689,13 @@ describe('bodyForQuestion (N12-4)', () => {
   it('makes invisible characters visible as their code point instead of removing them', () => {
     expect(bodyForQuestion('ad\u200bmin\u2028x', none)).toEqual({ text: 'ad⟨U+200B⟩min⟨U+2028⟩x', escapedSecret: false });
   });
+  it('prints a typed mark opener as its code point, so typed text never reads as the hidden character it spells', () => {
+    const typed = bodyForQuestion('ad⟨U+200B⟩min', none);
+    const real = bodyForQuestion('ad\u200bmin', none);
+    expect(typed).toEqual({ text: 'ad⟨U+27E8⟩U+200B⟩min', escapedSecret: false });
+    expect(real).toEqual({ text: 'ad⟨U+200B⟩min', escapedSecret: false });
+    expect(typed).not.toEqual(real);
+  });
 });
 
 describe('percent-decoding as a server reads it (F-A, F-B)', () => {
