@@ -454,8 +454,8 @@ describe("a run's end with refused steps, by reader", () => {
     expect(named).toContain('eve@evil.example');
     expect(hidden).not.toContain('eve@evil.example');
     const stored = `${block}\n\nReport done.`;
-    tm.recordTaskRun('a', stored, 'success', { refused: { owner: block, named, hidden } });
-    expect(JSON.parse(column()!)).toEqual({ lines: [], owner: block, named, hidden });
+    tm.recordTaskRun('a', stored, 'success', { refused: { owner: block, named, hidden, forMandate: 'G-1' } });
+    expect(JSON.parse(column()!)).toEqual({ lines: [], owner: block, named, hidden, forMandate: 'G-1' });
     expect(route(OWNER_PRINCIPAL)).toBe(stored);
     expect(route(FOR)).toBe(`${named}\n\nReport done.`);
     expect(route(OTHER)).toBe(`${hidden}\n\nReport done.`);
@@ -491,7 +491,7 @@ describe("a run's end with refused steps, by reader", () => {
     const named = grant('Plan a', [SEND]);
     const hidden = grant(null, [SEND]);
     const stored = `${block}\n\nI could not read https://source.example.net/feed.`;
-    tm.recordTaskRun('a', stored, 'failed', { refused: { owner: block, named, hidden, read: true } });
+    tm.recordTaskRun('a', stored, 'failed', { refused: { owner: block, named, hidden, read: true, forMandate: 'G-1' } });
     expect(route(OWNER_PRINCIPAL)).toBe(stored);
     expect(route(FOR)).toBe(`${hereNotices().taskReadRefusedOwnerReport}\n\n${named}`);
     expect(route(OTHER)).toBe(`${hereNotices().taskReadRefusedOwnerReport}\n\n${hidden}`);
@@ -510,6 +510,33 @@ describe("a run's end with refused steps, by reader", () => {
     tm.recordTaskRun('a', `${owner([PAGE])}\n\nNothing found.`, 'failed', { refused: { owner: owner([PAGE]), named: null, hidden: null, read: true } });
     expect(route(FOR)).toBe(hereNotices().taskReadRefusedOwnerReport);
     expect(route(OWNER_PRINCIPAL)).toBe(`${owner([PAGE])}\n\nNothing found.`);
+  });
+
+  it('the named lines go to the grant recorded with the run, not to who edits the plan after it', () => {
+    const named = grant('Plan a', [SEND]);
+    const hidden = grant(null, [SEND]);
+    const block = owner([SEND]);
+    const stored = `${block}\n\nReport done.`;
+    tm.recordTaskRun('a', stored, 'success', { refused: { owner: block, named, hidden, forMandate: 'G-1' } });
+    // The second grant becomes the plan's editor: the plan as it stands now names them.
+    engine.getDb().prepare("UPDATE triggers SET mandate_editor = 'mandate:max@example.invalid', mandate_editor_id = 'G-2', mandate_edited_at = datetime('now') WHERE id = 'a'").run();
+    expect(history.getTrigger('a')).toMatchObject({ mandate_editor: 'mandate:max@example.invalid', mandate_editor_id: 'G-2' });
+    expect(route(OTHER)).toBe(`${hidden}\n\nReport done.`);
+    expect(route(FOR)).toBe(`${named}\n\nReport done.`);
+    // CONTROL: the owner reads the result as stored.
+    expect(route(OWNER_PRINCIPAL)).toBe(stored);
+  });
+
+  it('a run recorded with no grant names nobody: every person with access reads the nameless lines', () => {
+    const named = grant('Plan a', [SEND]);
+    const hidden = grant(null, [SEND]);
+    const block = owner([SEND]);
+    const stored = `${block}\n\nReport done.`;
+    tm.recordTaskRun('a', stored, 'success', { refused: { owner: block, named, hidden } });
+    expect(JSON.parse(column()!)).not.toHaveProperty('forMandate');
+    for (const p of [FOR, OTHER, REGRANTED]) expect(route(p)).toBe(`${hidden}\n\nReport done.`);
+    // CONTROL: the owner reads the result as stored.
+    expect(route(OWNER_PRINCIPAL)).toBe(stored);
   });
 
   it('fails closed: an owner\'s block not found exactly once in the result gives the fixed sentence, never the result', () => {
@@ -534,7 +561,7 @@ describe("a run's end with refused steps, by reader", () => {
     expect(history.getTrigger('a')!.last_run_member_notes).toEqual([LINE]);
   });
 
-  it('an engine from before reads the stored form as the mark: an object with neither the mark nor the migrated entry', () => {
+  it('the stored form is an object with neither the mark\'s nor the migrated entry\'s key', () => {
     const block = owner([SEND]);
     tm.recordTaskRun('a', `${block}\n\nDone.`, 'success', { refused: { owner: block, named: null, hidden: null } });
     const raw: unknown = JSON.parse(column()!);

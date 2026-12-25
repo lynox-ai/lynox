@@ -11497,9 +11497,9 @@ export class LynoxHTTPApi {
         let refused: BlockedReason | null = null;
         try { refused = watchRefusedNow(trigger, policyContext); } catch { refused = null; }
         const reason = refused ?? storedRunCause(trigger);
-        // A page an agent run was refused is the owner's to read by its host: anyone else reads the run's
-        // end without it, as its push said it (`runEndAs`, `read`).
-        if (reason?.kind === 'read_refused' && trigger.last_run_refused?.read === true && !isOwnerPrincipal(principal)) return null;
+        // A page a run was refused is the owner's to read by its host: no push names it to anyone else,
+        // so nobody else reads it here either, whatever the run (agent run or workflow).
+        if (reason?.kind === 'read_refused' && !isOwnerPrincipal(principal)) return null;
         return reason === null ? null : { blocked_reason: reason };
       };
       // The run a workflow plan's failed last run is, for a link to where that run shows its error:

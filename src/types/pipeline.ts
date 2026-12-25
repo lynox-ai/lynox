@@ -331,12 +331,15 @@ export type BulkWriteEffect = Exclude<BulkTriggerEffect, 'bulk_preview' | 'bulk_
  * person with access reads in its place (`grantRunNotice`), with the plan and the target for the
  * person the run is for, without both for anyone else; null: none. `read`: the run was refused a
  * page, and the push to the person it is for left its text out (`taskReadRefusedOwnerReport`).
+ * `forMandate`: the grant the run was for, as its push went (`questionMandate`), recorded at the run's
+ * end: only that grant reads `named`, whoever edits the plan later; absent: nobody does.
  */
 export interface RunRefusedLines {
   readonly owner: string;
   readonly named: string | null;
   readonly hidden: string | null;
   readonly read?: true | undefined;
+  readonly forMandate?: string | undefined;
 }
 
 export interface TriggerRecord {

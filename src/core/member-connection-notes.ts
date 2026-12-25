@@ -14,7 +14,7 @@ import type { ApiProfile } from './api-store.js';
 import type { MandateEnds } from './mandate-ends.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { memberRefusalCase, memberRefusalOwnerNote, memberRefusalText, sharedRefreshOwnerNote, sharedRefreshRefusal, type OwnerNote } from './profile-secret-view.js';
-import { isOwnerPrincipal, planAuthorshipOf, planMandate, type PlanAuthorshipRow, type RequestPrincipal } from './request-principal.js';
+import { isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
 import type { RunRefusedLines } from '../types/pipeline.js';
 
 /** Start of the line a member connection's refusal is written as. */
@@ -98,7 +98,7 @@ export function hasMemberEnd(row: { last_run_member_notes?: readonly string[] | 
  */
 export function memberNotesColumn(lines: readonly string[], refused: RunRefusedLines | undefined): string | null {
   if (refused !== undefined) {
-    return JSON.stringify({ lines, owner: refused.owner, named: refused.named, hidden: refused.hidden, ...(refused.read === true ? { read: true } : {}) });
+    return JSON.stringify({ lines, owner: refused.owner, named: refused.named, hidden: refused.hidden, ...(refused.read === true ? { read: true } : {}), ...(refused.forMandate !== undefined ? { forMandate: refused.forMandate } : {}) });
   }
   return lines.length > 0 ? JSON.stringify(lines) : null;
 }
@@ -108,23 +108,23 @@ export function memberNotesColumn(lines: readonly string[], refused: RunRefusedL
  * for any object that is not that form whole, which the caller reads as the mark.
  */
 export function refusedOfColumn(parsed: object): { lines: string[]; refused: RunRefusedLines } | undefined {
-  const o = parsed as { lines?: unknown; owner?: unknown; named?: unknown; hidden?: unknown; read?: unknown };
+  const o = parsed as { lines?: unknown; owner?: unknown; named?: unknown; hidden?: unknown; read?: unknown; forMandate?: unknown };
   const textOrNull = (v: unknown): v is string | null => v === null || (typeof v === 'string' && v !== '');
   if (!Array.isArray(o.lines) || !o.lines.every((l): l is string => typeof l === 'string')) return undefined;
   if (typeof o.owner !== 'string' || o.owner === '' || !textOrNull(o.named) || !textOrNull(o.hidden)) return undefined;
   if (o.read !== undefined && o.read !== true) return undefined;
-  return { lines: o.lines, refused: { owner: o.owner, named: o.named, hidden: o.hidden, ...(o.read === true ? { read: true as const } : {}) } };
+  if (o.forMandate !== undefined && (typeof o.forMandate !== 'string' || o.forMandate === '')) return undefined;
+  return { lines: o.lines, refused: { owner: o.owner, named: o.named, hidden: o.hidden, ...(o.read === true ? { read: true as const } : {}), ...(typeof o.forMandate === 'string' ? { forMandate: o.forMandate } : {}) } };
 }
 
 /**
- * Whether `reader` is the person a trigger's run is for, as the engine decides it (`planMandate`):
- * the mandate its plan names, by tag and grant id. A mark without a grant id names nobody here: a
- * tag names an address, which a new grant can carry again.
+ * Whether `reader` is the person a trigger's last run was for: the grant recorded at the run's end
+ * (`forMandate`, the grant its push went to). Read from the run, not from the plan as it stands: a
+ * person with access who edits the plan after the run is not who that run was for. None recorded:
+ * nobody.
  */
-export function runIsFor(reader: RequestPrincipal, row: PlanAuthorshipRow): boolean {
-  if (reader.kind !== 'mandate' || reader.mandateId === undefined) return false;
-  const plan = planMandate(planAuthorshipOf(row))?.principal;
-  return plan !== undefined && plan.kind === 'mandate' && plan.email === reader.email && plan.mandateId === reader.mandateId;
+export function runIsFor(reader: RequestPrincipal, refused: RunRefusedLines | undefined): boolean {
+  return reader.kind === 'mandate' && reader.mandateId !== undefined && refused?.forMandate === reader.mandateId;
 }
 
 /** Who reads a run's end ({@link runEndFor}), and lynox's sentences in the instance's notice language. */
@@ -201,11 +201,11 @@ export function lastRunResultFor(
  * language, for this row (`endForMandates`, `taskReadRefusedOwnerReport`).
  */
 export function runEndAs(
-  row: Parameters<typeof runEndFor>[0] & PlanAuthorshipRow,
+  row: Parameters<typeof runEndFor>[0],
   principal: RequestPrincipal,
   sentences: { readonly forMandates: string; readonly readRefusedReport: string },
 ): string | undefined {
-  return runEndFor(row, { owner: isOwnerPrincipal(principal), runFor: runIsFor(principal, row), ...sentences });
+  return runEndFor(row, { owner: isOwnerPrincipal(principal), runFor: runIsFor(principal, row.last_run_refused), ...sentences });
 }
 
 /** Whether a run in progress collects the lines itself, so a report that also picks them up

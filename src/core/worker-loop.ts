@@ -977,16 +977,19 @@ export class WorkerLoop {
 
   /**
    * Hands the refusal notice of a run that ended by throwing to where the failure is recorded
-   * (`ORIGIN_NOTICE_OF_ERROR`), with the lines a person with access reads in its place. `named`:
-   * as {@link #refusedLines}. Never throws: a notice that cannot be built is left out, and the
+   * (`ORIGIN_NOTICE_OF_ERROR`), with the lines a person with access reads in its place, never with
+   * plan and target: a failure's push carries no refusal lines. Never throws: a notice that cannot be built is left out, and the
    * run's own error, with the status it decides (failed, timeout, stopped), is what is recorded.
    */
-  #carryOriginNotice(err: unknown, task: TriggerRecord, refusals: () => readonly OriginRefusal[], named: boolean): void {
+  #carryOriginNotice(err: unknown, task: TriggerRecord, refusals: () => readonly OriginRefusal[]): void {
     if (typeof err !== 'object' || err === null) return;
     try {
       const all = refusals();
       const notice = this.#originRefusedNotice(task, all);
-      if (notice !== null) ORIGIN_NOTICE_OF_ERROR.set(err, this.#refusedLines(task, notice, all, { named }));
+      // A page the run was refused: a person with access reads neither its text nor the page (`read`),
+      // and their lines leave the page out, as the success path stores them.
+      const read = all.some(isRefusedRead);
+      if (notice !== null) ORIGIN_NOTICE_OF_ERROR.set(err, this.#refusedLines(task, notice, read ? all.filter((r) => !isRefusedRead(r)) : all, { named: false, read }));
     } catch { /* the run's own error stands */ }
   }
 
@@ -4347,7 +4350,7 @@ export class WorkerLoop {
       // A run that fails, times out or is stopped after a send was refused still says so in its
       // recorded result: the owner learns of the refusal from the result, not from the model.
       // The person the run is for reads its refused sends with plan and target, as its push gives them.
-      this.#carryOriginNotice(err, task, () => session.getOriginRefusals?.() ?? [], true);
+      this.#carryOriginNotice(err, task, () => session.getOriginRefusals?.() ?? []);
       // A page the run was refused before it threw: booked with its cause and not tried again, as below.
       try {
         const threwAfter = readRefusedCause(session.getOriginRefusals?.() ?? []);
@@ -4435,10 +4438,15 @@ export class WorkerLoop {
     const readNote = readRefused === null ? null : notices.taskReadRefused(isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals));
     // The owner's lines in the result, with the lines a person with access reads in their place, as
     // the pushes below give them (`runEndFor`): after a refused page without the page, and without
-    // the run's text (`read`). A contained run's push names neither plan nor target to them, so
-    // neither does the stored line the person the run is for reads (`named` false).
+    // the run's text (`read`). Plan and target only as the push below gives them to the person the
+    // run is for: not for a contained run, nor where the plan is hidden from them. Who that person
+    // is is recorded with the run (`forMandate`), not read off the plan later.
+    const refusedFor = questionMandate(runAs);
     const withRefused: { refused?: RunRefusedLines } = originRefused === null ? {}
-      : { refused: this.#refusedLines(task, originRefused, pushedRefusals, { named: !errorTextReduced(this.engine.getToolContext().containment, { threadId: session.sessionId, bulkRunId: task.bulk_run_id ?? undefined }), read: readRefused !== null }) };
+      : { refused: {
+        ...this.#refusedLines(task, originRefused, pushedRefusals, { named: refusedFor !== null && !this.#planHiddenFrom(task, runAs) && !errorTextReduced(this.engine.getToolContext().containment, { threadId: session.sessionId, bulkRunId: task.bulk_run_id ?? undefined }), read: readRefused !== null }),
+        ...(refusedFor !== null ? { forMandate: refusedFor.mandateId } : {}),
+      } };
 
     // Who ended the run, when an unanswered question is how it ended (see below).
     const endedByOwner = questionWentUnanswered && active?.stopRequested === true;
@@ -4928,7 +4936,7 @@ export class WorkerLoop {
       const failure = result.fixedError !== undefined ? new FixedTextError(message, result.fixedError) : new Error(message);
       // A send a step refused before the run failed is said before the error, as for a task run.
       // Without plan or target for every person with access, as a workflow's push says them (`refusedForGrants`).
-      this.#carryOriginNotice(failure, task, () => result.originRefusals ?? [], false);
+      this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
       const threwAfter = readRefusedCause(result.originRefusals);
       if (threwAfter !== null) READ_REFUSED_OF_ERROR.set(failure, threwAfter);
       throw failure;

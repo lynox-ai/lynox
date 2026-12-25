@@ -191,19 +191,27 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     expect(row).toMatchObject({ schedule_cron: '0 9 * * 1', status: 'open' });
   };
 
-  it('the hosts of pages a run was refused go to who may read the plan', async () => {
+  it('the hosts of pages any run was refused go to the owner alone, not to a person with access who may read the plan', async () => {
     const history = (api as unknown as Inner).engine.getRunHistory()!;
     const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'] });
+    // A workflow plan's run: no `last_run_refused`, so no `read` mark either.
     const end = (status: string, lastRunCause: string | null): void => {
       for (const id of ['p-scheduled', 'p-scheduled-open']) history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'r', lastRunStatus: status, lastRunCause } as never);
     };
     end('failed', cause);
     try {
       const reason = { kind: 'read_refused', hosts: ['read.example.invalid'] };
+      // CONTROL: the owner reads the hosts on both plans.
       const owner = await triggers(asOwner());
       expect(owner.get('p-scheduled')!['blocked_reason']).toEqual(reason);
+      expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual(reason);
+      expect(history.getTrigger('p-scheduled-open')!.last_run_refused).toBeUndefined();
       const mandate = await triggers(asMandate());
-      expect(mandate.get('p-scheduled-open')!['blocked_reason']).toEqual(reason);
+      const open = mandate.get('p-scheduled-open')!;
+      // They may read this plan, and still do not read the hosts.
+      shown(open);
+      expect(open).not.toHaveProperty('blocked_reason');
+      expect(JSON.stringify(open)).not.toContain('read.example');
       const closed = mandate.get('p-scheduled')!;
       hidden(closed);
       expect(JSON.stringify(closed)).not.toContain('read.example');

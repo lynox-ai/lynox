@@ -3281,8 +3281,11 @@ describe('WorkerLoop', () => {
     expect(Object.keys(call[3] ?? {})).toEqual(['refused']);
   });
 
-  it('a refused send is recorded with the owner\'s block as the result holds it, and the lines a person with access reads in its place', async () => {
-    const task = makeTask();
+  // A plan a person with access set up: its run is for their grant.
+  const grantTask = (): TriggerRecord => makeTask({ created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+
+  it('a refused send is recorded with the owner\'s block as the result holds it, the lines a person with access reads in its place, and the grant the run was for', async () => {
+    const task = grantTask();
     const tm = makeTaskManager([task]);
     const session = makeSession('Bericht erstellt.');
     const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
@@ -3292,14 +3295,29 @@ describe('WorkerLoop', () => {
     await vi.advanceTimersByTimeAsync(0);
     const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     const owner = originRunNotice('Daily Report', refusal, 'en');
-    expect(record).toEqual({ refused: { owner, named: grantRunNotice('Daily Report', refusal, 'en'), hidden: grantRunNotice(null, refusal, 'en') } });
+    expect(record).toEqual({ refused: { owner, named: grantRunNotice('Daily Report', refusal, 'en'), hidden: grantRunNotice(null, refusal, 'en'), forMandate: 'TEST-GRANT-EVA' } });
     expect(String(recorded)).toBe(`${owner}\n\nBericht erstellt.`);
     expect(record?.refused?.named).toContain('x@evil.example');
     expect(record?.refused?.hidden).not.toContain('x@evil.example');
   });
 
-  it('a contained run records the nameless lines for the person it runs for too, as its push names no target', async () => {
+  it('CONTROL: an owner\'s plan records no grant, and the nameless lines as the named ones', async () => {
     const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [refusal];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, , , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const hidden = grantRunNotice(null, refusal, 'en');
+    expect(record).toEqual({ refused: { owner: originRunNotice('Daily Report', refusal, 'en'), named: hidden, hidden } });
+    expect(record?.refused).not.toHaveProperty('forMandate');
+  });
+
+  it('a contained run records the nameless lines for the person it runs for too, as its push names no target', async () => {
+    const task = grantTask();
     const tm = makeTaskManager([task]);
     const session = makeSession('Bericht erstellt.');
     const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
@@ -3308,12 +3326,14 @@ describe('WorkerLoop', () => {
     await loop.tick();
     await vi.advanceTimersByTimeAsync(0);
     const [, , , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    // Positive control: the run is for the grant, so only containment takes the names.
+    expect(record?.refused?.forMandate).toBe('TEST-GRANT-EVA');
     expect(record?.refused?.named).toBe(grantRunNotice(null, refusal, 'en'));
     expect(record?.refused?.named).not.toContain('x@evil.example');
   });
 
   it('a page the run was refused is recorded as read, with the lines of its other refusals only', async () => {
-    const task = makeTask();
+    const task = grantTask();
     const tm = makeTaskManager([task]);
     const session = makeSession('Bericht erstellt.');
     const page = { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } } as const;
@@ -3325,12 +3345,12 @@ describe('WorkerLoop', () => {
     const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     const owner = [originRunNotice('Daily Report', page, 'en'), originRunNotice('Daily Report', mail, 'en')].join('\n');
     expect(String(recorded).startsWith(`${owner}\n\n`)).toBe(true);
-    expect(record?.refused).toEqual({ owner, named: grantRunNotice('Daily Report', mail, 'en'), hidden: grantRunNotice(null, mail, 'en'), read: true });
+    expect(record?.refused).toEqual({ owner, named: grantRunNotice('Daily Report', mail, 'en'), hidden: grantRunNotice(null, mail, 'en'), read: true, forMandate: 'TEST-GRANT-EVA' });
     expect(JSON.stringify({ named: record?.refused?.named, hidden: record?.refused?.hidden })).not.toContain('source.example.net');
   });
 
-  it('a run that fails after a refused send records the owner\'s block before the error, with the lines a person with access reads', async () => {
-    const task = makeTask();
+  it('a run that fails after a refused send records the owner\'s block before the error, and only the nameless lines, with no grant', async () => {
+    const task = grantTask();
     const tm = makeTaskManager([task]);
     const session = makeSession(new Error('provider down'));
     const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
@@ -3341,7 +3361,29 @@ describe('WorkerLoop', () => {
     const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     const owner = originRunNotice('Daily Report', refusal, 'en');
     expect(String(recorded).startsWith(`${owner}\n\n`)).toBe(true);
-    expect(record?.refused).toEqual({ owner, named: grantRunNotice('Daily Report', refusal, 'en'), hidden: grantRunNotice(null, refusal, 'en') });
+    const hidden = grantRunNotice(null, refusal, 'en');
+    // A failure's push carries no refusal lines: the run's grant reads the nameless ones too.
+    expect(record?.refused).toEqual({ owner, named: hidden, hidden });
+    expect(record?.refused).not.toHaveProperty('forMandate');
+    expect(record?.refused?.named).not.toContain('x@evil.example');
+  });
+
+  it('a run that fails after a refused page records it as read, with the lines of its other refusals only', async () => {
+    const task = grantTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    const page = { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } } as const;
+    const mail = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [page, mail];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, , record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    const owner = [originRunNotice('Daily Report', page, 'en'), originRunNotice('Daily Report', mail, 'en')].join('\n');
+    expect(String(recorded).startsWith(`${owner}\n\n`)).toBe(true);
+    const hidden = grantRunNotice(null, mail, 'en');
+    expect(record?.refused).toEqual({ owner, named: hidden, hidden, read: true });
+    expect(JSON.stringify({ named: record?.refused?.named, hidden: record?.refused?.hidden })).not.toContain('source.example.net');
   });
 
   it('a send the run tried again shows its refusal once; another target gets its own line', async () => {
