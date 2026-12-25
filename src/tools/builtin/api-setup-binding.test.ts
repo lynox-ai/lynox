@@ -773,9 +773,22 @@ describe('W-901B: a profile that goes or moves takes the destinations only it he
   it('a narrowing that fails stops the removal: the profile stays where its binding is', async () => {
     const store = boot(reports());
     store.narrowBindings = () => { throw new Error('engine.db locked'); };
-    expect(await del(store, 'reports')).toBe('Error: API profile "reports" was not deleted (engine.db locked).');
+    expect(await del(store, 'reports')).toBe('Error: deleting API profile "reports" failed (engine.db locked). It may still be stored and come back after a restart; delete it again once the cause is fixed.');
     expect(store.storedProfile('reports')).toBeDefined();
     expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://reports.example']);
+  });
+
+  it('a removal whose stored row throws after the profile left memory does not say it was not deleted', async () => {
+    const store = boot(reports());
+    vi.spyOn(store as unknown as { _removeStored: (id: string) => boolean }, '_removeStored').mockImplementation((id: string) => {
+      // As on engine.db: out of memory first, then the row's removal throws.
+      store.unregister(id);
+      throw new Error('database is locked');
+    });
+    const out = await del(store, 'reports');
+    expect(store.get('reports')).toBeUndefined();
+    expect(out).toBe('Error: deleting API profile "reports" failed (database is locked). It may still be stored and come back after a restart; delete it again once the cause is fixed.');
+    expect(out).not.toContain('was not deleted');
   });
 
   it('a narrowing that fails stops the move: the profile does not move while its binding stays', async () => {
@@ -860,9 +873,13 @@ describe('W-901B-boot: each start narrows what profiles that went or moved earli
 
   it('an unbound name and a placeholder stay as they are', () => {
     vault['SHARED_KEY'] = value('shared');
-    const store = boot(bearerOn('a', 'a.example', 'SHARED_KEY'), bearerOn('b', 'b.example', 'SHARED_KEY'));
+    const store = boot(bearerOn('a', 'a.example', 'SHARED_KEY'), bearerOn('b', 'b.example', 'SHARED_KEY'), reports());
+    expect(store.remove('reports', undefined, { record: 'closing' })).toBe(true);
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://erased.invalid:443']);
     reconcile(view(store));
     expect(bindings()?.boundOf('SHARED_KEY')).toEqual([]);
+    expect(bindings()?.boundOf('REPORT_KEY')).toEqual(['https://erased.invalid:443']);
+    // Nothing was narrowed: the placeholder is not counted as a narrowing at each start.
     expect(lines).toEqual([]);
   });
 });

@@ -3610,7 +3610,8 @@ ${draftJson}
           // waits on that has no row. Surface it so the agent doesn't retry blindly.
           // The tokens stay: a profile that comes back from the file should come
           // back working.
-          if (!(err instanceof ApiProfileUnlinkError)) return `Error: API profile "${id}" was not deleted (${err instanceof Error ? err.message : String(err)}).`;
+          // Any other throw may come before the profile left memory or after: a word for both.
+          if (!(err instanceof ApiProfileUnlinkError)) return `Error: deleting API profile "${id}" failed (${err instanceof Error ? err.message : String(err)}). It may still be stored and come back after a restart; delete it again once the cause is fixed.`;
           return `Error: deleted "${id}" from memory but on-disk file removal failed (${err.message}). Restart may resurrect the profile.`;
         }
         if (!removed) return `API profile "${id}" not found.`;
