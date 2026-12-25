@@ -61,8 +61,11 @@ describe('a compaction whose summary run retrieves knowledge from outside', { ti
     let retrieved = 0;
     vi.spyOn(engine, 'getKnowledgeLayer').mockReturnValue({
       retrieve: async () => { retrieved++; return { memories: [{ id: 'm1', sourceType }], entities: [], contradictions: [] }; },
-      // What the formatting kept of what was retrieved: all of it, or nothing when `kept` is false.
-      formatRetrievalContextShown: (r: { memories: unknown[] }) => (kept ? { text: 'Known: vendor A raised prices.', shown: r.memories } : { text: '', shown: [] }),
+      // What the formatting kept of what was retrieved: all of it, or, when `kept` is false, only a
+      // memory the owner stated, so the text the summary run gets is not empty.
+      formatRetrievalContextShown: (r: { memories: unknown[] }) => (kept
+        ? { text: 'Known: vendor A raised prices.', shown: r.memories }
+        : { text: 'Known: the owner prefers vendor B.', shown: [{ id: 'm2', sourceType: 'user_asserted' }] }),
     } as unknown as ReturnType<typeof engine.getKnowledgeLayer>);
     const s = engine.createSession() as unknown as S;
     s.loadMessages([

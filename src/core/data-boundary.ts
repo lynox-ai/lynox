@@ -513,12 +513,6 @@ export function escapeXml(text: string): string {
  */
 export const PROVENANCE_FACT_TAG = 'fact';
 
-/**
- * Render a single fact as the structural `<fact kind=…>` element. The body is
- * escaped (un-spoofable marker); attributes come ONLY from engine-trusted
- * metadata (the captured `kind`, the registry tool *name*, the stored
- * confidence) — never parsed from content.
- */
 /** The tier a recalled fact is shown with ({@link renderProvenanceFact}): an un-tiered one as the
  *  default, one this build does not know as the lowest. Whoever reads a tier off what the model
  *  was shown reads it here, so the two cannot differ. */
@@ -527,6 +521,12 @@ export function shownProvenanceKind(given: ProvenanceKind | undefined): Provenan
   return ALL_PROVENANCE_KINDS.includes(kind) ? kind : 'external_unverified';
 }
 
+/**
+ * Render a single fact as the structural `<fact kind=…>` element. The body is
+ * escaped (un-spoofable marker); attributes come ONLY from engine-trusted
+ * metadata (the captured `kind`, the registry tool *name*, the stored
+ * confidence) — never parsed from content.
+ */
 export function renderProvenanceFact(opts: {
   text: string;
   /** Source tier. Optional: an un-tiered fact falls back to the conservative
