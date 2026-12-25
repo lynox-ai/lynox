@@ -1020,6 +1020,36 @@ describe('the follow-ups', () => {
     expect(aRecords.mock.results.every((r) => r.value === false), 'nothing booked by the stopped run').toBe(true);
     expect(a.notify.mock.calls.length, 'and no push').toBe(aPushes);
   });
+  it('a run that could not park and lost its lease to another holder does not take its answer either, and tells nothing', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    // The question's row cannot be read back at the park, so the run waits without parking.
+    const read = a.prompts.getById.bind(a.prompts);
+    let parkRead = true;
+    vi.spyOn(a.prompts, 'getById').mockImplementation((id) => {
+      if (parkRead) { parkRead = false; return undefined; }
+      return read(id);
+    });
+    await a.loop.tick();
+    await until(() => question(a)?.status === 'pending', 'the run asked');
+    expect(row(a).status, 'not parked').not.toBe('waiting');
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    expect(entry?.leaseFenced, 'never fenced by a park').not.toBe(true);
+    expect(a.prompts.answerUser(question(a).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    a.db.prepare('UPDATE triggers SET lease_holder = ? WHERE id = ?').run('another-process', 'p');
+    const records = vi.spyOn(a.tm, 'recordTaskRun');
+    const pushed = a.notify.mock.calls.length;
+    await poll();
+    await until(() => a.finished === 1, 'the run\'s turn returned');
+    await settle();
+    expect(a.answers, 'the answer was not taken').toEqual([DISMISSED]);
+    expect(entry!.controller.signal.aborted, 'its run was aborted').toBe(true);
+    expect(entry!.displaced, 'as displaced').toBe(true);
+    expect(records.mock.results.every((r) => r.value === false), 'nothing booked by the stopped run').toBe(true);
+    expect(row(a).last_run_status, 'no end on the row').toBeNull();
+    expect(a.notify.mock.calls.length, 'and no push').toBe(pushed);
+  });
 });
 
 describe('the re-arm and the end of a wait, one condition each', () => {

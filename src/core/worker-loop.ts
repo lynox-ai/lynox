@@ -4316,10 +4316,10 @@ export class WorkerLoop {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
         const outcome = await promptStore.waitForSettled(promptId, waitSignal);
-        // An answer is taken only while the run still holds the lease it parked under: a run taken
-        // for lost meanwhile had its end recorded elsewhere, and the answer is not its to act on.
+        // An answer is taken only while the run still holds its lease, parked or not: once the lease
+        // is gone or another holder's, the run is no longer this loop's, and the answer not its to act on.
         const answered = outcome.status === 'answered';
-        if (answered && !(active?.leaseFenced === true && this.#leaseLostAt(task.id))) return outcome.row.answer ?? DISMISSED_ANSWER;
+        if (answered && !this.#leaseLostAt(task.id)) return outcome.row.answer ?? DISMISSED_ANSWER;
         // Taken for lost while it waited: another process recorded the run and closed its question
         // as a lost run, or the lease it parked under is gone. The run ends here as on a park that
         // finds its lease gone: no further step, aborted as a stop aborts it (but not recorded as
@@ -4334,6 +4334,9 @@ export class WorkerLoop {
           }
           if (active) {
             active.displaced = true;
+            // Its end is booked only under its lease, as a parked run's is: a run that never parked
+            // and lost its lease books no end over the one its new holder records.
+            active.leaseFenced = true;
             try { active.session?.abort(); } catch { /* the controller abort below still ends the run */ }
             active.controller.abort();
           }
