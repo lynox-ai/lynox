@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkerLoop, type ActiveTask } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
+import { RunAbortedError } from './agent.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager } from './task-manager.js';
@@ -1137,6 +1138,68 @@ describe('the follow-ups', () => {
     await until(() => a.finished === 1, 'the run\'s turn returned');
     await settle();
     expect(a.answers, 'the answer was not taken').toEqual([DISMISSED]);
+    expect(row(a).last_run_status, 'no end booked over the other holder').toBeNull();
+    expect(a.notify.mock.calls.length, 'and no push').toBe(pushed);
+  });
+  // A real session aborted mid-turn does not return a result: it throws `RunAbortedError`, and the
+  // run ends through the error path. The same promise holds there.
+  const throwingOnAbort = (p: Proc): Script => async (text) => {
+    p.turns.push(text);
+    p.answers.push(await p.ask('Which week?'));
+    throw new RunAbortedError();
+  };
+
+  it('a run whose lease renewal fails when its answer comes and whose session throws on the abort books its own end once as failed, told as failed, never as unanswered', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    a.script = throwingOnAbort(a);
+    await askAndPark(a);
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    expect(a.prompts.answerUser(question(a).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    const records = vi.spyOn(a.tm, 'recordTaskRun');
+    const pushed = a.notify.mock.calls.length;
+    await poll();
+    await until(() => records.mock.calls.length > 0, 'the run\'s end was booked');
+    await settle();
+    expect(a.answers, 'the answer was not taken').toEqual([DISMISSED]);
+    expect(a.finished, 'its turn threw, it returned no result').toBe(0);
+    expect(entry!.displaced, 'not displaced: the lease was still its own').not.toBe(true);
+    expect(records, 'its end booked once').toHaveBeenCalledTimes(1);
+    expect(row(a).last_run_status, 'as failed').toBe('failed');
+    const told = a.notify.mock.calls.slice(pushed).map(([m]) => m as NotificationMessage);
+    expect(told.map((m) => [m.audience, m.title]), 'told once, to the owner, as failed').toEqual([['owner', '\u2717 Hourly report']]);
+    expect(told[0]!.body, 'with the failed sentence').toBe(WORKER_NOTICES.en.failed(new RunAbortedError().message));
+    const unanswered = [WORKER_NOTICES.en.memberEndForMandates('unanswered'), WORKER_NOTICES.de.memberEndForMandates('unanswered')];
+    expect(told.some((m) => unanswered.some((u) => m.body.includes(u))), 'nobody reads that the question went unanswered').toBe(false);
+  });
+
+  it('a run that could not park, whose lease renewal fails while another process holds its lease and whose session throws on the abort, books nothing and tells nothing', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    a.script = throwingOnAbort(a);
+    const read = a.prompts.getById.bind(a.prompts);
+    let parkRead = true;
+    vi.spyOn(a.prompts, 'getById').mockImplementation((id) => {
+      if (parkRead) { parkRead = false; return undefined; }
+      return read(id);
+    });
+    await a.loop.tick();
+    await until(() => question(a)?.status === 'pending', 'the run asked');
+    expect(row(a).status, 'not parked').not.toBe('waiting');
+    expect(a.prompts.answerUser(question(a).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    a.db.prepare('UPDATE triggers SET lease_holder = ? WHERE id = ?').run('another-process', 'p');
+    const records = vi.spyOn(a.tm, 'recordTaskRun');
+    const pushed = a.notify.mock.calls.length;
+    await poll();
+    await until(() => a.answers.length === 1, 'the run\'s wait ended');
+    await settle();
+    expect(a.answers, 'the answer was not taken').toEqual([DISMISSED]);
+    expect(records, 'its end was offered once, under the lease').toHaveBeenCalledTimes(1);
+    expect(records.mock.calls[0]![3], 'fenced on its own holder').toEqual(expect.objectContaining({ leaseHolder: expect.any(String) }));
     expect(row(a).last_run_status, 'no end booked over the other holder').toBeNull();
     expect(a.notify.mock.calls.length, 'and no push').toBe(pushed);
   });
