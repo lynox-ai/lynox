@@ -165,7 +165,7 @@ import type {
   OAuthDeclineCode,
   MandateRevocationResponse,
 } from '../contract/http.js';
-import { readMandateRevocation, MANDATE_REVOCATION_MAX, isChatRunClientKey, type ChatRunConflictCode } from '../contract/http.js';
+import { readMandateRevocation, MANDATE_REVOCATION_MAX, isChatRunClientKey, CP_EXPORT_REQUEST_HEADER, type ChatRunConflictCode } from '../contract/http.js';
 import { WallClockBudget } from './wall-clock-budget.js';
 import { resolveClientIp } from './client-ip.js';
 import { awaitsOwnQuestion } from './own-question.js';
@@ -3715,7 +3715,7 @@ export class LynoxHTTPApi {
         : null;
     if (actor === null) return true;
     const route = `${method} ${pathname}`;
-    const exportTarget = route === 'GET /api/export' ? cpExportTarget(req.headers['x-lynox-cp-request']) : null;
+    const exportTarget = route === 'GET /api/export' ? cpExportTarget(req.headers[CP_EXPORT_REQUEST_HEADER]) : null;
     const entry: AuditEntry = {
       ...actor,
       // The registered routes are fixed paths; a migration path no route matches is the caller's.
