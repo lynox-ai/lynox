@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { setLocale, getLocale } from '../i18n.svelte.js';
+import { setLocale, getLocale, t } from '../i18n.svelte.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
 // for the client, so it is mounted with the client entry, loaded by path.
@@ -304,19 +304,42 @@ describe('a schedule a mandate set up', () => {
 	});
 
 	it('held for a mandate\'s change only: once the owner changed it last, it no longer waits', async () => {
-		// A backup has no confirmation of its own (`awaitsConfirmation` is the agent run's), so only
+		// A reminder has no confirmation of its own (`awaitsConfirmation` is the agent run's), so only
 		// the mandate's authorship holds it.
-		rows = [{ ...HELD, effect: 'backup' }];
+		rows = [{ ...HELD, effect: 'notify' }];
 		await render();
 		expect(q('[data-trigger-held]')).not.toBeNull();
 		expect(confirmButton()).not.toBeNull();
 		unmount(component!);
 		component = undefined;
-		rows = [{ ...HELD, effect: 'backup', edited_by: 'owner' }];
+		rows = [{ ...HELD, effect: 'notify', edited_by: 'owner' }];
 		previews = 0;
 		await render();
 		expect(q('[data-trigger-held]')).toBeNull();
 		expect(previews).toBe(0);
+	});
+});
+
+describe('the backup plan', () => {
+	it('offers no confirmation, pause, chat or delete, and says where it is set', async () => {
+		// Even a row a mandate wrote: only the Backups page's save stamps a backup plan, and the
+		// engine refuses every task write to it.
+		rows = [{ ...HELD, effect: 'backup' }];
+		await render();
+		expect(q('[data-trigger-backup-plan]')?.textContent?.trim()).toBe(t('triggers.managed_by_backups'));
+		expect(q('[data-trigger-held]')).toBeNull();
+		expect(confirmButton()).toBeNull();
+		expect(q('[data-trigger-toggle]')).toBeNull();
+		expect(q('[data-trigger-delete]')).toBeNull();
+		expect(previews).toBe(0);
+	});
+
+	it('control: another effect from the same row keeps its pause and delete', async () => {
+		rows = [{ ...HELD, effect: 'notify', edited_by: 'owner', confirmed_at: '2026-01-01T00:00:00.000Z' }];
+		await render();
+		expect(q('[data-trigger-backup-plan]')).toBeNull();
+		expect(q('[data-trigger-toggle]')).not.toBeNull();
+		expect(q('[data-trigger-delete]')).not.toBeNull();
 	});
 });
 

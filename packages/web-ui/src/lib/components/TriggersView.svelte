@@ -666,6 +666,12 @@
 		}
 	}
 
+	/** The backup plan's trigger: the engine refuses every task write to it (409), and the Backups
+	 *  page is where it is set, so this view offers none of them. */
+	function managedOnBackupsPage(trigger: Trigger): boolean {
+		return trigger.effect === 'backup';
+	}
+
 	function typeLabel(trigger: Trigger): string {
 		// Label from the clean effect·source axes (S3-behaviour-a). effect='run_workflow'
 		// covers an FK-nulled workflow trigger too (pipeline_id undefined but effect kept),
@@ -785,6 +791,10 @@
 								     stage instead (`shownTitle`), its host on a line of its own below; it offers no takeover. -->
 								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if trigger.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-trigger-unreadable>{t('triggers.unreadable_chat_title')}</span>{:else if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_')}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
 								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted">{typeLabel(trigger)}</span>
+								<!-- The backup plan: only the Backups page writes it, so it has no pause, chat or delete here. -->
+								{#if managedOnBackupsPage(trigger)}
+									<span class="shrink-0 text-[10px] text-text-muted" data-trigger-backup-plan>{t('triggers.managed_by_backups')}</span>
+								{/if}
 								<!-- Not at a completed plan: its own mark says it does not run, and it has no switch
 								     that "Paused" would offer to resume (U-275 N6). -->
 								{#if trigger.enabled === 0 && trigger.status !== 'completed'}
@@ -997,14 +1007,14 @@
 							     someone else's paused plan the resume would be refused, so the line says who resumes it. -->
 							{#if trigger.paused !== true && trigger.status !== 'completed' && trigger.enabled === 0 && trigger.owner_switches_on === true}
 								<span data-trigger-resume-owner-only class="text-[10px] text-text-muted">{t('triggers.resume_owner_only_notice')}</span>
-							{:else if trigger.paused !== true && trigger.status !== 'completed'}
+							{:else if trigger.paused !== true && trigger.status !== 'completed' && !managedOnBackupsPage(trigger)}
 								<button onclick={() => togglePause(trigger)} disabled={busy[trigger.id]} data-trigger-toggle class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity disabled:opacity-40">{trigger.enabled === 0 ? t('triggers.resume') : t('triggers.pause')}</button>
 							{/if}
 							<!-- Not for a plan from a chat this person cannot read: the chat would be asked about words it was not shown. -->
-							{#if trigger.chat_unreadable !== true}
+							{#if trigger.chat_unreadable !== true && !managedOnBackupsPage(trigger)}
 								<button onclick={() => manageInChat(trigger)} aria-label={t('triggers.manage_in_chat')} title={t('triggers.manage_in_chat')} class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity"><Icon name="chat" size="xs" /></button>
 							{/if}
-							{#if !ownerOnlyHere(trigger)}
+							{#if !ownerOnlyHere(trigger) && !managedOnBackupsPage(trigger)}
 								<button onclick={() => deleteTrigger(trigger)} disabled={busy[trigger.id]} data-trigger-delete class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-danger/30 bg-danger/10 px-2 py-0.5 text-[10px] text-danger hover:bg-danger/20 transition-opacity disabled:opacity-40">{t('triggers.delete')}</button>
 							{/if}
 							{#if offersCheck(trigger)}
