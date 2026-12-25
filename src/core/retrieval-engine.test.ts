@@ -305,5 +305,17 @@ describe('RetrievalEngine.formatContext — a stored tier it does not know', () 
     expect(out).toMatch(/<fact kind="user_asserted"[^>]*>fact b<\/fact>/);
     expect(out).not.toContain('kind="user_asserted "');
   });
+
+  it('names as shown exactly the facts the text still holds once it fits', () => {
+    const low = { ...memory('low', 'external_unverified'), text: 'x'.repeat(400), finalScore: 0.1 };
+    const high = memory('high', 'user_asserted');
+    const whole = engine.formatContextShown({ memories: [low, high], entities: [], contextGraph: '' });
+    expect(whole.shown.map(m => m.id), 'positive control: with room, both are shown').toEqual(['low', 'high']);
+    const cut = engine.formatContextShown({ memories: [low, high], entities: [], contextGraph: '' }, whole.text.length - 1);
+    expect(cut.shown.map(m => m.id)).toEqual(['high']);
+    expect(cut.text).toContain('fact high');
+    expect(cut.text).not.toContain('x'.repeat(400));
+    expect(engine.formatContext({ memories: [low, high], entities: [], contextGraph: '' }, whole.text.length - 1)).toBe(cut.text);
+  });
 });
 

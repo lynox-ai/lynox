@@ -519,6 +519,14 @@ export const PROVENANCE_FACT_TAG = 'fact';
  * metadata (the captured `kind`, the registry tool *name*, the stored
  * confidence) — never parsed from content.
  */
+/** The tier a recalled fact is shown with ({@link renderProvenanceFact}): an un-tiered one as the
+ *  default, one this build does not know as the lowest. Whoever reads a tier off what the model
+ *  was shown reads it here, so the two cannot differ. */
+export function shownProvenanceKind(given: ProvenanceKind | undefined): ProvenanceKind {
+  const kind = given ?? DEFAULT_PROVENANCE_KIND;
+  return ALL_PROVENANCE_KINDS.includes(kind) ? kind : 'external_unverified';
+}
+
 export function renderProvenanceFact(opts: {
   text: string;
   /** Source tier. Optional: an un-tiered fact falls back to the conservative
@@ -535,8 +543,7 @@ export function renderProvenanceFact(opts: {
   // build does not know is shown as the lowest one, the same way `provenanceRank`
   // ranks it: the value is read back from a TEXT column, and a near-miss of a
   // known tier (`user_asserted `) must not read as that tier.
-  const given = opts.kind ?? DEFAULT_PROVENANCE_KIND;
-  const kind: ProvenanceKind = ALL_PROVENANCE_KINDS.includes(given) ? given : 'external_unverified';
+  const kind = shownProvenanceKind(opts.kind);
   const parts: string[] = [`kind="${escapeXml(kind)}"`];
   if (opts.tool) {
     parts.push(`tool="${escapeXml(opts.tool)}"`);

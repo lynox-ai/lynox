@@ -483,7 +483,13 @@ export class RetrievalEngine {
   }
 
   formatContext(result: KnowledgeRetrievalResult, maxChars?: number | undefined): string {
-    if (result.memories.length === 0 && result.entities.length === 0) return '';
+    return this.formatContextShown(result, maxChars).text;
+  }
+
+  /** {@link formatContext}, with the memories the text still holds once it fits `maxChars`: what
+   *  the model is given is read off these, not off every memory the retrieval returned. */
+  formatContextShown(result: KnowledgeRetrievalResult, maxChars?: number | undefined): { text: string; shown: KnowledgeRetrievalResult['memories'] } {
+    if (result.memories.length === 0 && result.entities.length === 0) return { text: '', shown: [] };
 
     const limit = maxChars ?? DEFAULT_MAX_KNOWLEDGE_CONTEXT_CHARS;
     const memories = [...result.memories];
@@ -525,7 +531,7 @@ export class RetrievalEngine {
       formatted = this._buildContextString(memories, result.contextGraph, flagged);
     }
 
-    return formatted;
+    return { text: formatted, shown: memories };
   }
 
   private _buildContextString(

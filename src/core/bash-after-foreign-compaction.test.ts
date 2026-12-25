@@ -54,14 +54,15 @@ describe('a compaction whose summary run retrieves knowledge from outside', { ti
     if (dataDir) await rm(dataDir, { recursive: true, force: true });
   });
 
-  async function compactedWith(id: string, sourceType: string): Promise<{ s: S; retrieved: number }> {
+  async function compactedWith(id: string, sourceType: string, kept = true): Promise<{ s: S; retrieved: number }> {
     const { Engine } = await import('./engine.js');
     const engine = new Engine({ model: 'balanced', context: { id, name: id, source: 'cli', workspaceDir: '' } });
     await engine.init();
     let retrieved = 0;
     vi.spyOn(engine, 'getKnowledgeLayer').mockReturnValue({
       retrieve: async () => { retrieved++; return { memories: [{ id: 'm1', sourceType }], entities: [], contradictions: [] }; },
-      formatRetrievalContext: () => 'Known: vendor A raised prices.',
+      // What the formatting kept of what was retrieved: all of it, or nothing when `kept` is false.
+      formatRetrievalContextShown: (r: { memories: unknown[] }) => (kept ? { text: 'Known: vendor A raised prices.', shown: r.memories } : { text: '', shown: [] }),
     } as unknown as ReturnType<typeof engine.getKnowledgeLayer>);
     const s = engine.createSession() as unknown as S;
     s.loadMessages([
@@ -80,8 +81,14 @@ describe('a compaction whose summary run retrieves knowledge from outside', { ti
     expect(s.agent!.conversationSawUntrusted).toBe(true);
   });
 
+  it('a memory stored from outside content that the formatting cuts leaves it clean', async () => {
+    const { s, retrieved } = await compactedWith('foreign-compact-kb-cut', 'external_unverified', false);
+    expect(retrieved, 'the summary run retrieved').toBeGreaterThan(0);
+    expect(s.agent!.conversationSawUntrusted).toBe(false);
+  });
+
   it('a memory the owner stated, retrieved by the summary run, leaves it clean', async () => {
-    const { s, retrieved } = await compactedWith('foreign-compact-kb-clean', 'user_stated');
+    const { s, retrieved } = await compactedWith('foreign-compact-kb-clean', 'user_asserted');
     expect(retrieved, 'the summary run retrieved').toBeGreaterThan(0);
     expect(s.agent!.conversationSawUntrusted).toBe(false);
   });
