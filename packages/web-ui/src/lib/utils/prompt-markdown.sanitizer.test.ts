@@ -178,6 +178,15 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		expect(out.slice(0, out.indexOf(BOX_OPEN))).toContain('Host:');
 	});
 
+	it('gives a right-to-left name of two words the box\'s right-to-left direction in the fallback too', () => {
+		const out = renderPromptSegments([frame('Send to '), value('\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd'), frame(' now?')]);
+		expect(out).toContain('<pre>');
+		expect(boxOf(out).getAttribute('dir')).toBe('rtl');
+		expect(boxOf(renderPromptSegments([frame('Send to '), value('\u05d0@com.paypal.attacker.io'), frame(' now?')])).getAttribute('dir')).toBe('ltr');
+		// The direction is that of the value as the fallback shows it: a line separator there is a blank.
+		expect(boxOf(renderPromptSegments([frame('Send to '), value('\u05e9\u05dc\u05d5\u05dd\u2028\u05e2\u05d5\u05dc\u05dd'), frame(' now?')])).getAttribute('dir')).toBe('rtl');
+	});
+
 	it('marks a value with the segments path\'s box (with its own white space), not with a bare code element', () => {
 		// The question box has no rule for `code`, and `pre` and `code` share one monospace font: a
 		// value in a bare `<code>` looked exactly like the frame around it. The box is the mark the
