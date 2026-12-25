@@ -206,12 +206,17 @@ describe('under guarded, a read of a saved connection\'s host after foreign cont
     expect(ask.asked[0]!.text).toContain(`"${HOST}" belongs to your saved connections "Shop" and "Shop". For other hosts`);
   });
 
-  it('records the connections as they are when the answer comes in, and nothing once a mandate\'s connection arrived while it waited', async () => {
+  it('records only the named connections still there when the answer comes in, and nothing once a mandate\'s connection arrived while it waited', async () => {
     const history = openHistory();
     const store = storeWith(profile('crm'));
     const later = (change: () => void) => async (): Promise<string> => { change(); return 'allow-host'; };
     await get(agentOf([http()], { store, history, promptUser: later(() => { store.register(profile('erp')); }) }), `${BASE}/items`);
-    expect(connectionRows(history).map((r) => r.profile_id)).toEqual(['crm', 'erp']);
+    expect(connectionRows(history).map((r) => r.profile_id)).toEqual(['crm']);
+    // The named one gone while it waited, another there instead: no yes.
+    const gone = openHistory();
+    const swapped = storeWith(profile('crm'));
+    await get(agentOf([http()], { store: swapped, history: gone, promptUser: later(() => { swapped.unregister('crm'); swapped.register(profile('erp')); }) }), `${BASE}/items`);
+    expect(connectionRows(gone)).toEqual([]);
     const other = openHistory();
     const mixed = storeWith(profile('crm'));
     await get(agentOf([http()], { store: mixed, history: other, promptUser: later(() => { mixed.register(profile('helper', { created_by: 'mandate:helper@example.org' })); }) }), `${BASE}/items`);
@@ -235,6 +240,18 @@ describe('under guarded, a read of a saved connection\'s host after foreign cont
     const ask = asker('deny');
     await get(agentOf([http()], { store, history, promptUser: ask.fn, thread: 'other' }), `${BASE}/items`);
     expect(ask.asked).toHaveLength(1);
+  });
+
+  it('asks again once the named connection is deleted, though one saved after the question remains', async () => {
+    const history = openHistory();
+    const store = storeWith(profile('crm'));
+    await get(agentOf([http()], { store, history, promptUser: async () => { store.register(profile('erp')); return 'allow-host'; } }), `${BASE}/items`);
+    store.unregister('crm');
+    const ask = asker('deny');
+    const req = http();
+    await get(agentOf([req], { store, history, promptUser: ask.fn }), `${BASE}/items`);
+    expect(ask.asked).toHaveLength(1);
+    expect(req.sent).toEqual([]);
   });
 
   it('asks again once a mandate brings a connection on the host, or the connection moves', async () => {

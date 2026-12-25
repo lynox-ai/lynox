@@ -6164,11 +6164,16 @@ export class Agent implements IAgent {
     // The hosts the question named, in the chat it was asked in: nothing from the call's input
     // beyond the targets read off it, and only on the button's own key.
     if (outcome === 'allow-host' && connectionYesThread !== undefined) {
-      // The connections on each host the question named as they are when the answer comes in: a
-      // question can wait, and a host that no longer qualifies then gets no yes.
-      const now = connectionsAsked.map((c) => ({ host: c.host, connections: this._connectionsForChatYes(c.host) }));
-      if (now.every((c) => c.connections !== null)) {
-        for (const c of now) this.connectionHostYes?.add(connectionYesThread, c.host, (c.connections ?? []).map((x) => x.id));
+      // Read again when the answer comes in, since a question can wait: a host that no longer
+      // qualifies gets no yes, and the yes keeps only the connections the question named that are
+      // still there. One saved while it waited was not named, so it does not carry the yes.
+      const now = connectionsAsked.map((c) => {
+        const current = this._connectionsForChatYes(c.host);
+        const named = new Set(c.connections.map((x) => x.id));
+        return { host: c.host, ids: current === null ? null : current.filter((x) => named.has(x.id)).map((x) => x.id) };
+      });
+      if (now.every((c) => c.ids !== null && c.ids.length > 0)) {
+        for (const c of now) this.connectionHostYes?.add(connectionYesThread, c.host, c.ids ?? []);
       }
     } else if (outcome === 'allow-host' && hostYesThread !== undefined) {
       for (const v of foreign) if (v.target.kind === 'host') this.readHostYes?.add(hostYesThread, v.target.value);
