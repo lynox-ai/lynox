@@ -118,12 +118,12 @@ export function withheldColumn(runOf: RecordedRunOf | undefined): string {
 
 /**
  * Whose workflow a stored run end records (`memberNotesColumn`); undefined where none is. A value
- * that is there but not one of the known ones reads as `unreadable`: fail-closed.
+ * that is there but not exactly one of the known ones reads as `unreadable`: fail-closed.
  */
 export function runOfColumn(parsed: object): RecordedRunOf | undefined {
   if (!('runOf' in parsed)) return undefined;
   const v = (parsed as { runOf?: unknown }).runOf;
-  return v === 'workflow' ? 'workflow' : 'unreadable';
+  return v === 'workflow' || v === 'owner' ? v : 'unreadable';
 }
 
 /**
@@ -177,21 +177,39 @@ export function runEndFor(
   row: { last_run_result?: string | null | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined; last_run_refused?: RunRefusedLines | undefined },
   reader: RunEndReader,
 ): string | undefined {
+  return runEndRead(row, reader).text;
+}
+
+/**
+ * {@link runEndFor} with whose text it gives. `own`: lynox's alone, a fixed sentence and lynox's
+ * lines, with nothing of the run's result; false wherever any of the result is in it.
+ */
+export interface RunEndText {
+  readonly text: string | undefined;
+  readonly own: boolean;
+}
+
+function runEndRead(row: Parameters<typeof runEndFor>[0], reader: RunEndReader): RunEndText {
   const refused = row.last_run_refused;
-  if (!hasMemberEnd(row)) return row.last_run_result ?? undefined;
-  if (reader.owner || refused === undefined) return lastRunResultFor(row, reader.owner, reader.forMandates);
+  const lynox = (text: string): RunEndText => ({ text, own: true });
+  if (!hasMemberEnd(row)) return { text: row.last_run_result ?? undefined, own: false };
+  if (reader.owner) return { text: lastRunResultFor(row, true, reader.forMandates), own: false };
+  // Anyone else, without refused steps: an end with lines or the mark reads as the sentence alone
+  // (`lastRunResultFor`).
+  if (refused === undefined) return lynox(reader.forMandates);
   // A workflow's block is stored bulleted, as its result holds it; an agent run's bare.
   const bullets = (lines: string | null): string | null => (lines === null ? null : lines.split('\n').map((l) => (l.startsWith('\u2022 ') ? l : `\u2022 ${l}`)).join('\n'));
   if ((row.last_run_member_notes ?? []).length > 0) {
     const hidden = bullets(refused.hidden);
-    return hidden === null ? reader.forMandates : `${reader.forMandates}\n${hidden}`;
+    return lynox(hidden === null ? reader.forMandates : `${reader.forMandates}\n${hidden}`);
   }
   const theirs = reader.runFor ? refused.named : refused.hidden;
-  if (refused.read === true) return theirs === null ? reader.readRefusedReport : `${reader.readRefusedReport}\n\n${theirs}`;
+  if (refused.read === true) return lynox(theirs === null ? reader.readRefusedReport : `${reader.readRefusedReport}\n\n${theirs}`);
   const result = row.last_run_result ?? '';
   const at = result.indexOf(refused.owner);
-  if (at < 0 || result.indexOf(refused.owner, at + 1) >= 0) return reader.forMandates;
-  return `${result.slice(0, at)}${theirs ?? ''}${result.slice(at + refused.owner.length)}`;
+  if (at < 0 || result.indexOf(refused.owner, at + 1) >= 0) return lynox(reader.forMandates);
+  // The result itself, with the owner's block replaced: the run's text, not lynox's.
+  return { text: `${result.slice(0, at)}${theirs ?? ''}${result.slice(at + refused.owner.length)}`, own: false };
 }
 
 /**
@@ -228,7 +246,16 @@ export function runEndAs(
   principal: RequestPrincipal,
   sentences: { readonly forMandates: string; readonly readRefusedReport: string },
 ): string | undefined {
-  return runEndFor(row, { owner: isOwnerPrincipal(principal), runFor: runIsFor(principal, row.last_run_refused), ...sentences });
+  return runEndShownAs(row, principal, sentences).text;
+}
+
+/** {@link runEndAs} with whose text it gives ({@link RunEndText}): a reader that withholds a run's text keeps lynox's. */
+export function runEndShownAs(
+  row: Parameters<typeof runEndFor>[0],
+  principal: RequestPrincipal,
+  sentences: { readonly forMandates: string; readonly readRefusedReport: string },
+): RunEndText {
+  return runEndRead(row, { owner: isOwnerPrincipal(principal), runFor: runIsFor(principal, row.last_run_refused), ...sentences });
 }
 
 /** Whether a run in progress collects the lines itself, so a report that also picks them up

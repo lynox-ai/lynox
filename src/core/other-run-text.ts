@@ -85,9 +85,10 @@ export function withheldRunTextNote(language: NoticeLanguage, run: OtherRun): st
 
 /**
  * Whose workflow a trigger's run ran, as its end records it (`last_run_of`), so a later reader
- * knows it after the workflow is deleted, loses its record or is taken over. `undefined` for a
- * trigger that runs no workflow, or the owner's workflow. A workflow whose maker cannot be read
- * (no link left, no record, no reader, a read that failed) is `unreadable`: fail-closed.
+ * knows it after the workflow is deleted, loses its record or is taken over. `undefined` only for a
+ * trigger that runs no workflow; the owner's workflow is `owner`, so a missing value means an end
+ * from before this was recorded. A workflow whose maker cannot be read (no link left, no record,
+ * no reader, a read that failed) is `unreadable`: fail-closed.
  */
 export function runOfAtEnd(
   t: { readonly pipeline_id?: string | undefined; readonly effect?: string | undefined },
@@ -99,5 +100,5 @@ export function runOfAtEnd(
   let a: ReturnType<typeof authorship>;
   try { a = authorship(id); } catch { return 'unreadable'; }
   if (a === undefined) return 'unreadable';
-  return setUpByOther({ created_by: a.createdBy, mandate_editor: a.mandateEditor }) ? 'workflow' : undefined;
+  return setUpByOther({ created_by: a.createdBy, mandate_editor: a.mandateEditor }) ? 'workflow' : 'owner';
 }

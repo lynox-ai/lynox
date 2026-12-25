@@ -4457,7 +4457,7 @@ export class RunHistory {
     lastRunMemberNotes?: readonly string[] | undefined;
     /** The run's refused steps as its result holds them (`RunRefusedLines`); none clears them. */
     lastRunRefused?: RunRefusedLines | undefined;
-    /** Whose workflow the run ran, where not the owner's (`RecordedRunOf`); none records none. */
+    /** Whose workflow the run ran, the owner's included (`RecordedRunOf`); none: it ran none. */
     lastRunOf?: RecordedRunOf | undefined;
     /** The `pipeline_runs` id of a workflow trigger's run; none clears it. */
     lastRunId?: string | undefined;

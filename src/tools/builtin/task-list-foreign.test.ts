@@ -94,6 +94,56 @@ describe('task_list shows a mandate another mandate\'s schedules without their v
     const out = await taskListTool.handler({}, agent(OWNER_PRINCIPAL));
     for (const value of ['owner-value', 'ida-value', 'ole-value']) expect(out).toContain(value);
   });
+
+  // Another person's plan, read by a person with access: lynox's sentence and lines in place of
+  // the run's result are lynox's own and stay on the line; the result itself is withheld.
+  describe('a refused run of another person\'s plan, read by a person with access', () => {
+    const BLOCK = 'owner block naming ida-host.example.invalid';
+    const HIDDEN = 'nameless line for t-ida';
+    const n = WORKER_NOTICES.en;
+    const ended = (refused: { owner: string; named: string | null; hidden: string | null; read?: true }, result: string, lines: string[] = []): void => {
+      history.updateTriggerRunResult('t-ida', { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: result, lastRunStatus: 'halted', lastRunCause: null, lastRunMemberNotes: lines, lastRunRefused: refused });
+    };
+    const listed = async (): Promise<string> => {
+      const out = await taskListTool.handler({}, agent(OLE));
+      return out.split(/\n(?=\S)/).find((l) => l.startsWith('t-ida ')) ?? '';
+    };
+
+    it('with member lines: the sentence and their lines, not withheld', async () => {
+      ended({ owner: BLOCK, named: null, hidden: HIDDEN }, `run text of t-ida ${BLOCK}`, ['member line of t-ida']);
+      const line = await listed();
+      expect(line).toContain(endForMandates(n, history.getTrigger('t-ida')!));
+      expect(line).toContain(`• ${HIDDEN}`);
+      expect(line).not.toContain('does not repeat that text');
+      expect(line).not.toContain('run text of t-ida');
+      expect(line).not.toContain('member line of t-ida');
+    });
+
+    it('after a refused page: the sentence the push said and their lines, not withheld', async () => {
+      ended({ owner: BLOCK, named: null, hidden: HIDDEN, read: true }, `run text of t-ida ${BLOCK}`);
+      const line = await listed();
+      expect(line).toContain(n.taskReadRefusedOwnerReport.slice(0, 40));
+      expect(line).toContain(HIDDEN);
+      expect(line).not.toContain('does not repeat that text');
+      expect(line).not.toContain('run text of t-ida');
+    });
+
+    it('the owner\'s block not found once: the fixed sentence, not withheld', async () => {
+      ended({ owner: BLOCK, named: null, hidden: HIDDEN }, 'run text of t-ida, cut short');
+      const line = await listed();
+      expect(line).toContain(endForMandates(n, history.getTrigger('t-ida')!));
+      expect(line).not.toContain('does not repeat that text');
+      expect(line).not.toContain('run text of t-ida');
+    });
+
+    it('the result with the owner\'s block replaced by their lines is the run\'s text: withheld', async () => {
+      ended({ owner: BLOCK, named: null, hidden: HIDDEN }, `run text of t-ida\n${BLOCK}`);
+      const line = await listed();
+      expect(line).toContain('it recorded text that lynox does not repeat here, see the note below');
+      expect(line).not.toContain('run text of t-ida');
+      expect(line).not.toContain(HIDDEN);
+    });
+  });
 });
 
 /**

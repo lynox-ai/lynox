@@ -443,6 +443,12 @@ describe("a run's end with member lines, by reader", () => {
     expect(broken.last_run_withheld).toBe(true);
     expect(broken.last_run_of).toBe('workflow');
     expect(read('{"lines":[],"runOf":"someone"}').last_run_of).toBe('unreadable');
+    // The owner's only from the exact value: no near match counts as theirs.
+    const own = read(`{"lines":[${JSON.stringify(LINE)}],"runOf":"owner"}`);
+    expect(own.last_run_of).toBe('owner');
+    expect(own.last_run_member_notes).toEqual([LINE]);
+    expect(own.last_run_withheld).toBeUndefined();
+    for (const near of ['"Owner"', '"owner "', 'true', '["owner"]']) expect(read(`{"lines":[],"runOf":${near}}`).last_run_of, near).toBe('unreadable');
     expect(read(JSON.stringify([LINE])).last_run_of).toBeUndefined();
     const migrated = read(JSON.stringify({ migrated: `${LINE}\n• more` }));
     expect(migrated.last_run_member_notes).toEqual([LINE, 'more']);

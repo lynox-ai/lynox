@@ -1312,7 +1312,7 @@ export class TriggerStore {
     lastRunMemberNotes?: readonly string[] | undefined;
     /** The run's refused steps as its result holds them, stored with the lines; none clears the last run's. */
     lastRunRefused?: RunRefusedLines | undefined;
-    /** Whose workflow the run ran, where not the owner's (`RecordedRunOf`); none records none. */
+    /** Whose workflow the run ran, the owner's included (`RecordedRunOf`); none: it ran none. */
     lastRunOf?: RecordedRunOf | undefined;
     /** `last_run_id`, ONE meaning: the `pipeline_runs` id of a `run_workflow` trigger's run, the id
      *  `diagnose_workflow_run` reads. Never a `runs` id: a `run_agent` or watch run, and a run

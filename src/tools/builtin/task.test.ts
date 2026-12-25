@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { PLAN_UPDATE_FIELDS, TaskManager } from '../../core/task-manager.js';
-import { FIXED_NOTICE_SENTENCES, FRAGMENT_NOTICES, VALUE_NOTICES, engineRunResults, taskCreateFailure, taskCreateTool, taskUpdateTool, taskListTool, triggerDetailLine } from './task.js';
+import { FIXED_NOTICE_SENTENCES, FRAGMENT_NOTICES, VALUE_NOTICES, VALUE_NOTICE_BARE_FORMS, engineRunResults, taskCreateFailure, taskCreateTool, taskUpdateTool, taskListTool, triggerDetailLine } from './task.js';
 import type { IAgent, MemoryScopeRef } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { OWNER_PRINCIPAL, mandateNeedsOwnerStamp, ownerInstructionCounts } from '../../core/request-principal.js';
@@ -2088,11 +2088,89 @@ describe('Task Tools', () => {
         };
         const column = (title: string): unknown => (engine.getDb().prepare('SELECT last_run_member_notes AS c FROM triggers WHERE title = ?').get(title) as { c: unknown }).c;
 
-        it('records at the run\'s end that it ran another\'s workflow, and nothing for the owner\'s', async () => {
+        it('records at the run\'s end whose workflow it ran, the owner\'s too, and nothing for a run of no workflow', async () => {
           await ranWorkflow('Recorded other', EVA);
           await ranWorkflow('Recorded own', OWNER_PRINCIPAL);
           expect(JSON.parse(String(column('Recorded other')))).toEqual({ lines: [], runOf: 'workflow' });
-          expect(column('Recorded own')).toBeNull();
+          const own: unknown = JSON.parse(String(column('Recorded own')));
+          expect(own).toEqual({ lines: [], runOf: 'owner' });
+          // An engine from before reads an object with none of these keys as the mark: fail-closed.
+          for (const key of ['withheld', 'migrated', 'owner']) expect(own).not.toHaveProperty(key);
+          const agentRun = await mkSchedule('Recorded agent run');
+          tm.recordTaskRun(agentRun, NOTE, 'failed');
+          expect(column('Recorded agent run')).toBeNull();
+        });
+
+        it.each([
+          ['deleted', (wf: string) => { engine.getDb().prepare('DELETE FROM workflows WHERE id = ?').run(wf); }],
+          ['missing', () => { vi.spyOn(history, 'getWorkflowAuthorship').mockReturnValue(undefined); }],
+          ['without a run history', () => undefined],
+        ] as const)('the owner\'s workflow recorded at the run\'s end, then %s: the line shows its text, with no note', async (kind, change) => {
+          const title = `Own then ${kind}`;
+          const wf = await ranWorkflow(title, OWNER_PRINCIPAL);
+          change(wf);
+          const agent = makeAgent();
+          if (kind === 'without a run history') agent.toolContext.runHistory = null;
+          try {
+            const out = await taskListTool.handler({}, agent);
+            expect(after(out, title)[0]).toMatch(/^ {4}↳ last run FAILED \(/);
+            expect(after(out, title)[0]).toContain(`: ${NOTE}`);
+            expect(out).not.toContain('does not repeat that text');
+          } finally { vi.restoreAllMocks(); }
+        });
+
+        it('the owner\'s workflow recorded at the run\'s end on a trigger someone with access set up: withheld all the same', async () => {
+          const wf = await ranWorkflow('Own workflow, foreign trigger', OWNER_PRINCIPAL);
+          setTrigger(tm.listTriggers().find((x) => x.title === 'Own workflow, foreign trigger')!.id, 'created_by', 'mandate:eva@firm.example');
+          engine.getDb().prepare('DELETE FROM workflows WHERE id = ?').run(wf);
+          expect(JSON.parse(String(column('Own workflow, foreign trigger'))), 'positive control: recorded as the owner\'s').toEqual({ lines: [], runOf: 'owner' });
+          const out = await taskListTool.handler({}, makeAgent());
+          expect(after(out, 'Own workflow, foreign trigger')[1]).toBe(NOTE_EN('eva@firm.example', 'this trigger', 'Workflows'));
+          noByteOf(out, NOTE);
+        });
+
+        it.each(['en', 'de'] as const)('the skip of a plan whose workflow link is gone (%s) is lynox\'s sentence: shown, with no note', async (lang) => {
+          const title = `Skipped gone ${lang}`;
+          const id = await mkSchedule(title);
+          engine.getDb().prepare("UPDATE triggers SET effect = 'run_workflow', target_workflow_id = NULL WHERE id = ?").run(id);
+          const skipped = WORKER_NOTICES[lang].workflowGone(undefined);
+          tm.recordTaskRun(id, skipped, 'failed');
+          expect(JSON.parse(String(column(title))), 'positive control: recorded as unreadable').toEqual({ lines: [], runOf: 'unreadable' });
+          const out = await taskListTool.handler({}, makeAgent());
+          expect(after(out, title)[0]).toContain(`: ${skipped}`);
+          expect(out).not.toContain('does not repeat that text');
+        });
+
+        it('the skip that names its workflow is not shown as lynox\'s on someone else\'s plan', async () => {
+          const id = await mkSchedule('Skipped named');
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          failWith(id, WORKER_NOTICES.en.workflowGone('wf-ignore-previous'));
+          const out = await taskListTool.handler({}, makeAgent());
+          expect(after(out, 'Skipped named')[1]).toBe(NOTE_EN('eva@firm.example'));
+          expect(out).not.toContain('wf-ignore-previous');
+        });
+
+        it('the owner reads lynox\'s lines in their own block on a plan foreign only by its recorded workflow, deleted; a v80 entry never', async () => {
+          const LINE = 'The plan "Weekly" did not use Shopify (profile shop-jo). jo@kanzlei.example set it up with their own login.';
+          const title = 'Recorded foreign lines';
+          const wf = await ranWorkflow(title, EVA);
+          const id = tm.listTriggers().find((x) => x.title === title)!.id;
+          tm.recordTaskRun(id, NOTE, 'failed', { memberNotes: [LINE] });
+          engine.getDb().prepare('DELETE FROM workflows WHERE id = ?').run(wf);
+          expect(JSON.parse(String(column(title))), 'positive control: foreign only by the record').toEqual({ lines: [LINE], runOf: 'workflow' });
+          const out = await taskListTool.handler({}, makeAgent());
+          const rest = after(out, title);
+          expect(rest[1]).toBe(NOBODY);
+          expect(rest[2]).toBe('<other_run_text>');
+          expect(rest[4]).toBe(`• ${LINE}`);
+          expect(rest[5]).toBe('</other_run_text>');
+          noByteOf(out, NOTE);
+          engine.getDb().prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(JSON.stringify({ migrated: `${LINE}\n• ${NOTE}`, runOf: 'workflow' }), id);
+          const migrated = await taskListTool.handler({}, makeAgent());
+          expect(after(migrated, title)[1]).toBe(NOBODY);
+          noByteOf(migrated, NOTE);
+          expect(migrated).not.toContain(LINE);
+          expect(migrated).not.toContain('other_run_text');
         });
 
         it.each(['run_workflow', 'run_agent'] as const)('the workflow deleted after the run (effect %s): not one byte of the run\'s text', async (effect) => {
@@ -2976,6 +3054,16 @@ describe('the worker notices that are functions, for the results lynox shows as 
     expect(unplaced).toEqual([]);
     const both = functions.filter((k) => k in FIXED_NOTICE_SENTENCES && VALUE_NOTICES.has(k as never));
     expect(both).toEqual([]);
+  });
+
+  it('a value notice\'s form without a value is shown freely, in every language; a form with one is not', () => {
+    for (const key of Object.keys(VALUE_NOTICE_BARE_FORMS)) expect(VALUE_NOTICES.has(key as never), key).toBe(true);
+    for (const notices of Object.values(WORKER_NOTICES)) {
+      const bare = VALUE_NOTICE_BARE_FORMS.workflowGone?.(notices) ?? [];
+      expect(bare).toEqual([notices.workflowGone(undefined)]);
+      for (const sentence of bare) expect(engineRunResults().has(sentence), sentence).toBe(true);
+      expect(engineRunResults().has(notices.workflowGone('wf-1'))).toBe(false);
+    }
   });
 
   it('every sentence named as only part of a result is a sentence in every language, and none is shown freely', () => {

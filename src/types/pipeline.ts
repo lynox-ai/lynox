@@ -328,6 +328,14 @@ export type BulkWriteEffect = Exclude<BulkTriggerEffect, 'bulk_preview' | 'bulk_
  *  consumer-projection fields reshaped in the S4 task-cutover — the STORED primitive
  *  (source·effect·condition·target) is already clean. */
 /**
+ * Whose workflow a trigger's last run ran, recorded at its end (`last_run_member_notes`, as `runOf`):
+ * `owner`, one whose maker read as the owner then; `workflow`, one someone with access set up or last
+ * changed; `unreadable`, one whose maker could not be read then (gone, no record, a read that failed).
+ * None recorded: a run that ran no workflow, or one that ended before this was recorded.
+ */
+export type RecordedRunOf = 'owner' | 'workflow' | 'unreadable';
+
+/**
  * A run's refused steps, stored with its end (`last_run_member_notes`, as an object). `owner`: the
  * exact block of the owner's lines the run's result holds (`originRunNotice`), which name who set the
  * plan up, a target from what the run read and the owner's way out. `named`, `hidden`: the lines a
@@ -337,13 +345,6 @@ export type BulkWriteEffect = Exclude<BulkTriggerEffect, 'bulk_preview' | 'bulk_
  * `forMandate`: the grant the run was for, as its push went (`questionMandate`), recorded at the run's
  * end: only that grant reads `named`, whoever edits the plan later; absent: nobody does.
  */
-/**
- * Whose workflow a trigger's last run ran, recorded at its end where it was not the owner's
- * (`last_run_member_notes`, as `runOf`): `workflow`, one someone with access set up or last changed;
- * `unreadable`, one whose maker could not be read then (gone, no record, a read that failed).
- */
-export type RecordedRunOf = 'workflow' | 'unreadable';
-
 export interface RunRefusedLines {
   readonly owner: string;
   readonly named: string | null;
@@ -385,7 +386,7 @@ export interface TriggerRecord {
   /** The last run's refused steps as its result holds them (`RunRefusedLines`), stored beside its
    *  member-connection lines; absent: none. Read only through `runEndFor`, never shown. */
   last_run_refused?: RunRefusedLines | undefined;
-  /** Whose workflow the last run ran, as its end recorded it (`RecordedRunOf`); absent: the owner's,
+  /** Whose workflow the last run ran, as its end recorded it (`RecordedRunOf`); absent: no workflow,
    *  or a run ended before it was recorded. Read only by `otherRunOf`, never shown. */
   last_run_of?: RecordedRunOf | undefined;
   /** The lines are the v80 split of an older result (`{"migrated": …}`), not lines a run end wrote. */

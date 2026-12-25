@@ -10,7 +10,7 @@ import { MODEL_TEXT_AUTHOR, OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, 
 import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT } from '../../core/erased-plans.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isPaused, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedModelText, type PausedDoneWorkflowReader } from '../../core/plan-pause.js';
 import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
-import { hasMemberEnd, runEndAs } from '../../core/member-connection-notes.js';
+import { hasMemberEnd, runEndShownAs } from '../../core/member-connection-notes.js';
 import { noticeLanguage } from '../../core/notice-language.js';
 import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, endForMandates, type WorkerNotices } from '../../core/worker-notices.js';
 import { BULK_NOTICES } from '../../core/bulk-notices.js';
@@ -156,6 +156,9 @@ export function triggerDetailLine(t: {
   /** The plan's words are kept from this reader (`forChatReader`): its last run's text is not
    *  shown and the line says nothing about it, not even that none was stored. */
   words_hidden?: boolean | undefined;
+  /** `last_run_result` is lynox's own sentence and lines in place of the run's result
+   *  (`runEndShownAs`): shown, never withheld as someone else's run text. */
+  last_run_result_own?: true | undefined;
 },
 // Reads the workflow of a completed plan that keeps its pause, to say whether its takeover comes
 // first (`pausedDoneWorkflow`). Without it the sentence names the condition instead.
@@ -224,7 +227,7 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; lines: readonly string[] }
     // go in the fenced block below, without the result, so the owner still reads them.
     // A plan whose words are kept from this reader says only how its last run ended and when.
     const hiddenText = t.words_hidden === true;
-    withheld = !hiddenText && otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '');
+    withheld = !hiddenText && otherRun !== undefined && raw.length > 0 && t.last_run_result_own !== true && !engineRunResults().has(stored ?? '');
     const reason = raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
     const lines = hiddenText || otherRun === undefined ? [] : otherRun.lines;
     if (lines.length > 0) fenced = cut(clean(lines.map((l) => `• ${l}`).join('\n')).split(FIELD_SEPARATOR).join(' - ').trim(), FAILURE_REASON_CHARS);
@@ -321,6 +324,14 @@ export const FIXED_NOTICE_SENTENCES: { readonly [K in keyof WorkerNotices]?: (no
   resumedRunNotContained: (notices) => [true, false].map((provisioned) => notices.resumedRunNotContained(provisioned)),
   budgetCutWaitWayOut: (notices) => BUDGET_WAIT_CAPS.flatMap((caps) => [true, false].flatMap((canRaise) => [false, true].map((own) => notices.budgetCutWaitWayOut(caps, canRaise, own)))),
 };
+/**
+ * Notices named in {@link VALUE_NOTICES} with a form that puts in no value, listed with that form
+ * alone: fixed text, shown freely. Every form with a value stays out. `workflowGone(undefined)`: the
+ * skip of a plan whose workflow link is gone (`worker-loop.ts`), a run with no row of its own.
+ */
+export const VALUE_NOTICE_BARE_FORMS: { readonly [K in keyof WorkerNotices]?: (notices: WorkerNotices) => readonly string[] } = {
+  workflowGone: (notices) => [notices.workflowGone(undefined)],
+};
 export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
   'consentManyTitle', 'consentOneBody', 'failed', 'workflowRefUnresolved',
   'workflowStepIdReserved', 'stoppedWith', 'titleWithNote', 'workflowIncomplete',
@@ -377,6 +388,7 @@ export function engineRunResults(): ReadonlySet<string> {
       .filter((e): e is [string, string] => typeof e[1] === 'string' && !FRAGMENT_NOTICES.has(e[0] as keyof WorkerNotices))
       .map(([, v]) => v)),
     ...Object.values(WORKER_NOTICES).flatMap((notices) => Object.values(FIXED_NOTICE_SENTENCES).flatMap((sentences) => sentences?.(notices) ?? [])),
+    ...Object.values(WORKER_NOTICES).flatMap((notices) => Object.values(VALUE_NOTICE_BARE_FORMS).flatMap((sentences) => sentences?.(notices) ?? [])),
     ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, PLAN_ENDED_RESULT,
     MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WEBHOOK_ASKS_RESULT,
     WAIT_EXPIRED_RESULT, MANDATE_ENDED_RESULT, WATCH_URL_MISSING_RESULT, WATCH_READ_UNRECORDED_RESULT,
@@ -392,7 +404,8 @@ export function engineRunResults(): ReadonlySet<string> {
  * else the workflow it ran: first as the run's end recorded it (`last_run_of`, `runOfAtEnd`), then
  * as its record reads now (`planMakerOf`, the test the diagnosis applies). A workflow whose maker
  * cannot be read (no link left, no record, no reader, a read that failed) counts too, without a
- * person. `undefined` for the owner's plan, whose line stays as it is.
+ * person, unless the run's end recorded it as the owner's. `undefined` for the owner's plan, whose
+ * line stays as it is.
  */
 export function otherRunOf(
   t: { created_by?: string | null | undefined; mandate_editor?: string | null | undefined; pipeline_id?: string | undefined; effect?: string | undefined; last_run_of?: RecordedRunOf | undefined },
@@ -413,7 +426,11 @@ export function otherRunOf(
   if (maker.kind === 'other') return { of: 'workflow', by: maker.by, runsWorkflow, own: self !== undefined && (read?.mandateEditor ?? read?.createdBy) === self };
   // Someone else's workflow when it ran, the owner's or unknown now (taken over, deleted): nobody named.
   if (t.last_run_of === 'workflow') return { of: 'workflow', runsWorkflow };
-  // No end recorded whose it was, and no record to read: a workflow gone, missing or unread.
+  // The owner's workflow when it ran, not someone else's now: their own text, also after the
+  // workflow is deleted, loses its record, or the reader has no run history.
+  if (t.last_run_of === 'owner') return undefined;
+  // No end recorded whose it was (one from before this was recorded), and no record to read: a
+  // workflow gone, missing or unread.
   if (maker.kind === 'unknown' || read === undefined) return { of: 'unreadable', runsWorkflow };
   return undefined;
 }
@@ -545,9 +562,13 @@ function formatTaskLine(
   const delivery = t.effect === 'notify' ? reminderDeliveryLine(reader.escalation(t)) : undefined;
   const other = otherRunFor(t, reader, ended);
   // Someone else's run, read by the owner: its result bare, decided on alone; the lines a run end
-  // wrote go in a block of their own (`otherRunFor`).
+  // wrote go in a block of their own (`otherRunFor`). Anyone else reads the end as `runEndShownAs`
+  // gives it: where that is lynox's sentence and lines in place of the result, it is not withheld;
+  // where it is the result with the owner's block replaced, it is the run's text and is.
   const ownerOfOther = other !== undefined && reader.owner();
-  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, ...(delivery !== undefined ? { reminder_delivery: delivery } : {}), last_run_result: ownerOfOther || !hasMemberEnd(t) ? t.last_run_result : runEndAs(t, reader.principal, { forMandates: reader.forMandates(t), readRefusedReport: WORKER_NOTICES[reader.language].taskReadRefusedOwnerReport }) }, workflowReader, other)}`;
+  const end = ownerOfOther || !hasMemberEnd(t) ? { text: t.last_run_result, own: false }
+    : runEndShownAs(t, reader.principal, { forMandates: reader.forMandates(t), readRefusedReport: WORKER_NOTICES[reader.language].taskReadRefusedOwnerReport });
+  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, ...(delivery !== undefined ? { reminder_delivery: delivery } : {}), last_run_result: end.text, ...(end.own ? { last_run_result_own: true as const } : {}) }, workflowReader, other)}`;
 }
 
 /**
@@ -573,8 +594,8 @@ export function reminderDeliveryLine(record: EscalationRecord | undefined): stri
 
 /**
  * Someone else's run as `triggerDetailLine` reads it. `lines`: the member-connection lines its end
- * wrote, for the owner alone (anyone else reads them through `runEndAs`); never v80's split, whose
- * entry may hold the run's own text.
+ * wrote, for the owner alone (anyone else reads lynox's lines for them in place of the result,
+ * through `runEndShownAs`); never v80's split, whose entry may hold the run's own text.
  */
 function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_notes?: readonly string[] | undefined; last_run_notes_migrated?: true | undefined }, reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage; lines: readonly string[] } | undefined {
   const run = ended ? otherRunOf(t, reader.workflowAuthorship, reader.self) : undefined;
@@ -586,7 +607,7 @@ function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_not
 /**
  * Who reads a task line: the owner reads a last run's member-connection lines under its result;
  * anyone else, for a run that has them, the fixed sentence in its place, and their own lines in
- * place of the owner's on refused steps (`runEndAs`, as the trigger routes read it).
+ * place of the owner's on refused steps (`runEndShownAs`, as the trigger routes read it).
  */
 interface TaskReader {
   readonly owner: () => boolean;
