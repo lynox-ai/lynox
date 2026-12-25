@@ -93,6 +93,36 @@ describe('the last run of a trigger says how it ended in a word', () => {
 	});
 });
 
+describe('a run that refused a read', () => {
+	it.each(['en', 'de'] as const)('%s: says the page was not read, in amber, and names the way through the chat', async (locale) => {
+		rows = [
+			{ ...BASE, id: 'refused', title: 'Refused', last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'failed', blocked_reason: { kind: 'read_refused', hosts: ['api.example.ch'] } },
+			{ ...BASE, id: 'failed', title: 'Failed', last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'failed' },
+		];
+		await render(locale);
+		const spans = [...target.querySelectorAll<HTMLElement>('[data-run-status]')];
+		const refused = spans.find((e) => e.dataset['runShown'] === 'page_not_read');
+		const failed = spans.find((e) => e.dataset['runShown'] === 'failed');
+		expect((refused?.textContent ?? '').replace(/\s+/g, ' ').trim()).toMatch(new RegExp(`· ${t('tasks.run_page_not_read')}$`));
+		expect(refused?.className).toBe('text-warning');
+		expect(refused?.textContent).not.toContain(t('tasks.run_failed'));
+		// A run that failed for another cause still reads as failed, in red.
+		expect((failed?.textContent ?? '').replace(/\s+/g, ' ').trim()).toMatch(new RegExp(`· ${t('tasks.run_failed')}$`));
+		expect(failed?.className).toBe('text-danger');
+		const ways = [...target.querySelectorAll<HTMLElement>('[data-read-refused-way]')];
+		expect(ways.map((e) => (e.textContent ?? '').trim())).toEqual([t('triggers.run_cause.read_refused_way')]);
+	});
+
+	it('words them as they are worded, in both languages', async () => {
+		const { readFileSync } = await import('node:fs');
+		const src = readFileSync(join(dirname(new URL(import.meta.url).pathname), '../i18n.svelte.ts'), 'utf8');
+		for (const line of [
+			"'tasks.run_page_not_read': { de: 'Seite nicht gelesen', en: 'page not read' },",
+			"'triggers.run_cause.read_refused_way': { de: 'Soll die Seite gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.', en: 'If the page should be read, ask lynox in the chat, and lynox will ask you.' },",
+		]) expect(src).toContain(line);
+	});
+});
+
 describe('a next run whose time has passed', () => {
 	it.each(['en', 'de'] as const)('%s: reads as due since then, and a later one as the next run', async (locale) => {
 		const now = Date.now();
