@@ -18,6 +18,38 @@ export function valueSegments(value: string, kind: ValueKind): string[] {
 	return value.split(kind === 'host' ? /(?<=\.)/ : kind === 'account' ? /(?<=[.@/])/ : /(?<=[./])(?!\/)/);
 }
 
+/** A letter or a combining mark of a living script written right to left. JavaScript has no
+ *  `\p{Bidi_Class}`, so the scripts are named; a historic one reads left to right. Only scripts every
+ *  browser's tables know: a newer name would fail the whole module where they do not. */
+const RTL_SCRIPT = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u;
+const LETTER_OR_MARK = /[\p{L}\p{M}]/u;
+const LETTER = /\p{L}/u;
+/** The white space a value's box parts its words at (`valueBoxRuns`). */
+const PLAIN_SPACE = /[ \t\n\r\f]/u;
+
+/**
+ * The direction of a value's box. Its pieces are boxes of their own and carry no direction: in a
+ * box that reads right to left they stand right to left, whatever they hold. So the box reads right
+ * to left only for a value made of nothing but letters and combining marks of right-to-left scripts
+ * and plain white space, with at least one letter: a right-to-left name of several words then reads
+ * in its order. Every other value reads left to right, whatever it holds besides (a dot, a digit of
+ * any script, a Latin letter, a sign, a character that draws nothing): its pieces keep their order,
+ * and an address led by a right-to-left letter does not read as another one.
+ * Never `auto`: a value with no letter (a number in groups) would then take the direction of an
+ * invisible mark before it and show its groups in reverse.
+ * Accepted gap: a right-to-left name with anything else in it (an abbreviation's dot, a number, a
+ * Latin word) reads left to right, as every value did before.
+ */
+export function valueDirection(value: string): 'ltr' | 'rtl' {
+	let letter = false;
+	for (const c of value) {
+		if (PLAIN_SPACE.test(c)) continue;
+		if (!RTL_SCRIPT.test(c) || !LETTER_OR_MARK.test(c)) return 'ltr';
+		if (LETTER.test(c)) letter = true;
+	}
+	return letter ? 'rtl' : 'ltr';
+}
+
 /** A sentence split at a placeholder, with its other placeholders filled: the value goes between the parts. */
 export function placeholderParts(sentence: string, placeholder: string): { before: string; after: string } {
 	const i = sentence.indexOf(placeholder);

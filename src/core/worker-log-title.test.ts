@@ -62,6 +62,12 @@ describe('the worker\'s log lines (source guard)', () => {
     expect(offendingOf(clean)).toEqual([]);
   });
 
+  it('names a plan in the worker\'s own log lines only through #planInLog, which withholds the title of a plan an erasure recorded', () => {
+    const worker = logLines.filter(({ file }) => file === 'worker-loop.ts');
+    expect(worker.filter(({ line }) => line.includes('scheduleInLog(')).map(({ line }) => line.trim())).toEqual([]);
+    expect(worker.filter(({ line }) => line.includes('this.#planInLog(')).length).toBeGreaterThanOrEqual(16);
+  });
+
   it('reads the lines it guards: the worker\'s calls of the helpers, 16 on a line with the prefix, are among them', () => {
     // The positive control: the guard reads the files it means to, not an empty list. A new line
     // that uses the helper raises the count, which is no defect.

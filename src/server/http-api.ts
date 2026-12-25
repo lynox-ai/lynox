@@ -1843,6 +1843,8 @@ const CLOSED_PROMPT_MESSAGE: Readonly<Record<PromptClosedReason, string>> = {
   plan_paused: 'Prompt closed: the plan that asked is paused.',
   plan_taken_over: 'Prompt closed: the plan that asked was taken over.',
   plan_ended: 'Prompt closed: the plan that asked is no longer waiting on it.',
+  run_lost_scheduled: 'Prompt closed: the engine restarted, so the run that asked is no longer waiting. The plan runs again at its next scheduled time.',
+  run_lost_one_shot: 'Prompt closed: the engine restarted, so the run that asked is no longer waiting. The plan does not run again on its own.',
   superseded: 'Prompt closed: a newer question replaced it.',
 };
 

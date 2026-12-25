@@ -39,7 +39,7 @@ export function promptValueShown(text: string, prose = false): string {
  * The box every value of a question stands in, and the rules that come with it, for each place a
  * question is shown: the markup of `renderPromptSegments` and the head and field of the engine's
  * own confirmation (`PromptQuestionField`). One source, so a value reads the same wherever a
- * question shows it. Why each class is there: see `VALUE_BOX_OPEN` in `prompt-markdown.ts`.
+ * question shows it. Why each class is there: see `valueBoxOpen` in `prompt-markdown.ts`.
  */
 export const VALUE_BOX_CLASS = 'rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 box-decoration-clone font-mono inline-block max-w-full [overflow-wrap:anywhere]';
 /** A piece of a value: never wider than the box, and broken inside when longer than a line. */

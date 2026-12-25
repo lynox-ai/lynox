@@ -6970,8 +6970,9 @@ describe('WorkerLoop — background prompt via PromptStore', () => {
     expect(store.answerUser(row!.id, 'A', OWNER_PRINCIPAL)).toBe(true);
     await expect(answered).resolves.toBe('A');
     for (let i = 0; i < 200 && (tm.recordTaskRun as ReturnType<typeof vi.fn>).mock.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
-    // A run a mandate started by hand is never retried (§3.12 point 6, once per request).
-    expect(tm.recordTaskRun).toHaveBeenCalledWith('hr-ask', 'Tested with list A.', 'success', { noRetry: true });
+    // A run a mandate started by hand is never retried (§3.12 point 6, once per request). A run
+    // that parked on a question books its end under its run lease.
+    expect(tm.recordTaskRun).toHaveBeenCalledWith('hr-ask', 'Tested with list A.', 'success', { noRetry: true, leaseHolder: expect.any(String), onLeaseLost: expect.any(Function) });
     expect(session.run).toHaveBeenCalledTimes(1);
   });
 
@@ -7605,10 +7606,15 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     const loop = new WorkerLoop(engine, makeNotificationRouter(false), 60_000);
     return { loop, store, t, answered, finished: () => done };
   }
+  /** The run lease, taken as the tick and "Run now" take it before a run: a run parks only under its own lease. */
+  const takeLease = (loop: WorkerLoop, row: TriggerRecord): void => {
+    expect((loop as unknown as { takeLease: (id: string, effect: string | undefined) => string }).takeLease(row.id, row.effect)).toBe('claimed');
+  };
   async function startParked(owner: boolean): Promise<ReturnType<typeof parkingLoop>> {
     const h = parkingLoop(owner);
     const exec = h.loop as unknown as { executeTask: (x: TriggerRecord, c: number | null, m?: HandRunMarker) => Promise<void> };
     const row = tm.getTrigger(h.t.id)!;
+    takeLease(h.loop, row);
     void exec.executeTask(row, null, owner ? undefined : h.loop.claimHandRunMinter()(h.t.id, EVA));
     await until(() => tm.getTrigger(h.t.id)?.status === 'waiting');
     return h;
@@ -7618,6 +7624,7 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     const h = parkingLoop(false);
     tm.confirmTrigger(h.t.id, undefined, 'owner');
     const exec = h.loop as unknown as { executeTask: (x: TriggerRecord, c: number | null) => Promise<void> };
+    takeLease(h.loop, tm.getTrigger(h.t.id)!);
     void exec.executeTask(tm.getTrigger(h.t.id)!, null);
     await until(() => tm.getTrigger(h.t.id)?.status === 'waiting');
     const row = h.store.getPending(`ask-${h.t.id}`)!;
@@ -7653,25 +7660,28 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     h.loop.stop();
   });
 
-  it('twin: an ORDINARY run parked on a question is swept and re-armed as before', async () => {
+  it('twin: an ORDINARY run parked on a question is swept as before once its lease ran out too, and its live run takes its own answer without a re-arm', async () => {
     const a = await startParked(true);
     history.updateTrigger(a.t.id, { waitingUntil: '2020-01-01T00:00:00.000Z' });
+    // While the lease of the run that asked lives, the sweep leaves its wait to that run.
+    const holder = tm.leaseOf(a.t.id)?.holder;
+    expect(holder).toEqual(expect.any(String));
+    expect(tm.renewLease(a.t.id, holder!, new Date(Date.now() - 1000).toISOString())).toBe(true);
     await a.loop.tick();
     expect(tm.getTrigger(a.t.id)!.last_run_status).toBe('failed');
     a.loop.stop();
     const b = await startParked(true);
     const row = b.store.getPending(`ask-${b.t.id}`)!;
     expect(b.store.answerUser(row.id, 'A', OWNER_PRINCIPAL)).toBe(true);
-    const before = Date.now();
     const tick = b.loop.tick();
-    // Read in the same synchronous turn: the re-arm has run, the run's own continuation
-    // (which records the run and would move next_run_at too) has not.
-    const rearmed = tm.getTrigger(b.t.id)!.next_run_at;
+    // Read in the same synchronous turn: the re-arm has passed this row, the run's own
+    // continuation (which records the run and would move next_run_at too) has not. The run is
+    // this loop's own and alive, so the re-arm leaves it: the run takes its answer itself.
+    const rearmed = tm.getTrigger(b.t.id)!;
     await tick;
-    expect(rearmed).not.toBeNull();
-    expect(Date.parse(rearmed!)).toBeGreaterThanOrEqual(before - 1000);
-    expect(Date.parse(rearmed!)).toBeLessThan(Date.now() + 60_000);
-    expect(rearmed).not.toBe('2030-01-01T00:00:00.000Z');
+    expect(rearmed.next_run_at).toBe('2030-01-01T00:00:00.000Z');
+    expect(rearmed.status).toBe('waiting');
+    await expect(b.answered).resolves.toBe('A');
     b.loop.stop();
   });
 

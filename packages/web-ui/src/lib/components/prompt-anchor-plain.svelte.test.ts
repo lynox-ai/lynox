@@ -49,6 +49,15 @@ describe('the answer bar shows an open confirmation as plain words', () => {
 		expect([...el.querySelectorAll('[data-prompt-value]')].map((b) => b.textContent)).toEqual(['anna.keller@example.ch']);
 	});
 
+	it('reads a right-to-left name of two words right to left in its box, and an address led by a right-to-left letter left to right', async () => {
+		const el = await bar({
+			kind: 'permission',
+			question: '**An:** \u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd **Von:** \u05d0@com.paypal.attacker.io',
+			segments: [{ kind: 'frame', text: '**An:** ' }, { kind: 'value', text: '\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd' }, { kind: 'frame', text: ' **Von:** ' }, { kind: 'value', text: '\u05d0@com.paypal.attacker.io' }],
+		});
+		expect([...el.querySelectorAll('[data-prompt-value]')].map((b) => b.getAttribute('dir'))).toEqual(['rtl', 'ltr']);
+	});
+
 	it('keeps a value that carries ** as written, in its box, apart from the frame', async () => {
 		const el = await bar({
 			kind: 'permission',

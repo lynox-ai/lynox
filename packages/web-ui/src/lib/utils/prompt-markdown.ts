@@ -2,7 +2,7 @@ import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, marksPair, pieceParts, promptValueShown, quotedValue, tailOf, valueBoxRuns } from './value-box.js';
 import { hiddenCharIndexes } from '../hidden-chars.js';
-import { hyphenGlued } from './value-breaks.js';
+import { hyphenGlued, valueDirection } from './value-breaks.js';
 
 /**
  * Markdown rendering for CONFIRMATION-PROMPT text — the prompts a human answers
@@ -346,10 +346,11 @@ export const VALUE_SLOT = '\uE000';
  *   stands between pieces;
  * - `[overflow-wrap:anywhere]` on the box holds even a character a future change left outside a
  *   piece.
- * `dir="ltr"`: the pieces are boxes of their own and carry no direction, so a value led by a
- * right-to-left letter would otherwise show its pieces in reverse (`MarkedValue`, the same reason).
+ * Its direction is the value's (`valueDirection`): right to left only for a value of right-to-left
+ * letters and white space alone, left to right for every other, whose pieces would otherwise show
+ * in reverse (`MarkedValue`, the same rule).
  */
-const VALUE_BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS}">`;
+const valueBoxOpen = (value: string): string => `<bdi data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS}">`;
 const VALUE_BOX_CLOSE = '</bdi>';
 const VALUE_PIECE_OPEN = `<span class="${VALUE_PIECE_CLASS}">`;
 const VALUE_PIECE_CLOSE = '</span>';
@@ -450,8 +451,8 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 		const open = FRAME_MARK_BEFORE.exec(acc)?.[0];
 		const close = FRAME_MARK_AFTER.exec(part)?.[0];
 		// A full stop or a question mark the frame puts right after the box stands with it (`withTail`).
-		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(VALUE_BOX_OPEN + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
-		return acc.slice(0, acc.length - open.length) + withTail(VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
+		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(valueBoxOpen(raw) + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
+		return acc.slice(0, acc.length - open.length) + withTail(valueBoxOpen(raw) + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
 	}, '');
 }
 
@@ -528,9 +529,10 @@ function escapeProse(value: string): string {
  * The box of a value in the degraded rendering. It sets its own white space: the `<pre>` around it
  * keeps line breaks and runs of spaces (`break-spaces`), and a box that inherited that would let a
  * value put a forged line such as `**Host:** …` on a line of its own, laid out like the frame's.
- * With `whitespace-normal` the browser collapses line feeds, tabs and runs of spaces itself.
+ * With `whitespace-normal` the browser collapses line feeds, tabs and runs of spaces itself. Its
+ * direction is the value's, as in the full rendering (`valueDirection`).
  */
-const FALLBACK_BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS} whitespace-normal">`;
+const fallbackBoxOpen = (value: string): string => `<bdi data-foreign-value dir="${valueDirection(value)}" class="${VALUE_BOX_CLASS} whitespace-normal">`;
 
 /** The breaks CSS does not collapse under `whitespace-normal`: form feed and vertical tab are not
  *  white space to CSS, and the line and paragraph separators and NEL each end a line wherever they
@@ -556,7 +558,7 @@ function escapeLiteral(text: string): string {
  * one. And because this path fires for every prompt at once when a parser eats
  * the slot, that would disable the release's anti-spoofing property fleet-wide
  * rather than in one prompt. So each value next to a frame goes in a box like the
- * one the segments path draws (`FALLBACK_BOX_OPEN`, `boxedPieces`): still text
+ * one the segments path draws (`fallbackBoxOpen`, `boxedPieces`): still text
  * nodes, still incapable of opening a construct, and visibly not frame. A bare `<code>` was
  * not enough: the question box has no rule for `code`, and `pre` and `code`
  * share one monospace font, so the value looked like frame. What the fallback
@@ -586,8 +588,11 @@ function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
 			// value would stand bare in the `<pre>`. The box is built from our own literals around escaped
 			// text (`boxedPieces`). The barrier for frame text is `escapeHtml`: escaped text holds no `<`, so
 			// the layer-2 call gives back the same text and no markup.
-			// A boxed value stands on one line and as literal text (`FALLBACK_BOX_OPEN`, `escapeLiteral`).
-			if (s.kind === 'value' && !lone) return FALLBACK_BOX_OPEN + boxedPieces(text.replace(UNCOLLAPSED_BREAKS, ' '), false, escapeLiteral) + VALUE_BOX_CLOSE;
+			// A boxed value stands on one line and as literal text (`fallbackBoxOpen`, `escapeLiteral`).
+			if (s.kind === 'value' && !lone) {
+				const shown = text.replace(UNCOLLAPSED_BREAKS, ' ');
+				return fallbackBoxOpen(shown) + boxedPieces(shown, false, escapeLiteral) + VALUE_BOX_CLOSE;
+			}
 			return sanitizePromptHtml(lone ? escapeProse(text) : escapeHtml(text));
 		})
 		.join('');
