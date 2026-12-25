@@ -1080,6 +1080,20 @@ describe('the follow-ups', () => {
     expect(told(b), 'and told nothing').toEqual([]);
     expect(row(a).last_run_status, 'the run recorded its own end').toBe('success');
   });
+  it('a run whose lease renewal fails when its answer comes does not take the answer: a failed write reads as a lost lease', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    await askAndPark(a);
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    expect(a.prompts.answerUser(question(a).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    await poll();
+    await until(() => a.finished === 1, 'the run\'s turn returned');
+    await settle();
+    expect(a.answers, 'the answer was not taken').toEqual([DISMISSED]);
+    expect(entry!.controller.signal.aborted, 'its run was aborted').toBe(true);
+  });
 });
 
 describe('the re-arm and the end of a wait, one condition each', () => {

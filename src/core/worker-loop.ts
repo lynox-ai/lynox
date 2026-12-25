@@ -3395,27 +3395,29 @@ export class WorkerLoop {
   }
 
   /**
-   * Whether this loop no longer holds the run lease of `id`: nobody holds it, or another holder
-   * does. False when the trigger is gone or the lease cannot be read.
-   */
-  /**
    * Renew this loop's run lease of `task` in one write, so the run holds it from here on: a
    * process that would take the run for lost or claim its trigger reads the lease's end in the
    * same transaction as its own write, and finds it alive. False when another holder has it or
-   * nobody does. Undefined when there is nothing to renew (no task manager, the trigger is gone)
-   * or the store cannot say: the run goes on as before.
+   * nobody does, and when the store cannot say: a write that fails is most likely another
+   * process holding the write lock, which is exactly when the run may be taken for lost.
+   * Undefined when there is nothing to renew (no task manager, the trigger is gone): the run
+   * goes on as before.
    */
   #keepLease(task: Pick<TriggerRecord, 'id' | 'effect'>): boolean | undefined {
+    const tm = this.engine.getTaskManager();
+    if (!tm) return undefined;
     try {
-      const tm = this.engine.getTaskManager();
-      if (!tm) return undefined;
       if (tm.renewLease(task.id, this.leaseHolder, new Date(Date.now() + this.#leaseTtl(task.effect)).toISOString())) return true;
       return tm.getTrigger(task.id) ? false : undefined;
     } catch {
-      return undefined;
+      return false;
     }
   }
 
+  /**
+   * Whether this loop no longer holds the run lease of `id`: nobody holds it, or another holder
+   * does. False when the trigger is gone or the lease cannot be read.
+   */
   #leaseLostAt(id: string): boolean {
     try {
       const lease = this.engine.getTaskManager()?.leaseOf(id) ?? null;
@@ -4337,7 +4339,8 @@ export class WorkerLoop {
         // An answer is taken only by a run that still holds its lease, parked or not, and holds it
         // on: it renews the lease before it goes on (`#keepLease`). A lease that ran out but was
         // not yet taken over is this run's again then, and no other process takes the run for lost
-        // after it. Once the lease is gone or another holder's, the answer is not its to act on.
+        // or claims its trigger after it. Once the lease is gone or another holder's, or the renewal
+        // fails, the answer is not its to act on.
         const answered = outcome.status === 'answered';
         if (answered && this.#keepLease(task) !== false) return outcome.row.answer ?? DISMISSED_ANSWER;
         // Taken for lost while it waited: another process recorded the run and closed its question
