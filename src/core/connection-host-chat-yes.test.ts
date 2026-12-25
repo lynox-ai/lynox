@@ -34,6 +34,7 @@ import { RunHistory } from './run-history.js';
 import { ThreadStore } from './thread-store.js';
 import { httpRequestTool } from '../tools/builtin/http.js';
 import { taskCreateTool } from '../tools/builtin/task.js';
+import { testAuditLog } from '../../tests/helpers/audit-log.js';
 
 type Result = { content: unknown; is_error?: boolean };
 type Exec = { _executeOneInner(tc: unknown): Promise<Result> };
@@ -106,7 +107,8 @@ function agentOf(tools: ToolEntry[], o: Opts): Agent {
     name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: o.lang ?? 'en',
     tools,
     ...(o.promptUser !== undefined ? { promptUser: o.promptUser } : {}),
-    toolContext: { ...createToolContext({}), networkPolicy: 'guarded', apiStore: o.store },
+    // An instance log, so a read of someone the owner let in reaches the origin check at all.
+    toolContext: { ...createToolContext({}), networkPolicy: 'guarded', apiStore: o.store, auditLog: testAuditLog().log },
     ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => ['look at my shop'] }),
     conversationLatch: ConversationLatch.detached(),
     // New objects over the same store each time, as a reloaded session builds them.
@@ -198,6 +200,24 @@ describe('under guarded, a read of a saved connection\'s host after foreign cont
     expect(connectionRows(history).map((r) => r.profile_id)).toEqual(['crm', 'erp']);
   });
 
+  it('says the plural for two connections with one name', async () => {
+    const ask = asker('deny');
+    await get(agentOf([http()], { store: storeWith(profile('crm', { name: 'Shop' }), profile('erp', { name: 'Shop' })), history: openHistory(), promptUser: ask.fn }), `${BASE}/items`);
+    expect(ask.asked[0]!.text).toContain(`"${HOST}" belongs to your saved connections "Shop" and "Shop". For other hosts`);
+  });
+
+  it('records the connections as they are when the answer comes in, and nothing once a mandate\'s connection arrived while it waited', async () => {
+    const history = openHistory();
+    const store = storeWith(profile('crm'));
+    const later = (change: () => void) => async (): Promise<string> => { change(); return 'allow-host'; };
+    await get(agentOf([http()], { store, history, promptUser: later(() => { store.register(profile('erp')); }) }), `${BASE}/items`);
+    expect(connectionRows(history).map((r) => r.profile_id)).toEqual(['crm', 'erp']);
+    const other = openHistory();
+    const mixed = storeWith(profile('crm'));
+    await get(agentOf([http()], { store: mixed, history: other, promptUser: later(() => { mixed.register(profile('helper', { created_by: 'mandate:helper@example.org' })); }) }), `${BASE}/items`);
+    expect(connectionRows(other)).toEqual([]);
+  });
+
   it('records nothing on a plain "Allow"', async () => {
     const history = openHistory();
     const ask = asker('allow', 'deny');
@@ -249,6 +269,10 @@ describe('under guarded, a read of a saved connection\'s host after foreign cont
     expect(result.is_error).toBe(true);
     expect(ask.asked).toEqual([]);
     expect(req.sent).toEqual([]);
+    // CONTROL: the same person reads a host the owner saved clean, so the refusal above is the yes not counting.
+    const clean = http();
+    await get(agentOf([clean], { store: storeWith(profile('crm', { owner_clean_host: HOST })), history, principal: { kind: 'mandate', email: 'helper@example.org', mandateId: 'M-1' } }), `${BASE}/items`);
+    expect(clean.sent.map((x) => x.url)).toEqual([`${BASE}/items`]);
   });
 
   it('lets no yes count in an autonomous run of the same thread', async () => {

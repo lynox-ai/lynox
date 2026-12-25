@@ -6164,7 +6164,12 @@ export class Agent implements IAgent {
     // The hosts the question named, in the chat it was asked in: nothing from the call's input
     // beyond the targets read off it, and only on the button's own key.
     if (outcome === 'allow-host' && connectionYesThread !== undefined) {
-      for (const c of connectionsAsked) this.connectionHostYes?.add(connectionYesThread, c.host, c.connections.map((x) => x.id));
+      // The connections on each host the question named as they are when the answer comes in: a
+      // question can wait, and a host that no longer qualifies then gets no yes.
+      const now = connectionsAsked.map((c) => ({ host: c.host, connections: this._connectionsForChatYes(c.host) }));
+      if (now.every((c) => c.connections !== null)) {
+        for (const c of now) this.connectionHostYes?.add(connectionYesThread, c.host, (c.connections ?? []).map((x) => x.id));
+      }
     } else if (outcome === 'allow-host' && hostYesThread !== undefined) {
       for (const v of foreign) if (v.target.kind === 'host') this.readHostYes?.add(hostYesThread, v.target.value);
     }

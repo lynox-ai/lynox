@@ -658,9 +658,9 @@ function guardedReadAsk(head: PromptText, whole: PromptText, shown: PromptText, 
   return pv`${head} ${why} ${shown}${gets}\n\n${promptFrame('“Allow in this chat” also allows further pages of')} ${list}${promptFrame(', in this chat only. For other hosts, subdomains included, lynox still asks.')}`;
 }
 
-/** The connection names a guarded question's button covers, each once, in order (`ReadAskGuarded.connectionNames`). */
+/** The connection names a guarded question's button covers, one per connection, in order (`ReadAskGuarded.connectionNames`): two connections with one name stay two, so the text says the plural. */
 function connectionNamesOf(guarded: ReadAskGuarded): string[] {
-  return [...new Set(guarded.connectionNames ?? [])];
+  return [...(guarded.connectionNames ?? [])];
 }
 
 /** The sentence a watch's question adds when the owner allowed its host for this chat with the connection button (`ReadAskGuarded.watchNotCovered`). Wording U-851. */
