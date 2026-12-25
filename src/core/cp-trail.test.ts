@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EngineDb } from './engine-db.js';
@@ -131,9 +131,14 @@ describe('the targets of the control plane\'s acts', () => {
     // A repeated header arrives as a list; even a list of one well-formed id is not an id.
     expect(isCpExportRequestId(['a'.repeat(32)])).toBe(false);
     expect(isCpExportRequestId('a'.repeat(32))).toBe(true);
-    // A local copy of any of the three would drift from the contract unseen if the sweep did not watch it.
-    const watched = MIGRATED.filter((m) => m.contractFile === 'http.ts').map((m) => m.name);
-    expect(watched).toEqual(expect.arrayContaining(['CP_EXPORT_REQUEST_HEADER', 'CP_EXPORT_REQUEST_ID_PATTERN', 'isCpExportRequestId']));
+    // A local copy of any of the three would drift from the contract unseen if the sweep did not watch
+    // it: each has a row, and its pattern finds the contract's own declaration of it.
+    const contract = readFileSync(new URL('../contract/http.ts', import.meta.url), 'utf8').split('\n');
+    for (const name of ['CP_EXPORT_REQUEST_HEADER', 'CP_EXPORT_REQUEST_ID_PATTERN', 'isCpExportRequestId']) {
+      const row = MIGRATED.find((m) => m.name === name && m.contractFile === 'http.ts');
+      expect(row, name).toBeDefined();
+      expect(contract.filter((line) => new RegExp(row!.twinPattern).test(line)), name).toHaveLength(1);
+    }
   });
 
   it('names the mandates a revoke lists, and the class of the Google revoke\'s flag', () => {
