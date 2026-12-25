@@ -1227,3 +1227,21 @@ export interface ChatRunConflictBody {
   runId?: string | undefined;
   retryAfterMs?: number | undefined;
 }
+
+// === Owner's export — GET /api/export (control plane → engine) ===
+
+/**
+ * The control plane's own id for one export it runs for the owner, sent once per attempt as this
+ * header (lower case, as both sides read it). It is the id of the control plane's record of that
+ * attempt, so the engine's access trail can name which export it was. It is a reference, not proof
+ * of the owner's consent: whoever holds the admin secret can send a well-formed one.
+ */
+export const CP_EXPORT_REQUEST_HEADER = 'x-lynox-cp-request';
+
+/** The id's form: 32 lower-case hex characters (16 random bytes). */
+export const CP_EXPORT_REQUEST_ID_PATTERN = /^[0-9a-f]{32}$/;
+
+/** Whether a header value is a control-plane export id. A repeated header (an array) is not. */
+export function isCpExportRequestId(value: unknown): value is string {
+  return typeof value === 'string' && CP_EXPORT_REQUEST_ID_PATTERN.test(value);
+}

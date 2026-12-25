@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { EngineDb } from './engine-db.js';
 import { AuditLog, TARGET_MAX, type AuditEntry } from './audit-log.js';
 import { CP_ADMIN_PRINCIPAL } from './request-principal.js';
+import { CP_EXPORT_REQUEST_HEADER, CP_EXPORT_REQUEST_ID_PATTERN } from '../contract/http.js';
 import {
   CP_REFUSAL_ROWS_PER_DAY, CP_TRAIL_PENDING_MAX, CpRefusalTally, CpTrail,
   cpExportOnAuditFailure, cpExportTarget, cpRequestTarget,
@@ -120,6 +121,12 @@ describe('the targets of the control plane\'s acts', () => {
     for (const bad of ['A'.repeat(32), 'a'.repeat(31), 'a'.repeat(33), `${'a'.repeat(31)}g`, '', [id, id]]) {
       expect(cpExportTarget(bad)).toEqual({ kind: 'invalid-request-id', value: 'invalid-request-id' });
     }
+  });
+
+  it('reads the id under the contract\'s header name and form, the ones the control plane sends', () => {
+    expect(CP_EXPORT_REQUEST_HEADER).toBe('x-lynox-cp-request');
+    expect(CP_EXPORT_REQUEST_ID_PATTERN.source).toBe('^[0-9a-f]{32}$');
+    expect(CP_EXPORT_REQUEST_ID_PATTERN.flags).toBe('');
   });
 
   it('names the mandates a revoke lists, and the class of the Google revoke\'s flag', () => {
