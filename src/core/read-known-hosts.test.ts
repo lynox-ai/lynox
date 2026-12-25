@@ -583,7 +583,7 @@ describe('a read after foreign content from a connection whose acceptance does n
     expect(text).not.toContain('is saved, but after content from outside');
   });
 
-  it('CONTROL: an acceptance bound to a chat is not this case: lynox can check it, so the sentence does not say it could not', async () => {
+  it('CONTROL: an acceptance bound to a chat is not this case: lynox can check it, so the sentence does not say it could not, and names the setting with its own reason', async () => {
     const bound = new ApiStore();
     bound.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: { ...unmarkedAck.custom_endpoint_ack, after_foreign_thread: 'thread-a' } }));
     const tool = http(); const asked: string[] = [];
@@ -591,7 +591,8 @@ describe('a read after foreign content from a connection whose acceptance does n
     agent.restoreConversationTaint();
     const text = String((await call(agent, { url: 'https://api.crm.example/v1/items' })).content);
     expect(tool.sent).toEqual([]);
-    expect(text).not.toContain('is saved, but after content from outside');
+    expect(text).not.toContain('could check that the owner saved it');
+    expect(text).toContain('a run reads from a saved connection only if the owner allowed reading from it without asking. Add that the owner can allow it in Settings');
   });
 
   it('in a chat, the question is the one for any host, with no added paragraph', async () => {

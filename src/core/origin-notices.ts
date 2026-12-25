@@ -590,6 +590,14 @@ export interface ReadAskGuarded {
   readonly named: boolean;
   readonly hostButton: boolean;
   readonly yesNotForQuery?: boolean;
+  /**
+   * The button allows further reads of saved connections' hosts in this chat (`ConnectionHostYes`):
+   * the names of those connections, as saved. The paragraph on the button then speaks of requests,
+   * not pages, and names the connections after the hosts. Wording U-851.
+   */
+  readonly connectionNames?: readonly string[];
+  /** A watch on a host the owner allowed for this chat with the connection button: the question says that yes does not cover a watch. Wording U-851. */
+  readonly watchNotCovered?: boolean;
 }
 
 /**
@@ -625,8 +633,13 @@ function guardedReadAsk(head: PromptText, whole: PromptText, shown: PromptText, 
       : guarded.named
       ? promptFrame('Im Gespräch steht Inhalt von aussen. Danach fragt lynox wegen der Netzwerk-Einstellungen dieser Instanz auch bei einem Host, den du selbst genannt hast, bevor es eine Seite liest.')
       : unchecked ? pv`Im Gespräch steht Inhalt von aussen, und ob du ${host} genannt hast, konnte lynox nicht prüfen.` : pv`Im Gespräch steht Inhalt von aussen, und ${host} hast du nicht genannt.`;
-    if (!guarded.hostButton) return pv`${head} ${why} ${whole} ${shown}${yes}`;
+    if (!guarded.hostButton) return pv`${head} ${why} ${whole} ${shown}${yes}${watchNote(guarded, lang)}`;
     const gets = promptFrame(`${many ? 'Die Hosts erhalten' : 'Der Host erhält'} dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. „Erlauben“ gilt nur für dieses eine Lesen.`);
+    const names = connectionNamesOf(guarded);
+    if (names.length > 0) {
+      const of = names.length > 1 ? 'deinen gespeicherten Verbindungen' : 'deiner gespeicherten Verbindung';
+      return pv`${head} ${why} ${shown}${gets}\n\n${promptFrame('„In diesem Gespräch erlauben“ erlaubt auch weitere Anfragen an')} ${list}${promptFrame(', nur in diesem Gespräch.')} ${list} ${promptFrame(`${many ? 'gehören' : 'gehört'} zu ${of}`)} ${targetListText({ values: names, unreadable: false }, lang, true)}${promptFrame('. Bei anderen Hosts, auch Unterdomains, fragt lynox weiter.')}`;
+    }
     return pv`${head} ${why} ${shown}${gets}\n\n${promptFrame('„In diesem Gespräch erlauben“ erlaubt auch weitere Seiten von')} ${list}${promptFrame(', nur in diesem Gespräch. Bei anderen Hosts, auch Unterdomains, fragt lynox weiter.')}`;
   }
   const host = promptFrame(many ? 'these hosts' : 'this host');
@@ -635,9 +648,27 @@ function guardedReadAsk(head: PromptText, whole: PromptText, shown: PromptText, 
     : guarded.named
     ? promptFrame('This chat contains content from outside. Because of this instance\'s network settings, lynox then also asks before it reads a page from a host you named yourself.')
     : unchecked ? pv`This chat contains content from outside, and lynox could not check whether you named ${host}.` : pv`This chat contains content from outside, and you haven't named ${host}.`;
-  if (!guarded.hostButton) return pv`${head} ${why} ${whole} ${shown}${yes}`;
+  if (!guarded.hostButton) return pv`${head} ${why} ${whole} ${shown}${yes}${watchNote(guarded, lang)}`;
   const gets = promptFrame(`${many ? 'The hosts get' : 'The host gets'} the whole address, including the path and everything after the “?”. “Allow” covers this one read only.`);
+  const names = connectionNamesOf(guarded);
+  if (names.length > 0) {
+    const of = names.length > 1 ? 'your saved connections' : 'your saved connection';
+    return pv`${head} ${why} ${shown}${gets}\n\n${promptFrame('“Allow in this chat” also allows further requests to')} ${list}${promptFrame(', in this chat only.')} ${list} ${promptFrame(`${many ? 'belong' : 'belongs'} to ${of}`)} ${targetListText({ values: names, unreadable: false }, lang)}${promptFrame('. For other hosts, subdomains included, lynox still asks.')}`;
+  }
   return pv`${head} ${why} ${shown}${gets}\n\n${promptFrame('“Allow in this chat” also allows further pages of')} ${list}${promptFrame(', in this chat only. For other hosts, subdomains included, lynox still asks.')}`;
+}
+
+/** The connection names a guarded question's button covers, each once, in order (`ReadAskGuarded.connectionNames`). */
+function connectionNamesOf(guarded: ReadAskGuarded): string[] {
+  return [...new Set(guarded.connectionNames ?? [])];
+}
+
+/** The sentence a watch's question adds when the owner allowed its host for this chat with the connection button (`ReadAskGuarded.watchNotCovered`). Wording U-851. */
+function watchNote(guarded: ReadAskGuarded, lang: NoticeLanguage): PromptText {
+  if (guarded.watchNotCovered !== true) return promptFrame('');
+  return promptFrame(lang === 'de'
+    ? '\n\nDein Ja für dieses Gespräch gilt nicht für eine Beobachtung, weil sie ausserhalb des Gesprächs weiterliest.'
+    : '\n\nYour yes for this chat does not cover a watch, because it keeps reading outside this chat.');
 }
 
 /**
@@ -1129,17 +1160,24 @@ export function originTokenUrlUnreadable(): string {
  * `'saved'`, it is, and nothing the owner can do in the settings changes it (a mandate's run, or a
  * connection a person with access set up), so the text names no way; `'allowable'`, the owner's
  * run and every refused host is a connection the owner can allow in the settings
- * (`POST /api/api-profiles/:id/release`), so the text names that button (U-824).
+ * (`POST /api/api-profiles/:id/release`), so the text names that button (U-824); `'releasable'`,
+ * the owner's run, and every refused host is a connection whose acceptance lynox can check but that
+ * does not count in this run (bound to another chat, or none), that the owner can allow there, and
+ * on whose host no connection came from a mandate: the text says why and names the same button
+ * (U-851).
  */
-export type SavedConnection = false | 'saved' | 'allowable';
+export type SavedConnection = false | 'saved' | 'allowable' | 'releasable';
 
 /** The part of a model text in a run nobody watches that follows the reason. */
 function unattendedRest(targets: OriginTargets, r: string, noun: TargetNoun, savedConnection: SavedConnection = false): string {
   const many = countOf(targets) > 1;
   const hosts = modelTargetList(targets, noun);
   const saved = `Add that ${many ? `the connections to ${hosts} are` : `the connection to ${hosts} is`} saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for ${many ? 'these connections' : 'this connection'} it could not.`;
-  const add = savedConnection === 'allowable'
-    ? `${saved} Add that the owner can allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on ${many ? 'each of these connections' : 'this connection'}, and that later runs then read from ${many ? 'them' : 'it'} without asking. Suggest no other way.`
+  const release = `Add that the owner can allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on ${many ? 'each of these connections' : 'this connection'}, and that later runs then read from ${many ? 'them' : 'it'} without asking. Suggest no other way.`;
+  const add = savedConnection === 'releasable'
+    ? `Add that ${many ? `the connections to ${hosts} are` : `the connection to ${hosts} is`} saved, but after content from outside, a run reads from a saved connection only if the owner allowed reading from it without asking. ${release}`
+    : savedConnection === 'allowable'
+    ? `${saved} ${release}`
     : savedConnection === 'saved'
       ? `${saved} Do not suggest a way to change this, and do not name one, not even asking in the chat or changing the schedule.`
       : 'Add: if it should go out, the owner can ask lynox in the chat, and lynox will ask them there.';
