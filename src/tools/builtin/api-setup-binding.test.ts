@@ -421,13 +421,15 @@ describe('W-Migration-preset: a built-in provider\'s client secret is bound only
     expect(b.boundOf('SHOPIFY_CLIENT_SECRET')).toEqual([]);
   });
 
-  it('while the import of profile files waits, nothing is bound; with nothing waiting, the same set is', () => {
+  it('while the import of profile files waits on a file, nothing is bound and nothing recorded; with nothing waiting, the same set is', () => {
     if (!bindingsModule) return;
     const stored = [reports()];
     const waiting = [{ file: 'apis/broken.json' }] as unknown as ReturnType<ApiStore['importWaitsOn']>;
     const b = bindings()!;
     bindingsModule.migrateVaultNameBindings(b, { knownProfiles: () => stored, unreadableHolds: () => false, importWaitsOn: () => waiting, waitingProfiles: () => [] }, () => {});
     expect(b.boundOf('REPORT_KEY')).toEqual([]);
+    // Put off, not recorded: a later start that stores the file runs it.
+    expect(b.migrated()).toBe(false);
     // Control on a fresh database: the same profiles, nothing waiting.
     const otherDb = new EngineDb(join(dir, 'other.db'));
     try {

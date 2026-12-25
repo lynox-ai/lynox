@@ -189,8 +189,6 @@ export function namerDestinations(profiles: readonly ApiProfile[], name: string)
  * Why the boot migration must not bind `name`, or null. The migration binds silently, once, and
  * a binding only shrinks with the profiles that send the name, so it binds only what it can
  * attribute to the owner:
- * - while the import of stored profile files waits on an unreadable file, the profiles it would
- *   import are not in the store yet, so who names a name cannot be counted: nothing is bound;
  * - a name a stored entry the boot could not read names ({@link ApiStore.unreadableHolds}): whose
  *   it is cannot be told, and the profile that names it beside the entry may be the only one read.
  *   An entry that could not be read at all names every name, so then nothing is bound;
@@ -202,8 +200,7 @@ export function namerDestinations(profiles: readonly ApiProfile[], name: string)
  * profile of the owner's sends it, since an unbound name has no destination to go to
  * (`nameMayGo`); a `secret:` reference to it is decided as for any unbound name.
  */
-function migrationHold(apiStore: Pick<ApiStore, 'unreadableHolds' | 'importWaitsOn'>, profiles: readonly ApiProfile[], name: string): string | null {
-  if (apiStore.importWaitsOn().length > 0) return 'the import of stored profile files waits on an unreadable file';
+function migrationHold(apiStore: Pick<ApiStore, 'unreadableHolds'>, profiles: readonly ApiProfile[], name: string): string | null {
   if (apiStore.unreadableHolds(name)) return 'also named by a stored entry that could not be read';
   if (isPresetClientSecretName(name)) {
     for (const p of profiles) {
@@ -248,8 +245,10 @@ export function isContestedName(apiStore: Pick<ApiStore, 'knownProfiles'>, name:
 /**
  * The one-time boot migration: every secret-bearing name whose namers agree on one set of
  * destinations is bound to it; a contested name is left unbound. Runs once per database, and
- * says per name what it counted and what it decided — names only, never a value. A start that could
- * not look for profile files leaves it to a later one, with every name unbound until then.
+ * says per name what it counted and what it decided — names only, never a value. A start at which
+ * not every stored profile is known leaves it to a later one, with every name unbound until then:
+ * one that could not look for profile files, one whose import waits on a file it cannot read, and
+ * one whose import read profiles it could not write.
  */
 export function migrateVaultNameBindings(
   bindings: VaultNameBindings,
@@ -257,17 +256,16 @@ export function migrateVaultNameBindings(
   log: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
 ): void {
   if (bindings.migrated()) return;
-  // The import read profiles it could not write (its transaction failed): they are not stored yet,
-  // so who names a name cannot be counted. A run now would settle every name without them, once:
-  // put off, not recorded, until a start writes them.
-  if (apiStore.waitingProfiles().length > 0) {
-    log('[lynox:vault-bindings] put off to the next start: some API profiles read from files are not stored yet');
-    return;
-  }
   // This start could not look for profile files at all, so which profiles there are is not known. It
   // runs once, and a run now would settle every name over an incomplete set: put off, not recorded.
   if (apiStore.importWaitsOn().some((w) => w.reason === 'undetermined')) {
     log('[lynox:vault-bindings] put off to the next start: lynox could not check at this one whether the API profile directory (apis/) still holds files to import');
+    return;
+  }
+  // The import waits on a file it cannot read, or read profiles it could not write: they are not
+  // stored yet, so who names a name cannot be counted. Put off, not recorded, until a start stores them.
+  if (apiStore.importWaitsOn().length > 0 || apiStore.waitingProfiles().length > 0) {
+    log('[lynox:vault-bindings] put off to the next start: some API profiles from files are not stored yet');
     return;
   }
   const profiles = apiStore.knownProfiles();
