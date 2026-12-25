@@ -1573,6 +1573,38 @@ describe('a tool call of a run whose lease may have gone', () => {
     expect(refusals[0], 'naming it').toContain('Hourly report');
   });
 
+  it('a model run refused at a call for a lost lease is not said lost again when its heartbeat comes', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    const s = asker(a);
+    const lines: string[] = [];
+    const realWrite = process.stderr.write.bind(process.stderr);
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array, ...rest: unknown[]) => {
+      if (typeof chunk === 'string' && chunk.includes('[lynox:worker]')) { lines.push(chunk); return true; }
+      return (realWrite as (c: string | Uint8Array, ...r: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof process.stderr.write);
+    try {
+      await a.loop.tick();
+      await until(() => s.asked() === 1, 'the run reached its first call');
+      lapse(a, Date.now() - 2 * H);
+      active(a).get('p')!.leaseUntil = Date.now() - 1;
+      await tick(b);
+      expect(row(b).last_run_status, 'the other process took it for lost').toBe('interrupted');
+      s.ask();
+      await until(() => s.answers.length === 1, 'the call asked');
+      // The run is held open past its heartbeat, which finds the lease taken too.
+      await vi.advanceTimersByTimeAsync(60_000);
+      s.finish();
+      await until(() => !active(a).has('p'), 'the run ended');
+    } finally { spy.mockRestore(); }
+    expect(s.answers).toEqual([false]);
+    expect(lines.filter((l) => l.includes('the call is not made')), 'said once, at the call').toHaveLength(1);
+    expect(lines.filter((l) => l.includes('lost its run lease')), 'not again by the heartbeat').toHaveLength(0);
+  });
+
   it('the lease is renewed before a call once its end is nearer than the clock margin', async () => {
     const dir = newDir();
     const a = boot(dir);
