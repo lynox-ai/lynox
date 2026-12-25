@@ -5907,6 +5907,12 @@ describe('LynoxHTTPApi', () => {
       try {
         a = send('first');
         await wait(() => extractHolds.length === 1);
+        // The first message holds the thread while it is prepared, so the route refuses a second
+        // one (chat-turn-key-route.test.ts). Its hold is dropped here to reach the slot's own
+        // ownership, which still has to hold if two runs ever overlap.
+        const held = (api as unknown as { turnReservations: Map<string, unknown> }).turnReservations;
+        expect(held.has(sid), 'positive control: the first message holds the thread').toBe(true);
+        held.delete(sid);
         b = send('second');
         await wait(() => extractHolds.length === 0);
         expect(extractHolds.length, 'positive control: setup reached').toBe(0);
@@ -5966,6 +5972,12 @@ describe('LynoxHTTPApi', () => {
       try {
         a = send('first');
         await wait(() => extractHolds.length === 1);
+        // The first message holds the thread while it is prepared, so the route refuses a second
+        // one (chat-turn-key-route.test.ts). Its hold is dropped here to reach the slot's own
+        // ownership, which still has to hold if two runs ever overlap.
+        const held = (api as unknown as { turnReservations: Map<string, unknown> }).turnReservations;
+        expect(held.has(sid), 'positive control: the first message holds the thread').toBe(true);
+        held.delete(sid);
         b = send('second');
         await wait(() => extractHolds.length === 0);
         expect(extractHolds.length, 'positive control: setup reached').toBe(0);
