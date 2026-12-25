@@ -260,6 +260,14 @@ describe('the same refusal at the next runs', () => {
 
 describe('the stored cause', () => {
   const read = (v: unknown, status = 'failed') => storedRunCause({ last_run_status: status, last_run_cause: JSON.stringify(v) });
+  // Chosen behaviour, not an open defect: a workflow refused pages by a check that asks no one
+  // stores no way, though it runs for the owner in the chat. Should the card follow the chat
+  // notice's rule instead, that change turns this test on purpose.
+  it('holds no way for the owner\'s workflow refused a page by a check that asks no one', async () => {
+    const t = boot();
+    await t.run(refusedRun({ originRefusals: [{ ...page(HOST), asksNoOne: true }] }));
+    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: t.row()['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], only: true });
+  });
   it('names ten hosts and counts the rest', async () => {
     const t = boot();
     await t.run(refusedRun({ originRefusals: [page(...Array.from({ length: 12 }, (_, i) => `h${String(i).padStart(2, '0')}.example.net`))] }));
