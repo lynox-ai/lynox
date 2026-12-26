@@ -88,8 +88,8 @@ describe('SearXNGProvider notes a degraded answer on its result list', () => {
     expect(searchDegradation(results)).toBeUndefined();
   });
 
-  it('keeps an empty tuple out of the count', async () => {
-    answer(BING_ONLY, [[], ['qwant', 'access denied']]);
+  it('keeps an empty tuple, a null and a number out of the count', async () => {
+    answer(BING_ONLY, [[], null, 7, ['qwant', 'access denied']]);
     const results = await new SearXNGProvider('http://localhost:8888').search('wetter zürich morgen');
     expect(searchDegradation(results)).toEqual({ unresponsive: ['qwant'], answering: ['bing'] });
   });

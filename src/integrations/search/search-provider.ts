@@ -295,10 +295,12 @@ export class SearXNGProvider implements SearchProvider {
 
     const unresponsive = (data.unresponsive_engines ?? [])
       .map(e => Array.isArray(e) ? e[0] : String(e));
+    // The judge gets the entries as they came: a `null` or a number turned into text would count.
+    const named = (data.unresponsive_engines ?? []).map((e: unknown) => Array.isArray(e) ? e[0] as unknown : e);
     // Only a general search: a category has few engines by design (news, science), so one of
     // them answering is no sign of a blocked search.
     if (params.get('categories') === null) {
-      const degraded = judgeSearxngAnswer(data.results, unresponsive);
+      const degraded = judgeSearxngAnswer(data.results, named);
       if (degraded !== undefined) degradations.set(results, degraded);
     }
 
