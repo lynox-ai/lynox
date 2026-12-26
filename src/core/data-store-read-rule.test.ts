@@ -456,7 +456,7 @@ describe('the DataStore source', () => {
     expect(early).toEqual([]);
     expect(gatedNames.sort()).toEqual([
       'getCollectionInfo', 'getRecordsForSubject', 'holdsValue', 'listCollections', 'listRecordsForExport',
-      'overwritesOf', 'queryRecords','sourceGrantsByKey', 'sourceGrantsOfIds', 'sourceOfRow', 'sourceUntrustedOfIds',
+      'overwritesOf', 'queryRecords', 'sourceGrantsByKey', 'sourceGrantsOfIds', 'sourceOfRow', 'sourceUntrustedOfIds',
     ]);
   });
 });
