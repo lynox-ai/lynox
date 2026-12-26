@@ -36,3 +36,9 @@ export function runLeaseHeld(): boolean {
  * with it; any other run goes on, and every further call of it is refused the same way.
  */
 export const RUN_LEASE_LOST_RESULT = 'Not run: this scheduled run could not confirm it still holds its run lease, so it makes no further tool call.';
+
+/**
+ * The recorded end of a workflow run stopped because it no longer held its lease, or could not
+ * tell: the owner reads it with the failure, when this process still tells the end.
+ */
+export const WORKFLOW_LEASE_LOST_RESULT = 'The workflow stopped before its next step: lynox could not confirm that this run was still the only one of its schedule.';

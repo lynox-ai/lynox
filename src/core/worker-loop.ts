@@ -48,7 +48,7 @@ import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
 import { HAND_TEST_EFFECTS, HandRunDoor, inAnyTestRun, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, runAsTestRun, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { registerRunScope } from './detached-context.js';
-import { runWithLeaseGate } from './run-lease-gate.js';
+import { runWithLeaseGate, WORKFLOW_LEASE_LOST_RESULT } from './run-lease-gate.js';
 import { fetchPinned } from './network-guard.js';
 import { RunAbortedError } from './agent.js';
 import { readBodyCapped, stripUntrustedSeparators, collapseToSingleLine } from './sanitize.js';
@@ -359,16 +359,16 @@ const RESUMES_AFTER_LOSS = {
 } as const satisfies Record<TriggerEffect, boolean>;
 /**
  * Per effect: does a run stop when its heartbeat finds its lease held by another process or by
- * nobody? A model run (`run_agent`) does, except a watch's (see the heartbeat). Every other effect
- * is not stopped here. A workflow run is not: its steps do not end on the run's abort, and its
- * questions read that abort as a teardown. A bulk run's sends and records hold the lease
+ * nobody? A model run (`run_agent`) does, except a watch's (see the heartbeat), and a workflow run
+ * does, by a stop of its own (`ActiveTask.leaseStop`): its steps do not end on the run's abort, and
+ * its questions read that abort as a teardown. Every other effect is not stopped here. A bulk run's sends and records hold the lease
  * themselves, per target (`BulkLedger`), and it may be resumed beside this one
  * ({@link RESUMES_AFTER_LOSS}); a backup writes a local file and is booked even when another
  * process took its lease; a notice is one push. Every effect has to answer, as in
  * {@link RESUMES_AFTER_LOSS}.
  */
 const STOPS_ON_LOST_LEASE = {
-  run_workflow: false,
+  run_workflow: true,
   run_agent: true,
   backup: false,
   notify: false,
@@ -689,6 +689,12 @@ export interface ActiveTask {
    * order to lose.
    */
   ownerStop: AbortController;
+  /**
+   * Aborted when a workflow run no longer holds its lease, or cannot tell (`#endForLostLease`): the
+   * run ends before its next step and its steps in flight end, as on the owner's stop. Not the
+   * controller: a workflow's questions read its abort as a teardown and would wait for ever.
+   */
+  leaseStop?: AbortController | undefined;
   /** Store id of the prompt this task is parked on; undefined while computing. */
   pendingPromptId?: string | undefined;
   /**
@@ -2965,7 +2971,7 @@ export class WorkerLoop {
     // Registered before anything awaits, so a second tick sees the run. The schedule's mandate
     // is known from the row; the workflow's is read inside the run, before the access gate.
     const entry: ActiveTask = {
-      controller, ownerStop: new AbortController(), effect: task.effect, bulkRunId: task.bulk_run_id, pauseDeadline, resumeDeadline, handRun, starter,
+      controller, ownerStop: new AbortController(), leaseStop: new AbortController(), effect: task.effect, bulkRunId: task.bulk_run_id, pauseDeadline, resumeDeadline, handRun, starter,
       planMembers: planMembers(planMandate(planAuthorshipOf(task)), undefined).members, event,
     };
     this.activeTasks.set(task.id, entry);
@@ -2999,9 +3005,10 @@ export class WorkerLoop {
             // lease gone while it waits for an answer does: its end is booked only under its lease
             // (`leaseFenced`), so nothing over the new holder's, and its own end is not told
             // (`displaced`). A step it already started when the lease went is not torn down; the
-            // abort ends the run at its next turn or tool call. A workflow run is not stopped here
-            // (`STOPS_ON_LOST_LEASE`), nor a watch's: its analysis session may not be attached yet,
-            // and what the watch writes and tells after its analysis does not read the booking.
+            // abort ends the run at its next turn or tool call, a workflow's stop (`leaseStop`) at its
+            // next step. A watch is not stopped here (`STOPS_ON_LOST_LEASE`): its analysis session may
+            // not be attached yet, and what the watch writes and tells after its analysis does not read
+            // the booking.
             process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} lost its run lease to another engine process; the run stops here\n`);
             this.#endForLostLease(task, entry, true);
             clearInterval(heartbeat);
@@ -3154,7 +3161,7 @@ export class WorkerLoop {
               // owner's own run acts for nobody else and reads the copy it finds. Every run also
               // hands on whom the plan's read acts for (`plan.of`): the runner refuses a copy that
               // acts for another since (`authorshipMovedRefusal`), in either direction.
-              await this.executePipeline(task, starter, entry.ownerStop.signal, entry.event, entry.planOf !== undefined ? stampedWf : undefined, { of: plan.of });
+              await this.executePipeline(task, starter, entry.ownerStop.signal, entry.event, entry.planOf !== undefined ? stampedWf : undefined, { of: plan.of }, entry.leaseStop?.signal);
               break;
             case 'run_agent':
               // Consent gate (triggers-consent) — DEFENSE-IN-DEPTH backstop to the
@@ -3488,13 +3495,19 @@ export class WorkerLoop {
    * A run that no longer holds its lease, or cannot tell: its end is booked only under its lease
    * (`leaseFenced`), so nothing over a new holder's record. One that lost it (`lost`) does not tell
    * its own end either (`displaced`); one whose renewal failed may still hold it, and then books and
-   * tells its end as a run that failed. A model run (`stopsOnLostLease`) is stopped as well; any
-   * other run goes on, and every further tool call of it is refused (`leaseGateClosed`).
+   * tells its end as a run that failed. A model run and a workflow run (`stopsOnLostLease`) are
+   * stopped as well, a workflow by its own stop (`leaseStop`), which ends it before its next step
+   * and ends a question's wait without the teardown; any other run goes on, and every further tool
+   * call of it is refused (`leaseGateClosed`).
    */
   #endForLostLease(task: Pick<TriggerRecord, 'effect' | 'source'>, entry: ActiveTask, lost: boolean): void {
     if (lost) entry.displaced = true;
     entry.leaseFenced = true;
     if (!stopsOnLostLease(task)) return;
+    if (task.effect === 'run_workflow') {
+      entry.leaseStop?.abort();
+      return;
+    }
     try { entry.session?.abort(); } catch { /* the controller abort below still ends the run */ }
     entry.controller.abort();
   }
@@ -5010,9 +5023,12 @@ export class WorkerLoop {
   /** Execute a pipeline task — always orchestrated via the DAG engine (D9). */
   private async executePipeline(
     task: TriggerRecord, starter: RequestPrincipal | undefined, ownerStop: AbortSignal, event?: SlotEvent,
-    stampedWf?: string | null, readOf?: { readonly of: RequestPrincipal | undefined },
+    stampedWf?: string | null, readOf?: { readonly of: RequestPrincipal | undefined }, leaseStop?: AbortSignal,
   ): Promise<void> {
     const runAs = this.#runAs(task.id, starter);
+    // The run stops on the owner's stop and on a lost lease (`ActiveTask.leaseStop`) alike: before
+    // its next step, with its step agents and its question's wait. Only the owner's is read as theirs.
+    const stop = leaseStop === undefined ? ownerStop : AbortSignal.any([ownerStop, leaseStop]);
     // What the run is handed for a stop: the OWNER'S signal (`ActiveTask.ownerStop`), not
     // the task controller. The deadline and the shutdown abort that controller too, and
     // neither has ever ended a workflow run; handing it on would have made every deploy stop
@@ -5028,7 +5044,7 @@ export class WorkerLoop {
     // Attached before this method's first await, so in the same tick as the dispatch's
     // `readsSignal = true`: `stopTask` cannot have aborted the signal yet. A stop before the
     // first step has no agent to abort anyway; the runner reads the signal itself.
-    ownerStop.addEventListener('abort', onStop, { once: true });
+    stop.addEventListener('abort', onStop, { once: true });
     const runHistory = this.engine.getRunHistory();
     if (!runHistory) return;
     if (!task.pipeline_id) {
@@ -5186,7 +5202,7 @@ export class WorkerLoop {
     // question asked after that would find the run gone before it was written. Resumed by nothing
     // on this path: an answer that re-armed it would leave a second question the same trap.
     active?.pauseDeadline();
-    const questions = asksItsOwner ? this.#workflowQuestions(task, runAs, active, ownerStop, scope) : undefined;
+    const questions = asksItsOwner ? this.#workflowQuestions(task, runAs, active, stop, scope) : undefined;
     // Seeded from what the session that created this task had taken in: the run has no session
     // of its own, and its params came from that one.
     // A webhook run takes all three from its event, never from the trigger: the event's values
@@ -5230,7 +5246,7 @@ export class WorkerLoop {
         const where = mappedValueOutsideTaskText(runStepIds(p.steps, stepRunNames(p.steps)), event.mappedNames);
         return where === null ? null : `${EVENT_MAPPING_REFUSED} ${where}`;
       },
-      stopSignal: ownerStop,
+      stopSignal: stop,
       abortScope: scope,
       // The run's id is set here when it may ask: its questions and its thread carry it.
       ...(questions !== undefined ? {
@@ -5239,7 +5255,14 @@ export class WorkerLoop {
         questionWait: questions.channel,
       } : {}),
     });
-    ownerStop.removeEventListener('abort', onStop);
+    stop.removeEventListener('abort', onStop);
+
+    // The run no longer held its lease, or could not tell, and stopped (`#endForLostLease`), and its
+    // calls were refused from then on: whatever its steps returned, it did not do its work. It ends
+    // as a failure in the run's catch, the one end path that books it only under the lease and
+    // tells nothing of a run another process took (`displaced`). Before the owner's stop: a stop
+    // that meets a lost lease is not booked over the new holder's record either.
+    if (leaseStop?.aborted === true) throw new Error(WORKFLOW_LEASE_LOST_RESULT);
 
     // The owner stopped it: recorded as their stop, not a failure — no retry, no escalation,
     // no notification (the owner is the one who asked). Keyed on the run's own error, which
