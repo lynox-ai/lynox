@@ -184,7 +184,8 @@ export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de
 	thinking: { de: /Gedankengang/, en: /reasoning/i },
 	// A person's address: a login, a mailbox. A service's address is `host`, and does not count here.
 	address: { de: /Adressen?(?![a-zß]| de[rs] Dienste?s?)/, en: /(?<!service's |services' )address(?!es of services)/i },
-	host: { de: /Adressen? des Dienstes|Adressen der Dienste/, en: /service's address|services' addresses|addresses of services/ },
+	// A shop is the service a plugin route is on: its address is the host.
+	host: { de: /Adressen? des Dienstes|Adressen der Dienste|ihrem Shop/, en: /service's address|services' addresses|addresses of services|its shop/ },
 };
 
 /** What each worded route returns (U-306 N1). Every key of `WORDS` and `SETTINGS_PAGES`, no other. */

@@ -76,6 +76,9 @@ describe('the plugin doors treated like other writes', () => {
 		serve('owner');
 		await render();
 		expect(rows()).toEqual(['Wie andere Schreibzugriffe behandelt: acme-pay/v1 auf shop.example.com Entfernen']);
+		const list = target.querySelector('[data-testid="plugin-door-allows"]')!;
+		expect(list.querySelector('h2')?.textContent).toBe('Plugin-Routen');
+		expect(list.querySelector('[data-plugin-doors-intro]')?.textContent).toBe('Diese Routen behandelt lynox wie andere Schreibzugriffe. Läufe mit Freigabe dürfen dort ohne Frage schreiben.');
 		removeButton()!.click();
 		await settle();
 		expect(deleted).toEqual(['/plugin-door-allows/shop.example.com/rest/acme-pay%2Fv1']);
@@ -87,6 +90,8 @@ describe('the plugin doors treated like other writes', () => {
 		serve('owner');
 		await render();
 		expect(rows()).toEqual(['Treated like other writes: acme-pay/v1 on shop.example.com Remove']);
+		expect(target.querySelector('[data-testid="plugin-door-allows"] h2')?.textContent).toBe('Plugin routes');
+		expect(target.querySelector('[data-plugin-doors-intro]')?.textContent).toBe('lynox treats these routes like other writes. Runs with access can write there without asking.');
 	});
 
 	it('a removal the server refuses keeps the row and says so', async () => {
@@ -106,6 +111,14 @@ describe('the plugin doors treated like other writes', () => {
 		// and does not ask for it: the list is the owner's, and a refusal would only say so.
 		const asked = (vi.mocked(fetch).mock.calls as unknown as Array<[string]>).map(([u]) => String(u)).filter((u) => u.includes('/plugin-door-allows'));
 		expect(asked).toEqual([]);
+	});
+
+	it('a list that cannot be loaded is not shown', async () => {
+		serve('owner');
+		const served = vi.mocked(fetch).getMockImplementation()!;
+		vi.mocked(fetch).mockImplementation(async (url, init) => String(url).endsWith('/plugin-door-allows') ? Response.json({}, { status: 500 }) : served(url, init));
+		await render();
+		expect(target.querySelector('[data-testid="plugin-door-allows"]')).toBeNull();
 	});
 
 	it('with no door, there is no list', async () => {

@@ -4033,12 +4033,12 @@ async function reportReply(sid: string, outcome: ReplyOutcome, answer: string | 
 		chatErrorDetail = null;
 		return;
 	}
-	if (outcome === 'door_unsaved') {
+	if (outcome === 'door_unsaved' || outcome === 'door_owner_only') {
 		// Nothing was answered: the door question comes back to be answered again.
 		if (sessionId !== sid) return;
 		await checkPendingPrompt();
 		if (sessionId !== sid) return;
-		chatError = t('chat.allow_door_unsaved');
+		chatError = t(outcome === 'door_unsaved' ? 'chat.allow_door_unsaved' : 'chat.allow_door_owner_only');
 		chatErrorDetail = null;
 		return;
 	}
@@ -4114,7 +4114,7 @@ export async function postTabProgress(promptId: string, partial: (string | null)
  *  every other final word except `id_required`: the answer went without the question's id
  *  (409 `prompt_id_required`), so nothing was answered; `consent_unrecognised` when the answer
  *  resolved an engine confirmation but was none of its keys, so the gate refused. */
-type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | 'door_unsaved' | { readonly closed: ClosedCode | null };
+type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | 'door_unsaved' | 'door_owner_only' | { readonly closed: ClosedCode | null };
 
 /** The door a door question names, from a prompt event or `/pending-prompt`; nothing for any other. */
 function consentDoorOf(data: Record<string, unknown>): { consentDoor?: ConsentDoor } {
@@ -4154,7 +4154,9 @@ async function postReplyWithRetry(url: string, body: Record<string, unknown>): P
 			if (res.status === 503 || res.status === 403) {
 				let code: unknown;
 				try { code = ((await res.clone().json()) as { code?: unknown } | null)?.code; } catch { /* no body */ }
-				if (code === CONSENT_DOOR_UNSAVED || code === 'owner_session_only') return 'door_unsaved';
+				if (code === CONSENT_DOOR_UNSAVED) return 'door_unsaved';
+				// This session can never give that yes: said as such, not as a save to retry.
+				if (code === 'owner_session_only') return 'door_owner_only';
 			}
 			// 5xx → retry once
 			if (res.status >= 500) {

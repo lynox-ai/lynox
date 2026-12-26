@@ -592,8 +592,11 @@
 	{/if}
 
 	<!-- The plugin doors treated like other writes: the owner's alone, so a mandate's session does not show them. -->
-	{#if isOwnerSession() && (doorAllows.length > 0 || doorsFailed !== null)}
+	<!-- Only with entries: a list that could not be loaded is left out, as one with none. -->
+	{#if isOwnerSession() && doorAllows.length > 0}
 		<section class="mt-8 space-y-2" data-testid="plugin-door-allows">
+			<h2 class="text-sm font-medium">{t('apis.plugin_doors.title')}</h2>
+			<p class="text-xs text-text-subtle" data-plugin-doors-intro>{t('apis.plugin_doors.intro')}</p>
 			{#if doorsFailed !== null}
 				<p class="text-sm text-danger" role="alert">{doorsFailed}</p>
 			{/if}
