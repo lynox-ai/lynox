@@ -190,7 +190,7 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
     title: 'title', summary: 'summary', subject: 'state', 'subject.name': 'names', 'timeline.row': 'rows',
     'truncated.records': 'state', 'timeline.collection': 'state', 'timeline.matchedColumns': 'state', 'timeline.occurredAtIsEventTime': 'state', 'memories.text': 'memory', 'tasks.title': 'tasks', 'tasks.description': 'tasks', 'tasks.tags': 'tasks', 'tasks.due_date': 'tasks',
   },
-  'GET /api/threads/:id/messages': { content: 'messages', text: 'messages', messages: 'state', allowedTargets: 'messages' },
+  'GET /api/threads/:id/messages': { content: 'messages', text: 'messages', messages: 'state', allowedTargets: 'messages', frames: 'state' },
   // A failed mailbox import's reason is the engine's.
   'GET /api/inbox/cold-start': { 'recent.error': 'state' },
   // The bundle a bug report carries: the chat, its runs with their tool calls and prompts, and the
