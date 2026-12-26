@@ -15,7 +15,7 @@
 import type { ConsentAction, ConsentKey, ConsentKind } from '../contract/prompt.js';
 import type { NoticeLanguage } from '../core/notice-language.js';
 import type { SendRoleKind, SendSlot } from '../core/profile-secret-view.js';
-import { promptFrame, pv, singleLine } from '../core/prompt-value.js';
+import { joinPrompts, promptFrame, pv, singleLine } from '../core/prompt-value.js';
 import { PROMPT_TEXT_BRAND, type PromptText } from '../types/agent.js';
 
 /** The language a confirmation dialog is asked in. */
@@ -623,6 +623,37 @@ export const BINDING_DIALOG: Readonly<Record<DialogLanguage, BindingDialog>> = {
     question: (name, bound, added) => bound.length === 0
       ? pv`${name} liegt in deinem Vault und ist noch an keine Adresse gebunden.\n\nDiese Verbindung würde den Wert senden an: ${added.join(', ')}.\n\nDarf ${name} dorthin gesendet werden? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.`
       : pv`${name} wird nur gesendet an: ${bound.join(', ')}.\n\nDiese Verbindung würde den Wert auch senden an: ${added.join(', ')}.\n\nDarf ${name} auch dorthin gesendet werden?`,
+  },
+};
+
+/** What the owner is shown before a run overwrites more existing rows of a data table than it may
+ *  without a yes (`data_store_insert`). Every table name, column name and key value is its own value. */
+export interface OverwriteDialog {
+  readonly tableRows: (q: {
+    readonly table: string;
+    readonly count: number;
+    /** Rows the run overwrote before this call. */
+    readonly before: number;
+    readonly named: readonly string[];
+    readonly emptied: readonly string[];
+    readonly keys: readonly string[];
+  }) => PromptText;
+}
+
+const each = (values: readonly string[], separator: string): PromptText => joinPrompts(values.map((v) => pv`${v}`), separator);
+
+export const OVERWRITE_DIALOG: Readonly<Record<DialogLanguage, OverwriteDialog>> = {
+  en: {
+    tableRows: ({ table, count, before, named, emptied, keys }) => {
+      const f = promptFrame;
+      return pv`This would overwrite ${f(`${count} existing ${count === 1 ? 'row' : 'rows'}`)} in the table ${table}${before > 0 ? f(`, after ${before} already overwritten in this run`) : f('')}.${named.length > 0 ? pv`\n\nIt writes the columns: ${each(named, ', ')}.` : f('')}${emptied.length > 0 ? pv`\n\nIt empties the columns: ${each(emptied, ', ')}.` : f('')}\n\nAmong the rows: ${each(keys, ', ')}.\n\n${f(count === 1 ? 'Overwrite it?' : 'Overwrite them?')}`;
+    },
+  },
+  de: {
+    tableRows: ({ table, count, before, named, emptied, keys }) => {
+      const f = promptFrame;
+      return pv`Das würde in der Tabelle ${table} ${f(`${count} bestehende ${count === 1 ? 'Zeile' : 'Zeilen'}`)} überschreiben${before > 0 ? f(`, nachdem in diesem Lauf schon ${before} überschrieben wurden`) : f('')}.${named.length > 0 ? pv`\n\nEs schreibt die Spalten: ${each(named, ', ')}.` : f('')}${emptied.length > 0 ? pv`\n\nEs leert die Spalten: ${each(emptied, ', ')}.` : f('')}\n\nUnter den Zeilen: ${each(keys, ', ')}.\n\nÜberschreiben?`;
+    },
   },
 };
 

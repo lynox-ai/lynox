@@ -8,6 +8,11 @@ import { newCollectionId, rowStampOf } from '../../core/data-store.js';
 import { ifCounts, ifRemovedIds, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
 import { stampWriterOf } from './private-thread.js';
 import { StampedReadRefused } from '../../core/stamp-read-rule.js';
+import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../core/consent-ask.js';
+import { isOwnerPrincipal } from '../../core/request-principal.js';
+import { hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
+import { OVERWRITE_DIALOG, type OverwriteDialog } from '../dialog-text.js';
+import type { IAgent } from '../../types/index.js';
 
 // DataStore accessed via agent.toolContext.dataStore
 
@@ -163,6 +168,23 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
     if (!storeRef) return 'DataStore not available.';
 
     try {
+      // Counted, decided and written with no await between them, so two calls of one run cannot
+      // both pass on the same count; an ask awaits the owner, then counts again before writing.
+      const gate = overwriteGate(agent, storeRef, input);
+      if (typeof gate === 'string') return gate;
+      if (gate !== null) {
+        if (agent.runSignal?.aborted) return `Blocked: nothing was written to "${input.collection}" — the run was stopped before the owner could be asked.`;
+        const answer = await agent.promptUser!(OVERWRITE_DIALOG[agent.dialogLanguage ?? 'en'].tableRows(gate.shown), consentOptions('guard'), consentMeta('guard'));
+        const outcome = decideConsent('guard', answer);
+        if (outcome !== 'allow') {
+          return consentRefusal(outcome, `Blocked: nothing was written to "${input.collection}" — the owner did not allow overwriting ${gate.shown.count} existing row(s).`);
+        }
+        const again = storeRef.overwritesOf({ collection: input.collection, records: input.records }, stampWriterOf(agent));
+        if (again !== null && again.count > gate.shown.count) {
+          return `Blocked: nothing was written to "${input.collection}" — more of its rows exist now than when the owner was asked (${again.count}, not ${gate.shown.count}). Ask again.`;
+        }
+        agent.sessionCounters.dataStoreOverwrites = (agent.sessionCounters.dataStoreOverwrites ?? 0) + (again?.count ?? 0);
+      }
       return withInstanceWrite(agent, { site: 'data_store_insert#save', kind: 'save', store: 'data_store', target: () => [['collection', storeRef.collectionIdOf(input.collection)]], main: ['insert'] }, (w) => {
         const result = w.run('insert', () => storeRef.insertRecords({
           collection: input.collection,
@@ -196,6 +218,55 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
     }
   },
 };
+
+/**
+ * Existing rows one run may overwrite through `data_store_insert` before the owner is asked, summed
+ * over all its calls. Set, not measured: one tenth of what a single call may write, so one full
+ * call is already asked; re-measure by how many runs are held. Exactly this many still go.
+ */
+export const OVERWRITE_HOLD_THRESHOLD = 100;
+
+const SHOWN_VALUE_MAX = 80;
+const shownValue = (v: string): string => (v.length > SHOWN_VALUE_MAX ? `${v.slice(0, SHOWN_VALUE_MAX - 1)}…` : v);
+
+/**
+ * Whether this call may write now (null), must not (the refusal), or needs the owner's yes first
+ * (what the question shows). A call that overwrites no existing row always goes, and so does one
+ * that keeps the run at or under {@link OVERWRITE_HOLD_THRESHOLD}; the rows it overwrites are
+ * counted for the run here, before it writes, so a second call of the run is decided on them.
+ * Above it, only the owner, in a run someone is watching, is asked; any other run writes nothing.
+ */
+function overwriteGate(agent: IAgent, store: NonNullable<IAgent['toolContext']['dataStore']>, input: InsertInput): string | null | { shown: Parameters<OverwriteDialog['tableRows']>[0] } {
+  const found = store.overwritesOf({ collection: input.collection, records: input.records }, stampWriterOf(agent));
+  // A table that does not exist, or is not this writer's, is answered by the insert itself.
+  if (found === null || found.count === 0) return null;
+  const counters = agent.sessionCounters;
+  const before = counters.dataStoreOverwrites ?? 0;
+  if (before + found.count <= OVERWRITE_HOLD_THRESHOLD) {
+    counters.dataStoreOverwrites = before + found.count;
+    return null;
+  }
+  const total = before + found.count;
+  const nothing = `Blocked: nothing was written to "${input.collection}". This call would overwrite ${found.count} existing row(s), and this run would then have overwritten ${total}, more than the ${OVERWRITE_HOLD_THRESHOLD} it may without the owner's yes.`;
+  if (!isOwnerPrincipal(agent.principal)) {
+    noteHeldOverwrite(found.count, total);
+    return `${nothing} Only the owner can allow it, in the chat.`;
+  }
+  if (agent.autonomy === 'autonomous' || !agent.promptUser) {
+    noteHeldOverwrite(found.count, total);
+    return `${nothing} No one can be asked in this run. To do it, the owner runs it in the chat and answers the question there.`;
+  }
+  const keys = found.keys.map((k) => shownValue(k.map((v) => String(v)).join(' / ')));
+  if ([input.collection, ...found.named, ...found.emptied, ...keys].some(hasInvisibleCharacters)) {
+    return `${nothing} Its table, columns or keys hold characters that cannot be shown to the owner, so the owner cannot be asked.`;
+  }
+  return { shown: { table: input.collection, count: found.count, before, named: found.named, emptied: found.emptied, keys } };
+}
+
+/** One line per call held for the owner: how many rows, never which. Counts how often runs are held. */
+function noteHeldOverwrite(count: number, total: number): void {
+  process.stderr.write(`[lynox:data-store] held a run's overwrite of existing table rows: ${count} in the call, ${total} in the run\n`);
+}
 
 /** The sentence `data_store_insert` carries while bulk runs are on. On a local engine one preset
  *  model wrote a user's change of several existing rows itself, without preview or approval, in

@@ -30,6 +30,10 @@ const FIXTURES: Readonly<Record<string, { args: unknown[]; values: string[] }>> 
     args: [word('VALUE0X'), { name: 'VALUE1X', trailId: 'VALUE2X', author: 'VALUE3X', slots: [], hosts: ['VALUE4X'], more: 0, viewed: undefined, version: 'VALUE5X', clientId: false, held: false }],
     values: ['VALUE0X', 'VALUE1X', 'VALUE2X', 'VALUE3X', 'VALUE4X', 'VALUE5X'],
   },
+  '.tableRows': {
+    args: [{ table: 'VALUE0X', count: 7123, before: 4567, named: ['VALUE1X'], emptied: ['VALUE2X'], keys: ['VALUE3X'] }],
+    values: ['VALUE0X', 'VALUE1X', 'VALUE2X', 'VALUE3X', '7123', '4567'],
+  },
   '.adopt': {
     args: [word('VALUE0X'), { name: 'VALUE1X', id: 'VALUE2X', by: 'VALUE3X', known: true, hosts: ['VALUE4X'], names: ['VALUE5X'] }],
     values: ['VALUE0X', 'VALUE1X', 'VALUE2X', 'VALUE3X', 'VALUE4X', 'VALUE5X'],

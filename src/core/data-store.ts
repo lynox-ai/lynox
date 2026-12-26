@@ -105,6 +105,11 @@ export interface RowStamp {
  * and whether its turn had read content from outside. An agent no run has named an author
  * for writes as unknown.
  */
+/** How many overwritten rows {@link DataStore.overwritesOf} names by their key values. */
+export const OVERWRITE_SAMPLE_MAX = 5;
+/** Bound values per lookup statement, well under SQLite's limit whatever the key's width. */
+const OVERWRITE_LOOKUP_PARAMS = 900;
+
 export function rowStampOf(agent: Pick<IAgent, 'conversationGrants' | 'currentRunId' | 'writeAuthor' | keyof UntrustedSignals>): RowStamp {
   return {
     grants: agent.conversationGrants?.members() ?? null,
@@ -849,6 +854,67 @@ export class DataStore {
   }
 
   // === Record Operations ===
+
+  /**
+   * How many rows that exist now an {@link insertRecords} call with these records would overwrite
+   * through the collection's unique key, read before anything is written. Each existing row counts
+   * once, however often the records name its key; a record whose key is new, or missing a part,
+   * or not a value the column takes, overwrites nothing. Without a unique key nothing is
+   * overwritten. `keys` holds the key values (as the records give them, in key-column order) of
+   * at most {@link OVERWRITE_SAMPLE_MAX} of those rows; `named` the non-key columns the records
+   * give, `emptied` the non-key columns they leave out, which an overwrite empties. Null when the
+   * collection does not exist or is hidden from `writer`: {@link insertRecords} answers that.
+   */
+  overwritesOf(params: { collection: string; records: readonly Record<string, unknown>[] }, writer: StampAccess):
+    { count: number; keys: unknown[][]; named: string[]; emptied: string[] } | null {
+    const { collection, records } = params;
+    const info = this._getCollectionMeta(collection);
+    if (!info || this._hiddenFrom(collection, writer)) return null;
+    const uniqueKey = info.unique_key ? info.unique_key.split(',') : null;
+    if (records.length > MAX_INSERT_BATCH) throw new Error(`Maximum ${MAX_INSERT_BATCH} records per insert call.`);
+    if (!uniqueKey || uniqueKey.length === 0 || records.length === 0) return { count: 0, keys: [], named: [], emptied: [] };
+    const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
+    const colDefMap = new Map(columns.map(c => [c.name, c]));
+    const tuples = new Map<string, { given: unknown[]; stored: unknown[] }>();
+    for (const record of records) {
+      const given: unknown[] = [];
+      const stored: unknown[] = [];
+      let usable = true;
+      for (const k of uniqueKey) {
+        const val = record[k];
+        const def = colDefMap.get(k);
+        if (val === undefined || val === null || def === undefined) { usable = false; break; }
+        try { stored.push(this._coerceValue(val, def)); } catch { usable = false; break; }
+        given.push(val);
+      }
+      if (!usable) continue;
+      const id = JSON.stringify(stored);
+      if (!tuples.has(id)) tuples.set(id, { given, stored });
+    }
+    const tableName = `ds_${collection}`;
+    const keyCols = uniqueKey.map(k => `"${k}"`).join(', ');
+    const all = [...tuples.values()];
+    const perStatement = Math.max(1, Math.floor(OVERWRITE_LOOKUP_PARAMS / uniqueKey.length));
+    let count = 0;
+    const keys: unknown[][] = [];
+    for (let i = 0; i < all.length; i += perStatement) {
+      const chunk = all.slice(i, i + perStatement);
+      const rowValues = chunk.map(() => `(${uniqueKey.map(() => '?').join(', ')})`).join(', ');
+      const found = this.db.prepare(`SELECT ${keyCols} FROM "${tableName}" WHERE (${keyCols}) IN (VALUES ${rowValues})`)
+        .raw().all(...chunk.flatMap(t => t.stored)) as unknown[][];
+      // Counted by the rows SQLite matched, not by the tuples matched back below: a key two
+      // records spell differently but SQLite holds equal is one row.
+      count += found.length;
+      const hit = new Set(found.map(row => JSON.stringify(row)));
+      for (const t of chunk) {
+        if (keys.length < OVERWRITE_SAMPLE_MAX && hit.has(JSON.stringify(t.stored))) keys.push(t.given);
+      }
+    }
+    const nonKey = columns.map(c => c.name).filter(c => !uniqueKey.includes(c));
+    const named = nonKey.filter(c => records.some(r => Object.prototype.hasOwnProperty.call(r, c)));
+    const emptied = nonKey.filter(c => !named.includes(c));
+    return { count, keys, named, emptied };
+  }
 
   insertRecords(params: {
     collection: string;
