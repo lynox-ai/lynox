@@ -90,6 +90,25 @@ export function oneLineInBriefing(value: unknown): string {
     .replace(/</g, '&lt;');
 }
 
+/** The longest stored name the host refusal quotes; a longer one is left out, not cut. */
+const HOLDER_NAME_MAX = 80;
+
+/**
+ * The question the one-profile-per-host refusal hands the model: the user knows a connection
+ * by its name, not its id, so the name is asked about and the id given for the tool call. The
+ * name is stored text anyone who wrote or imported the profile chose, so it is quoted on one
+ * line as the briefing quotes it, and left out (the question names only the id, as before)
+ * when it is not a string, is empty, is longer than {@link HOLDER_NAME_MAX}, or holds a `"`
+ * that would close its quote.
+ */
+export function askAboutHolder(holder: string, name: unknown): string {
+  const shown = typeof name === 'string' ? oneLineInBriefing(name).trim() : '';
+  if (shown === '' || shown.length > HOLDER_NAME_MAX || shown.includes('"')) {
+    return `Ask the user whether "${holder}" should be updated instead.`;
+  }
+  return `Ask the user whether the existing connection "${shown}" should be updated instead. Its id is "${holder}".`;
+}
+
 /**
  * Said once above every value a stored profile carries, in `view` and in `list`. It names
  * what the text is (reference about one API) and what it cannot do, because a profile can
@@ -3248,7 +3267,7 @@ export class ApiStore {
     if (hostname !== null && mode === 'save' && joining) {
       const holder = [...(this.hostToIds.get(hostname) ?? [])].find((o) => o !== profile.id);
       if (holder !== undefined) {
-        return `api_profile "${holder}" already maps to ${hostname}. http_request picks the profile by hostname, so a second profile on the same host would make it ambiguous which credential a request carries. Nothing was saved. Ask the user whether "${holder}" should be updated instead.`;
+        return `api_profile "${holder}" already maps to ${hostname}. http_request picks the profile by hostname, so a second profile on the same host would make it ambiguous which credential a request carries. Nothing was saved. ${askAboutHolder(holder, this.profiles.get(holder)?.name)}`;
       }
     }
     if (dryRun) return null;
