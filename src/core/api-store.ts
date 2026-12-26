@@ -823,6 +823,7 @@ function readFlatEntry(path: string, max: number): { data: Buffer } | { reason: 
     if (st.size > max) return { reason: 'too_large' };
     const buf = Buffer.alloc(st.size + 1);
     let got = 0;
+    // run-group-starter: a bounded synchronous read loop; it ends before this function returns and starts nothing that outlives the run.
     for (;;) {
       const n = readSync(fd, buf, got, buf.length - got, null);
       if (n === 0) break;
