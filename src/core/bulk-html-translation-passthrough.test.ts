@@ -37,6 +37,20 @@ describe('the markup a source carries passes through as it stands', () => {
     expect(reason(body('Olivenöl'), body('Huile'))).toBeNull();
   });
 
+  it('passes a meta with a name, a stylesheet for a medium, and the editor mark a store leaves on either', () => {
+    const named = '<meta name="viewport" content="width=device-width">';
+    expect(reason(`${named}<p>Text</p>`, `${named}<p>Texte</p>`)).toBeNull();
+    const media = '<link rel="stylesheet" href="https://cdn.shopify.com/x.css" media="print">';
+    expect(reason(`${media}<p>Text</p>`, `${media}<p>Texte</p>`)).toBeNull();
+    const marked = `<meta charset="utf-8" data-mce-fragment="1">${frame('https://www.youtube.com/embed/a', ' data-mce-fragment="1"')}`;
+    expect(reason(`${marked}<p>Text</p>`, `${marked}<p>Texte</p>`)).toBeNull();
+  });
+
+  it('holds nothing for the translation in a source template, and passes none in a translated one', () => {
+    expect(reason(`<template>${VIDEO}</template><p>Text</p>`, '<p>Texte</p>')).toBeNull();
+    expect(reason(`<template>${VIDEO}</template><p>Text</p>`, `<template>${VIDEO}</template><p>Texte</p>`)).toBe('element_not_allowed');
+  });
+
   it('refuses a meta with http-equiv the source holds too', () => {
     const meta = '<meta http-equiv="refresh" content="0;url=https://example.com">';
     expect(reason(`${meta}<p>Text</p>`, `${meta}<p>Texte</p>`)).toBe('attribute_not_allowed');
@@ -101,6 +115,15 @@ describe('what a translation may not do with markup that passes through', () => 
     expect(reason(`${META}${SHEET}<p>Olivenöl</p>`, `${SHEET}${META}<p>Huile</p>`)).toBe('block_structure');
   });
 
+  it('refuses one the translation moves into, out of or across an inline element of its block', () => {
+    const into = reason(`<p><a href="/x">Mehr</a> ${VIDEO}</p>`, `<p><a href="/x">Plus ${VIDEO}</a></p>`);
+    expect(into).toBe('block_structure');
+    expect(reason(`<p><a href="/x">Mehr ${VIDEO}</a></p>`, `<p><a href="/x">Plus</a> ${VIDEO}</p>`)).toBe('block_structure');
+    expect(reason(`<p><strong>Eins ${VIDEO}</strong> <em>zwei</em></p>`, `<p><strong>Un</strong> <em>deux ${VIDEO}</em></p>`)).toBe('block_structure');
+    // Inside the same wrapper it may stand elsewhere in the words, as a translation reorders them.
+    expect(reason(`<p><a href="/x">Mehr ${VIDEO} sehen</a></p>`, `<p><a href="/x">Voir ${VIDEO}</a></p>`)).toBeNull();
+  });
+
   it('refuses a frame whose source, allow or sandbox the translation changes', () => {
     const src = (rest: string): string => `<p>Text</p>${frame('https://www.youtube.com/embed/a', rest)}`;
     expect(reason(src(' allow="autoplay"'), src(' allow="autoplay; camera"'))).toBe('block_structure');
@@ -129,5 +152,12 @@ describe('what a translation may not do with markup that passes through', () => 
     expect(reason('<div id="a"><p>Text</p></div>', '<div id="b"><p>Texte</p></div>')).toBe('block_structure');
     expect(reason('<p><span aria-label="x">Text</span></p>', '<p><span aria-label="y">Texte</span></p>')).toBe('markup_beyond_source');
     expect(reason('<p><span id="s">Eins</span></p><p>Zwei</p>', '<p>Un</p><p><span id="s">Deux</span></p>')).toBe('inline_moved');
+  });
+
+  it('refuses a span with role, aria-* or id the translation drops, where a plain span may go', () => {
+    for (const attr of ['id="s"', 'role="note"', 'aria-label="x"']) {
+      expect(reason(`<p><span ${attr}>Text</span></p>`, '<p>Texte</p>')).toBe('block_structure');
+    }
+    expect(reason('<p><span class="c">Text</span></p>', '<p>Texte</p>')).toBeNull();
   });
 });

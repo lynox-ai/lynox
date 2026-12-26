@@ -1497,8 +1497,9 @@ function multisetMinus(xs: Occurrence[], ys: Occurrence[]): Occurrence[] {
  * keeps the source's markup, so this list does not widen what a source may hold; it narrows it:
  * the source is the store's own text, which may carry what no translation should copy (a script,
  * a frame, a form, an inline SVG), and such an element is refused even where the source has it.
- * The one exception is {@link PASSTHROUGH_ATTRIBUTES}: what a store's own text carries from a
- * named list, which a translation passes through as the source holds it.
+ * Two exceptions pass what a store's own text carries from a named list through as the source
+ * holds it: the elements of {@link PASSTHROUGH_ATTRIBUTES}, and the attributes of
+ * {@link SOURCE_MARK_ATTRIBUTE} on a `div` or a `span`.
  */
 const TRANSLATION_ELEMENTS: ReadonlySet<string> = new Set([
   'p', 'br', 'strong', 'em', 'b', 'i', 'u', 's', 'span', 'div', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
@@ -1584,7 +1585,7 @@ function passthroughRefusal(el: Element): TranslatedMarkupResult | null {
   const allowed = PASSTHROUGH_ATTRIBUTES.get(el.tagName)!;
   for (const a of el.attrs) {
     const name = a.prefix ? `${a.prefix}:${a.name}` : a.name;
-    if (a.prefix || a.namespace || !allowed.has(name)) return translationRefused('attribute_not_allowed', `${el.tagName} ${name}`);
+    if (a.prefix || a.namespace || !(allowed.has(name) || EDITOR_ATTRIBUTE.test(name))) return translationRefused('attribute_not_allowed', `${el.tagName} ${name}`);
   }
   const value = (name: string): string | undefined => el.attrs.find((a) => a.name === name)?.value;
   if (el.tagName === 'link') {
@@ -1835,46 +1836,54 @@ interface TranslationShape {
   blocks: string[];
   /** Per block (by its index in `blocks`, -1 for none), the multiset of inline elements in it. */
   inline: Map<number, Map<string, number>>;
+  /** The multiset of inline elements that carry a {@link SOURCE_MARK_ATTRIBUTE}: a translation
+   *  keeps each of them, as it drops none of the blocks. */
+  marked: Map<string, number>;
 }
 
 function translationShapeOf(tree: HtmlFragment): TranslationShape {
   const blocks: string[] = [];
   const inline = new Map<number, Map<string, number>>();
-  // A loop over a stack of (node, index of the nearest block above, blocks above): no recursion,
-  // as a value nests as deep as its bytes allow.
-  const stack: [Node, number, number][] = [];
-  const push = (p: Node, block: number, depth: number): void => {
+  const marked = new Map<string, number>();
+  // A loop over a stack of (node, index of the nearest block above, blocks above, the inline
+  // elements between it and that block): no recursion, as a value nests as deep as its bytes allow.
+  const stack: [Node, number, number, string][] = [];
+  const push = (p: Node, block: number, depth: number, wrappers: string): void => {
     const kids = childrenOf(p);
-    for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i]!, block, depth]);
+    for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i]!, block, depth, wrappers]);
   };
-  push(tree, -1, 0);
+  push(tree, -1, 0, '');
   while (stack.length > 0) {
-    const [c, block, depth] = stack.pop()!;
+    const [c, block, depth, wrappers] = stack.pop()!;
     if (!isElement(c)) continue;
     // A `template`'s content is inert in the source, so it holds nothing a translation may show;
     // a target with a `template` is refused before this is asked.
     if (c.tagName === 'template' && c.namespaceURI === p5.NS.HTML) continue;
-    // A passed-through element is a block of its own, keyed by its attributes in their order and
-    // its content serialised: it stands in the source's order and is the source's byte for byte,
-    // its frame's content included. A frame's `title` is what a reader hears for it, so it may be
-    // translated as anywhere ({@link TRANSLATED_ATTRIBUTES}); its words are checked below.
+    // A passed-through element is a block of its own, keyed by its attributes in their order, its
+    // content serialised and the inline elements it stands in: it stands in the source's order and
+    // in the source's wrappers, and is the source's byte for byte, its frame's content included. A
+    // frame's `title` is what a reader hears for it, so it may be translated as anywhere ({@link
+    // TRANSLATED_ATTRIBUTES}); its words are checked below.
     if (isPassthrough(c)) {
       const attrs = c.attrs.map((a) => (TRANSLATED_ATTRIBUTES.has(a.name) ? [a.name] : [a.name, a.value]));
-      blocks.push(`${depth} ${JSON.stringify([c.tagName, attrs, serialize(c)])}`);
+      blocks.push(`${depth} ${JSON.stringify([c.tagName, attrs, serialize(c), wrappers])}`);
       continue;
     }
     const key = translationKey(c);
     if (TRANSLATION_BLOCKS.has(c.tagName)) {
       blocks.push(`${depth} ${key}`);
-      push(c, blocks.length - 1, depth + 1);
+      push(c, blocks.length - 1, depth + 1, '');
     } else {
       const m = inline.get(block) ?? new Map<string, number>();
       m.set(key, (m.get(key) ?? 0) + 1);
       inline.set(block, m);
-      push(c, block, depth);
+      if (c.attrs.some((a) => !a.prefix && SOURCE_MARK_ELEMENTS.has(c.tagName) && SOURCE_MARK_ATTRIBUTE.test(a.name))) {
+        marked.set(key, (marked.get(key) ?? 0) + 1);
+      }
+      push(c, block, depth, `${wrappers}${key}`);
     }
   }
-  return { blocks, inline };
+  return { blocks, inline, marked };
 }
 
 /** The texts of a tree outside a `template`'s content: its text nodes, or its attribute values. */
@@ -2018,6 +2027,11 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
           ? translationRefused('inline_moved', `${k} in block ${block + 1}`)
           : translationRefused('markup_beyond_source', k);
       }
+    }
+    // An inline element with an `id`, a `role` or an `aria-*` stays: a link to its `id` and what a
+    // reader hears for it would go with it.
+    for (const [k, n] of s.marked) {
+      if ((t.marked.get(k) ?? 0) < n) return translationRefused('block_structure', `${k} dropped`);
     }
 
     // Hidden characters per code point, the texts a reader reads and the attribute values apart, so
