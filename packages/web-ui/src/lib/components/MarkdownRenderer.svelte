@@ -27,14 +27,18 @@
 		content: string;
 		/** When true, defer artifact iframe rendering (show code instead). */
 		streaming?: boolean;
-		/** The chat this renders in only reads: a copied text is on its way to a new chat. */
+		/** The chat this renders in only reads: a copied text is on its way to a new chat. Its
+		 *  documents and artifacts are shown as code, like those of a stamped report (`stamped`). */
 		containedChat?: boolean;
+		/** The text is a stamped report, one with data read through a store connection: a document
+		 *  or artifact in it is shown as code, never in a frame that runs scripts. */
+		stamped?: boolean;
 		/** Which links and images may stay (`checkLinks`). Required: model text passes the set of its
 		 *  conversation, empty when there is none; only a mail body in the Inbox passes `foreign`. */
 		links: LinkPolicy;
 	}
 
-	let { content, streaming = false, containedChat = false, links }: Props = $props();
+	let { content, streaming = false, containedChat = false, stamped = false, links }: Props = $props();
 
 	let highlightedHtml = $state('');
 
@@ -634,7 +638,20 @@
 		return `${f.lang}:${f.code}`;
 	}
 
+	/** Whether an artifact fence becomes a card without a frame: a markdown or data card. Read
+	 *  as `buildArtifactCard` reads it, so the two cannot disagree. */
+	function artifactBuildsNoFrame(code: string): boolean {
+		const { src } = resolveArtifactRender(code);
+		return isMarkdownArtifact(src) || artifactDataType(src) !== null;
+	}
+
+	/** Whether a fence is drawn rather than shown as code. Text with data read through a store
+	 *  connection (a stamped report, a chat that read a store) keeps its diagrams, which load
+	 *  nothing (`securityLevel: 'strict'`), and its markdown and data cards, and nothing framed:
+	 *  a frame runs scripts. What decides is the fence alone, so the cache, keyed by the fence,
+	 *  holds the same block in either case. */
 	function isRich(f: CodeFence): boolean {
+		if (stamped || containedChat) return f.lang === 'mermaid' || (f.lang === 'artifact' && artifactBuildsNoFrame(f.code));
 		return f.lang === 'mermaid' || f.lang === 'artifact'
 			|| (f.lang === 'html' && (f.code.includes('<!DOCTYPE') || f.code.includes('<html')));
 	}

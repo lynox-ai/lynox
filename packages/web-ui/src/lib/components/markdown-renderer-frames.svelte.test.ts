@@ -84,7 +84,7 @@ async function settle(ms = 0): Promise<void> {
 /** Past the 400 ms debounce of the frame blocks. */
 const DEBOUNCE = 500;
 
-async function render(props: { content: string }): Promise<void> {
+async function render(props: { content: string; stamped?: boolean; containedChat?: boolean }): Promise<void> {
 	const { default: MarkdownRenderer } = await import('./MarkdownRenderer.svelte');
 	// Added to the caller's own (reactive) object, so a later change of its content still reaches the component.
 	Object.assign(props, { links: { links: 'checked', allowed: new Set<string>() } });
@@ -318,5 +318,32 @@ describe('an artifact card the chat marks as lost', () => {
 		expect(notices(), 'no notice').toHaveLength(0);
 		expect(frames(), 'its frame').toHaveLength(1);
 		expect(documentOf(frames()[0]!), 'with its document').toContain('Changelog');
+	});
+});
+
+describe('a stamped report and a chat that read a store', () => {
+	const open = '<!' + '-- ';
+	const htmlCard = '```artifact\n' + open + 'type: html -->\n<p>card-doc</p><script>parent.x=1</script>\n```';
+	const mdCard = '```artifact\n' + open + 'type: markdown -->\n' + open + 'title: Notes -->\n# md-card\n```';
+	const content = [A, htmlCard, mdCard].join('\n\n');
+
+	it.each([
+		['stamped', { stamped: true }],
+		['containedChat', { containedChat: true }],
+	] as const)('show a document and an html artifact as code, with no frame, when %s', async (_name, flag) => {
+		await render({ content, ...flag });
+		expect(target.querySelectorAll('iframe'), 'no frame at all').toHaveLength(0);
+		expect(target.querySelectorAll('.artifact-container[data-artifact-type="html"]'), 'no html card').toHaveLength(0);
+		const code = Array.from(target.querySelectorAll('pre code')).map((c) => c.textContent ?? '').join('\n');
+		expect(code, 'the document as code').toContain('alpha');
+		expect(code, 'the html artifact as code').toContain('card-doc');
+		// The markdown card loads nothing and stays a card.
+		expect(target.querySelectorAll('.artifact-container[data-artifact-type="markdown"]'), 'the markdown card').toHaveLength(1);
+	});
+
+	it('CONTROL: the same text elsewhere frames both', async () => {
+		await render({ content });
+		expect(frames(), 'a frame per document and html artifact').toHaveLength(2);
+		expect(target.querySelectorAll('.artifact-container[data-artifact-type="markdown"]'), 'the markdown card').toHaveLength(1);
 	});
 });
