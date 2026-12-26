@@ -10,6 +10,8 @@
 		backToInputs,
 		getStep,
 		getPreview,
+		getApisAck,
+		setApisAck,
 		getLoading,
 		getError,
 		getProgress,
@@ -25,6 +27,8 @@
 		getErrorReason,
 		getErrorNotStarted,
 		MIGRATION_HOLD_MS,
+		apisNotCarriedOf,
+		apisDoneTitle,
 	} from '../stores/migration.svelte.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { migrationWorkspaceNotice, skippedNextKey, visibleSkippedPath } from '../backup-coverage.js';
@@ -67,6 +71,15 @@
 	const canStartManual = $derived(
 		manualUrl.trim().length > 0 && /^[a-f0-9]{64}$/.test(manualToken.trim()),
 	);
+
+	// API profile files the export does not transfer: listed with their reason; the next
+	// step opens only once the owner confirms their number, or never while the folder cannot be read.
+	const apisLeft = $derived(preview?.apisNotCarried);
+	const apisAck = $derived(getApisAck());
+	const apisBlocked = $derived(apisLeft === null || (apisLeft !== undefined && apisLeft.length > 0 && apisAck !== apisLeft.length));
+	const doneApis = $derived(apisNotCarriedOf(verification));
+	// Files left behind and nothing else to say: the heading names them, never a green success.
+	const apisOnly = $derived(doneApis !== null && !workspaceNotice && skipped.length === 0);
 
 	const totalDataItems = $derived(
 		(preview?.secrets ?? 0) +
@@ -171,6 +184,31 @@
 				<div class="px-4 py-6 text-center text-sm text-text-muted">{t('migration.no_data')}</div>
 			{/if}
 
+			{#if preview && !loading && apisLeft === null}
+				<div role="alert" class="border-t border-warning/20 bg-warning/5 px-4 py-3 text-sm text-text">{t('migration.apis.unlisted')}</div>
+			{:else if preview && !loading && apisLeft && apisLeft.length > 0}
+				<div class="space-y-2 border-t border-warning/20 bg-warning/5 px-4 py-3">
+					<p class="text-sm text-text">{apisLeft.length === 1 ? t('migration.apis.heading_one') : tf('migration.apis.heading', { n: String(apisLeft.length) })}</p>
+					<ul class="space-y-1">
+						{#each apisLeft.slice(0, SKIPPED_SHOWN) as file, i (i)}
+							<li class="text-xs text-text-muted"><span class="font-mono break-all text-text">{file.name}</span> {t(`migration.apis.reason.${file.reason}`)}</li>
+						{/each}
+					</ul>
+					{#if apisLeft.length > SKIPPED_SHOWN}
+						<p class="text-xs text-text-muted">{tf('migration.skipped_more', { m: String(apisLeft.length - SKIPPED_SHOWN) })}</p>
+					{/if}
+					<label class="flex items-start gap-2 text-sm text-text">
+						<input
+							type="checkbox"
+							class="mt-0.5"
+							checked={apisAck === apisLeft.length}
+							onchange={(e) => setApisAck(e.currentTarget.checked ? apisLeft.length : undefined)}
+						/>
+						<span>{apisLeft.length === 1 ? t('migration.apis.ack_one') : tf('migration.apis.ack', { n: String(apisLeft.length) })}</span>
+					</label>
+				</div>
+			{/if}
+
 			{#if error}
 				<div role="alert" class="border-t border-danger/20 bg-danger/5 px-4 py-3 text-sm text-danger">{error}</div>
 			{/if}
@@ -178,7 +216,7 @@
 			<div class="border-t border-border px-4 py-3 flex justify-end">
 				<button
 					class="rounded-[var(--radius-sm)] border border-accent/50 bg-accent/15 px-4 py-1.5 text-xs text-accent-text hover:bg-accent/25 disabled:opacity-30 transition-all"
-					disabled={!preview || totalDataItems === 0}
+					disabled={!preview || totalDataItems === 0 || apisBlocked}
 					onclick={goToPlan}
 				>{t('migration.next')}</button>
 			</div>
@@ -289,8 +327,13 @@
 	{#if step === 'done' && verification}
 		<div class="rounded-[var(--radius-md)] border border-success/30 bg-success/5">
 			<div class="border-b border-success/20 px-4 py-3">
-				<h2 class="text-sm font-medium text-success">{t('migration.success')}</h2>
-				<p class="mt-1 text-xs text-text-muted">{t(workspaceNotice?.description ?? (skipped.length === 0 ? 'migration.success_desc' : skipped.length === 1 ? 'migration.success_desc_skipped_one' : 'migration.success_desc_skipped_many'))}</p>
+				{#if apisOnly && doneApis !== null}
+					<h2 data-testid="migration-done-title" class="text-sm font-medium text-warning">{apisDoneTitle(doneApis)}</h2>
+					<p class="mt-1 text-xs text-text-muted">{t('migration.apis.done_desc')}</p>
+				{:else}
+					<h2 data-testid="migration-done-title" class="text-sm font-medium text-success">{t('migration.success')}</h2>
+					<p class="mt-1 text-xs text-text-muted">{t(workspaceNotice?.description ?? (skipped.length === 0 ? 'migration.success_desc' : skipped.length === 1 ? 'migration.success_desc_skipped_one' : 'migration.success_desc_skipped_many'))}</p>
+				{/if}
 				{#if workspaceNotice}
 					<p data-testid="migration-workspace-omitted" class="mt-1 text-xs text-warning">{t(workspaceNotice.line)}</p>
 				{/if}
@@ -309,6 +352,10 @@
 					{/if}
 				{/if}
 			</div>
+
+			{#if doneApis !== null}
+				<p data-testid="migration-apis-not-carried" class="border-b border-success/20 px-4 py-3 text-xs text-warning">{doneApis === 1 ? t('migration.apis.done_one') : tf('migration.apis.done', { n: String(doneApis) })}</p>
+			{/if}
 
 			<div class="divide-y divide-success/10">
 				{#if verification.databasesRestored.length > 0}

@@ -9,7 +9,7 @@
  * Also provides per-API rate limiting via hostname matching.
  */
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, type Dirent } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, unlinkSync, writeFileSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import { compose, engineText, wrapUntrustedData, renderFence } from './data-boundary.js';
 import { SUGGESTED_API_CATALOG, type SuggestedApiCatalog } from './suggested-apis.js';
@@ -779,6 +779,122 @@ const IMPORT_SENTINEL = '.imported-to-connections';
  * it. Read only by {@link mapFlatImportState}; nothing writes it any more.
  */
 const IMPORT_PENDING = '.import-pending';
+
+/** Why an entry of the profile directory is neither a copy of a live or removed profile nor an old marker. */
+export type FlatFileReason =
+  | 'unreadable' | 'not_json' | 'not_a_profile' | 'invalid_id' | 'unknown_id'
+  | 'not_a_file' | 'too_large' | 'hardlink' | 'changed' | 'marker_unexpected';
+
+/** One entry of the profile directory as the per-file rule judges it. */
+export type FlatFileClass =
+  | { name: string; kind: 'live' | 'removed' | 'marker_ok' }
+  | { name: string; kind: 'left'; reason: FlatFileReason };
+
+/** The largest profile file the per-file rule reads; a larger one is `too_large`, never read. */
+export const FLAT_FILE_MAX_BYTES = 1024 * 1024;
+/**
+ * The most entries, and the most bytes in all, one judgement of the directory reads. Past either the
+ * directory counts as not listable: the export refuses, and a preview reads no further. A profile
+ * directory never held more than a few dozen small files.
+ */
+export const FLAT_DIR_MAX_ENTRIES = 1000;
+export const FLAT_DIR_MAX_BYTES = 16 * 1024 * 1024;
+/** The largest old marker it accepts. */
+const FLAT_MARKER_MAX_BYTES = 64;
+/** What the builds that kept the import's state in the directory wrote into a marker. */
+const FLAT_MARKER_CONTENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z\n$/;
+
+/**
+ * Read one entry of the profile directory as the per-file rule does: never through a link, never a
+ * second name of the same file, never more than `max` bytes, and never content that grew while it
+ * was read. The bytes, or why there are none.
+ */
+function readFlatEntry(path: string, max: number): { data: Buffer } | { reason: FlatFileReason } {
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  } catch (err: unknown) {
+    return { reason: (err as NodeJS.ErrnoException).code === 'ELOOP' ? 'not_a_file' : 'unreadable' };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { reason: 'not_a_file' };
+    if (st.nlink !== 1) return { reason: 'hardlink' };
+    if (st.size > max) return { reason: 'too_large' };
+    const buf = Buffer.alloc(st.size + 1);
+    let got = 0;
+    // run-group-starter: a bounded synchronous read loop; it ends before this function returns and starts nothing that outlives the run.
+    for (;;) {
+      const n = readSync(fd, buf, got, buf.length - got, null);
+      if (n === 0) break;
+      got += n;
+      if (got > st.size) return { reason: 'changed' };
+    }
+    return { data: buf.subarray(0, got) };
+  } catch {
+    return { reason: 'unreadable' };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Judge every entry of the profile directory by its own content (the
+ * per-file rule): a file whose `id` is a live profile (`isLiveProfile`) or a removed one (`isRemoved`) is a
+ * copy, an old marker that holds what the builds wrote is `marker_ok` when this engine.db holds the
+ * import state (`hasImportState`), and every other entry is `left` with its reason. The file name plays
+ * no part; the id is compared byte for byte. Reads only: it renames and deletes nothing. `null` when
+ * the directory cannot be listed, holds more than {@link FLAT_DIR_MAX_ENTRIES} entries, or would
+ * take more than {@link FLAT_DIR_MAX_BYTES} to read in all; `[]` when it does not exist.
+ */
+export function classifyFlatFiles(
+  apisDir: string,
+  isLiveProfile: (id: string) => boolean,
+  isRemoved: (id: string) => boolean,
+  hasImportState: boolean,
+): FlatFileClass[] | null {
+  let names: string[];
+  try {
+    names = readdirSync(apisDir).sort();
+  } catch (err: unknown) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
+  }
+  if (names.length > FLAT_DIR_MAX_ENTRIES) return null;
+  let bytes = 0;
+  // `null`: the directory's bytes in all passed FLAT_DIR_MAX_BYTES.
+  const judge = (name: string): FlatFileClass | null => {
+    const path = join(apisDir, name);
+    if (name === IMPORT_SENTINEL || name === IMPORT_PENDING) {
+      const read = readFlatEntry(path, FLAT_MARKER_MAX_BYTES);
+      const ok = hasImportState && 'data' in read && FLAT_MARKER_CONTENT.test(read.data.toString('latin1'));
+      return ok ? { name, kind: 'marker_ok' } : { name, kind: 'left', reason: 'marker_unexpected' };
+    }
+    const read = readFlatEntry(path, FLAT_FILE_MAX_BYTES);
+    if ('reason' in read) return { name, kind: 'left', reason: read.reason };
+    bytes += read.data.length;
+    if (bytes > FLAT_DIR_MAX_BYTES) return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(read.data.toString('utf-8'));
+    } catch {
+      return { name, kind: 'left', reason: 'not_json' };
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { name, kind: 'left', reason: 'not_a_profile' };
+    const id = (parsed as { id?: unknown }).id;
+    if (typeof id !== 'string') return { name, kind: 'left', reason: 'not_a_profile' };
+    if (!PROFILE_ID_PATTERN.test(id)) return { name, kind: 'left', reason: 'invalid_id' };
+    if (isLiveProfile(id)) return { name, kind: 'live' };
+    if (isRemoved(id)) return { name, kind: 'removed' };
+    return { name, kind: 'left', reason: 'unknown_id' };
+  };
+  const out: FlatFileClass[] = [];
+  for (const name of names) {
+    const judged = judge(name);
+    if (judged === null) return null;
+    out.push(judged);
+  }
+  return out;
+}
 
 /**
  * The `*.json` names in the profile directory, sorted. `[]` when it does not exist, `null` when it
@@ -2772,8 +2888,8 @@ export class ApiStore {
    * it wrote, is not an object is still stripped; only that grant or entry is passed over.
    * A symbolic link in `apis/`, or `apis/` itself one, is read as the boot reads it, so a store
    * profile behind it still counts, but nothing is written through it: that would write outside
-   * the data dir. A bundle cannot carry one (`restorePortableDir` writes regular files only), so
-   * such a link was on the destination before the restore.
+   * the data dir. A bundle carries no `apis/` (an import refuses one that does), so such a
+   * link was on the destination before the restore.
    */
   static stripStoreConnectionsOnImport(engineDbPath: string | null, apisDir: string, vaultKey: string, out?: { written: (WrittenSecret & { forced: boolean })[]; inUse: string[] }): string[] {
     const ids = new Set<string>();

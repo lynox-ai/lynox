@@ -154,6 +154,12 @@ export interface MigrationChunkMeta {
    * plaintext's.
    */
   ledgerRawBytes?: number | undefined;
+  /**
+   * engine.db only (`sqlite_db` or `sqlite_db_plain`), on its first (or only) part: the API profile
+   * files the source did not carry and the owner acknowledged as not carried, by count only.
+   * Absent: none.
+   */
+  apisNotCarried?: { count: number } | undefined;
 }
 
 // ── Key Generation ──

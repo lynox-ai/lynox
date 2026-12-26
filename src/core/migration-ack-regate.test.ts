@@ -363,20 +363,7 @@ describe('migration custom_endpoint_ack re-gate (S4b follow-up)', () => {
   // The restore route has no rollback: what a step wrote stays when a later one throws. So an
   // ack the managed destination does not inherit must never land, not be removed at the end.
   describe('a restore that throws after the data landed leaves no migrated ack behind', () => {
-    const RAW_PLAIN = '{"id":"plain","name":"Plain","description":"No ack","base_url":"https://api.anthropic.com"}';
-    const RAW_BROKEN = '{"id":"broken", not json';
-
-    /** Flat `apis/` profiles in the source: one with an ack, one without, one that does not parse, one nested. */
-    function seedApis(dir: string): void {
-      mkdirSync(join(dir, 'apis', 'sub'), { recursive: true });
-      writeFileSync(join(dir, 'apis', 'flat.json'), JSON.stringify(ackedProfile({ id: 'flat' })));
-      writeFileSync(join(dir, 'apis', 'plain.json'), RAW_PLAIN);
-      writeFileSync(join(dir, 'apis', 'broken.json'), RAW_BROKEN);
-      writeFileSync(join(dir, 'apis', 'sub', 'nested.json'), JSON.stringify(ackedProfile({ id: 'nested' })));
-      writeFileSync(join(dir, 'apis', 'notes.txt'), JSON.stringify(ackedProfile({ id: 'notes' })));
-    }
-
-    /** Migrate with step 5b (after the databases and apis/ are written) throwing. */
+    /** Migrate with step 5b (after the databases are written) throwing. */
     function migrateThrowingLate(srcDir: string, dstDir: string): void {
       const spy = vi.spyOn(ApiStore, 'stripStoreConnectionsOnImport').mockImplementation(() => {
         throw new Error('late step boom');
@@ -386,21 +373,6 @@ describe('migration custom_endpoint_ack re-gate (S4b follow-up)', () => {
         expect(spy).toHaveBeenCalledOnce();
       } finally {
         spy.mockRestore();
-      }
-    }
-
-    /** What the next boot reads from apis/: the import into connections, then the load. */
-    function importedAck(dstDir: string, id: string): ApiProfile['custom_endpoint_ack'] | 'missing' {
-      const engine = new EngineDb(join(dstDir, 'boot-engine.db'), DST_VAULT_KEY);
-      try {
-        const cs = new ConnectionStore(engine);
-        const store = new ApiStore();
-        store.importFromDirectoryIfNeeded(join(dstDir, 'apis'), cs, mapFlatImportState(dstDir, join(dstDir, 'apis'), engine));
-        store.loadFromConnections(cs);
-        const p = store.knownProfiles().find((x) => x.id === id);
-        return p === undefined ? 'missing' : p.custom_endpoint_ack;
-      } finally {
-        engine.close();
       }
     }
 
@@ -417,50 +389,16 @@ describe('migration custom_endpoint_ack re-gate (S4b follow-up)', () => {
       expect(after?.custom_endpoint_ack).toBeUndefined();
     });
 
-    it('managed: the apis/ profiles land without the ack, and the next import takes none', () => {
-      const srcDir = tmp();
-      const dstDir = tmp();
-      seedApis(srcDir);
-      process.env['LYNOX_BILLING_TIER'] = 'starter';
-
-      migrateThrowingLate(srcDir, dstDir);
-
-      const flat = JSON.parse(readFileSync(join(dstDir, 'apis', 'flat.json'), 'utf-8')) as ApiProfile;
-      expect(flat.custom_endpoint_ack).toBeUndefined();
-      expect(flat.base_url).toBe('https://custom.example.com'); // the rest of the profile stays
-      // Removing the broken file opens the import; it then takes the profile, without an ack.
-      rmSync(join(dstDir, 'apis', 'broken.json'));
-      expect(importedAck(dstDir, 'flat')).toBeUndefined();
-    });
-
-    it('managed: a file without an ack, one that does not parse, a nested one and a non-.json one land byte for byte', () => {
-      const srcDir = tmp();
-      const dstDir = tmp();
-      seedApis(srcDir);
-      process.env['LYNOX_BILLING_TIER'] = 'starter';
-
-      migrateThrowingLate(srcDir, dstDir);
-
-      expect(readFileSync(join(dstDir, 'apis', 'plain.json'), 'utf-8')).toBe(RAW_PLAIN);
-      expect(readFileSync(join(dstDir, 'apis', 'broken.json'), 'utf-8')).toBe(RAW_BROKEN);
-      // Not a file the import reads, so not one this pass rewrites.
-      expect(readFileSync(join(dstDir, 'apis', 'sub', 'nested.json'), 'utf-8')).toBe(readFileSync(join(srcDir, 'apis', 'sub', 'nested.json'), 'utf-8'));
-      expect(readFileSync(join(dstDir, 'apis', 'notes.txt'), 'utf-8')).toBe(readFileSync(join(srcDir, 'apis', 'notes.txt'), 'utf-8'));
-    });
-
-    it('control, self-hosted: the same throw leaves both acks in place, as the same data owner', () => {
+    it('control, self-hosted: the same throw leaves the ack in place, as the same data owner', () => {
       const srcDir = tmp();
       const dstDir = tmp();
       seedEngineDb(srcDir, ackedProfile());
-      seedApis(srcDir);
       delete process.env['LYNOX_BILLING_TIER'];
       delete process.env['LYNOX_MANAGED_MODE'];
 
       migrateThrowingLate(srcDir, dstDir);
 
       expect(readProfile(dstDir, DST_VAULT_KEY, 'customapi')?.custom_endpoint_ack).toEqual(ACK);
-      rmSync(join(dstDir, 'apis', 'broken.json'));
-      expect(importedAck(dstDir, 'flat')).toEqual(ACK);
     });
 
     it('managed: a re-gate that fails keeps the engine.db in place and leaves no staged copy', () => {

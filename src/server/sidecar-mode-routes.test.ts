@@ -8,7 +8,8 @@ import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { MigrationExporter } from '../core/migration-export.js';
 import type { MigrationImporter } from '../core/migration-import.js';
-import { generateEphemeralKeypair, serializePublicKey, deserializePublicKey, deriveTransferKey } from '../core/migration-crypto.js';
+import { generateEphemeralKeypair, serializePublicKey, deserializePublicKey, deriveTransferKey, computeManifestHash, encryptChunk, sha256, type MigrationChunkMeta } from '../core/migration-crypto.js';
+import { APIS_BUNDLE_REFUSAL } from '../core/migration-import.js';
 import { _resetWorkspaceAccess } from '../core/workspace-access.js';
 import { RESTORE_STAMPED_REFUSAL } from '../core/stamped-presence.js';
 import Database from 'better-sqlite3';
@@ -385,6 +386,37 @@ describe('routes in sidecar mode (real engine)', () => {
       expect(config()).toBe(before);
       // The engine still answers: it was not shut down.
       expect((await call('GET', '/api/backups')).status).toBe(200);
+      expect(shutdown).not.toHaveBeenCalled();
+      shutdown.mockRestore();
+    });
+
+    // A bundle from a source that still sends the
+    // API profile files is refused the same way, before anything is shut down.
+    it('refuses a bundle that carries apis/ with 409 before the engine shuts down', async () => {
+      const importer = await internals()._getOrCreateMigrationImporter();
+      if (importer === null) throw new Error('fixture: no importer');
+      const sh = importer.startHandshake('e'.repeat(64));
+      const kp = generateEphemeralKeypair();
+      const key = deriveTransferKey(kp.privateKey, deserializePublicKey(sh.serverPubKey), Buffer.from(sh.challengeNonce, 'hex'));
+      importer.completeHandshake(serializePublicKey(kp.publicKey));
+      const body = Buffer.from(JSON.stringify({ dir: 'apis', files: {} }), 'utf-8');
+      const metas: MigrationChunkMeta[] = [{ seq: 0, type: 'portable_dir', name: 'apis', originalSize: body.length, checksum: sha256(body) }];
+      const base = { version: 1 as const, exportedAt: new Date().toISOString(), lynoxVersion: 'old', totalChunks: 1, chunks: metas };
+      const manifestHash = computeManifestHash(base);
+      importer.setManifest({ ...base, manifestHash });
+      importer.receiveChunk(encryptChunk(body, key, 0, manifestHash));
+      setShellIsolationForTest({ kind: 'local' });
+      tier('starter');
+      const engine = internals().engine;
+      if (engine === null) throw new Error('fixture: no engine');
+      const shutdown = vi.spyOn(engine, 'shutdown');
+      const res = await call('POST', '/api/migration/restore');
+      const answer = await res.json() as { error: string; code: string };
+      expect(res.status).toBe(409);
+      expect(answer).toEqual({ error: APIS_BUNDLE_REFUSAL, code: 'apis_bundle' });
+      expect(internals()._restoring).toBe(false);
+      expect(internals()._migrationImporter).toBeNull();
+      expect(existsSync(join(dir, '.restore-lock'))).toBe(false);
       expect(shutdown).not.toHaveBeenCalled();
       shutdown.mockRestore();
     });

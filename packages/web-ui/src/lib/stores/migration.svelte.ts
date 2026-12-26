@@ -26,11 +26,21 @@ export type { MigrationRetry } from '../migration-error-text.js';
 
 export type MigrationStep = 'preview' | 'plan' | 'transferring' | 'done' | 'error';
 
+/** Why an API profile file is not transferred (`FlatFileReason` in the engine). */
+export type ApiFileReason =
+	| 'unreadable' | 'not_json' | 'not_a_profile' | 'invalid_id' | 'unknown_id'
+	| 'not_a_file' | 'too_large' | 'hardlink' | 'changed' | 'marker_unexpected';
+
 export interface MigrationPreview {
 	secrets: number;
 	databases: string[];
 	artifacts: number;
 	hasConfig: boolean;
+	/**
+	 * API profile files the export does not transfer, the name quoted; `null` when the folder cannot
+	 * be listed. Absent from an engine before the files stopped travelling.
+	 */
+	apisNotCarried?: Array<{ name: string; reason: ApiFileReason }> | null | undefined;
 }
 
 export interface MigrationVerification {
@@ -39,6 +49,8 @@ export interface MigrationVerification {
 	artifactsImported: number;
 	memoryFilesImported: number;
 	configApplied: boolean;
+	/** API profile files the source did not transfer, by its count; absent when it named none. */
+	apisNotCarried?: number | undefined;
 }
 
 export interface TransferProgress {
@@ -52,6 +64,8 @@ export interface TransferProgress {
 
 let step = $state<MigrationStep>('preview');
 let preview = $state<MigrationPreview | null>(null);
+/** The number of API profile files the owner confirmed as not transferred; sent with the start. */
+let apisAck = $state<number | undefined>(undefined);
 let loading = $state(false);
 let error = $state('');
 let progress = $state<TransferProgress | null>(null);
@@ -127,6 +141,9 @@ function browserRetry(code: keyof typeof MIGRATION_BROWSER_CODES): MigrationRetr
 	return MIGRATION_BROWSER_CODES[code];
 }
 export function getPreview(): MigrationPreview | null { return preview; }
+export function getApisAck(): number | undefined { return apisAck; }
+/** The owner confirms (a count) or withdraws (`undefined`) that these files are not transferred. */
+export function setApisAck(count: number | undefined): void { apisAck = count; }
 export function getLoading(): boolean { return loading; }
 export function getError(): string { return error; }
 export function getProgress(): TransferProgress | null { return progress; }
@@ -150,6 +167,8 @@ export async function loadPreview(): Promise<void> {
 			return;
 		}
 		preview = (await res.json()) as MigrationPreview;
+		// A new preview is a new list: what was confirmed for the last one does not carry over.
+		apisAck = undefined;
 	} catch {
 		error = t('migration.error_preview');
 	} finally {
@@ -220,7 +239,8 @@ export async function startMigration(): Promise<void> {
 		const res = await fetch(`${getApiBase()}/migration/export`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ targetUrl, migrationToken }),
+			// The count goes only while the preview lists files; a count left from an earlier list is not sent.
+			body: JSON.stringify({ targetUrl, migrationToken, ...(apisAck !== undefined && (preview?.apisNotCarried?.length ?? 0) > 0 ? { apis_not_carried_ack: apisAck } : {}) }),
 			signal: attempt.signal,
 		});
 
@@ -377,6 +397,7 @@ export function cancelMigration(): void {
 export function reset(): void {
 	step = 'preview';
 	preview = null;
+	apisAck = undefined;
 	loading = false;
 	error = '';
 	retry = 'now';
@@ -427,6 +448,8 @@ function handleSSEEvent(event: string, data: Record<string, unknown>): void {
 				// Files the export could not carry: not the green toast either (row 1033, ux U-056).
 				else if (doneSkipped.length === 1) addToast(t('migration.success_skipped_one'), 'info', 8000);
 				else if (doneSkipped.length > 1) addToast(tf('migration.success_skipped_many', { n: String(doneSkipped.length) }), 'info', 8000);
+				// API profile files the source did not transfer: not the green toast either.
+				else if (apisNotCarriedOf(result.verification) !== null) addToast(apisDoneTitle(apisNotCarriedOf(result.verification)!), 'info', 8000);
 				else addToast(t('migration.success'), 'success', 5000);
 			} else {
 				// The engine says `done` only on success: anything else is a result lynox cannot read,
@@ -446,6 +469,17 @@ function handleSSEEvent(event: string, data: Record<string, unknown>): void {
 			break;
 		}
 	}
+}
+
+/** The count of API profile files the source did not transfer, when the verification names a positive whole number. */
+export function apisNotCarriedOf(v: MigrationVerification | null | undefined): number | null {
+	const n = v?.apisNotCarried;
+	return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/** The done heading when API profile files were not transferred. */
+export function apisDoneTitle(n: number): string {
+	return n === 1 ? t('migration.apis.done_title_one') : tf('migration.apis.done_title', { n: String(n) });
 }
 
 /** The `params` of an `error` event: only plain values, anything else left out. */
