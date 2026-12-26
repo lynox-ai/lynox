@@ -58,6 +58,7 @@ describe('the name of a plugin door', () => {
     ['an admin-ajax request without an action', `${SHOP}/wp-admin/admin-ajax.php`, 'n=1', FORM],
     ['an admin-post action, which runs other hooks', `${SHOP}/wp-admin/admin-post.php`, 'action=acme_x', FORM],
     ['an admin-ajax action in a multipart body', `${SHOP}/wp-admin/admin-ajax.php`, '--b\r\nContent-Disposition: form-data; name="action"\r\n\r\nacme_x\r\n--b--\r\n', { 'content-type': 'multipart/form-data; boundary=b' }],
+    ['an admin-ajax action in the query with a multipart body', `${SHOP}/wp-admin/admin-ajax.php?action=acme_x`, '--b\r\nContent-Disposition: form-data; name="action"\r\n\r\nacme_y\r\n--b--\r\n', { 'content-type': 'multipart/form-data; boundary=b' }],
     ['an admin-ajax action in a body too large to read', `${SHOP}/wp-admin/admin-ajax.php`, `action=acme_x&pad=${'a'.repeat(GATE_READ_MAX_BYTES)}`, FORM],
     ['a wc-ajax action in a body too large to read', `${SHOP}/?wc-ajax=acme_x`, `pad=${'a'.repeat(GATE_READ_MAX_BYTES)}&wc-ajax=acme_x`, FORM],
     ['two doors at once', `${SHOP}/wp-json/acme-pay/v1/x?wc-ajax=acme_x`, '{}', JSON_CT],
@@ -155,6 +156,15 @@ describe('a door the owner let be treated like any other write', () => {
     const allows = allow([host, 'wc_ajax', 'x']);
     expect(outboundEffectOfWrite(`${SHOP}/?wc-ajax=x`, 'POST', 'wc-ajax=y', FORM, allows)).toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS.wc_ajax });
     expect(outboundEffectOfWrite(`${SHOP}/?wc%252Dajax=x`, 'POST', '{}', JSON_CT, allows)).toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS.wc_ajax });
+    // A multipart body whose parts may name another action than the query.
+    const parts = '--b\r\nContent-Disposition: form-data; name="action"\r\n\r\ny\r\n--b--\r\n';
+    expect(outboundEffectOfWrite(`${SHOP}/wp-admin/admin-ajax.php?action=x`, 'POST', parts, { 'content-type': 'multipart/form-data; boundary=b' }, allow([host, 'admin_ajax', 'x'])))
+      .toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS.admin_ajax });
+    // An admin-ajax request that names admin-post besides.
+    expect(outboundEffectOfWrite(`${SHOP}/wp-admin/admin-ajax.php?to=admin-post`, 'POST', 'action=x', FORM, allow([host, 'admin_ajax', 'x'])))
+      .toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS.admin_ajax });
+    // CONTROL: the same yes lifts the plain request.
+    expect(outboundEffectOfWrite(`${SHOP}/wp-admin/admin-ajax.php?action=x`, 'POST', 'n=1', FORM, allow([host, 'admin_ajax', 'x']))).toBeNull();
   });
 
   it('lifts only the door: what else holds the write still does', () => {
