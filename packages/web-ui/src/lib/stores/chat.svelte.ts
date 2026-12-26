@@ -228,6 +228,9 @@ export interface PromptSegment {
 	/** Shown on the instance only: a block the engine set in a code fence (`onBoxBlock`). The card
 	 *  shows it as one code block, the fence itself unseen (`splitPromptHead`). */
 	onBoxOnly?: true;
+	/** Part of a sentence the engine says the folded line of the answered question must keep
+	 *  (`answeredLine`). */
+	shortLine?: true;
 }
 
 /**
@@ -245,7 +248,8 @@ function parsePromptSegments(raw: unknown): PromptSegment[] | undefined {
 		const kind = (item as Record<string, unknown>)['kind'];
 		const text = (item as Record<string, unknown>)['text'];
 		if ((kind !== 'frame' && kind !== 'value') || typeof text !== 'string') return undefined;
-		out.push((item as Record<string, unknown>)['onBoxOnly'] === true ? { kind, text, onBoxOnly: true } : { kind, text });
+		const rec = item as Record<string, unknown>;
+		out.push({ kind, text, ...(rec['onBoxOnly'] === true ? { onBoxOnly: true as const } : {}), ...(rec['shortLine'] === true ? { shortLine: true as const } : {}) });
 	}
 	return out;
 }
