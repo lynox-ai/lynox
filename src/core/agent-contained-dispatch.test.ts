@@ -61,6 +61,7 @@ import { EngineDb } from './engine-db.js';
 import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, KEYWORD_LIST_CONTAINED_REFUSAL, containedCallRefusal } from './containment.js';
 import { LOCKED_WAY } from './bulk-plan-model-lock.js';
 import { createToolContext } from './tool-context.js';
+import { ToolSoftFailure } from './tool-soft-failure.js';
 import * as builtins from '../tools/builtin/index.js';
 import type { CRM } from './crm.js';
 
@@ -172,6 +173,9 @@ describe('dispatch in a contained chat', () => {
     const recall = tool('memory_recall');
     const fails = tool('memory_list');
     vi.mocked(fails.handler).mockRejectedValue(new Error('failed on row Acme-4711'));
+    // A call that reports its failure itself (the soft way) rather than throwing.
+    const soft = tool('archive_search');
+    vi.mocked(soft.handler).mockRejectedValue(new ToolSoftFailure('no match', 'no match for row Acme-4711'));
     const ended = (name: string): Record<string, unknown> => {
       const call = vi.mocked(channels.toolEnd.publish).mock.calls.map((c) => c[0] as Record<string, unknown>).find((m) => m['name'] === name);
       expect(call, name).toBeDefined();
@@ -179,20 +183,25 @@ describe('dispatch in a contained chat', () => {
     };
     for (const chat of ['chat-shop', 'chat-free']) {
       vi.mocked(channels.toolEnd.publish).mockClear();
-      const { agent } = agentWith([recall, fails], { current: chat });
+      const { agent } = agentWith([recall, fails, soft], { current: chat });
       await dispatch(agent, 'memory_recall', { query: 'Acme-4711' });
       await dispatch(agent, 'memory_list', { filter: 'Acme-4711' });
+      await dispatch(agent, 'archive_search', { query: 'Acme-4711' });
       const ok = ended('memory_recall');
       const failed = ended('memory_list');
+      const softly = ended('archive_search');
       if (chat === 'chat-shop') {
-        expect(JSON.stringify([ok, failed])).not.toContain('Acme-4711');
+        expect(JSON.stringify([ok, failed, softly])).not.toContain('Acme-4711');
         expect(ok['contained']).toBe(true);
         expect(failed['contained']).toBe(true);
         expect(failed['success']).toBe(false);
+        expect(softly['contained']).toBe(true);
+        expect(softly['success']).toBe(false);
       } else {
         // CONTROL: another chat's calls carry their input and error as before.
         expect(String(ok['input'])).toContain('Acme-4711');
         expect(String(failed['error'])).toContain('Acme-4711');
+        expect(String(softly['error'])).toContain('Acme-4711');
         expect(ok['contained']).toBeUndefined();
       }
     }
