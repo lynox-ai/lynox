@@ -16,7 +16,7 @@
 import { getApiBase } from '../config.svelte.js';
 import { addToast } from './toast.svelte.js';
 import { t, tf } from '../i18n.svelte.js';
-import { migrationWorkspaceNotice } from '../backup-coverage.js';
+import { migrationWorkspaceNotice, stampedLeftOutOf, type StampedLeftOut } from '../backup-coverage.js';
 import { MIGRATION_BROWSER_CODES, knownMigrationCode, migrationErrorPlain, migrationErrorView, migrationNotStarted, type MigrationErrorParams, type MigrationRetry } from '../migration-error-text.js';
 import { isValidTargetUrl } from '../migration-target-url.js';
 
@@ -77,6 +77,8 @@ let doneWorkspace = $state<unknown>(undefined);
  * file, a name that cannot be transferred), as `workspace/<path>` (row 1033).
  */
 let doneSkipped = $state<readonly string[]>([]);
+/** The `done` event's `stamped_left_out`: stamped data the export left out (collections, keyword cards), or null. */
+let doneStampedLeftOut = $state<StampedLeftOut | null>(null);
 let targetUrl = $state('');
 let migrationToken = $state('');
 /**
@@ -150,6 +152,7 @@ export function getProgress(): TransferProgress | null { return progress; }
 export function getVerification(): MigrationVerification | null { return verification; }
 export function getDoneWorkspace(): unknown { return doneWorkspace; }
 export function getDoneSkipped(): readonly string[] { return doneSkipped; }
+export function getDoneStampedLeftOut(): StampedLeftOut | null { return doneStampedLeftOut; }
 export function getTargetUrl(): string { return targetUrl; }
 export function getMigrationToken(): string { return migrationToken; }
 
@@ -226,6 +229,7 @@ export async function startMigration(): Promise<void> {
 	verification = null;
 	doneWorkspace = undefined;
 	doneSkipped = [];
+	doneStampedLeftOut = null;
 
 	const attempt = new AbortController();
 	abortController = attempt;
@@ -411,6 +415,7 @@ export function reset(): void {
 	verification = null;
 	doneWorkspace = undefined;
 	doneSkipped = [];
+	doneStampedLeftOut = null;
 	targetUrl = '';
 	migrationToken = '';
 	abortController?.abort();
@@ -435,11 +440,12 @@ function handleSSEEvent(event: string, data: Record<string, unknown>): void {
 			break;
 
 		case 'done': {
-			const result = data as { success: boolean; verification: MigrationVerification; workspace?: unknown; skipped?: unknown };
+			const result = data as { success: boolean; verification: MigrationVerification; workspace?: unknown; skipped?: unknown; stamped_left_out?: unknown };
 			if (result.success) {
 				verification = result.verification;
 				doneWorkspace = result.workspace;
 				doneSkipped = Array.isArray(result.skipped) ? result.skipped.filter((p): p is string => typeof p === 'string') : [];
+				doneStampedLeftOut = stampedLeftOutOf(result.stamped_left_out);
 				step = 'done';
 				// A green "completed successfully" alone would be read and dismissed while the workspace
 				// files stayed behind (ux U-046).

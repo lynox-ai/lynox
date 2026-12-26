@@ -16,16 +16,49 @@ import type { WayOut } from './stores/integrations/managed.svelte.js';
 /** As `GET /api/backups` delivers each backup (`BackupListEntry` in the engine's `backup.ts`). */
 export interface BackupCoverageFields {
 	provenance?: unknown;
-	coverage?: { workspace?: unknown } | null | undefined;
+	coverage?: { workspace?: unknown; stamped_left_out?: unknown } | null | undefined;
+}
+
+/**
+ * What a backup or a migration left out of stamped data, what a chat wrote after reading through a
+ * store connection: collections (`tables`) and keyword cards (`cards`). The engine records it
+ * only when either is above 0 (`coverage.stamped_left_out`, the restore's and the migration's
+ * `stamped_left_out`).
+ */
+export interface StampedLeftOut {
+	tables: number;
+	cards: number;
+}
+
+/** The counts as the engine sends them, or `null` when it sends none or something of another shape. */
+export function stampedLeftOutOf(value: unknown): StampedLeftOut | null {
+	if (typeof value !== 'object' || value === null) return null;
+	const { tables, cards } = value as { tables?: unknown; cards?: unknown };
+	const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+	if (!count(tables) || !count(cards) || tables + cards === 0) return null;
+	return { tables, cards };
+}
+
+/**
+ * The line about stamped data left out, for a backup (its list entry and its restore)
+ * or a migration's done step. A count of 0 is not named, nor the "and" before it.
+ */
+export function stampedLeftOutLine(counts: StampedLeftOut, where: 'backup' | 'migration', tf: (key: string, vars: Record<string, string>) => string): string {
+	const tables = counts.tables === 0 ? null : tf(counts.tables === 1 ? 'backups.stamped_tables_one' : 'backups.stamped_tables_many', { n: String(counts.tables) });
+	const cards = counts.cards === 0 ? null : tf(counts.cards === 1 ? 'backups.stamped_cards_one' : 'backups.stamped_cards_many', { n: String(counts.cards) });
+	const what = tables !== null && cards !== null ? tf('backups.stamped_both', { tables, cards }) : (tables ?? cards ?? '');
+	return tf(where === 'backup' ? 'backups.stamped_left_out' : 'migration.stamped_left_out', { what });
 }
 
 export interface CoverageNotice {
-	/** i18n key of the badge next to "encrypted". */
-	badge: string;
+	/** i18n key of the badge next to "encrypted"; `null` when the notice is the stamped line alone. */
+	badge: string | null;
 	/** i18n keys of the plain-text line under the entry, in order. */
 	lines: string[];
 	/** `warning` for a backup whose proof of origin does not match the key. */
 	tone: 'muted' | 'warning';
+	/** Stamped data the backup left out, shown after `lines` with {@link stampedLeftOutLine}; only on a verified backup. */
+	stamped?: StampedLeftOut;
 }
 
 /**
@@ -65,11 +98,15 @@ export const OMITTED_SIDECAR = 'omitted-sidecar';
 export function backupCoverageNotice(backup: BackupCoverageFields, wayOut: WayOut): CoverageNotice | null {
 	const provenance = backup.provenance;
 	if (provenance === 'verified') {
-		if (backup.coverage?.workspace !== OMITTED_SIDECAR) return null;
+		// Like the workspace record, the counts are covered by the manifest MAC: shown on a verified backup only.
+		const stamped = stampedLeftOutOf(backup.coverage?.stamped_left_out);
+		const withStamped = stamped !== null ? { stamped } : {};
+		if (backup.coverage?.workspace !== OMITTED_SIDECAR) return stamped !== null ? { badge: null, lines: [], tone: 'muted', ...withStamped } : null;
 		return {
 			badge: 'backups.coverage_omitted_badge',
 			lines: [COVERAGE_OMITTED[wayOut]],
 			tone: 'muted',
+			...withStamped,
 		};
 	}
 	if (provenance === 'mismatch') {

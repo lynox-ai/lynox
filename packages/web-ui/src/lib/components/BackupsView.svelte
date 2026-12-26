@@ -5,7 +5,7 @@
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { addToast } from '../stores/toast.svelte.js';
 	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
-	import { backupCoverageNotice, type BackupCoverageFields } from '../backup-coverage.js';
+	import { backupCoverageNotice, stampedLeftOutLine, type BackupCoverageFields } from '../backup-coverage.js';
 	import { BACKUP_PLANS, readBackupPlan, planLabelKey, planConfirmKey, planConfirmVars, type BackupPlan, type BackupPlanView } from '../backup-plan.js';
 	import { isManaged, managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
@@ -207,12 +207,15 @@
 			const outcome = await requestRestore(getApiBase(), backupId, allowUnverified);
 			unverified = null;
 			if (outcome.kind === 'restored') {
+				// What the backup left out of stamped data comes last; it stays in the view, as the skipped entries do.
+				const encrypted = backups.find((b) => b.backup_id === backupId)?.encrypted === true;
+				const notice = restoreSkippedLines(outcome.skipped, outcome.backupPath, encrypted, t, tf, outcome.stampedLeftOut ?? null);
 				if (outcome.skipped.length > 0) {
 					// A list of paths is not read in a toast's six seconds: it stays in the view instead.
-					const encrypted = backups.find((b) => b.backup_id === backupId)?.encrypted === true;
-					skippedNotice = restoreSkippedLines(outcome.skipped, outcome.backupPath, encrypted, t, tf);
+					skippedNotice = notice;
 				} else {
 					addToast(t('backups.restore_success'), 'success', 6000);
+					if (notice.length > 0) skippedNotice = notice;
 				}
 			} else if (outcome.kind === 'ask') {
 				unverified = { id: backupId, reason: outcome.reason, mismatch: outcome.mismatch };
@@ -313,14 +316,17 @@
 							{#if backup.encrypted}
 								<span class="text-xs rounded-[var(--radius-sm)] bg-success/15 text-success px-1.5 py-0.5">{t('backups.encrypted')}</span>
 							{/if}
-							{#if coverage}
+							{#if coverage?.badge}
 								<span data-testid="backup-coverage-badge" class="text-xs rounded-[var(--radius-sm)] px-1.5 py-0.5 {coverage.tone === 'warning' ? 'bg-warning/15 text-warning' : 'bg-border text-text-muted'}">{t(coverage.badge)}</span>
 							{/if}
 							<span class="text-xs text-text-muted">{fileCount(backup)} {t(fileCount(backup) === 1 ? 'backups.files_one' : 'backups.files')}</span>
 						</div>
 					</div>
-					{#if coverage}
+					{#if coverage && coverage.lines.length > 0}
 						<p data-testid="backup-coverage-line" class="mt-1.5 text-xs {coverage.tone === 'warning' ? 'text-warning' : 'text-text-muted'}">{coverage.lines.map((key) => t(key)).join(' ')}</p>
+					{/if}
+					{#if coverage?.stamped}
+						<p data-testid="backup-stamped-left-out" class="mt-1.5 text-xs text-text-muted">{stampedLeftOutLine(coverage.stamped, 'backup', tf)}</p>
 					{/if}
 					<div class="flex items-center justify-between mt-1.5">
 						<div class="flex gap-2 text-xs text-text-subtle">

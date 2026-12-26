@@ -18,6 +18,7 @@
 		getVerification,
 		getDoneWorkspace,
 		getDoneSkipped,
+		getDoneStampedLeftOut,
 		getTargetUrl,
 		getRetry,
 		getErrorAt,
@@ -31,7 +32,7 @@
 		apisDoneTitle,
 	} from '../stores/migration.svelte.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
-	import { migrationWorkspaceNotice, skippedNextKey, visibleSkippedPath } from '../backup-coverage.js';
+	import { migrationWorkspaceNotice, skippedNextKey, stampedLeftOutLine, visibleSkippedPath } from '../backup-coverage.js';
 	import { migrationErrorView } from '../migration-error-text.js';
 
 	const step = $derived(getStep());
@@ -46,6 +47,8 @@
 	const SKIPPED_SHOWN = 50;
 	const skipped = $derived(getDoneSkipped());
 	const skippedNext = $derived(skippedNextKey(skipped.length));
+	// Stamped data the export left out: one line, only when the engine counted some.
+	const stampedLeftOut = $derived(getDoneStampedLeftOut());
 	const targetUrl = $derived(getTargetUrl());
 	const retry = $derived(getRetry());
 	// The error's sentence in the UI's language, from its code, with the values set apart in boxes.
@@ -350,6 +353,9 @@
 					{#if !workspaceNotice}
 						<p data-testid="migration-skipped-next" class="mt-1 text-xs text-warning">{t(skippedNext)}</p>
 					{/if}
+				{/if}
+				{#if stampedLeftOut}
+					<p data-testid="migration-stamped-left-out" class="mt-1 text-xs text-text-muted">{stampedLeftOutLine(stampedLeftOut, 'migration', tf)}</p>
 				{/if}
 			</div>
 
