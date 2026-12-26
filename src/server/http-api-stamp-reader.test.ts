@@ -182,7 +182,7 @@ describe('the control plane\'s admin and stamped data', () => {
     it(`leaves out the stamped table and the contained chat's content with ${what}, and says so`, async () => {
       const { text, json } = await cpExport(id);
       expect(text).not.toMatch(/shop_report|zzshoptext|zzshoptitle/);
-      expect(json['withheld_without_owner_request']).toEqual({ contained_threads: 1, store_tables: 1, note: expect.stringContaining('without the id of a request you made') });
+      expect(json['withheld_without_owner_request']).toEqual({ contained_threads: 1, store_tables: 1, note: expect.stringContaining('could not confirm that this copy came from a request you made') });
       // The rest goes out as before.
       expect(text).toContain('zzplaintext');
       const shop = (json['threads'] as Array<{ id: string; contained: boolean; content_withheld?: boolean; messages: unknown[] }>).find((t) => t.id === 'shop-chat');
@@ -193,50 +193,56 @@ describe('the control plane\'s admin and stamped data', () => {
     });
   }
 
-  it('withholds a table stamped during the walk, one whose stamp cannot be read and a chat whose state cannot be read; a failed walk of a plain table stays marked', async () => {
+  it('withholds a table stamped during the walk, one whose stamp cannot be read, one dropped during its walk and a chat whose state cannot be read; a failed walk is counted, never named', async () => {
     const ds = engineOf().getDataStore();
     if (ds === null) throw new Error('fixture: no data store');
     const db = (ds as unknown as { db: Database.Database }).db;
-    const make = (name: string, value: string): void => {
-      ds.createCollection({ name, scope: { type: 'global', id: '' }, columns: [{ name: 'sku', type: 'string' }], uniqueKey: ['sku'] }, { kind: 'owner' });
-      ds.insertRecords({ collection: name, records: [{ sku: value }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
-    };
-    make('late_list', 'zzlaterow');
-    make('odd_list', 'zzoddrow');
-    make('flaky_list', 'zzflakyrow');
-    db.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('odd_list', 'not json');
-    expect(ds.stampOf('odd_list')).toBe('unreadable');
-    const walk = ds.listRecordsForExport.bind(ds);
-    const engine = (api as unknown as { engine: { getToolContext: () => { containment?: { threadStates: (ids: readonly string[]) => { contained: Set<string>; unknown: Set<string> } } } } }).engine;
-    const containment = engine.getToolContext().containment;
-    if (containment === undefined) throw new Error('fixture: no containment');
-    const states = containment.threadStates.bind(containment);
-    const spies = [
-      vi.spyOn(ds, 'listRecordsForExport').mockImplementation(((opts: { collection: string }) => {
-        // A stamp lands while the table is walked.
-        if (opts.collection === 'late_list') db.prepare('INSERT OR IGNORE INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('late_list', JSON.stringify([{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }]));
-        if (opts.collection === 'flaky_list') throw new Error('walk failed');
-        return walk(opts as never);
-      }) as never),
-      vi.spyOn(containment, 'threadStates').mockImplementation((ids) => {
-        const got = states(ids);
-        return { contained: got.contained, unknown: new Set([...got.unknown, 'plain-chat']) };
-      }),
-    ];
+    const names = ['late_list', 'odd_list', 'flaky_list', 'gone_list'];
+    const spies: Array<{ mockRestore: () => void }> = [];
     try {
+      const make = (name: string, value: string): void => {
+        ds.createCollection({ name, scope: { type: 'global', id: '' }, columns: [{ name: 'sku', type: 'string' }], uniqueKey: ['sku'] }, { kind: 'owner' });
+        ds.insertRecords({ collection: name, records: [{ sku: value }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
+      };
+      make('late_list', 'zzlaterow');
+      make('odd_list', 'zzoddrow');
+      make('flaky_list', 'zzflakyrow');
+      make('gone_list', 'zzgonerow');
+      db.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('odd_list', 'not json');
+      expect(ds.stampOf('odd_list')).toBe('unreadable');
+      const walk = ds.listRecordsForExport.bind(ds);
+      const engine = (api as unknown as { engine: { getToolContext: () => { containment?: { threadStates: (ids: readonly string[]) => { contained: Set<string>; unknown: Set<string> } } } } }).engine;
+      const containment = engine.getToolContext().containment;
+      if (containment === undefined) throw new Error('fixture: no containment');
+      const states = containment.threadStates.bind(containment);
+      spies.push(
+        vi.spyOn(ds, 'listRecordsForExport').mockImplementation(((opts: { collection: string }) => {
+          // A stamp lands while the table is walked.
+          if (opts.collection === 'late_list') db.prepare('INSERT OR IGNORE INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('late_list', JSON.stringify([{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }]));
+          if (opts.collection === 'flaky_list') throw new Error('walk failed');
+          const page = walk(opts as never);
+          // The table is dropped after its rows were read, with any stamp it had.
+          if (opts.collection === 'gone_list') ds.dropCollection('gone_list', { kind: 'owner' });
+          return page;
+        }) as never),
+        vi.spyOn(containment, 'threadStates').mockImplementation((ids) => {
+          const got = states(ids);
+          return { contained: got.contained, unknown: new Set([...got.unknown, 'plain-chat']) };
+        }),
+      );
       const { text, json } = await cpExport(undefined);
-      expect(text).not.toMatch(/zzlaterow|zzoddrow|late_list|odd_list|zzplaintext|zzshoptext/);
-      expect(json['withheld_without_owner_request']).toMatchObject({ contained_threads: 2, store_tables: 3 });
+      expect(text).not.toMatch(/zzlaterow|zzoddrow|zzgonerow|late_list|odd_list|flaky_list|gone_list|zzplaintext|zzshoptext/);
+      expect(json['withheld_without_owner_request']).toMatchObject({ contained_threads: 2, store_tables: 4 });
       expect(json['datastore_from_store_connections']).toBeUndefined();
-      // The plain table whose walk failed goes out empty and marked, as without the check.
-      expect((json['datastore'] as Record<string, unknown[]>)['flaky_list']).toEqual([]);
       expect(json['datastore_may_be_incomplete']).toBe(true);
       expect(json['threads_may_be_incomplete']).toBe(true);
     } finally {
       for (const spy of spies) spy.mockRestore();
-      for (const name of ['late_list', 'odd_list', 'flaky_list']) {
-        db.prepare('DELETE FROM collection_stamps WHERE collection = ?').run(name);
-        ds.dropCollection(name, { kind: 'owner' });
+      for (const name of names) {
+        try {
+          db.prepare('DELETE FROM collection_stamps WHERE collection = ?').run(name);
+          ds.dropCollection(name, { kind: 'owner' });
+        } catch { /* already gone */ }
       }
     }
   });

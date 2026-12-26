@@ -893,7 +893,7 @@ function runContainedFields(
  * Why a control-plane export without the owner's request id leaves out contained chats' content and
  * tables holding data read through a store connection (`GET /api/export`).
  */
-const EXPORT_WITHHELD_WITHOUT_REQUEST_NOTE = 'This copy was fetched without the id of a request you made, so it leaves out the content of chats that held data from a store, and tables holding data read through a store connection. Ask for your export again from your account to get them.';
+const EXPORT_WITHHELD_WITHOUT_REQUEST_NOTE = 'This export leaves out the content of chats that held data from a store, and tables with data read through a store connection: lynox could not confirm that this copy came from a request you made. The chats are still listed, marked content_withheld. To get the rest, click \u201cExport my data\u201d in your customer account again. If it is still missing, write to support@lynox.ai.';
 
 /**
  * A thread's read-only state as the owner sees it. `contained` is what enforcement holds: also
@@ -17778,24 +17778,23 @@ export class LynoxHTTPApi {
         // not be read: the latter used to export as `[]`, an empty collection to
         // anyone reading the dump.
         const incomplete: string[] = [];
+        let unreadWithheld = 0;
         for (const col of collections) {
           try {
             if (ds.readStampOf(col.name) === 'corrupt') { datastoreExport[col.name] = []; incomplete.push(col.name); continue; }
             if (withhold && stamped(col.name)) { withheld.store_tables++; continue; }
             const walked = crmWalked.get(col.name)
               ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
-            // Read after the walk: a stamp that landed while it ran names the table too.
+            // Read after the walk: a stamp that landed while it ran names the table too. Without the
+            // owner's request, a table gone by now may have been stamped and dropped meanwhile.
             if (stamped(col.name)) fromStore.push(col.name);
+            else if (withhold && !ds.listCollections({ kind: 'owner' }).some((c) => c.name === col.name)) { withheld.store_tables++; continue; }
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
-            // The walk failed. A table whose stamp cannot now be read either may hold store data:
-            // withheld, like a stamped one. Any other goes out empty and marked, as before.
-            if (withhold) {
-              let unsure: boolean;
-              try { unsure = stamped(col.name); } catch { unsure = true; }
-              if (unsure) { withheld.store_tables++; continue; }
-            }
+            // Without the owner's request a table whose walk failed is left out and only counted:
+            // its stamp may have come and gone during the walk, so its name is not given out.
+            if (withhold) { unreadWithheld++; continue; }
             datastoreExport[col.name] = [];
             incomplete.push(col.name);
           }
@@ -17815,8 +17814,11 @@ export class LynoxHTTPApi {
           const what = [...named, ...(counted > 0 ? [`${String(counted)} with data read through a store connection or a stamp that could not be read`] : [])].join(', ');
           process.stderr.write(`⚠ /api/export: datastore collection(s) ${what} truncated or unreadable — dump may be incomplete\n`);
         }
+        if (unreadWithheld > 0) {
+          process.stderr.write(`⚠ /api/export: ${String(unreadWithheld)} datastore collection(s) could not be read and were left out — dump may be incomplete\n`);
+        }
         exportData['datastore'] = datastoreExport;
-        exportData['datastore_may_be_incomplete'] = incomplete.length > 0;
+        exportData['datastore_may_be_incomplete'] = incomplete.length > 0 || unreadWithheld > 0;
       } else {
         // Same reason as the CRM above: the DataStore is opened at boot, and a null one
         // failed to open. An empty block here is unread, not empty.
