@@ -2547,8 +2547,8 @@
 					     invisible on touch — where most of these prompts are answered. -->
 					<!-- Behind a click, in full when opened: the question stands below it, and the task can
 					     be long (U-803). -->
-					<details class="group mt-0.5 ml-5 text-text-subtle/80" data-step-task>
-						<summary class="cursor-pointer list-none underline decoration-dotted underline-offset-2 [&::-webkit-details-marker]:hidden">{tfIn(lang, 'chat.prompt_step_task', {})}</summary>
+					<details class="mt-0.5 ml-5 text-text-subtle/80" data-step-task>
+						<summary class="cursor-pointer list-none underline decoration-dotted underline-offset-2 [&::-webkit-details-marker]:hidden">{tIn(lang, 'chat.prompt_step_task')}</summary>
 						<p class="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere]" data-step-task-text>{origin.stepTask}</p>
 					</details>
 				{/if}

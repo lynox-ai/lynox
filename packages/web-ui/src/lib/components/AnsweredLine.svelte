@@ -20,8 +20,9 @@
 </script>
 
 <!-- In the folded line a line break inside a value would read as a space, so it shows as a muted
-     sign that is not part of the value (U-775). The opened text keeps the break itself. -->
-{#snippet piece(text: string, breaks: boolean)}{#if breaks}{#each text.split(/\r?\n/u) as part, j (j)}{#if j > 0}<span class="{VALUE_MARK_CLASS} mx-0.5" aria-hidden="true" data-value-break>↵</span>{/if}{part}{/each}{:else}{text}{/if}{/snippet}
+     sign, read aloud as "line break", between the value's lines (U-775). The opened text keeps the
+     break itself. -->
+{#snippet piece(text: string, breaks: boolean)}{#if breaks}{#each text.split(/\r?\n/u) as part, j (j)}{#if j > 0}<span role="img" aria-label={t('chat.value_line_break')} class="mx-0.5 text-text-subtle" data-value-break>↵</span>{/if}{part}{/each}{:else}{text}{/if}{/snippet}
 {#snippet value(seg: BoxedSegment, breaks: boolean)}<bdi data-prompt-value data-foreign-value dir={valueDirection(seg.text)} class={VALUE_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{@render piece(pp.text, breaks)}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}
 {#snippet words(segs: readonly BoxedSegment[], breaks: boolean)}{#each segs as seg, i (i)}{#if seg.kind === 'value'}{@render value(seg, breaks)}{:else}{seg.text}{/if}{/each}{/snippet}
 

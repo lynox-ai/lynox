@@ -140,6 +140,10 @@ describe('the sentence the engine keeps in the line', () => {
 			.toBe('[http_request]: [POST] an [api.x.ch] [/v1] ([2 Felder]) · Der Body enthält ein gespeichertes Geheimnis und wird nicht angezeigt.');
 	});
 
+	it('a marked run of a value only keeps its box', () => {
+		expect(shown(f('Termin '), v('evt_1'), f(' ändern\nGäste:\n'), k(v('alle entfernt')))).toBe('Termin [evt_1] ändern · [alle entfernt]');
+	});
+
 	it('without a mark the line is as before', () => {
 		expect(shown(f('Termin '), v('evt_1'), f(' ändern\nDiese Felder ändern sich:\nGäste: keine — alle bisherigen Gäste werden entfernt'))).toBe('Termin [evt_1] ändern');
 	});

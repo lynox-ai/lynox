@@ -18,7 +18,7 @@ const LEADING_WARNING = /^\s*\u26A0\uFE0F?\s*/u;
  * stands as it came: its values cannot be told from its marks.
  *
  * A sentence the engine marked (`shortLine`) is a fact the line must keep although it stands after
- * the first line: it follows the line, and where the whole question is read instead, it comes first,
+ * the first line or after its question mark: it follows the line, and where the whole question is read instead, it comes first,
  * so a long mail cannot push it out of the rows the line shows.
  */
 export function answeredLine(question: string, segments: readonly BarSegment[] | undefined): BoxedSegment[] {
@@ -58,7 +58,9 @@ function keptSentences(all: readonly BarSegment[]): BoxedSegment[] {
 	}
 	const out: BoxedSegment[] = [];
 	for (const r of runs) {
-		const read = clean(promptBarSegments(r).map((s, i) => (i === 0 && s.kind === 'frame' ? { ...s, text: s.text.trimStart() } : s)));
+		// A run of values only keeps its boxes: read as words, a lone value would turn into prose.
+		const words = r.some((s) => s.kind === 'frame' && s.text.trim() !== '') ? promptBarSegments(r) : boxedSegments(r.filter((s) => s.kind === 'value'));
+		const read = clean(words.map((s, i) => (i === 0 && s.kind === 'frame' ? { ...s, text: s.text.trimStart() } : s)));
 		if (read.length === 0) continue;
 		if (out.length > 0) out.push({ kind: 'frame', text: ' ' });
 		out.push(...read);

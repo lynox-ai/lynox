@@ -46,7 +46,7 @@ describe('the line of an answered question', () => {
 });
 
 describe('a line break inside a value of the folded line', () => {
-	it('shows as a muted sign that is not part of the value; the opened text keeps the break', async () => {
+	it('shows as a muted sign, read aloud as a break; the opened text keeps the break', async () => {
 		app = mount(AnsweredLine, { target: host, props: {
 			question: 'Befehl „rm -rf a\nrm -rf b“ ausführen?',
 			segments: [{ kind: 'frame', text: '⚠ Befehl „' }, { kind: 'value', text: 'rm -rf a\nrm -rf b' }, { kind: 'frame', text: '“ ausführen?' }],
@@ -57,7 +57,11 @@ describe('a line break inside a value of the folded line', () => {
 		const about = host.querySelector('[data-answered-about]');
 		const sign = about?.querySelector('[data-value-break]');
 		expect(sign?.textContent).toBe('\u21B5');
-		expect(sign?.getAttribute('aria-hidden')).toBe('true');
+		// Seen, and read aloud as a break, so the value's two lines never touch.
+		expect(sign?.className).not.toContain('sr-only');
+		expect(sign?.getAttribute('aria-hidden')).toBeNull();
+		expect(sign?.getAttribute('role')).toBe('img');
+		expect(sign?.getAttribute('aria-label')).toBe('Zeilenumbruch');
 		expect(about?.textContent).not.toContain('\n');
 		const whole = host.querySelector('[data-answered-whole]');
 		expect(whole?.querySelector('[data-value-break]')).toBeNull();
