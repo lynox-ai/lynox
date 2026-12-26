@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, STORE_CHECKOUT_SAYS, PLUGIN_DOOR_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, STORE_CHECKOUT_SAYS, PLUGIN_DOOR_SAYS, goesThroughPluginDoor, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -2995,6 +2995,14 @@ describe('a plugin\'s own door', () => {
   });
   // A return to the shop after a payment is a read: it needs the buyer's own secret or nonce, and
   // every read keeps its flow.
+  // The way out a run that cannot ask is told is for a write only: a read through the same door
+  // is never told it.
+  it('tells a write through a door the way out, and never a read', () => {
+    const url = `${SHOP}/?wc-ajax=acme_pay_confirm_order`;
+    expect(goesThroughPluginDoor(url, 'POST', undefined, FORM)).toBe(true);
+    expect(goesThroughPluginDoor(url, 'get', undefined, FORM)).toBe(false);
+    expect(goesThroughPluginDoor(`${SHOP}/wp-json/acme-pay/v1/express/order`, 'HEAD', undefined, JSON_CT)).toBe(false);
+  });
   it('keeps the flow of a return to the shop after a payment', () => {
     expect(outboundEffectOfWrite(`${SHOP}/?wc-ajax=acme_verify_intent&order=5&nonce=x`, 'GET', undefined, FORM)).toBeNull();
     expect(outboundEffectOfWrite(`${SHOP}/checkout/order-received/5/?key=wc_order_x&payment_intent=pi_1`, 'GET', undefined, FORM)).toBeNull();
