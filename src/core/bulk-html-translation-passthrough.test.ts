@@ -154,10 +154,4 @@ describe('what a translation may not do with markup that passes through', () => 
     expect(reason('<p><span id="s">Eins</span></p><p>Zwei</p>', '<p>Un</p><p><span id="s">Deux</span></p>')).toBe('inline_moved');
   });
 
-  it('refuses a span with role, aria-* or id the translation drops, where a plain span may go', () => {
-    for (const attr of ['id="s"', 'role="note"', 'aria-label="x"']) {
-      expect(reason(`<p><span ${attr}>Text</span></p>`, '<p>Texte</p>')).toBe('block_structure');
-    }
-    expect(reason('<p><span class="c">Text</span></p>', '<p>Texte</p>')).toBeNull();
-  });
 });

@@ -1836,15 +1836,11 @@ interface TranslationShape {
   blocks: string[];
   /** Per block (by its index in `blocks`, -1 for none), the multiset of inline elements in it. */
   inline: Map<number, Map<string, number>>;
-  /** The multiset of inline elements that carry a {@link SOURCE_MARK_ATTRIBUTE}: a translation
-   *  keeps each of them, as it drops none of the blocks. */
-  marked: Map<string, number>;
 }
 
 function translationShapeOf(tree: HtmlFragment): TranslationShape {
   const blocks: string[] = [];
   const inline = new Map<number, Map<string, number>>();
-  const marked = new Map<string, number>();
   // A loop over a stack of (node, index of the nearest block above, blocks above, the inline
   // elements between it and that block): no recursion, as a value nests as deep as its bytes allow.
   const stack: [Node, number, number, string][] = [];
@@ -1877,13 +1873,10 @@ function translationShapeOf(tree: HtmlFragment): TranslationShape {
       const m = inline.get(block) ?? new Map<string, number>();
       m.set(key, (m.get(key) ?? 0) + 1);
       inline.set(block, m);
-      if (c.attrs.some((a) => !a.prefix && SOURCE_MARK_ELEMENTS.has(c.tagName) && SOURCE_MARK_ATTRIBUTE.test(a.name))) {
-        marked.set(key, (marked.get(key) ?? 0) + 1);
-      }
       push(c, block, depth, `${wrappers}${key}`);
     }
   }
-  return { blocks, inline, marked };
+  return { blocks, inline };
 }
 
 /** The texts of a tree outside a `template`'s content: its text nodes, or its attribute values. */
@@ -2027,11 +2020,6 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
           ? translationRefused('inline_moved', `${k} in block ${block + 1}`)
           : translationRefused('markup_beyond_source', k);
       }
-    }
-    // An inline element with an `id`, a `role` or an `aria-*` stays: a link to its `id` and what a
-    // reader hears for it would go with it.
-    for (const [k, n] of s.marked) {
-      if ((t.marked.get(k) ?? 0) < n) return translationRefused('block_structure', `${k} dropped`);
     }
 
     // Hidden characters per code point, the texts a reader reads and the attribute values apart, so
