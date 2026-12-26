@@ -13,6 +13,11 @@ describe('the cause of a run that held an overwrite', () => {
       .toEqual({ kind: 'overwrite_held', tables: ['orders', 'products'], rows: 155, only: true });
   });
 
+  it('promises no question in the chat when a call was held for what the owner could not be shown', () => {
+    expect(overwriteHeldCause({ count: 0, held: [{ table: 'a', rows: 101 }, { table: 'b', rows: 120, unshowable: true }] }, { asks: true }))
+      .toEqual({ kind: 'overwrite_held', tables: ['a', 'b'], rows: 221 });
+  });
+
   it('names at most ten tables and counts the rest; a name of another form is counted, not named', () => {
     const held = Array.from({ length: 12 }, (_, i) => ({ table: `t${String(i).padStart(2, '0')}`, rows: 1 }));
     expect(overwriteHeldCause({ count: 0, held: [...held, { table: 'Bad Name', rows: 2 }] })).toEqual({

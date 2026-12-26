@@ -143,6 +143,23 @@ describe('a scheduled workflow that held an overwrite', () => {
     expect(causeOf(t.row())).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true, ...(how === 'ended' ? { only: true } : {}) });
   });
 
+  it('one that completed with another failed step (`on_failure: continue`) is not held alone', async () => {
+    const t = boot();
+    await t.run(held({ stepErrors: [{ stepId: 'b', error: 'x', costUsd: 0 }] }));
+    expect(causeOf(t.row())).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true });
+  });
+
+  it('a call held for what the owner could not be shown names no way through the chat, which holds it too', async () => {
+    const t = boot();
+    await t.run(held({ overwritesHeld: [{ table: 'products', rows: 120, unshowable: true }] }));
+    expect(causeOf(t.row())).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 120, only: true });
+  });
+
+  it('an event that ended so is told in its own sentence', async () => {
+    const { OWN_FAILURE_REASONS, EVENT_OVERWRITE_HELD } = await import('./worker-loop.js');
+    expect(OWN_FAILURE_REASONS.has(EVENT_OVERWRITE_HELD)).toBe(true);
+  });
+
   it('a workflow someone the owner let in wrote names no way through the chat', async () => {
     const t = boot({ byMandate: true });
     await t.run(held());
@@ -153,7 +170,8 @@ describe('a scheduled workflow that held an overwrite', () => {
     const page: OriginRefusal = { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } };
     const t = boot();
     await t.run(held({ originRefusals: [page], readsRefusedOnly: true }));
-    expect(causeOf(t.row())?.kind).toBe('read_refused');
+    // Not as all that kept it from its work: it also held an overwrite.
+    expect(causeOf(t.row())).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
   });
 
   it('CONTROL: a run that held nothing stays a success', async () => {

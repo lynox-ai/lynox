@@ -2696,6 +2696,16 @@ describe('WorkerLoop', () => {
       expect((record as { cause: unknown }).cause).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true });
     });
 
+    it('a run refused a page that also held an overwrite is booked with the page, not as refused alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect((vi.mocked(tm.recordTaskRun).mock.calls[0]![3] as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
+    });
+
     it('CONTROL: a run whose tally held nothing stays a success', async () => {
       const tm = makeTaskManager([makeTask()]);
       const session = makeSession('Bericht erstellt.');

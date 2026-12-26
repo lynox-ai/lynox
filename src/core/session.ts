@@ -2556,13 +2556,13 @@ export class Session {
   /** This conversation's grant set, built on first use: from the thread's recorded rows when
    *  there is a history, else in memory only. */
   /** The sends the last run refused because the owner did not name the target, in order. */
+  getOriginRefusals(): readonly import('./origin-notices.js').OriginRefusal[] {
+    return [...this._originRefusals];
+  }
+
   /** The current run's tally of overwritten table rows, with the calls it held (`OverwriteTally`). */
   getOverwriteTally(): import('../types/index.js').OverwriteTally | undefined {
     return this._sessionCounters.dataStoreOverwrites;
-  }
-
-  getOriginRefusals(): readonly import('./origin-notices.js').OriginRefusal[] {
-    return [...this._originRefusals];
   }
 
   /** The conversation's owner-known targets, built on first use from the engine's stores. */

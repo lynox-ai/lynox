@@ -291,7 +291,7 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
 }
 
 /** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
-export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
+export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
 /** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
 /**
@@ -4820,7 +4820,8 @@ export class WorkerLoop {
     // A run that held an overwrite of existing table rows because no one could be asked did not do
     // its work either: booked failed with the tables and rows as its cause, and not tried again,
     // which would be held the same way. A page it was refused is the cause it names first.
-    const overwriteHeld = readRefused === null ? overwriteHeldCause(session.getOverwriteTally?.()) : null;
+    const heldAny = overwriteHeldCause(session.getOverwriteTally?.());
+    const overwriteHeld = readRefused === null ? heldAny : null;
     const notItsWork = readRefused !== null || overwriteHeld !== null;
     const pushedRefusals = readRefused === null ? refusals : refusals.filter((r) => !isRefusedRead(r));
     const originPushed = readRefused === null ? originRefused : this.#originRefusedNotice(task, pushedRefusals);
@@ -4921,8 +4922,9 @@ export class WorkerLoop {
         undefined,
         // The refused page is all that kept the run from its work unless an unanswered question or a cap
         // ended it too; lynox asks in the chat only for the owner's run whose page waited for a yes.
-        readRefused !== null && !endedByOwner ? { cause: { ...readRefused, ...(questionWentUnanswered || budgetCut !== null ? {} : { only: true as const }), ...(isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals) ? { asks: true as const } : {}) }, noRetry: true }
-          : overwriteHeld !== null && !endedByOwner ? { cause: { ...overwriteHeld, ...(questionWentUnanswered || budgetCut !== null ? {} : { only: true as const }), ...(isOwnerPrincipal(runAs) ? { asks: true as const } : {}) }, noRetry: true } : undefined,
+        // A held overwrite kept it from its work too, so the page is not all.
+        readRefused !== null && !endedByOwner ? { cause: { ...readRefused, ...(questionWentUnanswered || budgetCut !== null || heldAny !== null ? {} : { only: true as const }), ...(isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals) ? { asks: true as const } : {}) }, noRetry: true }
+          : overwriteHeld !== null && !endedByOwner ? { cause: overwriteHeldCause(session.getOverwriteTally?.(), { only: !questionWentUnanswered && budgetCut === null, asks: isOwnerPrincipal(runAs) }) ?? overwriteHeld, noRetry: true } : undefined,
       );
       // A run that parked and was taken for lost meanwhile: its end was recorded and told where it
       // was taken for lost, so nothing of it is told from here either.
@@ -4941,7 +4943,7 @@ export class WorkerLoop {
     const memberNotes = currentMemberNotes();
     const memberSaid = currentMemberNotesIn(noticeLanguage(this.engine.config?.language));
     // An owner's stop of a parked run is one whose question went unanswered (`endedByOwner`).
-    const finishedWithNote = memberSaid.length > 0 && budgetCut === null && !questionWentUnanswered && readRefused === null;
+    const finishedWithNote = memberSaid.length > 0 && budgetCut === null && !questionWentUnanswered && !notItsWork;
     // A run whose question was kept for the next process is not over: no push, not ✗ (nothing
     // went wrong, a deploy is internal) and not ⏸ (a second notice of a question already asked).
     // The catch in `#runFramed` holds back its push on the same mark (`ActiveTask.questionKept`).
@@ -5440,7 +5442,11 @@ export class WorkerLoop {
     const readRefused = readRefusedCause(result.originRefusals);
     // A run that held an overwrite of existing table rows, as no one could be asked, did not do its
     // work either, whatever its status; a page it was refused is the cause it names first.
-    const overwriteHeld = readRefused === null ? overwriteHeldCause({ count: 0, held: result.overwritesHeld }) : null;
+    const heldAny = overwriteHeldCause({ count: 0, held: result.overwritesHeld });
+    const overwriteHeld = readRefused === null ? heldAny : null;
+    // The held overwrite alone kept the run from its work only when no step failed: under
+    // `on_failure: continue` a run completes with the failed step.
+    const heldOnly = result.status === 'completed' && (result.stepErrors ?? []).length === 0;
     const success = result.status === 'completed' && readRefused === null && overwriteHeld === null;
     endEvent(this.#runSlotOf(task.id), success
       ? { state: 'done', runId: result.runId }
@@ -5473,8 +5479,8 @@ export class WorkerLoop {
     // retry fails at the same step.
     // Nor is one that held an overwrite: the retry would be held the same way.
     this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${readRefused !== null || overwriteHeld !== null ? 'failed' : result.status ?? 'unknown'}${grantReport}`, 'failed', undefined,
-      { runId: result.runId, ...(readRefused !== null ? { cause: { ...readRefused, ...(result.readsRefusedOnly === true ? { only: true as const } : {}), ...(!readsAskedNoOne(result.originRefusals) && this.#chatStartAsksOwner(runHistory, planned.id) ? { asks: true as const } : {}) }, noRetry: true as const }
-        : overwriteHeld !== null ? { cause: { ...overwriteHeld, ...(result.status === 'completed' ? { only: true as const } : {}), ...(this.#chatStartAsksOwner(runHistory, planned.id) ? { asks: true as const } : {}) }, noRetry: true as const }
+      { runId: result.runId, ...(readRefused !== null ? { cause: { ...readRefused, ...(result.readsRefusedOnly === true && heldAny === null ? { only: true as const } : {}), ...(!readsAskedNoOne(result.originRefusals) && this.#chatStartAsksOwner(runHistory, planned.id) ? { asks: true as const } : {}) }, noRetry: true as const }
+        : overwriteHeld !== null ? { cause: overwriteHeldCause({ count: 0, held: result.overwritesHeld }, { only: heldOnly, asks: this.#chatStartAsksOwner(runHistory, planned.id) }) ?? overwriteHeld, noRetry: true as const }
         : result.replayRefused === true ? { noRetry: true as const } : {}) });
     // A webhook run's failure is told by the drain, from its event, and opens no chat thread:
     // its error can carry a third party's text, which a thread would hand the owner's next

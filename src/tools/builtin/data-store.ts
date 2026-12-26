@@ -254,20 +254,21 @@ function overwriteGate(agent: IAgent, store: NonNullable<IAgent['toolContext']['
     return null;
   }
   const total = before + found.count;
+  const given = found.keys.map((k) => k.map((v) => String(v)));
+  // On the values as given: the shown form below drops what cannot be seen, and the owner would
+  // allow a key other than the one written. Such a call is held in the chat too.
+  const unshowable = [input.collection, ...found.named, ...found.emptied, ...given.flat()].some(hasInvisibleCharacters);
   const nothing = `Blocked: nothing was written to "${input.collection}". This call would overwrite ${found.count} existing row(s), and this run would then have overwritten ${total}, more than the ${OVERWRITE_HOLD_THRESHOLD} it may without the owner's yes.`;
   if (!isOwnerPrincipal(agent.principal)) {
-    noteHeldOverwrite(tally, input.collection, found.count, total);
+    noteHeldOverwrite(tally, input.collection, found.count, total, unshowable);
     return `${nothing} Only the owner can allow it, in the chat.`;
   }
   if (agent.autonomy === 'autonomous' || !agent.promptUser) {
-    noteHeldOverwrite(tally, input.collection, found.count, total);
+    noteHeldOverwrite(tally, input.collection, found.count, total, unshowable);
     return `${nothing} No one can be asked in this run. To do it, the owner runs it in the chat and answers the question there.`;
   }
-  const given = found.keys.map((k) => k.map((v) => String(v)));
-  // On the values as given: the shown form below drops what cannot be seen, and the owner would
-  // allow a key other than the one written.
-  if ([input.collection, ...found.named, ...found.emptied, ...given.flat()].some(hasInvisibleCharacters)) {
-    noteHeldOverwrite(tally, input.collection, found.count, total);
+  if (unshowable) {
+    noteHeldOverwrite(tally, input.collection, found.count, total, unshowable);
     return `${nothing} Its table, columns or keys hold characters that cannot be shown to the owner, so the owner cannot be asked.`;
   }
   const keys = given.map((k) => shownValue(k.map((v) => singleLine(v).trim()).join(' / ')));
@@ -283,8 +284,8 @@ function overwriteTally(agent: IAgent): OverwriteTally {
 
 /** One line per call held for the owner: how many rows, never which. Counts how often runs are held.
  *  The table and its rows go into the run's tally, for the cause its trigger card shows. */
-function noteHeldOverwrite(tally: OverwriteTally, table: string, count: number, total: number): void {
-  (tally.held ??= []).push({ table, rows: count });
+function noteHeldOverwrite(tally: OverwriteTally, table: string, count: number, total: number, unshowable: boolean): void {
+  (tally.held ??= []).push({ table, rows: count, ...(unshowable ? { unshowable: true as const } : {}) });
   process.stderr.write(`[lynox:data-store] held a run's overwrite of existing table rows: ${count} in the call, ${total} in the run\n`);
 }
 

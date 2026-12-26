@@ -21,7 +21,8 @@ export interface OverwriteHeldReason {
 }
 
 /** The cause of a run whose tally holds calls it held, or null when it held none. `only` and `asks`
- *  are stored only when true. */
+ *  are stored only when true; `asks` not when a call was held for what the owner could not be shown,
+ *  which the chat holds the same way. */
 export function overwriteHeldCause(tally: OverwriteTally | undefined, at: { readonly only?: boolean; readonly asks?: boolean } = {}): OverwriteHeldReason | null {
   const held = tally?.held ?? [];
   if (held.length === 0) return null;
@@ -29,7 +30,7 @@ export function overwriteHeldCause(tally: OverwriteTally | undefined, at: { read
   const tables = all.filter((t) => COLLECTION_NAME_RE.test(t)).slice(0, TABLES_MAX);
   const more = all.length - tables.length;
   const rows = held.reduce((s, h) => s + h.rows, 0);
-  return { kind: 'overwrite_held', tables, ...(more > 0 ? { more } : {}), rows, ...(at.only === true ? { only: true as const } : {}), ...(at.asks === true ? { asks: true as const } : {}) };
+  return { kind: 'overwrite_held', tables, ...(more > 0 ? { more } : {}), rows, ...(at.only === true ? { only: true as const } : {}), ...(at.asks === true && held.every((h) => h.unshowable !== true) ? { asks: true as const } : {}) };
 }
 
 /** The stored cause read back, or null for anything {@link overwriteHeldCause} does not write. */
