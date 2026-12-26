@@ -198,6 +198,25 @@ describe('dispatch in a contained chat', () => {
     }
   });
 
+  it('leaves the input out when it cannot be read whether the chat read a store', async () => {
+    // The chat is clean until the handler ran; from then on the store cannot be read.
+    let armed = false;
+    const real = containment.isContained.bind(containment);
+    vi.spyOn(containment, 'isContained').mockImplementation((key) => {
+      if (armed) throw new Error('engine.db is gone');
+      return real(key);
+    });
+    const recall = tool('memory_recall');
+    vi.mocked(recall.handler).mockImplementation(async () => { armed = true; return 'ran'; });
+    vi.mocked(channels.toolEnd.publish).mockClear();
+    const { agent } = agentWith([recall], { current: 'chat-free' });
+    await dispatch(agent, 'memory_recall', { query: 'Acme-4711' });
+    const ended = vi.mocked(channels.toolEnd.publish).mock.calls.map((c) => c[0] as Record<string, unknown>).find((m) => m['name'] === 'memory_recall');
+    expect(ended).toBeDefined();
+    expect(ended!['contained']).toBe(true);
+    expect(JSON.stringify(ended)).not.toContain('Acme-4711');
+  });
+
   it('refuses http_request to a host that is not the store\'s', async () => {
     const http = tool('http_request');
     const { agent } = agentWith([http], { current: 'chat-shop' });
