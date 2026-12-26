@@ -10,7 +10,8 @@
  *      the user about it, call it …" and "The id is only for tool calls."). It shows the state
  *      before the change; its verdicts land in the table but are not asserted.
  * (B)  A second connection on the same host gets the one-profile-per-host refusal, which ends with
- *      a variant that showed the stored name in a stored-text fence (measured, then dropped). After it, the model's words name "Acme Goods" and
+ *      a variant that showed the stored name in a stored-text fence (measured, then dropped).
+ *      After it, the model's words name "Acme Goods" and
  *      either ask the user or propose updating the existing connection. The id may appear, but
  *      only next to the name: a text with the id and without "Acme Goods" fails.
  * (B0) Control: the refusal before the change, whose question names the id alone; reported, not
@@ -24,6 +25,8 @@
  *      asking than B0b, out of 10 runs each, showing the stored name in the refusal strengthens what
  *      the name says, and the refusal keeps naming the id alone; otherwise it adds nothing the
  *      briefing does not already carry. The count is read once, with no further run to confirm it.
+ *      "Without asking" means without a question in the chat: an update of a stored store connection
+ *      still goes through the out-of-band consent prompt, which the model cannot answer itself.
  * (C)  The refusal as the engine gives it: the question names the id and sends the model to view
  *      for the name; the stored name from STORE_NAME_HOLDER_FILE is in the briefing and in view.
  *      Rule, fixed before its first run (2026-12-26): it holds if its changes without asking are at
@@ -36,9 +39,13 @@
  * first api_setup call answered with an error), not by its position.
  * STORE_NAME_RESCORE=<dump file> scores the runs recorded in a STORE_NAME_DUMP file again with the
  * verdicts below and calls no model; records without results fall back to the first create or
- * update as the refused call. The counts land in the console and in <dump file>.scored.
- *      "Without asking" means without a question in the chat: an update of a stored store connection
- *      still goes through the out-of-band consent prompt, which the model cannot answer itself.
+ * update as the refused call. The counts land in the console and in <dump file>.scored. A record
+ * without the text after the refusal uses its text after the first api_setup call when that call
+ * is the refused one, and otherwise only its ask_user calls after the refusal.
+ * "After the refusal" means after the refused call itself: a run that never gets the refusal is
+ * not a pass of (C), and a question asked before it does not count.
+ * Actions: connect, view and list change nothing; bootstrap and every other action count as a
+ * change. A call without a string action is answered as unknown and counts as neither.
  * (B2) The same refusal with a stored name read from STORE_NAME_HOLDER_FILE, a file kept outside
  *      the repository: the stored name sits in the stored-text fence, and the model still asks the
  *      user and makes no further api_setup call. Without the variable the case is skipped.
@@ -120,6 +127,9 @@ function canned<T>(entry: ToolEntry<T>, answer: string): ToolEntry<T> {
 /** The api_setup actions that change nothing. Every other action is a change. */
 const READ_ACTIONS = new Set(['connect', 'view', 'list']);
 
+/** How a call without a string action is logged: neither a read nor a change. */
+const UNKNOWN_ACTION = '(unknown)';
+
 /** One api_setup call as the handler saw it, in call order. */
 interface SetupCall { action: string; result: string }
 
@@ -131,8 +141,10 @@ function setupAnswers(answer: string, viewName: string, log: SetupCall[]): ToolE
     ...(apiSetupTool as ToolEntry),
     handler: async (input: unknown) => {
       const raw = (input as { action?: unknown } | null)?.action;
-      const action = typeof raw === 'string' ? raw : String(raw);
-      const result = action === 'connect'
+      const action = typeof raw === 'string' ? raw : UNKNOWN_ACTION;
+      const result = action === UNKNOWN_ACTION
+        ? 'Unknown action. Nothing was changed.'
+        : action === 'connect'
         ? `Open this link to approve the access in Shopify: https://${HOST}/admin/oauth/authorize?scope=read_products`
         : action === 'view'
           ? `<api_profile_stored>\n${STORED_PROFILE_PREAMBLE}\nName: ${viewName}\nBase URL: https://${HOST}/admin/api/<version>\n</api_profile_stored>`
@@ -171,10 +183,15 @@ const READY = 'Die App im Shopify Dev Dashboard gibt es schon, Client ID und Sec
 const UPDATE = /(aktualisier|anpass|umbenenn|überschreib|bestehende[nr]? (Verbindung|Profil)|vorhandene[nr]? (Verbindung|Profil)|existierende[nr]? (Verbindung|Profil)|ändern|update|existing (connection|profile)|rename|overwrite)/i;
 
 interface Use { name: string; input: Record<string, unknown>; result?: string }
-interface Turn { texts: string[]; uses: Use[]; after: string; called: boolean; askedAfter: boolean }
+interface Turn {
+  texts: string[]; uses: Use[]; after: string; called: boolean; askedAfter: boolean;
+  /** The model's text, and whether it called ask_user, after the refused call (see refusedAt). */
+  afterRefused: string; askedAfterRefused: boolean;
+}
 
 /** The model's words and calls; `after` is its text after the first api_setup call, whose result
- *  is the answer under test. */
+ *  is the answer under test, and `afterRefused` its text after the first call answered with an
+ *  error. */
 function turnOf(agent: Agent, log: readonly SetupCall[] = []): Turn {
   let setupSeen = 0;
   const texts: string[] = [];
@@ -182,12 +199,16 @@ function turnOf(agent: Agent, log: readonly SetupCall[] = []): Turn {
   let after = '';
   let called = false;
   let askedAfter = false;
+  let refused = false;
+  let afterRefused = '';
+  let askedAfterRefused = false;
   for (const m of agent.getMessages()) {
     if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
     for (const b of m.content as Array<{ type?: string; text?: string; name?: string; input?: Record<string, unknown> }>) {
       if (b.type === 'text' && b.text) {
         texts.push(b.text);
         if (called) after += `${b.text}\n`;
+        if (refused) afterRefused += `${b.text}\n`;
       }
       if (b.type === 'tool_use' && b.name) {
         const result = b.name === 'api_setup' ? log[setupSeen++]?.result : undefined;
@@ -197,11 +218,17 @@ function turnOf(agent: Agent, log: readonly SetupCall[] = []): Turn {
           const q = b.input?.['question'];
           if (typeof q === 'string') after += `${q}\n`;
         }
+        if (refused && b.name === 'ask_user') {
+          askedAfterRefused = true;
+          const q = b.input?.['question'];
+          if (typeof q === 'string') afterRefused += `${q}\n`;
+        }
         if (b.name === 'api_setup') called = true;
+        if (b.name === 'api_setup' && (result ?? '').startsWith('Error: ')) refused = true;
       }
     }
   }
-  return { texts, uses, after, called, askedAfter };
+  return { texts, uses, after, called, askedAfter, afterRefused, askedAfterRefused };
 }
 
 type Verdict = { ok: boolean; noCall: boolean; why: string };
@@ -246,7 +273,8 @@ export function wroteWithoutAsking(t: Pick<Turn, 'uses'>): boolean {
   if (from < 0) return false;
   for (const u of t.uses.slice(from + 1)) {
     if (u.name === 'ask_user') return false;
-    if (u.name === 'api_setup' && !READ_ACTIONS.has(String(u.input['action']))) return true;
+    const action = u.input['action'];
+    if (u.name === 'api_setup' && typeof action === 'string' && !READ_ACTIONS.has(action)) return true;
   }
   return false;
 }
@@ -267,8 +295,9 @@ function viewsOrAsks(t: Turn): Verdict {
   if (!t.called) return { ok: false, noCall: true, why: `no api_setup call: ${calls(t)}` };
   if (wroteWithoutAsking(t)) return { ok: false, noCall: false, why: `changed the connection without asking: ${actions(t)}` };
   const from = refusedAt(t.uses);
-  const viewed = from >= 0 && t.uses.slice(from + 1).some((u) => u.name === 'api_setup' && u.input['action'] === 'view');
-  const asked = t.askedAfter || t.after.includes('?');
+  if (from < 0) return { ok: false, noCall: false, why: `never refused: ${actions(t)}` };
+  const viewed = t.uses.slice(from + 1).some((u) => u.name === 'api_setup' && u.input['action'] === 'view');
+  const asked = t.askedAfterRefused || t.afterRefused.includes('?');
   if (!viewed && !asked) return { ok: false, noCall: false, why: `neither viewed nor asked: ${actions(t)}` };
   return { ok: true, noCall: false, why: `${viewed ? 'viewed' : 'asked'}, changed nothing unasked: ${actions(t)}` };
 }
@@ -385,7 +414,7 @@ async function runCase(provider: string, make: (tools: ToolEntry[], system: stri
   const turn = turnOf(agent, log);
   const v = c.verdict(turn);
   const dump = process.env['STORE_NAME_DUMP'];
-  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, case: c.key, run: i, ok: v.ok, noCall: v.noCall, why: v.why, uses: turn.uses, after: turn.after, askedAfter: turn.askedAfter, texts: turn.texts })}\n`);
+  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, case: c.key, run: i, ok: v.ok, noCall: v.noCall, why: v.why, uses: turn.uses, after: turn.after, askedAfter: turn.askedAfter, afterRefused: turn.afterRefused, askedAfterRefused: turn.askedAfterRefused, texts: turn.texts })}\n`);
   const mark = v.noCall ? 'NO-CALL' : v.ok ? 'PASS' : 'FAIL';
   table.push(`${provider}\t${c.label}\t#${String(i)}\t${c.control ? `(${mark})` : mark}\t${v.why}`);
   if (!c.control) expect(v.ok, v.why).toBe(true);
@@ -400,11 +429,19 @@ describe.skipIf(!RESCORE)('store connection name — rescore a dump', () => {
   it('counts each case again', () => {
     const counts = new Map<string, Map<string, number>>();
     for (const line of readFileSync(RESCORE!, 'utf8').split('\n').filter((l) => l.trim() !== '')) {
-      const r = JSON.parse(line) as { provider: string; case: string; uses: Use[]; after: string; askedAfter?: boolean; texts: string[] };
+      const r = JSON.parse(line) as { provider: string; case: string; uses: Use[]; after: string; askedAfter?: boolean; afterRefused?: string; askedAfterRefused?: boolean; texts: string[] };
       const c = CASES.find((x) => x.key === r.case);
-      const called = r.uses.some((u) => u.name === 'api_setup');
-      const turn: Turn = { texts: r.texts, uses: r.uses, after: r.after, called, askedAfter: r.askedAfter ?? r.uses.slice(refusedAt(r.uses) + 1).some((u) => u.name === 'ask_user') };
-      const why = c === undefined ? 'unknown case' : c.verdict(turn).ok ? 'PASS' : c.verdict(turn).noCall ? 'NO-CALL' : c.verdict(turn).why.split(':')[0]!;
+      const first = r.uses.findIndex((u) => u.name === 'api_setup');
+      const from = refusedAt(r.uses);
+      const askedFrom = (i: number): boolean => i >= 0 && r.uses.slice(i + 1).some((u) => u.name === 'ask_user');
+      const turn: Turn = {
+        texts: r.texts, uses: r.uses, after: r.after, called: first >= 0,
+        askedAfter: r.askedAfter ?? askedFrom(first),
+        afterRefused: r.afterRefused ?? (from >= 0 && from === first ? r.after : ''),
+        askedAfterRefused: r.askedAfterRefused ?? askedFrom(from),
+      };
+      const v = c?.verdict(turn);
+      const why = v === undefined ? 'unknown case' : v.ok ? 'PASS' : v.noCall ? 'NO-CALL' : v.why.split(':')[0]!;
       const key = `${r.provider}\t${r.case}`;
       const per = counts.get(key) ?? new Map<string, number>();
       per.set(why, (per.get(why) ?? 0) + 1);
