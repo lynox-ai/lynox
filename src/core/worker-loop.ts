@@ -5343,6 +5343,21 @@ export class WorkerLoop {
       return;
     }
 
+    // The run no longer held its lease, or could not tell, and stopped (`#endForLostLease`), and its
+    // calls were refused from then on: whatever its steps returned, it did not do its work. It ends
+    // as a failure in the run's catch, the one end path that tells nothing of a run another process
+    // took (`displaced`); every end, there or above, is booked only under the lease (`leaseFenced`).
+    // The ends above keep their own cause, the owner's stop among them, and tell nothing of a run
+    // another process took either. Before the refusals at the admission below: those tell their
+    // not-run end without reading whether the run was taken (`#recordNotRun`). The refused sends go into
+    // the record as for any thrown failure, never into the push; a run refused a page or a replay is
+    // not tried again, as below.
+    if (leaseStop?.aborted === true) {
+      const failure = new Error(WORKFLOW_LEASE_LOST_RESULT);
+      this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
+      LEASE_ENDED_OF_ERROR.set(failure, { runId: result.runId, noRetry: readRefusedCause(result.originRefusals) !== null || result.replayRefused === true });
+      throw failure;
+    }
     // Nothing of the AI budget was free for the run (`hold_exhausted`, the runner's admission): no
     // step ran. Recorded and told as a run that did not start, as an agent run's refusal is
     // (`#runBlocked`), not as a failure whose owner should check for a missing change. A webhook
@@ -5407,19 +5422,6 @@ export class WorkerLoop {
     // A run that went on without a page it was refused did not do its work, whatever its status: under
     // `on_failure: continue` it completes with the failed step.
     const readRefused = readRefusedCause(result.originRefusals);
-    // The run no longer held its lease, or could not tell, and stopped (`#endForLostLease`), and its
-    // calls were refused from then on: whatever its steps returned, it did not do its work. It ends
-    // as a failure in the run's catch, the one end path that tells nothing of a run another process
-    // took (`displaced`); every end, there or above, is booked only under the lease (`leaseFenced`).
-    // The ends above keep their own cause, the owner's stop among them. The refused sends go into
-    // the record as for any thrown failure, never into the push; a run refused a page or a replay is
-    // not tried again, as below.
-    if (leaseStop?.aborted === true) {
-      const failure = new Error(WORKFLOW_LEASE_LOST_RESULT);
-      this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
-      LEASE_ENDED_OF_ERROR.set(failure, { runId: result.runId, noRetry: readRefused !== null || result.replayRefused === true });
-      throw failure;
-    }
     const success = result.status === 'completed' && readRefused === null;
     endEvent(this.#runSlotOf(task.id), success
       ? { state: 'done', runId: result.runId }

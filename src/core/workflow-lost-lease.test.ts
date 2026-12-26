@@ -11,6 +11,7 @@ import { PromptStore } from './prompt-store.js';
 import { MandateEnds } from './mandate-ends.js';
 import { AuditLog } from './audit-log.js';
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
+import { OWN_RUN_ERRORS } from '../tools/builtin/diagnose-workflow.js';
 import type { Engine } from './engine.js';
 import type { NotificationMessage, NotificationRouter } from './notification-router.js';
 import type { SubAgentPromptHandles } from '../orchestrator/runtime-adapter.js';
@@ -380,5 +381,33 @@ describe('a workflow run whose lease goes while it runs', () => {
     await until(() => !active(a).has('p'), 'the run ended');
     await settle();
     expect(row(a)).toMatchObject({ last_run_status: 'failed', retry_count: 1 });
+  });
+
+  it('taken for lost while the runner was still at its admission, which then refused the run: the refusal is told by nobody here either', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    wf.stepped = a.engine;
+    wf.extra = { ok: false, status: undefined, error: undefined, refusal: { code: 'hold_exhausted' } };
+    plan(a);
+    await firstStepDone(a);
+    lapse(a);
+    await b.loop.tick();
+    await settle();
+    const taken = row(b);
+    expect(taken.last_run_status, 'the other process took it for lost').toBe('interrupted');
+    const pushedByA = a.notify.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    next();
+    await until(() => !active(a).has('p'), 'the run ended');
+    await settle();
+    expect(wf.ended?.['refusal'], 'the runner refused it').toEqual({ code: 'hold_exhausted' });
+    expect(row(b), 'the other process\'s record stands').toEqual(taken);
+    expect(a.notify.mock.calls.length, 'and the stalled run told nothing').toBe(pushedByA);
+  });
+
+  it('the run\'s own record of that end is read as lynox\'s own sentence, not as a step\'s quoted error', () => {
+    expect(OWN_RUN_ERRORS.has(WORKFLOW_LEASE_LOST_RESULT)).toBe(true);
   });
 });
