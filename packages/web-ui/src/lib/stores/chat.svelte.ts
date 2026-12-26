@@ -3227,7 +3227,7 @@ function syncSpawnContext(msg: ChatMessage): void {
 		spawnRunning: children.filter((c) => c.status === 'running').map((c) => c.name),
 		spawnDone: children
 			.filter((c) => c.status !== 'running')
-			.map((c) => ({ name: c.name, ok: c.status === 'done', elapsedS: c.elapsedS ?? 0 })),
+			.map((c) => ({ name: c.name, ok: c.status === 'done', refused: c.status === 'refused', elapsedS: c.elapsedS ?? 0 })),
 		spawnLastTool: lastTool,
 		spawnElapsedS: Math.max(0, ...Object.values(msg.spawns ?? {}).map((sp) => sp.elapsedS)),
 	});

@@ -2385,10 +2385,20 @@
 				{#if running.length > 0}
 					<span class="inline-block h-1.5 w-1.5 rounded-full bg-warning animate-pulse" aria-hidden="true"></span>
 					<span>{running.length} {t('spawn.active')}</span>
+				{:else if totals.refused.length > 0}
+					<!-- A refused child ended its turn but did none of its work, so it is not
+					     counted as done: "0 of 9 done, 9 refused", never "done 9/9". -->
+					<span data-testid="spawn-refused-sum">{tf('spawn.done_with_refused', {
+						done: String(children.length - totals.refused.length),
+						total: String(children.length),
+						refused: String(totals.refused.length),
+					})}</span>
 				{:else}
 					<span>{t('spawn.done')}</span>
 				{/if}
-				<span class="text-text-subtle/50">{children.length - running.length}/{children.length}</span>
+				{#if running.length > 0 || totals.refused.length === 0}
+					<span class="text-text-subtle/50">{children.length - running.length}/{children.length}</span>
+				{/if}
 				<!-- Spend when it is known, otherwise the engine's CEILING while the
 				     batch is still running — `≤`, never `~`, because that figure is
 				     maxIterations × a full output fill and the real bill is usually a
@@ -2422,6 +2432,8 @@
 					<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
 						{#if isRunning}
 							<span class="inline-block h-1.5 w-1.5 rounded-full bg-warning animate-pulse shrink-0" aria-hidden="true"></span>
+						{:else if child.status === 'refused'}
+							<span class="shrink-0 text-warning" aria-hidden="true">✗</span>
 						{:else}
 							<span
 								class="shrink-0 {child.status === 'error' ? 'text-danger' : 'text-success'}"
@@ -2429,6 +2441,9 @@
 							>{child.status === 'error' ? '✗' : '✓'}</span>
 						{/if}
 						<span class="text-text truncate min-w-0">{child.name}</span>
+						{#if child.status === 'refused'}
+							<span class="text-warning shrink-0" data-testid="spawn-child-refused">{t('spawn.status_refused')}</span>
+						{/if}
 						<!-- The model usually names its child after the role it picked, so
 						     showing both gives "researcher · researcher". Only add the role
 						     when it says something the name does not. -->

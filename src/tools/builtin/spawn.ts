@@ -2601,6 +2601,12 @@ export const spawnAgentTool: ToolEntry<SpawnAgentInput> = {
     // `spawn_child_done` so a delegation's cost is visible where it was
     // incurred, instead of only inside the turn's single aggregate total.
     const costBySub: Record<string, number> = {};
+    // Per child: how many tool results it got, and how many of them were refused because
+    // the chat read data through a store connection. A child whose every call was refused
+    // still ends its turn normally (`ok: true`), so without these counts the UI shows it as
+    // finished, with a check mark, although it did none of the work it was sent for.
+    const resultsBySub: Record<string, number> = {};
+    const containedBySub: Record<string, number> = {};
     const spawnStart = Date.now();
 
     const parentStream = agent.onStream;
@@ -2618,6 +2624,8 @@ export const spawnAgentTool: ToolEntry<SpawnAgentInput> = {
           return parentStream({ ...event, subAgent: sub.name, subAgentId: sub.id });
         }
         if (event.type === 'tool_result') {
+          resultsBySub[sub.id] = (resultsBySub[sub.id] ?? 0) + 1;
+          if (event.contained !== undefined) containedBySub[sub.id] = (containedBySub[sub.id] ?? 0) + 1;
           return parentStream({ ...event, subAgent: sub.name, subAgentId: sub.id });
         }
         if (event.type === 'error') {
@@ -2717,6 +2725,7 @@ export const spawnAgentTool: ToolEntry<SpawnAgentInput> = {
             (value) => {
               running.delete(sub.id);
               if (parentStream) {
+                const results = resultsBySub[sub.id] ?? 0;
                 void parentStream({
                   type: 'spawn_child_done',
                   spawnId,
@@ -2726,6 +2735,9 @@ export const spawnAgentTool: ToolEntry<SpawnAgentInput> = {
                   elapsedS: Math.floor((Date.now() - childStart) / 1000),
                   costUsd: costBySub[sub.id] ?? 0,
                   agent: agent.name,
+                  // Every call it made was refused (and it made at least one). A child
+                  // with one call that ran, or with no calls at all, is not refused.
+                  ...(results > 0 && (containedBySub[sub.id] ?? 0) === results ? { refused: true as const } : {}),
                 });
               }
               return value;

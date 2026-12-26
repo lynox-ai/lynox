@@ -344,7 +344,7 @@ const STREAM_FIELDS: { readonly [K in EmittedStreamEvent['type']]: Readonly<Reco
     'subAgents.model': 'state', 'subAgents.tier': 'state', 'subAgents.downgraded': 'state', estimatedCostUSD: 'cost',
   },
   spawn_progress: { spawnId: 'state', elapsedS: 'state', running: 'state', lastToolBySub: 'state' },
-  spawn_child_done: { spawnId: 'state', subAgent: 'task', subAgentId: 'state', ok: 'state', elapsedS: 'state', costUsd: 'cost' },
+  spawn_child_done: { spawnId: 'state', subAgent: 'task', subAgentId: 'state', ok: 'state', elapsedS: 'state', costUsd: 'cost', refused: 'state' },
   // The turn's token counts as the provider bills them.
   turn_end: {
     stop_reason: 'state', model: 'state', contextWindow: 'state', usage: 'cost', 'usage.input_tokens': 'cost', 'usage.output_tokens': 'cost',
@@ -398,7 +398,7 @@ const STREAM_SAMPLE: { readonly [K in EmittedStreamEvent['type']]: Extract<Emitt
   },
   spawn: { type: 'spawn', spawnId: 's1', subAgents: [{ id: 's1:0', name: 'Recherche', role: 'researcher', model: 'test-model', tier: 'balanced', downgraded: true }], estimatedCostUSD: 0.01, agent: 'lynox' },
   spawn_progress: { type: 'spawn_progress', spawnId: 's1', elapsedS: 1, running: ['s1:0'], lastToolBySub: { 's1:0': 'web_research' }, agent: 'lynox' },
-  spawn_child_done: { type: 'spawn_child_done', spawnId: 's1', subAgent: 'Recherche', subAgentId: 's1:0', ok: true, elapsedS: 2, costUsd: 0.01, agent: 'lynox' },
+  spawn_child_done: { type: 'spawn_child_done', spawnId: 's1', subAgent: 'Recherche', subAgentId: 's1:0', ok: true, elapsedS: 2, costUsd: 0.01, agent: 'lynox', refused: true },
   turn_end: { type: 'turn_end', stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 2, cache_read_input_tokens: 3 } as unknown as BetaUsage, model: 'test-model', contextWindow: 1000, agent: 'lynox' },
   error: { type: 'error', message: 'Zeitüberschreitung', fatal: false, agent: 'lynox', subAgent: 'Recherche', subAgentId: 's1:0' },
   warning: { type: 'warning', code: 'run_blocked', detail: 'Guthaben aufgebraucht', agent: 'lynox', reason: 'credit' },
