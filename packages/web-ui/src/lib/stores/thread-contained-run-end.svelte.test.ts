@@ -248,6 +248,44 @@ describe('whether a message may show a document in a frame: only the answer that
 		expect(streamed!.frames).not.toBe('ok');
 	});
 
+	it.each([
+		['text', { text: ' and the page', agent: 'lynox' }],
+		['tool_call', { name: 'artifact_save', input: { title: 'Page', content: '<h1>page</h1>' }, agent: 'lynox' }],
+	] as const)('drops it when the live run writes on into the copy a read of its thread delivered: %s', async (type, event) => {
+		run = sseStream();
+		const sent = store.sendMessage('read the orders');
+		await settle();
+		run.send('text', { text: 'so far', agent: 'lynox' });
+		await settle();
+		// The same chat is opened again while its run streams: a read delivers its copy, marked, and
+		// the re-attach to the run is refused, so the run's own stream goes on writing.
+		const answered = vi.mocked(fetch).getMockImplementation()!;
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/threads/t1/messages')) {
+				return json({
+					messages: [{ role: 'user', content: 'read the orders' }, { role: 'assistant', content: 'so far' }],
+					activeRun: { runId: 'r1', status: 'running', lastPersistedSeq: 2 },
+					frames: 'ok',
+				});
+			}
+			if (url.includes('/runs/r1/stream')) return json({ error: 'gone' }, 404);
+			return answered(input, init);
+		}));
+		await store.resumeThread('t1');
+		await settle();
+		const marked = (answers() as Array<{ content: string; frames?: unknown }>).filter((a) => a.frames === 'ok');
+		expect(marked.length, 'positive control: the read marked its copy').toBeGreaterThan(0);
+		run.send(type, event);
+		await settle();
+		const grown = (answers() as Array<{ content: string; frames?: unknown; toolCalls?: unknown[] }>).find((a) => a.content.startsWith('so far'));
+		expect(grown, 'positive control: the read\'s copy').toBeDefined();
+		expect(type === 'text' ? grown!.content.includes('and the page') : (grown!.toolCalls ?? []).length > 0, 'positive control: the run wrote into it').toBe(true);
+		expect(grown!.frames).not.toBe('ok');
+		run.close();
+		await sent;
+	});
+
 	it('CONTROL: a read with `frames` marks the messages it delivered', async () => {
 		const answered = vi.mocked(fetch).getMockImplementation()!;
 		vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {

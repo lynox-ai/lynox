@@ -3296,6 +3296,9 @@ export async function drainLateFollowUps(
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
  *  transcript after the stream; `reattachRun` reconciles to the persisted
  *  transcript after the stream's `done`. */
+/** The events that add to what a message shows. */
+const FRAME_CONTENT_EVENTS: ReadonlySet<string> = new Set(['text', 'thinking', 'thinking_done', 'tool_call', 'tool_progress', 'tool_result', 'turn_end', 'error', 'warning', 'prompt', 'prompt_tabs', 'secret_prompt', 'pipeline_start', 'pipeline_progress']);
+
 function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean; threadId?: string }): void {
 	// Any event arriving counts as proof the connection is alive. Drives the
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap
@@ -3303,6 +3306,10 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 	lastEventAt = Date.now();
 	const msg = messages[idx];
 	if (!msg) return;
+	// An answer of the engine that said this message's documents may show in a frame covered the
+	// text it delivered, not what a run adds to it later (a read loop that writes on into the
+	// copy a read of the thread delivered): only the run's own `done` says it again.
+	if (msg.frames !== undefined && FRAME_CONTENT_EVENTS.has(type)) msg.frames = undefined;
 
 	// Diagnostics TTFB: stamp the first streamed content event of the run.
 	// One-shot (clears runStartAt) so later deltas don't overwrite it.
