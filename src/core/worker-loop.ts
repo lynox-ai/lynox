@@ -5050,6 +5050,7 @@ export class WorkerLoop {
     // Attached before this method's first await, so in the same tick as the dispatch's
     // `readsSignal = true`: `stopTask` cannot have aborted the signal yet. A stop before the
     // first step has no agent to abort anyway; the runner reads the signal itself.
+    // run-group-starter: once-only on this run's own stop signals; it aborts this run's step agents and reports no spend.
     stop.addEventListener('abort', onStop, { once: true });
     const runHistory = this.engine.getRunHistory();
     if (!runHistory) return;
