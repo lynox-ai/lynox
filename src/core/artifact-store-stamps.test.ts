@@ -140,6 +140,13 @@ describe('a contained chat', () => {
     // Nothing was written: the report keeps its content and its version count.
     expect(store.getStamped(a.id)).toMatchObject({ content: '# Sales, second take', version: 2 });
     expect(store.history(a.id, OWNER).map((h) => h.version)).toEqual([1]);
+    // The refusal says nothing was written, for a restore as for a save.
+    expect(() => store.restore(a.id, 1, OWNER)).toThrow('Nothing was written.');
+    // A reader gets such a report as text, so nothing renders it as a page.
+    expect(store.get(a.id, OWNER)?.type).toBe('text');
+    expect(store.getStamped(a.id)?.type).toBe('text');
+    expect(store.listStamped().find((m) => m.id === a.id)?.type).toBe('text');
+    expect(store.list(OWNER).find((m) => m.id === a.id)?.type).toBe('text');
   });
 
   it('writes no report of the first directory', () => {
