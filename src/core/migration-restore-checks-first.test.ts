@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { SecretVault } from './secret-vault.js';
-import { MigrationExporter } from './migration-export.js';
+import { MigrationExporter, type ExportOptions } from './migration-export.js';
 import { MigrationImporter, type ImportProgressCallback } from './migration-import.js';
 import {
   generateEphemeralKeypair,
@@ -101,13 +101,13 @@ describe('migration restore — what can refuse is refused before the swap', { t
   const nothingLanded = { memory: false, ledger: false, artifact: false, workspace: false, secret: false };
 
   /** A full bundle from `src`, received by an importer on `dst`; `damage` may alter a chunk before the restore. */
-  function receive(src: string, dst: string, damage?: (chunkOf: (name: string) => Buffer) => void): MigrationImporter {
+  function receive(src: string, dst: string, damage?: (chunkOf: (name: string) => Buffer) => void, options?: ExportOptions): MigrationImporter {
     const importer = new MigrationImporter({ lynoxDir: dst, vaultKey: VAULT_KEY });
     const handshake = importer.startHandshake('c'.repeat(64));
     const keypair = generateEphemeralKeypair();
     const key = deriveTransferKey(keypair.privateKey, deserializePublicKey(handshake.serverPubKey), Buffer.from(handshake.challengeNonce, 'hex'));
     importer.completeHandshake(serializePublicKey(keypair.publicKey));
-    const { manifest, chunks } = new MigrationExporter({ lynoxDir: src, vaultKey: VAULT_KEY }).export(key);
+    const { manifest, chunks } = new MigrationExporter({ lynoxDir: src, vaultKey: VAULT_KEY }).export(key, undefined, options);
     importer.setManifest(manifest);
     for (const chunk of chunks) importer.receiveChunk(chunk);
     if (damage) {
@@ -193,9 +193,14 @@ describe('migration restore — what can refuse is refused before the swap', { t
   it('apis/ a link on the destination is not written: the bundle carries no API profile files', () => {
     delete process.env['LYNOX_BILLING_TIER'];
     const { src, dst, outside } = pair((d, o) => { symlinkSync(o, join(d, 'apis')); });
+    // The source has a profile file, so only leaving the folder out keeps the link empty.
+    mkdirSync(join(src, 'apis'));
+    writeFileSync(join(src, 'apis', 'left.json'), JSON.stringify({ id: 'left', name: 'left' }));
+    const recorded: number[] = [];
 
-    receive(src, dst).restore();
+    receive(src, dst, undefined, { apisNotCarriedAck: 1, recordApisNotCarried: (n) => { recorded.push(n); } }).restore();
 
+    expect(recorded, 'the export saw the source file and left it out').toEqual([1]);
     expect(marks(dst)['engine.db']).toBe('new');
     expect(readdirSync(outside), 'nothing written through the link').toEqual([]);
   });

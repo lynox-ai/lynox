@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { t, tf } from '../i18n.svelte.js';
+import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
 import { reset, loadPreview, setApisAck, setTarget, startMigration, backToInputs } from '../stores/migration.svelte.js';
 import { migrationErrorPlain, migrationErrorView } from '../migration-error-text.js';
 
@@ -140,6 +140,18 @@ describe('the wizard and the API profile files that are not transferred', () => 
 		expect(de).not.toMatch(/ and 5 more/);
 		// Without `more`, nothing follows the names.
 		expect(migrationErrorPlain(migrationErrorView('apis_changed', { count: 2, names: '"a.json", "b.json"' }))).toContain('"a.json", "b.json". ');
+	});
+
+	it('names the files in the many-files stop, in both languages', () => {
+		const before = getLocale();
+		try {
+			setLocale('de');
+			expect(migrationErrorPlain(migrationErrorView('apis_changed', { count: 2, names: '"a.json"' }))).toContain('Jetzt werden diese 2 Dateien nicht übertragen: "a.json"');
+			setLocale('en');
+			expect(migrationErrorPlain(migrationErrorView('apis_changed', { count: 2, names: '"a.json"' }))).toContain('These 2 files are now not transferred: "a.json"');
+		} finally {
+			setLocale(before);
+		}
 	});
 
 	it('does not send a count left from a preview whose list has since emptied', async () => {
