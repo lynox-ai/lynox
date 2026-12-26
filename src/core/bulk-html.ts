@@ -1569,12 +1569,27 @@ const SOURCE_MARK_ATTRIBUTE = /^(?:role|id|aria-[a-z]+)$/;
 
 /** Attributes a translation may keep on any element of {@link TRANSLATION_ELEMENTS} only where its
  *  source holds the same one: `tabindex`, and the data attributes a theme reads for its widgets.
- *  The name alone passes none: each must stand in the source with the same element name, the same
- *  name and the same value ({@link sourceHeldAttributes}), and the element as a whole where the
- *  source has it ({@link translationShapeOf}). The editor's own marks (`data-mce-…`) stay refused
- *  but for {@link EDITOR_ATTRIBUTE}: the editor copies them back onto the element when it opens a
- *  text, so they carry what the lists here refuse. */
-const SOURCE_HELD_ATTRIBUTE = /^(?:tabindex|data-(?!mce-)[a-z0-9_]+(?:-[a-z0-9_]+)*)$/;
+ *  The name alone passes none: each must stand in the source on an element of the same name, in
+ *  the same block, with the same name and the same value ({@link sourceHeldAttributes}), on an
+ *  element the source holds with all its attributes ({@link translationShapeOf}). Between two such
+ *  elements of one block an attribute may change places, as the words they hold do; it reaches no
+ *  element the source does not show it on. A value with a script scheme or a tag is refused
+ *  whatever the source holds ({@link heldValueRefusal}). Refused by name, wherever they stand:
+ *  the marks of the rich-text editors (`data-mce-…`, `data-cke-…`, but for
+ *  {@link EDITOR_ATTRIBUTE}), which an editor turns back into the attribute they stand for when it
+ *  opens a text, and those script frameworks read as code or markup (`data-hx-…`, `data-wp-…`,
+ *  `data-bs-…`, `data-ng-…`, `data-bind`). */
+const SOURCE_HELD_ATTRIBUTE = /^(?:tabindex|data-(?!(?:mce|cke|hx|wp|bs|ng|bind)(?:-|$))[a-z0-9_]+(?:-[a-z0-9_]+)*)$/;
+
+/** Why a held attribute's value may not pass whatever the source holds, or null: a script scheme
+ *  (`javascript:`) or a tag, which a theme that copies the value into a link or its markup runs. */
+function heldValueRefusal(tagName: string, name: string, value: string): TranslatedMarkupResult | null {
+  const script = scriptSchemeIn(value);
+  if (script !== null) return translationRefused('attribute_not_allowed', `${tagName} ${name}: ${script}`);
+  const tag = TAG_START.exec(value);
+  if (tag !== null) return translationRefused('attribute_not_allowed', `${tagName} ${name}: ${value.slice(tag.index, tag.index + 16)}`);
+  return null;
+}
 
 /** The attributes of {@link SOURCE_HELD_ATTRIBUTE} a source holds, outside a `template`'s content,
  *  each as its element's name, its own name and its value. */
@@ -1844,6 +1859,10 @@ function translationSafetyRefusal(tree: HtmlFragment, held: ReadonlySet<string>)
       const sourceHeld = SOURCE_HELD_ATTRIBUTE.test(name) && held.has(JSON.stringify([c.tagName, name, a.value]));
       if (a.prefix || a.namespace || !(TRANSLATION_ATTRIBUTES.has(name) || EDITOR_ATTRIBUTE.test(name) || sourceMark || sourceHeld)) {
         return translationRefused('attribute_not_allowed', `${c.tagName} ${name}`);
+      }
+      if (sourceHeld) {
+        const refusal = heldValueRefusal(c.tagName, name, a.value);
+        if (refusal !== null) return refusal;
       }
       if (name === 'style' && styleNotRead(a.value)) return translationRefused('attribute_not_allowed', `${c.tagName} style="${a.value}"`);
       if (TRANSLATION_URL_ATTRIBUTES.has(name)) {

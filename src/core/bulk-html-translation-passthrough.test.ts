@@ -2,8 +2,8 @@
  * Markup a store's own description carries outside the translation lists, from a named list, passes
  * through a translation as its source holds it (`checkTranslatedMarkup`): a `meta` without
  * `http-equiv`, a stylesheet `link` on Shopify's CDN, a video frame on an exact list of players,
- * `role`, `aria-*` and `id` on a `div` or a `span`, and `tabindex` and data attributes where the same
- * element of the source holds them. Each stands in the translation in the
+ * `role`, `aria-*` and `id` on a `div` or a `span`, and `tabindex` and data attributes where an
+ * element of the same name in the same block of the source holds them. Each stands in the translation in the
  * source's order and byte for byte; anything added, changed, moved, dropped or off the list is
  * refused.
  */
@@ -108,6 +108,22 @@ describe('tabindex and a data attribute pass only as the same element of the sou
     expect(reason('<p data-mce-src="/x">Text</p>', '<p data-mce-src="/x">Texte</p>')).toBe('attribute_not_allowed');
     expect(reason('<p data-mce-bogus="1">Text</p>', '<p data-mce-bogus="1">Texte</p>')).toBe('attribute_not_allowed');
     expect(reason('<p data-="1">Text</p>', '<p data-="1">Texte</p>')).toBe('attribute_not_allowed');
+  });
+
+  it('lets a held attribute change places between two elements of one name in one block, as their words do', () => {
+    expect(reason('<p><b data-x="1">Eins</b> <b>zwei</b></p>', '<p><b>Un</b> <b data-x="1">deux</b></p>')).toBeNull();
+  });
+
+  it('refuses the marks of another rich-text editor and the names script frameworks read, the source holding them too', () => {
+    for (const attr of ['data-cke-saved-href="/x"', 'data-cke-pa-onclick="x()"', 'data-hx-on="click: x()"', 'data-wp-text="state.x"', 'data-bs-content="x"', 'data-ng-click="x()"', 'data-bind="html: x"', 'data-mce="1"']) {
+      expect(reason(`<p ${attr}>Text</p>`, `<p ${attr}>Texte</p>`)).toBe('attribute_not_allowed');
+    }
+  });
+
+  it('refuses a held value with a script scheme or a tag, the source holding it too', () => {
+    for (const attr of ['data-href="javascript:x()"', 'data-content="&lt;img src=x onerror=x()&gt;"', 'tabindex="javascript:x"']) {
+      expect(reason(`<p ${attr}>Text</p>`, `<p ${attr}>Texte</p>`)).toBe('attribute_not_allowed');
+    }
   });
 
   it('refuses a handler the source holds, whatever its data attributes', () => {
