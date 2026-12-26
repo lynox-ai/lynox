@@ -10946,6 +10946,28 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
+    it('asks again for a second write through a plugin\'s door; CONTROL: an ordinary write is remembered', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const door = { url: 'https://shop.example/wp-json/acme-pay/v1/express/order', method: 'POST', headers: JSON_CT, body: '{"cart":"x"}' };
+      const { agent, prompt } = agent270();
+      await visible(door, agent);
+      await visible(door, agent);
+      expect(prompt).toHaveBeenCalledTimes(2);
+      const plain = { url: 'https://shop.example/wp-json/wp/v2/posts/5', method: 'POST', headers: JSON_CT, body: '{"title":"x"}' };
+      const { agent: other, prompt: asked } = agent270();
+      await visible(plain, other);
+      await visible(plain, other);
+      expect(asked).toHaveBeenCalledTimes(1);
+    });
+
+    it('tells a run that cannot ask the way out wherever a door is among what holds the write', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      // A plugin's route that also names a second route: held by the route reason, the door still says the way.
+      const twoRoutes = await visible({ url: 'https://shop.example/wp-json/acme-pay/v1/express/order?rest_route=/wp/v2/posts/1', method: 'POST', headers: JSON_CT, body: '{}' }, unattended(grantFor('POST', '/wp-json/acme-pay/v1/*')));
+      expect(twoRoutes).toContain(REFUSED);
+      expect(twoRoutes).toContain(PLUGIN_DOOR_WAY);
+    });
+
     it('tells the model why a held write was refused, unattended and when the owner declines', async () => {
       const fetchMock = vi.fn().mockImplementation(async () => ok());
       vi.stubGlobal('fetch', fetchMock);

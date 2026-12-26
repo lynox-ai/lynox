@@ -2957,6 +2957,20 @@ describe('a plugin\'s own door', () => {
     // The same request read only: no door holds a read.
     expect(outboundEffectOfWrite(url, 'GET', undefined, headers)).toBeNull();
   });
+  // A body too large to take apart is still read for the names a plugin's door goes by.
+  it('holds a door named in a form body too large to take apart', () => {
+    const pad = 'x'.repeat(GATE_READ_MAX_BYTES + 1);
+    expect(outboundEffectOfWrite(`${SHOP}/shop/`, 'POST', `wc-ajax=acme_pay_confirm_order&pad=${pad}`, FORM)).toEqual(held('wc_ajax'));
+    expect(outboundEffectOfWrite(`${SHOP}/shop/`, 'POST', `rest_route=/acme-pay/v1/express/order&pad=${pad}`, FORM)).toEqual(held('rest'));
+    // CONTROL: the same body without either name holds nowhere off WordPress.
+    expect(outboundEffectOfWrite('https://api.example.com/items/5', 'POST', `note=x&pad=${pad}`, FORM)).not.toEqual(held('rest'));
+  });
+  it('holds the store cart\'s extensions route, which runs a plugin\'s update, and keeps the cart\'s own routes', () => {
+    expect(outboundEffectOfWrite(`${SHOP}/wp-json/wc/store/v1/cart/extensions`, 'POST', '{"namespace":"acme","data":{}}', JSON_CT)).toEqual(held('rest'));
+    expect(outboundEffectOfWrite(`${SHOP}/wp-json/wc/store/cart/extensions`, 'POST', '{"namespace":"acme","data":{}}', JSON_CT)).toEqual(held('rest'));
+    expect(outboundEffectOfWrite(`${SHOP}/wp-json/wc/store/v1/cart/update-item`, 'POST', '{"key":"k","quantity":2}', JSON_CT)).toBeNull();
+    expect(outboundEffectOfWrite(`${SHOP}/wp-json/wc/store/v1/cart/extensionsx`, 'POST', '{}', JSON_CT)).toBeNull();
+  });
   it('holds a plugin\'s callback under WooCommerce\'s legacy API as that API, as before', () => {
     expect(outboundEffectOfWrite(`${SHOP}/?wc-api=acme_gateway`, 'POST', '{"id":"evt_1"}', JSON_CT)).toEqual({ field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS.legacy_api });
   });

@@ -1687,6 +1687,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const metaValues: unknown[] = [];
   let toolCall = false;
   let wcAjaxInBody = false;
+  let restRouteUnread = false;
   const addRoute = (value: string): void => {
     const route = normalizeWritePath(value.startsWith('/') ? value : `/${value}`);
     routes.push(route.path);
@@ -1755,7 +1756,9 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     if (jsonAlone && parses) continue;
     // WordPress reads its query variables from a form body too, `wc-ajax` among them.
     wcAjaxInBody ||= WC_AJAX_WORD.test(text);
-    if (large) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; continue; }
+    // A body too large to take apart may still name a `rest_route`, which WordPress reads from a
+    // form body on any path: the route it names is not known, so a plugin's may be among them.
+    if (large) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; restRouteUnread ||= REST_ROUTE_WORD.test(text); continue; }
     for (const params of queryReadings(text)) readNamed(params, phpReadsForm);
     const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
     if (parts.unread) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; }
@@ -1781,7 +1784,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const routeUnclear = (unclear || routeUnread) && wordpress;
   const unclearWhy: UnclearWhy | null = legacyApi ? 'legacy_api' : partUnread ? 'part_unread' : routeUnclear ? 'route' : null;
   const classicCheckout = namesClassicCheckout(url, parsed, body);
-  const pluginDoors = pluginDoorsOf(url, parsed, routes, wcAjaxInBody);
+  const pluginDoors = pluginDoorsOf(url, parsed, routes, wcAjaxInBody, restRouteUnread);
   return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues, toolCall, classicCheckout, pluginDoors };
 }
 
@@ -1870,35 +1873,48 @@ const WC_CORE_RESOURCES = [
  * A REST route WordPress or WooCommerce serves itself, in lower case and without its prefix: the
  * namespaces of WordPress 7.2 and WooCommerce 11.3, Jetpack's connection, and below WooCommerce's
  * versioned namespaces only its own resources ({@link WC_CORE_RESOURCES}): a plugin registers
- * routes of its own under those too. A plugin's custom content under `wp/v2` is content and
- * counts as WordPress's. WooCommerce's point-of-sale and commerce-protocol namespaces are left
+ * routes of its own under those too. A route below one of those resources counts as the
+ * resource's, a plugin's own included: the field table reads what those routes set. The store
+ * cart's extensions route runs the update a plugin registered for it, so it counts as a plugin's.
+ * A plugin's custom content under `wp/v2` is content and counts as WordPress's. WooCommerce's point-of-sale and commerce-protocol namespaces are left
  * out: they place orders. What the routes here set off is the field table's.
  */
 const CORE_REST_ROUTE = new RegExp(`^/(?:${[
   'wp/v2(?:/.*)?', 'batch/v1', 'oembed/1\\.0(?:/.*)?', 'wp-abilities/v1(?:/.*)?', 'wp-block-editor/v1(?:/.*)?', 'wp-site-health/v1(?:/.*)?',
-  'wc/v[1-4]', `wc/v[1-4]/(?:${WC_CORE_RESOURCES})(?:/.*)?`, 'wc/store(?:/v1)?(?:/(?:batch|cart|checkout|order|products|shopper-lists)(?:/.*)?)?',
+  'wc/v[1-4]', `wc/v[1-4]/(?:${WC_CORE_RESOURCES})(?:/.*)?`, 'wc/store(?:/v1)?(?:/(?:batch|checkout|order|products|shopper-lists)(?:/.*)?|/cart(?:/(?!extensions(?:/|$)).*)?)?',
   'wc/private(?:/.*)?', 'wc-admin(?:-email)?(?:/.*)?', 'wc-analytics(?:/.*)?', 'wc-push-notifications(?:/.*)?', 'wc-site-health/v1(?:/.*)?',
   'wc-telemetry(?:/.*)?', 'wccom-site/v3(?:/.*)?', 'woocommerce-email-editor/v1(?:/.*)?', 'woocommerce(?:/mcp(?:/.*)?)?', 'jetpack/v4(?:/.*)?',
 ].join('|')})?$`);
-/** A path under WordPress's REST prefix: the route after it, or `/` for the prefix alone. */
+/** A path under WordPress's REST prefix: the route after it (none for the prefix alone, which is WordPress's index). */
 const REST_PREFIXED = /(?:^|\/)wp-json(\/.*)?$/;
+/** `rest_route` named anywhere in a text, each character as written or escaped, as PHP may rename it. */
+const REST_ROUTE_WORD = new RegExp(escapedWord('rest_route'), 'i');
 
 /**
  * The plugin doors a write goes through ({@link WriteRequestReading.pluginDoors}), on any host:
  * - `wc-ajax` named anywhere in its URL or in a body a server may read as a form, whatever the
  *   action: WooCommerce runs a plugin's own action under that name as its own;
  * - admin-ajax's or admin-post's endpoint named in its URL, whatever the action;
- * - a REST route, under WordPress's prefix or as a `rest_route`, outside {@link CORE_REST_ROUTE}.
+ * - a REST route, under WordPress's prefix or as a `rest_route`, outside {@link CORE_REST_ROUTE},
+ *   and a `rest_route` named in a body too large to take apart, whose route is not known.
  * A route under a renamed prefix is read only where its namespace is WordPress's or WooCommerce's.
  */
-function pluginDoorsOf(url: string, parsed: URL, routes: readonly string[], wcAjaxInBody: boolean): PluginDoor[] {
+function pluginDoorsOf(url: string, parsed: URL, routes: readonly string[], wcAjaxInBody: boolean, restRouteUnread: boolean): PluginDoor[] {
   const doors: PluginDoor[] = [];
   const urlTexts = [url, parsed.href, ...urlQueryStrings(url)];
   if (wcAjaxInBody || urlTexts.some((text) => WC_AJAX_WORD.test(text))) doors.push('wc_ajax');
   if (urlTexts.some((text) => ADMIN_AJAX_WORD.test(text))) doors.push('admin_ajax');
-  const restRoutes = routes.map((route, i) => (i === 0 ? REST_PREFIXED.exec(route)?.[1] ?? (REST_PREFIXED.test(route) ? '/' : undefined) : route));
-  if (restRoutes.some((route) => route !== undefined && !CORE_REST_ROUTE.test(route))) doors.push('rest');
+  const restRoutes = routes.map((route, i) => (i === 0 ? REST_PREFIXED.exec(route)?.[1] : route));
+  if (restRouteUnread || restRoutes.some((route) => route !== undefined && !CORE_REST_ROUTE.test(route))) doors.push('rest');
   return doors;
+}
+
+/**
+ * Whether a write goes through a plugin's own door ({@link WriteRequestReading.pluginDoors}),
+ * whatever else holds it: for the way out a run that cannot ask is told. A read never does.
+ */
+export function goesThroughPluginDoor(url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): boolean {
+  return !isReadMethod(method.toUpperCase()) && readWriteRequest(url, body, headers).pluginDoors.length > 0;
 }
 
 function namesLegacyApi(url: string, parsed: URL, body: BodyReadings | undefined): boolean {
