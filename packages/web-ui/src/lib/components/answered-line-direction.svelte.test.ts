@@ -56,7 +56,7 @@ describe('a line break inside a value of the folded line', () => {
 		await tick();
 		const about = host.querySelector('[data-answered-about]');
 		const sign = about?.querySelector('[data-value-break]');
-		expect(sign?.textContent).toBe(' \u21B5 ');
+		expect(sign?.textContent).toBe('\u21B5');
 		expect(sign?.getAttribute('aria-hidden')).toBe('true');
 		expect(about?.textContent).not.toContain('\n');
 		const whole = host.querySelector('[data-answered-whole]');
