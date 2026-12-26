@@ -1,0 +1,43 @@
+import { describe, it, expect } from 'vitest';
+import { overwriteHeldCause, parseOverwriteHeldReason } from './overwrite-held-cause.js';
+
+describe('the cause of a run that held an overwrite', () => {
+  it('is null for a run that held nothing', () => {
+    expect(overwriteHeldCause(undefined)).toBeNull();
+    expect(overwriteHeldCause({ count: 300 })).toBeNull();
+    expect(overwriteHeldCause({ count: 0, held: [] })).toBeNull();
+  });
+
+  it('names each table once, sorted, sums the rows, and stores only and asks only when true', () => {
+    expect(overwriteHeldCause({ count: 0, held: [{ table: 'products', rows: 120 }, { table: 'orders', rows: 30 }, { table: 'products', rows: 5 }] }, { only: true, asks: false }))
+      .toEqual({ kind: 'overwrite_held', tables: ['orders', 'products'], rows: 155, only: true });
+  });
+
+  it('names at most ten tables and counts the rest; a name of another form is counted, not named', () => {
+    const held = Array.from({ length: 12 }, (_, i) => ({ table: `t${String(i).padStart(2, '0')}`, rows: 1 }));
+    expect(overwriteHeldCause({ count: 0, held: [...held, { table: 'Bad Name', rows: 2 }] })).toEqual({
+      kind: 'overwrite_held', tables: held.slice(0, 10).map((h) => h.table), more: 3, rows: 14,
+    });
+  });
+
+  it('reads back what it stores, and nothing else', () => {
+    const stored = { kind: 'overwrite_held', tables: ['orders', 'products'], more: 2, rows: 155, only: true, asks: true };
+    expect(parseOverwriteHeldReason(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
+    for (const bad of [
+      { ...stored, kind: 'read_refused' },
+      { ...stored, extra: 1 },
+      { ...stored, only: false },
+      { ...stored, asks: 'yes' },
+      { ...stored, tables: ['products', 'orders'] },
+      { ...stored, tables: ['orders', 'orders'] },
+      { ...stored, tables: ['Bad Name'] },
+      { ...stored, tables: Array.from({ length: 11 }, (_, i) => `t${String(i).padStart(2, '0')}`) },
+      { ...stored, more: 0 },
+      { ...stored, more: 1.5 },
+      { kind: 'overwrite_held', tables: [], rows: 5 },
+      { ...stored, rows: 0 },
+      { ...stored, rows: '155' },
+      [stored], null, 'overwrite_held',
+    ]) expect(parseOverwriteHeldReason(bad)).toBeNull();
+  });
+});

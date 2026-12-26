@@ -698,7 +698,7 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
 /** Whether a reason names no host, so a reader who may not read the plan's chat keeps it. A kind this
  *  list does not name leaves with the plan's words. */
 const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
-  watch_allow_list: false, read_refused: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
+  watch_allow_list: false, read_refused: false, overwrite_held: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
 };
 
 /**
@@ -11660,8 +11660,11 @@ export class LynoxHTTPApi {
         const stored = refused ?? storedRunCause(trigger);
         // Whether the refused page alone ended the run and lynox would ask the owner are facts about
         // the owner's chat: someone the owner let in reads the cause without them.
-        const reason = stored === null || stored.kind !== 'read_refused' || isOwnerPrincipal(principal) ? stored
-          : { kind: stored.kind, hosts: stored.hosts, ...(stored.more === undefined ? {} : { more: stored.more }) };
+        // So are those of a held overwrite.
+        const reason = stored === null || isOwnerPrincipal(principal) ? stored
+          : stored.kind === 'read_refused' ? { kind: stored.kind, hosts: stored.hosts, ...(stored.more === undefined ? {} : { more: stored.more }) }
+          : stored.kind === 'overwrite_held' ? { kind: stored.kind, tables: stored.tables, rows: stored.rows, ...(stored.more === undefined ? {} : { more: stored.more }) }
+          : stored;
         return reason === null ? null : { blocked_reason: reason };
       };
       // The run a workflow plan's failed last run is, for a link to where that run shows its error:

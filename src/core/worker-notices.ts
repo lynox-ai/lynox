@@ -41,6 +41,9 @@ export const EVENT_OUTCOME_UNKNOWN = 'An event was being run when the engine sto
  *  else too: no chat holds more of it. Neither names a host (`workflowReadRefused`). */
 export const EVENT_READ_REFUSED = 'An event\'s run failed: it did not read a page that needed a yes (see Automation › Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.';
 export const EVENT_READ_REFUSED_AND_FAILED = 'An event\'s run failed: it did not read a page that needed a yes (see Automation › Triggers), and it also reported a failure. lynox does not run this event again. Check whether a change is missing.';
+/** Why an event's run failed whose workflow held an overwrite of existing table rows, as no one could be
+ *  asked. Names no table: the card does (`overwrite_held`). */
+export const EVENT_OVERWRITE_HELD = 'An event\'s run failed: it did not write rows whose overwrite needed a yes (see Automation › Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.';
 /** The same two for a run that acts for someone the owner let in: lynox refuses that person's page without
  *  asking anyone, so no yes would have let it through. Own sentences, so a stored event keeps its words. */
 export const EVENT_READ_LEFT_OUT = 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.';
@@ -870,6 +873,7 @@ function deEventReasonTable(): Readonly<Record<string, string>> {
     [EVENT_READ_REFUSED_AND_FAILED]: 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger), und meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
     [EVENT_READ_LEFT_OUT]: 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
     [EVENT_READ_LEFT_OUT_AND_FAILED]: 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger), und der Lauf meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
+    [EVENT_OVERWRITE_HELD]: 'Ein Lauf zu einem Ereignis ist gescheitert: Er schrieb Zeilen nicht, für deren Überschreiben ein Ja nötig war (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
     [EVENT_HOLD_NOT_STARTED]: 'Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.',
     [EVENT_CAP_NOT_STARTED]: 'Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.',
     [EVENT_HOOK_NOT_STARTED]: 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.',

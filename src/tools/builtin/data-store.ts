@@ -13,7 +13,7 @@ import { isOwnerPrincipal } from '../../core/request-principal.js';
 import { hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import { singleLine } from '../../core/prompt-value.js';
 import { OVERWRITE_DIALOG, type OverwriteDialog } from '../dialog-text.js';
-import type { IAgent } from '../../types/index.js';
+import type { IAgent, OverwriteTally } from '../../types/index.js';
 
 // DataStore accessed via agent.toolContext.dataStore
 
@@ -256,18 +256,18 @@ function overwriteGate(agent: IAgent, store: NonNullable<IAgent['toolContext']['
   const total = before + found.count;
   const nothing = `Blocked: nothing was written to "${input.collection}". This call would overwrite ${found.count} existing row(s), and this run would then have overwritten ${total}, more than the ${OVERWRITE_HOLD_THRESHOLD} it may without the owner's yes.`;
   if (!isOwnerPrincipal(agent.principal)) {
-    noteHeldOverwrite(found.count, total);
+    noteHeldOverwrite(tally, input.collection, found.count, total);
     return `${nothing} Only the owner can allow it, in the chat.`;
   }
   if (agent.autonomy === 'autonomous' || !agent.promptUser) {
-    noteHeldOverwrite(found.count, total);
+    noteHeldOverwrite(tally, input.collection, found.count, total);
     return `${nothing} No one can be asked in this run. To do it, the owner runs it in the chat and answers the question there.`;
   }
   const given = found.keys.map((k) => k.map((v) => String(v)));
   // On the values as given: the shown form below drops what cannot be seen, and the owner would
   // allow a key other than the one written.
   if ([input.collection, ...found.named, ...found.emptied, ...given.flat()].some(hasInvisibleCharacters)) {
-    noteHeldOverwrite(found.count, total);
+    noteHeldOverwrite(tally, input.collection, found.count, total);
     return `${nothing} Its table, columns or keys hold characters that cannot be shown to the owner, so the owner cannot be asked.`;
   }
   const keys = given.map((k) => shownValue(k.map((v) => singleLine(v).trim()).join(' / ')));
@@ -277,12 +277,14 @@ function overwriteGate(agent: IAgent, store: NonNullable<IAgent['toolContext']['
 
 /** The run's tally of overwritten rows: the one its counters carry (a Session run's, a workflow
  *  run's), made here only for an agent whose counters came without one. */
-function overwriteTally(agent: IAgent): { count: number } {
+function overwriteTally(agent: IAgent): OverwriteTally {
   return (agent.sessionCounters.dataStoreOverwrites ??= { count: 0 });
 }
 
-/** One line per call held for the owner: how many rows, never which. Counts how often runs are held. */
-function noteHeldOverwrite(count: number, total: number): void {
+/** One line per call held for the owner: how many rows, never which. Counts how often runs are held.
+ *  The table and its rows go into the run's tally, for the cause its trigger card shows. */
+function noteHeldOverwrite(tally: OverwriteTally, table: string, count: number, total: number): void {
+  (tally.held ??= []).push({ table, rows: count });
   process.stderr.write(`[lynox:data-store] held a run's overwrite of existing table rows: ${count} in the call, ${total} in the run\n`);
 }
 

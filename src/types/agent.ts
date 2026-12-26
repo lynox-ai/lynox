@@ -273,6 +273,14 @@ export type PromptMailConnectFn = (data: MailConnectPromptData, meta?: PromptMet
  * the migration; fields beyond `httpRequests`/`writeBytes` carry richer
  * per-Session state.
  */
+/** The existing data-table rows one run has overwritten (`count`), and each call it held because
+ *  no one could be asked (`held`: its table and the rows it would have overwritten), for the run's
+ *  stored cause. */
+export interface OverwriteTally {
+  count: number;
+  held?: { table: string; rows: number }[] | undefined;
+}
+
 export interface SessionCounters {
   /** Number of http_request invocations charged to this Session. */
   httpRequests: number;
@@ -302,7 +310,7 @@ export interface SessionCounters {
    *  over every call of the run. One object per run, shared by reference: sub-agents share these
    *  counters, and a workflow run hands its tally to each step agent's own counters (`runner.ts`).
    *  A new one when a Session run starts; absent counts as none yet. */
-  dataStoreOverwrites?: { count: number } | undefined;
+  dataStoreOverwrites?: OverwriteTally | undefined;
 }
 
 /**

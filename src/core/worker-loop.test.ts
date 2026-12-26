@@ -2674,6 +2674,37 @@ describe('WorkerLoop', () => {
       expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
     });
 
+    it('a run that held an overwrite is booked failed with the tables and rows, not tried again', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 40, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect(record).toEqual(expect.objectContaining({ noRetry: true, cause: { kind: 'overwrite_held', tables: ['products'], rows: 120, only: true, asks: true } }));
+    });
+
+    it('a run a cap ended after it held an overwrite is booked with it, not as held alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 });
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect((record as { cause: unknown }).cause).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true });
+    });
+
+    it('CONTROL: a run whose tally held nothing stays a success', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 90 });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('success');
+    });
+
     it('keeps the reason when the result is long enough to be truncated', async () => {
       // The reason is composed BEFORE the truncation so it survives a long result rather
       // than being the thing that gets cut. A mutant that truncates first and prefixes
