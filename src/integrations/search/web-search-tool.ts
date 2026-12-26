@@ -70,13 +70,14 @@ async function enrichResults(results: SearchResult[], ctx?: ToolContext | undefi
 /**
  * The tool's own word before a degraded search's results (`SearchDegradation`): the hits stay, so
  * a search on its last engine still answers, but the model is told they may not match the query
- * and that the user is to hear the search is degraded.
+ * and that the user is to hear the search is degraded. It stands outside the untrusted block, so
+ * it carries counts only: the engine names come from the search backend.
  */
 export function degradedSearchNote(d: SearchDegradation): string {
   const from = d.answering.length === 1
-    ? `The results below come from ${d.answering[0]!} alone and may not match the query.`
-    : 'No other web engine answered.';
-  return `Search degraded: ${String(d.unresponsive.length)} web search engine(s) did not answer (${d.unresponsive.join(', ')}). ${from} `
+    ? 'Only one web engine answered, so the results may not match the query.'
+    : 'No web engine answered.';
+  return `Search degraded: ${String(d.unresponsive.length)} web search engine(s) did not answer. ${from} `
     + 'Check every result against the query before you use it, and tell the user that the web search is degraded right now.';
 }
 

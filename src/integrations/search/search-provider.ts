@@ -72,15 +72,16 @@ export function searchDegradation(results: readonly SearchResult[]): SearchDegra
   return degradations.get(results);
 }
 
-/** An engine name as the tool may print it: a module name, nothing else. */
+/** An engine name as it can be counted: a module name, nothing else. The names are counted, never printed. */
 const ENGINE_NAME = /^[a-z0-9][a-z0-9 _.-]{0,39}$/i;
 
 /**
- * The degradation of one SearXNG answer, from every hit it returned (not only the ones kept) and
- * the engines it named unresponsive. Names that are no plain module name are left out.
+ * The degradation of one SearXNG answer for a general search, from every hit it returned (not
+ * only the ones kept) and the engines it named unresponsive. Names that are no plain module name
+ * are left out. The names come from the backend, so the tool prints only their counts.
  */
-export function judgeSearxngAnswer(hits: readonly { engine?: string | undefined; engines?: string[] | undefined }[], unresponsive: readonly string[]): SearchDegradation | undefined {
-  const web = (name: string): boolean => !NON_WEB_ENGINES.has(name) && ENGINE_NAME.test(name);
+export function judgeSearxngAnswer(hits: readonly { engine?: string | undefined; engines?: string[] | undefined }[], unresponsive: readonly unknown[]): SearchDegradation | undefined {
+  const web = (name: unknown): name is string => typeof name === 'string' && !NON_WEB_ENGINES.has(name) && ENGINE_NAME.test(name);
   const down = [...new Set(unresponsive.filter(web))];
   if (down.length === 0) return undefined;
   const answering = [...new Set(hits.flatMap((r) => hitEngines(r)).filter(web))];
@@ -294,8 +295,12 @@ export class SearXNGProvider implements SearchProvider {
 
     const unresponsive = (data.unresponsive_engines ?? [])
       .map(e => Array.isArray(e) ? e[0] : String(e));
-    const degraded = judgeSearxngAnswer(data.results, unresponsive);
-    if (degraded !== undefined) degradations.set(results, degraded);
+    // Only a general search: a category has few engines by design (news, science), so one of
+    // them answering is no sign of a blocked search.
+    if (params.get('categories') === null) {
+      const degraded = judgeSearxngAnswer(data.results, unresponsive);
+      if (degraded !== undefined) degradations.set(results, degraded);
+    }
 
     if (channels.webSearch.hasSubscribers) {
       const engineHits: Record<string, number> = {};
