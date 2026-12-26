@@ -879,12 +879,21 @@ export class DataStore {
     const { collection, records } = params;
     const info = this._getCollectionMeta(collection);
     if (!info || this._hiddenFrom(collection, writer)) return null;
-    // The insert's own write rule, decided first: a writer it refuses learns nothing from a count.
+    // The count reads rows, so the read rule admits it before any row is read. Its refusal waits
+    // for the write rule: a writer that rule refuses gets the insert's answer, and one it admits
+    // still gets the read refusal, so a table the writer may not read is never written uncounted.
+    let readRefused: StampedReadRefused | null = null;
+    try { this._admitRead(collection, writer); } catch (err) {
+      if (!(err instanceof StampedReadRefused)) throw err;
+      readRefused = err;
+    }
+    // The insert's own write rule: a writer it refuses learns nothing from a count.
     // Any other error is the insert's too, and is thrown here as it would be there.
     try { this._stampAfterWrite(collection, writer, 'write'); } catch (err) {
       if (err instanceof StampedWriteRefused) return null;
       throw err;
     }
+    if (readRefused !== null) throw readRefused;
     const uniqueKey = info.unique_key ? info.unique_key.split(',') : null;
     if (records.length > MAX_INSERT_BATCH) throw new Error(`Maximum ${MAX_INSERT_BATCH} records per insert call.`);
     if (!uniqueKey || uniqueKey.length === 0 || records.length === 0) return { count: 0, keys: [], named: [], emptied: [] };
@@ -918,8 +927,9 @@ export class DataStore {
     for (let i = 0; i < all.length; i += perStatement) {
       const chunk = all.slice(i, i + perStatement);
       const rowValues = chunk.map(() => `(${uniqueKey.map(() => '?').join(', ')})`).join(', ');
-      const found = this.db.prepare(`SELECT ${keyCols} FROM "${tableName}" WHERE (${keyCols}) IN (VALUES ${rowValues})`)
-        .raw().all(...chunk.flatMap(t => t.stored)) as unknown[][];
+      // Names from the table's own schema and its checked name; every key value is bound.
+      const sql = `SELECT ${keyCols} FROM "${tableName}" WHERE (${keyCols}) IN (VALUES ${rowValues})`;
+      const found = this.db.prepare(sql).raw().all(...chunk.flatMap(t => t.stored)) as unknown[][];
       // Counted by the rows SQLite matched, not by the tuples matched back below: a key two
       // records spell differently but SQLite holds equal is one row.
       count += found.length;

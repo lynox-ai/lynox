@@ -13,6 +13,7 @@ import { Containment, type StampAccess } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import { DataStore, type RowStamp } from './data-store.js';
 import { StampedWriteRefused } from './stamp-write-rule.js';
+import { StampedReadRefused } from './stamp-read-rule.js';
 import { SubjectStore, makeSubjectColumnBridge, type SubjectColumnBridge } from './subject-store.js';
 
 const ACME = 'acme.myshopify.com';
@@ -71,6 +72,13 @@ describe('overwritesOf tells nothing to a writer the insert refuses', () => {
   it('control: with isolation on, the same writer gets the count', () => {
     const records = [{ sku: 's1', price: 9 }, { sku: 'nope', price: 9 }];
     expect(ds.overwritesOf({ collection: 'shop_report', records }, chat('shop-chat'))).toEqual({ count: 1, keys: [['s1']], named: ['price'], emptied: [] });
+  });
+
+  it('a writer the write rule admits and the read rule refuses gets the read refusal, not a count', () => {
+    // No stamp today gives that pair, so the read rule is made to refuse; the write rule stays real.
+    const store = ds as unknown as { _admitRead: (name: string, reader: StampAccess) => void };
+    store._admitRead = () => { throw new StampedReadRefused('unreadable', 'table'); };
+    expect(() => ds.overwritesOf({ collection: 'shop_report', records: [{ sku: 's1', price: 9 }] }, chat('shop-chat'))).toThrow(StampedReadRefused);
   });
 });
 
