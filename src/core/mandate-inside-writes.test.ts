@@ -360,7 +360,7 @@ function apiStoreOnDb(seed: ApiProfile | null): { store: InstanceType<typeof Api
   }
   return { store, engine };
 }
-// waitingProfiles only reads: it returns the import's waiting profiles (api-store.ts:3900).
+// waitingProfiles only reads: it returns the import's waiting profiles (ApiStore.waitingProfiles).
 const API_READS = ['get', 'storedProfile', 'knownProfiles', 'waitingProfiles', 'saveRefusal', 'deleteRefusal', 'deleteBlock', 'engineLessRefusal', 'unreadableSourceOf', 'unreadableClearedByHand', 'trailIdOf', 'newTrailId',
   'getProfiles', 'getAll', 'list', 'heldBackProfiles', 'hostOwners', 'profileForHost', 'isHeldBack', 'waitingConnections', 'heldBack'] as const;
 
