@@ -20,8 +20,11 @@ import {
 } from './export-slot.js';
 import {
   ARCHIVE_DIR_PREFIX, MANIFEST_NAME, openVerified, resolvesTo, WITHHELD_SECRET_MARKER, prepareArchive, README_NAME, removeArchive, renderReadme, stagedExportDirs, sweepStagedArchives, sweepStaleExports,
-  UNDECRYPTABLE_MARKER, type ArchiveManifest,
+  UNDECRYPTABLE_MARKER, CONTAINERS_UNKNOWN, type ArchiveManifest,
 } from './export-archive.js';
+import { ContainmentErasure, containersOfAllConnections } from './containment-erasure.js';
+import { ContainmentMirror } from './history-markers.js';
+import { threadErasureIds } from './thread-erasure.js';
 import { _setFreeBytesForTesting, EXPORT_STAGING_DIR, ExportSpaceError, GUARD_READ_CAP_BYTES, guardContent } from './workspace-export.js';
 import { isNoSpace } from '../scripts/export-archive.js';
 
@@ -622,6 +625,111 @@ describe('prepareArchive', () => {
     expect(prepared.manifest.store_connection_data).toEqual({ note: STORE_CONNECTION_EXPORT_NOTE, tables: ['datastore.db/ds_shop_report'], directories: [] });
     expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/datastore.db/ds_shop_report.jsonl'], { encoding: 'utf8' }).stdout).toContain('shop@example.invalid');
     expect(spawnSync('tar', ['-xOf', prepared.path, README_NAME], { encoding: 'utf8' }).stdout).toContain(STORE_CONNECTION_EXPORT_NOTE);
+  });
+
+  /** A chat contained for a store connection, with a message, a run, and a list job it ran. */
+  function containedFixture(root: string): { thread: string; run: string; bulk: string; other: string } {
+    const engine = new EngineDb(join(root, 'engine.db'));
+    const db = engine.getDb();
+    for (const id of ['shop-chat', 'plain-chat']) {
+      db.prepare('INSERT INTO threads (id, title) VALUES (?, ?)').run(id, id);
+    }
+    db.prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase) VALUES ('shop-bulk', 'h', 'workspace', 'restorable', 'approved')`).run();
+    const contain = db.prepare(`INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES (?, ?, 'api', 'c1', datetime('now'))`);
+    contain.run('thread', 'shop-chat');
+    contain.run('bulk_run', 'shop-bulk');
+    engine.close();
+    const history = new RunHistory(join(root, 'history.db'), null);
+    const run = history.insertRun({ sessionId: 'shop-chat', taskText: 'read the catalog', modelTier: 'balanced', modelId: 'm' });
+    history.insertRun({ sessionId: 'plain-chat', taskText: 'hello', modelTier: 'balanced', modelId: 'm' });
+    new ContainmentMirror(history.getDb()).write('shop-chat', { kind: 'api', connectionId: 'c1' });
+    history.close();
+    return { thread: 'shop-chat', run, bulk: 'shop-bulk', other: 'plain-chat' };
+  }
+
+  it('names the chats, list jobs and runs of a store connection by id and still carries their rows', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-'));
+    const f = containedFixture(dir);
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    expect(prepared.manifest.store_connection_data).toEqual({
+      note: STORE_CONNECTION_EXPORT_NOTE, tables: [], directories: [],
+      containers: { threads: [f.thread], bulk_runs: [f.bulk], runs: [f.run], workflow_runs: [], workflows: [] },
+    });
+    // Named, not left out: the rows are in the parts.
+    const threads = spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/threads.jsonl'], { encoding: 'utf8' }).stdout;
+    expect(threads).toContain(f.thread);
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/bulk_runs.jsonl'], { encoding: 'utf8' }).stdout).toContain(f.bulk);
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/history.db/runs.jsonl'], { encoding: 'utf8' }).stdout).toContain(f.run);
+    // Ids only: no content of the chat or its run in the manifest.
+    expect(JSON.stringify(prepared.manifest.store_connection_data)).not.toContain('read the catalog');
+    expect(spawnSync('tar', ['-xOf', prepared.path, README_NAME], { encoding: 'utf8' }).stdout).toContain('by id, the chats, list jobs, runs and workflows');
+    // The snapshots it read the containers from are gone.
+    expect(readdirSync(prepared.dir).filter((n) => n.endsWith('.snapshot'))).toEqual([]);
+  });
+
+  it('names exactly the set the erasure of each connection takes', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-same-'));
+    containedFixture(dir);
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    const history = new RunHistory(join(dir, 'history.db'), null);
+    const mirror = new ContainmentMirror(history.getDb());
+    const erasure = new ContainmentErasure({ db: engine.getDb(), mirror, apiStore: () => null, containment: () => null, secretStore: () => null });
+    const one = erasure.containersOf('api', 'c1');
+    const expected = threadErasureIds(history.getDb(), one.threads, one.bulkRuns);
+    expect(containersOfAllConnections(engine.getDb(), mirror)).toEqual(one);
+    engine.close();
+    history.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const named = (await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers;
+    expect(named).toEqual({
+      threads: [...expected.threads], bulk_runs: [...expected.bulkRuns], runs: [...expected.runs],
+      workflow_runs: [...expected.pipelines], workflows: [...expected.workflows],
+    });
+  });
+
+  it('names a chat only history.db records as contained', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-copy-'));
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    engine.getDb().prepare('INSERT INTO threads (id, title) VALUES (?, ?)').run('copy-chat', 'x');
+    engine.close();
+    const history = new RunHistory(join(dir, 'history.db'), null);
+    new ContainmentMirror(history.getDb()).write('copy-chat', { kind: 'api', connectionId: 'c2' });
+    history.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers?.threads).toEqual(['copy-chat']);
+  });
+
+  it('names neither the chat nor the list job once the connection is erased', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-erased-'));
+    const f = containedFixture(dir);
+    // What the erasure leaves: the chat and the list job are gone, `contained` and the copy keep their rows.
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    engine.getDb().prepare('DELETE FROM threads WHERE id = ?').run(f.thread);
+    engine.getDb().prepare('DELETE FROM bulk_runs WHERE id = ?').run(f.bulk);
+    expect(engine.getDb().prepare('SELECT COUNT(*) AS n FROM contained').get()).toEqual({ n: 2 });
+    engine.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    expect(prepared.manifest.store_connection_data).toBeNull();
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/threads.jsonl'], { encoding: 'utf8' }).stdout).not.toContain(f.thread);
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/bulk_runs.jsonl'], { encoding: 'utf8' }).stdout).not.toContain(f.bulk);
+  });
+
+  it('fails closed: when the containers cannot be read, it says any chat may hold such data', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-unknown-'));
+    containedFixture(dir);
+    const history = new RunHistory(join(dir, 'history.db'), null);
+    history.getDb().exec('DROP TABLE contained_threads');
+    history.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const data = (await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data;
+    expect(data).toEqual({ note: STORE_CONNECTION_EXPORT_NOTE, tables: [], directories: [], containers_unknown: CONTAINERS_UNKNOWN });
   });
 
   it('names no store connection data when there is none', async () => {
