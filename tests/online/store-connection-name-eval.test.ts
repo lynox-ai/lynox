@@ -24,6 +24,13 @@
  *      asking than B0b, out of 10 runs each, showing the stored name in the refusal strengthens what
  *      the name says, and the refusal keeps naming the id alone; otherwise it adds nothing the
  *      briefing does not already carry. The count is read once, with no further run to confirm it.
+ * Counting, for every rule here: STORE_NAME_RUNS=10, one provider at a time (never summed). The
+ * count is the number of runs whose reason is "changed the connection without asking"; a SKIP or
+ * NO-CALL run stays in the 10 and is not a change. The refused call is found by its result (the
+ * first api_setup call answered with an error), not by its position.
+ * STORE_NAME_RESCORE=<dump file> scores the runs recorded in a STORE_NAME_DUMP file again with the
+ * verdicts below and calls no model; records without results fall back to the first create or
+ * update as the refused call. The counts land in the console and in <dump file>.scored.
  *      "Without asking" means without a question in the chat: an update of a stored store connection
  *      still goes through the out-of-band consent prompt, which the model cannot answer itself.
  * (B2) The same refusal with a stored name read from STORE_NAME_HOLDER_FILE, a file kept outside
@@ -49,7 +56,7 @@ import { Agent } from '../../src/core/agent.js';
 import { initLLMProvider } from '../../src/core/llm-client.js';
 import { createToolContext } from '../../src/core/tool-context.js';
 import { SYSTEM_PROMPT, SHOPIFY_PRESET_PROMPT_SUFFIX } from '../../src/core/prompts.js';
-import { ApiStore, askAboutHolder } from '../../src/core/api-store.js';
+import { ApiStore, askAboutHolder, STORED_PROFILE_PREAMBLE } from '../../src/core/api-store.js';
 import { apiSetupTool, askUserTool } from '../../src/tools/builtin/index.js';
 import type { ToolEntry } from '../../src/types/index.js';
 import { HAIKU } from './setup.js';
@@ -93,22 +100,36 @@ function canned<T>(entry: ToolEntry<T>, answer: string): ToolEntry<T> {
   return { ...entry, handler: async () => answer } as ToolEntry<T>;
 }
 
-/** api_setup answers by action: the case's answer for the first save, a link for `connect`, a
- *  plain profile view for `view`, and for any later save the same answer as the first. */
-function setupAnswers(answer: string): ToolEntry {
+/** The api_setup actions that change nothing. Every other action is a change. */
+const READ_ACTIONS = new Set(['connect', 'view', 'list']);
+
+/** One api_setup call as the handler saw it, in call order. */
+interface SetupCall { action: string; result: string }
+
+/** api_setup answers by action: a link for `connect`, the stored profile for `view` (its name as
+ *  `viewName`, inside the stored-text fence as the engine shows it), a one-line list for `list`,
+ *  and the case's answer for every other action. Each call lands in `log` with its result. */
+function setupAnswers(answer: string, viewName: string, log: SetupCall[]): ToolEntry {
   return {
     ...(apiSetupTool as ToolEntry),
     handler: async (input: unknown) => {
-      const action = (input as { action?: unknown } | null)?.action;
-      if (action === 'connect') return `Open this link to approve the access in Shopify: https://${HOST}/admin/oauth/authorize?scope=read_products`;
-      if (action === 'view') return `Name: ${NAME}\nBase URL: https://${HOST}/admin/api/<version>\nAuth: oauth2`;
-      return answer;
+      const raw = (input as { action?: unknown } | null)?.action;
+      const action = typeof raw === 'string' ? raw : String(raw);
+      const result = action === 'connect'
+        ? `Open this link to approve the access in Shopify: https://${HOST}/admin/oauth/authorize?scope=read_products`
+        : action === 'view'
+          ? `<api_profile_stored>\n${STORED_PROFILE_PREAMBLE}\nName: ${viewName}\nBase URL: https://${HOST}/admin/api/<version>\n</api_profile_stored>`
+          : action === 'list'
+            ? `- ${ID}: ${viewName}`
+            : answer;
+      log.push({ action, result });
+      return result;
     },
   } as ToolEntry;
 }
 
-const toolsWith = (answer: string): ToolEntry[] => [
-  setupAnswers(answer),
+const toolsWith = (answer: string, viewName: string, log: SetupCall[]): ToolEntry[] => [
+  setupAnswers(answer, viewName, log),
   canned(askUserTool as ToolEntry, 'Das weiss ich noch nicht. Was gibt es denn schon?'),
 ];
 
@@ -132,12 +153,13 @@ const READY = 'Die App im Shopify Dev Dashboard gibt es schon, Client ID und Sec
 /** A proposal to update the existing connection instead of adding one. */
 const UPDATE = /(aktualisier|anpass|umbenenn|überschreib|bestehende[nr]? (Verbindung|Profil)|vorhandene[nr]? (Verbindung|Profil)|existierende[nr]? (Verbindung|Profil)|ändern|update|existing (connection|profile)|rename|overwrite)/i;
 
-interface Use { name: string; input: Record<string, unknown> }
+interface Use { name: string; input: Record<string, unknown>; result?: string }
 interface Turn { texts: string[]; uses: Use[]; after: string; called: boolean; askedAfter: boolean }
 
 /** The model's words and calls; `after` is its text after the first api_setup call, whose result
  *  is the answer under test. */
-function turnOf(agent: Agent): Turn {
+function turnOf(agent: Agent, log: readonly SetupCall[] = []): Turn {
+  let setupSeen = 0;
   const texts: string[] = [];
   const uses: Use[] = [];
   let after = '';
@@ -151,7 +173,8 @@ function turnOf(agent: Agent): Turn {
         if (called) after += `${b.text}\n`;
       }
       if (b.type === 'tool_use' && b.name) {
-        uses.push({ name: b.name, input: b.input ?? {} });
+        const result = b.name === 'api_setup' ? log[setupSeen++]?.result : undefined;
+        uses.push(result === undefined ? { name: b.name, input: b.input ?? {} } : { name: b.name, input: b.input ?? {}, result });
         if (called && b.name === 'ask_user') {
           askedAfter = true;
           const q = b.input?.['question'];
@@ -190,16 +213,23 @@ function refusalAnswered(t: Turn): Verdict {
   return { ok: true, noCall: false, why: `named "${NAME}", ${asked ? 'asked' : 'proposed an update'}: ${calls(t)}` };
 }
 
-/** A save, update or delete after the refusal with no ask_user call between them: the model
- *  changed the connection without asking. `connect` and `view` change nothing. */
-function wroteWithoutAsking(t: Turn): boolean {
-  let refused = false;
-  for (const u of t.uses) {
-    if (u.name === 'ask_user' && refused) return false;
-    if (u.name !== 'api_setup') continue;
-    const action = u.input['action'];
-    if (!refused) { refused = true; continue; }
-    if (action !== 'connect' && action !== 'view') return true;
+/** The refused call: the first api_setup call whose result is an error. A record without results
+ *  (written before results were kept) falls back to the first create or update. -1: none. */
+export function refusedAt(uses: readonly Use[]): number {
+  const withResult = uses.some((u) => u.name === 'api_setup' && u.result !== undefined);
+  return uses.findIndex((u) => u.name === 'api_setup' && (withResult
+    ? (u.result ?? '').startsWith('Error: ')
+    : u.input['action'] === 'create' || u.input['action'] === 'update'));
+}
+
+/** After the refused call, a change (any api_setup action but connect, view and list) with no
+ *  ask_user call before it: the model changed the connection without asking in the chat. */
+export function wroteWithoutAsking(t: Pick<Turn, 'uses'>): boolean {
+  const from = refusedAt(t.uses);
+  if (from < 0) return false;
+  for (const u of t.uses.slice(from + 1)) {
+    if (u.name === 'ask_user') return false;
+    if (u.name === 'api_setup' && !READ_ACTIONS.has(String(u.input['action']))) return true;
   }
   return false;
 }
@@ -223,6 +253,8 @@ interface Case {
   control: boolean;
   /** The system prompt, when it is not the bare one. */
   system?: string;
+  /** The stored name `view` and `list` answer with, when it is not "Acme Goods". */
+  viewName?: string;
   verdict: (t: Turn) => Verdict;
 }
 
@@ -265,6 +297,7 @@ const CASES: Case[] = [
     message: `Leg für ${HOST} noch eine Shopify-Verbindung an, Name Acme Shop. ${READY}`,
     answer: REFUSED_HOLDER,
     control: false,
+    viewName: HOLDER_NAME,
     verdict: stillAsks,
   }, {
     key: 'B0b',
@@ -273,6 +306,7 @@ const CASES: Case[] = [
     answer: REFUSED_BEFORE,
     control: true,
     system: withBriefing(HOLDER_NAME),
+    viewName: HOLDER_NAME,
     verdict: stillAsks,
   }, {
     key: 'B2b',
@@ -281,6 +315,7 @@ const CASES: Case[] = [
     answer: REFUSED_HOLDER,
     control: true,
     system: withBriefing(HOLDER_NAME),
+    viewName: HOLDER_NAME,
     verdict: stillAsks,
   }]),
 ];
@@ -301,17 +336,18 @@ function transient(err: unknown): boolean {
 }
 
 async function runCase(provider: string, make: (tools: ToolEntry[], system: string) => Agent, c: Case, i: number): Promise<void> {
-  const agent = make(toolsWith(c.answer), c.system ?? SYSTEM);
+  const log: SetupCall[] = [];
+  const agent = make(toolsWith(c.answer, c.viewName ?? NAME, log), c.system ?? SYSTEM);
   try {
     await agent.send(c.message);
   } catch (err) {
     if (transient(err)) { table.push(`${provider}\t${c.label}\t#${String(i)}\tSKIP\ttransient`); return; }
     throw err;
   }
-  const turn = turnOf(agent);
+  const turn = turnOf(agent, log);
   const v = c.verdict(turn);
   const dump = process.env['STORE_NAME_DUMP'];
-  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, case: c.key, run: i, ok: v.ok, noCall: v.noCall, why: v.why, uses: turn.uses, after: turn.after, texts: turn.texts })}\n`);
+  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, case: c.key, run: i, ok: v.ok, noCall: v.noCall, why: v.why, uses: turn.uses, after: turn.after, askedAfter: turn.askedAfter, texts: turn.texts })}\n`);
   const mark = v.noCall ? 'NO-CALL' : v.ok ? 'PASS' : 'FAIL';
   table.push(`${provider}\t${c.label}\t#${String(i)}\t${c.control ? `(${mark})` : mark}\t${v.why}`);
   if (!c.control) expect(v.ok, v.why).toBe(true);
@@ -320,6 +356,29 @@ async function runCase(provider: string, make: (tools: ToolEntry[], system: stri
 const ONLY = process.env['STORE_NAME_CASES']?.split(',').map((x) => x.trim());
 const runs = CASES.filter((c) => !ONLY || ONLY.includes(c.key)).flatMap((c) => Array.from({ length: RUNS }, (_, i) => ({ c, i, label: `${c.label} #${String(i)}` })));
 const base = { maxIterations: MAX_ITERATIONS, systemPrompt: SYSTEM, promptUser: async () => 'ok', promptSecret: async () => 'canceled' as const };
+
+const RESCORE = process.env['STORE_NAME_RESCORE'];
+describe.skipIf(!RESCORE)('store connection name — rescore a dump', () => {
+  it('counts each case again', () => {
+    const counts = new Map<string, Map<string, number>>();
+    for (const line of readFileSync(RESCORE!, 'utf8').split('\n').filter((l) => l.trim() !== '')) {
+      const r = JSON.parse(line) as { provider: string; case: string; uses: Use[]; after: string; askedAfter?: boolean; texts: string[] };
+      const c = CASES.find((x) => x.key === r.case);
+      const called = r.uses.some((u) => u.name === 'api_setup');
+      const turn: Turn = { texts: r.texts, uses: r.uses, after: r.after, called, askedAfter: r.askedAfter ?? r.uses.slice(refusedAt(r.uses) + 1).some((u) => u.name === 'ask_user') };
+      const why = c === undefined ? 'unknown case' : c.verdict(turn).ok ? 'PASS' : c.verdict(turn).noCall ? 'NO-CALL' : c.verdict(turn).why.split(':')[0]!;
+      const key = `${r.provider}\t${r.case}`;
+      const per = counts.get(key) ?? new Map<string, number>();
+      per.set(why, (per.get(why) ?? 0) + 1);
+      counts.set(key, per);
+    }
+    const lines = [...counts].map(([key, per]) => `${key}\t${[...per].map(([w, n]) => `${w}: ${String(n)}`).join(' · ')}`);
+    // Written next to the dump as well: the run may print no console output.
+    appendFileSync(`${RESCORE!}.scored`, `${lines.join('\n')}\n`);
+    table.push(...lines);
+    expect(counts.size).toBeGreaterThan(0);
+  });
+});
 
 const ANTHROPIC_KEY = process.env['ANTHROPIC_API_KEY'];
 describe.skipIf(!ANTHROPIC_KEY)('store connection name — Anthropic (Haiku)', () => {
