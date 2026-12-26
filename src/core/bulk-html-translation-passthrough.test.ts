@@ -2,7 +2,8 @@
  * Markup a store's own description carries outside the translation lists, from a named list, passes
  * through a translation as its source holds it (`checkTranslatedMarkup`): a `meta` without
  * `http-equiv`, a stylesheet `link` on Shopify's CDN, a video frame on an exact list of players,
- * and `role`, `aria-*` and `id` on a `div` or a `span`. Each stands in the translation in the
+ * `role`, `aria-*` and `id` on a `div` or a `span`, and `tabindex` and data attributes where the same
+ * element of the source holds them. Each stands in the translation in the
  * source's order and byte for byte; anything added, changed, moved, dropped or off the list is
  * refused.
  */
@@ -68,9 +69,58 @@ describe('the markup a source carries passes through as it stands', () => {
     expect(reason('<p><a href="/x" id="l">Mehr</a></p>', '<p><a href="/x" id="l">Plus</a></p>')).toBe('attribute_not_allowed');
   });
 
-  it('refuses a data attribute on a div or a span the source holds too', () => {
-    expect(reason('<div data-id="1"><p>Text</p></div>', '<div data-id="1"><p>Texte</p></div>')).toBe('attribute_not_allowed');
-    expect(reason('<p><span data-id="1">Text</span></p>', '<p><span data-id="1">Texte</span></p>')).toBe('attribute_not_allowed');
+});
+
+describe('tabindex and a data attribute pass only as the same element of the source holds them', () => {
+  it('passes tabindex and data attributes the source holds on the same element, and writes them as they stand', () => {
+    const body = (text: string): string =>
+      `<div data-id="1" tabindex="0"><p data-not-applicable="">${text}</p><p><a href="/x" tabindex="-1" data-track="cta">Mehr</a></p></div>`;
+    const target = body('Huile');
+    expect(checkTranslatedMarkup(body('Olivenöl'), target)).toEqual({ ok: true, serialized: target });
+  });
+
+  it('passes a data attribute with an underscore in its name, as a page builder writes it', () => {
+    const body = (text: string): string => `<div data-element_type="widget" data-widget_type="text-editor.default"><p>${text}</p></div>`;
+    expect(reason(body('Text'), body('Texte'))).toBeNull();
+  });
+
+  it('refuses a data attribute whose value the translation translates', () => {
+    expect(reason('<div data-not-applicable="To be confirmed"><p>Text</p></div>', '<div data-not-applicable="À confirmer"><p>Texte</p></div>')).toBe('attribute_not_allowed');
+  });
+
+  it('refuses one the translation adds', () => {
+    expect(reason('<p>Text</p>', '<p tabindex="0">Texte</p>')).toBe('attribute_not_allowed');
+    expect(reason('<div><p>Text</p></div>', '<div data-id="1"><p>Texte</p></div>')).toBe('attribute_not_allowed');
+  });
+
+  it('refuses one the translation changes', () => {
+    expect(reason('<p tabindex="0">Text</p>', '<p tabindex="1">Texte</p>')).toBe('attribute_not_allowed');
+    expect(reason('<div data-id="1"><p>Text</p></div>', '<div data-id="2"><p>Texte</p></div>')).toBe('attribute_not_allowed');
+  });
+
+  it('refuses one the translation moves to another element', () => {
+    expect(reason('<div data-id="1"><p>Text</p></div>', '<div><p data-id="1">Texte</p></div>')).toBe('attribute_not_allowed');
+    expect(reason('<p tabindex="0">Eins</p><p>Zwei</p>', '<p>Un</p><p tabindex="0">Deux</p>')).toBe('block_structure');
+    expect(reason('<p><b data-x="1">Eins</b> <i>zwei</i></p>', '<p><b>Un</b> <i data-x="1">deux</i></p>')).toBe('attribute_not_allowed');
+  });
+
+  it('refuses the editor\'s own marks and a prefixed name the source holds too', () => {
+    expect(reason('<p data-mce-src="/x">Text</p>', '<p data-mce-src="/x">Texte</p>')).toBe('attribute_not_allowed');
+    expect(reason('<p data-mce-bogus="1">Text</p>', '<p data-mce-bogus="1">Texte</p>')).toBe('attribute_not_allowed');
+    expect(reason('<p data-="1">Text</p>', '<p data-="1">Texte</p>')).toBe('attribute_not_allowed');
+  });
+
+  it('refuses a handler the source holds, whatever its data attributes', () => {
+    expect(reason('<p data-id="1" onclick="x()">Text</p>', '<p data-id="1" onclick="x()">Texte</p>')).toBe('attribute_not_allowed');
+  });
+
+  it('refuses a held attribute inside a source template', () => {
+    expect(reason('<template><p data-id="1">x</p></template><p>Text</p>', '<p data-id="1">Texte</p>')).toBe('attribute_not_allowed');
+  });
+
+  it('still refuses a changed link target and a dropped meta next to held attributes', () => {
+    expect(reason('<p data-id="1"><a href="/a">Mehr</a></p>', '<p data-id="1"><a href="/b">Plus</a></p>')).toBe('markup_beyond_source');
+    expect(reason(`${META}<p data-id="1">Text</p>`, '<p data-id="1">Texte</p>')).toBe('block_structure');
   });
 });
 

@@ -1497,9 +1497,10 @@ function multisetMinus(xs: Occurrence[], ys: Occurrence[]): Occurrence[] {
  * keeps the source's markup, so this list does not widen what a source may hold; it narrows it:
  * the source is the store's own text, which may carry what no translation should copy (a script,
  * a frame, a form, an inline SVG), and such an element is refused even where the source has it.
- * Two exceptions pass what a store's own text carries from a named list through as the source
- * holds it: the elements of {@link PASSTHROUGH_ATTRIBUTES}, and the attributes of
- * {@link SOURCE_MARK_ATTRIBUTE} on a `div` or a `span`.
+ * Three exceptions pass what a store's own text carries from a named list through as the source
+ * holds it: the elements of {@link PASSTHROUGH_ATTRIBUTES}, the attributes of
+ * {@link SOURCE_MARK_ATTRIBUTE} on a `div` or a `span`, and those of {@link SOURCE_HELD_ATTRIBUTE}
+ * that the same element of the source holds with the same value.
  */
 const TRANSLATION_ELEMENTS: ReadonlySet<string> = new Set([
   'p', 'br', 'strong', 'em', 'b', 'i', 'u', 's', 'span', 'div', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
@@ -1565,6 +1566,28 @@ const PASSTHROUGH_FRAME_HOSTS: ReadonlySet<string> = new Set([
  *  holds them byte for byte: what a theme's editor writes for its widgets and their reading. */
 const SOURCE_MARK_ELEMENTS: ReadonlySet<string> = new Set(['div', 'span']);
 const SOURCE_MARK_ATTRIBUTE = /^(?:role|id|aria-[a-z]+)$/;
+
+/** Attributes a translation may keep on any element of {@link TRANSLATION_ELEMENTS} only where its
+ *  source holds the same one: `tabindex`, and the data attributes a theme reads for its widgets.
+ *  The name alone passes none: each must stand in the source with the same element name, the same
+ *  name and the same value ({@link sourceHeldAttributes}), and the element as a whole where the
+ *  source has it ({@link translationShapeOf}). The editor's own marks (`data-mce-…`) stay refused
+ *  but for {@link EDITOR_ATTRIBUTE}: the editor copies them back onto the element when it opens a
+ *  text, so they carry what the lists here refuse. */
+const SOURCE_HELD_ATTRIBUTE = /^(?:tabindex|data-(?!mce-)[a-z0-9_]+(?:-[a-z0-9_]+)*)$/;
+
+/** The attributes of {@link SOURCE_HELD_ATTRIBUTE} a source holds, outside a `template`'s content,
+ *  each as its element's name, its own name and its value. */
+function sourceHeldAttributes(tree: HtmlFragment): ReadonlySet<string> {
+  const held = new Set<string>();
+  for (const [c, inTemplate] of descendants(tree, false)) {
+    if (inTemplate || !isElement(c) || c.namespaceURI !== p5.NS.HTML) continue;
+    for (const a of c.attrs) {
+      if (!a.prefix && !a.namespace && SOURCE_HELD_ATTRIBUTE.test(a.name)) held.add(JSON.stringify([c.tagName, a.name, a.value]));
+    }
+  }
+  return held;
+}
 
 function isPassthrough(el: Element): boolean {
   return el.namespaceURI === p5.NS.HTML && PASSTHROUGH_ATTRIBUTES.has(el.tagName);
@@ -1802,8 +1825,9 @@ function translationKey(el: Element): string {
 }
 
 /** What in a tree a translation may not add: the first element or attribute outside the lists
- *  above, a URL outside the schemes, or a style this check does not read. */
-function translationSafetyRefusal(tree: HtmlFragment): TranslatedMarkupResult | null {
+ *  above, a URL outside the schemes, or a style this check does not read. An attribute of
+ *  {@link SOURCE_HELD_ATTRIBUTE} passes only as one of `held`, the source's. */
+function translationSafetyRefusal(tree: HtmlFragment, held: ReadonlySet<string>): TranslatedMarkupResult | null {
   for (const [c] of descendants(tree, false)) {
     if (!isElement(c)) continue;
     if (isPassthrough(c)) {
@@ -1817,7 +1841,8 @@ function translationSafetyRefusal(tree: HtmlFragment): TranslatedMarkupResult | 
     for (const a of c.attrs) {
       const name = a.prefix ? `${a.prefix}:${a.name}` : a.name;
       const sourceMark = SOURCE_MARK_ELEMENTS.has(c.tagName) && SOURCE_MARK_ATTRIBUTE.test(name);
-      if (a.prefix || a.namespace || !(TRANSLATION_ATTRIBUTES.has(name) || EDITOR_ATTRIBUTE.test(name) || sourceMark)) {
+      const sourceHeld = SOURCE_HELD_ATTRIBUTE.test(name) && held.has(JSON.stringify([c.tagName, name, a.value]));
+      if (a.prefix || a.namespace || !(TRANSLATION_ATTRIBUTES.has(name) || EDITOR_ATTRIBUTE.test(name) || sourceMark || sourceHeld)) {
         return translationRefused('attribute_not_allowed', `${c.tagName} ${name}`);
       }
       if (name === 'style' && styleNotRead(a.value)) return translationRefused('attribute_not_allowed', `${c.tagName} style="${a.value}"`);
@@ -1959,6 +1984,7 @@ function hiddenIn(texts: readonly string[]): Map<number, number> {
  * hold no markup the source does not, and none outside the lists above even where the source does.
  * - Elements with their attributes (values decoded) are a multiset; the target's is within the
  *   source's. `title` and `alt` may be translated, but must stand where the source has them.
+ *   `tabindex` and a data attribute pass only as the same element of the source holds them.
  * - The block skeleton (order and nesting of {@link TRANSLATION_BLOCKS}) is the source's; an inline
  *   element stays inside the block the source has it in.
  * - Hidden characters, per code point, no more often than in the source, in its text and in its
@@ -1999,9 +2025,9 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
       return translationRefused('not_canonical', 'The translation once serialised is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     if (serialize(tree) !== serialized) return translationRefused('not_canonical', 'The translation parses to another tree once serialised.');
-    const safety = translationSafetyRefusal(tree);
-    if (safety !== null) return safety;
     const sourceTree = withoutComments(sourceRead);
+    const safety = translationSafetyRefusal(tree, sourceHeldAttributes(sourceTree));
+    if (safety !== null) return safety;
 
     const t = translationShapeOf(tree);
     const s = translationShapeOf(sourceTree);
