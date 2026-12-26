@@ -108,7 +108,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
   ['workflow', 'manifest_name workflows'],
   ['steps', 'steps step_id'],
   ['tasks', 'tasks'],
-  // Who made a row: null for the owner and the mandate, `mandate:<login address>` for a person with access.
+  // Who made a row: `owner`, `cp-admin` or null when it was not a person with access, `mandate:<login address>` when it was.
   ['address', 'created_by'],
   ['file', 'file'],
 ];
@@ -169,13 +169,13 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   // And the service's own address: its base, the token address, and for a shop the store's host.
   'GET /api/api-profiles': {
     name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', 'profiles.oauth_grant.account': 'address',
-    'profiles.oauth_grant.state': 'state', 'profiles.created_by': 'address', 'profiles.oauth_grant.connected_by': 'address',
+    'profiles.oauth_grant.state': 'state', 'profiles.oauth_grant.connected_by': 'address',
     ...serviceOf('profiles'), 'profiles.store_access_ends.host': 'host', 'profiles.store_access_ends': 'state',
     'profiles.store_access_ends.ended': 'state', 'profiles.store_access_ends.at': 'state', 'profiles.connect_off': 'state',
   },
   'GET /api/api-profiles/:id': {
     name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', profile: 'state', 'profile.oauth_grant.account': 'address',
-    'profile.oauth_grant.state': 'state', 'profile.created_by': 'address', 'profile.oauth_grant.connected_by': 'address',
+    'profile.oauth_grant.state': 'state', 'profile.oauth_grant.connected_by': 'address',
     ...serviceOf('profile'),
   },
   'GET /api/threads/:id': { title: 'title', summary: 'summary' },
@@ -706,8 +706,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     graph.linkSubjects('m-acme', [kept]);
     const due = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
     const call = tasks.create({ title: 'Acme anrufen', description: 'Wegen der Bestellung', dueDate: due, tags: ['acme'] });
-    // Made by a person with access, so the footprint's task list carries a login address too.
-    engineDb.getDb().prepare('UPDATE tasks SET assignee_subject_id = ?, created_by = ? WHERE id = ?').run(kept, `mandate:${MANDATE_EMAIL}`, call.id);
+    // Made by another person with access, so the footprint's and the task list's reader gets that person's address.
+    engineDb.getDb().prepare('UPDATE tasks SET assignee_subject_id = ?, created_by = ? WHERE id = ?').run(kept, 'mandate:jan@example.invalid', call.id);
     paths['GET /api/kg/entities/:id'] = `/api/kg/entities/${kept}`;
 
     const { getFileAreaDir } = await import('../core/workspace.js');
@@ -1073,8 +1073,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       expect(unreached(CARRIES['GET /api/threads']!, empty)).toEqual(CARRIES['GET /api/threads']!.filter((k) => k !== 'state'));
       expect(empty.reached.size).toBe(0);
       // A field present but null, empty or a flag is placed, and still reaches nothing.
-      const blank = measure('GET /api/threads', 'application/json', '{"threads":[{"title":"","summary":null,"total_tokens":0}]}');
-      expect([...blank.kinds.keys()].sort()).toEqual(['cost', 'state', 'summary', 'title']);
+      const blank = measure('GET /api/threads', 'application/json', '{"threads":[{"title":"","summary":null,"total_tokens":0,"created_by":null}]}');
+      expect([...blank.kinds.keys()].sort()).toEqual(['address', 'cost', 'state', 'summary', 'title']);
       expect([...blank.reached.keys()].sort()).toEqual(['cost', 'state']);
       expect(unreached(CARRIES['GET /api/threads']!, blank)).toEqual(['title', 'summary', 'address']);
       // An object counts only with a leaf that holds something, at any depth.
