@@ -47,7 +47,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     checksumBinding chatThreadId classifiedAt classifierVersion client_key client_source collections columns
     communityCount compared completed_at composition_json computedAt confidence configured confirmedAt confirmed_at
     conflict conflicts connectedBy connection_created_at connection_id consentFields contained context_id
-    contract_grant_id contract_state count counts create createdAt _created_at created_at created_by daily databases
+    contract_grant_id contract_state count counts create createdAt _created_at created_at daily databases
     dataStoreRows date day decidedAt degraded delete deselected draft_ready duration_ms durableMemory effect enabled end
     end_iso entityCount entityType entries executable executedAt expiresAt expiresInMs fail_count
     failed failedCount failedOnce failureLimit firstSeenAt firstSessionAt foundAsPlanned grantEnabled grant_id haltKey
@@ -108,6 +108,8 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
   ['workflow', 'manifest_name workflows'],
   ['steps', 'steps step_id'],
   ['tasks', 'tasks'],
+  // Who made a row: `owner`, `cp-admin` or null when it was not a person with access, `mandate:<login address>` when it was.
+  ['address', 'created_by'],
   ['file', 'file'],
 ];
 
@@ -140,7 +142,6 @@ const serviceOf = (at: string): Record<string, Kind> => ({
 });
 /** Field names placed per route, for names whose kind depends on the route. */
 const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
-  // `created_by` stays state here, as on every route but the API profiles.
   'GET /api/threads': { title: 'title', summary: 'summary' },
   // The backup plan: which of off, daily or weekly, whether its save stamped it, and its next run.
   'GET /api/backups/schedule': { plan: 'state', confirmed: 'state', nextRunAt: 'state' },
@@ -168,13 +169,13 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   // And the service's own address: its base, the token address, and for a shop the store's host.
   'GET /api/api-profiles': {
     name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', 'profiles.oauth_grant.account': 'address',
-    'profiles.oauth_grant.state': 'state', 'profiles.created_by': 'address', 'profiles.oauth_grant.connected_by': 'address',
+    'profiles.oauth_grant.state': 'state', 'profiles.oauth_grant.connected_by': 'address',
     ...serviceOf('profiles'), 'profiles.store_access_ends.host': 'host', 'profiles.store_access_ends': 'state',
     'profiles.store_access_ends.ended': 'state', 'profiles.store_access_ends.at': 'state', 'profiles.connect_off': 'state',
   },
   'GET /api/api-profiles/:id': {
     name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', profile: 'state', 'profile.oauth_grant.account': 'address',
-    'profile.oauth_grant.state': 'state', 'profile.created_by': 'address', 'profile.oauth_grant.connected_by': 'address',
+    'profile.oauth_grant.state': 'state', 'profile.oauth_grant.connected_by': 'address',
     ...serviceOf('profile'),
   },
   'GET /api/threads/:id': { title: 'title', summary: 'summary' },
@@ -600,7 +601,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
   async function seed(): Promise<void> {
     const e = inner().engine;
     const threads = need(e.getThreadStore(), 'thread store');
-    threads.createThread(THREAD, { title: 'Offerte Brunner' });
+    // Begun by a person with access, so every route that sends the chat carries a login address.
+    threads.createThread(THREAD, { title: 'Offerte Brunner', created_by: `mandate:${MANDATE_EMAIL}` });
     const proposed = need(e.getKeywordCardStore(), 'keyword card store').propose(THREAD, [{ kind: 'api', connectionId: 'shop-carries', host: 'acme.myshopify.com' }], {
       accepted: [{ input: 'Lampe', catalogForm: 'lampe rot' }], notInCatalog: ['kerze'], truncated: { productsRead: 5000 }, nothingPublic: false,
     });
@@ -704,7 +706,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     graph.linkSubjects('m-acme', [kept]);
     const due = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
     const call = tasks.create({ title: 'Acme anrufen', description: 'Wegen der Bestellung', dueDate: due, tags: ['acme'] });
-    engineDb.getDb().prepare('UPDATE tasks SET assignee_subject_id = ? WHERE id = ?').run(kept, call.id);
+    // Made by another person with access, so the footprint's and the task list's reader gets that person's address.
+    engineDb.getDb().prepare('UPDATE tasks SET assignee_subject_id = ?, created_by = ? WHERE id = ?').run(kept, 'mandate:jan@example.invalid', call.id);
     paths['GET /api/kg/entities/:id'] = `/api/kg/entities/${kept}`;
 
     const { getFileAreaDir } = await import('../core/workspace.js');
@@ -1070,10 +1073,10 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       expect(unreached(CARRIES['GET /api/threads']!, empty)).toEqual(CARRIES['GET /api/threads']!.filter((k) => k !== 'state'));
       expect(empty.reached.size).toBe(0);
       // A field present but null, empty or a flag is placed, and still reaches nothing.
-      const blank = measure('GET /api/threads', 'application/json', '{"threads":[{"title":"","summary":null,"total_tokens":0}]}');
-      expect([...blank.kinds.keys()].sort()).toEqual(['cost', 'state', 'summary', 'title']);
+      const blank = measure('GET /api/threads', 'application/json', '{"threads":[{"title":"","summary":null,"total_tokens":0,"created_by":null}]}');
+      expect([...blank.kinds.keys()].sort()).toEqual(['address', 'cost', 'state', 'summary', 'title']);
       expect([...blank.reached.keys()].sort()).toEqual(['cost', 'state']);
-      expect(unreached(CARRIES['GET /api/threads']!, blank)).toEqual(['title', 'summary']);
+      expect(unreached(CARRIES['GET /api/threads']!, blank)).toEqual(['title', 'summary', 'address']);
       // An object counts only with a leaf that holds something, at any depth.
       expect(holds({ label: '', source: null, inner: { flag: false, list: [], deeper: [{ text: '' }] } })).toBe(false);
       expect(holds({ inner: { deeper: [{ text: 'x' }] } })).toBe(true);
