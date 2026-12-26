@@ -360,7 +360,8 @@ function apiStoreOnDb(seed: ApiProfile | null): { store: InstanceType<typeof Api
   }
   return { store, engine };
 }
-const API_READS = ['get', 'storedProfile', 'knownProfiles', 'saveRefusal', 'deleteRefusal', 'deleteBlock', 'engineLessRefusal', 'unreadableSourceOf', 'unreadableClearedByHand', 'trailIdOf', 'newTrailId',
+// waitingProfiles only reads: it returns the import's waiting profiles (api-store.ts:3900).
+const API_READS = ['get', 'storedProfile', 'knownProfiles', 'waitingProfiles', 'saveRefusal', 'deleteRefusal', 'deleteBlock', 'engineLessRefusal', 'unreadableSourceOf', 'unreadableClearedByHand', 'trailIdOf', 'newTrailId',
   'getProfiles', 'getAll', 'list', 'heldBackProfiles', 'hostOwners', 'profileForHost', 'isHeldBack', 'waitingConnections', 'heldBack'] as const;
 
 // ── the fixtures: one per site and branch ───────────────────────────────────
