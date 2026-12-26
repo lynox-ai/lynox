@@ -32,6 +32,8 @@ interface RunOpts {
   runId?: string;
   parentPrompt?: SubAgentPromptHandles;
   stopSignal?: AbortSignal;
+  endSignal?: AbortSignal;
+  endError?: string;
   abortScope?: { members: Set<{ abort: () => void }> };
 }
 
@@ -49,13 +51,20 @@ const wf = vi.hoisted(() => ({
   ended: undefined as Record<string, unknown> | undefined,
   /** The agent of the step in flight, as the runner puts it in the run's scope. */
   agents: [] as AbortController[],
+  /** What the stepped run was handed, and what its end carries besides. */
+  handed: undefined as RunOpts | undefined,
+  extra: {} as Record<string, unknown>,
 }));
 vi.mock('./saved-workflow-runner.js', () => ({
   runGuardedSavedWorkflow: async (engine: unknown, _id: unknown, _params: unknown, opts: RunOpts) => {
     if (engine !== wf.stepped) return { ok: true, status: 'completed', runId: 'r-other' };
-    const end = (r: Record<string, unknown>): Record<string, unknown> => { wf.ended = r; return r; };
+    wf.handed = opts;
+    const runId = opts.runId ?? 'r-stepped';
+    const end = (r: Record<string, unknown>): Record<string, unknown> => { wf.ended = { ...r, ...wf.extra }; return wf.ended; };
     for (let i = 0; i < wf.steps; i++) {
-      if (opts.stopSignal?.aborted === true) return end({ ok: true, status: 'failed', error: WORKFLOW_STOPPED_ERROR, runId: opts.runId });
+      // As the runner reads them before each step: the owner's stop first, then an end of another kind.
+      if (opts.stopSignal?.aborted === true) return end({ ok: true, status: 'failed', error: WORKFLOW_STOPPED_ERROR, runId });
+      if (opts.endSignal?.aborted === true) return end({ ok: true, status: 'failed', error: opts.endError, runId });
       wf.reached += 1;
       const agent = new AbortController();
       wf.agents.push(agent);
@@ -65,7 +74,7 @@ vi.mock('./saved-workflow-runner.js', () => ({
       wf.calls.push(runLeaseHeld());
       opts.abortScope?.members.delete(agent);
     }
-    return end({ ok: true, status: 'completed', runId: opts.runId });
+    return end({ ok: true, status: 'completed', runId });
   },
 }));
 vi.mock('../tools/builtin/pipeline.js', async (importOriginal) => ({
@@ -85,7 +94,7 @@ const closers: Array<() => void> = [];
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-  Object.assign(wf, { stepped: undefined, asks: false, steps: 3, reached: 0, calls: [], gates: [], answers: [], ended: undefined, agents: [] });
+  Object.assign(wf, { stepped: undefined, asks: false, steps: 3, reached: 0, calls: [], gates: [], answers: [], ended: undefined, agents: [], handed: undefined, extra: {} });
 });
 
 afterEach(async () => {
@@ -148,19 +157,21 @@ function boot(dir: string, heartbeatMs = 60_000): Proc {
   return { loop, engine, history, tm, db: engineDb.getDb(), prompts, notify };
 }
 
-/** The owner's hourly schedule of a saved workflow, due now. */
-function plan(p: Proc): void {
+/** The owner's hourly schedule of a saved workflow, due now; or a one-shot with retries. */
+function plan(p: Proc, over: { once?: true; maxRetries?: number } = {}): void {
   p.db.prepare("INSERT INTO workflows (id, name, definition_json, created_at) VALUES ('wf', 'Weekly offer', ?, '2026-01-01 00:00:00')")
     .run(JSON.stringify({ id: 'wf', name: 'Weekly offer', steps: [] }));
   p.history.insertTrigger({
-    id: 'p', title: 'Weekly offer', source: 'cron', effect: 'run_workflow', pipelineId: 'wf', scheduleCron: '0 * * * *', nextRunAt: PAST,
+    id: 'p', title: 'Weekly offer', source: over.once === true ? 'manual' : 'cron', effect: 'run_workflow', pipelineId: 'wf',
+    ...(over.once === true ? {} : { scheduleCron: '0 * * * *' }), nextRunAt: PAST,
+    ...(over.maxRetries !== undefined ? { maxRetries: over.maxRetries } : {}),
     confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner', createdBy: 'owner',
   });
 }
 
-interface Row { last_run_status: string | null; last_run_result: string | null; lease_holder: string | null }
+interface Row { status: string; last_run_status: string | null; last_run_result: string | null; last_run_id: string | null; retry_count: number | null; lease_holder: string | null }
 function row(p: Proc): Row {
-  return p.db.prepare('SELECT last_run_status, last_run_result, lease_holder FROM triggers WHERE id = ?').get('p') as Row;
+  return p.db.prepare('SELECT status, last_run_status, last_run_result, last_run_id, retry_count, lease_holder FROM triggers WHERE id = ?').get('p') as Row;
 }
 
 async function settle(): Promise<void> {
@@ -225,6 +236,8 @@ describe('a workflow run whose lease goes while it runs', () => {
     expect(entry.leaseStop?.signal.aborted, 'its heartbeat stopped the workflow').toBe(true);
     expect(entry.controller.signal.aborted, 'by its own stop, not the controller its questions read as a teardown').toBe(false);
     expect(wf.agents.map((x) => x.signal.aborted), 'and the agent of the step in flight was aborted').toEqual([false, true]);
+    expect(wf.handed?.stopSignal?.aborted, 'the runner reads no owner\'s stop: nobody stopped it').toBe(false);
+    expect(wf.handed?.endSignal?.aborted, 'it reads an end of its own').toBe(true);
     next();
     await until(() => !active(a).has('p'), 'the run ended');
     await settle();
@@ -302,11 +315,12 @@ describe('a workflow run whose lease goes while it runs', () => {
     await settle();
     expect(wf.calls, 'its second call was not let go').toEqual([true, false]);
     expect(wf.reached, 'and its third step never ran').toBe(2);
-    expect(wf.ended?.['status'], 'the runner returned before the rest of the run').toBe('failed');
+    expect(wf.ended, 'the runner returned before the rest of the run, with the lease\'s sentence in its own record').toMatchObject({ status: 'failed', error: WORKFLOW_LEASE_LOST_RESULT });
     expect(entry.displaced, 'not displaced: the lease may still be its own').not.toBe(true);
     const r = row(a);
     expect(r.last_run_status, 'booked as failed, not as a success').toBe('failed');
     expect(r.last_run_result).toContain(WORKFLOW_LEASE_LOST_RESULT);
+    expect(r.last_run_id, 'the trigger still names the run').toBe('r-stepped');
     expect(a.notify.mock.calls.slice(pushed).map(([m]) => (m as NotificationMessage).title), 'told as failed').toEqual(['\u2717 Weekly offer']);
   });
 
@@ -324,5 +338,47 @@ describe('a workflow run whose lease goes while it runs', () => {
     expect(wf.calls).toEqual([true, false]);
     expect(wf.ended?.['status'], 'the runner saw every step through').toBe('completed');
     expect(row(a).last_run_status, 'booked as failed, not as a success').toBe('failed');
+  });
+
+  it('a renewal that throws at a call while the owner stops the run: it is booked as the owner\'s stop, not as a failure, and not retried', async () => {
+    const a = boot(newDir());
+    wf.stepped = a.engine;
+    plan(a, { once: true, maxRetries: 2 });
+    const entry = await firstStepDone(a);
+    entry.leaseUntil = Date.now() - 1;
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    expect(a.loop.stopTask('p').kind).toBe('requested');
+    next();
+    await until(() => !active(a).has('p'), 'the run ended');
+    await settle();
+    expect(wf.calls).toEqual([true, false]);
+    expect(row(a)).toMatchObject({ last_run_status: 'stopped', retry_count: 0 });
+  });
+
+  it('a one-shot whose replaying step did not make its recorded call is not tried again after a lease end either', async () => {
+    const a = boot(newDir());
+    wf.stepped = a.engine;
+    wf.extra = { replayRefused: true };
+    plan(a, { once: true, maxRetries: 2 });
+    const entry = await firstStepDone(a);
+    entry.leaseUntil = Date.now() - 1;
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    next();
+    await until(() => !active(a).has('p'), 'the run ended');
+    await settle();
+    expect(row(a)).toMatchObject({ last_run_status: 'failed', retry_count: 0 });
+  });
+
+  it('CONTROL: without that, a one-shot with retries that ends so is tried again', async () => {
+    const a = boot(newDir());
+    wf.stepped = a.engine;
+    plan(a, { once: true, maxRetries: 2 });
+    const entry = await firstStepDone(a);
+    entry.leaseUntil = Date.now() - 1;
+    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    next();
+    await until(() => !active(a).has('p'), 'the run ended');
+    await settle();
+    expect(row(a)).toMatchObject({ last_run_status: 'failed', retry_count: 1 });
   });
 });

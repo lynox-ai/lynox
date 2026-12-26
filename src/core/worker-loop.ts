@@ -930,6 +930,9 @@ const ORIGIN_NOTICE_OF_ERROR = new WeakMap<object, string>();
 /** The error of a workflow run that threw after a step was refused a page, with that cause: recorded
  *  with it and not tried again, since the retry would meet the same refusal and repeat the rest. */
 const READ_REFUSED_OF_ERROR = new WeakMap<object, ReadRefusedReason>();
+/** The error of a workflow run that ended because it no longer held its lease: its run's id, so the
+ *  trigger still names the run, and whether a retry would only meet the same refusal again. */
+const LEASE_ENDED_OF_ERROR = new WeakMap<object, { readonly runId: string | undefined; readonly noRetry: boolean }>();
 
 export class WorkerLoop {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -3339,8 +3342,10 @@ export class WorkerLoop {
       // the trigger list can say it (`blocked_reason`). Any other error stores none.
       const runCause: RunCause | undefined = status === 'failed' && err instanceof WatchFetchFailure ? { kind: 'watch_fetch', cause: err.watchCause } : undefined;
       const readRefused = status === 'failed' && typeof err === 'object' && err !== null ? READ_REFUSED_OF_ERROR.get(err) : undefined;
+      const leaseEnded = typeof err === 'object' && err !== null ? LEASE_ENDED_OF_ERROR.get(err) : undefined;
       const { retry: willRetry, displaced } = this.#recordRun(taskManager, task.id, recordedError, status, entry,
-        readRefused !== undefined ? { cause: readRefused, noRetry: true } : runCause === undefined ? undefined : { cause: runCause });
+        leaseEnded !== undefined ? { runId: leaseEnded.runId, ...(leaseEnded.noRetry ? { noRetry: true as const } : {}) }
+          : readRefused !== undefined ? { cause: readRefused, noRetry: true } : runCause === undefined ? undefined : { cause: runCause });
       if (displaced) this.#logDisplaced(task, err);
 
       // If the task was parked on a human it was interrupted while waiting.
@@ -5027,7 +5032,8 @@ export class WorkerLoop {
   ): Promise<void> {
     const runAs = this.#runAs(task.id, starter);
     // The run stops on the owner's stop and on a lost lease (`ActiveTask.leaseStop`) alike: before
-    // its next step, with its step agents and its question's wait. Only the owner's is read as theirs.
+    // its next step, with its step agents and its question's wait. Only the owner's is read as theirs:
+    // the runner gets the lease's as an end of its own (`endSignal`), with its own sentence.
     const stop = leaseStop === undefined ? ownerStop : AbortSignal.any([ownerStop, leaseStop]);
     // What the run is handed for a stop: the OWNER'S signal (`ActiveTask.ownerStop`), not
     // the task controller. The deadline and the shutdown abort that controller too, and
@@ -5246,7 +5252,8 @@ export class WorkerLoop {
         const where = mappedValueOutsideTaskText(runStepIds(p.steps, stepRunNames(p.steps)), event.mappedNames);
         return where === null ? null : `${EVENT_MAPPING_REFUSED} ${where}`;
       },
-      stopSignal: stop,
+      stopSignal: ownerStop,
+      ...(leaseStop !== undefined ? { endSignal: leaseStop, endError: WORKFLOW_LEASE_LOST_RESULT } : {}),
       abortScope: scope,
       // The run's id is set here when it may ask: its questions and its thread carry it.
       ...(questions !== undefined ? {
@@ -5256,13 +5263,6 @@ export class WorkerLoop {
       } : {}),
     });
     stop.removeEventListener('abort', onStop);
-
-    // The run no longer held its lease, or could not tell, and stopped (`#endForLostLease`), and its
-    // calls were refused from then on: whatever its steps returned, it did not do its work. It ends
-    // as a failure in the run's catch, the one end path that books it only under the lease and
-    // tells nothing of a run another process took (`displaced`). Before the owner's stop: a stop
-    // that meets a lost lease is not booked over the new holder's record either.
-    if (leaseStop?.aborted === true) throw new Error(WORKFLOW_LEASE_LOST_RESULT);
 
     // The owner stopped it: recorded as their stop, not a failure — no retry, no escalation,
     // no notification (the owner is the one who asked). Keyed on the run's own error, which
@@ -5407,6 +5407,19 @@ export class WorkerLoop {
     // A run that went on without a page it was refused did not do its work, whatever its status: under
     // `on_failure: continue` it completes with the failed step.
     const readRefused = readRefusedCause(result.originRefusals);
+    // The run no longer held its lease, or could not tell, and stopped (`#endForLostLease`), and its
+    // calls were refused from then on: whatever its steps returned, it did not do its work. It ends
+    // as a failure in the run's catch, the one end path that tells nothing of a run another process
+    // took (`displaced`); every end, there or above, is booked only under the lease (`leaseFenced`).
+    // The ends above keep their own cause, the owner's stop among them. The refused sends go into
+    // the record as for any thrown failure, never into the push; a run refused a page or a replay is
+    // not tried again, as below.
+    if (leaseStop?.aborted === true) {
+      const failure = new Error(WORKFLOW_LEASE_LOST_RESULT);
+      this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
+      LEASE_ENDED_OF_ERROR.set(failure, { runId: result.runId, noRetry: readRefused !== null || result.replayRefused === true });
+      throw failure;
+    }
     const success = result.status === 'completed' && readRefused === null;
     endEvent(this.#runSlotOf(task.id), success
       ? { state: 'done', runId: result.runId }

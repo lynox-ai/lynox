@@ -41,4 +41,4 @@ export const RUN_LEASE_LOST_RESULT = 'Not run: this scheduled run could not conf
  * The recorded end of a workflow run stopped because it no longer held its lease, or could not
  * tell: the owner reads it with the failure, when this process still tells the end.
  */
-export const WORKFLOW_LEASE_LOST_RESULT = 'The workflow stopped before its next step: lynox could not confirm that this run was still the only one of its schedule.';
+export const WORKFLOW_LEASE_LOST_RESULT = 'The workflow stopped before its next step: lynox could not confirm that this was the only run of this plan. Steps already finished are not undone.';

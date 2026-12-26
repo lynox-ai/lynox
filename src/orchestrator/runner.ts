@@ -216,9 +216,12 @@ export interface RunManifestOptions {
    * Aborted when the run that started this one ended, whatever ended it (a chat's stop, its time
    * limit, the timeout of the step that ran it). Read where `stopSignal` is read, after it, so an
    * owner's stop keeps its own cause; the run then starts no further step and ends with
-   * {@link WORKFLOW_CALLER_ENDED_ERROR}. Set by the in-session path, which has no owner-only stop.
+   * {@link WORKFLOW_CALLER_ENDED_ERROR}. Set by the in-session path, which has no owner-only stop,
+   * and by the worker's scheduled run for a run that no longer holds its lease (with `endError`).
    */
   endSignal?: AbortSignal | undefined;
+  /** What the run ends with when `endSignal` ends it, in place of {@link WORKFLOW_CALLER_ENDED_ERROR}. */
+  endError?: string | undefined;
   /**
    * The question channel's state, for a scheduled run whose steps may ask its owner (PRD 3b-2
    * §4.5, G5): a question that went unanswered halts the run, after the owner's stop, and the
@@ -314,6 +317,8 @@ export interface RunCtxInput {
    * {@link WORKFLOW_CALLER_ENDED_ERROR}. Set by the in-session path, which has no owner-only stop.
    */
   endSignal?: AbortSignal | undefined;
+  /** See `RunManifestOptions.endError`. */
+  endError?: string | undefined;
   /** See `RunManifestOptions.questionWait`. */
   questionWait?: import('../core/workflow-questions.js').WorkflowQuestionWait | undefined;
   /** See `RunManifestOptions.chatOrigin`. */
@@ -363,6 +368,7 @@ export function buildRunCtx(input: RunCtxInput): StartedRunOptions {
     abortScope: input.abortScope,
     stopSignal: input.stopSignal,
     endSignal: input.endSignal,
+    endError: input.endError,
     questionWait: input.questionWait,
     chatOrigin: input.chatOrigin,
     parentChangeset: input.parentChangeset,
@@ -387,7 +393,7 @@ function endedWithCaller(options: RunManifestOptions, state: RunState): boolean 
   if (options.endSignal?.aborted !== true) return false;
   if (state.status !== 'running') return true;
   state.status = 'failed';
-  state.error = WORKFLOW_CALLER_ENDED_ERROR;
+  state.error = options.endError ?? WORKFLOW_CALLER_ENDED_ERROR;
   state.completedAt = new Date().toISOString();
   return true;
 }
