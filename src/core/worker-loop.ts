@@ -914,9 +914,13 @@ export function handRunCovers(grant: HandRunGrant | null, t: { created_by?: stri
   return isMandateTag(lastParty) && lastParty === principalTag(grant.principal);
 }
 
-/** An engine consent's options as a notification lists them: the keys in the owner's words. */
+/**
+ * An engine consent's options as a notification lists them: the keys in the owner's words. A door
+ * is treated like other writes only from the owner's browser session (`/reply`), so a notification
+ * never offers that key.
+ */
 function consentInquiryOptions(kind: ConsentKind, language: 'de' | 'en', action?: ConsentAction): string[] {
-  return CONSENT_KEYS[kind].map((key) => (key === 'confirm' && action !== undefined ? CONSENT_ACTION_LABELS[language][action] : consentLabel(kind, key, language)));
+  return CONSENT_KEYS[kind].filter((key) => key !== 'allow-door').map((key) => (key === 'confirm' && action !== undefined ? CONSENT_ACTION_LABELS[language][action] : consentLabel(kind, key, language)));
 }
 
 /** The refusal notice of a run that ended by throwing, carried from the run to where the failure is recorded. */
@@ -4324,7 +4328,7 @@ export class WorkerLoop {
         promptId = promptStore.insertQuestion({ blocked: meta?.blocked === true, attended: false }, session.sessionId, question, options, undefined, storedSegments, undefined, task.id, {
           principal: runAs,
           handRun: active?.handRun === true,
-        }, meta?.consent, meta?.consentAction, meta?.consentLanguage);
+        }, meta?.consent, meta?.consentAction, meta?.consentLanguage, meta?.consentDoor);
       } catch (err: unknown) {
         if (err instanceof UnattendedBlockError) return UNATTENDED_BLOCK_ANSWER;
         throw err;

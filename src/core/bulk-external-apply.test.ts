@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { Containment } from './containment.js';
+import { pluginDoorAllowKey, setPluginDoorAllowSource } from './outbound-write.js';
 import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import type { AttachedConnection } from './bulk-connection.js';
@@ -685,6 +686,30 @@ describe('applying an external run', () => {
       expect(await c.write(woo(1), 'PATCH', { price: '9' })).toEqual({ kind: 'ok', value: undefined });
       expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['PATCH /wp-json/wc/v3/products/1']);
     } finally {
+      restore();
+    }
+  });
+
+  // A plugin's own door on the shop is held for a run, under its grant too, until the owner lets
+  // that door on that shop be treated like other writes (`plugin-door-allow.ts`).
+  it('writes through a plugin\'s door only once the owner treats that door on that shop like other writes', async () => {
+    const s = shop();
+    const door = `https://${HOST}/wp-json/acme-pay/v1/items/1`;
+    s.items.set('/wp-json/acme-pay/v1/items/1', { id: 1, price: '12.00', updated_at: 't0' });
+    const restore = serve(s);
+    try {
+      const c = client({ contract: mintBulkContract(HOST, [door]), connectedAccount: () => true });
+      s.requests.length = 0;
+      expect(await c.write(door, 'PATCH', { price: '9' })).toEqual({ kind: 'not_granted' });
+      expect(s.requests).toEqual([]);
+      // Another namespace allowed on the shop, and this one on another shop: still held.
+      setPluginDoorAllowSource(() => new Set([pluginDoorAllowKey(HOST, 'rest', 'acme-pay/v2'), pluginDoorAllowKey('other.example', 'rest', 'acme-pay/v1')]));
+      expect(await c.write(door, 'PATCH', { price: '9' })).toEqual({ kind: 'not_granted' });
+      setPluginDoorAllowSource(() => new Set([pluginDoorAllowKey(HOST, 'rest', 'acme-pay/v1')]));
+      expect(await c.write(door, 'PATCH', { price: '9' })).toEqual({ kind: 'ok', value: undefined });
+      expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['PATCH /wp-json/acme-pay/v1/items/1']);
+    } finally {
+      setPluginDoorAllowSource(null);
       restore();
     }
   });

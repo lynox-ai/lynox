@@ -49,7 +49,7 @@ import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallS
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
-import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, goesThroughPluginDoor, PLUGIN_DOOR_WAY, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
+import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, goesThroughPluginDoor, pluginDoorAllowSnapshot, pluginDoorOffer, PLUGIN_DOOR_WAY, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
 import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
@@ -4052,15 +4052,18 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // A field whose value sets off such an effect (a WooCommerce order's status, a product's stock)
     // counts the same, on a host with or without a connected account: the same table a bulk run
     // holds back from (`OUTBOUND_EFFECT_FIELDS`), read from the query and from the body as sent.
+    // The plugin doors the owner lets be treated like other writes, read once for this call: every
+    // reading below takes the same snapshot (`pluginDoorAllowSnapshot`), a hop's included.
+    const doorAllows = pluginDoorAllowSnapshot();
     const outboundEffect = isOutboundEffectWrite(input.url, gatedMethod) ||
-      outboundEffectOfWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers) !== null;
+      outboundEffectOfWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers, doorAllows) !== null;
     // Why the field table holds it, for the owner's question and for the model when it is refused
     // (`outboundEffectReasons`): display only, the decision above stays the table's.
-    const effectReasons = outboundEffectReasons(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers);
+    const effectReasons = outboundEffectReasons(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers, doorAllows);
     const effectHeld = effectReasons.map((says) => ` ${effectHeldNote(says)}`).join('');
     // A write through a plugin's door, which a run with no one to ask cannot make: the way out,
     // whichever reason it is held by.
-    const doorWay = goesThroughPluginDoor(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers) ? ` ${PLUGIN_DOOR_WAY}` : '';
+    const doorWay = goesThroughPluginDoor(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers, doorAllows) ? ` ${PLUGIN_DOOR_WAY}` : '';
     // A write to an account connected through a built-in provider (a profile with `preset_id`)
     // is asked every time, and no contract grants one: one scope of such a provider can cover
     // creating, changing, cancelling, booking a payment, issuing and sending, and a provider
@@ -4085,6 +4088,15 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     if (liftedBy !== undefined) noteGrantLift({ grantId: liftedBy, entry: 'v1' });
     const approvalHost = normalizeApprovalHost(new URL(input.url).hostname);
     const remembers = isWriteMethod(gatedMethod) && gatedMethod !== 'DELETE' && !graphqlMutates && !outboundEffect && !connectedAccount && isOwnerPrincipal(agent.principal);
+    // A write held by a plugin's door alone, in the owner's session, may offer a second yes: this
+    // door on this shop treated like other writes from now on (`guard-door`). Only where that door
+    // is all that holds it (`pluginDoorOffer`), and nothing the tool holds besides: a connected
+    // account, a GraphQL mutation, a delete. The door offered is the one read here, and the reply
+    // route stores that one, never one the answer names.
+    const doorOffer = outboundEffect && isWriteMethod(gatedMethod) && gatedMethod !== 'DELETE' && !graphqlMutates && !connectedAccount && isOwnerPrincipal(agent.principal)
+      ? pluginDoorOffer(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers)
+      : null;
+    const consentKind = doorOffer !== null ? 'guard-door' as const : 'guard' as const;
     // The approval key of a GraphQL read carries a marker in its method part.
     const approvalMethod = (m: string): string => (graphqlEndpoint ? `${m}:GRAPHQL` : m);
     // The service the question names and the approval is for: the host, and its scheme and port
@@ -4303,10 +4315,12 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               : said.sentNote(sentMethod, alsoNamed.join(', '));
             const answer = await promptUser(
               HTTP_DIALOG[agent.dialogLanguage ?? 'en'].outbound(toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), shownMethod, hostname, path, fields, pv`${note}${sentNote}${contextBlock}${queryBlock}${headersBlock}${bodyBlock}`),
-              consentOptions('guard'),
-              consentMeta('guard'),
+              consentOptions(consentKind),
+              consentMeta(consentKind, doorOffer !== null ? { consentDoor: doorOffer } : undefined),
             );
-            const outcome = decideConsent('guard', answer);
+            const outcome = decideConsent(consentKind, answer);
+            // A door question is never remembered (`remembers` excludes what the table holds), so the
+            // door's yes needs no ticket here: it allows this call below.
             const allowed = outcome === 'allow';
             if (remembers && allowed && batch !== undefined) {
               let tickets = approvedInBatch.get(batch);
@@ -4329,7 +4343,8 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
           if (shareKey !== undefined) pendingMap?.set(shareKey, pending);
         }
         const outcome = await pending;
-        if (outcome !== 'allow') {
+        // The door's yes allows this write as the plain yes does; the door itself the reply route stored.
+        if (outcome !== 'allow' && outcome !== 'allow-door') {
           // A no the chat's containment made, not the user: this call is refused for that, with its
           // reason, also when it only awaited a twin's question.
           refuseIfContainedAtSend(input, method, headers, repairedBody?.body ?? input.body, bulkPlanLockedFor(agent));
@@ -4452,7 +4467,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               contractGrants('http_request', { url: nextUrl, method: hop }, contract) &&
               writeMethodsNamed(redirectMethod, headers, nextUrl, hopBody).every((m) => contractGrants('http_request', { url: nextUrl, method: m }, contract)) &&
               !isOutboundEffectWrite(nextUrl, hop) &&
-              !isOutboundEffectFieldWrite(nextUrl, hop, hopBody, headers) &&
+              !isOutboundEffectFieldWrite(nextUrl, hop, hopBody, headers, doorAllows) &&
               // No contract grants a write to a connected account, on a hop either.
               (!isWriteMethod(hop) || (presetProfilesOnHost(nextUrl, toolContext).length === 0 && hostClaimant(nextUrl) === undefined));
           }

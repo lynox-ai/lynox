@@ -11,7 +11,7 @@ import { isErrorTextReducedForProcess, reduceErrorTextForProcess, _resetErrorEgr
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload, consentLanguageOfPayload } from './prompt-store.js';
+import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload, consentDoorOfPayload, consentLanguageOfPayload } from './prompt-store.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { AuditLog, TRAIL_FORM, newCorrelationId } from './audit-log.js';
@@ -4601,6 +4601,39 @@ describe('WorkerLoop', () => {
       expect(consentActionOfPayload(row.payload_json)).toBe('delete');
       // and the language it is worded in, for the card it is answered on.
       expect(consentLanguageOfPayload(row.payload_json)).toBe('de');
+      loop.stop();
+    } finally {
+      history.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A door is treated like other writes only from the owner's browser session, so a notification
+  // never offers that yes: the door question goes out with the plain two, and the door stays stored.
+  it('a door question asked from a task goes out without the yes that treats the door like other writes', async () => {
+    vi.useRealTimers();
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-wl-consent-door-'));
+    const history = new RunHistory(join(dir, 'history.db'));
+    vi.spyOn(history, 'workflowStampState').mockImplementation((p) => (p.confirmedAt ? 'holds' : 'unconfirmed'));
+    const store = new PromptStore(history.getDb());
+    const door = { host: 'shop.example.com', door: 'rest', name: 'acme-pay/v1' };
+    try {
+      const session = {
+        sessionId: 'thread-consent-door',
+        _recreateAgent: vi.fn(),
+        promptUser: undefined as ((q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>) | undefined,
+        run: vi.fn(async () => { await session.promptUser!('POST shop.example.com', ['allow', 'allow-door', 'deny'], { consent: 'guard-door', consentDoor: door, consentLanguage: 'en' }); return 'Done.'; }),
+      };
+      const task = makeTask();
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: session as unknown as Session, promptStore: store });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await loop.tick();
+      for (let i = 0; i < 200 && !store.getPending('thread-consent-door'); i++) await new Promise((r) => setTimeout(r, 5));
+      expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ inquiry: { question: 'POST shop.example.com', options: ['Allow', 'Deny'] } }));
+      const row = store.getPending('thread-consent-door')!;
+      expect(consentOfPayload(row.payload_json)).toBe('guard-door');
+      expect(consentDoorOfPayload(row.payload_json)).toEqual(door);
       loop.stop();
     } finally {
       history.close();

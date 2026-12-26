@@ -8,7 +8,7 @@ import type { AutonomyLevel } from './modes.js';
 import type { AgentWarning } from './models.js';
 import type { ConversationGrants } from '../core/conversation-grants.js';
 import type { CallApiCost, CallContract, CallFiled, GrantLift } from '../core/call-connection.js';
-import type { ConsentKind, ConsentAction } from '../contract/prompt.js';
+import type { ConsentKind, ConsentAction, ConsentDoor } from '../contract/prompt.js';
 
 export interface TabQuestion {
   question: string;
@@ -111,6 +111,12 @@ export interface PromptMeta extends PromptOrigin {
    * language, also after a reload. Words only.
    */
   consentLanguage?: 'de' | 'en' | undefined;
+  /**
+   * For a `guard-door` consent: the plugin door on its shop that its `allow-door` key treats like
+   * any other write, as the engine read it from the request (`pluginDoorOffer`). Stored with the
+   * marker; the reply route stores this door, never one an answer names.
+   */
+  consentDoor?: ConsentDoor | undefined;
 }
 
 /**
