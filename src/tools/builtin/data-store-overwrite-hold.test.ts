@@ -200,10 +200,10 @@ describe('the owner in the chat is asked before the run overwrites more than the
       agentOf({ promptUser: async (q) => { asked.push(q); return 'allow'; } })));
     expect(out).toContain('updated 120');
     expect(asked).toHaveLength(1);
-    expect(flattenPrompt(asked[0]!)).toBe('This would overwrite 120 existing rows in the table products. lynox overwrites more than 100 existing rows in one run only if you allow it.\n\nIt writes the columns: status.\n\nIn these rows it empties the columns: price.\n\nAmong them: sku-0, sku-1, sku-2, sku-3, sku-4.\n\nOverwrite them?');
+    expect(flattenPrompt(asked[0]!)).toBe('This would overwrite 120 existing rows in the table products.\n\nIn these rows it empties the columns: price.\n\nIt writes the columns: status.\n\nAmong them: sku-0, sku-1, sku-2, sku-3, sku-4.\n\nlynox overwrites more than 100 existing rows in one run only if you allow it. Overwrite them?');
     // Each name and key is its own value; the counts and words are lynox's own.
     const values = promptSegments(asked[0]!).filter((s) => s.kind === 'value').map((s) => s.text);
-    expect(values).toEqual(['products', 'status', 'price', 'sku-0', 'sku-1', 'sku-2', 'sku-3', 'sku-4']);
+    expect(values).toEqual(['products', 'price', 'status', 'sku-0', 'sku-1', 'sku-2', 'sku-3', 'sku-4']);
     expect(statusOf('sku-119')).toBe('new');
   });
 
@@ -214,7 +214,7 @@ describe('the owner in the chat is asked before the run overwrites more than the
     expect(String(await dataStoreInsertTool.handler({ collection: 'products', records: rows(0, 90) }, agent))).toContain('updated 90');
     expect(asked).toHaveLength(0);
     await dataStoreInsertTool.handler({ collection: 'products', records: rows(90, 101) }, agent);
-    expect(flattenPrompt(asked[0]!)).toBe('Das würde in der Tabelle products 11 bestehende Zeilen überschreiben. Dieser Lauf hat schon 90 bestehende Zeilen überschrieben. Mehr als 100 bestehende Zeilen in einem Lauf überschreibt lynox nur, wenn du es erlaubst.\n\nEs schreibt die Spalten: status, price.\n\nDarunter: sku-90, sku-91, sku-92, sku-93, sku-94.\n\nÜberschreiben?');
+    expect(flattenPrompt(asked[0]!)).toBe('Das würde in der Tabelle products 11 bestehende Zeilen überschreiben. Dieser Lauf hat schon 90 bestehende Zeilen überschrieben.\n\nEs schreibt die Spalten: status, price.\n\nDarunter: sku-90, sku-91, sku-92, sku-93, sku-94.\n\nMehr als 100 bestehende Zeilen in einem Lauf überschreibt lynox nur, wenn du es erlaubst. Überschreiben?');
     expect(agent.sessionCounters.dataStoreOverwrites?.count).toBe(101);
   });
 
@@ -247,10 +247,10 @@ describe('the owner in the chat is asked before the run overwrites more than the
   it('names every row when it shows them all, one row as one, and one row overwritten before as one', async () => {
     seed(300);
     const cases: Array<{ language: 'de' | 'en'; before: number; from: number; n: number; text: string }> = [
-      { language: 'en', before: 98, from: 98, n: 3, text: 'This would overwrite 3 existing rows in the table products. This run has already overwritten 98 existing rows. lynox overwrites more than 100 existing rows in one run only if you allow it.\n\nIt writes the columns: status, price.\n\nThe rows: sku-98, sku-99, sku-100.\n\nOverwrite them?' },
-      { language: 'de', before: 100, from: 100, n: 1, text: 'Das würde in der Tabelle products 1 bestehende Zeile überschreiben. Dieser Lauf hat schon 100 bestehende Zeilen überschrieben. Mehr als 100 bestehende Zeilen in einem Lauf überschreibt lynox nur, wenn du es erlaubst.\n\nEs schreibt die Spalten: status, price.\n\nDie Zeile: sku-100.\n\nÜberschreiben?' },
-      { language: 'en', before: 100, from: 100, n: 1, text: 'This would overwrite 1 existing row in the table products. This run has already overwritten 100 existing rows. lynox overwrites more than 100 existing rows in one run only if you allow it.\n\nIt writes the columns: status, price.\n\nThe row: sku-100.\n\nOverwrite it?' },
-      { language: 'de', before: 1, from: 0, n: 100, text: 'Das würde in der Tabelle products 100 bestehende Zeilen überschreiben. Dieser Lauf hat schon 1 bestehende Zeile überschrieben. Mehr als 100 bestehende Zeilen in einem Lauf überschreibt lynox nur, wenn du es erlaubst.\n\nEs schreibt die Spalten: status, price.\n\nDarunter: sku-0, sku-1, sku-2, sku-3, sku-4.\n\nÜberschreiben?' },
+      { language: 'en', before: 98, from: 98, n: 3, text: 'This would overwrite 3 existing rows in the table products. This run has already overwritten 98 existing rows.\n\nIt writes the columns: status, price.\n\nThe rows: sku-98, sku-99, sku-100.\n\nlynox overwrites more than 100 existing rows in one run only if you allow it. Overwrite them?' },
+      { language: 'de', before: 100, from: 100, n: 1, text: 'Das würde in der Tabelle products 1 bestehende Zeile überschreiben. Dieser Lauf hat schon 100 bestehende Zeilen überschrieben.\n\nEs schreibt die Spalten: status, price.\n\nDie Zeile: sku-100.\n\nMehr als 100 bestehende Zeilen in einem Lauf überschreibt lynox nur, wenn du es erlaubst. Überschreiben?' },
+      { language: 'en', before: 100, from: 100, n: 1, text: 'This would overwrite 1 existing row in the table products. This run has already overwritten 100 existing rows.\n\nIt writes the columns: status, price.\n\nThe row: sku-100.\n\nlynox overwrites more than 100 existing rows in one run only if you allow it. Overwrite it?' },
+      { language: 'de', before: 1, from: 0, n: 100, text: 'Das würde in der Tabelle products 100 bestehende Zeilen überschreiben. Dieser Lauf hat schon 1 bestehende Zeile überschrieben.\n\nEs schreibt die Spalten: status, price.\n\nDarunter: sku-0, sku-1, sku-2, sku-3, sku-4.\n\nMehr als 100 bestehende Zeilen in einem Lauf überschreibt lynox nur, wenn du es erlaubst. Überschreiben?' },
     ];
     for (const c of cases) {
       const asked: Array<string | PromptText> = [];
