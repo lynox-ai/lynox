@@ -732,6 +732,17 @@ describe('prepareArchive', () => {
     expect(data).toEqual({ note: STORE_CONNECTION_EXPORT_NOTE, tables: [], directories: [], containers_unknown: CONTAINERS_UNKNOWN });
   });
 
+  it('fails closed without engine.db when history.db records a contained chat', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-noengine-'));
+    const history = new RunHistory(join(dir, 'history.db'), null);
+    history.insertRun({ sessionId: 'lone-chat', taskText: 'x', modelTier: 'balanced', modelId: 'm' });
+    new ContainmentMirror(history.getDb()).write('lone-chat', { kind: 'api', connectionId: 'c3' });
+    history.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers_unknown).toBe(CONTAINERS_UNKNOWN);
+  });
+
   it('names no store connection data when there is none', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-clean-'));
     const ds = new DataStore(join(dir, 'datastore.db'));
