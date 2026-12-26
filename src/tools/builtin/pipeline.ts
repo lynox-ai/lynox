@@ -777,7 +777,7 @@ export interface RunSavedWorkflowResult {
   originRefusals?: import('../../core/origin-notices.js').OriginRefusal[] | undefined;
   /** The calls of the run that held an overwrite of existing table rows, as no one could be asked:
    *  the run's cause (`overwriteHeldCause`). Kept also when the run then throws. */
-  overwritesHeld?: { table: string; rows: number }[] | undefined;
+  overwritesHeld?: NonNullable<import('../../types/index.js').OverwriteTally['held']> | undefined;
   /** Pages its steps were refused are all the run failed on (`failedOnlyOnRefusedReads`). */
   readsRefusedOnly?: true | undefined;
   /** A step failed because it did not make its recorded call (`RunState.replayRefused`): a retry
@@ -1166,7 +1166,7 @@ export async function runSavedWorkflow(
   // The run's one tally of overwritten table rows, handed to every step (`runner.ts`), read here for
   // the calls it held.
   const overwrites: import('../../types/index.js').OverwriteTally = { count: 0 };
-  const heldOf = (): { overwritesHeld?: { table: string; rows: number }[] } => (overwrites.held !== undefined && overwrites.held.length > 0 ? { overwritesHeld: overwrites.held } : {});
+  const heldOf = (): { overwritesHeld?: NonNullable<import('../../types/index.js').OverwriteTally['held']> } => (overwrites.held !== undefined && overwrites.held.length > 0 ? { overwritesHeld: overwrites.held } : {});
 
   // A step id the run's context already uses, or a reference no run resolves (`template-refs.ts`),
   // here before the runner refuses it, so the caller can tell the owner which step and why in fixed

@@ -3297,6 +3297,21 @@ describe('WorkerLoop', () => {
     expect(sent.find((m) => m.audience === 'all_mandates')!.body).toBe(WORKER_NOTICES.en.memberEndForMandates('failed'));
   });
 
+  it('a run that met a member\'s connection and held an overwrite is told, even after a run that halted on the same line', async () => {
+    const { noteMemberConnection } = await import('./member-connection-notes.js');
+    const LINE = 'Connection not used: setup@example.org set up this connection (api.crm.example, profile "CRM" (id crm-api)) with their own login, so lynox does not use it for you.';
+    const task = makeTask({ last_run_status: 'halted', last_run_result: 'All done.', last_run_member_notes: [LINE] });
+    const tm = makeTaskManager([task]);
+    const session = makeSession('All done.');
+    vi.mocked(session.run).mockImplementation(async () => { noteMemberConnection(LINE); return 'All done.'; });
+    (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+    const router = makeNotificationRouter();
+    await new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000).tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const owner = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { title: string; audience?: string }).find((m) => m.audience === 'owner');
+    expect(owner?.title).toBe(`\u2717 ${task.title}`);
+  });
+
   it('a run that throws after it was refused a page is booked with the page\'s cause and not tried again', async () => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
