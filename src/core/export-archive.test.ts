@@ -681,6 +681,21 @@ describe('prepareArchive', () => {
     expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers_unknown).toBe(CONTAINERS_UNKNOWN);
   });
 
+  it('fails closed when the ids of engine.db cannot be copied and only a list job was contained', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-noids-bulk-'));
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    const db = engine.getDb();
+    db.prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase) VALUES ('shop-bulk', 'h', 'workspace', 'restorable', 'approved')`).run();
+    db.prepare(`INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('bulk_run', 'shop-bulk', 'api', 'c1', datetime('now'))`).run();
+    db.exec('DROP TABLE containment_erasures');
+    engine.close();
+    // history.db records no contained chat, so only engine.db could name the list job.
+    new RunHistory(join(dir, 'history.db'), null).close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers_unknown).toBe(CONTAINERS_UNKNOWN);
+  });
+
   it('names the chats, list jobs and runs of a store connection by id and still carries their rows', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-'));
     const f = containedFixture(dir);
@@ -761,6 +776,21 @@ describe('prepareArchive', () => {
     const prepared = await prepareArchive(dir, opts(taken.slot));
     expect(prepared.manifest.store_connection_data?.containers).toEqual({ threads: [f.thread], bulk_runs: [f.bulk], runs: [f.run], workflow_runs: [], workflows: [] });
     expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/audit_log.jsonl'], { encoding: 'utf8' }).stdout).toContain(f.bulk);
+  });
+
+  it('names only what it carries: not a chat or list job of which no row is left', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-gone-'));
+    const f = containedFixture(dir);
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    const contain = engine.getDb().prepare(`INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES (?, ?, 'api', 'c1', datetime('now'))`);
+    // Recorded as contained, but no chat, message, run, list job or audit row of them remains.
+    contain.run('thread', 'gone-chat');
+    contain.run('bulk_run', 'gone-bulk');
+    engine.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const containers = (await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers;
+    expect(containers).toEqual({ threads: [f.thread], bulk_runs: [f.bulk], runs: [f.run], workflow_runs: [], workflows: [] });
   });
 
   it('still names them while the erasure of their connection has not finished', async () => {
