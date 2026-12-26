@@ -25,6 +25,7 @@ import {
 import { ContainmentErasure, containersOfAllConnections } from './containment-erasure.js';
 import { ContainmentMirror } from './history-markers.js';
 import { threadErasureIds } from './thread-erasure.js';
+import { ThreadStore } from './thread-store.js';
 import { _setFreeBytesForTesting, EXPORT_STAGING_DIR, ExportSpaceError, GUARD_READ_CAP_BYTES, guardContent } from './workspace-export.js';
 import { isNoSpace } from '../scripts/export-archive.js';
 
@@ -631,15 +632,15 @@ describe('prepareArchive', () => {
   function containedFixture(root: string): { thread: string; run: string; bulk: string; other: string } {
     const engine = new EngineDb(join(root, 'engine.db'));
     const db = engine.getDb();
-    for (const id of ['shop-chat', 'plain-chat']) {
-      db.prepare('INSERT INTO threads (id, title) VALUES (?, ?)').run(id, id);
-    }
     db.prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase) VALUES ('shop-bulk', 'h', 'workspace', 'restorable', 'approved')`).run();
     const contain = db.prepare(`INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES (?, ?, 'api', 'c1', datetime('now'))`);
     contain.run('thread', 'shop-chat');
     contain.run('bulk_run', 'shop-bulk');
     engine.close();
     const history = new RunHistory(join(root, 'history.db'), null);
+    // Where the thread store keeps live chats: history.db.
+    const threads = new ThreadStore(history.getDb());
+    for (const id of ['shop-chat', 'plain-chat']) threads.createThread(id, { title: id });
     const run = history.insertRun({ sessionId: 'shop-chat', taskText: 'read the catalog', modelTier: 'balanced', modelId: 'm' });
     history.insertRun({ sessionId: 'plain-chat', taskText: 'hello', modelTier: 'balanced', modelId: 'm' });
     new ContainmentMirror(history.getDb()).write('shop-chat', { kind: 'api', connectionId: 'c1' });
@@ -658,8 +659,7 @@ describe('prepareArchive', () => {
       containers: { threads: [f.thread], bulk_runs: [f.bulk], runs: [f.run], workflow_runs: [], workflows: [] },
     });
     // Named, not left out: the rows are in the parts.
-    const threads = spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/threads.jsonl'], { encoding: 'utf8' }).stdout;
-    expect(threads).toContain(f.thread);
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/history.db/threads.jsonl'], { encoding: 'utf8' }).stdout).toContain(f.thread);
     expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/bulk_runs.jsonl'], { encoding: 'utf8' }).stdout).toContain(f.bulk);
     expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/history.db/runs.jsonl'], { encoding: 'utf8' }).stdout).toContain(f.run);
     // Ids only: no content of the chat or its run in the manifest.
@@ -692,10 +692,9 @@ describe('prepareArchive', () => {
 
   it('names a chat only history.db records as contained', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-copy-'));
-    const engine = new EngineDb(join(dir, 'engine.db'));
-    engine.getDb().prepare('INSERT INTO threads (id, title) VALUES (?, ?)').run('copy-chat', 'x');
-    engine.close();
+    new EngineDb(join(dir, 'engine.db')).close();
     const history = new RunHistory(join(dir, 'history.db'), null);
+    new ThreadStore(history.getDb()).createThread('copy-chat', { title: 'x' });
     new ContainmentMirror(history.getDb()).write('copy-chat', { kind: 'api', connectionId: 'c2' });
     history.close();
     const taken = acquireSlot(dir, 'export', 'http');
@@ -708,15 +707,17 @@ describe('prepareArchive', () => {
     const f = containedFixture(dir);
     // What the erasure leaves: the chat and the list job are gone, `contained` and the copy keep their rows.
     const engine = new EngineDb(join(dir, 'engine.db'));
-    engine.getDb().prepare('DELETE FROM threads WHERE id = ?').run(f.thread);
     engine.getDb().prepare('DELETE FROM bulk_runs WHERE id = ?').run(f.bulk);
+    const history = new RunHistory(join(dir, 'history.db'), null);
+    new ThreadStore(history.getDb()).deleteThread(f.thread);
+    history.close();
     expect(engine.getDb().prepare('SELECT COUNT(*) AS n FROM contained').get()).toEqual({ n: 2 });
     engine.close();
     const taken = acquireSlot(dir, 'export', 'http');
     if (!taken.ok) throw new Error('fixture');
     const prepared = await prepareArchive(dir, opts(taken.slot));
     expect(prepared.manifest.store_connection_data).toBeNull();
-    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/threads.jsonl'], { encoding: 'utf8' }).stdout).not.toContain(f.thread);
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/history.db/threads.jsonl'], { encoding: 'utf8' }).stdout).not.toContain(f.thread);
     expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/bulk_runs.jsonl'], { encoding: 'utf8' }).stdout).not.toContain(f.bulk);
   });
 

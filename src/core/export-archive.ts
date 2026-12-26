@@ -592,10 +592,13 @@ export async function containedForArchive(engineSnap: string | null, historySnap
     // the parts nor the manifest.
     const carried = (db: Database.Database | null, sql: string): Set<string> =>
       db === null ? new Set() : new Set((db.prepare(sql).all() as Array<{ id: unknown }>).map((r) => String(r.id)));
-    const threadsHeld = engineSnap === null ? new Set<string>() : new Set([
-      ...carried(engine, 'SELECT id FROM threads'),
-      ...carried(engine, 'SELECT DISTINCT thread_id AS id FROM thread_messages'),
-    ]);
+    // Live chats are in history.db (the thread store runs on it); engine.db's spine joins once the
+    // chats move there. A chat counts as carried while either holds its row or one of its messages.
+    const chatRows = (db: Database.Database | null): string[] => db === null ? [] : [
+      ...carried(db, 'SELECT id FROM threads'),
+      ...carried(db, 'SELECT DISTINCT thread_id AS id FROM thread_messages'),
+    ];
+    const threadsHeld = new Set([...chatRows(engineSnap === null ? null : engine), ...chatRows(history)]);
     const bulkHeld = engineSnap === null ? new Set<string>() : carried(engine, 'SELECT id FROM bulk_runs');
     const threads = found.threads.filter((t) => threadsHeld.has(t));
     const bulkRuns = found.bulkRuns.filter((b) => bulkHeld.has(b));
@@ -720,15 +723,24 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       const stores: StorePart[] = [];
       // engine.db's and history.db's snapshots stay until the containers of the store connections
       // are read from them: the same state the carried rows come from, never the live files.
+      // Read, and removed, as soon as both are written: the later stores' space checks do not
+      // carry them.
       const keep = new Set(['engine.db', 'history.db']);
-      for (const store of INCLUDED_STORES) stores.push(await exportStore(tar, dataDir, dir, store, opts, mtime, keep.has(store)));
       const kept = (store: string): string | null => (stores.find((s) => s.store === store)?.present === true ? join(dir, `${store}.snapshot`) : null);
-      let contained: ContainedForArchive;
+      let contained: ContainedForArchive | null = null;
       try {
-        contained = await containedForArchive(kept('engine.db'), kept('history.db'));
+        for (const store of INCLUDED_STORES) {
+          stores.push(await exportStore(tar, dataDir, dir, store, opts, mtime, keep.has(store)));
+          if (contained === null && [...keep].every((k) => stores.some((s) => s.store === k))) {
+            contained = await containedForArchive(kept('engine.db'), kept('history.db'));
+            for (const k of keep) rmSync(join(dir, `${k}.snapshot`), { force: true });
+          }
+        }
       } finally {
-        for (const store of keep) rmSync(join(dir, `${store}.snapshot`), { force: true });
+        for (const k of keep) rmSync(join(dir, `${k}.snapshot`), { force: true });
       }
+      // Both stores are in INCLUDED_STORES, so this ran; if not, say so rather than name nothing.
+      contained ??= { unknown: true };
       const secrets = secretInodes(dataDir);
       const directories: DirectoryPart[] = [];
       // A stamped directory holds reports when a report's file is there (`<id>.html`, or a prior
