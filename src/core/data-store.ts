@@ -107,6 +107,12 @@ export interface RowStamp {
  */
 /** How many overwritten rows {@link DataStore.overwritesOf} names by their key values. */
 export const OVERWRITE_SAMPLE_MAX = 5;
+/** One key's identity for matching, by each part's text: a key SQLite holds equal under the
+ *  column's affinity (5 and "5" in a text column) matches, and ±Infinity stay apart. */
+function keyIdentity(parts: readonly unknown[]): string {
+  return JSON.stringify(parts.map((p) => String(p)));
+}
+
 /** Bound values per lookup statement, well under SQLite's limit whatever the key's width. */
 const OVERWRITE_LOOKUP_PARAMS = 900;
 
@@ -863,13 +869,17 @@ export class DataStore {
    * overwritten. `keys` holds the key values (as the records give them, in key-column order) of
    * at most {@link OVERWRITE_SAMPLE_MAX} of those rows; `named` the non-key columns the records
    * give, `emptied` the non-key columns they leave out, which an overwrite empties. Null when the
-   * collection does not exist or is hidden from `writer`: {@link insertRecords} answers that.
+   * collection does not exist, is hidden from `writer`, or the write rule refuses `writer` a write:
+   * {@link insertRecords} answers that, and nothing about the rows is told before it. Reads only:
+   * a subject key is looked up, never created.
    */
   overwritesOf(params: { collection: string; records: readonly Record<string, unknown>[] }, writer: StampAccess):
     { count: number; keys: unknown[][]; named: string[]; emptied: string[] } | null {
     const { collection, records } = params;
     const info = this._getCollectionMeta(collection);
     if (!info || this._hiddenFrom(collection, writer)) return null;
+    // The insert's own write rule, decided first: a writer it refuses learns nothing from a count.
+    try { this._stampAfterWrite(collection, writer, 'write'); } catch { return null; }
     const uniqueKey = info.unique_key ? info.unique_key.split(',') : null;
     if (records.length > MAX_INSERT_BATCH) throw new Error(`Maximum ${MAX_INSERT_BATCH} records per insert call.`);
     if (!uniqueKey || uniqueKey.length === 0 || records.length === 0) return { count: 0, keys: [], named: [], emptied: [] };
@@ -884,11 +894,14 @@ export class DataStore {
         const val = record[k];
         const def = colDefMap.get(k);
         if (val === undefined || val === null || def === undefined) { usable = false; break; }
-        try { stored.push(this._coerceValue(val, def)); } catch { usable = false; break; }
+        let v: unknown;
+        try { v = this._keyLookupValue(val, def); } catch { usable = false; break; }
+        if (v === null || v === undefined) { usable = false; break; }
+        stored.push(v);
         given.push(val);
       }
       if (!usable) continue;
-      const id = JSON.stringify(stored);
+      const id = keyIdentity(stored);
       if (!tuples.has(id)) tuples.set(id, { given, stored });
     }
     const tableName = `ds_${collection}`;
@@ -905,15 +918,30 @@ export class DataStore {
       // Counted by the rows SQLite matched, not by the tuples matched back below: a key two
       // records spell differently but SQLite holds equal is one row.
       count += found.length;
-      const hit = new Set(found.map(row => JSON.stringify(row)));
+      const hit = new Set(found.map(row => keyIdentity(row)));
       for (const t of chunk) {
-        if (keys.length < OVERWRITE_SAMPLE_MAX && hit.has(JSON.stringify(t.stored))) keys.push(t.given);
+        if (keys.length < OVERWRITE_SAMPLE_MAX && hit.has(keyIdentity(t.stored))) keys.push(t.given);
       }
     }
     const nonKey = columns.map(c => c.name).filter(c => !uniqueKey.includes(c));
     const named = nonKey.filter(c => records.some(r => Object.prototype.hasOwnProperty.call(r, c)));
     const emptied = nonKey.filter(c => !named.includes(c));
     return { count, keys, named, emptied };
+  }
+
+  /**
+   * A key part as the insert would store it, for looking up the row it conflicts with, without
+   * writing anything: a subject name is found, never created; it names a row only when exactly one
+   * subject carries it (the insert stores none for an ambiguous one, which conflicts with no row).
+   * `null` = this part conflicts with no row.
+   */
+  private _keyLookupValue(val: unknown, col: DataStoreColumnDef): unknown {
+    if (col.type !== 'subject') return this._coerceValue(val, col);
+    const raw = String(val).trim();
+    if (raw === '') return null;
+    if (!this._subjectBridge) return raw;
+    const ids = this._subjectBridge.findAll(raw, col.subjectKind ?? 'person');
+    return ids.length === 1 ? ids[0]! : null;
   }
 
   insertRecords(params: {

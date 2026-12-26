@@ -1272,7 +1272,7 @@ export class Session {
         ? new Set(runOptions.confirmedReadHosts) : undefined;
       this._originRefusals.length = 0;
       // The rows a run may overwrite before the owner is asked count from this run's start.
-      this._sessionCounters.dataStoreOverwrites = 0;
+      this._sessionCounters.dataStoreOverwrites = { count: 0 };
     }
     if (runOptions?.internal !== true) this._stopBeforeSend = false;
     // Cleared for every run the person started, before any of its returns: only the returns

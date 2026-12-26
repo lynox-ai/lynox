@@ -11,6 +11,7 @@ import { StampedReadRefused } from '../../core/stamp-read-rule.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../core/consent-ask.js';
 import { isOwnerPrincipal } from '../../core/request-principal.js';
 import { hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
+import { singleLine } from '../../core/prompt-value.js';
 import { OVERWRITE_DIALOG, type OverwriteDialog } from '../dialog-text.js';
 import type { IAgent } from '../../types/index.js';
 
@@ -173,17 +174,21 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
       const gate = overwriteGate(agent, storeRef, input);
       if (typeof gate === 'string') return gate;
       if (gate !== null) {
-        if (agent.runSignal?.aborted) return `Blocked: nothing was written to "${input.collection}" — the run was stopped before the owner could be asked.`;
+        // The rows asked about are counted for the run while the question is open, so another
+        // call of the run is decided on them; a refusal gives them back.
+        const tally = overwriteTally(agent);
+        const refuse = (text: string): string => { tally.count -= gate.shown.count; return text; };
+        if (agent.runSignal?.aborted) return refuse(`Blocked: nothing was written to "${input.collection}" — the run was stopped before the owner could be asked.`);
         const answer = await agent.promptUser!(OVERWRITE_DIALOG[agent.dialogLanguage ?? 'en'].tableRows(gate.shown), consentOptions('guard'), consentMeta('guard'));
         const outcome = decideConsent('guard', answer);
         if (outcome !== 'allow') {
-          return consentRefusal(outcome, `Blocked: nothing was written to "${input.collection}" — the owner did not allow overwriting ${gate.shown.count} existing row(s).`);
+          return refuse(consentRefusal(outcome, `Blocked: nothing was written to "${input.collection}" — the owner did not allow overwriting ${gate.shown.count} existing row(s).`));
         }
         const again = storeRef.overwritesOf({ collection: input.collection, records: input.records }, stampWriterOf(agent));
         if (again !== null && again.count > gate.shown.count) {
-          return `Blocked: nothing was written to "${input.collection}" — more of its rows exist now than when the owner was asked (${again.count}, not ${gate.shown.count}). Ask again.`;
+          return refuse(`Blocked: nothing was written to "${input.collection}" — more of its rows exist now than when the owner was asked (${again.count}, not ${gate.shown.count}). Ask again.`);
         }
-        agent.sessionCounters.dataStoreOverwrites = (agent.sessionCounters.dataStoreOverwrites ?? 0) + (again?.count ?? 0);
+        tally.count += (again?.count ?? 0) - gate.shown.count;
       }
       return withInstanceWrite(agent, { site: 'data_store_insert#save', kind: 'save', store: 'data_store', target: () => [['collection', storeRef.collectionIdOf(input.collection)]], main: ['insert'] }, (w) => {
         const result = w.run('insert', () => storeRef.insertRecords({
@@ -240,10 +245,10 @@ function overwriteGate(agent: IAgent, store: NonNullable<IAgent['toolContext']['
   const found = store.overwritesOf({ collection: input.collection, records: input.records }, stampWriterOf(agent));
   // A table that does not exist, or is not this writer's, is answered by the insert itself.
   if (found === null || found.count === 0) return null;
-  const counters = agent.sessionCounters;
-  const before = counters.dataStoreOverwrites ?? 0;
+  const tally = overwriteTally(agent);
+  const before = tally.count;
   if (before + found.count <= OVERWRITE_HOLD_THRESHOLD) {
-    counters.dataStoreOverwrites = before + found.count;
+    tally.count = before + found.count;
     return null;
   }
   const total = before + found.count;
@@ -256,11 +261,22 @@ function overwriteGate(agent: IAgent, store: NonNullable<IAgent['toolContext']['
     noteHeldOverwrite(found.count, total);
     return `${nothing} No one can be asked in this run. To do it, the owner runs it in the chat and answers the question there.`;
   }
-  const keys = found.keys.map((k) => shownValue(k.map((v) => String(v)).join(' / ')));
-  if ([input.collection, ...found.named, ...found.emptied, ...keys].some(hasInvisibleCharacters)) {
+  const given = found.keys.map((k) => k.map((v) => String(v)));
+  // On the values as given: the shown form below drops what cannot be seen, and the owner would
+  // allow a key other than the one written.
+  if ([input.collection, ...found.named, ...found.emptied, ...given.flat()].some(hasInvisibleCharacters)) {
+    noteHeldOverwrite(found.count, total);
     return `${nothing} Its table, columns or keys hold characters that cannot be shown to the owner, so the owner cannot be asked.`;
   }
-  return { shown: { table: input.collection, count: found.count, before, named: found.named, emptied: found.emptied, keys } };
+  const keys = given.map((k) => shownValue(k.map((v) => singleLine(v).trim()).join(' / ')));
+  tally.count = total;
+  return { shown: { table: input.collection, count: found.count, before, threshold: OVERWRITE_HOLD_THRESHOLD, named: found.named, emptied: found.emptied, keys } };
+}
+
+/** The run's tally of overwritten rows: the one its counters carry (a Session run's, a workflow
+ *  run's), made here only for an agent whose counters came without one. */
+function overwriteTally(agent: IAgent): { count: number } {
+  return (agent.sessionCounters.dataStoreOverwrites ??= { count: 0 });
 }
 
 /** One line per call held for the owner: how many rows, never which. Counts how often runs are held. */

@@ -291,9 +291,10 @@ export interface SessionCounters {
    *  See `core/prompt-chain.ts`. */
   secretPromptChain?: Promise<void> | undefined;
   /** Existing data-table rows the current run has overwritten with `data_store_insert`, summed
-   *  over every call of the run, its workflow steps and sub-agents included (they share these
-   *  counters). Set to 0 when a run starts; absent counts as 0. */
-  dataStoreOverwrites?: number | undefined;
+   *  over every call of the run. One object per run, shared by reference: sub-agents share these
+   *  counters, and a workflow run hands its tally to each step agent's own counters (`runner.ts`).
+   *  A new one when a Session run starts; absent counts as none yet. */
+  dataStoreOverwrites?: { count: number } | undefined;
 }
 
 /**

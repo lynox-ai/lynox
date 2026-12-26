@@ -31,8 +31,8 @@ const FIXTURES: Readonly<Record<string, { args: unknown[]; values: string[] }>> 
     values: ['VALUE0X', 'VALUE1X', 'VALUE2X', 'VALUE3X', 'VALUE4X', 'VALUE5X'],
   },
   '.tableRows': {
-    args: [{ table: 'VALUE0X', count: 7123, before: 4567, named: ['VALUE1X'], emptied: ['VALUE2X'], keys: ['VALUE3X'] }],
-    values: ['VALUE0X', 'VALUE1X', 'VALUE2X', 'VALUE3X', '7123', '4567'],
+    args: [{ table: 'VALUE0X', count: 7123, before: 4567, threshold: 3219, named: ['VALUE1X'], emptied: ['VALUE2X'], keys: ['VALUE3X'] }],
+    values: ['VALUE0X', 'VALUE1X', 'VALUE2X', 'VALUE3X', '7123', '4567', '3219'],
   },
   '.adopt': {
     args: [word('VALUE0X'), { name: 'VALUE1X', id: 'VALUE2X', by: 'VALUE3X', known: true, hosts: ['VALUE4X'], names: ['VALUE5X'] }],
