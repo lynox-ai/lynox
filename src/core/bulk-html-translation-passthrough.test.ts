@@ -67,6 +67,11 @@ describe('the markup a source carries passes through as it stands', () => {
     expect(reason('<p role="note">Text</p>', '<p role="note">Texte</p>')).toBe('attribute_not_allowed');
     expect(reason('<p><a href="/x" id="l">Mehr</a></p>', '<p><a href="/x" id="l">Plus</a></p>')).toBe('attribute_not_allowed');
   });
+
+  it('refuses a data attribute on a div or a span the source holds too', () => {
+    expect(reason('<div data-id="1"><p>Text</p></div>', '<div data-id="1"><p>Texte</p></div>')).toBe('attribute_not_allowed');
+    expect(reason('<p><span data-id="1">Text</span></p>', '<p><span data-id="1">Texte</span></p>')).toBe('attribute_not_allowed');
+  });
 });
 
 describe('a stylesheet or a frame off the list is refused, the source holding it too', () => {
@@ -99,6 +104,11 @@ describe('a stylesheet or a frame off the list is refused, the source holding it
       expect(reason(`<p>Text</p>${frame(src)}`, `<p>Texte</p>${frame(src)}`)).toBe('element_not_allowed');
     }
     expect(reason('<p>Text</p><iframe></iframe>', '<p>Texte</p><iframe></iframe>')).toBe('element_not_allowed');
+  });
+
+  it('refuses a frame address with a password', () => {
+    const src = 'https://:pw@www.youtube.com/embed/a';
+    expect(reason(`<p>Text</p>${frame(src)}`, `<p>Texte</p>${frame(src)}`)).toBe('element_not_allowed');
   });
 });
 
