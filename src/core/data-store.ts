@@ -871,12 +871,11 @@ export class DataStore {
    * give, `emptied` the non-key columns they leave out, which an overwrite empties. Null when the
    * collection does not exist, is hidden from `writer`, or the write rule refuses `writer` a write:
    * {@link insertRecords} answers that, and nothing about the rows is told before it. Throws the
-   * read rule's `StampedReadRefused` when the write rule admits `writer` and the read rule does not,
-   * and any other error the insert would throw before writing (the write rule's own, a batch too
-   * large). Reads only: a subject key is looked up, never created. Both rules may contain the
-   * writer's chat for the table's stamp; the read rule runs first, so it may contain a chat the
-   * write rule then refuses without containing (one holding a connection of unknown host, or one
-   * that is being erased). That chat is only restricted more, and learns nothing about the rows.
+   * read rule's `StampedReadRefused` when the write rule admits `writer` and the read rule does not.
+   * Reads only: a subject key is looked up, never created. Both rules may contain the writer's
+   * chat for the table's stamp; the read rule runs first, so it may contain a chat the write rule
+   * then refuses without containing (one with a connection of unknown host). That chat is only
+   * restricted more, and learns nothing about the rows.
    */
   overwritesOf(params: { collection: string; records: readonly Record<string, unknown>[] }, writer: StampAccess):
     { count: number; keys: unknown[][]; named: string[]; emptied: string[] } | null {
