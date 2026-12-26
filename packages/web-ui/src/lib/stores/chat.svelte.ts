@@ -31,7 +31,7 @@ import { addToast } from './toast.svelte.js';
 import { privateToggleFailure, privateToggleNoAnswer, privateToggleOutcomeUnknown } from './private-toggle.js';
 import { containedPrefill } from './contained-way-out.js';
 import { closedCodeOf, closedDraftAllowed, closedSentenceKey, draftOfAnswer, isConsentCard, type ClosedCode } from './closed-question.js';
-import { CONSENT_UNRECOGNISED, isConsentKind, type ConsentKind, isConsentAction, type ConsentAction, consentTakesText } from '../contract/prompt.js';
+import { CONSENT_DOOR_UNSAVED, CONSENT_UNRECOGNISED, isConsentKind, type ConsentKind, isConsentAction, type ConsentAction, consentTakesText, isConsentDoor, type ConsentDoor } from '../contract/prompt.js';
 import { isMandateSession, isViewerKnown, loadSettingsViewer } from './settings-viewer.svelte.js';
 import { suppressSessionExpiredBanner } from './session.svelte.js';
 import { selectPendingPromptHead } from '../utils/pipeline-status.js';
@@ -278,6 +278,9 @@ export interface PermissionPrompt {
 	 *  other words in it, also after a reload or a switch of the page's language. Absent (an
 	 *  older engine, a question that is no confirmation): the page's language. */
 	consentLanguage?: Locale;
+	/** For a door question (`guard-door`): the plugin door on its shop its second yes treats like
+	 *  other writes, as the engine read it. Without it the card offers no such yes. */
+	consentDoor?: ConsentDoor;
 }
 
 /** Question descriptor inside a multi-question tabs prompt. Mirrors the
@@ -3536,6 +3539,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
 				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
+				...consentDoorOf(data),
 			};
 			break;
 		case 'prompt_tabs': {
@@ -4029,6 +4033,15 @@ async function reportReply(sid: string, outcome: ReplyOutcome, answer: string | 
 		chatErrorDetail = null;
 		return;
 	}
+	if (outcome === 'door_unsaved') {
+		// Nothing was answered: the door question comes back to be answered again.
+		if (sessionId !== sid) return;
+		await checkPendingPrompt();
+		if (sessionId !== sid) return;
+		chatError = t('chat.allow_door_unsaved');
+		chatErrorDetail = null;
+		return;
+	}
 	if (outcome === 'consent_unrecognised') {
 		if (sessionId !== sid) return;
 		chatError = t('chat.consent_unrecognised');
@@ -4101,7 +4114,13 @@ export async function postTabProgress(promptId: string, partial: (string | null)
  *  every other final word except `id_required`: the answer went without the question's id
  *  (409 `prompt_id_required`), so nothing was answered; `consent_unrecognised` when the answer
  *  resolved an engine confirmation but was none of its keys, so the gate refused. */
-type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | { readonly closed: ClosedCode | null };
+type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | 'door_unsaved' | { readonly closed: ClosedCode | null };
+
+/** The door a door question names, from a prompt event or `/pending-prompt`; nothing for any other. */
+function consentDoorOf(data: Record<string, unknown>): { consentDoor?: ConsentDoor } {
+	const door = data['consentDoor'];
+	return data['consent'] === 'guard-door' && isConsentDoor(door) ? { consentDoor: { host: door.host, door: door.door, name: door.name } } : {};
+}
 
 /** POST a reply with a single retry on a network error or 5xx. The server is idempotent for
  *  repeat promptIds (returns 200 with `idempotent: true`), so retrying is safe. Never rejects. */
@@ -4129,6 +4148,13 @@ async function postReplyWithRetry(url: string, body: Record<string, unknown>): P
 				let code: unknown;
 				try { code = ((await res.clone().json()) as { code?: unknown } | null)?.code; } catch { /* no body */ }
 				if (code === 'prompt_id_required') return 'id_required';
+			}
+			// The yes that treats a door like other writes, not stored (or not taken from this page):
+			// nothing was answered, the question stays open. Not sent again on its own.
+			if (res.status === 503 || res.status === 403) {
+				let code: unknown;
+				try { code = ((await res.clone().json()) as { code?: unknown } | null)?.code; } catch { /* no body */ }
+				if (code === CONSENT_DOOR_UNSAVED || code === 'owner_session_only') return 'door_unsaved';
 			}
 			// 5xx → retry once
 			if (res.status >= 500) {
@@ -4448,6 +4474,7 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
 				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
+				...consentDoorOf(data),
 			};
 			card = isConsentCard(pendingPermission.consent) ? 'decision' : 'question';
 		} else if (promptType === 'ask_secret') {

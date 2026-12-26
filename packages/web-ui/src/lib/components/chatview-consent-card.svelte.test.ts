@@ -63,6 +63,8 @@ let run: ReturnType<typeof sseStream>;
 let replies: Array<{ answer?: unknown; promptId?: unknown }>;
 let refuse: boolean;
 let closed: boolean;
+/** The door's yes could not be stored: the reply answers 503, and the question is still open. */
+let doorUnsaved: boolean;
 let i18n: typeof import('../i18n.svelte.js');
 
 beforeEach(async () => {
@@ -74,6 +76,7 @@ beforeEach(async () => {
 	replies = [];
 	refuse = false;
 	closed = false;
+	doorUnsaved = false;
 	target = document.createElement('div');
 	document.body.appendChild(target);
 });
@@ -97,8 +100,10 @@ async function renderPrompt(options: string[], consent?: string, before?: () => 
 		if (url.endsWith('/sessions/t1/reply')) {
 			replies.push(JSON.parse(String(init?.body ?? '{}')) as { answer?: unknown });
 			if (closed) return new Response(JSON.stringify({ code: 'timed_out' }), { status: 410, headers: { 'Content-Type': 'application/json' } });
+			if (doorUnsaved) return new Response(JSON.stringify({ code: 'door_unsaved' }), { status: 503, headers: { 'Content-Type': 'application/json' } });
 			return json(refuse ? { ok: true, refused: 'unrecognised_answer' } : { ok: true });
 		}
+		if (url.endsWith('/sessions/t1/pending-prompt') && doorUnsaved) return json({ pending: true, promptType: 'ask_user', question: '⚠ Command: x', options, promptId: 'p1', ...(consent ? { consent } : {}), ...extra });
 		if (url.endsWith('/threads/t1')) return json({ thread: null });
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		if (url.endsWith('/threads/t1/messages')) return json({ messages: [] });
@@ -160,6 +165,45 @@ describe('the engine\'s own confirmation', () => {
 			expect(answered?.dataset['answeredState']).toBe('allowed-in-chat');
 			expect(answered?.textContent).toBe(locale === 'de' ? 'Für dieses Gespräch erlaubt' : 'Allowed for this chat');
 			expect(target.querySelector('[data-answered-row-text] [aria-hidden="true"]')?.textContent).toBe('\u2713');
+		});
+
+		// The door question's second yes: this door on this shop treated like other writes. Named by
+		// the door the engine sent, with the line that says what it changes under it.
+		const DOOR = { consentDoor: { host: 'shop.example.com', door: 'wc_ajax', name: 'acme_x' } };
+		it(`guard-door, ${locale}: the guard's card with the door's yes, named by its route, and its line`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-door', 'deny'], 'guard-door', undefined, DOOR);
+			const named = i18n.tf('chat.allow_door', { route: 'wc-ajax=acme_x' });
+			expect(named).toBe(locale === 'de' ? 'wc-ajax=acme_x in diesem Shop wie andere Schreibzugriffe behandeln' : 'Treat wc-ajax=acme_x on this shop like other writes');
+			expect(buttons(bar)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), named, i18n.t('chat.deny')]));
+			expect(target.textContent).toContain(i18n.t('chat.allow_door_hint'));
+			await click(bar, named);
+			expect(replies.map((r) => r.answer)).toEqual(['allow-door']);
+		});
+
+		it(`guard-door, ${locale}: without a door the engine sent, no such yes and no line`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-door', 'deny'], 'guard-door', undefined, { consentDoor: { host: 'shop.example.com', door: 'other', name: 'x' } });
+			expect(bar.querySelector('[data-consent-key="allow-door"]')).toBeNull();
+			expect(target.textContent).not.toContain(i18n.t('chat.allow_door_hint'));
+			expect(buttons(bar)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.deny')]));
+		});
+
+		it(`guard-door, ${locale}: a yes that could not be stored says so, and the question comes back`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-door', 'deny'], 'guard-door', () => { doorUnsaved = true; }, DOOR);
+			await click(bar, i18n.tf('chat.allow_door', { route: 'wc-ajax=acme_x' }));
+			svelte.flushSync();
+			// Sent once: not sent again on its own.
+			expect(replies.map((r) => r.answer)).toEqual(['allow-door']);
+			expect(target.textContent).toContain(locale === 'de' ? 'Das liess sich gerade nicht speichern. Die Frage bleibt offen.' : 'This could not be saved just now. The question stays open.');
+			expect(target.querySelector('[data-consent-key="allow-door"]')).not.toBeNull();
+		});
+
+		it(`guard, ${locale}: the plain question has no yes for a door`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'deny'], 'guard', undefined, DOOR);
+			expect(bar.querySelector('[data-consent-key="allow-door"]')).toBeNull();
 		});
 
 		it(`guard, ${locale}: the plain question has no key for the host`, async () => {

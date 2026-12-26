@@ -2376,6 +2376,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.allow_door_hint': { de: 'Dann dürfen Läufe mit Freigabe dort ohne Frage schreiben. Im Chat fragt lynox weiter.', en: 'Runs with access can then write there without asking. In the chat, lynox still asks.' },
 	// The yes could not be stored: the question stays, and says so.
 	'chat.allow_door_unsaved': { de: 'Das liess sich gerade nicht speichern. Die Frage bleibt offen.', en: 'This could not be saved just now. The question stays open.' },
+	'apis.plugin_doors.row': { de: 'Wie andere Schreibzugriffe behandelt: {route} auf {host}', en: 'Treated like other writes: {route} on {host}' },
+	'apis.plugin_doors.not_removed': { de: 'Das liess sich gerade nicht entfernen. Nichts wurde geändert.', en: 'This could not be removed just now. Nothing was changed.' },
 	'chat.deny': { de: 'Ablehnen', en: 'Deny' },
 	'chat.consent_allow_deep': { de: 'Stufe Tief erlauben', en: 'Allow Deep' },
 	'chat.consent_run_balanced': { de: 'Mit Ausgewogen ausführen', en: 'Run on Balanced' },
