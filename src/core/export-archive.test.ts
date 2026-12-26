@@ -648,6 +648,24 @@ describe('prepareArchive', () => {
     return { thread: 'shop-chat', run, bulk: 'shop-bulk', other: 'plain-chat' };
   }
 
+  it('removes the engine.db and history.db snapshots before the next store is snapshotted', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-space-'));
+    containedFixture(dir);
+    new DataStore(join(dir, 'datastore.db')).close();
+    // Each store's space check sees the staging directory as it is at that moment.
+    const seen: string[][] = [];
+    _setFreeBytesForTesting((p) => { seen.push(readdirSync(p).filter((n) => n.endsWith('.snapshot')).sort()); return 1024 ** 4; });
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    await prepareArchive(dir, opts(taken.slot));
+    // While datastore.db is written, neither kept snapshot is on the disk any more.
+    const duringDatastore = seen.filter((names) => names.includes('datastore.db.snapshot'));
+    expect(duringDatastore.length).toBeGreaterThan(0);
+    for (const names of duringDatastore) expect(names).toEqual(['datastore.db.snapshot']);
+    // And they were kept while history.db was written.
+    expect(seen.some((names) => names.includes('engine.db.snapshot') && names.includes('history.db.snapshot'))).toBe(true);
+  });
+
   it('names the chats, list jobs and runs of a store connection by id and still carries their rows', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-'));
     const f = containedFixture(dir);
