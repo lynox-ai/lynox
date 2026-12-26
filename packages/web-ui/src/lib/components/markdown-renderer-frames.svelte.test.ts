@@ -381,10 +381,15 @@ describe('a stamped report and a chat that read a store', () => {
 		expect(target.querySelectorAll('iframe')).toHaveLength(0);
 	});
 
-	it('keep showing code while the message streams', async () => {
-		await render({ content, framesHeld: 'loading', streaming: true });
+	it.each(['loading', 'reload'] as const)('show the creating placeholder while the message streams, as before, and no code: %s', async (held) => {
+		await render({ content, framesHeld: held, streaming: true });
 		expect(target.querySelectorAll('.frame-held')).toHaveLength(0);
 		expect(target.querySelectorAll('iframe')).toHaveLength(0);
+		const placeholders = Array.from(target.querySelectorAll('.artifact-placeholder'));
+		expect(placeholders.map((p) => p.textContent), 'one per document and html artifact').toEqual([t('tool.artifact_creating'), t('tool.artifact_creating')]);
+		const code = Array.from(target.querySelectorAll('pre code')).map((c) => c.textContent ?? '').join('\n');
+		expect(code).not.toContain('alpha');
+		expect(code).not.toContain('card-doc');
 	});
 
 	it('CONTROL: the same text elsewhere frames both', async () => {

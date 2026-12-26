@@ -682,8 +682,10 @@
 	 *  a placeholder the size of a frame, its code behind "Show code". Null for any other fence, and
 	 *  where the text is known to hold store data (`asCodeNote` says so instead). */
 	function heldPreview(f: CodeFence, code: string): string | null {
-		if (stamped || containedChat || streaming || (framesHeld !== 'loading' && framesHeld !== 'reload')) return null;
+		if (stamped || containedChat || (framesHeld !== 'loading' && framesHeld !== 'reload')) return null;
 		if (isRich(f) || !drawnElsewhere(f)) return null;
+		// While the message streams: the placeholder such a block always showed then, no code.
+		if (streaming) return `<div class="artifact-placeholder"><span class="artifact-placeholder-dot"></span><span>${escapeHtml(t('tool.artifact_creating'))}</span></div>`;
 		const text = t(framesHeld === 'loading' ? 'markdown.preview_loading' : 'markdown.preview_after_reload');
 		return `<div class="frame-held"><p class="frame-held-text">${escapeHtml(text)}</p><details class="frame-held-code"><summary>${escapeHtml(t('markdown.show_code'))}</summary>${code}</details></div>`;
 	}
