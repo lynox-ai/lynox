@@ -1958,6 +1958,11 @@ export function setPluginDoorAllowSource(source: (() => PluginDoorAllows) | null
   doorAllowSource = source;
 }
 
+/** Clear the source, if it is still `source`: an engine that shuts down takes back only its own. */
+export function releasePluginDoorAllowSource(source: () => PluginDoorAllows): void {
+  if (doorAllowSource === source) doorAllowSource = null;
+}
+
 /** The owner's doors as they stand now ({@link PluginDoorAllows}); none when they cannot be read. */
 export function pluginDoorAllowSnapshot(): PluginDoorAllows {
   try {

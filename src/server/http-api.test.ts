@@ -30480,7 +30480,7 @@ describe('mandate stance of every user route', () => {
 
     it('refuses a mandate at an owner-only GET when it comes as HEAD, which runs the GET handler', async () => {
       const closed = users().filter(r => r.method === 'GET' && r.stance?.kind === 'owner-only');
-      expect(closed.map(name).sort()).toEqual(['GET /api/access-trail', 'GET /api/api-profiles/stance-probe/client', 'GET /api/connections/erasures/stance-probe', 'GET /api/connections/records', 'GET /api/google/oauth-url', 'GET /api/keyword-settings', 'GET /api/secrets', 'GET /api/tasks/stance-probe/stamp-preview', 'GET /api/triggers/stance-probe/confirm-recipients-preview', 'GET /api/triggers/stance-probe/takeover-preview', 'GET /api/workflows/stance-probe/stamp-preview', 'GET /api/workflows/stance-probe/takeover-preview']);
+      expect(closed.map(name).sort()).toEqual(['GET /api/access-trail', 'GET /api/api-profiles/stance-probe/client', 'GET /api/connections/erasures/stance-probe', 'GET /api/connections/records', 'GET /api/google/oauth-url', 'GET /api/keyword-settings', 'GET /api/plugin-door-allows', 'GET /api/secrets', 'GET /api/tasks/stance-probe/stamp-preview', 'GET /api/triggers/stance-probe/confirm-recipients-preview', 'GET /api/triggers/stance-probe/takeover-preview', 'GET /api/workflows/stance-probe/stamp-preview', 'GET /api/workflows/stance-probe/takeover-preview']);
       api.setPrincipalResolverForTesting(() => MANDATE);
       for (const r of closed) {
         const res = await jsonFetch(concrete(r.path), { method: 'HEAD' });
@@ -33760,5 +33760,109 @@ describe('POST /api/api-profiles/:id/release: the owner releases a saved connect
   it('for a profile that does not exist it answers 404', async () => {
     await harness(base('crm'));
     expect((await release(ownerSessionFetch, 'nope')).status).toBe(404);
+  });
+});
+
+// The plugin doors the owner lets be treated like other writes (`plugin-door-allow.ts`): listed for
+// the owner, taken back only in the owner's browser session, each change recorded before it is made.
+describe('/api/plugin-door-allows: the plugin doors treated like other writes', () => {
+  const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'recipient@example.invalid', mandateId: 'TEST-MANDATE-1' };
+  const DOOR = { host: 'shop.example.com', door: 'rest', name: 'acme-pay/v1' } as const;
+  const path = (d: { host: string; door: string; name: string } = DOOR): string =>
+    `/api/plugin-door-allows/${encodeURIComponent(d.host)}/${encodeURIComponent(d.door)}/${encodeURIComponent(d.name)}`;
+
+  /** A real store on its own engine.db, and an audit log that keeps its rows, swapped in for one test. */
+  async function doors() {
+    const { PluginDoorAllowStore } = await import('../core/plugin-door-allow.js');
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-plugin-doors-'));
+    const edb = new EngineDb(join(dir, 'engine.db'));
+    const store = new PluginDoorAllowStore(edb.getDb());
+    const rows: Array<Record<string, unknown>> = [];
+    const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+    const origDoors = engineRef['getPluginDoorAllows'];
+    const origLog = engineRef['getAuditLog'];
+    engineRef['getPluginDoorAllows'] = () => store;
+    engineRef['getAuditLog'] = () => ({ record: (e: Record<string, unknown>): void => { rows.push(e); } });
+    onTestFinished(() => {
+      engineRef['getPluginDoorAllows'] = origDoors;
+      engineRef['getAuditLog'] = origLog;
+      api.setPrincipalResolverForTesting(() => OWNER_PRINCIPAL);
+      edb.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    return { store, rows, engineRef };
+  }
+
+  beforeEach(() => { repayRateWindow(); vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET); });
+
+  it('lists each door for the owner with the route it reads as', async () => {
+    const { store } = await doors();
+    store.add(DOOR, 'owner');
+    store.add({ host: 'shop.example.com', door: 'wc_ajax', name: 'acme_x' }, 'owner');
+    const res = await ownerSessionFetch('/api/plugin-door-allows');
+    expect(res.status).toBe(200);
+    const body = await res.json() as { allows: Array<{ route: string; host: string }> };
+    expect(body.allows.map((a) => `${a.route} ${a.host}`).sort()).toEqual(['acme-pay/v1 shop.example.com', 'wc-ajax=acme_x shop.example.com']);
+  });
+
+  it('takes a door back in the owner\'s browser session, and records it before and after', async () => {
+    const { store, rows } = await doors();
+    store.add(DOOR, 'owner');
+    const res = await ownerSessionFetch(path(), { method: 'DELETE' });
+    expect(res.status).toBe(200);
+    expect(store.list()).toEqual([]);
+    expect(rows.map((r) => [r['action'], r['target'], r['phase']])).toEqual([
+      ['DELETE /api/plugin-door-allows/:host/:door/:name', 'shop.example.com rest acme-pay/v1', 'attempt'],
+      ['DELETE /api/plugin-door-allows/:host/:door/:name', 'shop.example.com rest acme-pay/v1', 'done'],
+    ]);
+    expect(rows[0]!['principal']).toEqual(OWNER_PRINCIPAL);
+    expect(rows[0]!['correlationId']).toBe(rows[1]!['correlationId']);
+    // Taken back already: nothing to take back.
+    expect((await ownerSessionFetch(path(), { method: 'DELETE' })).status).toBe(404);
+  });
+
+  it('with a token, the owner\'s included, takes nothing back (403 session_only)', async () => {
+    const { store, rows } = await doors();
+    store.add(DOOR, 'owner');
+    const res = await jsonFetch(path(), { method: 'DELETE' });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code?: string }).code).toBe('session_only');
+    expect(store.list()).toHaveLength(1);
+    expect(rows).toEqual([]);
+  });
+
+  it('is the owner\'s alone: a mandate neither sees the list nor takes a door back', async () => {
+    const { store, rows } = await doors();
+    store.add(DOOR, 'owner');
+    api.setPrincipalResolverForTesting(() => MANDATE);
+    expect((await ownerSessionFetch('/api/plugin-door-allows')).status).toBe(403);
+    expect((await ownerSessionFetch(path(), { method: 'DELETE' })).status).toBe(403);
+    expect(store.list()).toHaveLength(1);
+    // Only the mandate's refused attempt is recorded: no change was tried.
+    expect(rows.filter((r) => r['action'] === 'DELETE /api/plugin-door-allows/:host/:door/:name').map((r) => r['phase'])).toEqual(['refused']);
+  });
+
+  it.each([
+    ['there is no audit log', 'log', () => null],
+    ['the audit log refuses the row', 'log', () => ({ record: (): void => { throw new Error('disk full'); } })],
+    ['the row cannot be removed', 'store', null],
+  ] as const)('when %s it changes nothing (503)', async (_what, part, log) => {
+    const { store, engineRef } = await doors();
+    store.add(DOOR, 'owner');
+    if (part === 'log') engineRef['getAuditLog'] = log;
+    const refuse = part === 'store' ? vi.spyOn(store, 'remove').mockImplementation(() => { throw new Error('SQLITE_FULL'); }) : undefined;
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const res = await ownerSessionFetch(path(), { method: 'DELETE' });
+    stderr.mockRestore();
+    refuse?.mockRestore();
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { code?: string }).code).toBe('door_unsaved');
+    expect(store.list()).toHaveLength(1);
+  });
+
+  it('refuses what is not a door', async () => {
+    await doors();
+    expect((await ownerSessionFetch(path({ host: 'shop.example.com', door: 'other', name: 'x' }), { method: 'DELETE' })).status).toBe(400);
+    expect((await ownerSessionFetch('/api/plugin-door-allows/shop.example.com/rest/%E0%A4%A', { method: 'DELETE' })).status).toBe(400);
   });
 });

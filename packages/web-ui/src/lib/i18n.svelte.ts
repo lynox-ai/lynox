@@ -2369,6 +2369,13 @@ const translations: Record<string, Record<Locale, string>> = {
 	// The read question's second yes (`guard-read`): further reads of the host in this chat. Its
 	// wording is quoted by the question itself (`guardedReadAsk`, src/core/origin-notices.ts).
 	'chat.allow_host_in_chat': { de: 'In diesem Gespräch erlauben', en: 'Allow in this chat' },
+	// The door question's second yes (`guard-door`): this plugin door on this shop is treated like any
+	// other write from now on. `{route}` is the door as the owner reads it (`consentDoorRoute`).
+	'chat.allow_door': { de: '{route} in diesem Shop wie andere Schreibzugriffe behandeln', en: 'Treat {route} on this shop like other writes' },
+	// Under that button, always: what it changes, and what it does not.
+	'chat.allow_door_hint': { de: 'Dann dürfen Läufe mit Freigabe dort ohne Frage schreiben. Im Chat fragt lynox weiter.', en: 'Runs with access can then write there without asking. In the chat, lynox still asks.' },
+	// The yes could not be stored: the question stays, and says so.
+	'chat.allow_door_unsaved': { de: 'Das liess sich gerade nicht speichern. Die Frage bleibt offen.', en: 'This could not be saved just now. The question stays open.' },
 	'chat.deny': { de: 'Ablehnen', en: 'Deny' },
 	'chat.consent_allow_deep': { de: 'Stufe Tief erlauben', en: 'Allow Deep' },
 	'chat.consent_run_balanced': { de: 'Mit Ausgewogen ausführen', en: 'Run on Balanced' },

@@ -113,7 +113,7 @@ import { buildCaptureReport } from '../core/capture-telemetry-report.js';
 import { MANDATE_KEY_INPUT_REFUSAL, MandateKeyInputError, mandateCredentialInput, mandateDocumentCredential, maskSecretPatterns, GENERIC_SHAPE_MIN_TEXT, MIN_ENV_SECRET_LENGTH, isInfraSecret, withoutTypedCredentials } from '../core/secret-store.js';
 import { maskStructure } from '../core/mask-structure.js';
 import { promptOriginOf, parseOriginJson, originWireFields, principalOfPrompt, isHandTestQuestion, handTestOf, consentOfPayload, consentActionOfPayload, consentLanguageOfPayload, type PendingPromptRow, type PromptClosedReason, type PromptStore } from '../core/prompt-store.js';
-import { CONSENT_UNRECOGNISED } from '../contract/prompt.js';
+import { CONSENT_DOOR_UNSAVED, CONSENT_UNRECOGNISED, consentDoorRoute, isConsentDoor, type ConsentDoor } from '../contract/prompt.js';
 import { decideConsent } from '../core/consent-ask.js';
 import { APPROVAL_PURGE_AFTER_MS, approvalQueueEnabled, type DecideAction, type DecideResult } from '../core/approval-store.js';
 import { withoutForeignMarks } from '../core/foreign-marks.js';
@@ -1832,6 +1832,9 @@ function consentReply(row: PendingPromptRow, answer: string): { ok: true; refuse
   if (kind === undefined || decideConsent(kind, answer) !== 'unrecognised') return { ok: true };
   return { ok: true, refused: CONSENT_UNRECOGNISED };
 }
+
+/** What taking back a plugin door treated like other writes answers when nothing could be removed. */
+const PLUGIN_DOOR_NOT_REMOVED = 'This could not be removed just now. Nothing was changed.';
 
 const CLOSED_PROMPT_MESSAGE: Readonly<Record<PromptClosedReason, string>> = {
   process_restarted: 'Prompt closed: the engine restarted, so the run that asked is no longer waiting. Start it again.',
@@ -4180,6 +4183,41 @@ export class LynoxHTTPApi {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Add or remove one plugin door the owner lets be treated like other writes (`plugin-door-allow.ts`),
+   * recorded in the instance trail before it changes (`attempt`) and after (`done`/`failed`). What
+   * `change` returned, or `undefined` when this answered 503: the trail could not be written, or the
+   * row could not be stored or removed. Then nothing changed.
+   */
+  private _changePluginDoor(res: ServerResponse, action: string, principal: RequestPrincipal, door: ConsentDoor, change: () => boolean, unsaved: string): boolean | undefined {
+    const log = this.engine?.getAuditLog() ?? null;
+    const target = `${door.host} ${door.door} ${door.name}`;
+    const correlationId = newCorrelationId();
+    try {
+      if (log === null) throw new Error('no audit log');
+      log.record({ principal, action, target, phase: 'attempt', correlationId });
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] a change to the plugin doors treated like other writes could not be recorded, so it was refused: ${processErrorText(err)}\n`);
+      errorResponse(res, 503, unsaved, CONSENT_DOOR_UNSAVED);
+      return undefined;
+    }
+    let changed: boolean;
+    try {
+      changed = change();
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] a plugin door treated like other writes could not be stored or removed: ${processErrorText(err)}\n`);
+      try { log.record({ principal, action, target, phase: 'failed', correlationId }); } catch { /* the attempt row stands */ }
+      errorResponse(res, 503, unsaved, CONSENT_DOOR_UNSAVED);
+      return undefined;
+    }
+    try {
+      log.record({ principal, action, target, phase: 'done', correlationId });
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] the outcome of a change to the plugin doors treated like other writes could not be recorded: ${processErrorText(err)}\n`);
+    }
+    return changed;
   }
 
   /**
@@ -16989,6 +17027,39 @@ export class LynoxHTTPApi {
       }
       jsonResponse(res, 200, { released: host });
     }, ownerOnly('allow reading from a connection without asking')));
+
+    // The plugin doors the owner lets be treated like other writes, each on one shop
+    // (`plugin-door-allow.ts`). Set only by the owner's answer to a door's question (`/reply`), and
+    // taken back here. The list is the owner's: a mandate neither sees it nor changes it.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/plugin-door-allows', async (_req, res) => {
+      const store = engine.getPluginDoorAllows();
+      if (!requireService(res, store, 'Plugin doors')) return;
+      jsonResponse(res, 200, { allows: store.list().map((row) => ({ host: row.host, door: row.door, name: row.name, route: consentDoorRoute(row), createdAt: row.createdAt })) });
+    }, ownerOnly('see which plugin doors are treated like other writes')));
+
+    // Taken back only in the owner's browser session, as it is set: a token, the owner's included,
+    // is what a script or a run that read outside content would use. Recorded before anything
+    // changes, as a release of a connection is; without a trail, or when the row cannot be removed,
+    // nothing changes and the answer says so.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/plugin-door-allows/:host/:door/:name', async (req, res, params) => {
+      if (this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
+        errorResponse(res, 403, 'A plugin door is taken back only in the owner\'s browser session, not with a token.', 'session_only');
+        return;
+      }
+      const store = engine.getPluginDoorAllows();
+      if (!requireService(res, store, 'Plugin doors')) return;
+      let door: unknown;
+      try {
+        door = { host: decodeURIComponent(params['host'] ?? ''), door: decodeURIComponent(params['door'] ?? ''), name: decodeURIComponent(params['name'] ?? '') };
+      } catch {
+        door = null;
+      }
+      if (!isConsentDoor(door)) { errorResponse(res, 400, 'Not a plugin door.', 'not_a_door'); return; }
+      const removed = this._changePluginDoor(res, 'DELETE /api/plugin-door-allows/:host/:door/:name', this._principalOf(req), door, () => store.remove(door), PLUGIN_DOOR_NOT_REMOVED);
+      if (removed === undefined) return;
+      if (!removed) { errorResponse(res, 404, 'This plugin door is not treated like other writes.', 'not_found'); return; }
+      jsonResponse(res, 200, { removed: { host: door.host, door: door.door, name: door.name } });
+    }, ownerOnly('treat a plugin door like other writes')));
 
     // The connection form of a profile on a built-in provider: the one place the owner enters the
     // provider app's client id and secret. Both live under the names the preset's id derives
