@@ -32,8 +32,7 @@ describe('migration — shell sidecar mode', () => {
     tmp = realpathSync(mkdtempSync(join(tmpdir(), 'lynox-mig-sidecar-')));
     src = join(tmp, 'src');
     dst = join(tmp, 'dst');
-    mkdirSync(join(src, 'apis'), { recursive: true });
-    writeFileSync(join(src, 'apis', 'shop.json'), '{"id":"shop"}');
+    mkdirSync(src, { recursive: true });
     writeFileSync(join(src, 'config.json'), JSON.stringify({ default_tier: 'balanced' }));
     mkdirSync(join(src, 'workspace'), { recursive: true });
     writeFileSync(join(src, 'workspace', 'mine.txt'), 'ZZ-mine');
@@ -85,7 +84,6 @@ describe('migration — shell sidecar mode', () => {
       setShellIsolationForTest(SIDECAR);
       const { manifest, workspace } = transfer();
       expect(workspace).toBe('omitted-sidecar');
-      expect(names(manifest)).toContain('apis');
       expect(names(manifest)).toContain('config');
       expect(names(manifest).filter(n => n.split(':')[0] === 'workspace')).toEqual([]);
     });
@@ -119,11 +117,9 @@ describe('migration — shell sidecar mode', () => {
 
     it('a mislabelled chunk is caught by the bundles, not by the manifest', () => {
       const { importer, manifest } = withWorkspace();
-      // The name in the manifest is not bound to the payload: a chunk named `apis` that carries
+      // The name in the manifest is not bound to the payload: a chunk named otherwise that carries
       // `dir: 'workspace'` passes the manifest check.
       const ws = manifest.chunks.find(c => c.name === 'workspace')!;
-      const apis = manifest.chunks.find(c => c.name === 'apis')!;
-      manifest.chunks = manifest.chunks.filter(c => c !== apis);
       ws.name = 'apis';
       expect(manifestCarriesWorkspace(manifest)).toBe(false);
       expect(importer.bundlesCarryWorkspace()).toBe(true);
@@ -152,7 +148,6 @@ describe('migration — shell sidecar mode', () => {
     it('a bundle over the size bound is not parsed here; prepareRest refuses it before any write', () => {
       const { importer, manifest } = withWorkspace(16);
       const ws = manifest.chunks.find(c => c.name === 'workspace')!;
-      manifest.chunks = manifest.chunks.filter(c => c.name !== 'apis');
       ws.name = 'apis';
       // Mislabelled AND over the bound: left to prepareRest, which throws on its size.
       expect(importer.bundlesCarryWorkspace()).toBe(false);

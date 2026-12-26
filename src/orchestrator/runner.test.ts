@@ -2656,6 +2656,18 @@ describe('runManifest — the end of the run that started it', () => {
     expect(state.outputs.has('step-2')).toBe(false);
   });
 
+  it('ends it with the sentence handed for that end, where one is, and not as the owner\'s stop', async () => {
+    const mockResponses = new Map([['agent-a', 'result-a'], ['agent-b', 'result-b']]);
+    const end = new AbortController();
+    const state = await runManifest(MANIFEST, CONFIG, { source: { kind: 'adhoc' as const },
+      mockResponses, endSignal: end.signal, endError: 'Ended for a reason of its own.', stopSignal: new AbortController().signal,
+      hooks: { onStepComplete: (o) => { if (o.stepId === 'step-1') end.abort(); } },
+    });
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('Ended for a reason of its own.');
+    expect(state.outputs.has('step-2')).toBe(false);
+  });
+
   it('ends the run also under on_failure: continue', async () => {
     const end = new AbortController();
     const state = await runManifest({ ...MANIFEST, on_failure: 'continue' }, CONFIG, { source: { kind: 'adhoc' as const },

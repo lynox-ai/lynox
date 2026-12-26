@@ -243,3 +243,68 @@ describe('files the migration could not transfer', () => {
 		expect(t('migration.skipped_next_managed_many')).toBe('To have them copied to the new instance, write to support@lynox.ai.');
 	});
 });
+
+// API profile files the source did not transfer:
+// no green success; the heading and the info toast name them, the orange line stays.
+describe('API profile files the source did not transfer', () => {
+	const initialLocale = getLocale();
+	afterEach(() => { setLocale(initialLocale); });
+	const title = (): string | undefined => target.querySelector('[data-testid="migration-done-title"]')?.textContent?.trim();
+	const apisLine = (): string | undefined => target.querySelector('[data-testid="migration-apis-not-carried"]')?.textContent?.trim();
+
+	it('two files, in German: heading, description and toast name them, word for word', async () => {
+		setLocale('de');
+		done = { ...done, verification: { ...VERIFICATION, apisNotCarried: 2 } };
+		await migrate();
+		expect(title()).toBe('Migration abgeschlossen, ohne 2 Dateien aus dem Ordner der API-Verbindungen.');
+		expect(description()).toBe('Deine Daten sind jetzt auf deiner Managed-Instanz verfügbar, ausser diesen Dateien.');
+		expect(toasts()).toEqual([['info', 'Migration abgeschlossen, ohne 2 Dateien aus dem Ordner der API-Verbindungen.']]);
+		expect(apisLine()).toBe(tf('migration.apis.done', { n: '2' }));
+		expect(target.querySelector('[data-testid="migration-done-title"]')?.classList.contains('text-success')).toBe(false);
+	});
+
+	it('one file, in English: the singular, word for word', async () => {
+		setLocale('en');
+		done = { ...done, verification: { ...VERIFICATION, apisNotCarried: 1 } };
+		await migrate();
+		expect(title()).toBe('Migration complete, without 1 file from the API connections folder.');
+		expect(description()).toBe('Your data is now available on your managed instance, except for these files.');
+		expect(toasts()).toEqual([['info', 'Migration complete, without 1 file from the API connections folder.']]);
+		expect(apisLine()).toBe(t('migration.apis.done_one'));
+	});
+
+	it('with skipped workspace files as well: the skipped heading and toast, and the orange line stays', async () => {
+		setLocale('en');
+		done = { ...done, skipped: ['workspace/a'], verification: { ...VERIFICATION, apisNotCarried: 2 } };
+		await migrate();
+		expect(title()).toBe(t('migration.success'));
+		expect(description()).toBe(t('migration.success_desc_skipped_one'));
+		expect(toasts()).toEqual([['info', t('migration.success_skipped_one')]]);
+		expect(apisLine()).toBe(tf('migration.apis.done', { n: '2' }));
+	});
+
+	it('with the workspace left out as well: the workspace heading, description and toast, and the orange line stays', async () => {
+		setLocale('en');
+		done = { ...done, workspace: 'omitted-sidecar', verification: { ...VERIFICATION, apisNotCarried: 2 } };
+		await migrate();
+		expect(title()).toBe(t('migration.success'));
+		expect(description()).toBe(t('migration.success_desc_without_workspace'));
+		expect(omittedLine()).toBe(t('migration.workspace_omitted_managed'));
+		expect(toasts()).toEqual([['info', t('migration.success_without_workspace')]]);
+		expect(apisLine()).toBe(tf('migration.apis.done', { n: '2' }));
+	});
+
+	it('control: a count that is not a positive whole number leaves the green success', async () => {
+		for (const apisNotCarried of [0, -1, 1.5]) {
+			if (component) unmount(component);
+			component = undefined;
+			reset();
+			for (const toast of getToasts()) dismissToast(toast.id);
+			done = { success: true, verification: { ...VERIFICATION, apisNotCarried } };
+			await migrate();
+			expect(title(), String(apisNotCarried)).toBe(t('migration.success'));
+			expect(toasts(), String(apisNotCarried)).toEqual([['success', t('migration.success')]]);
+			expect(apisLine()).toBeUndefined();
+		}
+	});
+});
