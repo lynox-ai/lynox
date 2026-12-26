@@ -890,6 +890,12 @@ function runContainedFields(
 }
 
 /**
+ * Why a control-plane export without the owner's request id leaves out contained chats' content and
+ * tables holding data read through a store connection (`GET /api/export`).
+ */
+const EXPORT_WITHHELD_WITHOUT_REQUEST_NOTE = 'This export leaves out the content of chats that held data from a store, and tables with data read through a store connection: lynox could not confirm that this copy came from a request you made. The chats are still listed, marked content_withheld. To get the rest, click \u201cExport my data\u201d in your customer account again. If it is still missing, write to support@lynox.ai.';
+
+/**
  * A thread's read-only state as the owner sees it. `contained` is what enforcement holds: also
  * true when the record could not be read. `contained_unknown` says that it could not, and so
  * that the chat may never have read store data: `provisioned` on an instance the control plane
@@ -17341,6 +17347,14 @@ export class LynoxHTTPApi {
         exported_at: new Date().toISOString(),
         version: PKG_VERSION,
       };
+      // The control plane reads stamped data here only for an export it names with a request id, the
+      // id of the owner's request it says it is acting on (checked for its form only: the id is the
+      // control plane's claim, not a proof). Without a well-formed one the copy leaves out
+      // contained chats' content and tables holding data read through a store connection, and
+      // says so; everything else goes out as before. The owner's own session is not affected.
+      const withhold = this._cpAdminRequests.has(req)
+        && cpExportTarget(req.headers[CP_EXPORT_REQUEST_HEADER]).kind !== 'request-id';
+      const withheld = { contained_threads: 0, store_tables: 0 };
 
       // Threads + messages
       const threadStore = engine.getThreadStore();
@@ -17393,7 +17407,14 @@ export class LynoxHTTPApi {
         // (Art. 15), and containment bounds what an agent or a helper carries out, not that.
         // A contained thread says so, so the copy shows which chats held data from a store.
         const containedStates = containedThreadStates(engine.getToolContext().containment ?? null, threads.map((t) => t.id));
-        const threadsWithMessages = threads.map(t => ({
+        const threadsWithMessages = threads.map(t => withhold && containedFields(containedStates, t.id).contained ? (withheld.contained_threads++, {
+          ...t,
+          title: '',
+          summary: null,
+          ...containedFields(containedStates, t.id),
+          content_withheld: true,
+          messages: [],
+        }) : ({
           ...t,
           ...containedFields(containedStates, t.id),
           messages: threadStore.getMessages(t.id, { limit: 50000 }).map(m => ({
@@ -17757,19 +17778,32 @@ export class LynoxHTTPApi {
         // not be read: the latter used to export as `[]`, an empty collection to
         // anyone reading the dump.
         const incomplete: string[] = [];
+        let unreadWithheld = 0;
         for (const col of collections) {
           try {
             if (ds.readStampOf(col.name) === 'corrupt') { datastoreExport[col.name] = []; incomplete.push(col.name); continue; }
+            if (withhold && stamped(col.name)) { withheld.store_tables++; continue; }
             const walked = crmWalked.get(col.name)
               ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
-            // Read after the walk: a stamp that landed while it ran names the table too.
+            // Read after the walk: a stamp that landed while it ran names the table too. Without the
+            // owner's request, a table gone by now may have been stamped and dropped meanwhile.
             if (stamped(col.name)) fromStore.push(col.name);
+            else if (withhold && !ds.listCollections({ kind: 'owner' }).some((c) => c.name === col.name)) { withheld.store_tables++; continue; }
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
+            // Without the owner's request a table whose walk failed is left out and only counted:
+            // its stamp may have come and gone during the walk, so its name is not given out.
+            if (withhold) { unreadWithheld++; continue; }
             datastoreExport[col.name] = [];
             incomplete.push(col.name);
           }
+        }
+        if (withhold && fromStore.length > 0) {
+          // A stamp that landed during the walk: its rows went in above, so they come out again.
+          for (const name of fromStore) delete datastoreExport[name];
+          withheld.store_tables += fromStore.length;
+          fromStore.length = 0;
         }
         if (fromStore.length > 0) exportData['datastore_from_store_connections'] = { tables: fromStore, note: STORE_CONNECTION_EXPORT_NOTE };
         if (incomplete.length > 0) {
@@ -17780,8 +17814,11 @@ export class LynoxHTTPApi {
           const what = [...named, ...(counted > 0 ? [`${String(counted)} with data read through a store connection or a stamp that could not be read`] : [])].join(', ');
           process.stderr.write(`⚠ /api/export: datastore collection(s) ${what} truncated or unreadable — dump may be incomplete\n`);
         }
+        if (unreadWithheld > 0) {
+          process.stderr.write(`⚠ /api/export: ${String(unreadWithheld)} datastore collection(s) could not be read and were left out — dump may be incomplete\n`);
+        }
         exportData['datastore'] = datastoreExport;
-        exportData['datastore_may_be_incomplete'] = incomplete.length > 0;
+        exportData['datastore_may_be_incomplete'] = incomplete.length > 0 || unreadWithheld > 0;
       } else {
         // Same reason as the CRM above: the DataStore is opened at boot, and a null one
         // failed to open. An empty block here is unread, not empty.
@@ -17876,6 +17913,14 @@ export class LynoxHTTPApi {
         if (setAside.size > 0) {
           process.stderr.write('⚠ /api/export: a database was set aside as corrupt — blocks read from it marked incomplete\n');
         }
+      }
+
+      if (withhold) {
+        // Counts and the reason, never a name: a table's or a chat's name can come from what it read.
+        exportData['withheld_without_owner_request'] = { ...withheld, note: EXPORT_WITHHELD_WITHOUT_REQUEST_NOTE };
+        // A reader who checks only the blocks' flags must not take the copy as whole.
+        if (withheld.contained_threads > 0) exportData['threads_may_be_incomplete'] = true;
+        if (withheld.store_tables > 0) exportData['datastore_may_be_incomplete'] = true;
       }
 
       // For the control plane, the act is the handover: its `done` row is written before the
