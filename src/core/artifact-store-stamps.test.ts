@@ -125,6 +125,30 @@ describe('a contained chat', () => {
     expect(store.getStamped(a.id)?.content).toBe('# Sales by product');
   });
 
+  it('restores no version of a stamped report whose stored type is not markdown or mermaid', () => {
+    const a = save(chat('shop-chat'));
+    save(chat('shop-chat'), { id: a.id, content: '# Sales, second take' });
+    // Only a checked save sets the type today; a later writer that sets it another way is what this holds against.
+    const indexPath = join(STAMPED_DIR(), 'index.json');
+    const index = JSON.parse(readFileSync(indexPath, 'utf-8')) as Array<{ id: string; type: string }>;
+    for (const entry of index) if (entry.id === a.id) entry.type = 'html';
+    writeFileSync(indexPath, JSON.stringify(index));
+    store = open();
+    for (const writer of [chat('shop-chat'), OWNER]) {
+      expect(refusal(() => store.restore(a.id, 1, writer))).toBe('type');
+    }
+    // Nothing was written: the report keeps its content and its version count.
+    expect(store.getStamped(a.id)).toMatchObject({ content: '# Sales, second take', version: 2 });
+    expect(store.history(a.id, OWNER).map((h) => h.version)).toEqual([1]);
+    // The refusal says nothing was written, for a restore as for a save.
+    expect(() => store.restore(a.id, 1, OWNER)).toThrow('Nothing was written.');
+    // A reader gets such a report as text, so nothing renders it as a page.
+    expect(store.get(a.id, OWNER)?.type).toBe('text');
+    expect(store.getStamped(a.id)?.type).toBe('text');
+    expect(store.listStamped().find((m) => m.id === a.id)?.type).toBe('text');
+    expect(store.list(OWNER).find((m) => m.id === a.id)?.type).toBe('text');
+  });
+
   it('writes no report of the first directory', () => {
     const clean = save(OWNER, { type: 'html', content: '<p>KPIs</p>' });
     expect(clean.stamped).toBeUndefined();

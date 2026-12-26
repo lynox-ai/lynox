@@ -149,6 +149,14 @@ type IndexEntry = ArtifactMeta & { stamp?: unknown };
 /** The types a stamped report may have: neither is a file export, and neither loads anything. */
 const STAMPED_TYPES: ReadonlySet<ArtifactType> = new Set<ArtifactType>(['markdown', 'mermaid']);
 
+/**
+ * A stamped report as a reader gets it: a type other than markdown or mermaid, which only a write
+ * outside the store can leave in the stamped index, is handed out as text, so nothing renders it.
+ */
+function asStampedRead<T extends { type: ArtifactType }>(a: T): T {
+  return STAMPED_TYPES.has(a.type) ? a : { ...a, type: 'text' };
+}
+
 class ArtifactRoot {
   private readonly dir: string;
   private readonly indexPath: string;
@@ -1043,6 +1051,10 @@ export class ArtifactStore {
     const stamp = stampAfterWrite(this.gate, 'report', where === 'stamped' ? this.stampOf(id) : null, writer, 'write');
     if (where === 'clean') return this.clean.restore(id, version);
     if (stamp === null) throw new StampedWriteRefused('unreadable', 'report');
+    // A restore keeps the type stored with the report; it is held to the same types as a save,
+    // so a type set some other way does not bring html or svg into the stamped root.
+    const type = this.contained?.entry(id)?.type;
+    if (type === undefined || !STAMPED_TYPES.has(type)) throw new StampedWriteRefused('type', 'report');
     const root = this.containedRoot();
     const restored = this.inStampedRoot(() => root.restore(id, version, stamp));
     return restored === null ? null : { ...restored, stamped: true };
@@ -1052,7 +1064,7 @@ export class ArtifactStore {
   getStamped(id: string): (Artifact & { readonly stamp: Stamp | 'unreadable' }) | null {
     if (this.whereIs(id) !== 'stamped') return null;
     const a = this.contained?.get(id) ?? null;
-    return a === null ? null : { ...a, stamp: readStamp((a as IndexEntry).stamp) };
+    return a === null ? null : { ...asStampedRead(a), stamp: readStamp((a as IndexEntry).stamp) };
   }
 
   /**
@@ -1067,7 +1079,7 @@ export class ArtifactStore {
   /** Every stamped report, with its stamp read back. For a reader the caller has checked. */
   listStamped(): StampedArtifactMeta[] {
     if (this.contained === null) return [];
-    return this.contained.list().map((m) => ({ ...m, stamp: readStamp((m as IndexEntry).stamp) }));
+    return this.contained.list().map((m) => ({ ...asStampedRead(m), stamp: readStamp((m as IndexEntry).stamp) }));
   }
 
   /**
@@ -1144,7 +1156,7 @@ export class ArtifactStore {
     if (where === 'clean') return this.clean.get(id);
     if (where === 'new' || !this.admitStamped(id, reader)) return null;
     const a = this.contained?.get(id) ?? null;
-    return a === null ? null : { ...a, stamped: true };
+    return a === null ? null : { ...asStampedRead(a), stamped: true };
   }
 
   /**
