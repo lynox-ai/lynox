@@ -104,7 +104,7 @@ describe('tabindex and a data attribute pass only as the same element of the sou
     expect(reason('<p><b data-x="1">Eins</b> <i>zwei</i></p>', '<p><b>Un</b> <i data-x="1">deux</i></p>')).toBe('attribute_not_allowed');
   });
 
-  it('refuses the editor\'s own marks and a prefixed name the source holds too', () => {
+  it('refuses the editor\'s own marks and an empty data name the source holds too', () => {
     expect(reason('<p data-mce-src="/x">Text</p>', '<p data-mce-src="/x">Texte</p>')).toBe('attribute_not_allowed');
     expect(reason('<p data-mce-bogus="1">Text</p>', '<p data-mce-bogus="1">Texte</p>')).toBe('attribute_not_allowed');
     expect(reason('<p data-="1">Text</p>', '<p data-="1">Texte</p>')).toBe('attribute_not_allowed');
