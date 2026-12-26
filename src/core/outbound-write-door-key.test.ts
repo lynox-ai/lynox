@@ -194,13 +194,20 @@ describe('a door the owner let be treated like any other write', () => {
     expect(outboundEffectOfWrite(url, 'POST', '{"x":1}', JSON_CT, allow([host, 'rest', stored]))).toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS.rest });
   });
 
-  it('still gives a reason where the allowed door leaves a write the table holds', () => {
+  it('tells a part not read beside an allowed door only where a part is in fact not read', () => {
     const url = `${SHOP}/wp-json/wc/v3/orders/5?wc-ajax=acme_x`;
     const allows = allow([host, 'wc_ajax', 'acme_x']);
     // CONTROL: without the yes, the door is named.
-    expect(outboundEffectReasons(url, 'POST', '{"x":1}', JSON_CT)).toContain(PLUGIN_DOOR_SAYS.wc_ajax);
+    expect(outboundEffectReasons(url, 'POST', '{"x":1}', JSON_CT)).toEqual([PLUGIN_DOOR_SAYS.wc_ajax]);
+    // With the yes the write is still held, as `wc-ajax` reads every field, but every name is
+    // read: no reason is made up, the general note stands.
     expect(outboundEffectOfWrite(url, 'POST', '{"x":1}', JSON_CT, allows)).not.toBeNull();
-    expect(outboundEffectReasons(url, 'POST', '{"x":1}', JSON_CT, allows)).toEqual([UNCLEAR_SAYS.part_unread]);
+    expect(outboundEffectReasons(url, 'POST', '{"x":1}', JSON_CT, allows)).toEqual([]);
+    // An entry it meets is named, as without the key.
+    expect(outboundEffectReasons(url, 'POST', '{"status":"cancelled"}', JSON_CT, allows))
+      .toEqual(outboundEffectReasons(`${SHOP}/wp-json/wc/v3/orders/5`, 'POST', '{"status":"cancelled"}', JSON_CT));
+    // A name that is in fact not read is told.
+    expect(outboundEffectReasons(url, 'POST', 'x-y=1', FORM, allows)).toEqual([UNCLEAR_SAYS.part_unread]);
   });
 
   it('still holds a door whose name is not read exactly', () => {

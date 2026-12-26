@@ -1408,7 +1408,9 @@ function wcAjaxKeyPlain(url: string): string {
 /** Bodies with their `wc-ajax` key under the plain stand-in `wc_ajax`, as {@link wcAjaxKeyPlain}. */
 function wcAjaxBodyPlain(body: BodyReadings | undefined): BodyReadings | undefined {
   if (body === undefined) return undefined;
-  return typeof body === 'string' ? body.replace(WC_AJAX_KEY, '$1wc_ajax=') : body.map((text) => text.replace(WC_AJAX_KEY, '$1wc_ajax='));
+  if (typeof body === 'string') return body.replace(WC_AJAX_KEY, '$1wc_ajax=');
+  const plain = body.map((text) => text.replace(WC_AJAX_KEY, '$1wc_ajax='));
+  return plain.every((text, i) => text === body[i]) ? body : plain;
 }
 
 /**
@@ -1420,27 +1422,36 @@ function wcAjaxBodyPlain(body: BodyReadings | undefined): BodyReadings | undefin
  *   known (a `rest_route` not read, a name that may be one): that WordPress may route it elsewhere;
  * - a request WooCommerce's legacy API may take: that;
  * - a request a part of which was not read: that what it sets is not known.
- * Otherwise every entry it meets, which all sit on the one route it reaches.
+ * Otherwise every entry it meets, which all sit on the one route it reaches. A request that
+ * reads every field only because of the key `wc-ajax`, which is not plain but is read, is told
+ * by what it meets as written; where it meets no entry, door or checkout, it is empty (held, as
+ * {@link outboundEffectOfWrite} decides, with the general note).
  * Display only: whether a write is held stays {@link outboundEffectOfWrite}'s.
  */
 export function outboundEffectReasons(
   url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>, allows?: PluginDoorAllows,
 ): readonly string[] {
   if (isReadMethod(method.toUpperCase())) return [];
-  const reading = readWriteRequest(url, body, headers, allows);
+  const written = readWriteRequest(url, body, headers, allows);
   const deleting = deletes(method, headers, url, body);
-  if (effectOfReading(reading, deleting) === null) return [];
-  if (mayReachTwoRoutes(reading) || reading.unclearWhy === 'route') return [UNCLEAR_SAYS.route];
-  if (reading.unclearWhy === 'legacy_api') return [UNCLEAR_SAYS.legacy_api];
+  if (effectOfReading(written, deleting) === null) return [];
+  if (mayReachTwoRoutes(written) || written.unclearWhy === 'route') return [UNCLEAR_SAYS.route];
+  if (written.unclearWhy === 'legacy_api') return [UNCLEAR_SAYS.legacy_api];
+  let reading = written;
   // What a part not read sets is not known; the classic checkout and a plugin's door, read by
-  // name, still are. Only a part that is in fact not read is told: `wc-ajax`, the name of the key
-  // that names the door, is not plain, but it is read; a request with it under a plain stand-in
-  // that reads every field still has a part not read.
-  if (reading.everyField) {
-    const doors = reading.classicCheckout ? [STORE_CHECKOUT_SAYS] : reading.pluginDoors.map((d) => PLUGIN_DOOR_SAYS[d]);
-    const partUnread = doors.length === 0 || readWriteRequest(wcAjaxKeyPlain(url), wcAjaxBodyPlain(body), headers, allows).everyField;
-    const named = [...doors, ...(partUnread ? [UNCLEAR_SAYS.part_unread] : [])];
-    return named.length > EFFECT_REASONS_MAX ? [] : named;
+  // name, still are. That is told only where a part is in fact not read: `wc-ajax`, the key that
+  // names the door, is not plain, but it is read. Under the plain stand-in `wc_ajax`, a request
+  // that still reads every field has a part not read; one that does not is told by the entries it
+  // meets on that reading, with the door and the checkout of the request as written.
+  if (written.everyField) {
+    const plainUrl = wcAjaxKeyPlain(url);
+    const plainBody = wcAjaxBodyPlain(body);
+    const plain = plainUrl === url && plainBody === body ? written : readWriteRequest(plainUrl, plainBody, headers, allows);
+    if (plain.everyField) {
+      const named = [...(written.classicCheckout ? [STORE_CHECKOUT_SAYS] : written.pluginDoors.map((d) => PLUGIN_DOOR_SAYS[d])), UNCLEAR_SAYS.part_unread];
+      return named.length > EFFECT_REASONS_MAX ? [] : named;
+    }
+    reading = { ...plain, classicCheckout: written.classicCheckout, pluginDoors: written.pluginDoors };
   }
   const reasons: string[] = [];
   for (const entry of entriesOnPath(reading, deleting)) {

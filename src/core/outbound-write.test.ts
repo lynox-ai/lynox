@@ -3013,12 +3013,18 @@ describe('a plugin\'s own door', () => {
     // The key `wc-ajax` is read, in the query or in a form body: the door alone is named.
     expect(outboundEffectReasons(`${SHOP}/?wc-ajax=acme_pay`, 'POST', 'x=1', FORM)).toEqual([PLUGIN_DOOR_SAYS.wc_ajax]);
     expect(outboundEffectReasons(`${SHOP}/`, 'POST', 'x=1&wc-ajax=acme_pay', FORM)).toEqual([PLUGIN_DOOR_SAYS.wc_ajax]);
+    expect(outboundEffectReasons(`${SHOP}/`, 'POST', ['x=1&wc-ajax=acme_pay', 'x=1'], FORM)).toEqual([PLUGIN_DOOR_SAYS.wc_ajax]);
     expect(outboundEffectReasons(`${SHOP}/?wc-ajax=checkout`, 'POST', 'x=1', FORM)).toEqual([STORE_CHECKOUT_SAYS]);
     // A part that is in fact not read is still told beside the door: another name that is not
     // plain, in the body or in the query.
     expect(outboundEffectReasons(`${SHOP}/?wc-ajax=acme_pay`, 'POST', 'x-y=1', FORM)).toEqual([PLUGIN_DOOR_SAYS.wc_ajax, UNCLEAR_SAYS.part_unread]);
     expect(outboundEffectReasons(`${SHOP}/?wc-ajax=acme_pay&x.y=1`, 'POST', 'x=1', FORM)).toEqual([PLUGIN_DOOR_SAYS.wc_ajax, UNCLEAR_SAYS.part_unread]);
     expect(outboundEffectReasons(`${SHOP}/?wc-ajax=checkout`, 'POST', 'x-y=1', FORM)).toEqual([STORE_CHECKOUT_SAYS, UNCLEAR_SAYS.part_unread]);
+    // An entry of the table that a request with the key meets is named, and the door beside it is
+    // not, as for the same request without the key.
+    const orderStatus = outboundEffectReasons(`${SHOP}/wp-json/wc/v3/orders/5`, 'POST', '{"status":"completed"}', JSON_CT);
+    expect(orderStatus.length).toBeGreaterThan(0);
+    expect(outboundEffectReasons(`${SHOP}/wp-json/wc/v3/orders/5?wc-ajax=acme_x`, 'POST', '{"status":"completed"}', JSON_CT)).toEqual(orderStatus);
     // An entry of the table names its route: the door is not named beside it.
     expect(outboundEffectReasons(`${SHOP}/wp-json/wc/v3/payment_gateways/acme`, 'POST', '{"enabled":true}', JSON_CT)).not.toContain(PLUGIN_DOOR_SAYS.rest);
   });
