@@ -27,6 +27,11 @@ describe('shortLinePrompt', () => {
       { kind: 'frame', text: ' The rest.' },
     ]);
   });
+
+  it('two marked frames side by side merge into one marked frame', () => {
+    const prompt = pv`${shortLinePrompt(promptFrame('First.'))}${shortLinePrompt(promptFrame(' Second.'))}`;
+    expect(prompt.segments).toEqual([{ kind: 'frame', text: 'First. Second.', shortLine: true }]);
+  });
 });
 
 describe('the sentence each question marks for its folded line', () => {

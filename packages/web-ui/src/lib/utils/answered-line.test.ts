@@ -144,6 +144,15 @@ describe('the sentence the engine keeps in the line', () => {
 		expect(shown(f('Termin '), v('evt_1'), f(' ändern\nGäste:\n'), k(v('alle entfernt')))).toBe('Termin [evt_1] ändern · [alle entfernt]');
 	});
 
+	it('a value the kept sentence names counts as named for the short line', () => {
+		expect(shown(f('Senden? '), k(f('Geht an ')), k(v('b@x')), f(' "'), v('b@x'), f('" steht als Antwortadresse.')))
+			.toBe('Senden · Geht an [b@x]');
+	});
+
+	it('two kept sentences apart from each other are joined by one space', () => {
+		expect(shown(f('Senden? '), k(f('Erstens.')), f(' Mitte '), k(f('Zweitens.')))).toBe('Senden · Erstens. Zweitens.');
+	});
+
 	it('without a mark the line is as before', () => {
 		expect(shown(f('Termin '), v('evt_1'), f(' ändern\nDiese Felder ändern sich:\nGäste: keine — alle bisherigen Gäste werden entfernt'))).toBe('Termin [evt_1] ändern');
 	});
