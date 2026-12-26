@@ -895,6 +895,12 @@ function runContainedFields(
  * that the chat may never have read store data: `provisioned` on an instance the control plane
  * set up (its support can look), `self-hosted` otherwise (its own logs say why).
  */
+/**
+ * Why a control-plane export without the owner's request id leaves out contained chats' content and
+ * tables holding data read through a store connection (`GET /api/export`).
+ */
+const EXPORT_WITHHELD_WITHOUT_REQUEST_NOTE = 'This copy was fetched without the id of a request you made, so it leaves out the content of chats that held data from a store, and tables holding data read through a store connection. Ask for your export again from your account to get them.';
+
 function containedFields(states: { contained: Set<string>; unknown: Set<string> }, id: string): { contained: boolean; contained_unknown?: 'provisioned' | 'self-hosted' } {
   if (states.contained.has(id)) return { contained: true };
   if (states.unknown.has(id)) return { contained: true, contained_unknown: isProvisionedInstance() ? 'provisioned' : 'self-hosted' };
@@ -17341,6 +17347,13 @@ export class LynoxHTTPApi {
         exported_at: new Date().toISOString(),
         version: PKG_VERSION,
       };
+      // The control plane reads stamped data here only for an export the owner asked for, which it
+      // names with the id of the owner's request. Without a well-formed one the copy leaves out
+      // contained chats' content and tables holding data read through a store connection, and
+      // says so; everything else goes out as before. The owner's own session is not affected.
+      const withhold = this._cpAdminRequests.has(req)
+        && cpExportTarget(req.headers[CP_EXPORT_REQUEST_HEADER]).kind !== 'request-id';
+      const withheld = { contained_threads: 0, store_tables: 0 };
 
       // Threads + messages
       const threadStore = engine.getThreadStore();
@@ -17393,7 +17406,14 @@ export class LynoxHTTPApi {
         // (Art. 15), and containment bounds what an agent or a helper carries out, not that.
         // A contained thread says so, so the copy shows which chats held data from a store.
         const containedStates = containedThreadStates(engine.getToolContext().containment ?? null, threads.map((t) => t.id));
-        const threadsWithMessages = threads.map(t => ({
+        const threadsWithMessages = threads.map(t => withhold && containedFields(containedStates, t.id).contained ? (withheld.contained_threads++, {
+          ...t,
+          title: '',
+          summary: null,
+          ...containedFields(containedStates, t.id),
+          content_withheld: true,
+          messages: [],
+        }) : ({
           ...t,
           ...containedFields(containedStates, t.id),
           messages: threadStore.getMessages(t.id, { limit: 50000 }).map(m => ({
@@ -17760,6 +17780,7 @@ export class LynoxHTTPApi {
         for (const col of collections) {
           try {
             if (ds.readStampOf(col.name) === 'corrupt') { datastoreExport[col.name] = []; incomplete.push(col.name); continue; }
+            if (withhold && stamped(col.name)) { withheld.store_tables++; continue; }
             const walked = crmWalked.get(col.name)
               ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
             // Read after the walk: a stamp that landed while it ran names the table too.
@@ -17767,9 +17788,17 @@ export class LynoxHTTPApi {
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
+            // Unsure whether it holds store data: withheld, like a stamped one.
+            if (withhold) { withheld.store_tables++; continue; }
             datastoreExport[col.name] = [];
             incomplete.push(col.name);
           }
+        }
+        if (withhold && fromStore.length > 0) {
+          // A stamp that landed during the walk: its rows went in above, so they come out again.
+          for (const name of fromStore) delete datastoreExport[name];
+          withheld.store_tables += fromStore.length;
+          fromStore.length = 0;
         }
         if (fromStore.length > 0) exportData['datastore_from_store_connections'] = { tables: fromStore, note: STORE_CONNECTION_EXPORT_NOTE };
         if (incomplete.length > 0) {
@@ -17876,6 +17905,11 @@ export class LynoxHTTPApi {
         if (setAside.size > 0) {
           process.stderr.write('⚠ /api/export: a database was set aside as corrupt — blocks read from it marked incomplete\n');
         }
+      }
+
+      if (withhold) {
+        // Counts and the reason, never a name: a table's or a chat's name can come from what it read.
+        exportData['withheld_without_owner_request'] = { ...withheld, note: EXPORT_WITHHELD_WITHOUT_REQUEST_NOTE };
       }
 
       // For the control plane, the act is the handover: its `done` row is written before the

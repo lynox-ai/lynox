@@ -84,6 +84,16 @@ describe('the control plane\'s admin and stamped data', () => {
     (ds as unknown as { db: Database.Database }).db
       .prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)')
       .run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }]));
+    // A chat that read from the store, and one that did not.
+    const engineAny = (api as unknown as { engine: { getThreadStore: () => { createThread: (id: string, o: { title: string }) => unknown; appendMessages: (id: string, m: unknown[], seq: number) => unknown } | null; getToolContext: () => { containment?: { contain: (c: { kind: 'thread'; id: string }, conn: { kind: string; connectionId: string }, host: string) => void } } } }).engine;
+    const threads = engineAny.getThreadStore();
+    const containment = engineAny.getToolContext().containment;
+    if (threads === null || containment === undefined) throw new Error('fixture: no thread store or containment');
+    threads.createThread('shop-chat', { title: 'Shop chat zzshoptitle' });
+    threads.appendMessages('shop-chat', [{ role: 'user', content: 'zzshoptext' }], 0);
+    containment.contain({ kind: 'thread', id: 'shop-chat' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
+    threads.createThread('plain-chat', { title: 'Plain chat' });
+    threads.appendMessages('plain-chat', [{ role: 'user', content: 'zzplaintext' }], 0);
     const cards = engineOf().getKeywordCardStore();
     if (cards === null) throw new Error('fixture: no keyword card store');
     const card = cards.propose('shop-chat', [{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }], { accepted: [{ input: 'Lampe', catalogForm: CARD_FORM }], notInCatalog: [], truncated: null, nothingPublic: false });
@@ -149,4 +159,35 @@ describe('the control plane\'s admin and stamped data', () => {
       for (const spy of spies) spy.mockRestore();
     }
   });
+
+  /** The export the control plane fetches, with the request id it sends (`undefined`: none). */
+  const cpExport = async (requestId: string | undefined): Promise<{ text: string; json: Record<string, unknown> }> => {
+    const headers: Record<string, string> = { Authorization: `Bearer ${ADMIN}` };
+    if (requestId !== undefined) headers['x-lynox-cp-request'] = requestId;
+    const res = await fetch(`${baseUrl}/api/export`, { headers });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    return { text, json: JSON.parse(text) as Record<string, unknown> };
+  };
+
+  it('carries the stamped table and the contained chat for the owner\'s request', async () => {
+    const { text, json } = await cpExport(randomBytes(16).toString('hex'));
+    expect(text).toContain('shop_report-1');
+    expect(text).toContain('zzshoptext');
+    expect(text).toContain('zzshoptitle');
+    expect(json['withheld_without_owner_request']).toBeUndefined();
+  });
+
+  for (const [what, id] of [['no request id', undefined], ['a malformed request id', 'not-an-id']] as const) {
+    it(`leaves out the stamped table and the contained chat's content with ${what}, and says so`, async () => {
+      const { text, json } = await cpExport(id);
+      expect(text).not.toMatch(/shop_report|zzshoptext|zzshoptitle/);
+      expect(json['withheld_without_owner_request']).toEqual({ contained_threads: 1, store_tables: 1, note: expect.stringContaining('without the id of a request you made') });
+      // The rest goes out as before.
+      expect(text).toContain('zzplaintext');
+      const shop = (json['threads'] as Array<{ id: string; contained: boolean; content_withheld?: boolean; messages: unknown[] }>).find((t) => t.id === 'shop-chat');
+      expect(shop).toMatchObject({ contained: true, content_withheld: true, messages: [] });
+      expect(json['datastore_from_store_connections']).toBeUndefined();
+    });
+  }
 });
