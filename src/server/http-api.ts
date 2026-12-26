@@ -890,17 +890,17 @@ function runContainedFields(
 }
 
 /**
- * A thread's read-only state as the owner sees it. `contained` is what enforcement holds: also
- * true when the record could not be read. `contained_unknown` says that it could not, and so
- * that the chat may never have read store data: `provisioned` on an instance the control plane
- * set up (its support can look), `self-hosted` otherwise (its own logs say why).
- */
-/**
  * Why a control-plane export without the owner's request id leaves out contained chats' content and
  * tables holding data read through a store connection (`GET /api/export`).
  */
 const EXPORT_WITHHELD_WITHOUT_REQUEST_NOTE = 'This copy was fetched without the id of a request you made, so it leaves out the content of chats that held data from a store, and tables holding data read through a store connection. Ask for your export again from your account to get them.';
 
+/**
+ * A thread's read-only state as the owner sees it. `contained` is what enforcement holds: also
+ * true when the record could not be read. `contained_unknown` says that it could not, and so
+ * that the chat may never have read store data: `provisioned` on an instance the control plane
+ * set up (its support can look), `self-hosted` otherwise (its own logs say why).
+ */
 function containedFields(states: { contained: Set<string>; unknown: Set<string> }, id: string): { contained: boolean; contained_unknown?: 'provisioned' | 'self-hosted' } {
   if (states.contained.has(id)) return { contained: true };
   if (states.unknown.has(id)) return { contained: true, contained_unknown: isProvisionedInstance() ? 'provisioned' : 'self-hosted' };
@@ -17347,8 +17347,9 @@ export class LynoxHTTPApi {
         exported_at: new Date().toISOString(),
         version: PKG_VERSION,
       };
-      // The control plane reads stamped data here only for an export the owner asked for, which it
-      // names with the id of the owner's request. Without a well-formed one the copy leaves out
+      // The control plane reads stamped data here only for an export it names with a request id, the
+      // id of the owner's request it says it is acting on (checked for its form only: the id is the
+      // control plane's claim, not a proof). Without a well-formed one the copy leaves out
       // contained chats' content and tables holding data read through a store connection, and
       // says so; everything else goes out as before. The owner's own session is not affected.
       const withhold = this._cpAdminRequests.has(req)
@@ -17788,8 +17789,13 @@ export class LynoxHTTPApi {
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
-            // Unsure whether it holds store data: withheld, like a stamped one.
-            if (withhold) { withheld.store_tables++; continue; }
+            // The walk failed. A table whose stamp cannot now be read either may hold store data:
+            // withheld, like a stamped one. Any other goes out empty and marked, as before.
+            if (withhold) {
+              let unsure: boolean;
+              try { unsure = stamped(col.name); } catch { unsure = true; }
+              if (unsure) { withheld.store_tables++; continue; }
+            }
             datastoreExport[col.name] = [];
             incomplete.push(col.name);
           }
@@ -17910,6 +17916,9 @@ export class LynoxHTTPApi {
       if (withhold) {
         // Counts and the reason, never a name: a table's or a chat's name can come from what it read.
         exportData['withheld_without_owner_request'] = { ...withheld, note: EXPORT_WITHHELD_WITHOUT_REQUEST_NOTE };
+        // A reader who checks only the blocks' flags must not take the copy as whole.
+        if (withheld.contained_threads > 0) exportData['threads_may_be_incomplete'] = true;
+        if (withheld.store_tables > 0) exportData['datastore_may_be_incomplete'] = true;
       }
 
       // For the control plane, the act is the handover: its `done` row is written before the
