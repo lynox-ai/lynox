@@ -1399,6 +1399,18 @@ function mayReachTwoRoutes(reading: WriteRequestReading): boolean {
   return others.length > 1 || (others.length === 1 && !ROUTE_FREE_PATHS.has(path ?? ''));
 }
 
+/** The key `wc-ajax` where a query or a form names it, as written, with the separator before it. */
+const WC_AJAX_KEY = /(^|[?&])wc-ajax=/g;
+/** A URL with its `wc-ajax` key under the plain stand-in `wc_ajax`, for {@link outboundEffectReasons} only. */
+function wcAjaxKeyPlain(url: string): string {
+  return url.replace(WC_AJAX_KEY, '$1wc_ajax=');
+}
+/** Bodies with their `wc-ajax` key under the plain stand-in `wc_ajax`, as {@link wcAjaxKeyPlain}. */
+function wcAjaxBodyPlain(body: BodyReadings | undefined): BodyReadings | undefined {
+  if (body === undefined) return undefined;
+  return typeof body === 'string' ? body.replace(WC_AJAX_KEY, '$1wc_ajax=') : body.map((text) => text.replace(WC_AJAX_KEY, '$1wc_ajax='));
+}
+
 /**
  * Why a write the field table holds is held, as the owner's question and the model are told: the
  * fixed reasons, each once, in table order; empty where it is not held by the table, or where
@@ -1421,9 +1433,13 @@ export function outboundEffectReasons(
   if (mayReachTwoRoutes(reading) || reading.unclearWhy === 'route') return [UNCLEAR_SAYS.route];
   if (reading.unclearWhy === 'legacy_api') return [UNCLEAR_SAYS.legacy_api];
   // What a part not read sets is not known; the classic checkout and a plugin's door, read by
-  // name, still are.
+  // name, still are. Only a part that is in fact not read is told: `wc-ajax`, the name of the key
+  // that names the door, is not plain, but it is read; a request with it under a plain stand-in
+  // that reads every field still has a part not read.
   if (reading.everyField) {
-    const named = [...(reading.classicCheckout ? [STORE_CHECKOUT_SAYS] : reading.pluginDoors.map((d) => PLUGIN_DOOR_SAYS[d])), UNCLEAR_SAYS.part_unread];
+    const doors = reading.classicCheckout ? [STORE_CHECKOUT_SAYS] : reading.pluginDoors.map((d) => PLUGIN_DOOR_SAYS[d]);
+    const partUnread = doors.length === 0 || readWriteRequest(wcAjaxKeyPlain(url), wcAjaxBodyPlain(body), headers, allows).everyField;
+    const named = [...doors, ...(partUnread ? [UNCLEAR_SAYS.part_unread] : [])];
     return named.length > EFFECT_REASONS_MAX ? [] : named;
   }
   const reasons: string[] = [];

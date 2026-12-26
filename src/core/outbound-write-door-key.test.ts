@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import {
-  GATE_READ_MAX_BYTES, PLUGIN_DOOR_SAYS, goesThroughPluginDoor, isPaymentDoorName, outboundEffectField, outboundEffectOfWrite, outboundEffectReasons,
+  GATE_READ_MAX_BYTES, PLUGIN_DOOR_SAYS, UNCLEAR_SAYS, goesThroughPluginDoor, isPaymentDoorName, outboundEffectField, outboundEffectOfWrite, outboundEffectReasons,
   pluginDoorAllowKey, pluginDoorAllowSnapshot, pluginDoorOffer, setPluginDoorAllowSource, type PluginDoor,
 } from './outbound-write.js';
 
@@ -192,6 +192,15 @@ describe('a door the owner let be treated like any other write', () => {
   ] as const)('offers nothing for %s, and a yes stored for its first segment lifts nothing', (_how, url, stored) => {
     expect(pluginDoorOffer(url, 'POST', '{"x":1}', JSON_CT)).toBeNull();
     expect(outboundEffectOfWrite(url, 'POST', '{"x":1}', JSON_CT, allow([host, 'rest', stored]))).toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS.rest });
+  });
+
+  it('still gives a reason where the allowed door leaves a write the table holds', () => {
+    const url = `${SHOP}/wp-json/wc/v3/orders/5?wc-ajax=acme_x`;
+    const allows = allow([host, 'wc_ajax', 'acme_x']);
+    // CONTROL: without the yes, the door is named.
+    expect(outboundEffectReasons(url, 'POST', '{"x":1}', JSON_CT)).toContain(PLUGIN_DOOR_SAYS.wc_ajax);
+    expect(outboundEffectOfWrite(url, 'POST', '{"x":1}', JSON_CT, allows)).not.toBeNull();
+    expect(outboundEffectReasons(url, 'POST', '{"x":1}', JSON_CT, allows)).toEqual([UNCLEAR_SAYS.part_unread]);
   });
 
   it('still holds a door whose name is not read exactly', () => {
