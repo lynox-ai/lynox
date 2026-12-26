@@ -51,10 +51,10 @@ async function save(store: ApiStore, action: 'create' | 'update', profile: ApiPr
 const PINNED = OAUTH_PRESETS.get('shopify')?.adminApiVersion ?? '';
 
 /** A store connection through the built-in provider: every save of it asks (the sign-in redirect). */
-function shop(over: { scope?: string; shopName?: string } = {}): ApiProfile {
+function shop(over: { scope?: string; shopName?: string; id?: string } = {}): ApiProfile {
   const shopName = over.shopName ?? 'acme';
   return {
-    id: 'shop', name: 'Shop', base_url: `https://${shopName}.myshopify.com/admin/api/${PINNED}`,
+    id: over.id ?? 'shop', name: 'Shop', base_url: `https://${shopName}.myshopify.com/admin/api/${PINNED}`,
     description: 'The admin API of one store',
     auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: shopName }, scope: over.scope ?? 'read_products' } },
   };
@@ -88,6 +88,8 @@ function keyProfile(over: { base_url?: string; key?: string } = {}): ApiProfile 
 }
 
 const stored = (store: ApiStore, id: string): ApiProfile | undefined => store.storedProfile(id);
+/** The id the store connection on acme's host was saved under: a new one, not the written "shop". */
+const shopId = (store: ApiStore): string => store.getAll().find((p) => p.base_url.includes('acme.myshopify.com'))!.id;
 
 describe('api_setup: a save names what it changes, and a refused change is not stored', () => {
   beforeEach(() => { lynoxDir = mkdtempSync(join(tmpdir(), 'lynox-save-changes-')); });
@@ -96,30 +98,34 @@ describe('api_setup: a save names what it changes, and a refused change is not s
   it('names an added scope in the question, and a denied save keeps the stored scope', async () => {
     const store = new ApiStore();
     expect((await save(store, 'create', shop(), 'allow')).result).not.toMatch(/^(Error|Blocked|Validation)/);
-    const { result, asked } = await save(store, 'update', shop({ scope: 'read_products write_products' }), 'deny');
+    const id = shopId(store);
+    expect(id).toMatch(/^store-[0-9a-f]{12}$/);
+    const { result, asked } = await save(store, 'update', shop({ scope: 'read_products write_products', id }), 'deny');
     expect(asked).toHaveLength(1);
     expect(asked[0]).toContain('This save changes:\n- scopes added: write_products');
     expect(result).toMatch(/^Blocked: .*declined/);
-    expect(stored(store, 'shop')?.auth?.oauth?.scope).toBe('read_products');
+    expect(stored(store, id)?.auth?.oauth?.scope).toBe('read_products');
   });
 
   it('names a removed scope and the store a provider parameter moves to', async () => {
     const store = new ApiStore();
     await save(store, 'create', shop({ scope: 'read_products write_products' }), 'allow');
-    const { asked } = await save(store, 'update', shop({ scope: 'read_products', shopName: 'other' }), 'deny');
+    const id = shopId(store);
+    const { asked } = await save(store, 'update', shop({ scope: 'read_products', shopName: 'other', id }), 'deny');
     expect(asked[0]).toContain('- scopes removed: write_products');
     expect(asked[0]).toContain('- provider parameter shop: acme → other');
-    expect(stored(store, 'shop')?.auth?.oauth?.preset_params).toEqual({ shop: 'acme' });
+    expect(stored(store, id)?.auth?.oauth?.preset_params).toEqual({ shop: 'acme' });
   });
 
   it('control: a save that changes none of these fields lists no changes, and an allowed one is stored', async () => {
     const store = new ApiStore();
     await save(store, 'create', shop(), 'allow');
-    const same = await save(store, 'update', { ...shop(), description: 'Another text' }, 'allow');
+    const id = shopId(store);
+    const same = await save(store, 'update', { ...shop({ id }), description: 'Another text' }, 'allow');
     expect(same.asked[0]).not.toContain('This save changes:');
-    const more = await save(store, 'update', shop({ scope: 'read_products write_products' }), 'allow');
+    const more = await save(store, 'update', shop({ scope: 'read_products write_products', id }), 'allow');
     expect(more.asked[0]).toContain('- scopes added: write_products');
-    expect(stored(store, 'shop')?.auth?.oauth?.scope).toBe('read_products write_products');
+    expect(stored(store, id)?.auth?.oauth?.scope).toBe('read_products write_products');
   });
 
   it('an own sign-in fetched by the agent: a scope change with nobody to ask is refused and not stored', async () => {
@@ -231,28 +237,30 @@ describe('api_setup: a save names what it changes, and a refused change is not s
   it('a store profile whose sign-in address cannot be derived: a scope widened while the store is dropped is refused with nobody to ask, and named when asked', async () => {
     const store = new ApiStore();
     await save(store, 'create', shop(), 'allow');
-    const noStore = shop({ scope: 'read_products write_products' });
+    const id = shopId(store);
+    const noStore = shop({ scope: 'read_products write_products', id });
     (noStore.auth!.oauth as Record<string, unknown>)['preset_params'] = null;
     const nobody = await save(store, 'update', noStore, undefined);
-    expect(nobody.result).toMatch(/^Blocked: profile "shop" /);
-    expect(stored(store, 'shop')?.auth?.oauth?.scope).toBe('read_products');
+    expect(nobody.result).toMatch(new RegExp(`^Blocked: profile "${id}" `));
+    expect(stored(store, id)?.auth?.oauth?.scope).toBe('read_products');
     const denied = await save(store, 'update', noStore, 'deny');
     expect(denied.asked[0]).toContain('- scopes added: write_products');
     expect(denied.asked[0]).toContain('- provider parameter shop: acme → (none)');
-    expect(stored(store, 'shop')?.auth?.oauth).toMatchObject({ scope: 'read_products', preset_params: { shop: 'acme' } });
+    expect(stored(store, id)?.auth?.oauth).toMatchObject({ scope: 'read_products', preset_params: { shop: 'acme' } });
   });
 
   it('a store profile cannot be saved to read its app from other secret names', async () => {
     const store = new ApiStore();
     await save(store, 'create', shop(), 'allow');
-    const before = stored(store, 'shop')?.auth?.oauth?.client_secret_key;
+    const id = shopId(store);
+    const before = stored(store, id)?.auth?.oauth?.client_secret_key;
     expect(before).toBeDefined();
-    const other = shop();
+    const other = shop({ id });
     other.auth!.oauth!.client_secret_key = 'MY_OWN_SECRET';
     const { result, asked } = await save(store, 'update', other, 'allow');
     expect(result).toContain('Invalid auth.oauth.client_secret_key: a profile on the built-in "shopify" provider reads its app from');
     expect(asked).toEqual([]);
-    expect(stored(store, 'shop')?.auth?.oauth?.client_secret_key).toBe(before);
+    expect(stored(store, id)?.auth?.oauth?.client_secret_key).toBe(before);
   });
 
   it.each([
@@ -572,12 +580,13 @@ describe('api_setup: an autonomous run cannot widen a profile, even though it co
     // autonomous save of one stops at that half: no run without a person can record an acceptance for it.
     const store = new ApiStore();
     await save(store, 'create', shop(), 'allow');
-    expect(stored(store, 'shop')?.custom_endpoint_ack?.redirect_hosts).toEqual(['acme.myshopify.com']);
-    const auto = await save(store, 'update', { ...shop(), description: 'Another text' }, 'allow', 'autonomous');
+    const id = shopId(store);
+    expect(stored(store, id)?.custom_endpoint_ack?.redirect_hosts).toEqual(['acme.myshopify.com']);
+    const auto = await save(store, 'update', { ...shop({ id }), description: 'Another text' }, 'allow', 'autonomous');
     expect(auto.asked).toEqual([]);
-    expect(auto.result).toMatch(/^Blocked: profile "shop" egresses to a non-vetted sub-processor/);
-    expect(stored(store, 'shop')?.description).toBe('The admin API of one store');
-    expect(stored(store, 'shop')?.custom_endpoint_ack?.redirect_hosts).toEqual(['acme.myshopify.com']);
+    expect(auto.result).toMatch(new RegExp(`^Blocked: profile "${id}" egresses to a non-vetted sub-processor`));
+    expect(stored(store, id)?.description).toBe('The admin API of one store');
+    expect(stored(store, id)?.custom_endpoint_ack?.redirect_hosts).toEqual(['acme.myshopify.com']);
   });
 
   it('control: an autonomous save that changes nothing of the grant, or only narrows it, still saves without a question', async () => {
