@@ -1497,6 +1497,9 @@ function multisetMinus(xs: Occurrence[], ys: Occurrence[]): Occurrence[] {
  * keeps the source's markup, so this list does not widen what a source may hold; it narrows it:
  * the source is the store's own text, which may carry what no translation should copy (a script,
  * a frame, a form, an inline SVG), and such an element is refused even where the source has it.
+ * Two exceptions pass what a store's own text carries from a named list through as the source
+ * holds it: the elements of {@link PASSTHROUGH_ATTRIBUTES}, and the attributes of
+ * {@link SOURCE_MARK_ATTRIBUTE} on a `div` or a `span`.
  */
 const TRANSLATION_ELEMENTS: ReadonlySet<string> = new Set([
   'p', 'br', 'strong', 'em', 'b', 'i', 'u', 's', 'span', 'div', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
@@ -1535,6 +1538,65 @@ const TRANSLATED_ATTRIBUTES: ReadonlySet<string> = new Set(['title', 'alt']);
  *  A relative URL resolves to the store's own `https:`. */
 const TRANSLATION_URL_ATTRIBUTES: ReadonlySet<string> = new Set(['href', 'src']);
 const TRANSLATION_SCHEMES: ReadonlySet<string> = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+
+/**
+ * Elements outside {@link TRANSLATION_ELEMENTS} that a store's own description carries and a
+ * translation passes through untouched, each with the attributes it may hold: the `meta charset`
+ * and the stylesheet `link` Shopify's editor leaves in a text, and the video a store embeds. Such
+ * an element stands in a translation exactly as in its source: in the same order among the blocks,
+ * byte for byte once serialised, none added, changed, moved or dropped ({@link translationShapeOf}).
+ * Leaving one out is no way around it, as the translated page would show otherwise. A translation
+ * thus shows nothing the store does not already show in the source language.
+ */
+const PASSTHROUGH_ATTRIBUTES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['meta', new Set(['charset', 'name', 'content'])],
+  ['link', new Set(['rel', 'href', 'type', 'media'])],
+  ['iframe', new Set(['src', 'width', 'height', 'title', 'frameborder', 'allow', 'allowfullscreen', 'referrerpolicy', 'loading', 'sandbox'])],
+]);
+
+/** The hosts a passed-through stylesheet may load from (Shopify's own CDN), and those a passed-through
+ *  frame may show (the video players a store embeds), each exactly, over `https:`. */
+const PASSTHROUGH_STYLESHEET_HOSTS: ReadonlySet<string> = new Set(['cdn.shopify.com']);
+const PASSTHROUGH_FRAME_HOSTS: ReadonlySet<string> = new Set([
+  'youtube.com', 'www.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com', 'player.vimeo.com',
+]);
+
+/** Attributes a `div` or a `span` may carry besides {@link TRANSLATION_ATTRIBUTES}, as the source
+ *  holds them byte for byte: what a theme's editor writes for its widgets and their reading. */
+const SOURCE_MARK_ELEMENTS: ReadonlySet<string> = new Set(['div', 'span']);
+const SOURCE_MARK_ATTRIBUTE = /^(?:role|id|aria-[a-z]+)$/;
+
+function isPassthrough(el: Element): boolean {
+  return el.namespaceURI === p5.NS.HTML && PASSTHROUGH_ATTRIBUTES.has(el.tagName);
+}
+
+/** Whether a URL is an `https:` one on exactly one of the hosts, with no user, password or port. */
+function onHost(value: string | undefined, hosts: ReadonlySet<string>): boolean {
+  if (value === undefined || URL_CONTROL.test(value)) return false;
+  const url = readLinkUrl(value, 'https://store.invalid/');
+  return typeof url !== 'string' && url.protocol === 'https:' && url.username === '' && url.password === '' && url.port === '' && hosts.has(url.hostname);
+}
+
+/** What keeps an element of {@link PASSTHROUGH_ATTRIBUTES} from passing through, or null: an
+ *  attribute outside its list, an `http-equiv` among them; a `link` that is not one stylesheet on
+ *  {@link PASSTHROUGH_STYLESHEET_HOSTS}; a frame not on {@link PASSTHROUGH_FRAME_HOSTS}, `srcdoc`
+ *  included, which would show its own markup in place of the player. */
+function passthroughRefusal(el: Element): TranslatedMarkupResult | null {
+  const allowed = PASSTHROUGH_ATTRIBUTES.get(el.tagName)!;
+  for (const a of el.attrs) {
+    const name = a.prefix ? `${a.prefix}:${a.name}` : a.name;
+    if (a.prefix || a.namespace || !(allowed.has(name) || EDITOR_ATTRIBUTE.test(name))) return translationRefused('attribute_not_allowed', `${el.tagName} ${name}`);
+  }
+  const value = (name: string): string | undefined => el.attrs.find((a) => a.name === name)?.value;
+  if (el.tagName === 'link') {
+    if (value('rel')?.toLowerCase() !== 'stylesheet' || !onHost(value('href'), PASSTHROUGH_STYLESHEET_HOSTS)) {
+      return translationRefused('element_not_allowed', `<link rel="${value('rel') ?? ''}" href="${value('href') ?? ''}">`);
+    }
+  } else if (el.tagName === 'iframe' && !onHost(value('src'), PASSTHROUGH_FRAME_HOSTS)) {
+    return translationRefused('element_not_allowed', `<iframe src="${value('src') ?? ''}">`);
+  }
+  return null;
+}
 
 /** The CSS functions a translated style may call: colours and arithmetic, none of which loads. */
 const STYLE_FUNCTIONS: ReadonlySet<string> = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'calc']);
@@ -1744,12 +1806,18 @@ function translationKey(el: Element): string {
 function translationSafetyRefusal(tree: HtmlFragment): TranslatedMarkupResult | null {
   for (const [c] of descendants(tree, false)) {
     if (!isElement(c)) continue;
+    if (isPassthrough(c)) {
+      const refusal = passthroughRefusal(c);
+      if (refusal !== null) return refusal;
+      continue;
+    }
     if (c.namespaceURI !== p5.NS.HTML || !TRANSLATION_ELEMENTS.has(c.tagName)) {
       return translationRefused('element_not_allowed', `<${c.tagName}>`);
     }
     for (const a of c.attrs) {
       const name = a.prefix ? `${a.prefix}:${a.name}` : a.name;
-      if (a.prefix || a.namespace || !(TRANSLATION_ATTRIBUTES.has(name) || EDITOR_ATTRIBUTE.test(name))) {
+      const sourceMark = SOURCE_MARK_ELEMENTS.has(c.tagName) && SOURCE_MARK_ATTRIBUTE.test(name);
+      if (a.prefix || a.namespace || !(TRANSLATION_ATTRIBUTES.has(name) || EDITOR_ATTRIBUTE.test(name) || sourceMark)) {
         return translationRefused('attribute_not_allowed', `${c.tagName} ${name}`);
       }
       if (name === 'style' && styleNotRead(a.value)) return translationRefused('attribute_not_allowed', `${c.tagName} style="${a.value}"`);
@@ -1773,29 +1841,39 @@ interface TranslationShape {
 function translationShapeOf(tree: HtmlFragment): TranslationShape {
   const blocks: string[] = [];
   const inline = new Map<number, Map<string, number>>();
-  // A loop over a stack of (node, index of the nearest block above, blocks above): no recursion,
-  // as a value nests as deep as its bytes allow.
-  const stack: [Node, number, number][] = [];
-  const push = (p: Node, block: number, depth: number): void => {
+  // A loop over a stack of (node, index of the nearest block above, blocks above, the inline
+  // elements between it and that block): no recursion, as a value nests as deep as its bytes allow.
+  const stack: [Node, number, number, string][] = [];
+  const push = (p: Node, block: number, depth: number, wrappers: string): void => {
     const kids = childrenOf(p);
-    for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i]!, block, depth]);
+    for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i]!, block, depth, wrappers]);
   };
-  push(tree, -1, 0);
+  push(tree, -1, 0, '');
   while (stack.length > 0) {
-    const [c, block, depth] = stack.pop()!;
+    const [c, block, depth, wrappers] = stack.pop()!;
     if (!isElement(c)) continue;
     // A `template`'s content is inert in the source, so it holds nothing a translation may show;
     // a target with a `template` is refused before this is asked.
     if (c.tagName === 'template' && c.namespaceURI === p5.NS.HTML) continue;
+    // A passed-through element is a block of its own, keyed by its attributes in their order, its
+    // content serialised and the inline elements it stands in: it stands in the source's order and
+    // in the source's wrappers, and is the source's byte for byte, its frame's content included. A
+    // frame's `title` is what a reader hears for it, so it may be translated as anywhere ({@link
+    // TRANSLATED_ATTRIBUTES}); its words are checked below.
+    if (isPassthrough(c)) {
+      const attrs = c.attrs.map((a) => (TRANSLATED_ATTRIBUTES.has(a.name) ? [a.name] : [a.name, a.value]));
+      blocks.push(`${depth} ${JSON.stringify([c.tagName, attrs, serialize(c), wrappers])}`);
+      continue;
+    }
     const key = translationKey(c);
     if (TRANSLATION_BLOCKS.has(c.tagName)) {
       blocks.push(`${depth} ${key}`);
-      push(c, blocks.length - 1, depth + 1);
+      push(c, blocks.length - 1, depth + 1, '');
     } else {
       const m = inline.get(block) ?? new Map<string, number>();
       m.set(key, (m.get(key) ?? 0) + 1);
       inline.set(block, m);
-      push(c, block, depth);
+      push(c, block, depth, `${wrappers}${key}`);
     }
   }
   return { blocks, inline };
