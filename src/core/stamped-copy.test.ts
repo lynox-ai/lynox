@@ -188,6 +188,25 @@ describe('stripStampedFromCopy on a copy of datastore.db', () => {
     }
   });
 
+  it('empties the stamp records even where no collection row takes them with it', () => {
+    const live = join(dir, 'datastore.db');
+    stampedDatastore(live);
+    const copy = join(dir, 'orphan.db');
+    snapshotSqlite(live, copy);
+    const db = new Database(copy);
+    // A stamp record without its collection row: dropping collection rows cannot cascade to it.
+    db.pragma('foreign_keys = OFF');
+    db.prepare("INSERT INTO collection_stamps (collection, stamp_json) VALUES ('orphan_orders', '[]')").run();
+    db.close();
+    stripStampedFromCopy(copy, 'datastore.db');
+    const after = new Database(copy, { readonly: true });
+    try {
+      expect((after.prepare('SELECT COUNT(*) AS n FROM collection_stamps').get() as { n: number }).n).toBe(0);
+    } finally {
+      after.close();
+    }
+  });
+
   it('throws for a file that is not a SQLite database', () => {
     const copy = join(dir, 'garbage.db');
     writeFileSync(copy, Buffer.alloc(200, 7));
