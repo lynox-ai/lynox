@@ -25,8 +25,7 @@ describe('the open chat\'s `contained` flag in the chat store', () => {
 	it('is re-read at the one place every run end reaches', () => {
 		// `runEnded` is the one reader; nothing else asks the thread whether it is contained now.
 		expect(src.match(/refreshThreadContained\(/g)).toHaveLength(2); // the definition and runEnded's call
-		// It first holds the chat's frames: the run may have contained it (`getFramesHeld`).
-		expect(src).toMatch(/function runEnded\(answer: ChatMessage \| null\): void \{\n(\t\/\/[^\n]*\n)*\tif \(!threadContained\) containmentUnread = true;\n\tvoid refreshThreadContained\(\{ afterRun: true, answer \}\);\n\}/);
+		expect(src).toContain('function runEnded(answer: ChatMessage | null): void {\n\tvoid refreshThreadContained({ afterRun: true, answer });\n}');
 		// `endStreaming` is the only way to clear `isStreaming` and reaches it; the two resets of a
 		// new or reopened chat are not run ends and stay as they are.
 		expect(src).toContain('function endStreaming(answer: ChatMessage | null = null): void {\n\tisStreaming = false;\n\trunEnded(answer);\n\tsignalRunEnded();\n}');
