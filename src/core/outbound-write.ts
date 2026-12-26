@@ -15,7 +15,7 @@
 import { createHash } from 'node:crypto';
 import { singleLine } from './prompt-value.js';
 import { printCodePoint } from './hidden-chars.js';
-import { normalizeApprovalHost } from './untrusted-epoch.js';
+import { approvalOrigin, normalizeApprovalHost } from './untrusted-epoch.js';
 
 /**
  * The two methods this engine reads with; everything else may change something. The one
@@ -1344,9 +1344,9 @@ export type OutboundEffectHit = { field: string | null; effect: OutboundEffectCl
  * ({@link readWriteRequest}), of the body as the run sends it, so the two never judge a request
  * apart.
  */
-export function outboundEffectField(url: string, body: unknown): OutboundEffectHit | null {
+export function outboundEffectField(url: string, body: unknown, allows?: PluginDoorAllows): OutboundEffectHit | null {
   // A planned after-state is written, never deleted.
-  return effectOfReading(readWriteRequest(url, body === undefined ? undefined : JSON.stringify(body), BULK_SENT_HEADERS), false);
+  return effectOfReading(readWriteRequest(url, body === undefined ? undefined : JSON.stringify(body), BULK_SENT_HEADERS, allows), false);
 }
 
 /** The headers a bulk run sends a write's body with (`bulk-external.ts`). */
@@ -1358,18 +1358,18 @@ export const BULK_SENT_HEADERS: Readonly<Record<string, string>> = Object.freeze
  * this, on the body as it goes out. A read never does.
  */
 export function isOutboundEffectFieldWrite(
-  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
+  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>, allows?: PluginDoorAllows,
 ): boolean {
-  return outboundEffectOfWrite(url, method, body, headers) !== null;
+  return outboundEffectOfWrite(url, method, body, headers, allows) !== null;
 }
 
 /** What a write with `method` of `body` to `url` sets off, as {@link isOutboundEffectFieldWrite}
  *  reads it, with the fixed text that says why; null for a read or a write that sets off nothing. */
 export function outboundEffectOfWrite(
-  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
+  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>, allows?: PluginDoorAllows,
 ): OutboundEffectHit | null {
   if (isReadMethod(method.toUpperCase())) return null;
-  return effectOfReading(readWriteRequest(url, body, headers), deletes(method, headers, url, body));
+  return effectOfReading(readWriteRequest(url, body, headers, allows), deletes(method, headers, url, body));
 }
 
 /** Whether a write deletes, as {@link OutboundEffectField.deleteOnly} reads it. */
@@ -1412,10 +1412,10 @@ function mayReachTwoRoutes(reading: WriteRequestReading): boolean {
  * Display only: whether a write is held stays {@link outboundEffectOfWrite}'s.
  */
 export function outboundEffectReasons(
-  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
+  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>, allows?: PluginDoorAllows,
 ): readonly string[] {
   if (isReadMethod(method.toUpperCase())) return [];
-  const reading = readWriteRequest(url, body, headers);
+  const reading = readWriteRequest(url, body, headers, allows);
   const deleting = deletes(method, headers, url, body);
   if (effectOfReading(reading, deleting) === null) return [];
   if (mayReachTwoRoutes(reading) || reading.unclearWhy === 'route') return [UNCLEAR_SAYS.route];
@@ -1464,6 +1464,8 @@ function declaredJsonAlone(headers: Readonly<Record<string, string>> | undefined
 /** A write request as the servers that may receive it read it ({@link readWriteRequest}). */
 interface WriteRequestReading {
   readonly host: string;
+  /** The service as an approval names it ({@link approvalOrigin}): the key of the owner's doors. */
+  readonly origin: string;
   /** The routes it may reach: its path, normalized, and each `rest_route` it carries. */
   readonly routes: readonly string[];
   /** The path does not normalize cleanly ({@link normalizeWritePath}). */
@@ -1509,6 +1511,11 @@ interface WriteRequestReading {
    * through any of them, and which action or route does is not read, so every one counts.
    */
   readonly pluginDoors: readonly PluginDoor[];
+  /**
+   * Every door it goes through, the ones the owner let be treated like other writes included, each
+   * with its name where that is read exactly ({@link pluginDoorNameOf}), else null.
+   */
+  readonly doorKeys: readonly { readonly door: PluginDoor; readonly name: string | null }[];
 }
 
 /**
@@ -1665,9 +1672,11 @@ export function isWordPressShapedKey(key: string): boolean {
  *   or body not read, a name that is not plain and may be `rest_route`); on any path, the name of WooCommerce's
  *   legacy API ({@link namesLegacyApi}), and a body declared as multipart not read in full.
  */
-export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
+export function readWriteRequest(
+  url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>, allows: PluginDoorAllows = pluginDoorAllowSnapshot(),
+): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false, classicCheckout: false, pluginDoors: [] }; }
+  try { parsed = new URL(url); } catch { return { host: '', origin: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false, classicCheckout: false, pluginDoors: [], doorKeys: [] }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   let decoded: string;
   try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
@@ -1688,6 +1697,8 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   let toolCall = false;
   let wcAjaxInBody = false;
   let restRouteUnread = false;
+  // The bodies a server may read as a form, as the door's name is read from them (`pluginDoorNameOf`).
+  const formBodies: FormBody[] = [];
   const addRoute = (value: string): void => {
     const route = normalizeWritePath(value.startsWith('/') ? value : `/${value}`);
     routes.push(route.path);
@@ -1758,9 +1769,10 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     wcAjaxInBody ||= WC_AJAX_WORD.test(text);
     // A body too large to take apart may still name a `rest_route`, which WordPress reads from a
     // form body on any path: the route it names is not known, so a plugin's may be among them.
-    if (large) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; restRouteUnread ||= REST_ROUTE_WORD.test(text); continue; }
+    if (large) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; restRouteUnread ||= REST_ROUTE_WORD.test(text); formBodies.push({ text, whole: false }); continue; }
     for (const params of queryReadings(text)) readNamed(params, phpReadsForm);
     const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
+    formBodies.push({ text, whole: !parts.unread && parts.names.length === 0 });
     if (parts.unread) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; }
     // A part's value is not read: a part named `rest_route` names a route not read.
     for (const name of parts.names) if (readName(name, phpReadsParts) === 'rest_route') routeUnread = true;
@@ -1784,8 +1796,17 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const routeUnclear = (unclear || routeUnread) && wordpress;
   const unclearWhy: UnclearWhy | null = legacyApi ? 'legacy_api' : partUnread ? 'part_unread' : routeUnclear ? 'route' : null;
   const classicCheckout = namesClassicCheckout(url, parsed, body);
-  const pluginDoors = pluginDoorsOf(url, parsed, routes, wcAjaxInBody, restRouteUnread);
-  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues, toolCall, classicCheckout, pluginDoors };
+  const origin = approvalOrigin(parsed);
+  // The one place the owner's doors are read: each door the request goes through is named
+  // (`pluginDoorNameOf`), and a door whose name the owner let be treated like any other write on
+  // this shop no longer holds it. A door whose name is not read exactly, or that takes payments,
+  // holds it whatever the owner allowed.
+  const doorKeys = pluginDoorsOf(url, parsed, routes, wcAjaxInBody, restRouteUnread)
+    .map((door) => ({ door, name: pluginDoorNameOf(door, { url, parsed, path, ambiguous, routes, restRouteUnread, formBodies }) }));
+  const pluginDoors = doorKeys
+    .filter(({ door, name }) => name === null || isPaymentDoorName(name) || !allows.has(pluginDoorAllowKey(origin, door, name)))
+    .map(({ door }) => door);
+  return { host: normalizeApprovalHost(parsed.hostname), origin, routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues, toolCall, classicCheckout, pluginDoors, doorKeys };
 }
 
 /**
@@ -1914,8 +1935,194 @@ function pluginDoorsOf(url: string, parsed: URL, routes: readonly string[], wcAj
  * Whether a write goes through a plugin's own door ({@link WriteRequestReading.pluginDoors}),
  * whatever else holds it: for the way out a run that cannot ask is told. A read never does.
  */
-export function goesThroughPluginDoor(url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): boolean {
-  return !isReadMethod(method.toUpperCase()) && readWriteRequest(url, body, headers).pluginDoors.length > 0;
+export function goesThroughPluginDoor(url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>, allows?: PluginDoorAllows): boolean {
+  return !isReadMethod(method.toUpperCase()) && readWriteRequest(url, body, headers, allows).pluginDoors.length > 0;
+}
+
+/**
+ * The doors the owner lets be treated like any other write, each on one shop, as the engine read
+ * them last ({@link setPluginDoorAllowSource}): keys of {@link pluginDoorAllowKey}. Read as one
+ * snapshot per reading of a request ({@link readWriteRequest}), the same for the chat, a task, a
+ * workflow and a bulk run.
+ */
+export type PluginDoorAllows = ReadonlySet<string>;
+
+const NO_DOOR_ALLOWS: PluginDoorAllows = new Set<string>();
+let doorAllowSource: (() => PluginDoorAllows) | null = null;
+
+/**
+ * Where the owner's doors are read from: set by the engine when its database opens, and cleared
+ * with `null`. Without a source, or when it fails, no door is allowed: every door holds.
+ */
+export function setPluginDoorAllowSource(source: (() => PluginDoorAllows) | null): void {
+  doorAllowSource = source;
+}
+
+/** The owner's doors as they stand now ({@link PluginDoorAllows}); none when they cannot be read. */
+export function pluginDoorAllowSnapshot(): PluginDoorAllows {
+  try {
+    return doorAllowSource?.() ?? NO_DOOR_ALLOWS;
+  } catch {
+    return NO_DOOR_ALLOWS;
+  }
+}
+
+/** The key of one door on one shop in {@link PluginDoorAllows}. Compared exactly, never as a prefix. */
+export function pluginDoorAllowKey(host: string, door: PluginDoor, name: string): string {
+  return JSON.stringify([host, door, name]);
+}
+
+/**
+ * Doors that take payments or place orders for payment providers: no answer lets them be treated
+ * like other writes. Read from the door's name, in lower case and with `-` read as `_`: Stripe,
+ * PayPal (its PayPal Payments plugin's `ppc-` actions and `ppcp` routes), Mollie, Payrexx and
+ * TWINT, wherever the provider's name stands in it, and `ppc_`/`ppcp` at the start of a name or
+ * of one of its segments. A conservative list of names, not read from the plugins: a door of
+ * another payment plugin is not on it.
+ */
+const PAYMENT_DOOR_NAME = /stripe|paypal|mollie|payrexx|twint|(?:^|\/)ppc(?:p|_)/;
+
+/** Whether a door's name is one of {@link PAYMENT_DOOR_NAME}'s. */
+export function isPaymentDoorName(name: string): boolean {
+  return PAYMENT_DOOR_NAME.test(name.toLowerCase().replace(/-/g, '_'));
+}
+
+/** A body a server may read as a form, for a door's name: `whole` when no part of it is left unread. */
+interface FormBody { readonly text: string; readonly whole: boolean }
+
+/** What {@link pluginDoorNameOf} reads a door's name from, as {@link readWriteRequest} read the request. */
+interface DoorNameReading {
+  readonly url: string;
+  readonly parsed: URL;
+  readonly path: string;
+  readonly ambiguous: boolean;
+  readonly routes: readonly string[];
+  readonly restRouteUnread: boolean;
+  readonly formBodies: readonly FormBody[];
+}
+
+/** `wc-ajax` named anywhere, each character as written or escaped, every time it stands in a text. */
+const WC_AJAX_WORDS = new RegExp(escapedWord('wc-ajax'), 'gi');
+/** admin-ajax's and admin-post's endpoints, every time they stand in a text. */
+const ADMIN_AJAX_WORDS = new RegExp(ADMIN_AJAX_WORD.source, 'gi');
+/** An admin-ajax action as a name: plain, as WordPress names its hooks. */
+const PLAIN_DOOR_ACTION = /^[a-z0-9_-]+$/;
+/** A REST namespace as a name: plain segments. */
+const PLAIN_NAMESPACE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)*$/;
+
+function countOf(words: RegExp, text: string): number {
+  return text.match(words)?.length ?? 0;
+}
+
+/**
+ * The value a query key has in one part of a request (its query, or one form body), as every
+ * reading of it gives that key ({@link queryReadings}, keys as {@link queryKeyName} names them), in
+ * lower case: `null` when the key stands more than once in the part. `undefined` when it does not
+ * stand there.
+ */
+function valuesOfKey(search: string, key: string): Set<string> | null | undefined {
+  if ([...new URLSearchParams(search).keys()].filter((k) => queryKeyName(k) === key).length > 1) return null;
+  const values = new Set<string>();
+  for (const params of queryReadings(search)) for (const [k, v] of params) if (queryKeyName(k) === key) values.add(v.trim().toLowerCase());
+  return values.size === 0 ? undefined : values;
+}
+
+/**
+ * The one value of `key` across the request's query and the bodies read as forms, or null: when it
+ * stands twice in one part, has two values in any reading, a part is not read whole, or it stands
+ * nowhere. `words`, where given, must stand in each part exactly as often as the key does, so an
+ * escaped or renamed spelling the key is not read under leaves no name.
+ */
+function oneValueOf(reading: DoorNameReading, key: string, words?: RegExp): string | null {
+  const searches = urlQueryStrings(reading.url);
+  // A path that decodes a `?` of its own carries a query a server may read too.
+  if (searches.length !== 1) return null;
+  const query = reading.parsed.search.slice(1);
+  const found = new Set<string>();
+  const take = (values: Set<string> | null | undefined): boolean => {
+    if (values === null) return false;
+    for (const v of values ?? []) found.add(v);
+    return true;
+  };
+  if (!take(valuesOfKey(query, key))) return null;
+  if (words !== undefined) {
+    const inQuery = [...new URLSearchParams(query).keys()].filter((k) => queryKeyName(k) === key).length;
+    if (countOf(words, reading.url) !== inQuery || countOf(words, reading.parsed.href) !== inQuery) return null;
+  }
+  for (const body of reading.formBodies) {
+    const inBody = [...new URLSearchParams(body.text).keys()].filter((k) => queryKeyName(k) === key).length;
+    if (!body.whole) { if (words === undefined || countOf(words, body.text) > 0) return null; continue; }
+    if (words !== undefined && countOf(words, body.text) !== inBody) return null;
+    if (!take(valuesOfKey(body.text, key))) return null;
+  }
+  if (found.size !== 1) return null;
+  const [value] = [...found] as [string];
+  return value;
+}
+
+/**
+ * The name of a door a write goes through, read exactly, or null where it is not: the key the
+ * owner's yes is stored under ({@link PluginDoorAllows}), with the shop it is on.
+ * - `wc_ajax`: the action of its `wc-ajax` key, standing once in its query or a form body, the
+ *   same in both where it stands in both, and nowhere else (an escaped or renamed spelling, or a
+ *   body not read whole, leaves no name);
+ * - `admin_ajax`: the `action` of a request to the path `admin-ajax.php`, named nowhere else in the
+ *   URL, read from its query and its form bodies as for `wc_ajax`; admin-post's endpoint runs other
+ *   hooks and is not named;
+ * - `rest`: the namespace of its one REST route, under WordPress's prefix or as a `rest_route` but
+ *   not both: the route's segments up to and including the first version segment (`v2`), else its
+ *   first segment. A namespace of WordPress's or WooCommerce's own, under which several plugins
+ *   register routes, is not named.
+ * Each read in lower case, as the door itself is ({@link normalizeWritePath}), so a name escaped
+ * or in capitals is the same name. A WordPress network in subfolders of one host shares that host,
+ * so its sites share one name.
+ */
+function pluginDoorNameOf(door: PluginDoor, reading: DoorNameReading): string | null {
+  if (door === 'wc_ajax') {
+    const action = oneValueOf(reading, 'wc-ajax', WC_AJAX_WORDS);
+    return action !== null && PLAIN_WC_AJAX.test(action) ? action : null;
+  }
+  if (door === 'admin_ajax') {
+    if (reading.ambiguous || !reading.path.endsWith('/admin-ajax.php')) return null;
+    if (countOf(ADMIN_AJAX_WORDS, reading.url) !== 1 || countOf(ADMIN_AJAX_WORDS, reading.parsed.href) !== 1) return null;
+    const action = oneValueOf(reading, 'action');
+    return action !== null && PLAIN_DOOR_ACTION.test(action) ? action : null;
+  }
+  if (reading.restRouteUnread || reading.ambiguous) return null;
+  const prefixed = REST_PREFIXED.exec(reading.routes[0] ?? '');
+  const candidates = [...(prefixed === null ? [] : [prefixed[1] ?? '/']), ...reading.routes.slice(1)];
+  if (candidates.length !== 1) return null;
+  const segments = candidates[0]!.split('/').filter((segment) => segment !== '');
+  const version = segments.findIndex((segment) => /^v\d+$/.test(segment));
+  const namespace = (version === -1 ? segments.slice(0, 1) : segments.slice(0, version + 1)).join('/');
+  if (!PLAIN_NAMESPACE.test(namespace) || CORE_REST_ROUTE.test(`/${namespace}`)) return null;
+  return namespace;
+}
+
+/** One door on one shop: the key of the owner's yes ({@link PluginDoorAllows}), as the question offers it. */
+export interface PluginDoorOnHost {
+  /** The service as an approval names it ({@link approvalOrigin}). */
+  readonly host: string;
+  readonly door: PluginDoor;
+  readonly name: string;
+}
+
+/**
+ * The door a write may offer to treat like any other write on its shop ({@link PluginDoorOnHost}), or
+ * null: it goes through exactly one door, whose name is read exactly, that is not a payment
+ * provider's ({@link isPaymentDoorName}), and nothing but that door holds it (no path or field of
+ * the table, no checkout, nothing unclear, no delete). What the http tool holds besides (a
+ * connected account, a GraphQL mutation, a mandate's session) it checks itself.
+ */
+export function pluginDoorOffer(url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): PluginDoorOnHost | null {
+  if (isReadMethod(method.toUpperCase()) || isOutboundEffectWrite(url, method)) return null;
+  if (deletes(method, headers, url, body)) return null;
+  const reading = readWriteRequest(url, body, headers, NO_DOOR_ALLOWS);
+  if (reading.doorKeys.length !== 1) return null;
+  const { door, name } = reading.doorKeys[0]!;
+  if (name === null || isPaymentDoorName(name)) return null;
+  if (effectOfReading({ ...reading, pluginDoors: [] }, false) !== null) return null;
+  return { host: reading.origin, door, name };
 }
 
 function namesLegacyApi(url: string, parsed: URL, body: BodyReadings | undefined): boolean {
