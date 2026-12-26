@@ -34,11 +34,11 @@ let lexQuoteDepth = 0;
  * The chat's own marked instance: `marked.use()` would reconfigure the shared singleton.
  *
  * A blockquote is where lynox shows text someone else wrote (a watch's page summary,
- * `watchChangedSeed` in core). Everything inside it renders as text, so the quoted text
- * can neither end the quote nor add markup. Done on tokens, at render time: every `html`
- * token (block and inline) rendered while the depth is above zero is escaped.
+ * `watchChangedSeed` in core). Done on tokens, at render time: every `html` token (block
+ * and inline) rendered while the depth is above zero is escaped.
  *
- * Every text token in a quote is rendered escaped too, whatever marked's `escaped` flag says.
+ * A text token in a quote without inline children is rendered escaped too, whatever marked's
+ * `escaped` flag says; one with children renders them.
  *
  * A link definition in a quote does not register: definitions are document-wide, so one
  * there would retarget a `[x]` in lynox's own text. The line stays as text in the quote.
