@@ -3,6 +3,15 @@ import { mkdtempSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+// Draws of six bytes (the store connection id) come from this queue while it holds any; every
+// other draw, and every draw once it is empty, is the real one.
+const draws = vi.hoisted(() => [] as Buffer[]);
+vi.mock('node:crypto', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:crypto')>();
+  const randomBytes = ((n: number) => (n === 6 && draws.length > 0 ? draws.shift()! : real.randomBytes(n))) as typeof real.randomBytes;
+  return { ...real, default: { ...real, randomBytes }, randomBytes };
+});
+
 vi.mock('node:dns/promises', () => ({
   default: { lookup: vi.fn().mockResolvedValue([{ address: '1.2.3.4', family: 4 }]) },
 }));
@@ -107,6 +116,17 @@ describe('api_setup: a new store connection is saved under an id the store does 
     // The way out the refusal names: an update of the stored id.
     await apiSetupTool.handler({ action: 'update', profile: storeProfile(first, 'acme-goods', { description: 'edited' }) }, agentFor(store));
     expect(store.knownProfiles().map((p) => [p.id, p.description])).toEqual([[first, 'edited']]);
+  });
+
+  it('draws again when the drawn id is a profile the import waits to write', async () => {
+    const store = new ApiStore();
+    const waiting = storeProfile('store-aaaaaaaaaaaa', 'other-goods');
+    vi.spyOn(store, 'waitingProfiles').mockReturnValue([waiting]);
+    draws.push(Buffer.from('aaaaaaaaaaaa', 'hex'), Buffer.from('bbbbbbbbbbbb', 'hex'));
+    try {
+      await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods') }, agentFor(store));
+    } finally { draws.length = 0; }
+    expect(onHost(store, 'acme-goods.myshopify.com').map((p) => p.id)).toEqual(['store-bbbbbbbbbbbb']);
   });
 
   it('a store already stored under the written id keeps it', async () => {
