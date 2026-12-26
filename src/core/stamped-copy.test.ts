@@ -5,7 +5,7 @@
  * left beside it, and the live file is not touched.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -338,20 +338,51 @@ describe('a backup leaves stamped data out', () => {
     expect(readdirSync(backupDir)).toEqual([]);
   });
 
-  it('removes the temp a backup that stopped left behind, and nothing else in the folder', async () => {
+  /** Sets the mtime of a folder and everything under it `hoursAgo` back. */
+  const ageTree = (path: string, hoursAgo: number): void => {
+    const when = (Date.now() - hoursAgo * 3_600_000) / 1000;
+    for (const name of readdirSync(path, { recursive: true }) as string[]) utimesSync(join(path, name), when, when);
+    utimesSync(path, when, when);
+  };
+
+  it('removes the temp a backup that stopped long ago left behind, and nothing else in the folder', async () => {
     const src = sourceDir({ stamped: false });
     const backupDir = join(dir, 'backups');
     const stale = join(backupDir, '2026-01-02T03040506Z.tmp');
-    mkdirSync(stale, { recursive: true });
+    mkdirSync(join(stale, 'memory'), { recursive: true });
     writeFileSync(join(stale, 'datastore.db'), 'a full copy');
     writeFileSync(join(stale, 'datastore.db-journal'), 'a journal');
+    writeFileSync(join(stale, 'memory', 'a.md'), 'a note');
+    ageTree(stale, 25);
     const other = join(backupDir, 'notes.tmp');
     mkdirSync(other);
+    ageTree(other, 25);
     const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
     expect(result.success).toBe(true);
     expect(existsSync(stale)).toBe(false);
     expect(existsSync(other)).toBe(true);
     expect(readdirSync(backupDir).filter((n) => n.endsWith('.tmp'))).toEqual(['notes.tmp']);
+  });
+
+  it('leaves a temp alone that another backup may still be writing: one written to just now, also deep inside an old folder', async () => {
+    const src = sourceDir({ stamped: false });
+    const backupDir = join(dir, 'backups');
+    const fresh = join(backupDir, '2026-01-02T03040506Z.tmp');
+    mkdirSync(fresh, { recursive: true });
+    writeFileSync(join(fresh, 'datastore.db'), 'a copy being written');
+    const deep = join(backupDir, '2026-01-02T03040507Z.tmp');
+    mkdirSync(join(deep, 'memory'), { recursive: true });
+    writeFileSync(join(deep, 'memory', 'a.md'), 'a note');
+    ageTree(deep, 25);
+    // The copy goes on: one file deep inside is written to now, the folders keep their old mtime.
+    writeFileSync(join(deep, 'memory', 'b.md'), 'written now');
+    const old = (Date.now() - 25 * 3_600_000) / 1000;
+    utimesSync(join(deep, 'memory'), old, old);
+    utimesSync(deep, old, old);
+    const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+    expect(result.success).toBe(true);
+    expect(existsSync(join(fresh, 'datastore.db'))).toBe(true);
+    expect(existsSync(join(deep, 'memory', 'b.md'))).toBe(true);
   });
 
   it('carries the counts of the restored backup into the restore result', async () => {

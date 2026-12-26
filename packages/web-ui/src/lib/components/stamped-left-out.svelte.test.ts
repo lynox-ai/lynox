@@ -120,7 +120,7 @@ describe('the views', () => {
 			if (u.endsWith('/migration/export')) {
 				return new Response(`event: done\ndata: ${JSON.stringify(answer(u))}\n\n`, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 			}
-			const a = answer(u);
+			const a = await answer(u);
 			if (a === NETWORK_ERROR) throw new TypeError('Failed to fetch');
 			if (a === SERVER_ERROR) return new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } });
 			return new Response(JSON.stringify(a), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -180,6 +180,29 @@ describe('the views', () => {
 		return found;
 	};
 	const text = (id: string): string | undefined => target.querySelector(`[data-testid="${id}"]`)?.textContent?.trim();
+
+	it('locks the confirm button until the preview answered: a click while it waits restores nothing', async () => {
+		let release: (value: unknown) => void = () => undefined;
+		const pending = new Promise((resolve) => { release = resolve; });
+		await backupsView({ success: true, skipped: [] }, pending);
+		button(t('backups.restore')).click();
+		await settle();
+		const confirm = (): HTMLButtonElement => target.querySelector('[data-testid="restore-confirm"]') as HTMLButtonElement;
+		expect(confirm().disabled).toBe(true);
+		expect(confirm().getAttribute('aria-busy')).toBe('true');
+		confirm().click();
+		await settle();
+		const restores = (): number => (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter((c) => String(c[0]).endsWith('/restore')).length;
+		expect(restores()).toBe(0);
+		expect(target.querySelector('[data-testid="restore-stamped-lost"]')).toBeNull();
+		release({ live_stamped: { tables: 0, cards: 0 } });
+		await settle();
+		expect(confirm().disabled).toBe(false);
+		expect(confirm().getAttribute('aria-busy')).toBe('false');
+		confirm().click();
+		await settle();
+		expect(restores()).toBe(1);
+	});
 
 	it('the confirmation names the live stamped data a restore takes away, before its button, and nothing at 0', async () => {
 		await backupsView({ success: true, skipped: [] }, { live_stamped: { tables: 1, cards: 2 } });

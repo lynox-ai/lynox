@@ -11,7 +11,7 @@ import { closeSync, type Dirent, constants as fsConstants, existsSync, fstatSync
 import { dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
-import { backupCheckDir, computeFileChecksum, sweepStaleChecks, computeManifestChecksum, verifyBackup } from './backup-verify.js';
+import { backupCheckDir, computeFileChecksum, STALE_CHECK_MS, sweepStaleChecks, computeManifestChecksum, verifyBackup } from './backup-verify.js';
 import { canonicalMac, canonicalMacMatches, deriveBackupKey, deriveListProofKey, deriveManifestKey, encryptFile, decryptBuffer, isEncryptedBackupBuffer, manifestMac, manifestMacMatches } from './backup-crypto.js';
 import type { BackupFileEntry, VerifyResult } from './backup-verify.js';
 import { BACKUP_LIST_PROOF_FILE, BACKUP_LIST_PROOF_TMP, BACKUP_SQLITE_DBS, BACKUP_COPY_DIRS, BACKUP_COPY_FILES } from './data-dir-inventory.js';
@@ -430,6 +430,37 @@ const BACKUP_FOLDER_NAME = /^\d{4}-\d{2}-\d{2}T\d{8}Z(?:-\d+)?(?:\.tmp)?$/;
  * hold a full copy of the stores, stamped data included: the next backup removes it.
  */
 const BACKUP_TEMPS_IN_FLIGHT = new Set<string>();
+
+/**
+ * How long nothing in a backup's temp must have changed before the next backup removes it. No
+ * backup has a time limit of its own, so the bound leans on the one for a backup check's copy
+ * ({@link STALE_CHECK_MS}, 24 hours): a running backup writes into its temp's files for as long as
+ * it copies, and no copy, also of a large database on a slow disk, goes a day without writing. A
+ * temp of another process's backup that still runs therefore stays; the in-flight set covers this
+ * process's own.
+ */
+const STALE_BACKUP_TEMP_MS = STALE_CHECK_MS;
+
+/**
+ * The newest mtime in a folder: its own and that of everything under it, walked without following
+ * links (a link counts by its own mtime). Null when any entry cannot be read, which counts as fresh.
+ */
+function newestMtimeIn(path: string): number | null {
+  try {
+    const st = lstatSync(path);
+    let newest = st.mtimeMs;
+    if (st.isDirectory()) {
+      for (const name of readdirSync(path)) {
+        const inner = newestMtimeIn(join(path, name));
+        if (inner === null) return null;
+        if (inner > newest) newest = inner;
+      }
+    }
+    return newest;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Whether two paths name the same backup folder: compared where they lead, so a trailing slash, a
@@ -1957,9 +1988,10 @@ export class BackupManager {
   /**
    * Removes the temps of backups that stopped before they finished: folders in the backup folder
    * with a backup temp's name ({@link BACKUP_FOLDER_NAME}, ending in `.tmp`) that no backup of this
-   * process is writing. A removal that fails is named on stderr; the backup goes on.
+   * process is writing and in which nothing changed for {@link STALE_BACKUP_TEMP_MS}. A removal that
+   * fails is named on stderr; the backup goes on.
    */
-  private removeStaleTemps(): void {
+  private removeStaleTemps(now: number = Date.now()): void {
     let entries: Dirent[];
     try {
       entries = readdirSync(this.backupDir, { withFileTypes: true });
@@ -1971,6 +2003,8 @@ export class BackupManager {
       if (!entry.isDirectory() || !entry.name.endsWith('.tmp') || !BACKUP_FOLDER_NAME.test(entry.name)) continue;
       const path = join(this.backupDir, entry.name);
       if (BACKUP_TEMPS_IN_FLIGHT.has(path)) continue;
+      const newest = newestMtimeIn(path);
+      if (newest === null || now - newest <= STALE_BACKUP_TEMP_MS) continue;
       try {
         rmSync(path, { recursive: true, force: true });
       } catch {

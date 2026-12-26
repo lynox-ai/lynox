@@ -33,11 +33,14 @@
 	let creating = $state(false);
 	let restoring = $state<string | null>(null);
 	let confirmRestore = $state<string | null>(null);
-	/** The live stamped data a restore would take away, read when the confirmation opens. */
-	let restoreLoss = $state<{ tables: number; cards: number } | 'unknown' | null>(null);
+	/**
+	 * The live stamped data a restore would take away, read when the confirmation opens:
+	 * `'checking'` until the preview answered, and the confirm button stays locked until then.
+	 */
+	let restoreLoss = $state<{ tables: number; cards: number } | 'unknown' | 'checking' | null>(null);
 
 	async function openRestoreConfirm(backupId: string): Promise<void> {
-		restoreLoss = null;
+		restoreLoss = 'checking';
 		confirmRestore = backupId;
 		const loss = await fetchRestorePreview(getApiBase());
 		// Only for the confirmation still open: a slow answer does not land on another one.
@@ -378,14 +381,16 @@
 							</div>
 						{:else if confirmRestore === backup.backup_id}
 							<div class="flex flex-col items-end gap-1.5">
-								{#if restoreLoss}
+								{#if restoreLoss !== null && restoreLoss !== 'checking'}
 									<p data-testid="restore-stamped-lost" class="text-xs text-warning max-w-md text-right">{restoreLoss === 'unknown' ? t('backups.restore_stamped_unknown') : stampedLeftOutLine(restoreLoss, 'restore', tf)}</p>
 								{/if}
 								<div class="flex items-center gap-2">
 									<span class="text-xs text-warning">{t('backups.restore_confirm')}</span>
 									<button
 										onclick={() => restoreBackup(backup.backup_id)}
-										disabled={restoring !== null}
+										disabled={restoring !== null || restoreLoss === 'checking'}
+										aria-busy={restoreLoss === 'checking'}
+										data-testid="restore-confirm"
 										class="rounded-[var(--radius-sm)] bg-warning/15 border border-warning/30 px-2 py-0.5 text-xs text-warning hover:bg-warning/25 disabled:opacity-50"
 									>
 										{restoring === backup.backup_id ? t('backups.restoring') : t('backups.restore')}

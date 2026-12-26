@@ -134,9 +134,12 @@ export async function requestRestore(apiBase: string, backupId: string, allowUnv
  * `'unknown'` when the engine could not tell, its answer does not read, or the request failed, and
  * the confirmation then says it could not check.
  */
+/** How long the confirmation waits for the preview before it counts as unknown; its button is locked meanwhile. */
+export const RESTORE_PREVIEW_TIMEOUT_MS = 10_000;
+
 export async function fetchRestorePreview(apiBase: string): Promise<StampedLeftOut | 'unknown' | null> {
 	try {
-		const res = await fetch(`${apiBase}/backups/restore-preview`);
+		const res = await fetch(`${apiBase}/backups/restore-preview`, { signal: AbortSignal.timeout(RESTORE_PREVIEW_TIMEOUT_MS) });
 		if (!res.ok) return 'unknown';
 		const data = (await res.json()) as { live_stamped?: unknown } | null;
 		const live = data?.live_stamped;
