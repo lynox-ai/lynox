@@ -121,6 +121,8 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       secret_release_requests: ACCESS,
       vault_name_bindings: ACCESS,
       mandate_ends: ACCESS,
+      // Which plugin doors on which shop the owner lets be treated like other writes; host-keyed.
+      plugin_door_allow: ACCESS,
       owner_sessions: OPERATING,
       // Each row names an end in `mandate_ends`, which stays here too: on another instance no
       // warning was sent, and a pause there says so.

@@ -451,6 +451,7 @@ const REFUSED: readonly string[] = [
   'GET /api/connections/erasures/:id',
   'GET /api/google/oauth-url',
   'GET /api/keyword-settings',
+  'GET /api/plugin-door-allows',
 ];
 
 /** A field as the walk found it: its path (`runs.task_text`), its own name (`task_text`) and its value. */
