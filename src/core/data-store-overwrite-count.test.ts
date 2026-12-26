@@ -13,7 +13,7 @@ import { Containment, type StampAccess } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import { DataStore, type RowStamp } from './data-store.js';
 import { StampedWriteRefused } from './stamp-write-rule.js';
-import type { SubjectColumnBridge } from './subject-store.js';
+import { SubjectStore, makeSubjectColumnBridge, type SubjectColumnBridge } from './subject-store.js';
 
 const ACME = 'acme.myshopify.com';
 const X = { kind: 'api', connectionId: 'shop-x' } as const;
@@ -111,5 +111,24 @@ describe('overwritesOf matches keys as SQLite holds them', () => {
     ds.createCollection({ name: 'grid', scope: SCOPE, columns: [{ name: 'x', type: 'number' }, { name: 'y', type: 'string' }, { name: 'v', type: 'number' }], uniqueKey: ['x', 'y'] }, OWNER);
     ds.insertRecords({ collection: 'grid', records: [{ x: Infinity, y: 'a', v: 1 }, { x: -Infinity, y: 'a', v: 1 }], stamp: ROW }, OWNER);
     expect(ds.overwritesOf({ collection: 'grid', records: [{ x: Infinity, y: 'a', v: 2 }, { x: -Infinity, y: 'a', v: 2 }] }, OWNER)?.count).toBe(2);
+  });
+});
+
+describe('overwritesOf looks a subject key up as the insert resolves it', () => {
+  it('counts a spelling the insert folds into an existing subject, and none for a kind it never folds', () => {
+    const subjects = new SubjectStore(engineDb);
+    ds.setSubjectBridge(makeSubjectColumnBridge(subjects));
+    ds.createCollection({ name: 'clients', scope: SCOPE, columns: [{ name: 'who', type: 'subject', subjectKind: 'organization' }, { name: 'note', type: 'string' }], uniqueKey: ['who'] }, OWNER);
+    ds.insertRecords({ collection: 'clients', records: [{ who: 'Acme AG', note: 'old' }], stamp: ROW }, OWNER);
+    const before = subjects.listSubjects().length;
+    expect(ds.overwritesOf({ collection: 'clients', records: [{ who: 'Acme AG.', note: 'new' }, { who: 'Acme  AG', note: 'new' }] }, OWNER)?.count).toBe(1);
+    expect(subjects.listSubjects().length).toBe(before);
+    // The insert folds both into the one row it counted.
+    ds.insertRecords({ collection: 'clients', records: [{ who: 'Acme AG.', note: 'new' }], stamp: ROW }, OWNER);
+    expect(ds.queryRecords({ collection: 'clients', reader: OWNER }).total).toBe(1);
+
+    ds.createCollection({ name: 'projects', scope: SCOPE, columns: [{ name: 'what', type: 'subject', subjectKind: 'engagement' }, { name: 'note', type: 'string' }], uniqueKey: ['what'] }, OWNER);
+    ds.insertRecords({ collection: 'projects', records: [{ what: 'Relaunch', note: 'old' }], stamp: ROW }, OWNER);
+    expect(ds.overwritesOf({ collection: 'projects', records: [{ what: 'Relaunch', note: 'new' }] }, OWNER)?.count).toBe(0);
   });
 });

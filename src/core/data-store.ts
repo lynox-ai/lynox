@@ -871,7 +871,8 @@ export class DataStore {
    * give, `emptied` the non-key columns they leave out, which an overwrite empties. Null when the
    * collection does not exist, is hidden from `writer`, or the write rule refuses `writer` a write:
    * {@link insertRecords} answers that, and nothing about the rows is told before it. Reads only:
-   * a subject key is looked up, never created.
+   * a subject key is looked up, never created. The write rule may contain the writer's chat for the
+   * table's stamp, exactly as the insert's would before it answers.
    */
   overwritesOf(params: { collection: string; records: readonly Record<string, unknown>[] }, writer: StampAccess):
     { count: number; keys: unknown[][]; named: string[]; emptied: string[] } | null {
@@ -879,7 +880,11 @@ export class DataStore {
     const info = this._getCollectionMeta(collection);
     if (!info || this._hiddenFrom(collection, writer)) return null;
     // The insert's own write rule, decided first: a writer it refuses learns nothing from a count.
-    try { this._stampAfterWrite(collection, writer, 'write'); } catch { return null; }
+    // Any other error is the insert's too, and is thrown here as it would be there.
+    try { this._stampAfterWrite(collection, writer, 'write'); } catch (err) {
+      if (err instanceof StampedWriteRefused) return null;
+      throw err;
+    }
     const uniqueKey = info.unique_key ? info.unique_key.split(',') : null;
     if (records.length > MAX_INSERT_BATCH) throw new Error(`Maximum ${MAX_INSERT_BATCH} records per insert call.`);
     if (!uniqueKey || uniqueKey.length === 0 || records.length === 0) return { count: 0, keys: [], named: [], emptied: [] };
@@ -940,7 +945,11 @@ export class DataStore {
     const raw = String(val).trim();
     if (raw === '') return null;
     if (!this._subjectBridge) return raw;
-    const ids = this._subjectBridge.findAll(raw, col.subjectKind ?? 'person');
+    const kind = col.subjectKind ?? 'person';
+    // The lookup the insert's own `resolve` makes, so a spelling it folds into an existing subject
+    // ("Acme AG." for "Acme AG") is counted against that subject's row.
+    if (this._subjectBridge.existing !== undefined) return this._subjectBridge.existing(raw, kind);
+    const ids = this._subjectBridge.findAll(raw, kind);
     return ids.length === 1 ? ids[0]! : null;
   }
 
