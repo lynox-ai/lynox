@@ -228,7 +228,7 @@ export function containersFor(db: Database.Database, mirror: Pick<ContainmentMir
  * connection of engine.db's `contained` and of history.db's copy, through {@link containersFor}.
  * Throws when either cannot be read.
  */
-export function containersOfAllConnections(db: Database.Database, mirror: Pick<ContainmentMirror, 'threadsFor' | 'allRows'> | null): ErasureContainers {
+export function containersOfAllConnections(db: Database.Database, mirror: Pick<ContainmentMirror, 'threadsFor' | 'allRows'> | null, skip: (kind: string, connectionId: string) => boolean = () => false): ErasureContainers {
   const connections = new Map<string, { kind: string; connectionId: string }>();
   const add = (kind: string, connectionId: string): void => { connections.set(JSON.stringify([kind, connectionId]), { kind, connectionId }); };
   for (const r of db.prepare('SELECT DISTINCT kind, connection_id FROM contained').all() as Array<{ kind: string; connection_id: string }>) add(r.kind, r.connection_id);
@@ -236,6 +236,7 @@ export function containersOfAllConnections(db: Database.Database, mirror: Pick<C
   const threads = new Set<string>();
   const bulkRuns = new Set<string>();
   for (const c of connections.values()) {
+    if (skip(c.kind, c.connectionId)) continue;
     const one = containersFor(db, mirror, c.kind, c.connectionId);
     for (const t of one.threads) threads.add(t);
     for (const b of one.bulkRuns) bulkRuns.add(b);

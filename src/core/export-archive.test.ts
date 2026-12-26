@@ -720,15 +720,50 @@ describe('prepareArchive', () => {
     expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers?.threads).toEqual(['copy-chat']);
   });
 
-  it('names neither the chat nor the list job once the connection is erased', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-erased-'));
-    const f = containedFixture(dir);
-    // What the erasure leaves: the chat and the list job are gone, `contained` and the copy keep their rows.
-    const engine = new EngineDb(join(dir, 'engine.db'));
-    engine.getDb().prepare('DELETE FROM bulk_runs WHERE id = ?').run(f.bulk);
-    const history = new RunHistory(join(dir, 'history.db'), null);
+  /** The chat deleted by its owner and the list job pruned; the runs and the audit rows stay. */
+  function leaveRunsAndAudit(root: string, f: { thread: string; bulk: string }, erasure: 'done' | 'failed' | null): void {
+    const engine = new EngineDb(join(root, 'engine.db'));
+    const db = engine.getDb();
+    db.prepare('DELETE FROM bulk_runs WHERE id = ?').run(f.bulk);
+    db.prepare(`INSERT INTO audit_log (ts, actor_kind, action, target, phase, correlation_id, run_id) VALUES (datetime('now'), 'agent', 'bulk.read', 'acme.example', 'done', 'c', ?)`).run(f.bulk);
+    if (erasure !== null) {
+      db.prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, released_at, deadline, done_at)
+        VALUES ('e1', 'api', 'c1', 'owner_remove', 'done', 9, ?, datetime('now', '+1 minute'), datetime('now', '+1 minute'), datetime('now', '+1 day'), ?)`)
+        .run(erasure, erasure === 'done' ? new Date(Date.now() + 60_000).toISOString() : null);
+    }
+    engine.close();
+    const history = new RunHistory(join(root, 'history.db'), null);
     new ThreadStore(history.getDb()).deleteThread(f.thread);
     history.close();
+  }
+
+  it('still names a deleted chat while its runs are carried, and a pruned list job while its audit rows are', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-left-'));
+    const f = containedFixture(dir);
+    leaveRunsAndAudit(dir, f, null);
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    expect(prepared.manifest.store_connection_data?.containers).toEqual({ threads: [f.thread], bulk_runs: [f.bulk], runs: [f.run], workflow_runs: [], workflows: [] });
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/audit_log.jsonl'], { encoding: 'utf8' }).stdout).toContain(f.bulk);
+  });
+
+  it('still names them while the erasure of their connection has not finished', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-failed-'));
+    const f = containedFixture(dir);
+    leaveRunsAndAudit(dir, f, 'failed');
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers?.threads).toEqual([f.thread]);
+  });
+
+  it('names neither the chat nor the list job once the erasure of their connection is done', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-erased-'));
+    const f = containedFixture(dir);
+    // What the erasure leaves behind is modelled loosely here: `contained` and the chat's runs stay.
+    leaveRunsAndAudit(dir, f, 'done');
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    engine.getDb().prepare('DELETE FROM audit_log WHERE run_id = ?').run(f.bulk);
     expect(engine.getDb().prepare('SELECT COUNT(*) AS n FROM contained').get()).toEqual({ n: 2 });
     engine.close();
     const taken = acquireSlot(dir, 'export', 'http');
@@ -737,6 +772,19 @@ describe('prepareArchive', () => {
     expect(prepared.manifest.store_connection_data).toBeNull();
     expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/history.db/threads.jsonl'], { encoding: 'utf8' }).stdout).not.toContain(f.thread);
     expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/bulk_runs.jsonl'], { encoding: 'utf8' }).stdout).not.toContain(f.bulk);
+  });
+
+  it('names a connection again that something was contained for after its erasure', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-again-'));
+    const f = containedFixture(dir);
+    leaveRunsAndAudit(dir, f, 'done');
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    engine.getDb().prepare(`INSERT INTO threads (id, title) VALUES ('later-chat', 'x')`).run();
+    engine.getDb().prepare(`INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('thread', 'later-chat', 'api', 'c1', datetime('now', '+2 minutes'))`).run();
+    engine.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers?.threads).toEqual(['later-chat', f.thread]);
   });
 
   it('fails closed: when the containers cannot be read, it says any chat may hold such data', async () => {

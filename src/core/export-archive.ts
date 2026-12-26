@@ -584,30 +584,44 @@ export async function containedForArchive(engineSnap: string | null, historySnap
     }
     history = historySnap === null ? null : new Database(historySnap, { readonly: true });
     const mirror = history === null ? null : new ContainmentMirror(history);
-    const found = containersOfAllConnections(engine, mirror);
+    // A connection whose erasure is done, and that nothing was contained for since, is gone: what
+    // stays of it (its chats' runs, blanked, and `contained`, written once) holds no store data.
+    // A running or failed erasure may have left data, so its connection is still named.
+    const erased = new Set(engineSnap === null ? [] : (engine.prepare(`SELECT e.kind, e.connection_id FROM containment_erasures e
+      WHERE e.state = 'done' AND NOT EXISTS (SELECT 1 FROM contained c WHERE c.kind = e.kind AND c.connection_id = e.connection_id
+        AND datetime(c.first_at) > datetime(e.done_at))`).all() as Array<{ kind: string; connection_id: string }>).map((r) => JSON.stringify([r.kind, r.connection_id])));
+    const found = containersOfAllConnections(engine, mirror, (kind, connectionId) => erased.has(JSON.stringify([kind, connectionId])));
     // Without engine.db a contained chat's runs may still be in history.db: say so, never guess.
     if (engineSnap === null && found.threads.length > 0) return { unknown: true };
-    // `contained` keeps its rows after an erasure (they are written once): named are only the
-    // containers whose rows this archive still carries, so an erased chat or list job is in neither
-    // the parts nor the manifest.
-    const carried = (db: Database.Database | null, sql: string): Set<string> =>
-      db === null ? new Set() : new Set((db.prepare(sql).all() as Array<{ id: unknown }>).map((r) => String(r.id)));
-    // Live chats are in history.db (the thread store runs on it); engine.db's spine joins once the
-    // chats move there. A chat counts as carried while either holds its row or one of its messages.
-    const chatRows = (db: Database.Database | null): string[] => db === null ? [] : [
-      ...carried(db, 'SELECT id FROM threads'),
-      ...carried(db, 'SELECT DISTINCT thread_id AS id FROM thread_messages'),
-    ];
-    const threadsHeld = new Set([...chatRows(engineSnap === null ? null : engine), ...chatRows(history)]);
-    const bulkHeld = engineSnap === null ? new Set<string>() : carried(engine, 'SELECT id FROM bulk_runs');
-    const threads = found.threads.filter((t) => threadsHeld.has(t));
-    const bulkRuns = found.bulkRuns.filter((b) => bulkHeld.has(b));
+    // Derived over everything the erasure would take, then each list kept to what this archive
+    // carries of it: a chat the owner deleted is still named while its runs are here (their audit
+    // rows name the store), a pruned list job while its audit rows are.
+    const carried = (db: Database.Database | null, sql: string, params: readonly string[] = []): Set<string> =>
+      db === null ? new Set() : new Set((db.prepare(sql).all(...params) as Array<{ id: unknown }>).map((r) => String(r.id)));
     const ids = history === null
-      ? { threads, bulkRuns, runs: [], pipelines: [], workflows: [] }
-      : threadErasureIds(history, threads, bulkRuns);
+      ? { threads: found.threads, bulkRuns: found.bulkRuns, runs: [], pipelines: [], workflows: [] }
+      : threadErasureIds(history, found.threads, found.bulkRuns);
+    const marks = (n: number): string => Array.from({ length: n }, () => '?').join(',');
+    const within = (db: Database.Database | null, sql: (m: string) => string, list: readonly string[]): Set<string> =>
+      list.length === 0 ? new Set() : carried(db, sql(marks(list.length)), list);
+    // Live chats are in history.db (the thread store runs on it); engine.db's spine joins once the
+    // chats move there.
+    const chatHeld = new Set<string>();
+    for (const db of [engineSnap === null ? null : engine, history]) {
+      for (const t of within(db, (m) => `SELECT id FROM threads WHERE id IN (${m})`, found.threads)) chatHeld.add(t);
+      for (const t of within(db, (m) => `SELECT DISTINCT thread_id AS id FROM thread_messages WHERE thread_id IN (${m})`, found.threads)) chatHeld.add(t);
+    }
+    for (const t of within(history, (m) => `SELECT DISTINCT session_id AS id FROM runs WHERE session_id IN (${m})`, found.threads)) chatHeld.add(t);
+    const engineDb = engineSnap === null ? null : engine;
+    const bulkHeld = new Set([
+      ...within(engineDb, (m) => `SELECT id FROM bulk_runs WHERE id IN (${m})`, found.bulkRuns),
+      ...within(engineDb, (m) => `SELECT DISTINCT run_id AS id FROM audit_log WHERE run_id IN (${m})`, found.bulkRuns),
+    ]);
+    const threads = ids.threads.filter((t) => chatHeld.has(t));
+    const bulkRuns = ids.bulkRuns.filter((b) => bulkHeld.has(b));
     const containers: StoreConnectionContainers = {
-      threads: [...ids.threads].sort(),
-      bulk_runs: [...ids.bulkRuns].sort(),
+      threads: [...threads].sort(),
+      bulk_runs: [...bulkRuns].sort(),
       runs: [...ids.runs].sort(),
       workflow_runs: [...ids.pipelines].sort(),
       workflows: [...ids.workflows].sort(),
