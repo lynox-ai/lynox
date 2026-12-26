@@ -181,7 +181,7 @@ describe('a door the owner let be treated like any other write', () => {
     ['a route under batch', `${SHOP}/wp-json/batch/acme/x`, 'batch'],
     ['a route under oembed', `${SHOP}/wp-json/oembed/acme/x`, 'oembed'],
     ['a route under wccom-site', `${SHOP}/wp-json/wccom-site/acme/x`, 'wccom-site'],
-    ['a route under woocommerce', `${SHOP}/wp-json/woocommerce/acme/x`, 'woocommerce'],
+    ['a route under woocommerce', `${SHOP}/wp-json/woocommerce/acme/v1/x`, 'woocommerce/acme/v1'],
     ['a route under woocommerce-email-editor', `${SHOP}/wp-json/woocommerce-email-editor/acme/x`, 'woocommerce-email-editor'],
     ['a route under jetpack', `${SHOP}/wp-json/jetpack/acme/x`, 'jetpack'],
     ['a route under ucp', `${SHOP}/wp-json/ucp/acme/x`, 'ucp'],
