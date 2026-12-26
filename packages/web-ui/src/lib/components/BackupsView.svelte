@@ -353,7 +353,8 @@
 					{#if coverage?.stamped}
 						<p data-testid="backup-stamped-left-out" class="mt-1.5 text-xs text-text-muted">{stampedLeftOutLine(coverage.stamped, 'backup', tf)}</p>
 					{/if}
-					<div class="flex items-center justify-between mt-1.5">
+					<!-- Wraps: the restore's confirmation takes a line of its own, full width. -->
+					<div class="flex flex-wrap items-center justify-between gap-y-1.5 mt-1.5">
 						<div class="flex gap-2 text-xs text-text-subtle">
 							<span>v{backup.version}</span>
 							<span>{formatSize(totalBytes(backup))}</span>
@@ -380,11 +381,11 @@
 								</div>
 							</div>
 						{:else if confirmRestore === backup.backup_id}
-							<div class="flex flex-col items-end gap-1.5">
+							<div class="w-full flex flex-col gap-1.5" data-testid="restore-confirm-block">
 								{#if restoreLoss !== null && restoreLoss !== 'checking'}
-									<p data-testid="restore-stamped-lost" class="text-xs text-warning max-w-md text-right">{restoreLoss === 'unknown' ? t('backups.restore_stamped_unknown') : stampedLeftOutLine(restoreLoss, 'restore', tf)}</p>
+									<p data-testid="restore-stamped-lost" class="text-xs text-warning">{restoreLoss === 'unknown' ? t('backups.restore_stamped_unknown') : stampedLeftOutLine(restoreLoss, 'restore', tf)}</p>
 								{/if}
-								<div class="flex items-center gap-2">
+								<div class="flex flex-wrap items-center justify-end gap-2">
 									<span class="text-xs text-warning">{t('backups.restore_confirm')}</span>
 									<button
 										onclick={() => restoreBackup(backup.backup_id)}

@@ -231,6 +231,9 @@ describe('the views', () => {
 		button(t('backups.restore')).click();
 		await settle();
 		expect(text('restore-stamped-lost')).toBe(UNKNOWN_EN);
+		// Above the question and its buttons, in document order before the confirm button.
+		const line = target.querySelector('[data-testid="restore-stamped-lost"]')!;
+		expect(line.compareDocumentPosition(target.querySelector('[data-testid="restore-confirm"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		setLocale('de');
 		expect(t('backups.restore_stamped_unknown')).toBe('lynox kann gerade nicht prüfen, ob diese Instanz Tabellen oder Suchbegriff-Listen hat, die ein Chat aus Shop-Daten angelegt hat. Falls ja, sind sie nach dem Wiederherstellen weg, und auch das Sicherheits-Backup vor dem Wiederherstellen nimmt sie nicht mit. Brauchst du sie danach, bitte lynox im Chat, sie über die Shop-Verbindung neu anzulegen.');
 		setLocale('en');
