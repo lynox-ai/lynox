@@ -774,6 +774,11 @@ let threadContainedUnknown = $state<ContainedUnknown | null>(null);
 /** Whether the page knew the chat as contained when the current run began: only a run that
  *  began without it may put the line under its answer. Not reactive; nothing renders it. */
 let containedAtRunStart = false;
+/** Whether the open chat is not yet known clean since its last run or its opening: the engine
+ *  says whether a run contained the chat only once it ended, and only when asked. Until a read
+ *  says it is clean, an answer may hold store data, so the chat shows no document in a frame
+ *  ({@link getFramesHeld}). A failed read keeps it set. */
+let containmentUnread = $state(false);
 /** This new chat was opened from a contained one with "Plan in a new chat": the old chat's id,
  *  sent as the context of the first run, and whether the prefill lost hidden characters. Cleared
  *  once that run is sent, and by any other chat. */
@@ -2294,6 +2299,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	_liveTurnEpochs.set(epoch, sid);
 	isStreaming = true;
 	containedAtRunStart = threadContained;
+	if (!threadContained) containmentUnread = true;
 	// Seed liveness markers so a stale value from the previous run can't
 	// flash "Verbindung scheint langsam" for the first ~20s of this run.
 	lastEventAt = Date.now();
@@ -5035,6 +5041,11 @@ export function getLinkPolicy(): LinkPolicy {
 export function getThreadContained() {
 	return threadContained;
 }
+/** Whether the open chat shows documents and html artifacts as code, not in a frame that runs
+ *  scripts: it read a store, or that it did not is not read yet. */
+export function getFramesHeld(): boolean {
+	return threadContained || containmentUnread;
+}
 export function getThreadContainedUnknown(): ContainedUnknown | null {
 	return threadContainedUnknown;
 }
@@ -5052,6 +5063,8 @@ export function getThreadReadRefusal(): ContainedReadKey | null {
  * `answer` is the run's own answer, for the line under it.
  */
 function runEnded(answer: ChatMessage | null): void {
+	// The run may have contained the chat: its answer shows no frame until the read says clean.
+	if (!threadContained) containmentUnread = true;
 	void refreshThreadContained({ afterRun: true, answer });
 }
 
@@ -5092,6 +5105,7 @@ async function refreshThreadContained(opts: { afterRun?: boolean; answer?: ChatM
 	const data = (await res.json().catch(() => null)) as { thread?: { contained?: boolean; contained_unknown?: unknown } | null } | null;
 	// Checked again after the body: the user may have switched chats while it arrived.
 	if (sessionId !== sid || !data?.thread) return;
+	containmentUnread = false;
 	if (data.thread.contained !== true) {
 		// Only a failed check is taken back, as it stands now: a lock that landed meanwhile (the
 		// switch's refusal, another read) is newer than this answer.
@@ -5247,6 +5261,7 @@ export function newChat() {
 	skipExtraction = false;
 	threadContained = false;
 	threadContainedUnknown = null;
+	containmentUnread = false;
 	allowedTargets = new Set();
 	linkPolicy = { links: 'checked', allowed: allowedTargets };
 	threadReadRefusal = null;
@@ -5568,6 +5583,7 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 	const myEpoch = ++streamEpoch;
 	isStreaming = true;
 	containedAtRunStart = threadContained;
+	if (!threadContained) containmentUnread = true;
 	isReattached = true;
 	lastAppliedSeq = since;
 	streamingActivity = 'thinking';
@@ -5733,6 +5749,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 	skipExtraction = false;
 	threadContained = false;
 	threadContainedUnknown = null;
+	containmentUnread = false;
 	allowedTargets = new Set();
 	linkPolicy = { links: 'checked', allowed: allowedTargets };
 	threadReadRefusal = null;
@@ -5825,6 +5842,8 @@ export async function resumeThread(threadId: string): Promise<void> {
 		// consistent with the service worker, and defensive even though it's
 		// same-origin + single-tenant.
 		const encThreadId = encodeURIComponent(threadId);
+		// Held until the thread says it is clean: a failed read must not frame its answers.
+		containmentUnread = true;
 		const threadRes = await fetch(`${getApiBase()}/threads/${encThreadId}`, {
 			signal: controller.signal,
 		});
@@ -5837,6 +5856,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 				skipExtraction = !!threadData.thread.skip_extraction;
 				threadContained = threadData.thread.contained === true;
 				threadContainedUnknown = threadContained ? readContainedUnknown(threadData.thread.contained_unknown) : null;
+				containmentUnread = false;
 			}
 		}
 

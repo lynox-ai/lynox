@@ -33,12 +33,15 @@
 		/** The text is a stamped report, one with data read through a store connection: a document
 		 *  or artifact in it is shown as code, never in a frame that runs scripts. */
 		stamped?: boolean;
+		/** The chat may hold store data and that it does not is not read yet (a run just ended, a
+		 *  read failed): shown as for `containedChat`, without its note. */
+		framesHeld?: boolean;
 		/** Which links and images may stay (`checkLinks`). Required: model text passes the set of its
 		 *  conversation, empty when there is none; only a mail body in the Inbox passes `foreign`. */
 		links: LinkPolicy;
 	}
 
-	let { content, streaming = false, containedChat = false, stamped = false, links }: Props = $props();
+	let { content, streaming = false, containedChat = false, stamped = false, framesHeld = false, links }: Props = $props();
 
 	let highlightedHtml = $state('');
 
@@ -638,8 +641,9 @@
 		return `${f.lang}:${f.code}`;
 	}
 
-	/** Whether an artifact fence becomes a card without a frame: a markdown or data card. Read
-	 *  as `buildArtifactCard` reads it, so the two cannot disagree. */
+	/** Whether an artifact fence becomes a card without a frame: a markdown or data card, read
+	 *  as `buildArtifactCard` reads them. An html card the store found lost has no frame either,
+	 *  but is not counted here: it shows as code. */
 	function artifactBuildsNoFrame(code: string): boolean {
 		const { src } = resolveArtifactRender(code);
 		return isMarkdownArtifact(src) || artifactDataType(src) !== null;
@@ -651,9 +655,24 @@
 	 *  a frame runs scripts. What decides is the fence alone, so the cache, keyed by the fence,
 	 *  holds the same block in either case. */
 	function isRich(f: CodeFence): boolean {
-		if (stamped || containedChat) return f.lang === 'mermaid' || (f.lang === 'artifact' && artifactBuildsNoFrame(f.code));
+		if (stamped || containedChat || framesHeld) return f.lang === 'mermaid' || (f.lang === 'artifact' && artifactBuildsNoFrame(f.code));
+		return drawnElsewhere(f);
+	}
+
+	/** Whether a fence is drawn in text without store data. */
+	function drawnElsewhere(f: CodeFence): boolean {
 		return f.lang === 'mermaid' || f.lang === 'artifact'
 			|| (f.lang === 'html' && (f.code.includes('<!DOCTYPE') || f.code.includes('<html')));
+	}
+
+	/** The line above a fence shown as code only because the text holds store data, or ''. */
+	function asCodeNote(f: CodeFence): string {
+		if (!(stamped || containedChat) || isRich(f) || !drawnElsewhere(f)) return '';
+		const svg = f.lang === 'artifact' && /<!-{2}\s*type:\s*svg\s*-->/i.test(resolveArtifactRender(f.code).src);
+		const key = stamped
+			? (svg ? 'markdown.as_code_report_svg' : 'markdown.as_code_report')
+			: (svg ? 'markdown.as_code_chat_svg' : 'markdown.as_code_chat');
+		return `<p class="as-code-note">${escapeHtml(t(key))}</p>`;
 	}
 
 	/** One render: the markup per fence, plus, in document order, the frame documents of its frame
@@ -689,12 +708,13 @@
 				// Uncached during streaming → show placeholder instead of raw code
 				return `<div class="artifact-placeholder"><span class="artifact-placeholder-dot"></span><span>${t('tool.artifact_creating')}</span></div>`;
 			}
+			const note = asCodeNote(f);
 			try {
 				const shikiTheme = getResolvedTheme() === 'light' ? 'github-light' : 'github-dark';
-				return await codeToHtml(f.code, { lang: f.lang, theme: shikiTheme });
+				return note + await codeToHtml(f.code, { lang: f.lang, theme: shikiTheme });
 			} catch {
 				// Unhighlighted, but still as text: the code is escaped, never parsed as markup.
-				return `<pre><code class="language-${f.lang}">${escapeHtml(f.code)}</code></pre>`;
+				return `${note}<pre><code class="language-${f.lang}">${escapeHtml(f.code)}</code></pre>`;
 			}
 		}));
 		return { results, frames, cards };
@@ -949,6 +969,14 @@
 	div :global(strong) {
 		color: var(--color-text);
 		letter-spacing: 0.01em;
+	}
+
+	/* Above a document shown as code because the text holds store data. */
+	div :global(p.as-code-note) {
+		font-size: 0.8125rem;
+		line-height: 1.5;
+		margin-bottom: 0.5rem;
+		color: var(--color-text-muted);
 	}
 
 	/* A link must read as one at a glance, beside an address shown as text with its "not checked"

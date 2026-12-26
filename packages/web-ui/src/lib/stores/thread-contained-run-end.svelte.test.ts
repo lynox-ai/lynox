@@ -178,3 +178,40 @@ describe('a run that contains the chat: the line under its answer, read at the r
 		expect(store.getThreadContained()).toBe(true);
 	});
 });
+
+describe('frames in a chat whose run may have read a store', () => {
+	it('are held from the run on until the read at its end says the chat is clean', async () => {
+		let release!: () => void;
+		run = sseStream();
+		const sent = store.sendMessage('read the orders');
+		await settle();
+		expect(store.getFramesHeld(), 'held while the run goes').toBe(true);
+		threadHold = new Promise<void>((r) => { release = r; });
+		run.send('text', { text: 'here', agent: 'lynox' });
+		run.send('done', { agent: 'lynox' });
+		run.close();
+		await sent;
+		await settle();
+		expect(store.getThreadContained(), 'not known contained').toBe(false);
+		expect(store.getFramesHeld(), 'held until the read answers').toBe(true);
+		release();
+		await settle();
+		// CONTROL: a clean read lets them through.
+		expect(store.getFramesHeld(), 'clean: frames again').toBe(false);
+	});
+
+	it('stay held when the read at the run end fails', async () => {
+		const answered = vi.mocked(fetch).getMockImplementation()!;
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) =>
+			String(input).endsWith('/threads/t1') && !init?.method ? json({ error: 'down' }, 503) : answered(input, init)));
+		await turn();
+		expect(store.getThreadContained()).toBe(false);
+		expect(store.getFramesHeld()).toBe(true);
+	});
+
+	it('are held in a chat that is contained', async () => {
+		thread.contained = true;
+		await turn();
+		expect(store.getFramesHeld()).toBe(true);
+	});
+});
