@@ -33,12 +33,18 @@
 		/** The text is a stamped report, one with data read through a store connection: a document
 		 *  or artifact in it is shown as code, never in a frame that runs scripts. */
 		stamped?: boolean;
+		/** Why this message shows no frame although its chat may: no answer of the engine said the
+		 *  chat was clean when it delivered the message. `loading`: it has not been read from the
+		 *  engine yet (a reopened chat); `reload`: its run's stream ended without that answer;
+		 *  `code`: a thread the engine writes from runs, which never shows a frame. A document is
+		 *  then a placeholder (`loading`, `reload`) or code (`code`), never framed. */
+		framesHeld?: 'loading' | 'reload' | 'code' | false;
 		/** Which links and images may stay (`checkLinks`). Required: model text passes the set of its
 		 *  conversation, empty when there is none; only a mail body in the Inbox passes `foreign`. */
 		links: LinkPolicy;
 	}
 
-	let { content, streaming = false, containedChat = false, stamped = false, links }: Props = $props();
+	let { content, streaming = false, containedChat = false, stamped = false, framesHeld = false, links }: Props = $props();
 
 	let highlightedHtml = $state('');
 
@@ -638,8 +644,9 @@
 		return `${f.lang}:${f.code}`;
 	}
 
-	/** Whether an artifact fence becomes a card without a frame: a markdown or data card. Read
-	 *  as `buildArtifactCard` reads it, so the two cannot disagree. */
+	/** Whether an artifact fence becomes a card without a frame: a markdown or data card, read
+	 *  as `buildArtifactCard` reads them. An html card the store found lost has no frame either,
+	 *  but is not counted here: it shows as code. */
 	function artifactBuildsNoFrame(code: string): boolean {
 		const { src } = resolveArtifactRender(code);
 		return isMarkdownArtifact(src) || artifactDataType(src) !== null;
@@ -651,9 +658,34 @@
 	 *  a frame runs scripts. What decides is the fence alone, so the cache, keyed by the fence,
 	 *  holds the same block in either case. */
 	function isRich(f: CodeFence): boolean {
-		if (stamped || containedChat) return f.lang === 'mermaid' || (f.lang === 'artifact' && artifactBuildsNoFrame(f.code));
+		if (stamped || containedChat || framesHeld !== false) return f.lang === 'mermaid' || (f.lang === 'artifact' && artifactBuildsNoFrame(f.code));
+		return drawnElsewhere(f);
+	}
+
+	/** Whether a fence is drawn in text without store data. */
+	function drawnElsewhere(f: CodeFence): boolean {
 		return f.lang === 'mermaid' || f.lang === 'artifact'
 			|| (f.lang === 'html' && (f.code.includes('<!DOCTYPE') || f.code.includes('<html')));
+	}
+
+	/** The line above a fence shown as code only because the text holds store data, or ''. */
+	function asCodeNote(f: CodeFence): string {
+		if (!(stamped || containedChat) || isRich(f) || !drawnElsewhere(f)) return '';
+		const svg = f.lang === 'artifact' && /<!-{2}\s*type:\s*svg\s*-->/i.test(resolveArtifactRender(f.code).src);
+		const key = stamped
+			? (svg ? 'markdown.as_code_report_svg' : 'markdown.as_code_report')
+			: (svg ? 'markdown.as_code_chat_svg' : 'markdown.as_code_chat');
+		return `<p class="as-code-note">${escapeHtml(t(key))}</p>`;
+	}
+
+	/** A document whose message no answer of the engine called clean yet, once its stream is over:
+	 *  a placeholder the size of a frame, its code behind "Show code". Null for any other fence, and
+	 *  where the text is known to hold store data (`asCodeNote` says so instead). */
+	function heldPreview(f: CodeFence, code: string): string | null {
+		if (stamped || containedChat || streaming || (framesHeld !== 'loading' && framesHeld !== 'reload')) return null;
+		if (isRich(f) || !drawnElsewhere(f)) return null;
+		const text = t(framesHeld === 'loading' ? 'markdown.preview_loading' : 'markdown.preview_after_reload');
+		return `<div class="frame-held"><p class="frame-held-text">${escapeHtml(text)}</p><details class="frame-held-code"><summary>${escapeHtml(t('markdown.show_code'))}</summary>${code}</details></div>`;
 	}
 
 	/** One render: the markup per fence, plus, in document order, the frame documents of its frame
@@ -689,13 +721,15 @@
 				// Uncached during streaming → show placeholder instead of raw code
 				return `<div class="artifact-placeholder"><span class="artifact-placeholder-dot"></span><span>${t('tool.artifact_creating')}</span></div>`;
 			}
+			let code: string;
 			try {
 				const shikiTheme = getResolvedTheme() === 'light' ? 'github-light' : 'github-dark';
-				return await codeToHtml(f.code, { lang: f.lang, theme: shikiTheme });
+				code = await codeToHtml(f.code, { lang: f.lang, theme: shikiTheme });
 			} catch {
 				// Unhighlighted, but still as text: the code is escaped, never parsed as markup.
-				return `<pre><code class="language-${f.lang}">${escapeHtml(f.code)}</code></pre>`;
+				code = `<pre><code class="language-${f.lang}">${escapeHtml(f.code)}</code></pre>`;
 			}
+			return heldPreview(f, code) ?? asCodeNote(f) + code;
 		}));
 		return { results, frames, cards };
 	}
@@ -949,6 +983,40 @@
 	div :global(strong) {
 		color: var(--color-text);
 		letter-spacing: 0.01em;
+	}
+
+	/* In place of a frame not yet allowed: the size of one, its code behind "Show code". */
+	div :global(.frame-held) {
+		min-height: 12rem;
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: 0.5rem;
+		padding: 1rem;
+		margin-bottom: 1rem;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
+		background: var(--color-bg-elevated);
+	}
+	div :global(.frame-held-text) {
+		margin: 0;
+		font-size: 0.875rem;
+		color: var(--color-text-muted);
+		text-align: center;
+	}
+	div :global(.frame-held-code > summary) {
+		cursor: pointer;
+		font-size: 0.8125rem;
+		text-align: center;
+		color: var(--color-text-muted);
+	}
+
+	/* Above a document shown as code because the text holds store data. */
+	div :global(p.as-code-note) {
+		font-size: 0.8125rem;
+		line-height: 1.5;
+		margin-bottom: 0.5rem;
+		color: var(--color-text-muted);
 	}
 
 	/* A link must read as one at a glance, beside an address shown as text with its "not checked"

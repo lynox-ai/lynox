@@ -178,3 +178,86 @@ describe('a run that contains the chat: the line under its answer, read at the r
 		expect(store.getThreadContained()).toBe(true);
 	});
 });
+
+describe('whether a message may show a document in a frame: only the answer that delivered it says', () => {
+	async function turnDone(frames: unknown): Promise<void> {
+		run = sseStream();
+		const sent = store.sendMessage('show the page');
+		await settle();
+		run.send('text', { text: 'here', agent: 'lynox' });
+		run.send('done', frames === undefined ? { agent: 'lynox' } : { agent: 'lynox', frames });
+		run.close();
+		await sent;
+		await settle();
+	}
+
+	it('takes `frames` from the run\'s done', async () => {
+		await turnDone('ok');
+		expect(answers().at(-1)).toMatchObject({ frames: 'ok' });
+		await turnDone('contained');
+		expect(answers().at(-1)).toMatchObject({ frames: 'contained' });
+	});
+
+	it('marks `reload` when the stream ended without it, and takes no value it does not know', async () => {
+		await turnDone(undefined);
+		expect((answers().at(-1) as { frames?: unknown }).frames).toBe('reload');
+		await turnDone('yes');
+		expect((answers().at(-1) as { frames?: unknown }).frames).toBe('reload');
+	});
+
+	it('never saves it on the device', async () => {
+		await turnDone('ok');
+		await new Promise((r) => setTimeout(r, 600));
+		const saved = localStorage.getItem('lynox-chat') ?? '';
+		expect(saved, 'positive control: the chat is saved').toContain('here');
+		expect(saved).not.toContain('"frames"');
+	});
+
+	it('a re-attached stream adds to no message a read marked: its text lands unmarked', async () => {
+		const answered = vi.mocked(fetch).getMockImplementation()!;
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/threads/t1/messages')) {
+				return json({
+					messages: [
+						{ role: 'user', content: 'read the orders' },
+						{ role: 'assistant', content: 'so far' },
+					],
+					activeRun: { runId: 'r1', status: 'running', lastPersistedSeq: 2 },
+					frames: 'ok',
+				});
+			}
+			if (url.includes('/runs/r1/stream')) {
+				const s = sseStream();
+				setTimeout(() => { s.send('text', { text: ' and from the shop', agent: 'lynox' }); s.close(); }, 0);
+				return new Response(s.body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+			}
+			if (url.endsWith('/runs/active')) return json({ runs: [{ runId: 'r1', sessionId: 't1', status: 'running' }] });
+			return answered(input, init);
+		}));
+		await store.resumeThread('t1');
+		await settle();
+		const all = answers() as Array<{ content: string; frames?: unknown }>;
+		// The read's message keeps its text and its mark; what the stream sent after it is a
+		// message no answer marked. Were the stream to add to the marked one, its mark would cover
+		// text the read never saw.
+		const marked = all.filter((a) => a.frames === 'ok');
+		expect(marked.map((a) => a.content)).toEqual(['so far']);
+		const streamed = all.find((a) => a.content.includes('from the shop'));
+		expect(streamed, 'positive control: the stream ran').toBeDefined();
+		expect(streamed!.frames).not.toBe('ok');
+	});
+
+	it('CONTROL: a read with `frames` marks the messages it delivered', async () => {
+		const answered = vi.mocked(fetch).getMockImplementation()!;
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+			if (String(input).endsWith('/threads/t1/messages')) {
+				return json({ messages: [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a' }], activeRun: null, frames: 'ok' });
+			}
+			return answered(input, init);
+		}));
+		await store.resumeThread('t1');
+		await settle();
+		expect((answers().at(-1) as { frames?: unknown }).frames).toBe('ok');
+	});
+});

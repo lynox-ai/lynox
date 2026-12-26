@@ -84,7 +84,7 @@ async function settle(ms = 0): Promise<void> {
 /** Past the 400 ms debounce of the frame blocks. */
 const DEBOUNCE = 500;
 
-async function render(props: { content: string; stamped?: boolean; containedChat?: boolean }): Promise<void> {
+async function render(props: { content: string; stamped?: boolean; containedChat?: boolean; framesHeld?: 'loading' | 'reload' | 'code' | false; streaming?: boolean }): Promise<void> {
 	const { default: MarkdownRenderer } = await import('./MarkdownRenderer.svelte');
 	// Added to the caller's own (reactive) object, so a later change of its content still reaches the component.
 	Object.assign(props, { links: { links: 'checked', allowed: new Set<string>() } });
@@ -330,6 +330,9 @@ describe('a stamped report and a chat that read a store', () => {
 	it.each([
 		['stamped', { stamped: true }],
 		['containedChat', { containedChat: true }],
+		['framesHeld loading', { framesHeld: 'loading' }],
+		['framesHeld reload', { framesHeld: 'reload' }],
+		['framesHeld code', { framesHeld: 'code' }],
 	] as const)('show a document and an html artifact as code, with no frame, when %s', async (_name, flag) => {
 		await render({ content, ...flag });
 		expect(target.querySelectorAll('iframe'), 'no frame at all').toHaveLength(0);
@@ -341,9 +344,53 @@ describe('a stamped report and a chat that read a store', () => {
 		expect(target.querySelectorAll('.artifact-container[data-artifact-type="markdown"]'), 'the markdown card').toHaveLength(1);
 	});
 
+	it.each([
+		['stamped', { stamped: true }, 'markdown.as_code_report'],
+		['containedChat', { containedChat: true }, 'markdown.as_code_chat'],
+	] as const)('say above each document shown as code why, when %s', async (_name, flag, key) => {
+		await render({ content, ...flag });
+		const notes = Array.from(target.querySelectorAll('p.as-code-note')).map((p) => p.textContent);
+		expect(notes, 'one per document and html artifact').toEqual([t(key), t(key)]);
+	});
+
+	it('name svg for an svg artifact', async () => {
+		const svgCard = '```artifact\n' + open + 'type: svg -->\n<svg xmlns="http://www.w3.org/2000/svg"></svg>\n```';
+		await render({ content: svgCard, containedChat: true });
+		expect(Array.from(target.querySelectorAll('p.as-code-note')).map((p) => p.textContent)).toEqual([t('markdown.as_code_chat_svg')]);
+	});
+
+	it.each([
+		['loading', 'markdown.preview_loading'],
+		['reload', 'markdown.preview_after_reload'],
+	] as const)('put a placeholder with its code behind "Show code" where no answer allowed a frame yet: %s', async (held, key) => {
+		await render({ content, framesHeld: held });
+		const holders = Array.from(target.querySelectorAll('.frame-held'));
+		expect(holders, 'one per document and html artifact').toHaveLength(2);
+		expect(holders.map((h) => h.querySelector('.frame-held-text')?.textContent)).toEqual([t(key), t(key)]);
+		expect(holders.map((h) => h.querySelector('details > summary')?.textContent)).toEqual([t('markdown.show_code'), t('markdown.show_code')]);
+		expect(holders[0]!.querySelector('details pre code')?.textContent, 'the code behind it').toContain('alpha');
+		// It is not known that the chat read a store: no word of it.
+		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
+		expect(target.querySelectorAll('iframe')).toHaveLength(0);
+	});
+
+	it('show code, no placeholder and no note, for a thread the engine writes from runs', async () => {
+		await render({ content, framesHeld: 'code' });
+		expect(target.querySelectorAll('.frame-held')).toHaveLength(0);
+		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
+		expect(target.querySelectorAll('iframe')).toHaveLength(0);
+	});
+
+	it('keep showing code while the message streams', async () => {
+		await render({ content, framesHeld: 'loading', streaming: true });
+		expect(target.querySelectorAll('.frame-held')).toHaveLength(0);
+		expect(target.querySelectorAll('iframe')).toHaveLength(0);
+	});
+
 	it('CONTROL: the same text elsewhere frames both', async () => {
 		await render({ content });
 		expect(frames(), 'a frame per document and html artifact').toHaveLength(2);
+		expect(target.querySelectorAll('p.as-code-note'), 'no note').toHaveLength(0);
 		expect(target.querySelectorAll('.artifact-container[data-artifact-type="markdown"]'), 'the markdown card').toHaveLength(1);
 	});
 });
