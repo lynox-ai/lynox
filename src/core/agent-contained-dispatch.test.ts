@@ -56,6 +56,7 @@ vi.mock('./observability.js', () => ({
 }));
 
 import { Agent } from './agent.js';
+import { channels } from './observability.js';
 import { EngineDb } from './engine-db.js';
 import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, KEYWORD_LIST_CONTAINED_REFUSAL, containedCallRefusal } from './containment.js';
 import { LOCKED_WAY } from './bulk-plan-model-lock.js';
@@ -165,6 +166,36 @@ describe('dispatch in a contained chat', () => {
     expect(r.is_error).not.toBe(true);
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(recall.handler).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts no input and no error of its calls on the tool channel, which the debug log reads', async () => {
+    const recall = tool('memory_recall');
+    const fails = tool('memory_list');
+    vi.mocked(fails.handler).mockRejectedValue(new Error('failed on row Acme-4711'));
+    const ended = (name: string): Record<string, unknown> => {
+      const call = vi.mocked(channels.toolEnd.publish).mock.calls.map((c) => c[0] as Record<string, unknown>).find((m) => m['name'] === name);
+      expect(call, name).toBeDefined();
+      return call!;
+    };
+    for (const chat of ['chat-shop', 'chat-free']) {
+      vi.mocked(channels.toolEnd.publish).mockClear();
+      const { agent } = agentWith([recall, fails], { current: chat });
+      await dispatch(agent, 'memory_recall', { query: 'Acme-4711' });
+      await dispatch(agent, 'memory_list', { filter: 'Acme-4711' });
+      const ok = ended('memory_recall');
+      const failed = ended('memory_list');
+      if (chat === 'chat-shop') {
+        expect(JSON.stringify([ok, failed])).not.toContain('Acme-4711');
+        expect(ok['contained']).toBe(true);
+        expect(failed['contained']).toBe(true);
+        expect(failed['success']).toBe(false);
+      } else {
+        // CONTROL: another chat's calls carry their input and error as before.
+        expect(String(ok['input'])).toContain('Acme-4711');
+        expect(String(failed['error'])).toContain('Acme-4711');
+        expect(ok['contained']).toBeUndefined();
+      }
+    }
   });
 
   it('refuses http_request to a host that is not the store\'s', async () => {

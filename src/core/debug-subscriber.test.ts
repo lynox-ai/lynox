@@ -113,6 +113,18 @@ describe('initDebugSubscriber', () => {
     expect(calls.some(c => c.includes('lynox:tool:start') && c.includes('tool=bash') && c.includes('agent=main'))).toBe(true);
   });
 
+  it('logs a contained chat\'s call as not logged, and another chat\'s with its input', async () => {
+    process.env['LYNOX_DEBUG'] = 'tool';
+    initDebugSubscriber();
+    const { channels: ch } = await import('./observability.js');
+    ch.toolEnd.publish({ name: 'data_store_insert', agent: 'main', duration: 3, success: true, contained: true });
+    ch.toolEnd.publish({ name: 'memory_recall', agent: 'main', duration: 3, success: true, input: '{"query":"q"}' });
+    const lines = stderrSpy.mock.calls.map(c => String(c[0])).filter(c => c.includes('lynox:tool:end'));
+    expect(lines.find(c => c.includes('tool=data_store_insert'))).toContain('input=(not logged: the chat read a store)');
+    // CONTROL: a call with its input is logged with it.
+    expect(lines.find(c => c.includes('tool=memory_recall'))).toContain('input={"query":"q"}');
+  });
+
   it('formats spawn events correctly', async () => {
     process.env['LYNOX_DEBUG'] = 'spawn';
     initDebugSubscriber();
