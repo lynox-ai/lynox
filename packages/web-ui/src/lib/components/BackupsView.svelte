@@ -34,7 +34,7 @@
 	let restoring = $state<string | null>(null);
 	let confirmRestore = $state<string | null>(null);
 	/** The live stamped data a restore would take away, read when the confirmation opens. */
-	let restoreLoss = $state<{ tables: number; cards: number } | null>(null);
+	let restoreLoss = $state<{ tables: number; cards: number } | 'unknown' | null>(null);
 
 	async function openRestoreConfirm(backupId: string): Promise<void> {
 		restoreLoss = null;
@@ -379,7 +379,7 @@
 						{:else if confirmRestore === backup.backup_id}
 							<div class="flex flex-col items-end gap-1.5">
 								{#if restoreLoss}
-									<p data-testid="restore-stamped-lost" class="text-xs text-warning max-w-md text-right">{stampedLeftOutLine(restoreLoss, 'restore', tf)}</p>
+									<p data-testid="restore-stamped-lost" class="text-xs text-warning max-w-md text-right">{restoreLoss === 'unknown' ? t('backups.restore_stamped_unknown') : stampedLeftOutLine(restoreLoss, 'restore', tf)}</p>
 								{/if}
 								<div class="flex items-center gap-2">
 									<span class="text-xs text-warning">{t('backups.restore_confirm')}</span>

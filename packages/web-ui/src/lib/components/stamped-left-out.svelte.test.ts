@@ -105,6 +105,9 @@ describe('the views', () => {
 	let target: HTMLElement;
 	let component: Record<string, unknown> | undefined;
 	let answer: (url: string) => unknown;
+	/** An answer that is a server error, or a request that does not arrive. */
+	const SERVER_ERROR = Symbol('500');
+	const NETWORK_ERROR = Symbol('network');
 
 	beforeEach(() => {
 		setLocale('en');
@@ -117,7 +120,10 @@ describe('the views', () => {
 			if (u.endsWith('/migration/export')) {
 				return new Response(`event: done\ndata: ${JSON.stringify(answer(u))}\n\n`, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 			}
-			return new Response(JSON.stringify(answer(u)), { status: 200, headers: { 'Content-Type': 'application/json' } });
+			const a = answer(u);
+			if (a === NETWORK_ERROR) throw new TypeError('Failed to fetch');
+			if (a === SERVER_ERROR) return new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } });
+			return new Response(JSON.stringify(a), { status: 200, headers: { 'Content-Type': 'application/json' } });
 		}));
 	});
 
@@ -193,6 +199,25 @@ describe('the views', () => {
 		await settle();
 		expect(target.querySelector('[data-testid="restore-stamped-lost"]')).toBeNull();
 		expect(target.textContent).toContain(t('backups.restore_confirm'));
+	});
+
+	const UNKNOWN_EN = 'lynox cannot check right now whether this instance has tables or search term lists that a chat created from store data. If it does, they are gone after the restore, and the safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.';
+
+	it('the confirmation says it could not check when the engine cannot tell, never nothing', async () => {
+		await backupsView({ success: true, skipped: [] }, { live_stamped: null });
+		button(t('backups.restore')).click();
+		await settle();
+		expect(text('restore-stamped-lost')).toBe(UNKNOWN_EN);
+		setLocale('de');
+		expect(t('backups.restore_stamped_unknown')).toBe('lynox kann gerade nicht prüfen, ob diese Instanz Tabellen oder Suchbegriff-Listen hat, die ein Chat aus Shop-Daten angelegt hat. Falls ja, sind sie nach dem Wiederherstellen weg, und auch das Sicherheits-Backup vor dem Wiederherstellen nimmt sie nicht mit. Brauchst du sie danach, bitte lynox im Chat, sie über die Shop-Verbindung neu anzulegen.');
+		setLocale('en');
+	});
+
+	it.each([['answers with an error', SERVER_ERROR], ['does not arrive', NETWORK_ERROR]] as const)('the confirmation says it could not check when the preview %s', async (_, failure) => {
+		await backupsView({ success: true, skipped: [] }, failure);
+		button(t('backups.restore')).click();
+		await settle();
+		expect(text('restore-stamped-lost')).toBe(UNKNOWN_EN);
 	});
 
 	it('after a restore that skipped nothing, the stamped line stands muted apart from any warning', async () => {

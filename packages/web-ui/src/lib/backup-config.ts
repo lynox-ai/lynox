@@ -130,17 +130,22 @@ export async function requestRestore(apiBase: string, backupId: string, allowUnv
 
 /**
  * The stamped data the live data dir holds, which a restore takes away for good (its safety backup
- * leaves it out): asked when the owner opens the restore's confirmation. `null` when there is none,
- * or when the engine could not tell or the request failed: the confirmation then says nothing about it.
+ * leaves it out): asked when the owner opens the restore's confirmation. `null` when it holds none;
+ * `'unknown'` when the engine could not tell, its answer does not read, or the request failed, and
+ * the confirmation then says it could not check.
  */
-export async function fetchRestorePreview(apiBase: string): Promise<StampedLeftOut | null> {
+export async function fetchRestorePreview(apiBase: string): Promise<StampedLeftOut | 'unknown' | null> {
 	try {
 		const res = await fetch(`${apiBase}/backups/restore-preview`);
-		if (!res.ok) return null;
+		if (!res.ok) return 'unknown';
 		const data = (await res.json()) as { live_stamped?: unknown } | null;
-		return stampedLeftOutOf(data?.live_stamped);
+		const live = data?.live_stamped;
+		const counts = stampedLeftOutOf(live);
+		if (counts !== null) return counts;
+		const none = typeof live === 'object' && live !== null && (live as { tables?: unknown }).tables === 0 && (live as { cards?: unknown }).cards === 0;
+		return none ? null : 'unknown';
 	} catch {
-		return null;
+		return 'unknown';
 	}
 }
 
