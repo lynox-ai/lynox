@@ -25,7 +25,7 @@ import { admitRead, listShows, spanShows, StampedReadRefused, type ReadStamp, ty
 
 // === Constants ===
 
-const COLLECTION_NAME_RE = /^[a-z][a-z0-9_]{0,62}$/;
+export const COLLECTION_NAME_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const RESERVED_NAMES = new Set(['meta', 'collections', 'schema_version', 'sqlite_master']);
 
 /**

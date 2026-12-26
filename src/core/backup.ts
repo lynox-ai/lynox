@@ -21,6 +21,7 @@ import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
 import { erasureOpenInFile, storeErasureRestoreRefusal } from './containment-erasure.js';
 import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
+import { stampedLeftOutOf, stripStampedFromCopy, type StampedCopyStore, type StampedLeftOut } from './stamped-copy.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 import { oneLineForLog } from './profile-value-shape.js';
 
@@ -244,8 +245,12 @@ export interface BackupManifest {
    * mode, where the engine does not walk the shared workspace tree (`copyWorkspaceOut`). Absent
    * means everything was covered, as in every backup made before this field existed. Covered by
    * the MAC like every field but `auth`, so it is authenticated only when `auth` is present.
+   *
+   * `stamped_left_out`: how many stamped collections (`tables`) and keyword cards (`cards`), what a
+   * chat wrote after reading through a store connection, the backup left out of its copies of
+   * `datastore.db` and `engine.db` (`stamped-copy.ts`). Written only when either is above 0.
    */
-  coverage?: { workspace: typeof OMITTED_SIDECAR } | undefined;
+  coverage?: { workspace?: typeof OMITTED_SIDECAR | undefined; stamped_left_out?: StampedLeftOut | undefined } | undefined;
   /**
    * Proof of origin: an HMAC over the rest of the manifest, keyed from the vault key. Written by
    * every engine that has a vault key, encrypted backup or not. The manifest carries every file's
@@ -341,6 +346,8 @@ export interface BackupResult {
   skipped?: string[] | undefined;
   /** Set when the workspace was left out because the engine runs in shell sidecar mode; the manifest's `coverage` says the same. */
   workspace?: typeof OMITTED_SIDECAR | undefined;
+  /** Set when stamped data was left out of the copies; the manifest's `coverage` says the same. */
+  stamped_left_out?: StampedLeftOut | undefined;
 }
 
 export interface RestoreResult {
@@ -369,6 +376,8 @@ export interface RestoreResult {
   skipped?: string[] | undefined;
   /** Why an entry in `skipped` was not written, for the entries with a reason of their own; keyed by archive path. */
   skipped_reasons?: Record<string, string> | undefined;
+  /** What the restored backup's manifest says it left out of stamped data (`coverage.stamped_left_out`), when it says so. */
+  stamped_left_out?: StampedLeftOut | undefined;
 }
 
 export interface BackupConfig {
@@ -940,6 +949,7 @@ export class BackupManager {
     const files: BackupFileEntry[] = [];
     const skipped: string[] = [];
     let workspace: typeof OMITTED_SIDECAR | undefined;
+    const stampedLeftOut: StampedLeftOut = { tables: 0, cards: 0 };
 
     try {
       mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
@@ -951,6 +961,13 @@ export class BackupManager {
 
         const destPath = join(tmpDir, dbName);
         this.vacuumInto(srcPath, destPath);
+        // Before the entry's checksum and the encryption: what is hashed, sealed and uploaded is
+        // the copy without stamped data. A throw fails the backup; the temp dir goes below.
+        if (dbName === 'datastore.db' || dbName === 'engine.db') {
+          const left = this.stripStampedCopy(destPath, dbName);
+          stampedLeftOut.tables += left.tables;
+          stampedLeftOut.cards += left.cards;
+        }
         files.push(this.fileEntry(tmpDir, dbName, 'sqlite'));
       }
 
@@ -1018,6 +1035,7 @@ export class BackupManager {
       } catch { /* best effort */ }
 
       // 7. Build manifest
+      const stampedAny = stampedLeftOut.tables + stampedLeftOut.cards > 0;
       const checksum = computeManifestChecksum(files.filter(f => f.type !== 'directory'));
       const manifest: BackupManifest = {
         version,
@@ -1026,7 +1044,12 @@ export class BackupManager {
         encrypted: this.encrypt,
         files,
         checksum,
-        ...(workspace !== undefined ? { coverage: { workspace } } : {}),
+        ...(workspace !== undefined || stampedAny ? {
+          coverage: {
+            ...(workspace !== undefined ? { workspace } : {}),
+            ...(stampedAny ? { stamped_left_out: { ...stampedLeftOut } } : {}),
+          },
+        } : {}),
       };
       // Truthy, not `!== null`, as in the constructor: an empty string is not key material.
       if (this.vaultKey) {
@@ -1151,6 +1174,7 @@ export class BackupManager {
         success: true, path: finalDir, manifest, duration_ms: Date.now() - start,
         ...(skipped.length > 0 ? { skipped } : {}),
         ...(workspace !== undefined ? { workspace } : {}),
+        ...(manifest.coverage?.stamped_left_out !== undefined ? { stamped_left_out: { ...manifest.coverage.stamped_left_out } } : {}),
       };
     } catch (err: unknown) {
       // Cleanup temp dir on failure
@@ -1558,6 +1582,8 @@ export class BackupManager {
         }
       }
 
+      // What the backup left out of stamped data, as its manifest says: shown with the restore's result.
+      const stampedLeft = stampedLeftOutOf((manifest as { coverage?: unknown }).coverage);
       // The view shows these once; a reload loses them, so they are also in the log.
       if (skipped.length > 0) {
         process.stderr.write(`[lynox:backup] restore did not write back ${String(skipped.length)} of the backup's entries (no current area matches their name; they stay in the backup): ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', …' : ''}\n`);
@@ -1569,6 +1595,7 @@ export class BackupManager {
         duration_ms: Date.now() - start,
         skipped,
         ...(Object.keys(skippedReasons).length > 0 ? { skipped_reasons: skippedReasons } : {}),
+        ...(stampedLeft !== null ? { stamped_left_out: stampedLeft } : {}),
       };
     } catch (err: unknown) {
       return {
@@ -1910,6 +1937,11 @@ export class BackupManager {
    */
   private vacuumInto(srcPath: string, destPath: string): void {
     snapshotSqlite(srcPath, destPath);
+  }
+
+  /** Leaves stamped data out of a copy just made (`stamped-copy.ts`); a seam for tests of backups made before it did. */
+  protected stripStampedCopy(copyPath: string, store: StampedCopyStore): StampedLeftOut {
+    return stripStampedFromCopy(copyPath, store);
   }
 
   /** Recursive directory copy preserving structure. */

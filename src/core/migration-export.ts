@@ -37,6 +37,7 @@ import { leaseWorkspaceFor } from './workspace-access.js';
 import { copyOut } from './workspace-fd.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR } from './sidecar-refusals.js';
+import { stripStampedFromCopy, type StampedCopyStore, type StampedLeftOut } from './stamped-copy.js';
 import type { SecretScope } from '../types/index.js';
 import { deriveEngineEncKey } from './engine-db.js';
 import { deriveHistoryEncKey } from './run-history.js';
@@ -97,6 +98,12 @@ export interface ExportResult {
    * walker 2): its files are not in this export, and the rest is.
    */
   workspace?: typeof OMITTED_SIDECAR | undefined;
+  /**
+   * Set when stamped data, what a chat wrote after reading through a store connection, was left
+   * out of the bundle's `datastore.db` (collections, `tables`) and `engine.db` (keyword cards,
+   * `cards`); absent when there was none.
+   */
+  stampedLeftOut?: StampedLeftOut | undefined;
   /**
    * Set when the export was asked for the plaintext path: per store (engine.db, history.db) the
    * path it took, why a store took the raw path, and the values that decrypted or did not
@@ -284,6 +291,8 @@ export class MigrationExporter {
   private skipped: string[] = [];
   /** Set by `collectWorkspace` when it left the workspace out; reset per `export()`. */
   private workspaceOmitted = false;
+  /** What `snapshotDatabase` left out of stamped data; reset per `export()`. */
+  private stampedLeftOut: StampedLeftOut = { tables: 0, cards: 0 };
 
   constructor(options?: {
     lynoxDir?: string | undefined;
@@ -318,6 +327,7 @@ export class MigrationExporter {
     const plaintextChunks: PlaintextChunk[] = [];
     this.skipped = [];
     this.workspaceOmitted = false;
+    this.stampedLeftOut = { tables: 0, cards: 0 };
     const plan = options?.plain;
     /**
      * Where each database's chunks go in `plaintextChunks`, and both forms of a plaintext-path store.
@@ -468,6 +478,7 @@ export class MigrationExporter {
         manifest, chunks: encryptedChunks,
         ...(this.skipped.length > 0 ? { skipped: [...this.skipped] } : {}),
         ...(this.workspaceOmitted ? { workspace: OMITTED_SIDECAR } : {}),
+        ...(this.stampedLeftOut.tables + this.stampedLeftOut.cards > 0 ? { stampedLeftOut: { ...this.stampedLeftOut } } : {}),
         ...(report ? { plain: report } : {}),
       };
     } catch (err: unknown) {
@@ -854,16 +865,30 @@ export class MigrationExporter {
     if (!existsSync(srcPath)) return null;
 
     const tmpPath = join(this.lynoxDir, `${dbName}.migration-tmp`);
-    try { unlinkSync(tmpPath); } catch { /* none left */ }
+    // With the journal files a stripped snapshot could leave behind when it was interrupted.
+    const leftovers = [tmpPath, `${tmpPath}-journal`, `${tmpPath}-wal`, `${tmpPath}-shm`];
+    for (const path of leftovers) { try { unlinkSync(path); } catch { /* none left */ } }
     snapshotSqlite(srcPath, tmpPath);
 
     try {
+      // Stamped data stays out of the bundle; a throw stops the export. Before the inspection and
+      // the read, so what is judged and sent is the copy without it.
+      if (dbName === 'datastore.db' || dbName === 'engine.db') {
+        const left = this.stripStampedCopy(tmpPath, dbName);
+        this.stampedLeftOut.tables += left.tables;
+        this.stampedLeftOut.cards += left.cards;
+      }
       // Read from the copy that travels, before it is removed: what is judged is what the bundle carries.
       inspect?.(tmpPath);
       return readFileSync(tmpPath);
     } finally {
-      try { unlinkSync(tmpPath); } catch { /* ok */ }
+      for (const path of leftovers) { try { unlinkSync(path); } catch { /* ok */ } }
     }
+  }
+
+  /** Leaves stamped data out of a snapshot (`stamped-copy.ts`); a seam for tests of bundles made before it did. */
+  protected stripStampedCopy(copyPath: string, store: StampedCopyStore): StampedLeftOut {
+    return stripStampedFromCopy(copyPath, store);
   }
 
   private collectArtifacts(): PlaintextChunk | null {
