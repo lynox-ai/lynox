@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, STORE_CHECKOUT_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, STORE_CHECKOUT_SAYS, PLUGIN_DOOR_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -906,9 +906,11 @@ describe('outboundEffectField', () => {
     ['https://api.bexio.com/x/4.0/banking/payments/4', { message: 'x' }],
     ['https://api.bexio.com/x/2.0/kb_order/4/repetition', { end: '' }],
     ['https://api.example.com/v1/orders/5', { status: 'completed' }],
-    [`${SHOP}/wp-json/wcx/v3/orders/5`, { status: 'completed' }],
   ] as const)('%s with %j sets off nothing', (url, body) => {
     expect(outboundEffectField(url, body)).toBeNull();
+  });
+  it('holds an order status under a namespace that only starts like WooCommerce\'s at a plugin\'s door, not as the order\'s', () => {
+    expect(outboundEffectField(`${SHOP}/wp-json/wcx/v3/orders/5`, { status: 'completed' })).toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS.rest });
   });
 
   // A batch route is held as a whole, whatever its items set: a bulk run writes one target per
@@ -1380,33 +1382,21 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
       ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
       ['a path below a payment gateway', `${WP}/wc/v3/payment_gateways/bacs/x`, 'PUT', '{"enabled":true}'],
-      ['an options route under another namespace than WooCommerce', `${WP}/myplugin/v1/options`, 'POST', '{"x":"1"}'],
       // A site setting that sets neither the admin address nor the sign-in address keeps its flow.
       ['the site\'s title', `${WP}/wp/v2/settings`, 'POST', '{"title":"Shop","description":"email"}'],
       ['a field that names a setting only as a value', `${WP}/wp/v2/settings`, 'POST', '{"timezone":"url"}'],
       ['a route below the site settings', `${WP}/wp/v2/settings/x`, 'POST', '{"email":"a@example.test"}'],
-      ['a plugin\'s settings route outside WooCommerce\'s namespace', `${WP}/stripe/v1/account_keys`, 'POST', '{"secret_key":"x"}'],
-      ['a route under WooCommerce whose name only starts like a payment plugin', `${WP}/wc/v3/payments_report`, 'POST', '{}'],
       // Another API whose path holds `wp/v1` keeps its flow where its path is clean.
       ['a path of another API that holds wp/v1', 'https://api.example.com/x/wp/v1/items/5', 'PUT', '{"status":"x"}'],
       ['a path of another API that holds batch/v1', 'https://api.example.com/x/batch/v1/items/5', 'PUT', '{"status":"x"}'],
       // A namespace only starts like WooCommerce's when a hyphen follows `wc`.
-      ['an order status under a namespace that only starts with wc', `${WP}/wcx-push/orders/5`, 'PUT', '{"status":"completed"}'],
-      ['an order status under a namespace with an empty hyphenated part', `${WP}/wc--x/orders/5`, 'PUT', '{"status":"completed"}'],
       ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
-      ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
       // A route whose name only starts like the plugins or themes route keeps its flow.
       ['a route whose name only starts like the plugins route', `${WP}/wp/v2/plugins-report`, 'POST', '{"slug":"x"}'],
       ['a route under the admin whose name only starts like its plugins route', `${WP}/wc-admin/pluginsx/install`, 'POST', '{"plugins":"x"}'],
       ['a route under the admin whose name only starts like its themes route', `${WP}/wc-admin/themes-report`, 'POST', '{}'],
-      ['a plugins route of another plugin\'s namespace', `${WP}/myplugin/v1/plugins/install`, 'POST', '{"plugins":"x"}'],
       // A route whose name only starts like the onboarding profile, and routes whose name only starts like these, keep their flow.
       ['a route under the admin whose name only starts like the onboarding profile', `${WP}/wc-admin/onboarding/profilex`, 'POST', '{"industry":["x"]}'],
-      ['a route under WooCommerce whose name only starts like the marketplace', `${WP}/wc/v3/marketplacex/subscriptions/connect`, 'POST', '{}'],
-      ['a namespace that only starts like WooCommerce.com\'s', `${WP}/wccom-sitex/v3/installer`, 'POST', '{}'],
-      ['a namespace that only starts like the email editor\'s', `${WP}/woocommerce-email-editorx/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
-      ['a namespace that only ends like WooCommerce.com\'s', `${WP}/my-wccom-site/v3/installer`, 'POST', '{}'],
-      ['a namespace that only ends like the email editor\'s', `${WP}/my-woocommerce-email-editor/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
       ['a post type whose name only starts like the shop emails', `${WP}/wp/v2/woo_emails/5`, 'POST', '{"email_data":{"subject":"x"}}'],
       ['a template part', `${WP}/wp/v2/template-parts/twentytwentyfive//header`, 'POST', '{"content":"<p>x</p>"}'],
       ['a route whose name only starts like the templates route', `${WP}/wp/v2/templates-report`, 'POST', '{"content":"<p>x</p>"}'],
@@ -1414,21 +1404,39 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a route under the admin whose name only starts like the launch routes', `${WP}/wc-admin/launch-your-storex/initialize-coming-soon`, 'POST', '{}'],
       ['a file whose name only starts like the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.phpx', 'POST', '{}'],
       ['a file whose name only ends like the XML-RPC endpoint', 'https://shop.example.com/myxmlrpc.php', 'POST', '{}'],
-      ['a namespace whose name only starts like the abilities route', `${WP}/wp-abilitiesx/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{}'],
-      ['a namespace whose name only ends like the abilities route', `${WP}/my-wp-abilities/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{}'],
-      ['an ordinary write to a route under the MCP namespace that is not the adapter\'s', `${WP}/mcp/other-server`, 'POST', '{"name":"x"}'],
-      ['a route whose name only starts like WooCommerce\'s MCP route', `${WP}/woocommerce/mcpx`, 'POST', '{}'],
       ['a route under the admin whose name only starts like the mobile app routes', `${WP}/wc-admin/mobile-appx/qr-login-token`, 'POST', '{}'],
-      ['a namespace whose name only starts like Jetpack\'s', `${WP}/jetpackx/v4/connection/register`, 'POST', '{}'],
       ['an item added to the cart', `${WP}/wc/store/v1/cart/add-item`, 'POST', '{"id":5,"quantity":1}'],
-      ['a route whose name only starts like the store checkout', `${WP}/wc/store/v1/checkoutx`, 'POST', '{}'],
-      ['PayPal\'s shipping callback', `${WP}/wc/v3/paypal-standard/update-shipping`, 'POST', '{}'],
-      ['a payment at PayPal cancelled back to a draft', `${WP}/wc/v3/paypal-buttons/cancel-payment`, 'POST', '{}'],
       ['the onboarding progress', `${WP}/wc-admin/onboarding/profile/progress/core-profiler/complete`, 'POST', '{"step":"x"}'],
       ['an admin note marked as read', `${WP}/wc-analytics/admin/notes/3`, 'PUT', '{"is_read":true}'],
       ['a fulfillment\'s meta', `${WP}/wc/v3/orders/5/fulfillments/2/metadata`, 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
+    });
+    // Routes no entry names, outside what WordPress and WooCommerce serve themselves: a plugin's
+    // own route, held at its door by that reason alone, never by an entry's.
+    it.each([
+      ['an options route under another namespace than WooCommerce', `${WP}/myplugin/v1/options`, 'POST', '{"x":"1"}'],
+      ['a plugin\'s settings route outside WooCommerce\'s namespace', `${WP}/stripe/v1/account_keys`, 'POST', '{"secret_key":"x"}'],
+      ['a route under WooCommerce whose name only starts like a payment plugin', `${WP}/wc/v3/payments_report`, 'POST', '{}'],
+      ['an order status under a namespace that only starts with wc', `${WP}/wcx-push/orders/5`, 'PUT', '{"status":"completed"}'],
+      ['an order status under a namespace with an empty hyphenated part', `${WP}/wc--x/orders/5`, 'PUT', '{"status":"completed"}'],
+      ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
+      ['a plugins route of another plugin\'s namespace', `${WP}/myplugin/v1/plugins/install`, 'POST', '{"plugins":"x"}'],
+      ['a route under WooCommerce whose name only starts like the marketplace', `${WP}/wc/v3/marketplacex/subscriptions/connect`, 'POST', '{}'],
+      ['a namespace that only starts like WooCommerce.com\'s', `${WP}/wccom-sitex/v3/installer`, 'POST', '{}'],
+      ['a namespace that only starts like the email editor\'s', `${WP}/woocommerce-email-editorx/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
+      ['a namespace that only ends like WooCommerce.com\'s', `${WP}/my-wccom-site/v3/installer`, 'POST', '{}'],
+      ['a namespace that only ends like the email editor\'s', `${WP}/my-woocommerce-email-editor/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
+      ['a namespace whose name only starts like the abilities route', `${WP}/wp-abilitiesx/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{}'],
+      ['a namespace whose name only ends like the abilities route', `${WP}/my-wp-abilities/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{}'],
+      ['an ordinary write to a route under the MCP namespace that is not the adapter\'s', `${WP}/mcp/other-server`, 'POST', '{"name":"x"}'],
+      ['a route whose name only starts like WooCommerce\'s MCP route', `${WP}/woocommerce/mcpx`, 'POST', '{}'],
+      ['a namespace whose name only starts like Jetpack\'s', `${WP}/jetpackx/v4/connection/register`, 'POST', '{}'],
+      ['a route whose name only starts like the store checkout', `${WP}/wc/store/v1/checkoutx`, 'POST', '{}'],
+      ['PayPal\'s shipping callback', `${WP}/wc/v3/paypal-standard/update-shipping`, 'POST', '{}'],
+      ['a payment at PayPal cancelled back to a draft', `${WP}/wc/v3/paypal-buttons/cancel-payment`, 'POST', '{}'],
+    ] as const)('holds %s only at a plugin\'s door', (_how, url, method, body) => {
+      expect(outboundEffectReasons(url, method, body, JSON_CT)).toEqual([PLUGIN_DOOR_SAYS.rest]);
     });
     // No read counts, these routes' included: a read of a setting, a payment gateway or the stored
     // options keeps its flow.
@@ -2881,28 +2889,109 @@ describe('the classic checkout', () => {
   });
   it.each([
     ['the checkout form without its field', `${SHOP}/checkout/`, 'payment_method=cod&billing_email=a%40example.test', FORM],
-    ['another wc-ajax request', `${SHOP}/?wc-ajax=update_order_review`, 'payment_method=cod', FORM],
-    ['a wc-ajax request that only starts like the checkout', `${SHOP}/?wc-ajax=checkout_extra`, 'x=1', FORM],
-    ['another admin-ajax action', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce_update_order_review', FORM],
     ['the checkout page\'s shortcode in a page', 'https://api.example.com/pages/5', '{"content":"[woocommerce_checkout]"}', JSON_CT],
     ['a field kept under another field', `${SHOP}/checkout/`, 'x[woocommerce_pay]=1', FORM],
     ['text that only mentions the checkout', 'https://api.example.com/posts/5', '{"content":"Our WooCommerce checkout and WooCommerce.checkout page"}', JSON_CT],
-    ['the checkout\'s admin-ajax action as PHP would rename a name', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce.checkout', FORM],
     ['a name that only starts like the checkout\'s', 'https://api.example.com/options', '{"woocommerce_checkout_page_id":5,"woocommerce_payments_enabled":true}', JSON_CT],
   ] as const)('keeps the flow of %s', (_how, url, body, headers) => {
     expect(outboundEffectOfWrite(url, 'POST', body, headers)).toBeNull();
+  });
+  // Not the checkout, but a plugin's own door all the same: held there, by that reason.
+  it.each([
+    ['another wc-ajax request', `${SHOP}/?wc-ajax=update_order_review`, 'payment_method=cod', FORM, 'wc_ajax'],
+    ['a wc-ajax request that only starts like the checkout', `${SHOP}/?wc-ajax=checkout_extra`, 'x=1', FORM, 'wc_ajax'],
+    ['another admin-ajax action', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce_update_order_review', FORM, 'admin_ajax'],
+    ['the checkout\'s admin-ajax action as PHP would rename a name', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce.checkout', FORM, 'admin_ajax'],
+  ] as const)('holds %s at a plugin\'s door', (_how, url, body, headers, door) => {
+    expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS[door] });
   });
   it('names the checkout as the reason', () => {
     expect(outboundEffectReasons(`${SHOP}/checkout/`, 'POST', 'woocommerce_checkout_place_order=1', FORM)).toEqual([STORE_CHECKOUT_SAYS]);
     // A name that is not plain (`wc-ajax`) leaves what else the request sets unknown: both are named.
     expect(outboundEffectReasons(`${SHOP}/?wc-ajax=checkout`, 'POST', 'payment_method=cod', FORM)).toEqual([STORE_CHECKOUT_SAYS, UNCLEAR_SAYS.part_unread]);
-    // CONTROL: the same request without the checkout gives none.
-    expect(outboundEffectReasons(`${SHOP}/?wc-ajax=update_order_review`, 'POST', 'payment_method=cod', FORM)).toEqual([]);
+    // The same request without the checkout is named by its door.
+    expect(outboundEffectReasons(`${SHOP}/?wc-ajax=update_order_review`, 'POST', 'payment_method=cod', FORM)).toEqual([PLUGIN_DOOR_SAYS.wc_ajax, UNCLEAR_SAYS.part_unread]);
+    // CONTROL: the checkout's page without its field and without a door gives none.
+    expect(outboundEffectReasons(`${SHOP}/checkout/`, 'POST', 'payment_method=cod', FORM)).toEqual([]);
   });
   it('names a URL that is not read by its route, never by the checkout', () => {
     expect(outboundEffectOfWrite('http://[x', 'POST', 'x=1', FORM)).toEqual({ field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS.route });
   });
   it('keeps the flow of a read', () => {
     expect(outboundEffectOfWrite(`${SHOP}/?wc-ajax=checkout`, 'GET', undefined, FORM)).toBeNull();
+  });
+});
+
+describe('a plugin\'s own door', () => {
+  const SHOP = 'https://shop.example.com';
+  const FORM = { 'content-type': 'application/x-www-form-urlencoded' };
+  const JSON_CT = { 'content-type': 'application/json' };
+  const held = (door: 'wc_ajax' | 'admin_ajax' | 'rest') => ({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS[door] });
+  it.each([
+    // A plugin's wc-ajax action that confirms a payment or creates an order, whatever its name.
+    ['a wc-ajax action of a plugin', `${SHOP}/?wc-ajax=acme_pay_confirm_order`, 'order_id=5&nonce=x', FORM, 'wc_ajax'],
+    ['a wc-ajax action with a hyphen', `${SHOP}/?wc-ajax=acme-create-order`, '{"nonce":"x","context":"checkout"}', FORM, 'wc_ajax'],
+    ['a wc-ajax action named in a form body', `${SHOP}/`, 'wc-ajax=acme_pay_confirm_order&order_id=5', FORM, 'wc_ajax'],
+    ['a wc-ajax action with an escaped name', `${SHOP}/?wc%2Dajax=acme_pay_confirm_order`, 'x=1', FORM, 'wc_ajax'],
+    // admin-ajax and admin-post run a plugin's action, for a visitor as well.
+    ['an admin-ajax action of a plugin', `${SHOP}/wp-admin/admin-ajax.php`, 'action=acme_create_order&nonce=x', FORM, 'admin_ajax'],
+    ['an admin-ajax action named in the query', `${SHOP}/wp-admin/admin-ajax.php?action=acme_create_order`, '{}', JSON_CT, 'admin_ajax'],
+    ['an admin-ajax action that sends only the checkout nonce', `${SHOP}/wp-admin/admin-ajax.php`, 'woocommerce-process-checkout-nonce=x&action=acme_wallet_order', FORM, 'admin_ajax'],
+    ['an admin-post action', `${SHOP}/wp-admin/admin-post.php`, 'action=acme_pay', FORM, 'admin_ajax'],
+    ['admin-ajax under a subfolder in capitals', `${SHOP}/blog/WP-Admin/Admin-Ajax.php`, 'action=acme_pay', FORM, 'admin_ajax'],
+    // A REST route of a plugin's own namespace, or of its own resource below WooCommerce's.
+    ['a plugin\'s REST route that places an order', `${SHOP}/wp-json/acme-pay/v1/express/order`, '{"cart":"x"}', JSON_CT, 'rest'],
+    ['a plugin\'s REST route that takes a payment', `${SHOP}/wp-json/acme/v1/payment/status`, '{"order":5}', JSON_CT, 'rest'],
+    ['a plugin\'s webhook', `${SHOP}/wp-json/acme-pay/v1/webhook`, '{"id":"evt_1"}', JSON_CT, 'rest'],
+    ['a plugin\'s route below WooCommerce\'s namespace', `${SHOP}/wp-json/wc/v3/acme/merchant-cart/5/checkout`, '{}', JSON_CT, 'rest'],
+    ['a plugin\'s route as a rest_route', `${SHOP}/?rest_route=/acme-pay/v1/express/order`, '{"cart":"x"}', JSON_CT, 'rest'],
+    ['a plugin\'s route as a rest_route in a JSON body', `${SHOP}/`, '{"rest_route":"/acme-pay/v1/express/order"}', JSON_CT, 'rest'],
+    ['a plugin\'s route under a subfolder and index.php', `${SHOP}/shop/index.php/wp-json/acme-pay/v1/express/order`, '{}', JSON_CT, 'rest'],
+    ['a plugin\'s route in capitals', `${SHOP}/WP-JSON/Acme-Pay/V1/Express/Order`, '{}', JSON_CT, 'rest'],
+    // WooCommerce's own routes for a payment provider's buttons are not its own resources: a
+    // route of theirs the table does not name counts as a plugin's does.
+    ['a route of WooCommerce\'s payment buttons the table does not name', `${SHOP}/wp-json/wc/v3/paypal-buttons/cancel-payment`, '{}', JSON_CT, 'rest'],
+    ['WooCommerce\'s point-of-sale namespace', `${SHOP}/wp-json/wc/pos/v1/orders`, '{}', JSON_CT, 'rest'],
+  ] as const)('holds %s', (_how, url, body, headers, door) => {
+    expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual(held(door));
+    // The same request read only: no door holds a read.
+    expect(outboundEffectOfWrite(url, 'GET', undefined, headers)).toBeNull();
+  });
+  it('holds a plugin\'s callback under WooCommerce\'s legacy API as that API, as before', () => {
+    expect(outboundEffectOfWrite(`${SHOP}/?wc-api=acme_gateway`, 'POST', '{"id":"evt_1"}', JSON_CT)).toEqual({ field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS.legacy_api });
+  });
+  it.each([
+    ['a post', `${SHOP}/wp-json/wp/v2/posts/5`, '{"title":"x"}', JSON_CT],
+    ['a custom post type of a plugin', `${SHOP}/wp-json/wp/v2/acme_event/5`, '{"title":"x"}', JSON_CT],
+    ['a product, as a bulk run writes it', `${SHOP}/wp-json/wc/v3/products/5`, '{"name":"Mug"}', JSON_CT],
+    ['a product variation, as a bulk run writes it', `${SHOP}/wp-json/wc/v3/products/5/variations/7`, '{"description":"x"}', JSON_CT],
+    ['a product on the oldest route', `${SHOP}/wp-json/wc/v1/products/5`, '{"name":"Mug"}', JSON_CT],
+    ['an item added to the cart', `${SHOP}/wp-json/wc/store/v1/cart/add-item`, '{"id":5,"quantity":1}', JSON_CT],
+    ['an admin note marked as read', `${SHOP}/wp-json/wc-analytics/admin/notes/3`, '{"is_read":true}', JSON_CT],
+    ['the index of WooCommerce\'s namespace', `${SHOP}/wp-json/wc/v3`, '{}', JSON_CT],
+    ['the REST prefix alone', `${SHOP}/wp-json/`, '{}', JSON_CT],
+    ['a versioned route of another API', 'https://api.example.com/acme-pay/v1/express/order', '{"cart":"x"}', JSON_CT],
+    ['a JSON body that only mentions wc-ajax', 'https://api.example.com/posts/5', '{"content":"see ?wc-ajax=x and admin-ajax.php"}', JSON_CT],
+    ['a page whose path only mentions ajax', `${SHOP}/wp-json/wp/v2/pages/5`, '{"slug":"ajax-admin"}', JSON_CT],
+  ] as const)('keeps the flow of %s', (_how, url, body, headers) => {
+    expect(outboundEffectOfWrite(url, 'POST', body, headers)).toBeNull();
+  });
+  // A return to the shop after a payment is a read: it needs the buyer's own secret or nonce, and
+  // every read keeps its flow.
+  it('keeps the flow of a return to the shop after a payment', () => {
+    expect(outboundEffectOfWrite(`${SHOP}/?wc-ajax=acme_verify_intent&order=5&nonce=x`, 'GET', undefined, FORM)).toBeNull();
+    expect(outboundEffectOfWrite(`${SHOP}/checkout/order-received/5/?key=wc_order_x&payment_intent=pi_1`, 'GET', undefined, FORM)).toBeNull();
+  });
+  it('names the door as the reason, and the checkout instead where it is the checkout', () => {
+    expect(outboundEffectReasons(`${SHOP}/wp-json/acme-pay/v1/express/order`, 'POST', '{}', JSON_CT)).toEqual([PLUGIN_DOOR_SAYS.rest]);
+    expect(outboundEffectReasons(`${SHOP}/wp-admin/admin-ajax.php`, 'POST', 'action=acme_pay', FORM)).toEqual([PLUGIN_DOOR_SAYS.admin_ajax]);
+    // wc-ajax is no plain name: what else the request sets is not known, and both are named.
+    expect(outboundEffectReasons(`${SHOP}/?wc-ajax=acme_pay`, 'POST', 'x=1', FORM)).toEqual([PLUGIN_DOOR_SAYS.wc_ajax, UNCLEAR_SAYS.part_unread]);
+    expect(outboundEffectReasons(`${SHOP}/?wc-ajax=checkout`, 'POST', 'x=1', FORM)).toEqual([STORE_CHECKOUT_SAYS, UNCLEAR_SAYS.part_unread]);
+    // An entry of the table names its route: the door is not named beside it.
+    expect(outboundEffectReasons(`${SHOP}/wp-json/wc/v3/payment_gateways/acme`, 'POST', '{"enabled":true}', JSON_CT)).not.toContain(PLUGIN_DOOR_SAYS.rest);
+  });
+  it('says each door\'s reason without a semicolon, as the owner and the model read it', () => {
+    for (const says of Object.values(PLUGIN_DOOR_SAYS)) expect(says).not.toContain(';');
   });
 });

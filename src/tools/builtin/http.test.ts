@@ -49,7 +49,7 @@ function writeKeyOf(method: string, url: string, body = '{}', headers: Array<[st
   const u = new URL(url);
   return writeApprovalKey(method, approvalOrigin(u), u, body, headers);
 }
-import { OUTBOUND_EFFECT_PATHS, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, sentBytes } from '../../core/outbound-write.js';
+import { OUTBOUND_EFFECT_PATHS, PLUGIN_DOOR_SAYS, PLUGIN_DOOR_WAY, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, sentBytes } from '../../core/outbound-write.js';
 import { UNREAD_OVERRIDE_NOTE, UNRECORDED_ORIGIN_WITHHELD, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 /** What the question says when the body may name a method that cannot be read. */
 const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so the request counts as the strongest write.';
@@ -10920,6 +10920,30 @@ describe('write approvals for the write the question showed (270)', () => {
       await visible(status, german(de));
       expect(question(gefragt, 0)).toContain(' Grund: WooCommerce schickt dem Kunden und dem Shop eine E-Mail, wenn sich der Status einer Bestellung ändert. Darum fragt lynox jedes Mal.');
       expect(question(gefragt, 0)).not.toContain(STATUS_SAYS);
+    });
+
+    // A plugin's own route on the shop is held at its door, under a grant for it as well: unattended
+    // the model is told why and the way out, and in the chat the owner is asked, every time.
+    it('holds a write through a plugin\'s door: unattended with its reason and the way out, in the chat by asking', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const door = { url: 'https://shop.example/wp-json/acme-pay/v1/express/order', method: 'POST', headers: JSON_CT, body: '{"cart":"x"}' };
+      const refused = await visible(door, unattended(grantFor('POST', '/wp-json/acme-pay/v1/*')));
+      expect(refused).toContain(REFUSED);
+      expect(refused).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}. ${PLUGIN_DOOR_WAY}`);
+      expect(fetchMock).not.toHaveBeenCalled();
+      const { agent, prompt } = agent270();
+      await visible(door, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${PLUGIN_DOOR_SAYS.rest}. It is asked every time.`);
+      // The owner's Allow sends it.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      // CONTROL: a write the table holds for another reason gets no plugin way out.
+      const status = await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' }, unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*')));
+      expect(status).toContain(REFUSED);
+      expect(status).not.toContain(PLUGIN_DOOR_WAY);
+      // CONTROL: a granted write outside any door is sent.
+      await visible({ url: 'https://shop.example/wp-json/wp/v2/posts/5', method: 'POST', headers: JSON_CT, body: '{"title":"x"}' }, unattended(grantFor('POST', '/wp-json/wp/v2/posts/*')));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
     it('tells the model why a held write was refused, unattended and when the owner declines', async () => {

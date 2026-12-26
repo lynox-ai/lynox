@@ -1125,6 +1125,16 @@ const WP_ABILITIES = /\/wp-abilities\/v\d+(?:\/.*)?$/;
 const WP_MCP = /\/(?:mcp\/mcp-adapter-[a-z0-9-]+|mcp-adapter\/v\d+\/[^/]+|woocommerce\/mcp)(?:\/.*)?$/;
 /** What WooCommerce's checkout sets off, by its store route or by the classic checkout ({@link WriteRequestReading.classicCheckout}). */
 export const STORE_CHECKOUT_SAYS = 'WooCommerce\'s store checkout can place an order and take its payment with the payment method the request names, and the customer and the shop then get the order by email';
+/** A door through which a plugin of its own may place an order or take a payment ({@link WriteRequestReading.pluginDoors}). */
+export type PluginDoor = 'wc_ajax' | 'admin_ajax' | 'rest';
+/** Why a write through a plugin's own door ({@link PluginDoor}) is held, by the door. */
+export const PLUGIN_DOOR_SAYS: Readonly<Record<PluginDoor, string>> = {
+  wc_ajax: 'WooCommerce plugins can place orders and take payments through their own wc-ajax actions, and lynox does not tell which ones do',
+  admin_ajax: 'Plugins on a WooCommerce shop can place orders and take payments through their own admin-ajax actions, and lynox does not tell which ones do',
+  rest: 'Plugins on a WooCommerce shop can place orders and take payments through REST routes of their own, and lynox does not tell which ones do',
+};
+/** The way out of a write held at a plugin's door, for a run that cannot ask. */
+export const PLUGIN_DOOR_WAY = 'To make this write, ask lynox in the chat, and lynox will ask you first.';
 /** Jetpack's connection of the site to WordPress.com, every route under it. */
 const WP_JETPACK = /\/jetpack\/v\d+(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
@@ -1410,8 +1420,12 @@ export function outboundEffectReasons(
   if (effectOfReading(reading, deleting) === null) return [];
   if (mayReachTwoRoutes(reading) || reading.unclearWhy === 'route') return [UNCLEAR_SAYS.route];
   if (reading.unclearWhy === 'legacy_api') return [UNCLEAR_SAYS.legacy_api];
-  // What a part not read sets is not known; the classic checkout, read by name, still is.
-  if (reading.everyField) return reading.classicCheckout ? [STORE_CHECKOUT_SAYS, UNCLEAR_SAYS.part_unread] : [UNCLEAR_SAYS.part_unread];
+  // What a part not read sets is not known; the classic checkout and a plugin's door, read by
+  // name, still are.
+  if (reading.everyField) {
+    const named = [...(reading.classicCheckout ? [STORE_CHECKOUT_SAYS] : reading.pluginDoors.map((d) => PLUGIN_DOOR_SAYS[d])), UNCLEAR_SAYS.part_unread];
+    return named.length > EFFECT_REASONS_MAX ? [] : named;
+  }
   const reasons: string[] = [];
   for (const entry of entriesOnPath(reading, deleting)) {
     const { fields, meta } = entry;
@@ -1426,6 +1440,9 @@ export function outboundEffectReasons(
     const unclear = UNCLEAR_SAYS[reading.unclearWhy ?? 'route'];
     if (!reasons.includes(unclear)) reasons.push(unclear);
   }
+  // A plugin's door is named only where nothing more precise is: an entry, the checkout, a tool
+  // call or what is not read says more.
+  if (reasons.length === 0) for (const door of reading.pluginDoors) reasons.push(PLUGIN_DOOR_SAYS[door]);
   return reasons.length > EFFECT_REASONS_MAX ? [] : reasons;
 }
 
@@ -1485,6 +1502,13 @@ interface WriteRequestReading {
    * count wherever they are sent.
    */
   readonly classicCheckout: boolean;
+  /**
+   * The doors of a plugin of its own it goes through, on any host ({@link pluginDoorsOf}): a
+   * `wc-ajax` action, an admin-ajax or admin-post action, or a REST route outside the namespaces
+   * WordPress and WooCommerce serve themselves. A payment plugin places an order or takes a payment
+   * through any of them, and which action or route does is not read, so every one counts.
+   */
+  readonly pluginDoors: readonly PluginDoor[];
 }
 
 /**
@@ -1643,7 +1667,7 @@ export function isWordPressShapedKey(key: string): boolean {
  */
 export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false, classicCheckout: false }; }
+  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false, classicCheckout: false, pluginDoors: [] }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   let decoded: string;
   try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
@@ -1662,6 +1686,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const jsonBodies: unknown[] = [];
   const metaValues: unknown[] = [];
   let toolCall = false;
+  let wcAjaxInBody = false;
   const addRoute = (value: string): void => {
     const route = normalizeWritePath(value.startsWith('/') ? value : `/${value}`);
     routes.push(route.path);
@@ -1728,6 +1753,8 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     }
     // Declared as JSON alone and parsing as JSON: no server here reads it as a form.
     if (jsonAlone && parses) continue;
+    // WordPress reads its query variables from a form body too, `wc-ajax` among them.
+    wcAjaxInBody ||= WC_AJAX_WORD.test(text);
     if (large) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; continue; }
     for (const params of queryReadings(text)) readNamed(params, phpReadsForm);
     const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
@@ -1754,7 +1781,8 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const routeUnclear = (unclear || routeUnread) && wordpress;
   const unclearWhy: UnclearWhy | null = legacyApi ? 'legacy_api' : partUnread ? 'part_unread' : routeUnclear ? 'route' : null;
   const classicCheckout = namesClassicCheckout(url, parsed, body);
-  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues, toolCall, classicCheckout };
+  const pluginDoors = pluginDoorsOf(url, parsed, routes, wcAjaxInBody);
+  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues, toolCall, classicCheckout, pluginDoors };
 }
 
 /**
@@ -1826,6 +1854,53 @@ function namesClassicCheckout(url: string, parsed: URL, body: BodyReadings | und
   }
   return false;
 }
+/** admin-ajax's and admin-post's endpoints, named anywhere in a URL, each character as written or escaped. */
+const ADMIN_AJAX_WORD = new RegExp(`${escapedWord('admin-ajax')}|${escapedWord('admin-post')}`, 'i');
+/**
+ * WooCommerce's own resources under its versioned REST namespaces (`wc/v1` to `wc/v4`), as
+ * WooCommerce 11.3 serves them. Its routes for a payment provider's buttons and standard checkout
+ * are left out: they take a payment.
+ */
+const WC_CORE_RESOURCES = [
+  'coupons', 'customers', 'data', 'marketplace', 'orders', 'payment_gateways', 'pickup-locations', 'products',
+  'refunds', 'reports', 'settings', 'shipping', 'shipping_methods', 'system_status', 'taxes', 'variations',
+  'webhooks', 'fulfillments', 'order-notes', 'shipping-zone-method', 'shipping-zones',
+].join('|');
+/**
+ * A REST route WordPress or WooCommerce serves itself, in lower case and without its prefix: the
+ * namespaces of WordPress 7.2 and WooCommerce 11.3, Jetpack's connection, and below WooCommerce's
+ * versioned namespaces only its own resources ({@link WC_CORE_RESOURCES}): a plugin registers
+ * routes of its own under those too. A plugin's custom content under `wp/v2` is content and
+ * counts as WordPress's. WooCommerce's point-of-sale and commerce-protocol namespaces are left
+ * out: they place orders. What the routes here set off is the field table's.
+ */
+const CORE_REST_ROUTE = new RegExp(`^/(?:${[
+  'wp/v2(?:/.*)?', 'batch/v1', 'oembed/1\\.0(?:/.*)?', 'wp-abilities/v1(?:/.*)?', 'wp-block-editor/v1(?:/.*)?', 'wp-site-health/v1(?:/.*)?',
+  'wc/v[1-4]', `wc/v[1-4]/(?:${WC_CORE_RESOURCES})(?:/.*)?`, 'wc/store(?:/v1)?(?:/(?:batch|cart|checkout|order|products|shopper-lists)(?:/.*)?)?',
+  'wc/private(?:/.*)?', 'wc-admin(?:-email)?(?:/.*)?', 'wc-analytics(?:/.*)?', 'wc-push-notifications(?:/.*)?', 'wc-site-health/v1(?:/.*)?',
+  'wc-telemetry(?:/.*)?', 'wccom-site/v3(?:/.*)?', 'woocommerce-email-editor/v1(?:/.*)?', 'woocommerce(?:/mcp(?:/.*)?)?', 'jetpack/v4(?:/.*)?',
+].join('|')})?$`);
+/** A path under WordPress's REST prefix: the route after it, or `/` for the prefix alone. */
+const REST_PREFIXED = /(?:^|\/)wp-json(\/.*)?$/;
+
+/**
+ * The plugin doors a write goes through ({@link WriteRequestReading.pluginDoors}), on any host:
+ * - `wc-ajax` named anywhere in its URL or in a body a server may read as a form, whatever the
+ *   action: WooCommerce runs a plugin's own action under that name as its own;
+ * - admin-ajax's or admin-post's endpoint named in its URL, whatever the action;
+ * - a REST route, under WordPress's prefix or as a `rest_route`, outside {@link CORE_REST_ROUTE}.
+ * A route under a renamed prefix is read only where its namespace is WordPress's or WooCommerce's.
+ */
+function pluginDoorsOf(url: string, parsed: URL, routes: readonly string[], wcAjaxInBody: boolean): PluginDoor[] {
+  const doors: PluginDoor[] = [];
+  const urlTexts = [url, parsed.href, ...urlQueryStrings(url)];
+  if (wcAjaxInBody || urlTexts.some((text) => WC_AJAX_WORD.test(text))) doors.push('wc_ajax');
+  if (urlTexts.some((text) => ADMIN_AJAX_WORD.test(text))) doors.push('admin_ajax');
+  const restRoutes = routes.map((route, i) => (i === 0 ? REST_PREFIXED.exec(route)?.[1] ?? (REST_PREFIXED.test(route) ? '/' : undefined) : route));
+  if (restRoutes.some((route) => route !== undefined && !CORE_REST_ROUTE.test(route))) doors.push('rest');
+  return doors;
+}
+
 function namesLegacyApi(url: string, parsed: URL, body: BodyReadings | undefined): boolean {
   if (LEGACY_API_WORD.test(url) || LEGACY_API_WORD.test(parsed.href)) return true;
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) if (LEGACY_API_WORD.test(text)) return true;
@@ -1916,6 +1991,9 @@ function effectOfReading(reading: WriteRequestReading, deleting: boolean): Outbo
   if (reading.classicCheckout) return { field: null, effect: 'money', says: STORE_CHECKOUT_SAYS };
   if (reading.toolCall) return { field: 'method', effect: 'third_party_mail', says: TOOL_CALL_SAYS };
   if (reading.unclear) return { field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS[reading.unclearWhy ?? 'route'] };
+  // A plugin's door last: what is more precise about the request says it first.
+  const door = reading.pluginDoors[0];
+  if (door !== undefined) return { field: null, effect: 'money', says: PLUGIN_DOOR_SAYS[door] };
   return null;
 }
 
