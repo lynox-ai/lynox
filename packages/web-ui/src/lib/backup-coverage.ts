@@ -40,14 +40,15 @@ export function stampedLeftOutOf(value: unknown): StampedLeftOut | null {
 }
 
 /**
- * The line about stamped data left out, for a backup (its list entry and its restore)
- * or a migration's done step. A count of 0 is not named, nor the "and" before it.
+ * The line about stamped data left out, for a backup (its list entry and its restore),
+ * a migration's done step, or the restore's confirmation, which names the live stamped data the
+ * restore and its safety backup do not keep. A count of 0 is not named, nor the "and" before it.
  */
-export function stampedLeftOutLine(counts: StampedLeftOut, where: 'backup' | 'migration', tf: (key: string, vars: Record<string, string>) => string): string {
+export function stampedLeftOutLine(counts: StampedLeftOut, where: 'backup' | 'migration' | 'restore', tf: (key: string, vars: Record<string, string>) => string): string {
 	const tables = counts.tables === 0 ? null : tf(counts.tables === 1 ? 'backups.stamped_tables_one' : 'backups.stamped_tables_many', { n: String(counts.tables) });
 	const cards = counts.cards === 0 ? null : tf(counts.cards === 1 ? 'backups.stamped_cards_one' : 'backups.stamped_cards_many', { n: String(counts.cards) });
 	const what = tables !== null && cards !== null ? tf('backups.stamped_both', { tables, cards }) : (tables ?? cards ?? '');
-	return tf(where === 'backup' ? 'backups.stamped_left_out' : 'migration.stamped_left_out', { what });
+	return tf(where === 'backup' ? 'backups.stamped_left_out' : where === 'migration' ? 'migration.stamped_left_out' : 'backups.restore_stamped_lost', { what });
 }
 
 export interface CoverageNotice {

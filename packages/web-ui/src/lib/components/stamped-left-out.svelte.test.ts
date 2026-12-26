@@ -6,6 +6,8 @@ import { backupCoverageNotice, stampedLeftOutLine, stampedLeftOutOf } from '../b
 import { restoreSkippedLines } from '../backup-config.js';
 import { reset, setTarget, startMigration, getStep } from '../stores/migration.svelte.js';
 import { _resetManagedStatus } from '../stores/integrations/managed.svelte.js';
+import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
+import { getToasts, dismissToast } from '../stores/toast.svelte.js';
 
 // Stamped data, what a chat wrote after reading through a store connection, is left out of new
 // backups and migrations; the backup list, the restore result and the migration's done step say
@@ -83,14 +85,19 @@ describe('backupCoverageNotice and the restore result with stamped counts', () =
 		expect(backupCoverageNotice({ provenance: 'none', coverage: STAMPED }, 'self')?.stamped).toBeUndefined();
 	});
 
-	it('the restore lines end with the stamped line, also when nothing was skipped', () => {
+	it('the warning about skipped entries does not carry the stamped line', () => {
 		setLocale('en');
-		const line = 'Not in this backup: 2 tables and 1 search term list ' + EN_TAIL;
-		expect(restoreSkippedLines([], null, false, t, tf, { tables: 2, cards: 1 })).toEqual([line]);
-		const withSkipped = restoreSkippedLines(['x/y'], '/b', false, t, tf, { tables: 2, cards: 1 });
-		expect(withSkipped.at(-1)).toBe(line);
-		expect(withSkipped.length).toBe(3);
 		expect(restoreSkippedLines([], null, false, t, tf)).toEqual([]);
+		expect(restoreSkippedLines(['x/y'], '/b', false, t, tf).some((l) => l.includes('store data'))).toBe(false);
+	});
+
+	it('the restore confirmation names what the restore takes away, with the same count forms', () => {
+		setLocale('de');
+		expect(stampedLeftOutLine({ tables: 2, cards: 1 }, 'restore', tf)).toBe('Nach dem Wiederherstellen sind 2 Tabellen und 1 Suchbegriff-Liste weg, die ein Chat aus Shop-Daten angelegt hat. Auch das Sicherheits-Backup vor dem Wiederherstellen nimmt sie nicht mit. Brauchst du sie danach, bitte lynox im Chat, sie über die Shop-Verbindung neu anzulegen.');
+		expect(stampedLeftOutLine({ tables: 0, cards: 3 }, 'restore', tf)).toBe('Nach dem Wiederherstellen sind 3 Suchbegriff-Listen weg, die ein Chat aus Shop-Daten angelegt hat. Auch das Sicherheits-Backup vor dem Wiederherstellen nimmt sie nicht mit. Brauchst du sie danach, bitte lynox im Chat, sie über die Shop-Verbindung neu anzulegen.');
+		setLocale('en');
+		expect(stampedLeftOutLine({ tables: 1, cards: 0 }, 'restore', tf)).toBe('After the restore, 1 table that a chat created from store data are gone. The safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.');
+		expect(stampedLeftOutLine({ tables: 2, cards: 2 }, 'restore', tf)).toBe('After the restore, 2 tables and 2 search term lists that a chat created from store data are gone. The safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.');
 	});
 });
 
@@ -144,6 +151,69 @@ describe('the views', () => {
 		expect(stampedLines()).toEqual(['Not in this backup: 2 search term lists ' + EN_TAIL]);
 		expect(target.querySelectorAll('[data-testid="backup-coverage-badge"]').length).toBe(0);
 		expect(target.querySelectorAll('[data-testid="backup-coverage-line"]').length).toBe(0);
+	});
+
+	/** The backup view with one backup of an owner's session; `restore` and `preview` answer those requests. */
+	async function backupsView(restore: Record<string, unknown>, preview: unknown): Promise<void> {
+		resetSettingsViewer();
+		for (const toast of getToasts()) dismissToast(toast.id);
+		answer = (u) => {
+			const path = u.split('?')[0]!;
+			if (path.endsWith('/restore-preview')) return preview;
+			if (path.endsWith('/restore')) return restore;
+			if (path.endsWith('/config')) return { backup_retention_days: 14, backup_encrypt: false, managed: 'self-host', viewer: 'owner' };
+			return { backups: [backup('b-1', {})] };
+		};
+		const { default: BackupsView } = await import('./BackupsView.svelte');
+		component = mount(BackupsView, { target });
+		await settle();
+	}
+	const button = (text: string): HTMLButtonElement => {
+		const found = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
+		if (found === undefined) throw new Error(`no button "${text}"`);
+		return found;
+	};
+	const text = (id: string): string | undefined => target.querySelector(`[data-testid="${id}"]`)?.textContent?.trim();
+
+	it('the confirmation names the live stamped data a restore takes away, before its button, and nothing at 0', async () => {
+		await backupsView({ success: true, skipped: [] }, { live_stamped: { tables: 1, cards: 2 } });
+		button(t('backups.restore')).click();
+		await settle();
+		const line = target.querySelector('[data-testid="restore-stamped-lost"]');
+		expect(line?.textContent?.trim()).toBe('After the restore, 1 table and 2 search term lists that a chat created from store data are gone. The safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.');
+		// Seen, not hidden: a paragraph before the confirming button, not a title.
+		const confirm = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('backups.restore'))!;
+		expect(line!.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		unmount(component!);
+		component = undefined;
+		target.replaceChildren();
+
+		await backupsView({ success: true, skipped: [] }, { live_stamped: { tables: 0, cards: 0 } });
+		button(t('backups.restore')).click();
+		await settle();
+		expect(target.querySelector('[data-testid="restore-stamped-lost"]')).toBeNull();
+		expect(target.textContent).toContain(t('backups.restore_confirm'));
+	});
+
+	it('after a restore that skipped nothing, the stamped line stands muted apart from any warning', async () => {
+		await backupsView({ success: true, skipped: [], stamped_left_out: { tables: 2, cards: 0 } }, { live_stamped: { tables: 0, cards: 0 } });
+		button(t('backups.restore')).click();
+		await settle();
+		button(t('backups.restore')).click();
+		await settle();
+		expect(text('restore-stamped-left-out')).toContain('Not in this backup: 2 tables ' + EN_TAIL);
+		expect(target.querySelector('[data-testid="restore-stamped-left-out"]')?.className).toContain('text-text-muted');
+		expect(target.querySelector('[data-testid="restore-skipped"]')).toBeNull();
+	});
+
+	it('after a restore that skipped entries, the warning stays as it was and the stamped line stands beside it', async () => {
+		await backupsView({ success: true, skipped: ['memory/old.md'], backup_path: '/b', stamped_left_out: { tables: 0, cards: 1 } }, { live_stamped: null });
+		button(t('backups.restore')).click();
+		await settle();
+		button(t('backups.restore')).click();
+		await settle();
+		expect(text('restore-skipped')).not.toContain('store data');
+		expect(text('restore-stamped-left-out')).toContain('Not in this backup: 1 search term list ' + EN_TAIL);
 	});
 
 	const VERIFICATION = { secretsImported: 1, databasesRestored: ['engine.db'], artifactsImported: 0, memoryFilesImported: 0, configApplied: true };

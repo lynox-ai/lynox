@@ -11,7 +11,7 @@
  */
 import { closeSync, openSync, readSync, writeSync } from 'node:fs';
 import Database from 'better-sqlite3';
-import { COLLECTION_NAME_RE } from './data-store.js';
+import { COLLECTION_NAME_RE, RESERVED_NAMES } from './data-store.js';
 import { presentAt } from './stamped-presence.js';
 
 /** What was left out of one copy: stamped collections (tables) and keyword cards (cards). */
@@ -72,7 +72,8 @@ function plainTable(db: Database.Database, table: string): boolean {
   if (rows.length === 0) return false;
   for (const row of rows) {
     if (row.type !== 'table' || typeof row.sql !== 'string' || !/^\s*CREATE\s+TABLE\b/i.test(row.sql)) {
-      throw new Error(`${table} in the copy is not a plain table.`);
+      // A fixed text: a collection's table name was chosen in a chat.
+      throw new Error('A table the strip reads in the copy is not a plain table.');
     }
   }
   return true;
@@ -80,7 +81,7 @@ function plainTable(db: Database.Database, table: string): boolean {
 
 function rowCount(db: Database.Database, table: string): number {
   const row = db.prepare(`SELECT COUNT(*) AS n FROM "${table}"`).get() as { n: unknown } | undefined;
-  if (typeof row?.n !== 'number') throw new Error(`${table} in the copy could not be counted.`);
+  if (typeof row?.n !== 'number') throw new Error('A table the strip reads in the copy could not be counted.');
   return row.n;
 }
 
@@ -98,12 +99,19 @@ function stripDatastore(db: Database.Database): { tables: number; removed: boole
   const debtRows = hasDebt ? rowCount(db, 'stamp_scrub_owed') : 0;
   if (stampRows === 0 && debtRows === 0) return { tables: 0, removed: false };
 
-  const names = stampRows === 0 ? [] : (db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: unknown }>).map((r) => r.collection);
+  const raw = stampRows === 0 ? [] : (db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: unknown }>).map((r) => r.collection);
+  // Every name is checked before the first drop. It is interpolated below: only a name the data
+  // store could have created passes, as `createCollection` checks it.
+  const names = new Set<string>();
+  for (const name of raw) {
+    if (typeof name !== 'string' || !COLLECTION_NAME_RE.test(name) || RESERVED_NAMES.has(name)) {
+      throw new Error('collection_stamps in the copy names a collection that is not valid.');
+    }
+    names.add(name);
+  }
   let tables = 0;
   db.transaction(() => {
-    for (const name of new Set(names)) {
-      // The name is interpolated below: only a name the data store could have created passes.
-      if (typeof name !== 'string' || !COLLECTION_NAME_RE.test(name)) throw new Error('collection_stamps in the copy names a collection that is not valid.');
+    for (const name of names) {
       const table = `ds_${name}`;
       const hadTable = plainTable(db, table);
       if (hadTable) db.exec(`DROP TABLE "${table}"`);

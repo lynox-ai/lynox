@@ -1,6 +1,6 @@
 import type { LoadFailureSink } from './load-failed.js';
 import type { WayOut } from './stores/integrations/managed.svelte.js';
-import { stampedLeftOutLine, stampedLeftOutOf, type StampedLeftOut } from './backup-coverage.js';
+import { stampedLeftOutOf, type StampedLeftOut } from './backup-coverage.js';
 
 /**
  * The two backup keys this view actually controls, and the projection that
@@ -128,6 +128,22 @@ export async function requestRestore(apiBase: string, backupId: string, allowUnv
 	return { kind: 'failed', error: data.error };
 }
 
+/**
+ * The stamped data the live data dir holds, which a restore takes away for good (its safety backup
+ * leaves it out): asked when the owner opens the restore's confirmation. `null` when there is none,
+ * or when the engine could not tell or the request failed: the confirmation then says nothing about it.
+ */
+export async function fetchRestorePreview(apiBase: string): Promise<StampedLeftOut | null> {
+	try {
+		const res = await fetch(`${apiBase}/backups/restore-preview`);
+		if (!res.ok) return null;
+		const data = (await res.json()) as { live_stamped?: unknown } | null;
+		return stampedLeftOutOf(data?.live_stamped);
+	} catch {
+		return null;
+	}
+}
+
 /** How many skipped paths the notice names before it says how many more there are. */
 export const SKIPPED_SHOWN = 5;
 
@@ -135,8 +151,7 @@ export const SKIPPED_SHOWN = 5;
  * The lines of the notice after a restore that left entries out (U-132): what was not written and
  * why, then where the owner can still get one. Only a self-hosted engine restores (the route refuses
  * on a managed instance), so the way out is the backup folder, or, for an encrypted backup, the
- * honest "not one by one today". `tf`/`t` are passed in so the function stays pure. With `stamped`,
- * the line about the stamped data the backup left out comes last, also when nothing was skipped.
+ * honest "not one by one today". `tf`/`t` are passed in so the function stays pure.
  */
 export function restoreSkippedLines(
 	skipped: readonly string[],
@@ -144,18 +159,16 @@ export function restoreSkippedLines(
 	encrypted: boolean,
 	t: (key: string) => string,
 	tf: (key: string, vars: Record<string, string>) => string,
-	stamped: StampedLeftOut | null = null,
 ): string[] {
-	const stampedLines = stamped !== null ? [stampedLeftOutLine(stamped, 'backup', tf)] : [];
 	const n = skipped.length;
-	if (n === 0) return stampedLines;
+	if (n === 0) return [];
 	const one = n === 1;
 	const more = n - SKIPPED_SHOWN;
 	const list = skipped.slice(0, SKIPPED_SHOWN).join(', ') + (more > 0 ? ` ${tf('backups.restore_skipped_more', { more: String(more) })}` : '');
 	const lines = [tf(one ? 'backups.restore_skipped_one' : 'backups.restore_skipped', { n: String(n), list })];
 	if (encrypted) lines.push(t(one ? 'backups.restore_skipped_self_encrypted_one' : 'backups.restore_skipped_self_encrypted'));
 	else if (backupPath !== null) lines.push(tf(one ? 'backups.restore_skipped_self_one' : 'backups.restore_skipped_self', { path: backupPath }));
-	return [...lines, ...stampedLines];
+	return lines;
 }
 
 /** What the page says to a failed backup. Until the engine has said whether it is hosted, no way out is named. */

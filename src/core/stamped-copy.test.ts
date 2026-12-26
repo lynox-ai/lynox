@@ -13,9 +13,9 @@ import Database from 'better-sqlite3';
 import { DataStore, type RowStamp } from './data-store.js';
 import { EngineDb } from './engine-db.js';
 import { snapshotSqlite } from './sqlite-snapshot.js';
-import { stampedCardsInDb, stampedDataInDb } from './stamped-presence.js';
+import { liveStampedCounts, stampedCardsInDb, stampedDataInDb } from './stamped-presence.js';
 import { stampedLeftOutOf, stripStampedFromCopy } from './stamped-copy.js';
-import { BackupManager } from './backup.js';
+import { BackupManager, backupOnVersionChange } from './backup.js';
 import { decryptBuffer, deriveBackupKey } from './backup-crypto.js';
 import { MigrationExporter } from './migration-export.js';
 import { decryptChunk } from './migration-crypto.js';
@@ -155,6 +155,39 @@ describe('stripStampedFromCopy on a copy of datastore.db', () => {
     expect(() => stripStampedFromCopy(copy, 'datastore.db')).toThrow();
   });
 
+  it('names no table in its error: a collection table that is not a plain table', () => {
+    const copy = join(dir, 'crafted-view.db');
+    const db = new Database(copy);
+    db.exec("CREATE TABLE ds_collections (name TEXT); CREATE TABLE collection_stamps (collection TEXT, stamp_json TEXT); INSERT INTO collection_stamps VALUES ('chat_chosen_name', '[]'); CREATE VIEW ds_chat_chosen_name AS SELECT 1 AS x;");
+    db.close();
+    let message = '';
+    try { stripStampedFromCopy(copy, 'datastore.db'); } catch (err: unknown) { message = (err as Error).message; }
+    expect(message).toBe('A table the strip reads in the copy is not a plain table.');
+    expect(message).not.toContain('chat_chosen_name');
+  });
+
+  it('fails before any drop when a stamp record names a reserved collection name', () => {
+    const live = join(dir, 'datastore.db');
+    stampedDatastore(live);
+    const copy = join(dir, 'reserved.db');
+    snapshotSqlite(live, copy);
+    const db = new Database(copy);
+    // A stamp record without its collection row, as a crafted file can hold it.
+    db.pragma('foreign_keys = OFF');
+    // Inserted after the valid records: a drop that ran per name would have taken them first.
+    db.prepare("INSERT INTO collection_stamps (collection, stamp_json) VALUES ('collections', '[]')").run();
+    db.close();
+    expect(() => stripStampedFromCopy(copy, 'datastore.db')).toThrow('collection_stamps in the copy names a collection that is not valid.');
+    const after = new Database(copy, { readonly: true });
+    try {
+      const names = tableNames(after);
+      expect(names).toContain('ds_collections');
+      expect(names).toContain('ds_stamped_orders');
+    } finally {
+      after.close();
+    }
+  });
+
   it('throws for a file that is not a SQLite database', () => {
     const copy = join(dir, 'garbage.db');
     writeFileSync(copy, Buffer.alloc(200, 7));
@@ -190,6 +223,22 @@ describe('stripStampedFromCopy on a copy of engine.db', () => {
     db.exec("CREATE VIEW keyword_cards AS SELECT 'c1' AS id;");
     db.close();
     expect(() => stripStampedFromCopy(copy, 'engine.db')).toThrow('not a plain table');
+  });
+});
+
+describe('liveStampedCounts: what a restore would take away', () => {
+  it('counts every stamped collection, readable or not, and every keyword card; none without the files', () => {
+    expect(liveStampedCounts(dir)).toEqual({ tables: 0, cards: 0 });
+    stampedDatastore(join(dir, 'datastore.db'));
+    engineWithCard(join(dir, 'engine.db'));
+    expect(liveStampedCounts(dir)).toEqual({ tables: 2, cards: 1 });
+  });
+
+  it('does not know the count of a store it cannot read to tell', () => {
+    const db = new Database(join(dir, 'datastore.db'));
+    db.exec("CREATE VIEW collection_stamps AS SELECT 'x' AS collection;");
+    db.close();
+    expect(liveStampedCounts(dir)).toBeNull();
   });
 });
 
@@ -289,6 +338,22 @@ describe('a backup leaves stamped data out', () => {
     expect(readdirSync(backupDir)).toEqual([]);
   });
 
+  it('removes the temp a backup that stopped left behind, and nothing else in the folder', async () => {
+    const src = sourceDir({ stamped: false });
+    const backupDir = join(dir, 'backups');
+    const stale = join(backupDir, '2026-01-02T03040506Z.tmp');
+    mkdirSync(stale, { recursive: true });
+    writeFileSync(join(stale, 'datastore.db'), 'a full copy');
+    writeFileSync(join(stale, 'datastore.db-journal'), 'a journal');
+    const other = join(backupDir, 'notes.tmp');
+    mkdirSync(other);
+    const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+    expect(result.success).toBe(true);
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(other)).toBe(true);
+    expect(readdirSync(backupDir).filter((n) => n.endsWith('.tmp'))).toEqual(['notes.tmp']);
+  });
+
   it('carries the counts of the restored backup into the restore result', async () => {
     const src = sourceDir({ stamped: true });
     const backupDir = join(dir, 'backups');
@@ -303,6 +368,47 @@ describe('a backup leaves stamped data out', () => {
     const restored = await new BackupManager(target, { backupDir, retentionDays: 30, encrypt: false }, key).restoreBackup(created.path);
     expect(restored.success).toBe(true);
     expect(restored.stamped_left_out).toEqual({ tables: 2, cards: 1 });
+  });
+
+  it('does not carry the counts of a backup whose origin is not verified', async () => {
+    const src = sourceDir({ stamped: true });
+    const backupDir = join(dir, 'backups');
+    const created = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, 'a-vault-key-for-the-stamped-copy-test').createBackup();
+    expect(created.success).toBe(true);
+    const target = join(dir, 'target');
+    mkdirSync(join(target, 'memory'), { recursive: true });
+    writeFileSync(join(target, 'config.json'), '{}');
+    process.env['LYNOX_DATA_DIR'] = target;
+    _resetWorkspaceAccess();
+    // Another vault key: the manifest's MAC does not match, so its `coverage` is not shown.
+    const restored = await new BackupManager(target, { backupDir, retentionDays: 30, encrypt: false }, 'another-vault-key-for-the-stamped-copy').restoreBackup(created.path, { allowUnverified: true });
+    expect(restored.success).toBe(true);
+    expect(restored.provenance ?? 'mismatch').not.toBe('verified');
+    expect(restored.stamped_left_out).toBeUndefined();
+  });
+});
+
+describe('the backup at a version change', () => {
+  it('keeps the recorded version when the backup fails, so the next start tries again; records it once one succeeds', async () => {
+    const src = join(dir, 'src');
+    mkdirSync(join(src, 'memory'), { recursive: true });
+    const broken = new Database(join(src, 'datastore.db'));
+    broken.exec("CREATE TABLE ds_collections (name TEXT); CREATE VIEW collection_stamps AS SELECT 'orders' AS collection;");
+    broken.close();
+    process.env['LYNOX_DATA_DIR'] = src;
+    const versionFile = join(src, '.last_version');
+    writeFileSync(versionFile, '2.1.0');
+    const manager = new BackupManager(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null);
+    const lines: string[] = [];
+    await backupOnVersionChange(manager, versionFile, '2.2.0', (line) => { lines.push(line); });
+    expect(readFileSync(versionFile, 'utf-8')).toBe('2.1.0');
+    expect(lines.some((l) => l.includes('Pre-update backup failed'))).toBe(true);
+    await backupOnVersionChange(manager, versionFile, '2.2.0', () => {});
+    expect(readFileSync(versionFile, 'utf-8')).toBe('2.1.0');
+
+    rmSync(join(src, 'datastore.db'));
+    await backupOnVersionChange(manager, versionFile, '2.2.0', () => {});
+    expect(readFileSync(versionFile, 'utf-8')).toBe('2.2.0');
   });
 });
 

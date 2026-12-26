@@ -17,6 +17,12 @@ import { resetShellIsolationForTest, setShellIsolationForTest, WORKSPACE_LABEL, 
 import { anchorFromFd, closeAnchor } from '../core/workspace-fd.js';
 import { getWorkspaceDir, setTenantWorkspace } from '../core/workspace.js';
 import { closeWorkspaceBase } from '../core/workspace-rel.js';
+import type { StampedLeftOut } from '../core/stamped-copy.js';
+
+/** A bundle exporter as it was before bundles left stamped data out: it carries it, and the import still refuses it. */
+class EarlierMigrationExporter extends MigrationExporter {
+  protected override stripStampedCopy(): StampedLeftOut { return { tables: 0, cards: 0 }; }
+}
 
 /**
  * The routes that would walk or empty the shared workspace tree, in shell sidecar mode (PRD D6,
@@ -364,7 +370,8 @@ describe('routes in sidecar mode (real engine)', () => {
       const kp = generateEphemeralKeypair();
       const key = deriveTransferKey(kp.privateKey, deserializePublicKey(sh.serverPubKey), Buffer.from(sh.challengeNonce, 'hex'));
       importer.completeHandshake(serializePublicKey(kp.publicKey));
-      const exported = new MigrationExporter({ lynoxDir: src, vaultKey: SRC_KEY }).export(key);
+      // Exported as an engine from before bundles left stamped data out (`stamped-copy.ts`) did.
+      const exported = new EarlierMigrationExporter({ lynoxDir: src, vaultKey: SRC_KEY }).export(key);
       importer.setManifest(exported.manifest);
       for (const c of exported.chunks) importer.receiveChunk(c);
       const config = (): string | null => existsSync(join(dir, 'config.json')) ? readFileSync(join(dir, 'config.json'), 'utf8') : null;

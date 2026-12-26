@@ -7,7 +7,7 @@
  * All operations are designed to be safe during concurrent lynox operation.
  */
 
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
+import { closeSync, type Dirent, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
@@ -38,7 +38,9 @@ export function backupFailureDetail(reason: string | undefined, fallback: string
 /**
  * At startup: when the version in `versionFile` differs from `currentVersion`, take the
  * pre-update backup (which also applies the retention period, see `backupBeforeUpdate`), then
- * record the current version. An unknown current version does neither.
+ * record the current version. An unknown current version does neither. A backup that fails
+ * leaves the recorded version as it was, so the next start takes it again instead of moving on
+ * without a way back.
  */
 export async function backupOnVersionChange(
   manager: Pick<BackupManager, 'backupBeforeUpdate'>,
@@ -55,7 +57,8 @@ export async function backupOnVersionChange(
       log(`[lynox] Pre-update backup created: ${result.path}\n`);
       if (result.pruned > 0) log(`[lynox] Removed ${String(result.pruned)} backup(s) older than the retention period\n`);
     } else {
-      log(`[lynox] Pre-update backup failed${backupFailureDetail(result.error, 'unknown')}\n`);
+      log(`[lynox] Pre-update backup failed${backupFailureDetail(result.error, 'unknown')}; the next start tries again\n`);
+      return;
     }
   }
   writeFileSync(versionFile, currentVersion, { mode: 0o600 });
@@ -420,6 +423,13 @@ export interface BackupConfig {
 
 /** The name `createBackup` gives a backup's folder, and its temp while it is written. */
 const BACKUP_FOLDER_NAME = /^\d{4}-\d{2}-\d{2}T\d{8}Z(?:-\d+)?(?:\.tmp)?$/;
+
+/**
+ * The temps of the backups this process is writing now, by path, whatever manager writes them. A
+ * temp of that name that is not here was left by a backup that stopped (a crash, a kill), and can
+ * hold a full copy of the stores, stamped data included: the next backup removes it.
+ */
+const BACKUP_TEMPS_IN_FLIGHT = new Set<string>();
 
 /**
  * Whether two paths name the same backup folder: compared where they lead, so a trailing slash, a
@@ -946,6 +956,8 @@ export class BackupManager {
       suffix++;
     }
     const tmpDir = join(this.backupDir, `${timestamp}.tmp`);
+    BACKUP_TEMPS_IN_FLIGHT.add(tmpDir);
+    this.removeStaleTemps();
     const files: BackupFileEntry[] = [];
     const skipped: string[] = [];
     let workspace: typeof OMITTED_SIDECAR | undefined;
@@ -1187,6 +1199,8 @@ export class BackupManager {
         duration_ms: Date.now() - start,
         error: msg,
       };
+    } finally {
+      BACKUP_TEMPS_IN_FLIGHT.delete(tmpDir);
     }
   }
 
@@ -1582,8 +1596,9 @@ export class BackupManager {
         }
       }
 
-      // What the backup left out of stamped data, as its manifest says: shown with the restore's result.
-      const stampedLeft = stampedLeftOutOf((manifest as { coverage?: unknown }).coverage);
+      // What the backup left out of stamped data, as its manifest says: shown with the restore's result,
+      // and, as in the list, only from a manifest whose origin was verified (the MAC covers `coverage`).
+      const stampedLeft = provenance === 'verified' ? stampedLeftOutOf((manifest as { coverage?: unknown }).coverage) : null;
       // The view shows these once; a reload loses them, so they are also in the log.
       if (skipped.length > 0) {
         process.stderr.write(`[lynox:backup] restore did not write back ${String(skipped.length)} of the backup's entries (no current area matches their name; they stay in the backup): ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', …' : ''}\n`);
@@ -1937,6 +1952,32 @@ export class BackupManager {
    */
   private vacuumInto(srcPath: string, destPath: string): void {
     snapshotSqlite(srcPath, destPath);
+  }
+
+  /**
+   * Removes the temps of backups that stopped before they finished: folders in the backup folder
+   * with a backup temp's name ({@link BACKUP_FOLDER_NAME}, ending in `.tmp`) that no backup of this
+   * process is writing. A removal that fails is named on stderr; the backup goes on.
+   */
+  private removeStaleTemps(): void {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(this.backupDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    let failed = 0;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.endsWith('.tmp') || !BACKUP_FOLDER_NAME.test(entry.name)) continue;
+      const path = join(this.backupDir, entry.name);
+      if (BACKUP_TEMPS_IN_FLIGHT.has(path)) continue;
+      try {
+        rmSync(path, { recursive: true, force: true });
+      } catch {
+        failed++;
+      }
+    }
+    if (failed > 0) process.stderr.write(`[lynox:backup] ${String(failed)} temp folder(s) of earlier backups that did not finish could not be removed from the backup folder\n`);
   }
 
   /** Leaves stamped data out of a copy just made (`stamped-copy.ts`); a seam for tests of backups made before it did. */

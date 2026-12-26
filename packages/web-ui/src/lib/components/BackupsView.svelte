@@ -4,7 +4,7 @@
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
+	import { pickBackupConfig, fetchBackupConfig, fetchRestorePreview, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
 	import { backupCoverageNotice, stampedLeftOutLine, type BackupCoverageFields } from '../backup-coverage.js';
 	import { BACKUP_PLANS, readBackupPlan, planLabelKey, planConfirmKey, planConfirmVars, type BackupPlan, type BackupPlanView } from '../backup-plan.js';
 	import { isManaged, managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
@@ -33,10 +33,22 @@
 	let creating = $state(false);
 	let restoring = $state<string | null>(null);
 	let confirmRestore = $state<string | null>(null);
+	/** The live stamped data a restore would take away, read when the confirmation opens. */
+	let restoreLoss = $state<{ tables: number; cards: number } | null>(null);
+
+	async function openRestoreConfirm(backupId: string): Promise<void> {
+		restoreLoss = null;
+		confirmRestore = backupId;
+		const loss = await fetchRestorePreview(getApiBase());
+		// Only for the confirmation still open: a slow answer does not land on another one.
+		if (confirmRestore === backupId) restoreLoss = loss;
+	}
 	/** A restore the engine refused for want of a proof of origin, with its reason, awaiting a second yes. */
 	let unverified = $state<{ id: string; reason: string; mismatch: boolean } | null>(null);
 	/** After a restore that left entries out: what was not written and where it still is (U-132). Stays until closed. */
 	let skippedNotice = $state<string[] | null>(null);
+	/** After a restore of a backup that left stamped data out: the line saying so. */
+	let restoredStampedLine = $state<string | null>(null);
 	/** A restore refused by a lock holder the engine cannot check: it names a file to remove on the host, so it stays until closed or the next restore starts. */
 	let lockNotice = $state(false);
 	/** The lock file the notice names, as the engine calls it. */
@@ -207,15 +219,15 @@
 			const outcome = await requestRestore(getApiBase(), backupId, allowUnverified);
 			unverified = null;
 			if (outcome.kind === 'restored') {
-				// What the backup left out of stamped data comes last; it stays in the view, as the skipped entries do.
-				const encrypted = backups.find((b) => b.backup_id === backupId)?.encrypted === true;
-				const notice = restoreSkippedLines(outcome.skipped, outcome.backupPath, encrypted, t, tf, outcome.stampedLeftOut ?? null);
+				// What the backup left out of stamped data: a muted line of its own, not part of the
+				// warning about skipped entries, in the tone the list uses.
+				restoredStampedLine = outcome.stampedLeftOut !== undefined ? stampedLeftOutLine(outcome.stampedLeftOut, 'backup', tf) : null;
 				if (outcome.skipped.length > 0) {
 					// A list of paths is not read in a toast's six seconds: it stays in the view instead.
-					skippedNotice = notice;
+					const encrypted = backups.find((b) => b.backup_id === backupId)?.encrypted === true;
+					skippedNotice = restoreSkippedLines(outcome.skipped, outcome.backupPath, encrypted, t, tf);
 				} else {
 					addToast(t('backups.restore_success'), 'success', 6000);
-					if (notice.length > 0) skippedNotice = notice;
 				}
 			} else if (outcome.kind === 'ask') {
 				unverified = { id: backupId, reason: outcome.reason, mismatch: outcome.mismatch };
@@ -289,6 +301,16 @@
 		</div>
 	{/if}
 
+	{#if restoredStampedLine}
+		<div class="rounded-[var(--radius-md)] border border-border px-4 py-3 text-xs text-text-muted mb-4" role="status" data-testid="restore-stamped-left-out">
+			<p class="mb-1">{restoredStampedLine}</p>
+			<button onclick={() => restoredStampedLine = null}
+				class="mt-1 rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs hover:bg-bg-subtle">
+				{t('common.dismiss')}
+			</button>
+		</div>
+	{/if}
+
 	{#if lockNotice}
 		<div class="rounded-[var(--radius-md)] bg-warning/10 border border-warning/20 px-4 py-3 text-sm mb-4" role="status" data-testid="restore-lock-unchecked">
 			<!-- The file name is kept on one line: broken at its hyphen it no longer reads as one name. -->
@@ -355,25 +377,30 @@
 								</div>
 							</div>
 						{:else if confirmRestore === backup.backup_id}
-							<div class="flex items-center gap-2">
-								<span class="text-xs text-warning">{t('backups.restore_confirm')}</span>
-								<button
-									onclick={() => restoreBackup(backup.backup_id)}
-									disabled={restoring !== null}
-									class="rounded-[var(--radius-sm)] bg-warning/15 border border-warning/30 px-2 py-0.5 text-xs text-warning hover:bg-warning/25 disabled:opacity-50"
-								>
-									{restoring === backup.backup_id ? t('backups.restoring') : t('backups.restore')}
-								</button>
-								<button
-									onclick={() => confirmRestore = null}
-									class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text"
-								>
-									{t('backups.cancel')}
-								</button>
+							<div class="flex flex-col items-end gap-1.5">
+								{#if restoreLoss}
+									<p data-testid="restore-stamped-lost" class="text-xs text-warning max-w-md text-right">{stampedLeftOutLine(restoreLoss, 'restore', tf)}</p>
+								{/if}
+								<div class="flex items-center gap-2">
+									<span class="text-xs text-warning">{t('backups.restore_confirm')}</span>
+									<button
+										onclick={() => restoreBackup(backup.backup_id)}
+										disabled={restoring !== null}
+										class="rounded-[var(--radius-sm)] bg-warning/15 border border-warning/30 px-2 py-0.5 text-xs text-warning hover:bg-warning/25 disabled:opacity-50"
+									>
+										{restoring === backup.backup_id ? t('backups.restoring') : t('backups.restore')}
+									</button>
+									<button
+										onclick={() => confirmRestore = null}
+										class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text"
+									>
+										{t('backups.cancel')}
+									</button>
+								</div>
 							</div>
 						{:else}
 							<button
-								onclick={() => confirmRestore = backup.backup_id}
+								onclick={() => openRestoreConfirm(backup.backup_id)}
 								disabled={restoring !== null}
 								class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text hover:border-border-hover transition-all disabled:opacity-50"
 							>
