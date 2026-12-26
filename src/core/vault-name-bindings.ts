@@ -8,8 +8,8 @@
  * second profile naming the owner's secret on a host of its choosing took the secret there. A
  * binding says where the value goes, and only a person widens it:
  *
- * - once, at the first boot at which no profile from files waits to be stored, every name exactly one kind
- *   of destination is named for is bound to it ({@link migrateVaultNameBindings}); a name two
+ * - once, at the first start at which the import of API profile files waits on no file and holds no profile it could not store, every
+ *   name exactly one kind of destination is named for is bound to it ({@link migrateVaultNameBindings}); a name two
  *   profiles send to different places stays unbound, since which one the owner meant cannot be
  *   told;
  * - after that, only the owner's interactive save of a profile adds to it, after a question that
@@ -246,10 +246,9 @@ export function isContestedName(apiStore: Pick<ApiStore, 'knownProfiles'>, name:
 /**
  * The one-time boot migration: every secret-bearing name whose namers agree on one set of
  * destinations is bound to it; a contested name is left unbound. Runs once per database, and
- * says per name what it counted and what it decided — names only, never a value. A start at which
- * not every stored profile is known leaves it to a later one, with every name unbound until then:
- * one that could not look for profile files, one whose import waits on a file it cannot read, and
- * one whose import read profiles it could not write.
+ * says per name what it counted and what it decided — names only, never a value. It runs once,
+ * at the first start at which the import of API profile files waits on no file and holds no profile it could not store;
+ * an earlier start leaves it to a later one, with every name unbound until then.
  */
 export function migrateVaultNameBindings(
   bindings: VaultNameBindings,

@@ -2210,8 +2210,8 @@ export class Engine {
         const apiStore = this._apiStore;
         this.secretsBriefing = renderSecretsBriefing(this.secretStore, (n) => connectionTokenHolders(apiStore, n));
       }
-      // Once per database, after every stored profile is known: each vault secret whose profiles
-      // agree on where it goes is bound there. A failure leaves the names unbound, which refuses
+      // Once per database, at the first start at which the import of API profile files waits on no file and holds no profile it could not store:
+      // each vault secret whose profiles agree on where it goes is bound there. A failure leaves the names unbound, which refuses
       // their sends rather than letting them go anywhere, and the next boot tries again.
       const bindings = this._toolContext.vaultNameBindings;
       if (bindings) {
