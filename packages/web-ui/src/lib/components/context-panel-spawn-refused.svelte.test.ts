@@ -64,7 +64,10 @@ describe('ContextPanel sum for refused sub-agents', () => {
 		expect(target.textContent).not.toContain('✓');
 		// Refused is not failed: no child is announced as failed.
 		expect(target.querySelector('[aria-label="fehlgeschlagen"], [aria-label="failed"]')).toBeNull();
-		expect(target.textContent?.split(word).length).toBeGreaterThan(9);
+		// Every one of the nine rows carries the label (the sum above also contains the word,
+		// so the rows are counted one by one).
+		const labelled = Array.from(target.querySelectorAll('li')).filter((li) => li.textContent?.includes(word));
+		expect(labelled).toHaveLength(9);
 	});
 
 	it('keeps the plain done sum when nothing was refused', async () => {

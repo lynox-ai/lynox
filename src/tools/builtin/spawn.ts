@@ -2725,7 +2725,7 @@ export const spawnAgentTool: ToolEntry<SpawnAgentInput> = {
             (value) => {
               running.delete(sub.id);
               if (parentStream) {
-                const results = resultsBySub[sub.id] ?? 0;
+                const resultCount = resultsBySub[sub.id] ?? 0;
                 void parentStream({
                   type: 'spawn_child_done',
                   spawnId,
@@ -2737,7 +2737,7 @@ export const spawnAgentTool: ToolEntry<SpawnAgentInput> = {
                   agent: agent.name,
                   // Every call it made was refused (and it made at least one). A child
                   // with one call that ran, or with no calls at all, is not refused.
-                  ...(results > 0 && (containedBySub[sub.id] ?? 0) === results ? { refused: true as const } : {}),
+                  ...(resultCount > 0 && (containedBySub[sub.id] ?? 0) === resultCount ? { refused: true as const } : {}),
                 });
               }
               return value;
