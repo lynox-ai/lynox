@@ -112,7 +112,7 @@ describe('overwritesOf matches keys as SQLite holds them', () => {
   it('names the row of a text key given as a number', () => {
     ds.createCollection({ name: 'codes', scope: SCOPE, columns: [{ name: 'code', type: 'string' }, { name: 'v', type: 'number' }], uniqueKey: ['code'] }, OWNER);
     ds.insertRecords({ collection: 'codes', records: [{ code: '5', v: 1 }], stamp: ROW }, OWNER);
-    expect(ds.overwritesOf({ collection: 'codes', records: [{ code: 5, v: 2 }] }, OWNER)).toEqual({ count: 1, keys: [[5]], named: ['v'], emptied: [] });
+    expect(ds.overwritesOf({ collection: 'codes', records: [{ code: 5, v: 2 }] }, OWNER)).toEqual({ count: 1, keys: Array.of([5]), named: ['v'], emptied: [] });
   });
 
   it('counts two rows whose number key part is Infinity and -Infinity', () => {
