@@ -3260,7 +3260,7 @@ ${draftJson}
           `${verb} API profile "${profile.name}" (${profile.id}).`,
           `Base URL: ${profile.base_url}`,
         ];
-        if (profile.id !== writtenId) parts.splice(1, 0, `A store connection gets its own id: it is saved as "${profile.id}", not "${writtenId}". Use "${profile.id}" from now on (connect, view, delete).`);
+        if (profile.id !== writtenId) parts.splice(1, 0, `A store connection gets its own id: it is saved as "${profile.id}", not "${writtenId}". Use "${profile.id}" from now on (connect, view, delete). When you tell the user about it, call it "${profile.name}". The id is only for tool calls.`);
         if (profile.auth) parts.push(`Auth: ${profile.auth.type}`);
         if (profile.rate_limit) {
           const rl: string[] = [];

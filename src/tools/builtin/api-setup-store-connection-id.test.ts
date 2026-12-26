@@ -87,6 +87,8 @@ describe('api_setup: a new store connection is saved under an id the store does 
     expect(store.storedProfile('acme-goods')).toBeUndefined();
     expect(existsSync(join(lynoxDir, 'apis', 'acme-goods.json'))).toBe(false);
     expect(result).toContain(`saved as "${id}", not "acme-goods"`);
+    // The owner hears the name, not the id: the answer tells the model so.
+    expect(result).toContain(`Use "${id}" from now on (connect, view, delete). When you tell the user about it, call it "Acme Goods". The id is only for tool calls.`);
     expect(result).toContain(`Created API profile "Acme Goods" (${id}).`);
   });
 
