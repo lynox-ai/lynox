@@ -51,7 +51,7 @@ describe('ApiStore — one profile per host', () => {
     const store = new ApiStore();
     store.save(profile('crm-a', 'https://api.crm.example/v1'));
     const second = store.save(profile('crm-b', 'https://api.crm.example/v2'));
-    expect(second.ok ? '' : second.reason).toContain('Ask the user whether the existing connection with id "crm-a" should be updated instead. Its stored name follows.');
+    expect(second.ok ? '' : second.reason).toContain('Ask the user whether the existing connection should be updated instead, and call it by its stored name below, not by its id "crm-a".');
     expect(second.ok ? '' : second.reason).not.toContain('delete');
   });
 
@@ -59,7 +59,7 @@ describe('ApiStore — one profile per host', () => {
     const store = new ApiStore();
     store.save(profile('store-3f9a1c0b7e42', 'https://acme-goods.myshopify.com/admin/api', { name: 'Acme Goods' }));
     const second = store.save(profile('acme-goods', 'https://acme-goods.myshopify.com/admin/api/2'));
-    expect(second.ok ? '' : second.reason).toMatch(/Nothing was saved\. Ask the user whether the existing connection with id "store-3f9a1c0b7e42" should be updated instead\. Its stored name follows\.\n<api_profile_stored>\n[^\n]+\nName: Acme Goods\n<\/api_profile_stored>$/);
+    expect(second.ok ? '' : second.reason).toMatch(/Nothing was saved\. Ask the user whether the existing connection should be updated instead, and call it by its stored name below, not by its id "store-3f9a1c0b7e42"\.\n<api_profile_stored>\n[^\n]+\nName: Acme Goods\n<\/api_profile_stored>$/);
   });
 
   it('lets a profile the boot left on a shared host save in place, but no third one join', () => {
@@ -491,7 +491,7 @@ describe('ApiStore — grant record projections', () => {
 });
 
 describe('askAboutHolder', () => {
-  const engine = (id: string): string => `Ask the user whether the existing connection with id "${id}" should be updated instead. Its stored name follows.`;
+  const engine = (id: string): string => `Ask the user whether the existing connection should be updated instead, and call it by its stored name below, not by its id "${id}".`;
   const fenced = (name: string): string => `<api_profile_stored>\n${STORED_PROFILE_PREAMBLE}\nName: ${name}\n</api_profile_stored>`;
 
   it('names only the id in the engine\'s sentence and shows the stored name inside the stored-text fence', () => {

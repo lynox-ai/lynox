@@ -111,7 +111,7 @@ describe('api_setup: a new store connection is saved under an id the store does 
       // Refused before any question: the user is not asked to accept a connection that is not saved.
       expect(asked, written).toEqual([]);
       expect(again, written).toContain(`api_profile "${first}" already maps to acme-goods.myshopify.com.`);
-      expect(again, written).toContain(`Nothing was saved. Ask the user whether the existing connection with id "${first}" should be updated instead. Its stored name follows.`);
+      expect(again, written).toContain(`Nothing was saved. Ask the user whether the existing connection should be updated instead, and call it by its stored name below, not by its id "${first}".`);
       expect(again, written).toContain('\nName: Acme Goods\n</api_profile_stored>');
     }
     expect(store.knownProfiles().map((p) => [p.id, p.description])).toEqual([[first, 'The admin API of one store']]);

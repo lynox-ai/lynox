@@ -102,7 +102,8 @@ export const STORED_PROFILE_PREAMBLE =
  * The question the one-profile-per-host refusal hands the model. The user knows a connection by
  * its name, but the name is stored text that whoever wrote or imported the profile chose, so it
  * reaches the model the way every other stored value does: inside the `api_profile_stored` fence,
- * under {@link STORED_PROFILE_PREAMBLE}, on one line. The engine's sentence names only the id.
+ * under {@link STORED_PROFILE_PREAMBLE}, on one line. The engine's sentence names only the id and
+ * tells the model to call the connection by that name.
  * A name that is not a string, or nothing once on one line, leaves the question naming the id
  * alone, as before.
  */
@@ -110,7 +111,7 @@ export function askAboutHolder(holder: string, name: unknown): string {
   const shown = typeof name === 'string' ? oneLineInBriefing(name).trim() : '';
   if (shown === '') return `Ask the user whether "${holder}" should be updated instead.`;
   return compose([
-    engineText(`Ask the user whether the existing connection with id "${holder}" should be updated instead. Its stored name follows.`),
+    engineText(`Ask the user whether the existing connection should be updated instead, and call it by its stored name below, not by its id "${holder}".`),
     renderFence('api_profile_stored', `Name: ${shown}`, { preamble: STORED_PROFILE_PREAMBLE }),
   ], '\n');
 }
