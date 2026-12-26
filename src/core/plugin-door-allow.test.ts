@@ -98,8 +98,9 @@ describe('who knows the plugin doors', () => {
   const KNOWS = /plugin_door_allow|PluginDoorAllowStore|plugin-door-allow|getPluginDoorAllows|setPluginDoorAllowSource|releasePluginDoorAllowSource/;
   const knowing = (): string[] => files(SRC).filter((p) => KNOWS.test(readFileSync(p, 'utf8'))).map((p) => relative(SRC, p).split('\\').join('/')).sort();
 
-  it('is known only to the store, its migration, the engine, the reading and the routes', () => {
-    expect(knowing()).toEqual(['core/engine-db.ts', 'core/engine.ts', 'core/outbound-write.ts', 'core/plugin-door-allow.ts', 'server/http-api.ts']);
+  // The export names the table only to decide it is not carried (`export-tables.ts`).
+  it('is known only to the store, its migration, the engine, the reading, the routes and the export decision', () => {
+    expect(knowing()).toEqual(['core/engine-db.ts', 'core/engine.ts', 'core/export-tables.ts', 'core/outbound-write.ts', 'core/plugin-door-allow.ts', 'server/http-api.ts']);
   });
 
   it('is not known to any tool, API setup or write context', () => {

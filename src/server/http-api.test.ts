@@ -33994,8 +33994,10 @@ describe('/api/plugin-door-allows: the plugin doors treated like other writes', 
       expect(ps.getById(id)?.status).toBe('pending');
     });
 
-    it('takes back a door it stored when the question could no longer be answered', async () => {
-      const { store } = await doors();
+    const takeBackRows = (rows: Array<Record<string, unknown>>): unknown[] => rows.filter((r) => r['action'] === 'plugin-door:take-back').map((r) => [r['target'], r['phase']]);
+
+    it('takes back a door it stored when the question could no longer be answered, and records that', async () => {
+      const { store, rows } = await doors();
       const ps = await questions();
       const id = ask(ps, 's-door-late');
       const late = vi.spyOn(ps, 'answerUser').mockReturnValue(false);
@@ -34003,12 +34005,52 @@ describe('/api/plugin-door-allows: the plugin doors treated like other writes', 
       late.mockRestore();
       expect(res.status).toBe(410);
       expect(store.list()).toEqual([]);
-      // CONTROL: a door stored before stays when the answer fails.
+      // The trail holds the yes and its take-back, each with its outcome.
+      expect(doorRows(rows)).toEqual([['shop.example.com rest acme-pay/v1', 'attempt'], ['shop.example.com rest acme-pay/v1', 'done']]);
+      expect(takeBackRows(rows)).toEqual([['shop.example.com rest acme-pay/v1', 'attempt'], ['shop.example.com rest acme-pay/v1', 'done']]);
+      // CONTROL: a door stored before stays when the answer fails, and nothing is taken back.
+      rows.length = 0;
       store.add(DOOR, 'owner');
       const again = vi.spyOn(ps, 'answerUser').mockReturnValue(false);
       await reply(ownerSessionFetch, 's-door-late', id, 'allow-door');
       again.mockRestore();
       expect(store.list()).toHaveLength(1);
+      expect(takeBackRows(rows)).toEqual([]);
+    });
+
+    it('stores no door for a question still marked open whose time has run out', async () => {
+      const { store, rows } = await doors();
+      const ps = await questions();
+      const id = ask(ps, 's-door-ran-out');
+      // Its time is up, and no sweep has marked it yet.
+      const real = ps.getById.bind(ps);
+      const ranOut = vi.spyOn(ps, 'getById').mockImplementation((promptId: string) => {
+        const row = real(promptId);
+        return row === undefined ? row : { ...row, expires_at: new Date(Date.now() - 1000).toISOString() };
+      });
+      const res = await reply(ownerSessionFetch, 's-door-ran-out', id, 'allow-door');
+      ranOut.mockRestore();
+      expect(res.status).toBe(410);
+      expect(store.list()).toEqual([]);
+      // Not stored for a moment either: no change was tried, so nothing is taken back.
+      expect(doorRows(rows)).toEqual([]);
+      expect(takeBackRows(rows)).toEqual([]);
+    });
+
+    it('records a take-back that fails as failed, and the door stays listed', async () => {
+      const { store, rows } = await doors();
+      const ps = await questions();
+      const id = ask(ps, 's-door-late-fail');
+      const late = vi.spyOn(ps, 'answerUser').mockReturnValue(false);
+      const stuck = vi.spyOn(store, 'remove').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const res = await reply(ownerSessionFetch, 's-door-late-fail', id, 'allow-door');
+      stderr.mockRestore();
+      stuck.mockRestore();
+      late.mockRestore();
+      expect(res.status).toBe(410);
+      expect(store.list()).toHaveLength(1);
+      expect(takeBackRows(rows)).toEqual([['shop.example.com rest acme-pay/v1', 'attempt'], ['shop.example.com rest acme-pay/v1', 'failed']]);
     });
 
     it('with no door stored beside the question stores nothing (409)', async () => {

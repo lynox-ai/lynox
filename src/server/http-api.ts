@@ -4223,6 +4223,37 @@ export class LynoxHTTPApi {
   }
 
   /**
+   * Take back a door this request stored for a question that could then not be answered, recorded
+   * as its own change (`plugin-door:take-back`, attempt and then done or failed) beside the
+   * `plugin-door:allow` that stored it. It answers nothing: the caller answers for the question.
+   * Taking a door back only narrows what runs may write, so it is done even when the trail
+   * cannot record the attempt; that is said on stderr.
+   */
+  private _takeBackPluginDoor(principal: RequestPrincipal, door: ConsentDoor, remove: () => boolean): void {
+    const log = this.engine?.getAuditLog() ?? null;
+    const action = 'plugin-door:take-back';
+    const target = `${door.host} ${door.door} ${door.name}`;
+    const correlationId = newCorrelationId();
+    const record = (phase: 'attempt' | 'done' | 'failed'): void => {
+      try {
+        if (log === null) throw new Error('no audit log');
+        log.record({ principal, action, target, phase, correlationId });
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox] taking back a plugin door stored for a question that was not answered could not be recorded (${phase}): ${processErrorText(err)}\n`);
+      }
+    };
+    record('attempt');
+    try {
+      remove();
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] a plugin door stored for a question that was not answered could not be taken back: ${processErrorText(err)}\n`);
+      record('failed');
+      return;
+    }
+    record('done');
+  }
+
+  /**
    * Answer a door question with the yes that treats its door like other writes (`guard-door`'s
    * `allow-door`), for the owner in the browser session (checked by the caller): the door the
    * engine stored with its question is stored first, and only then is the question answered. When
@@ -4232,16 +4263,20 @@ export class LynoxHTTPApi {
   private _answerWithDoor(res: ServerResponse, ps: PromptStore, row: PendingPromptRow, by: RequestPrincipal): void {
     const door = consentDoorOfPayload(row.payload_json);
     if (door === undefined) { errorResponse(res, 409, 'This question names no door that can be treated like other writes. Nothing was changed.', 'no_door'); return; }
+    // Still open and in its time, read now: a question that has closed or run out stores no door,
+    // not even for the moment until its answer fails. The take-back below covers only what can
+    // still close between here and the answer.
+    const now = ps.getById(row.id);
+    const left = promptExpiresInMs(() => now);
+    if (now === undefined || now.status !== 'pending' || left === undefined || left <= 0) {
+      errorResponse(res, 410, CLOSED_PROMPT_MESSAGE.timed_out, 'timed_out');
+      return;
+    }
     const store = this.engine?.getPluginDoorAllows() ?? null;
     if (store === null) { errorResponse(res, 503, PLUGIN_DOOR_UNSAVED, CONSENT_DOOR_UNSAVED); return; }
     const added = this._changePluginDoor(res, 'plugin-door:allow', by, door, () => store.add(door, principalTag(by)), PLUGIN_DOOR_UNSAVED);
     if (added === undefined) return;
-    const takeBack = (): void => {
-      if (!added) return;
-      try { store.remove(door); } catch (err: unknown) {
-        process.stderr.write(`[lynox] a plugin door stored for a question that was not answered could not be taken back: ${processErrorText(err)}\n`);
-      }
-    };
+    const takeBack = (): void => { if (added) this._takeBackPluginDoor(by, door, () => store.remove(door)); };
     let answered: boolean;
     try { answered = ps.answerUser(row.id, 'allow-door', by); } catch (err) { takeBack(); if (keyInputRefused(res, err)) return; throw err; }
     if (!answered) { takeBack(); errorResponse(res, 410, CLOSED_PROMPT_MESSAGE.timed_out, 'timed_out'); return; }
