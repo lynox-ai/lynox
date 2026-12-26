@@ -377,7 +377,7 @@ describe('a field name inside a sentence (U-333)', () => {
 
 	// The engine compares keys by the strict rule: a joiner between two letters makes another name.
 	// Running text keeps such a mark in place, so each sentence must show it as the box does.
-	const invalidOne = { phase: 'previewed' as const, undone: 0, undoneBy: null, total: 1, applied: 0, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 1 } };
+	const invalidMarked = { phase: 'previewed' as const, undone: 0, undoneBy: null, total: 1, applied: 0, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 1 } };
 	const marked = 'pri\u200cce';
 	it.each([
 		['the head of the markup list', 'bulk-markup-head', 1, () => {
@@ -394,11 +394,11 @@ describe('a field name inside a sentence (U-333)', () => {
 			targets = [seoTarget(1)];
 		}],
 		['the refusal for a credential in a field', 'bulk-invalid-text', 2, () => {
-			run = makeRun({ ...invalidOne, targetSystem: 'workspace' });
+			run = makeRun({ ...invalidMarked, targetSystem: 'workspace' });
 			targets = [{ seq: 1, key: 'k1', change: 'invalid', diff: { kind: 'none' }, error: 'secret_in_context', contextField: marked, deselected: false } as unknown as BulkTarget];
 		}],
 		['the refusal for an answer over a limit', 'bulk-invalid-text', 1, () => {
-			run = makeRun({ ...invalidOne, targetSystem: 'workspace' });
+			run = makeRun({ ...invalidMarked, targetSystem: 'workspace' });
 			targets = [{ seq: 1, key: 'k1', change: 'invalid', diff: { kind: 'none' }, error: 'verdict_invalid', refusalDetail: { field: marked, kind: 'maxLength', limit: 60 }, deselected: false } as unknown as BulkTarget];
 		}],
 	])('shows a joiner between the letters of a field name in %s, as its box does', async (_where, testid, count, setup) => {
