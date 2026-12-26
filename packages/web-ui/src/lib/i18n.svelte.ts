@@ -2806,7 +2806,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.step.store_token_renewed': { de: 'Zugangstoken der Shop-Verbindung erneuert · Shop', en: 'Shop connection access token renewed · Shop' },
 	'access_trail.step.question_answered': { de: 'Rückfrage beantwortet', en: 'Question answered' },
 	'access_trail.step.plugin_door_allowed': { de: 'Plugin-Route wie andere Schreibzugriffe behandelt', en: 'Plugin route treated like other writes' },
-	'access_trail.step.plugin_door_taken_back': { de: 'Plugin-Route wieder wie zuvor behandelt, weil die Frage nicht mehr offen war', en: 'Plugin route back as before, as the question was no longer open' },
+	'access_trail.step.plugin_door_taken_back': { de: 'Plugin-Route doch nicht wie andere Schreibzugriffe behandelt: Die Frage war beim Speichern nicht mehr offen', en: 'Plugin route not treated like other writes after all: the question was no longer open when it was saved' },
 	'access_trail.step.plugin_door_removed': { de: 'Plugin-Route nicht mehr wie andere Schreibzugriffe behandelt', en: 'Plugin route no longer treated like other writes' },
 	'access_trail.step.chat_started': { de: 'Chat begonnen', en: 'Chat started' },
 	'access_trail.step.chat_closed': { de: 'Chat geschlossen', en: 'Chat closed' },
