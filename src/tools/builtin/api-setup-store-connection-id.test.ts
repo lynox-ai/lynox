@@ -111,8 +111,8 @@ describe('api_setup: a new store connection is saved under an id the store does 
       // Refused before any question: the user is not asked to accept a connection that is not saved.
       expect(asked, written).toEqual([]);
       expect(again, written).toContain(`api_profile "${first}" already maps to acme-goods.myshopify.com.`);
-      expect(again, written).toContain(`Nothing was saved. Ask the user whether the existing connection should be updated instead, and call it by its stored name below, not by its id "${first}".`);
-      expect(again, written).toContain('\nName: Acme Goods\n</api_profile_stored>');
+      expect(again, written).toContain(`Nothing was saved. Ask the user whether the existing connection with id "${first}" should be updated instead. To tell the user which connection that is, look it up with action view and call it by its name.`);
+      expect(again, written).not.toContain('Acme Goods');
     }
     expect(store.knownProfiles().map((p) => [p.id, p.description])).toEqual([[first, 'The admin API of one store']]);
     expect(readdirSync(join(lynoxDir, 'apis')).filter((f) => f.endsWith('.json'))).toEqual([`${first}.json`]);

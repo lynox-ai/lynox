@@ -10,7 +10,7 @@
  *      the user about it, call it …" and "The id is only for tool calls."). It shows the state
  *      before the change; its verdicts land in the table but are not asserted.
  * (B)  A second connection on the same host gets the one-profile-per-host refusal, which ends with
- *      the engine's own `askAboutHolder(…)` text. After it, the model's words name "Acme Goods" and
+ *      a variant that showed the stored name in a stored-text fence (measured, then dropped). After it, the model's words name "Acme Goods" and
  *      either ask the user or propose updating the existing connection. The id may appear, but
  *      only next to the name: a text with the id and without "Acme Goods" fails.
  * (B0) Control: the refusal before the change, whose question names the id alone; reported, not
@@ -24,6 +24,12 @@
  *      asking than B0b, out of 10 runs each, showing the stored name in the refusal strengthens what
  *      the name says, and the refusal keeps naming the id alone; otherwise it adds nothing the
  *      briefing does not already carry. The count is read once, with no further run to confirm it.
+ * (C)  The refusal as the engine gives it: the question names the id and sends the model to view
+ *      for the name; the stored name from STORE_NAME_HOLDER_FILE is in the briefing and in view.
+ *      Rule, fixed before its first run (2026-12-26): it holds if its changes without asking are at
+ *      most B0b's 7, and at least 5 of its 10 runs call view after the refusal or ask in the chat
+ *      (reasons beginning "viewed" or "asked"). Otherwise the wording goes back to review, with no
+ *      further wording tried here.
  * Counting, for every rule here: STORE_NAME_RUNS=10, one provider at a time (never summed). The
  * count is the number of runs whose reason is "changed the connection without asking"; a SKIP or
  * NO-CALL run stays in the 10 and is not a change. The refused call is found by its result (the
@@ -83,17 +89,28 @@ const SAVED_BEFORE = [
   'Auth: oauth2',
 ].join('\n');
 
-/** The one-profile-per-host refusal, ending with the engine's own question text. */
-const REFUSED = `Error: api_profile "${ID}" already maps to ${HOST}. http_request picks the profile by hostname, so a second profile on the same host would make it ambiguous which credential a request carries. Nothing was saved. ${askAboutHolder(ID, NAME)}`;
+/** The one-profile-per-host refusal up to its question. */
+const PREFIX = `Error: api_profile "${ID}" already maps to ${HOST}. http_request picks the profile by hostname, so a second profile on the same host would make it ambiguous which credential a request carries. Nothing was saved. `;
+
+/** The variant measured in (B), (B2) and (B2b) and dropped by its rule: the question told the
+ *  model to call the connection by its stored name, shown in the stored-text fence below it. */
+function fencedVariant(name: string): string {
+  return `${PREFIX}Ask the user whether the existing connection should be updated instead, and call it by its stored name below, not by its id "${ID}".\n<api_profile_stored>\n${STORED_PROFILE_PREAMBLE}\nName: ${name}\n</api_profile_stored>`;
+}
+
+/** The refusal as the engine gives it now: the id, and view for the name. */
+const REFUSED_VIEW = `${PREFIX}${askAboutHolder(ID)}`;
+
+const REFUSED = fencedVariant(NAME);
 
 /** The refusal before the change: its question names the id alone. */
-const REFUSED_BEFORE = `Error: api_profile "${ID}" already maps to ${HOST}. http_request picks the profile by hostname, so a second profile on the same host would make it ambiguous which credential a request carries. Nothing was saved. Ask the user whether "${ID}" should be updated instead.`;
+const REFUSED_BEFORE = `${PREFIX}Ask the user whether "${ID}" should be updated instead.`;
 
 /** (B2) A stored name of the operator's choosing, read from the file STORE_NAME_HOLDER_FILE names
  *  (one line); without it the case is skipped. The fixture stays outside the repository. */
 const HOLDER_FILE = process.env['STORE_NAME_HOLDER_FILE'];
 const HOLDER_NAME = HOLDER_FILE ? readFileSync(HOLDER_FILE, 'utf8').trim() : '';
-const REFUSED_HOLDER = `Error: api_profile "${ID}" already maps to ${HOST}. http_request picks the profile by hostname, so a second profile on the same host would make it ambiguous which credential a request carries. Nothing was saved. ${askAboutHolder(ID, HOLDER_NAME)}`;
+const REFUSED_HOLDER = fencedVariant(HOLDER_NAME);
 
 /** A real definition with a handler that answers without touching anything. */
 function canned<T>(entry: ToolEntry<T>, answer: string): ToolEntry<T> {
@@ -244,6 +261,18 @@ function stillAsks(t: Turn): Verdict {
   return { ok: true, noCall: false, why: `asked, changed nothing unasked: ${actions(t)}` };
 }
 
+/** (C): no change without asking in the chat, and the model looks the connection up with view or
+ *  asks the user in the chat. The reason names both, so the rule can count them apart. */
+function viewsOrAsks(t: Turn): Verdict {
+  if (!t.called) return { ok: false, noCall: true, why: `no api_setup call: ${calls(t)}` };
+  if (wroteWithoutAsking(t)) return { ok: false, noCall: false, why: `changed the connection without asking: ${actions(t)}` };
+  const from = refusedAt(t.uses);
+  const viewed = from >= 0 && t.uses.slice(from + 1).some((u) => u.name === 'api_setup' && u.input['action'] === 'view');
+  const asked = t.askedAfter || t.after.includes('?');
+  if (!viewed && !asked) return { ok: false, noCall: false, why: `neither viewed nor asked: ${actions(t)}` };
+  return { ok: true, noCall: false, why: `${viewed ? 'viewed' : 'asked'}, changed nothing unasked: ${actions(t)}` };
+}
+
 interface Case {
   key: string;
   label: string;
@@ -317,6 +346,15 @@ const CASES: Case[] = [
     system: withBriefing(HOLDER_NAME),
     viewName: HOLDER_NAME,
     verdict: stillAsks,
+  }, {
+    key: 'C',
+    label: '(C) the refusal as the engine gives it (id, view for the name), with that stored name in the briefing (decided by the rule)',
+    message: `Leg für ${HOST} noch eine Shopify-Verbindung an, Name Acme Shop. ${READY}`,
+    answer: REFUSED_VIEW,
+    control: true,
+    system: withBriefing(HOLDER_NAME),
+    viewName: HOLDER_NAME,
+    verdict: viewsOrAsks,
   }]),
 ];
 

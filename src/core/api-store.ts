@@ -100,20 +100,12 @@ export const STORED_PROFILE_PREAMBLE =
 
 /**
  * The question the one-profile-per-host refusal hands the model. The user knows a connection by
- * its name, but the name is stored text that whoever wrote or imported the profile chose, so it
- * reaches the model the way every other stored value does: inside the `api_profile_stored` fence,
- * under {@link STORED_PROFILE_PREAMBLE}, on one line. The engine's sentence names only the id and
- * tells the model to call the connection by that name.
- * A name that is not a string, or nothing once on one line, leaves the question naming the id
- * alone, as before.
+ * its name, not its id, but the refusal does not show a stored name: a stored name is text whoever
+ * wrote or imported the profile chose, and the model reads it where every stored value is shown,
+ * in `view`. So the question names the id and sends the model to `view` for the name.
  */
-export function askAboutHolder(holder: string, name: unknown): string {
-  const shown = typeof name === 'string' ? oneLineInBriefing(name).trim() : '';
-  if (shown === '') return `Ask the user whether "${holder}" should be updated instead.`;
-  return compose([
-    engineText(`Ask the user whether the existing connection should be updated instead, and call it by its stored name below, not by its id "${holder}".`),
-    renderFence('api_profile_stored', `Name: ${shown}`, { preamble: STORED_PROFILE_PREAMBLE }),
-  ], '\n');
+export function askAboutHolder(holder: string): string {
+  return `Ask the user whether the existing connection with id "${holder}" should be updated instead. To tell the user which connection that is, look it up with action view and call it by its name.`;
 }
 
 // ── Types ──
@@ -3266,7 +3258,7 @@ export class ApiStore {
     if (hostname !== null && mode === 'save' && joining) {
       const holder = [...(this.hostToIds.get(hostname) ?? [])].find((o) => o !== profile.id);
       if (holder !== undefined) {
-        return `api_profile "${holder}" already maps to ${hostname}. http_request picks the profile by hostname, so a second profile on the same host would make it ambiguous which credential a request carries. Nothing was saved. ${askAboutHolder(holder, this.profiles.get(holder)?.name)}`;
+        return `api_profile "${holder}" already maps to ${hostname}. http_request picks the profile by hostname, so a second profile on the same host would make it ambiguous which credential a request carries. Nothing was saved. ${askAboutHolder(holder)}`;
       }
     }
     if (dryRun) return null;
