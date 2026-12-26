@@ -648,22 +648,37 @@ describe('prepareArchive', () => {
     return { thread: 'shop-chat', run, bulk: 'shop-bulk', other: 'plain-chat' };
   }
 
-  it('removes the engine.db and history.db snapshots before the next store is snapshotted', async () => {
+  it('leaves no store connection snapshot behind for the space check of a later store', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-space-'));
     containedFixture(dir);
     new DataStore(join(dir, 'datastore.db')).close();
-    // Each store's space check sees the staging directory as it is at that moment.
+    // Each space check sees the staging directory as it is at that moment.
     const seen: string[][] = [];
     _setFreeBytesForTesting((p) => { seen.push(readdirSync(p).filter((n) => n.endsWith('.snapshot')).sort()); return 1024 ** 4; });
     const taken = acquireSlot(dir, 'export', 'http');
     if (!taken.ok) throw new Error('fixture');
-    await prepareArchive(dir, opts(taken.slot));
-    // While datastore.db is written, neither kept snapshot is on the disk any more.
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    // While history.db is written, engine.db's snapshot is gone: the export needs no more room
+    // than it did before the containers were named.
+    const duringHistory = seen.filter((names) => names.includes('history.db.snapshot'));
+    expect(duringHistory.length).toBeGreaterThan(0);
+    for (const names of duringHistory) expect(names).toEqual(['history.db.snapshot']);
     const duringDatastore = seen.filter((names) => names.includes('datastore.db.snapshot'));
     expect(duringDatastore.length).toBeGreaterThan(0);
     for (const names of duringDatastore) expect(names).toEqual(['datastore.db.snapshot']);
-    // And they were kept while history.db was written.
-    expect(seen.some((names) => names.includes('engine.db.snapshot') && names.includes('history.db.snapshot'))).toBe(true);
+    // And the containers were still read.
+    expect(prepared.manifest.store_connection_data?.containers?.threads).toEqual(['shop-chat']);
+  });
+
+  it('fails closed when the ids of engine.db cannot be copied', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-noids-'));
+    containedFixture(dir);
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    engine.getDb().exec('DROP TABLE containment_erasures');
+    engine.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers_unknown).toBe(CONTAINERS_UNKNOWN);
   });
 
   it('names the chats, list jobs and runs of a store connection by id and still carries their rows', async () => {

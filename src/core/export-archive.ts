@@ -318,8 +318,8 @@ async function exportStore(
   store: string,
   opts: PrepareArchiveOptions,
   mtime: number,
-  /** Leave the snapshot in `dir` (`<store>.snapshot`) for the caller to read and remove. */
-  keepSnapshot = false,
+  /** Read the snapshot once its parts are written, before it is removed. */
+  readSnapshot?: (snap: string) => Promise<void>,
 ): Promise<StorePart> {
   const src = join(dataDir, store);
   if (!existsSync(src)) return { store, present: false, tables: [], not_included: [], undecided: [] };
@@ -406,9 +406,10 @@ async function exportStore(
       if (c.fromStore === 'rows' && rows > 0) fromStore.push(name);
       tables.push({ table: name, file, rows, ...counts });
     }
+    if (readSnapshot !== undefined) await readSnapshot(snap);
   } finally {
     db.close();
-    if (!keepSnapshot) rmSync(snap, { force: true });
+    rmSync(snap, { force: true });
   }
   return { store, present: true, tables, not_included: notIncluded, undecided, ...(fromStore.length > 0 ? { from_store_connections: fromStore } : {}) };
 }
@@ -567,7 +568,45 @@ type ContainedForArchive = { readonly containers: StoreConnectionContainers | nu
  * a snapshot that cannot be read this way (a table missing, a read that throws) answers `unknown`,
  * never an empty set. A store that is not there is read as holding none.
  */
-export async function containedForArchive(engineSnap: string | null, historySnap: string | null): Promise<ContainedForArchive> {
+/**
+ * What containedForArchive reads of engine.db, copied into memory so the snapshot can go before
+ * history.db is exported: ids and the erasure records, no content. Throws if a table is missing.
+ */
+export function engineIdsForArchive(engineSnap: string): Database.Database {
+  const src = new Database(engineSnap, { readonly: true });
+  const mem = new Database(':memory:');
+  try {
+    const copy: Array<[string, string, string]> = [
+      ['contained', 'container_kind, container_id, kind, connection_id, first_at', 'SELECT container_kind, container_id, kind, connection_id, first_at FROM contained'],
+      ['containment_erasures', 'kind, connection_id, state, done_at', 'SELECT kind, connection_id, state, done_at FROM containment_erasures'],
+      ['threads', 'id', 'SELECT id FROM threads'],
+      ['thread_messages', 'thread_id', 'SELECT DISTINCT thread_id FROM thread_messages'],
+      ['bulk_runs', 'id', 'SELECT id FROM bulk_runs'],
+      ['audit_log', 'run_id', 'SELECT DISTINCT run_id FROM audit_log WHERE run_id IS NOT NULL'],
+    ];
+    for (const [table, cols, select] of copy) {
+      const names = cols.split(', ');
+      mem.exec(`CREATE TABLE ${table} (${cols})`);
+      const insert = mem.prepare(`INSERT INTO ${table} (${cols}) VALUES (${names.map(() => '?').join(', ')})`);
+      const rows = src.prepare(select).raw().iterate() as Iterable<unknown[]>;
+      mem.transaction(() => { for (const row of rows) insert.run(...row); })();
+    }
+    return mem;
+  } catch (err) {
+    mem.close();
+    throw err;
+  } finally {
+    src.close();
+  }
+}
+
+async function containedFrom(engineIds: Database.Database | 'unreadable' | null, historySnap: string | null): Promise<ContainedForArchive> {
+  if (engineIds === 'unreadable') return { unknown: true };
+  // containedForArchive closes only what it opened; the in-memory copy stays the caller's.
+  return containedForArchive(engineIds, historySnap);
+}
+
+export async function containedForArchive(engineSnap: string | Database.Database | null, historySnap: string | null): Promise<ContainedForArchive> {
   if (engineSnap === null && historySnap === null) return { containers: null };
   let engine: Database.Database | null = null;
   let history: Database.Database | null = null;
@@ -576,7 +615,7 @@ export async function containedForArchive(engineSnap: string | null, historySnap
     const { ContainmentMirror } = await import('./history-markers.js');
     const { threadErasureIds } = await import('./thread-erasure.js');
     if (engineSnap !== null) {
-      engine = new Database(engineSnap, { readonly: true });
+      engine = typeof engineSnap === 'string' ? new Database(engineSnap, { readonly: true }) : engineSnap;
     } else {
       // No engine.db: its `contained` holds nothing, read through the same function.
       engine = new Database(':memory:');
@@ -631,7 +670,8 @@ export async function containedForArchive(engineSnap: string | null, historySnap
   } catch {
     return { unknown: true };
   } finally {
-    engine?.close();
+    // A handed-in copy is the caller's to close.
+    if (typeof engineSnap !== 'object' || engineSnap === null) engine?.close();
     history?.close();
   }
 }
@@ -735,23 +775,27 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       tar.addBuffer(README_NAME, Buffer.from(renderReadme(isolation, provisioned), 'utf8'), mtime);
       const asOf = new Date(now()).toISOString();
       const stores: StorePart[] = [];
-      // engine.db's and history.db's snapshots stay until the containers of the store connections
-      // are read from them: the same state the carried rows come from, never the live files.
-      // Read, and removed, as soon as both are written: the later stores' space checks do not
-      // carry them.
-      const keep = new Set(['engine.db', 'history.db']);
-      const kept = (store: string): string | null => (stores.find((s) => s.store === store)?.present === true ? join(dir, `${store}.snapshot`) : null);
+      // The containers of the store connections are read from the same snapshots the carried rows
+      // come from, never the live files: engine.db's ids are copied into memory before its snapshot
+      // goes, and read with history.db's snapshot before that one goes, so no later store's space
+      // check sees either.
+      let engineIds: Database.Database | 'unreadable' | null = null;
       let contained: ContainedForArchive | null = null;
       try {
         for (const store of INCLUDED_STORES) {
-          stores.push(await exportStore(tar, dataDir, dir, store, opts, mtime, keep.has(store)));
-          if (contained === null && [...keep].every((k) => stores.some((s) => s.store === k))) {
-            contained = await containedForArchive(kept('engine.db'), kept('history.db'));
-            for (const k of keep) rmSync(join(dir, `${k}.snapshot`), { force: true });
-          }
+          const read = store === 'engine.db'
+            ? async (snap: string): Promise<void> => {
+              try { engineIds = engineIdsForArchive(snap); } catch { engineIds = 'unreadable'; }
+            }
+            : store === 'history.db'
+              ? async (snap: string): Promise<void> => { contained = await containedFrom(engineIds, snap); }
+              : undefined;
+          stores.push(await exportStore(tar, dataDir, dir, store, opts, mtime, read));
         }
+        // history.db absent (its snapshot was never read): engine.db's ids alone.
+        if (contained === null) contained = await containedFrom(engineIds, null);
       } finally {
-        for (const k of keep) rmSync(join(dir, `${k}.snapshot`), { force: true });
+        if (engineIds !== null && engineIds !== 'unreadable') (engineIds as Database.Database).close();
       }
       // Both stores are in INCLUDED_STORES, so this ran; if not, say so rather than name nothing.
       contained ??= { unknown: true };
