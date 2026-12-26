@@ -1876,8 +1876,9 @@ const WC_CORE_RESOURCES = [
  * routes of its own under those too. A route below one of those resources counts as the
  * resource's, a plugin's own included: the field table reads what those routes set. The store
  * cart's extensions route runs the update a plugin registered for it, so it counts as a plugin's.
- * A plugin's custom content under `wp/v2` is content and counts as WordPress's. WooCommerce's point-of-sale and commerce-protocol namespaces are left
- * out: they place orders. What the routes here set off is the field table's.
+ * A plugin's custom content under `wp/v2` is content and counts as WordPress's. WooCommerce's
+ * point-of-sale and commerce-protocol namespaces are left out: they place orders. What the routes
+ * here set off is the field table's.
  */
 const CORE_REST_ROUTE = new RegExp(`^/(?:${[
   'wp/v2(?:/.*)?', 'batch/v1', 'oembed/1\\.0(?:/.*)?', 'wp-abilities/v1(?:/.*)?', 'wp-block-editor/v1(?:/.*)?', 'wp-site-health/v1(?:/.*)?',

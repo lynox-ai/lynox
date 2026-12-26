@@ -2962,8 +2962,11 @@ describe('a plugin\'s own door', () => {
     const pad = 'x'.repeat(GATE_READ_MAX_BYTES + 1);
     expect(outboundEffectOfWrite(`${SHOP}/shop/`, 'POST', `wc-ajax=acme_pay_confirm_order&pad=${pad}`, FORM)).toEqual(held('wc_ajax'));
     expect(outboundEffectOfWrite(`${SHOP}/shop/`, 'POST', `rest_route=/acme-pay/v1/express/order&pad=${pad}`, FORM)).toEqual(held('rest'));
+    // The name escaped, and as PHP renames it.
+    expect(outboundEffectOfWrite(`${SHOP}/shop/`, 'POST', `rest%5Froute=/acme-pay/v1/express/order&pad=${pad}`, FORM)).toEqual(held('rest'));
+    expect(outboundEffectOfWrite(`${SHOP}/shop/`, 'POST', `rest.route=/acme-pay/v1/express/order&pad=${pad}`, FORM)).toEqual(held('rest'));
     // CONTROL: the same body without either name holds nowhere off WordPress.
-    expect(outboundEffectOfWrite('https://api.example.com/items/5', 'POST', `note=x&pad=${pad}`, FORM)).not.toEqual(held('rest'));
+    expect(outboundEffectOfWrite('https://api.example.com/items/5', 'POST', `note=x&pad=${pad}`, FORM)).toBeNull();
   });
   it('holds the store cart\'s extensions route, which runs a plugin\'s update, and keeps the cart\'s own routes', () => {
     expect(outboundEffectOfWrite(`${SHOP}/wp-json/wc/store/v1/cart/extensions`, 'POST', '{"namespace":"acme","data":{}}', JSON_CT)).toEqual(held('rest'));
