@@ -47,6 +47,46 @@ export function hashQuery(query: string): string {
 /** Sentinel for results SearXNG returned without engine attribution. Picked to avoid colliding with any real engine module name. */
 const ENGINE_UNATTRIBUTED = '<unattributed>';
 
+/**
+ * Engines of the search sidecar that are not general web search: their hits say nothing about
+ * whether web search still works. `<unattributed>` is a hit no engine was named for.
+ */
+export const NON_WEB_ENGINES: ReadonlySet<string> = new Set(['wikipedia', 'wikidata', 'currency', ENGINE_UNATTRIBUTED]);
+
+/**
+ * A search whose web engines did not answer: at least one named itself unresponsive and at most
+ * one brought hits, so the list can be one engine's guess at the query (a shared address the
+ * other engines block leaves one engine whose hits may not match the query at all).
+ */
+export interface SearchDegradation {
+  /** The web engines the backend named unresponsive for this query. */
+  readonly unresponsive: readonly string[];
+  /** The web engines that brought hits; empty or one. */
+  readonly answering: readonly string[];
+}
+
+const degradations = new WeakMap<readonly SearchResult[], SearchDegradation>();
+
+/** The degradation a provider noted for exactly this result list, or nothing. A copy of the list carries none. */
+export function searchDegradation(results: readonly SearchResult[]): SearchDegradation | undefined {
+  return degradations.get(results);
+}
+
+/** An engine name as the tool may print it: a module name, nothing else. */
+const ENGINE_NAME = /^[a-z0-9][a-z0-9 _.-]{0,39}$/i;
+
+/**
+ * The degradation of one SearXNG answer, from every hit it returned (not only the ones kept) and
+ * the engines it named unresponsive. Names that are no plain module name are left out.
+ */
+export function judgeSearxngAnswer(hits: readonly { engine?: string | undefined; engines?: string[] | undefined }[], unresponsive: readonly string[]): SearchDegradation | undefined {
+  const web = (name: string): boolean => !NON_WEB_ENGINES.has(name) && ENGINE_NAME.test(name);
+  const down = [...new Set(unresponsive.filter(web))];
+  if (down.length === 0) return undefined;
+  const answering = [...new Set(hits.flatMap((r) => hitEngines(r)).filter(web))];
+  return answering.length <= 1 ? { unresponsive: down, answering } : undefined;
+}
+
 export interface SearchOptions {
   maxResults?: number | undefined;
   topic?: 'general' | 'news' | 'finance' | 'science' | 'it' | undefined;
@@ -254,6 +294,8 @@ export class SearXNGProvider implements SearchProvider {
 
     const unresponsive = (data.unresponsive_engines ?? [])
       .map(e => Array.isArray(e) ? e[0] : String(e));
+    const degraded = judgeSearxngAnswer(data.results, unresponsive);
+    if (degraded !== undefined) degradations.set(results, degraded);
 
     if (channels.webSearch.hasSubscribers) {
       const engineHits: Record<string, number> = {};

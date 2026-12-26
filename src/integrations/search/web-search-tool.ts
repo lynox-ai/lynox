@@ -1,6 +1,7 @@
 import type { IAgent, ToolEntry } from '../../types/index.js';
 import type { ToolContext } from '../../core/tool-context.js';
-import type { SearchProvider, SearchResult } from './search-provider.js';
+import type { SearchDegradation, SearchProvider, SearchResult } from './search-provider.js';
+import { searchDegradation } from './search-provider.js';
 import { extractContent } from './content-extractor.js';
 import { getErrorMessage } from '../../core/utils.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
@@ -64,6 +65,19 @@ async function enrichResults(results: SearchResult[], ctx?: ToolContext | undefi
     const content = contentMap.get(r.url);
     return content ? { ...r, content } : r;
   });
+}
+
+/**
+ * The tool's own word before a degraded search's results (`SearchDegradation`): the hits stay, so
+ * a search on its last engine still answers, but the model is told they may not match the query
+ * and that the user is to hear the search is degraded.
+ */
+export function degradedSearchNote(d: SearchDegradation): string {
+  const from = d.answering.length === 1
+    ? `The results below come from ${d.answering[0]!} alone and may not match the query.`
+    : 'No other web engine answered.';
+  return `Search degraded: ${String(d.unresponsive.length)} web search engine(s) did not answer (${d.unresponsive.join(', ')}). ${from} `
+    + 'Check every result against the query before you use it, and tell the user that the web search is degraded right now.';
 }
 
 function formatSearchResults(results: SearchResult[]): string {
@@ -202,6 +216,8 @@ Use topic to narrow: "news" for current events, "science" for papers/research. F
             topic: input.topic,
             timeRange: input.time_range,
           }, ctx);
+          // Read before the rerank: the provider notes it on the list it returned, not on a copy.
+          const degraded = searchDegradation(results);
           // Rerank BEFORE enrichment: dropping low-relevance hits first
           // avoids fetching full pages for results we're about to discard.
           // No-op unless LYNOX_SEARCH_RERANK is enabled; falls through on
@@ -241,9 +257,10 @@ Use topic to narrow: "news" for current events, "science" for papers/research. F
           agent.searchResultAddresses?.noteResults(input.query, results.map((r) => r.url));
           agent.allowedTargets?.noteListed(results.map((r) => r.url));
           const formatted = formatSearchResults(results);
-          if (results.length === 0) return formatted;
+          const note = degraded === undefined ? '' : degradedSearchNote(degraded) + '\n\n';
+          if (results.length === 0) return note + formatted;
           const { wrapUntrustedData } = await import('../../core/data-boundary.js');
-          const wrapped = wrapUntrustedData(formatted, 'web_search');
+          const wrapped = note + wrapUntrustedData(formatted, 'web_search');
           return looksLikeApiSetupResearch(input.query, undefined)
             ? wrapped + '\n' + apiSetupReminder(agent)
             : wrapped;

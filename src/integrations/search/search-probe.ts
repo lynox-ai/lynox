@@ -10,7 +10,7 @@
  * `judgeSearchProbe` is pure: the caller runs the query and passes what came back.
  * `SearchProbeRunner` runs it on a timer and keeps the last verdict for the health body.
  */
-import { FallbackSearchProvider, hashQuery } from './search-provider.js';
+import { FallbackSearchProvider, hashQuery, NON_WEB_ENGINES } from './search-provider.js';
 import type { SearchProvider, SearchResult, WebSearchEvent } from './search-provider.js';
 import type { ToolContext } from '../../core/tool-context.js';
 import type { SearchProbeState } from '../../contract/http.js';
@@ -36,12 +36,6 @@ export const SEARCH_PROBE_EXPECTED_HOSTS: readonly string[] = ['stadt-zuerich.ch
 const PROVIDER_HOSTS: readonly string[] = [
   'google.com', 'bing.com', 'brave.com', 'search.brave.com', 'duckduckgo.com', 'qwant.com', 'mojeek.com', 'startpage.com',
 ];
-
-/**
- * Engines of the search sidecar that are not general web search: their hits say nothing about
- * whether web search still works. `<unattributed>` is a hit no engine was named for.
- */
-const NON_WEB_ENGINES: ReadonlySet<string> = new Set(['wikipedia', 'wikidata', 'currency', '<unattributed>']);
 
 /** Fewer general web engines with hits than this reads as a sidecar running on its last engine. */
 export const SEARCH_PROBE_MIN_WEB_ENGINES = 2;
