@@ -1043,6 +1043,10 @@ export class ArtifactStore {
     const stamp = stampAfterWrite(this.gate, 'report', where === 'stamped' ? this.stampOf(id) : null, writer, 'write');
     if (where === 'clean') return this.clean.restore(id, version);
     if (stamp === null) throw new StampedWriteRefused('unreadable', 'report');
+    // A restore keeps the type stored with the report; it is held to the same types as a save,
+    // so a type set some other way does not bring html or svg into the stamped root.
+    const type = this.contained?.entry(id)?.type;
+    if (type === undefined || !STAMPED_TYPES.has(type)) throw new StampedWriteRefused('type', 'report');
     const root = this.containedRoot();
     const restored = this.inStampedRoot(() => root.restore(id, version, stamp));
     return restored === null ? null : { ...restored, stamped: true };
