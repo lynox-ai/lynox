@@ -5907,8 +5907,16 @@ describe('LynoxHTTPApi', () => {
       try {
         a = send('first');
         await wait(() => extractHolds.length === 1);
+        // The first message holds the thread while it is prepared, so the route refuses a second
+        // one (chat-turn-key-route.test.ts). Its hold is dropped here to reach the slot's own
+        // ownership, which still has to hold if two runs ever overlap.
+        const held = (api as unknown as { turnReservations: Map<string, unknown> }).turnReservations;
+        // Read now, asserted once the second message is sent: a throw before that would leave its
+        // queued run implementation to the next test.
+        const firstHeld = held.delete(sid);
         b = send('second');
         await wait(() => extractHolds.length === 0);
+        expect(firstHeld, 'positive control: the first message held the thread').toBe(true);
         expect(extractHolds.length, 'positive control: setup reached').toBe(0);
         expect(slots.has(sid), 'positive control: no slot set').toBe(false);
         openA();
@@ -5966,8 +5974,16 @@ describe('LynoxHTTPApi', () => {
       try {
         a = send('first');
         await wait(() => extractHolds.length === 1);
+        // The first message holds the thread while it is prepared, so the route refuses a second
+        // one (chat-turn-key-route.test.ts). Its hold is dropped here to reach the slot's own
+        // ownership, which still has to hold if two runs ever overlap.
+        const held = (api as unknown as { turnReservations: Map<string, unknown> }).turnReservations;
+        // Read now, asserted once the second message is sent: a throw before that would leave its
+        // queued run implementation to the next test.
+        const firstHeld = held.delete(sid);
         b = send('second');
         await wait(() => extractHolds.length === 0);
+        expect(firstHeld, 'positive control: the first message held the thread').toBe(true);
         expect(extractHolds.length, 'positive control: setup reached').toBe(0);
         openA();
         await wait(() => finishA !== undefined);
