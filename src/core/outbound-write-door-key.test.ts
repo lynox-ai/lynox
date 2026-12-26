@@ -26,7 +26,8 @@ describe('the name of a plugin door', () => {
     ['a route without a version segment', `${SHOP}/wp-json/acme/orders`, '{"x":1}', JSON_CT, 'rest', 'acme'],
     ['a route whose second segment only starts like a version', `${SHOP}/wp-json/acme/v1x/orders`, '{"x":1}', JSON_CT, 'rest', 'acme'],
     ['a wc-ajax action', `${SHOP}/?wc-ajax=acme_x`, '{"x":1}', JSON_CT, 'wc_ajax', 'acme_x'],
-    ['a wc-ajax action escaped and in capitals', `${SHOP}/?wc%2Dajax=ACME%5Fx`, '{"x":1}', JSON_CT, 'wc_ajax', 'acme_x'],
+    // An action is its hook's name as written: escapes are read, capitals stay.
+    ['a wc-ajax action escaped and in capitals', `${SHOP}/?wc%2Dajax=ACME%5Fx`, '{"x":1}', JSON_CT, 'wc_ajax', 'ACME_x'],
     ['a wc-ajax action in a form body alone', `${SHOP}/`, 'wc-ajax=acme_x&n=1', FORM, 'wc_ajax', 'acme_x'],
     ['the same wc-ajax action in the URL and the body', `${SHOP}/?wc-ajax=acme_x`, 'wc-ajax=acme_x&n=1', FORM, 'wc_ajax', 'acme_x'],
     ['an admin-ajax action in the body', `${SHOP}/wp-admin/admin-ajax.php`, 'action=acme_x&n=1', FORM, 'admin_ajax', 'acme_x'],
@@ -150,6 +151,39 @@ describe('a door the owner let be treated like any other write', () => {
     }
     // The same name as an admin-ajax action is another door.
     expect(outboundEffectOfWrite(`${SHOP}/wp-admin/admin-ajax.php`, 'POST', 'action=x', FORM, allows)).toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS.admin_ajax });
+  });
+
+  // WordPress runs `wc_ajax_{action}` and `wp_ajax_{action}` by the name as written: another case
+  // is another hook, possibly another plugin's.
+  it.each([
+    ['wc_ajax', `${SHOP}/?wc-ajax=ACME_X`, '{}', JSON_CT, `${SHOP}/?wc-ajax=acme_x`],
+    ['admin_ajax', `${SHOP}/wp-admin/admin-ajax.php`, 'action=ACME_X', FORM, `${SHOP}/wp-admin/admin-ajax.php`],
+  ] as const)('matches a %s action in its case: another case stays held', (door, url, body, headers, control) => {
+    const allows = allow([host, door, 'acme_x']);
+    expect(outboundEffectOfWrite(url, 'POST', body, headers, allows)).toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS[door] });
+    // CONTROL: the action as allowed is lifted.
+    expect(outboundEffectOfWrite(control, 'POST', door === 'admin_ajax' ? 'action=acme_x' : body, headers, allows)).toBeNull();
+  });
+
+  // A route under a first segment of WordPress's or WooCommerce's own is never named, so no yes
+  // stored for a bare `wc` or `wp` lifts it; nor a route that names a payment provider anywhere.
+  it.each([
+    ['a versionless route under wc', `${SHOP}/wp-json/wc/acme/x`, 'wc'],
+    ['the versionless cart extensions', `${SHOP}/wp-json/wc/store/cart/extensions`, 'wc'],
+    ['the versioned cart extensions', `${SHOP}/wp-json/wc/store/v1/cart/extensions`, 'wc/store/v1'],
+    ['the cart extensions as a rest_route', `${SHOP}/?rest_route=/wc/store/cart/extensions`, 'wc'],
+    ['WooCommerce\'s point-of-sale namespace', `${SHOP}/wp-json/wc/pos/v1/orders`, 'wc/pos/v1'],
+    ['a commerce-protocol namespace under wc', `${SHOP}/wp-json/wc/ucp/v1/checkout`, 'wc/ucp/v1'],
+    ['a commerce-protocol namespace on its own', `${SHOP}/wp-json/ucp/v1/checkout`, 'ucp/v1'],
+    ['an agent-readiness namespace', `${SHOP}/wp-json/agent-readiness/v1/order`, 'agent-readiness/v1'],
+    ['a versionless payment route under wc', `${SHOP}/wp-json/wc/stripe/x`, 'wc'],
+    ['a route under wp', `${SHOP}/wp-json/wp/acme/x`, 'wp'],
+    ['a route under a wc- segment', `${SHOP}/wp-json/wc-acme/v1/x`, 'wc-acme/v1'],
+    ['a route under a wp- segment', `${SHOP}/wp-json/wp-acme/v1/x`, 'wp-acme/v1'],
+    ['a payment route below a plugin\'s namespace', `${SHOP}/wp-json/acme/v1/stripe-intent`, 'acme/v1'],
+  ] as const)('offers nothing for %s, and a yes stored for its first segment lifts nothing', (_how, url, stored) => {
+    expect(pluginDoorOffer(url, 'POST', '{"x":1}', JSON_CT)).toBeNull();
+    expect(outboundEffectOfWrite(url, 'POST', '{"x":1}', JSON_CT, allow([host, 'rest', stored]))).toEqual({ field: null, effect: 'money', says: PLUGIN_DOOR_SAYS.rest });
   });
 
   it('still holds a door whose name is not read exactly', () => {

@@ -11032,6 +11032,40 @@ describe('write approvals for the write the question showed (270)', () => {
         expect(await visible({ ...door, url: 'https://other.example/wp-json/acme-pay/v1/express/order' }, unattended({ ...grant, hostPatterns: ['other.example'] }))).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}.`);
         expect(fetchMock).toHaveBeenCalledTimes(2);
       });
+
+      it('lifts the door for the owner\'s grant run only: a mandate\'s run under the same grant is still held', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const grant = grantFor('POST', '/wp-json/acme-pay/v1/express/*');
+        setPluginDoorAllowSource(() => new Set([pluginDoorAllowKey('shop.example', 'rest', 'acme-pay/v1')]));
+        const asMandate = Object.assign(unattended(grant) as object, { principal: { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'M-1' } }) as never;
+        expect(await visible(door, asMandate)).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}.`);
+        expect(fetchMock).not.toHaveBeenCalled();
+        // CONTROL: the owner's run under the same grant writes.
+        await visible(door, unattended(grant));
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('is not offered for a write on a connected account', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        const { ApiStore } = await import('../../core/api-store.js');
+        const store = new ApiStore();
+        store.register({
+          id: 'shop-api', name: 'Shop', base_url: 'https://shop.example/wp-json', description: 'Shop API',
+          auth: { type: 'oauth2', vault_keys: ['SHOP_CLIENT_ID', 'SHOP_CLIENT_SECRET'], oauth: { grant_type: 'refresh_token', client_id_key: 'SHOP_CLIENT_ID', client_secret_key: 'SHOP_CLIENT_SECRET', preset_id: 'example-shop', preset_params: { shop: 'acme' } } },
+        } as never);
+        const before = testCtx.apiStore;
+        testCtx.apiStore = store;
+        try {
+          const { agent, prompt } = agent270({ answer: 'deny' });
+          await visible(door, agent);
+          expect(prompt).toHaveBeenCalledTimes(1);
+          expect(meta(prompt, 0)).toMatchObject({ consent: 'guard' });
+          expect(prompt.mock.calls[0]![1]).toEqual(['allow', 'deny']);
+        } finally {
+          testCtx.apiStore = before;
+        }
+      });
     });
 
     it('tells a run that cannot ask the way out wherever a door is among what holds the write', async () => {

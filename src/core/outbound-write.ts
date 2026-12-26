@@ -1948,6 +1948,8 @@ export function goesThroughPluginDoor(url: string, method: string, body: BodyRea
 export type PluginDoorAllows = ReadonlySet<string>;
 
 const NO_DOOR_ALLOWS: PluginDoorAllows = new Set<string>();
+/** No door treated like other writes: what a reading takes for a call the owner's yes does not cover. */
+export const NO_PLUGIN_DOOR_ALLOWS: PluginDoorAllows = NO_DOOR_ALLOWS;
 let doorAllowSource: (() => PluginDoorAllows) | null = null;
 
 /**
@@ -2011,9 +2013,24 @@ const WC_AJAX_WORDS = new RegExp(escapedWord('wc-ajax'), 'gi');
 /** admin-ajax's and admin-post's endpoints, every time they stand in a text. */
 const ADMIN_AJAX_WORDS = new RegExp(ADMIN_AJAX_WORD.source, 'gi');
 /** An admin-ajax action as a name: plain, as WordPress names its hooks. */
-const PLAIN_DOOR_ACTION = /^[a-z0-9_-]+$/;
+const PLAIN_DOOR_ACTION = /^[A-Za-z0-9_-]+$/;
 /** A REST namespace as a name: plain segments. */
 const PLAIN_NAMESPACE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)*$/;
+/**
+ * The first segments WordPress's and WooCommerce's own routes stand under ({@link CORE_REST_ROUTE}):
+ * several plugins register routes beneath them too, so a route there is never named, with or
+ * without a version. So is any first segment `wp-` or `wc-` begins. WooCommerce's point-of-sale
+ * and commerce-protocol namespaces (`wc/pos/v1` and the like) stand under `wc` and place orders,
+ * as a payment provider's doors do: they are held, and never offered. `ucp` and `agent-readiness`
+ * are named on their own as well, should such a namespace stand outside `wc`.
+ */
+const CORE_REST_FIRST_SEGMENTS: ReadonlySet<string> = new Set([
+  'wp', 'batch', 'oembed', 'wc', 'wccom-site', 'woocommerce', 'woocommerce-email-editor', 'jetpack',
+  'ucp', 'agent-readiness',
+]);
+function isCoreRestFirstSegment(segment: string): boolean {
+  return CORE_REST_FIRST_SEGMENTS.has(segment) || segment.startsWith('wp-') || segment.startsWith('wc-');
+}
 
 function countOf(words: RegExp, text: string): number {
   return text.match(words)?.length ?? 0;
@@ -2021,14 +2038,15 @@ function countOf(words: RegExp, text: string): number {
 
 /**
  * The value a query key has in one part of a request (its query, or one form body), as every
- * reading of it gives that key ({@link queryReadings}, keys as {@link queryKeyName} names them), in
- * lower case: `null` when the key stands more than once in the part. `undefined` when it does not
- * stand there.
+ * reading of it gives that key ({@link queryReadings}, keys as {@link queryKeyName} names them),
+ * trimmed and otherwise as sent: WordPress runs an action's hook by its name as written, so
+ * `ACME_X` is another hook than `acme_x`. `null` when the key stands more than once in the part.
+ * `undefined` when it does not stand there.
  */
 function valuesOfKey(search: string, key: string): Set<string> | null | undefined {
   if ([...new URLSearchParams(search).keys()].filter((k) => queryKeyName(k) === key).length > 1) return null;
   const values = new Set<string>();
-  for (const params of queryReadings(search)) for (const [k, v] of params) if (queryKeyName(k) === key) values.add(v.trim().toLowerCase());
+  for (const params of queryReadings(search)) for (const [k, v] of params) if (queryKeyName(k) === key) values.add(v.trim());
   return values.size === 0 ? undefined : values;
 }
 
@@ -2076,16 +2094,19 @@ function oneValueOf(reading: DoorNameReading, key: string, words?: RegExp): stri
  *   hooks and is not named;
  * - `rest`: the namespace of its one REST route, under WordPress's prefix or as a `rest_route` but
  *   not both: the route's segments up to and including the first version segment (`v2`), else its
- *   first segment. A namespace of WordPress's or WooCommerce's own, under which several plugins
- *   register routes, is not named.
- * Each read in lower case, as the door itself is ({@link normalizeWritePath}), so a name escaped
- * or in capitals is the same name. A WordPress network in subfolders of one host shares that host,
- * so its sites share one name.
+ *   first segment. A route under a first segment of WordPress's or WooCommerce's own
+ *   ({@link isCoreRestFirstSegment}), where several plugins register routes, is not named; nor is a
+ *   route that names a payment provider anywhere ({@link isPaymentDoorName}), so its door is held
+ *   whatever was allowed for its namespace.
+ * An action is compared as sent, escapes read and spaces trimmed: its hook's name is case-sensitive.
+ * A REST route is read in lower case, as the door itself is ({@link normalizeWritePath}), so a
+ * route escaped or in capitals is the same name. A WordPress network in subfolders of one host
+ * shares that host, so its sites share one name.
  */
 function pluginDoorNameOf(door: PluginDoor, reading: DoorNameReading): string | null {
   if (door === 'wc_ajax') {
     const action = oneValueOf(reading, 'wc-ajax', WC_AJAX_WORDS);
-    return action !== null && PLAIN_WC_AJAX.test(action) ? action : null;
+    return action !== null && PLAIN_DOOR_ACTION.test(action) ? action : null;
   }
   if (door === 'admin_ajax') {
     if (reading.ambiguous || !reading.path.endsWith('/admin-ajax.php')) return null;
@@ -2098,6 +2119,7 @@ function pluginDoorNameOf(door: PluginDoor, reading: DoorNameReading): string | 
   const candidates = [...(prefixed === null ? [] : [prefixed[1] ?? '/']), ...reading.routes.slice(1)];
   if (candidates.length !== 1) return null;
   const segments = candidates[0]!.split('/').filter((segment) => segment !== '');
+  if (segments.length === 0 || isCoreRestFirstSegment(segments[0]!) || isPaymentDoorName(segments.join('/'))) return null;
   const version = segments.findIndex((segment) => /^v\d+$/.test(segment));
   const namespace = (version === -1 ? segments.slice(0, 1) : segments.slice(0, version + 1)).join('/');
   if (!PLAIN_NAMESPACE.test(namespace) || CORE_REST_ROUTE.test(`/${namespace}`)) return null;
