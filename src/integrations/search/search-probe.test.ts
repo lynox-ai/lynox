@@ -194,7 +194,23 @@ describe('the timed search probe', () => {
 		}
 	});
 
-	it('an unreadable count stays degraded on purpose: it is a fault on the instance, not a quiet day', async () => {
+	it('the real Brave provider: an answered call, then failing calls spend the bound, reads degraded', async () => {
+		let left = 2;
+		let status = 200;
+		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: status === 200, status, json: async () => ({ web: { results: [] } }) })));
+		try {
+			const brave = new BraveSearchProvider('BSA-probe-test-key', { quota: { take: () => (left-- > 0 ? 'ok' : 'limit') } });
+			await brave.search('answered');
+			status = 503;
+			await brave.search('failed').catch(() => undefined);
+			const runner = new SearchProbeRunner({ provider: brave, log: () => {}, oncePerUtcDay: true, now: () => new Date('2026-12-18T09:00:00Z') });
+			expect(await runner.runOnce()).toBe('degraded');
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('the first take on an unreadable count reads degraded: a fault on the instance, not a quiet day', async () => {
 		vi.stubGlobal('fetch', vi.fn());
 		try {
 			const brave = new BraveSearchProvider('BSA-probe-test-key', { quota: { take: () => 'unavailable' } });
