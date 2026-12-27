@@ -1069,8 +1069,10 @@
 		background-color: var(--color-bg-subtle);
 		border-radius: 0 var(--radius-md) var(--radius-md) 0;
 	}
-	div :global(blockquote p) {
-		margin: 0;
+	/* Paragraphs in a quote keep the spacing they have outside it (`div p`); only the
+	   last one drops it, the quote's own padding closes the box. */
+	div :global(blockquote > :last-child) {
+		margin-bottom: 0;
 	}
 
 	/* Lists */
