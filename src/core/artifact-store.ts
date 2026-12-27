@@ -350,6 +350,16 @@ class ArtifactRoot {
     }, () => ({ fd: null, created: !existsSync(path) }));
   }
 
+  /**
+   * When a save wrote `rel`: the file's own time if it is later than `now`, the time the save
+   * took before it wrote. reconcile() counts a file newer than its entry as edited outside a
+   * save, so an entry dated before a write that landed late would count the save twice.
+   */
+  private writtenAt(rel: string, now: string): string {
+    const st = this.statRel(rel);
+    return st !== null && st.mtimeMs > Date.parse(now) ? new Date(st.mtimeMs).toISOString() : now;
+  }
+
   /** Empty and write the file {@link openContent} opened, and close it. */
   private fillContent(fd: number | null, rel: string, data: string): void {
     if (fd === null) {
@@ -781,6 +791,7 @@ class ArtifactRoot {
       return this.update(meta, opened, opts, now, true);
     }
     this.fillContent(opened.fd, `${id}.html`, opts.content);
+    meta.updatedAt = this.writtenAt(`${id}.html`, now);
     this.index.push(meta);
     this.saveIndex();
     return { ...meta, content: opts.content };
@@ -819,7 +830,7 @@ class ArtifactRoot {
     existing.description = opts.description ?? existing.description;
     existing.type = opts.type ?? existing.type;
     if (opts.stamp) (existing as IndexEntry).stamp = opts.stamp;
-    existing.updatedAt = now;
+    existing.updatedAt = this.writtenAt(`${existing.id}.html`, now);
     existing.version += 1;
     if (adopt) this.index.push(existing);
     this.saveIndex();
