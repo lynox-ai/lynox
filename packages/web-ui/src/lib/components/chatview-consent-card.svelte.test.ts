@@ -848,6 +848,14 @@ describe('a question whose buttons lie below the stack\'s bottom', () => {
 		expect(cue()?.textContent).toContain('Antwort weiter unten');
 	});
 
+	it('a confirmation worded in English on a German page says it in English, as its buttons do', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { consentLanguage: 'en' });
+		await settle();
+		expect(cue()?.textContent).toContain('Answer further down');
+	});
+
 	it('its click scrolls the stack one view down, so no line is passed over', async () => {
 		i18n.setLocale('en');
 		cardBottom = 900;
