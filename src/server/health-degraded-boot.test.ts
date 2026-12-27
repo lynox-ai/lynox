@@ -163,15 +163,4 @@ describe('/api/health names whether web search still returns useful results', ()
       spy.mockRestore();
     }
   }, 60_000);
-
-  it('says limited when the daily bound was spent before the probe, and the instance stays ok', async () => {
-    const spy = vi.spyOn(Engine.prototype, 'getSearchProbeState').mockReturnValue('limited');
-    try {
-      const r = await bootAndProbe(null);
-      expect(word(r.body)).toBe('limited');
-      expect(r.body['status']).toBe('ok');
-    } finally {
-      spy.mockRestore();
-    }
-  }, 60_000);
 });

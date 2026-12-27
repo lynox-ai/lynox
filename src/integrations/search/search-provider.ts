@@ -609,9 +609,11 @@ function mapBraveResult(raw: unknown): SearchResult | null {
 /**
  * The instance's daily bound on a shared Brave key is spent: no call went out. Its own class so
  * the search probe can tell a spent bound from a backend that fails (`SearchProbeRunner`).
+ * `lastCallOk` says how the provider's last call that went out ended: failed calls count against
+ * the bound too, so a bound spent on a failing backend must not read as a quiet day.
  */
 export class SearchDailyLimitError extends Error {
-  constructor() {
+  constructor(readonly lastCallOk: boolean | undefined) {
     super('Brave Search daily limit for this instance reached');
     this.name = 'SearchDailyLimitError';
   }
@@ -628,6 +630,8 @@ export class BraveSearchProvider implements SearchProvider {
   readonly #searchLang: string | undefined;
   readonly #safesearch: 'off' | 'moderate' | 'strict';
   readonly #quota: { take(): 'ok' | 'limit' | 'unavailable' } | undefined;
+  /** How the last call that went out ended; undefined before the first one of this process. */
+  #lastCallOk: boolean | undefined;
 
   constructor(apiKey: string, opts?: BraveSearchOptions) {
     const key = apiKey.trim();
@@ -660,8 +664,10 @@ export class BraveSearchProvider implements SearchProvider {
     const url = braveSearchUrl(params);
     assertEgressAllowed(url, ctx);
     const quota = this.#quota?.take() ?? 'ok';
-    if (quota === 'limit') throw new SearchDailyLimitError();
+    if (quota === 'limit') throw new SearchDailyLimitError(this.#lastCallOk);
     if (quota === 'unavailable') throw new Error('Brave Search count for this instance unavailable');
+    // Failed until it has an answer: any throw below leaves it false.
+    this.#lastCallOk = false;
     let response: Response;
     try {
       response = await fetch(url, {
@@ -703,6 +709,7 @@ export class BraveSearchProvider implements SearchProvider {
       channels.webSearch.publish(event);
     }
 
+    this.#lastCallOk = true;
     return results;
   }
 

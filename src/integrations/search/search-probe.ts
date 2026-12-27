@@ -196,8 +196,10 @@ export class SearchProbeRunner {
       log(`[lynox] search probe: ${v.status} provider=${this.deps.provider.name} results=${String(v.results)} matching=${String(v.matching)} empty_host=${String(v.emptyHost)}${engines}${v.reasons.length > 0 ? ` reasons=${v.reasons.join(',')}` : ''}`);
     } catch (err) {
       // A spent daily bound on a shared key is not a failing backend: the probe sent nothing, and
-      // the monitor must not read the rest of the day as an outage.
-      if (err instanceof SearchDailyLimitError) {
+      // the monitor must not read the rest of the day as an outage. Only when the provider's last
+      // call that went out answered: failed calls spend the bound too, and a bound spent on a
+      // failing backend, or with no call seen since boot, stays degraded.
+      if (err instanceof SearchDailyLimitError && err.lastCallOk === true) {
         this._state = 'limited';
         log(`[lynox] search probe: limited provider=${this.deps.provider.name}`);
         return this._state;
