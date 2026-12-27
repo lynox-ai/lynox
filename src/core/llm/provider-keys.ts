@@ -11,7 +11,7 @@ import { LLM_CATALOG, vaultSlotForEndpoint, pinnedVaultSlotForEndpoint } from '.
 import { isGuardedBaselineHost } from './endpoint-allowlist.js';
 import { cpSuppliesLLMKey } from '../../contract/vocab.js';
 import { readEnvAlias } from '../env.js';
-import { configApiKeyIsAnthropicKey, anthropicKeyFitsDestination, isEngineAnthropicEnvCopy, anthropicWireTargetsAnthropicApi } from './anthropic-key-shape.js';
+import { configApiKeyIsAnthropicKey, anthropicKeyFitsDestination, isEngineAnthropicEnvCopy } from './anthropic-key-shape.js';
 
 export const VAULT_SLOT_BY_PROVIDER: Readonly<Record<LLMProvider, string | null>> = Object.freeze({
   anthropic: 'ANTHROPIC_API_KEY',
@@ -142,6 +142,29 @@ export interface ResolveProviderApiKeyInput {
 }
 
 /**
+ * Does a request on the Anthropic wire with this base URL go to https://api.anthropic.com, on
+ * its default port? Without a base URL the SDK takes `ANTHROPIC_BASE_URL`, and without that
+ * api.anthropic.com. This is the answer to "may the key be sent", so unlike
+ * `anthropicWireTargetsAnthropicApi`, which answers "must it be withheld", a URL that does not
+ * parse, plain http, another port or a user part in the URL count as no.
+ */
+function sendsToAnthropicApi(apiBaseURL: string | undefined): boolean {
+  const url = apiBaseURL !== undefined && apiBaseURL !== '' ? apiBaseURL : process.env['ANTHROPIC_BASE_URL'];
+  if (url === undefined || url === '') return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === 'https:'
+    && parsed.port === ''
+    && parsed.username === ''
+    && parsed.password === ''
+    && parsed.hostname.toLowerCase().replace(/\.+$/, '') === 'api.anthropic.com';
+}
+
+/**
  * Resolve the API key for the active LLM endpoint with priority
  * env > vault > config.api_key (legacy Anthropic-only fallback). On a pool tier
  * only the environment counts (see {@link poolSuppliesLLMKeys}).
@@ -168,10 +191,10 @@ export function resolveProviderApiKey(input: ResolveProviderApiKeyInput): string
 
   // A config without `provider` is an Anthropic one: the client is built on the Anthropic wire
   // and the settings page shows Anthropic. Its key is the Anthropic slot, but only on the way
-  // to api.anthropic.com. With an unset provider no catalog entry binds the endpoint, so toward
-  // any other base URL nothing is chosen, as before.
+  // to https://api.anthropic.com. With an unset provider no catalog entry binds the endpoint,
+  // so toward any other base URL nothing is chosen, as before.
   const providerSlot = provider === undefined
-    ? (anthropicWireTargetsAnthropicApi(apiBaseURL) ? ANTHROPIC_VAULT_SLOT : null)
+    ? (sendsToAnthropicApi(apiBaseURL) ? ANTHROPIC_VAULT_SLOT : null)
     : vaultSlotForProvider(provider);
   const slot = byEndpoint ?? providerSlot;
   if (!slot) return undefined;

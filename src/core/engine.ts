@@ -942,7 +942,7 @@ export class Engine {
     });
     // Mirror the resolved Anthropic key into process.env so secondary SDK
     // instances (llm-helper's `callForStructuredJson` for the api_setup
-    // docs_url bootstrap, etc.) pick it up. Only for Anthropic — for
+    // docs_url bootstrap, etc.) pick it up. Only for Anthropic (an unset provider is Anthropic) — for
     // openai/custom the adapter consumes the key directly via constructor,
     // and we must NOT leak a Mistral/custom key into ANTHROPIC_API_KEY.
     // Those instances take no base URL of ours: they go to `ANTHROPIC_BASE_URL`, else to
@@ -950,7 +950,7 @@ export class Engine {
     // an Anthropic key. A copy the engine writes is recorded, so the resolver checks it as the
     // stored value it is and does not take it for a key the user set in the environment.
     if (
-      apiKey && this.userConfig.provider === 'anthropic' &&
+      apiKey && (this.userConfig.provider ?? 'anthropic') === 'anthropic' &&
       (hasAnthropicKeyShape(apiKey) || !anthropicWireTargetsAnthropicApi(undefined)) &&
       process.env['ANTHROPIC_API_KEY'] !== apiKey
     ) {

@@ -13,6 +13,7 @@ import {
   mayFallBackToStoredKey,
   enrichTierSetCreds,
   migrateLegacyEndpointKey,
+  resetWithheldNoticeForTests,
 } from './provider-keys.js';
 import type { TierSet } from '../../types/config.js';
 import { ANTHROPIC_KEY_PREFIX } from './anthropic-key-shape.js';
@@ -616,6 +617,28 @@ describe('resolveProviderApiKey — a config without provider', () => {
       .toBeUndefined();
   });
 
+  it.each([
+    ['plain http', 'http://api.anthropic.com'],
+    ['another port', 'https://api.anthropic.com:8443'],
+    ['a user part', 'https://user@api.anthropic.com'],
+    ['a longer host', 'https://api.anthropic.com.example.com'],
+    ['a scheme and no host', 'http:api'],
+    ['a URL that does not parse', 'https://'],
+  ])('gives the stored key to no base URL with %s', (_what, apiBaseURL) => {
+    expect(resolveProviderApiKey({ provider: undefined, apiBaseURL, secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBeUndefined();
+  });
+
+  it('CONTROL: the same host with a trailing dot and the default port is api.anthropic.com', () => {
+    expect(resolveProviderApiKey({ provider: undefined, apiBaseURL: 'https://API.anthropic.com.:443/', secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBe(VAULT_ANTHROPIC_KEY);
+  });
+
+  it('does not lend the legacy config.api_key', () => {
+    expect(resolveProviderApiKey({ provider: undefined, secretStore: vault(''), userConfig: { api_key: LEGACY_ANTHROPIC_KEY } }))
+      .toBeUndefined();
+  });
+
   it('gives the stored key to no base URL set in the environment', () => {
     vi.stubEnv('ANTHROPIC_BASE_URL', 'https://proxy.example.com/v1');
     expect(resolveProviderApiKey({ provider: undefined, secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
@@ -623,8 +646,11 @@ describe('resolveProviderApiKey — a config without provider', () => {
   });
 
   it('still withholds a stored value that is not an Anthropic key', () => {
+    resetWithheldNoticeForTests();
+    const notice = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     expect(resolveProviderApiKey({ provider: undefined, secretStore: vault('not-an-anthropic-key-0123456789'), userConfig: {} }))
       .toBeUndefined();
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining('does not hold an Anthropic key'));
   });
 });
 

@@ -175,6 +175,11 @@ describe('Engine — the resolved Anthropic key goes into the environment only w
     expect(() => client.messages.create({ model: 'm', max_tokens: 1, messages: [] })).toThrow(STORED_KEY_NOT_ANTHROPIC);
   });
 
+  it('puts the key into the environment for a config that names no provider', async () => {
+    await reloadWith({}, ANTHROPIC_SHAPED);
+    expect(process.env['ANTHROPIC_API_KEY']).toBe(ANTHROPIC_SHAPED);
+  });
+
   it('CONTROL: a key the user set in the environment is theirs and is not checked', async () => {
     vi.stubEnv('ANTHROPIC_API_KEY', FOREIGN);
     const { resolveProviderApiKey } = await vi.importActual<typeof import('./llm/provider-keys.js')>('./llm/provider-keys.js');
