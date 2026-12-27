@@ -52,7 +52,7 @@ describe('stampedLeftOutLine: the fixed text and its count forms', () => {
 		expect(stampedLeftOutLine(counts, 'backup', tf)).toBe(expected);
 	});
 
-	it('the migration line starts with its own words, the rest is the same', () => {
+	it('the migration line has its own words, at the start and in the reason', () => {
 		setLocale('de');
 		expect(stampedLeftOutLine({ tables: 1, cards: 1 }, 'migration', tf)).toBe('Bei diesem Umzug nicht mitgenommen: 1 Tabelle und 1 Suchbegriff-Liste, ' + DE_MIGRATION_TAIL);
 		setLocale('en');
