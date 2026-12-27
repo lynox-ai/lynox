@@ -551,7 +551,14 @@ function shopifyHostHint(input: BulkPlanInput, agent: IAgent): string {
   const list = input.source_list;
   if (typeof list === 'object' && list !== null && isPlannerShopifyForm((list as Record<string, unknown>)['form'])) return '';
   // The image form only where the connection may run it (`mediaCaseFor`); elsewhere the note.
-  const access = mediaCaseFor(input, agent);
+  // The hint is built in the refusal path: a failure reading the connection must not replace the
+  // refusal with its own text, which no scan has seen. Then the refusal goes out without the hint.
+  let access: ReturnType<typeof mediaCaseFor>;
+  try {
+    access = mediaCaseFor(input, agent);
+  } catch {
+    return '';
+  }
   return access.kind === 'writable'
     ? ' target_host is a Shopify store: to change its products across the store, plan with source_list and form shopify (product fields) or shopify_media (image alt texts).'
     : ` target_host is a Shopify store: to change its products across the store, plan with source_list and form shopify (product fields). ${SHOPIFY_MEDIA_NOTE[access.kind](access.host, access.cause ?? 'unbound')}`;

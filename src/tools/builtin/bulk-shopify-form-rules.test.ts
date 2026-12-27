@@ -146,6 +146,21 @@ describe('a refused bulk_plan in a Shopify form', () => {
     expect(await plan({ source_file: 'products.json' })).not.toContain('target_host is a Shopify store');
   });
 
+  // The hint reads the store's connection in the refusal path. A failure there must not replace
+  // the refusal: the refusal goes out as it is, without the hint and without the failure's text.
+  it('a refused plan on a Shopify store whose connection cannot be read keeps its refusal, without the hint or the read failure', async () => {
+    const failing = { getByHostname: () => { throw new Error('api store read failed: STORE-FAILURE-TEXT'); } };
+    const failingAgent = { toolContext: { bulkLedger: ledger, apiStore: failing }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
+    const input = { target_system: 'http', target_host: HOST, source_file: 'products.json' } as Parameters<typeof bulkPlanTool.handler>[0];
+    const refusal = await bulkPlanTool.handler(input, failingAgent).then(() => null, (err: unknown) => err);
+    expect(refusal?.constructor.name).toBe('BulkPlanRefusal');
+    const text = (refusal as Error).message;
+    expect(text.startsWith('Error: The source file'), text).toBe(true);
+    expect(text).not.toContain('STORE-FAILURE-TEXT');
+    expect(text).not.toContain('target_host is a Shopify store');
+    expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
+  });
+
   it('a refused plan in another form gets no Shopify rules', async () => {
     const answer = await plan({ target_host: 'shop.example.com', source_list: { form: 'woocommerce', path: '/nope', after: { name: 'x' } } });
     // Exactly the refusal, nothing appended.
