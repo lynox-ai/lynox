@@ -122,13 +122,15 @@ export interface PromptMeta extends PromptOrigin {
  * construct however many lines it has.
  */
 export type PromptSegment =
-  | { readonly kind: 'frame'; readonly text: string; readonly onBoxOnly?: true | undefined }
+  | { readonly kind: 'frame'; readonly text: string; readonly onBoxOnly?: true | undefined; readonly shortLine?: true | undefined }
   | {
     readonly kind: 'value';
     readonly text: string;
     /** Shown where the question is answered on the instance, left out of every copy that
      *  leaves it (a notification, an escalation mail): see `offBoxPrompt`. */
     readonly onBoxOnly?: true | undefined;
+    /** Part of a sentence the folded line of the answered question must keep: see `shortLinePrompt`. */
+    readonly shortLine?: true | undefined;
   };
 
 /**

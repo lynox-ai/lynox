@@ -2566,9 +2566,11 @@
 				{#if origin.stepTask}
 					<!-- The readable half. It was hover-only `title` first, which is
 					     invisible on touch — where most of these prompts are answered. -->
-					<!-- One line, in full on a click: the question stands below it. -->
-					<details class="group mt-0.5 ml-5 text-text-subtle/80" data-step-task>
-						<summary class="cursor-pointer list-none truncate group-open:whitespace-normal group-open:[overflow-wrap:anywhere] [&::-webkit-details-marker]:hidden">{origin.stepTask}</summary>
+					<!-- Behind a click, in full when opened: the question stands below it, and the task can
+					     be long (U-803). -->
+					<details class="mt-0.5 ml-5 text-text-subtle/80" data-step-task>
+						<summary class="cursor-pointer list-none underline decoration-dotted underline-offset-2 [&::-webkit-details-marker]:hidden">{tIn(lang, 'chat.prompt_step_task')}</summary>
+						<p class="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere]" data-step-task-text>{origin.stepTask}</p>
 					</details>
 				{/if}
 			{/if}

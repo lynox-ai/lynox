@@ -26,7 +26,7 @@
 import type { NoticeLanguage } from './notice-language.js';
 import type { AddressData, HeadersCap, ShownHeaders } from './url-data.js';
 import type { PromptText } from '../types/index.js';
-import { flattenPrompt, promptFrame, pv, singleLine } from './prompt-value.js';
+import { flattenPrompt, promptFrame, pv, shortLinePrompt, singleLine } from './prompt-value.js';
 import { wrapUntrustedData } from './data-boundary.js';
 
 /** Who set up a trigger, as far as its record says. */
@@ -681,9 +681,9 @@ export function originCarriedAsk(targets: OriginTargets, lang: NoticeLanguage, e
   const { head, yes, shown: addressShown } = readHead(list, countOf(targets) > 1, lang, every, address);
   const shown = pv`${addressShown}${headersLine(headers, lang)}`;
   if (lang === 'de') {
-    return pv`${head} In dieser Adresse steckt eine weitere Adresse (ein „http:“ oder „https:“ im Pfad oder nach dem „?“). Der Dienst kann die Anfrage mit allem, was die Adresse enthält, dorthin weiterschicken. Weil im Gespräch Inhalt von ausserhalb steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt hast. ${shown}${yes}`;
+    return pv`${head} ${shortLinePrompt(promptFrame('In dieser Adresse steckt eine weitere Adresse (ein „http:“ oder „https:“ im Pfad oder nach dem „?“).'))} Der Dienst kann die Anfrage mit allem, was die Adresse enthält, dorthin weiterschicken. Weil im Gespräch Inhalt von ausserhalb steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt hast. ${shown}${yes}`;
   }
-  return pv`${head} This address carries another address (an "http:" or "https:" in the path or after the "?"). The service can pass the request on, with everything the address holds, to that other address. Because this conversation contains content from outside, lynox asks about such addresses every time, even for a host you named. ${shown}${yes}`;
+  return pv`${head} ${shortLinePrompt(promptFrame('This address carries another address (an "http:" or "https:" in the path or after the "?").'))} The service can pass the request on, with everything the address holds, to that other address. Because this conversation contains content from outside, lynox asks about such addresses every time, even for a host you named. ${shown}${yes}`;
 }
 
 /**
@@ -767,8 +767,8 @@ export function originReplyAsk(sender: string, lang: NoticeLanguage): PromptText
  */
 export function originReplyToAsk(to: string, from: string, lang: NoticeLanguage): PromptText {
   return lang === 'de'
-    ? pv`Antwort auf Mail: Die Antwort geht an "${q(to)}", nicht an den Absender "${q(from)}". "${q(to)}" steht in der gelesenen Mail als Antwortadresse. Diese Adresse hast nicht du genannt. Trotzdem senden?\n\n${askOnce(lang)}`
-    : pv`Reply to email: the reply goes to "${q(to)}", not to the sender "${q(from)}". The mail lynox read gives "${q(to)}" as its reply address. You did not name this address. Send anyway?\n\n${askOnce(lang)}`;
+    ? pv`Antwort auf Mail: ${shortLinePrompt(pv`Die Antwort geht an "${q(to)}", nicht an den Absender "${q(from)}".`)} "${q(to)}" steht in der gelesenen Mail als Antwortadresse. Diese Adresse hast nicht du genannt. Trotzdem senden?\n\n${askOnce(lang)}`
+    : pv`Reply to email: ${shortLinePrompt(pv`the reply goes to "${q(to)}", not to the sender "${q(from)}".`)} The mail lynox read gives "${q(to)}" as its reply address. You did not name this address. Send anyway?\n\n${askOnce(lang)}`;
 }
 
 /** Said right after the question. */
