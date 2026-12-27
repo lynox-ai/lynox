@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 
 // A run's answer in the run history shows its documents as code. The runs list does not say whether
 // the run's chat read a store, so the history holds every run's frames, a clean chat's included.
-// How the renderer shows a text with `framesHeld: 'code'` is pinned in
+// How the renderer shows a text with `framesHeld: 'history'` is pinned in
 // markdown-renderer-frames.svelte.test.ts; this file pins that the history always passes it.
 
 // The real renderer does not parse in this project's transform (a `<!--` inside a regex literal).
@@ -102,11 +102,11 @@ function expectBothRendersAsCode(answer: Render[]): void {
 	const settled = answer.filter((r) => r.links !== NO_KNOWN_TARGETS);
 	expect(pending.length).toBeGreaterThan(0);
 	expect(settled.length).toBeGreaterThan(0);
-	expect(answer.map((r) => r.framesHeld)).toEqual(answer.map(() => 'code'));
+	expect(answer.map((r) => r.framesHeld)).toEqual(answer.map(() => 'history'));
 }
 
 describe('a run\'s answer in the run history', () => {
-	it('of a chat that read a store shows its documents as code, in every render of the answer', async () => {
+	it('of a chat that read a store shows its documents as code with the line of the history, in every render of the answer', async () => {
 		expectBothRendersAsCode(await openRun('Chat Shop', 'Shopbericht'));
 	});
 

@@ -759,11 +759,12 @@
 								<div>
 									<p class="text-xs font-medium text-text-muted mb-2">{t('history.response')}</p>
 									<!-- The runs list does not say whether a run's chat read a store, so its
-									     documents always show as code, never in a frame that runs scripts. -->
+									     documents always show as code, never in a frame that runs scripts,
+									     with a line above saying why. -->
 									{#await linkPolicyOfHistoryRun(run)}
-										<MarkdownRenderer links={NO_KNOWN_TARGETS} content={run.response_text} framesHeld="code" />
+										<MarkdownRenderer links={NO_KNOWN_TARGETS} content={run.response_text} framesHeld="history" />
 									{:then policy}
-										<MarkdownRenderer links={policy} content={run.response_text} framesHeld="code" />
+										<MarkdownRenderer links={policy} content={run.response_text} framesHeld="history" />
 									{/await}
 								</div>
 							{/if}
