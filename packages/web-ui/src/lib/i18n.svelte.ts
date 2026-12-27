@@ -2381,6 +2381,18 @@ const translations: Record<string, Record<Locale, string>> = {
 	// The read question's second yes (`guard-read`): further reads of the host in this chat. Its
 	// wording is quoted by the question itself (`guardedReadAsk`, src/core/origin-notices.ts).
 	'chat.allow_host_in_chat': { de: 'In diesem Gespräch erlauben', en: 'Allow in this chat' },
+	// The door question's second yes (`guard-door`): this plugin door on this shop is treated like any
+	// other write from now on. `{route}` is the door as the owner reads it (`consentDoorRoute`).
+	'chat.allow_door': { de: '{route} in diesem Shop wie andere Schreibzugriffe behandeln', en: 'Treat {route} on this shop like other writes' },
+	// Under that button, always: what it changes, and what it does not.
+	'chat.allow_door_hint': { de: 'Dann dürfen Läufe mit Freigabe dort ohne Frage schreiben. Im Chat fragt lynox weiter.', en: 'Runs with access can then write there without asking. In the chat, lynox still asks.' },
+	// The yes could not be stored: the question stays, and says so.
+	'chat.allow_door_owner_only': { de: 'Das kann nur der Besitzer festlegen, angemeldet im Browser. Die Frage bleibt offen.', en: 'Only the owner can set this, signed in in the browser. The question stays open.' },
+	'chat.allow_door_unsaved': { de: 'Das liess sich gerade nicht speichern. Die Frage bleibt offen.', en: 'This could not be saved just now. The question stays open.' },
+	'apis.plugin_doors.title': { de: 'Plugin-Routen', en: 'Plugin routes' },
+	'apis.plugin_doors.intro': { de: 'Diese Routen behandelt lynox wie andere Schreibzugriffe. Läufe mit Freigabe dürfen dort ohne Frage schreiben.', en: 'lynox treats these routes like other writes. Runs with access can write there without asking.' },
+	'apis.plugin_doors.row': { de: 'Wie andere Schreibzugriffe behandelt: {route} auf {host}', en: 'Treated like other writes: {route} on {host}' },
+	'apis.plugin_doors.not_removed': { de: 'Das liess sich gerade nicht entfernen. Nichts wurde geändert.', en: 'This could not be removed just now. Nothing was changed.' },
 	'chat.deny': { de: 'Ablehnen', en: 'Deny' },
 	'chat.consent_allow_deep': { de: 'Stufe Tief erlauben', en: 'Allow Deep' },
 	'chat.consent_run_balanced': { de: 'Mit Ausgewogen ausführen', en: 'Run on Balanced' },
@@ -2807,6 +2819,9 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.step.api_deleted': { de: 'API-Verbindung gelöscht · API-Verbindungen', en: 'API connection deleted · API connections' },
 	'access_trail.step.store_token_renewed': { de: 'Zugangstoken der Shop-Verbindung erneuert · Shop', en: 'Shop connection access token renewed · Shop' },
 	'access_trail.step.question_answered': { de: 'Rückfrage beantwortet', en: 'Question answered' },
+	'access_trail.step.plugin_door_allowed': { de: 'Plugin-Route wie andere Schreibzugriffe behandelt', en: 'Plugin route treated like other writes' },
+	'access_trail.step.plugin_door_taken_back': { de: 'Plugin-Route doch nicht wie andere Schreibzugriffe behandelt: Die Frage war beim Speichern nicht mehr offen', en: 'Plugin route not treated like other writes after all: the question was no longer open when it was saved' },
+	'access_trail.step.plugin_door_removed': { de: 'Plugin-Route nicht mehr wie andere Schreibzugriffe behandelt', en: 'Plugin route no longer treated like other writes' },
 	'access_trail.step.chat_started': { de: 'Chat begonnen', en: 'Chat started' },
 	'access_trail.step.chat_closed': { de: 'Chat geschlossen', en: 'Chat closed' },
 	'access_trail.step.message_sent': { de: 'Nachricht gesendet', en: 'Message sent' },
@@ -2863,6 +2878,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.read.thread_messages': { de: 'Nachrichten eines Chats', en: 'Messages of a chat' },
 	'access_trail.read.keyword_cards': { de: 'Suchbegriff-Listen eines Chats, mit den gewählten Begriffen und ihrem Stand', en: 'Search term lists of a chat, with the chosen terms and their state' },
 	'access_trail.read.keyword_settings': { de: 'Land und Sprache für Suchbegriffe', en: 'Country and language for search terms' },
+	'access_trail.read.plugin_door_allows': { de: 'Plugin-Routen, die wie andere Schreibzugriffe behandelt werden, je mit ihrem Shop', en: 'Plugin routes treated like other writes, each with its shop' },
 	'access_trail.read.threads': { de: 'Liste der Chats mit Titel, Zusammenfassung, Kosten und, wo eine Person mit Zugang den Chat begonnen hat, deren Adresse', en: 'List of chats with title, summary, cost and, where a person with access started the chat, that person\'s address' },
 	'access_trail.read.thread': { de: 'Titel, Zusammenfassung und Kosten eines Chats und, wenn eine Person mit Zugang ihn begonnen hat, deren Adresse', en: 'Title, summary and cost of a chat and, if a person with access started it, that person\'s address' },
 	'access_trail.read.knowledge_queue': { de: 'Vorschläge fürs Gedächtnis', en: 'Memory suggestions' },

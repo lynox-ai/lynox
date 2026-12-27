@@ -519,6 +519,12 @@ export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
     'Ein Schreibzugriff auf Jetpack kann die Website mit WordPress.com verbinden oder ändern, unter wessen Konto die Verbindung läuft, und WordPress.com kann dann mit den Rechten dieses Benutzers auf der Website handeln',
   ['WooCommerce\'s store checkout can place an order and take its payment with the payment method the request names, and the customer and the shop then get the order by email']:
     'Über den Checkout des Shops kann WooCommerce eine Bestellung anlegen und die Zahlung mit der Zahlungsart der Anfrage einziehen, und der Kunde und der Shop erhalten die Bestellung dann per E-Mail',
+  ['WooCommerce plugins can place orders and take payments through their own wc-ajax actions, and lynox does not tell which ones do']:
+    'WooCommerce-Plugins können über eigene wc-ajax-Aktionen Bestellungen anlegen und Zahlungen einziehen, und lynox erkennt nicht, welche das tun',
+  ['Plugins on a WooCommerce shop can place orders and take payments through their own admin-ajax actions, and lynox does not tell which ones do']:
+    'Plugins in einem WooCommerce-Shop können über eigene admin-ajax-Aktionen Bestellungen anlegen und Zahlungen einziehen, und lynox erkennt nicht, welche das tun',
+  ['Plugins on a WooCommerce shop can place orders and take payments through REST routes of their own, and lynox does not tell which ones do']:
+    'Plugins in einem WooCommerce-Shop können über eigene REST-Routen Bestellungen anlegen und Zahlungen einziehen, und lynox erkennt nicht, welche das tun',
   ['WooCommerce creates a payment at PayPal for an order, or takes a message as PayPal\'s word that a payment was approved or completed and then completes the order\'s payment and emails the customer']:
     'WooCommerce legt für eine Bestellung eine Zahlung bei PayPal an, oder es wertet eine Nachricht als Bestätigung von PayPal, dass eine Zahlung freigegeben oder abgeschlossen ist, und schliesst dann die Zahlung der Bestellung ab und schickt dem Kunden eine E-Mail',
   ['WooCommerce runs a system tool, which can reset the shop\'s user roles and their rights, delete its tax rates or sessions, or run a tool a plugin added']:
@@ -937,8 +943,8 @@ export const SECURITY_CHANGE_WORDS: Readonly<Record<DialogLanguage, SecurityChan
  * equal. The keys themselves are the wire (`src/contract/prompt.ts`).
  */
 export const CONSENT_LABELS: Readonly<Record<DialogLanguage, Readonly<Record<ConsentKey, string>>>> = {
-  en: { allow: 'Allow', 'allow-host': 'Allow in this chat', deny: 'Deny', deep: 'Allow Deep', balanced: 'Run on Balanced', cancel: 'Cancel', send: 'Send', confirm: 'Confirm', merge: 'Merge', apply: 'Apply', retire: 'Retire', proceed: 'Run', adjust: 'Adjust', 'as-text': 'Write as text', 'as-formulas': 'Write as formulas' },
-  de: { allow: 'Erlauben', 'allow-host': 'In diesem Gespräch erlauben', deny: 'Ablehnen', deep: 'Stufe Tief erlauben', balanced: 'Mit Ausgewogen ausführen', cancel: 'Abbrechen', send: 'Senden', confirm: 'Bestätigen', merge: 'Zusammenführen', apply: 'Übernehmen', retire: 'Zurückziehen', proceed: 'Ausführen', adjust: 'Anpassen', 'as-text': 'Als Text schreiben', 'as-formulas': 'Als Formeln schreiben' },
+  en: { allow: 'Allow', 'allow-host': 'Allow in this chat', 'allow-door': 'Treat {route} on this shop like other writes', deny: 'Deny', deep: 'Allow Deep', balanced: 'Run on Balanced', cancel: 'Cancel', send: 'Send', confirm: 'Confirm', merge: 'Merge', apply: 'Apply', retire: 'Retire', proceed: 'Run', adjust: 'Adjust', 'as-text': 'Write as text', 'as-formulas': 'Write as formulas' },
+  de: { allow: 'Erlauben', 'allow-host': 'In diesem Gespräch erlauben', 'allow-door': '{route} in diesem Shop wie andere Schreibzugriffe behandeln', deny: 'Ablehnen', deep: 'Stufe Tief erlauben', balanced: 'Mit Ausgewogen ausführen', cancel: 'Abbrechen', send: 'Senden', confirm: 'Bestätigen', merge: 'Zusammenführen', apply: 'Übernehmen', retire: 'Zurückziehen', proceed: 'Ausführen', adjust: 'Anpassen', 'as-text': 'Als Text schreiben', 'as-formulas': 'Als Formeln schreiben' },
 };
 
 /**

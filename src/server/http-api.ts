@@ -112,8 +112,8 @@ import { appendCaptureTelemetry } from '../core/capture-telemetry.js';
 import { buildCaptureReport } from '../core/capture-telemetry-report.js';
 import { MANDATE_KEY_INPUT_REFUSAL, MandateKeyInputError, mandateCredentialInput, mandateDocumentCredential, maskSecretPatterns, GENERIC_SHAPE_MIN_TEXT, MIN_ENV_SECRET_LENGTH, isInfraSecret, withoutTypedCredentials } from '../core/secret-store.js';
 import { maskStructure } from '../core/mask-structure.js';
-import { promptOriginOf, parseOriginJson, originWireFields, principalOfPrompt, isHandTestQuestion, handTestOf, consentOfPayload, consentActionOfPayload, consentLanguageOfPayload, type PendingPromptRow, type PromptClosedReason, type PromptStore } from '../core/prompt-store.js';
-import { CONSENT_UNRECOGNISED } from '../contract/prompt.js';
+import { promptOriginOf, parseOriginJson, originWireFields, principalOfPrompt, isHandTestQuestion, handTestOf, consentOfPayload, consentActionOfPayload, consentDoorOfPayload, consentLanguageOfPayload, type PendingPromptRow, type PromptClosedReason, type PromptStore } from '../core/prompt-store.js';
+import { CONSENT_DOOR_UNSAVED, CONSENT_UNRECOGNISED, consentDoorRoute, isConsentDoor, type ConsentDoor } from '../contract/prompt.js';
 import { decideConsent } from '../core/consent-ask.js';
 import { APPROVAL_PURGE_AFTER_MS, approvalQueueEnabled, type DecideAction, type DecideResult } from '../core/approval-store.js';
 import { withoutForeignMarks } from '../core/foreign-marks.js';
@@ -1832,6 +1832,11 @@ function consentReply(row: PendingPromptRow, answer: string): { ok: true; refuse
   if (kind === undefined || decideConsent(kind, answer) !== 'unrecognised') return { ok: true };
   return { ok: true, refused: CONSENT_UNRECOGNISED };
 }
+
+/** What the yes to treat a plugin door like other writes answers when it could not be stored. */
+const PLUGIN_DOOR_UNSAVED = 'This could not be saved just now. The question stays open.';
+/** What taking back a plugin door treated like other writes answers when nothing could be removed. */
+const PLUGIN_DOOR_NOT_REMOVED = 'This could not be removed just now. Nothing was changed.';
 
 const CLOSED_PROMPT_MESSAGE: Readonly<Record<PromptClosedReason, string>> = {
   process_restarted: 'Prompt closed: the engine restarted, so the run that asked is no longer waiting. Start it again.',
@@ -4185,6 +4190,102 @@ export class LynoxHTTPApi {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Add or remove one plugin door the owner lets be treated like other writes (`plugin-door-allow.ts`),
+   * recorded in the instance trail before it changes (`attempt`) and after (`done`/`failed`). What
+   * `change` returned, or `undefined` when this answered 503: the trail could not be written, or the
+   * row could not be stored or removed. Then nothing changed.
+   */
+  private _changePluginDoor(res: ServerResponse, action: string, principal: RequestPrincipal, door: ConsentDoor, change: () => boolean, unsaved: string): boolean | undefined {
+    const log = this.engine?.getAuditLog() ?? null;
+    const target = `${door.host} ${door.door} ${door.name}`;
+    const correlationId = newCorrelationId();
+    try {
+      if (log === null) throw new Error('no audit log');
+      log.record({ principal, action, target, phase: 'attempt', correlationId });
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] a change to the plugin doors treated like other writes could not be recorded, so it was refused: ${processErrorText(err)}\n`);
+      errorResponse(res, 503, unsaved, CONSENT_DOOR_UNSAVED);
+      return undefined;
+    }
+    let changed: boolean;
+    try {
+      changed = change();
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] a plugin door treated like other writes could not be stored or removed: ${processErrorText(err)}\n`);
+      try { log.record({ principal, action, target, phase: 'failed', correlationId }); } catch { /* the attempt row stands */ }
+      errorResponse(res, 503, unsaved, CONSENT_DOOR_UNSAVED);
+      return undefined;
+    }
+    try {
+      log.record({ principal, action, target, phase: 'done', correlationId });
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] the outcome of a change to the plugin doors treated like other writes could not be recorded: ${processErrorText(err)}\n`);
+    }
+    return changed;
+  }
+
+  /**
+   * Take back a door this request stored for a question that could then not be answered, recorded
+   * as its own change (`plugin-door:take-back`, attempt and then done or failed) beside the
+   * `plugin-door:allow` that stored it. It answers nothing: the caller answers for the question.
+   * Taking a door back only narrows what runs may write, so it is done even when the trail
+   * cannot record the attempt; that is said on stderr.
+   */
+  private _takeBackPluginDoor(principal: RequestPrincipal, door: ConsentDoor, remove: () => boolean): void {
+    const log = this.engine?.getAuditLog() ?? null;
+    const action = 'plugin-door:take-back';
+    const target = `${door.host} ${door.door} ${door.name}`;
+    const correlationId = newCorrelationId();
+    const record = (phase: 'attempt' | 'done' | 'failed'): void => {
+      try {
+        if (log === null) throw new Error('no audit log');
+        log.record({ principal, action, target, phase, correlationId });
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox] taking back a plugin door stored for a question that was not answered could not be recorded (${phase}): ${processErrorText(err)}\n`);
+      }
+    };
+    record('attempt');
+    try {
+      remove();
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] a plugin door stored for a question that was not answered could not be taken back: ${processErrorText(err)}\n`);
+      record('failed');
+      return;
+    }
+    record('done');
+  }
+
+  /**
+   * Answer a door question with the yes that treats its door like other writes (`guard-door`'s
+   * `allow-door`), for the owner in the browser session (checked by the caller): the door the
+   * engine stored with its question is stored first, and only then is the question answered. When
+   * the door cannot be stored, nothing is answered (503) and the question stays open; when the
+   * question can no longer be answered, a door this stored is taken back again.
+   */
+  private _answerWithDoor(res: ServerResponse, ps: PromptStore, row: PendingPromptRow, by: RequestPrincipal): void {
+    const door = consentDoorOfPayload(row.payload_json);
+    if (door === undefined) { errorResponse(res, 409, 'This question names no door that can be treated like other writes. Nothing was changed.', 'no_door'); return; }
+    // Still open and in its time, read now: a question that has closed or run out stores no door,
+    // not even for the moment until its answer fails. The take-back below covers only what can
+    // still close between here and the answer.
+    const now = ps.getById(row.id);
+    const left = promptExpiresInMs(() => now);
+    if (now === undefined || now.status !== 'pending' || left === undefined || left <= 0) {
+      errorResponse(res, 410, CLOSED_PROMPT_MESSAGE.timed_out, 'timed_out');
+      return;
+    }
+    const store = this.engine?.getPluginDoorAllows() ?? null;
+    if (store === null) { errorResponse(res, 503, PLUGIN_DOOR_UNSAVED, CONSENT_DOOR_UNSAVED); return; }
+    const added = this._changePluginDoor(res, 'plugin-door:allow', by, door, () => store.add(door, principalTag(by)), PLUGIN_DOOR_UNSAVED);
+    if (added === undefined) return;
+    const takeBack = (): void => { if (added) this._takeBackPluginDoor(by, door, () => store.remove(door)); };
+    let answered: boolean;
+    try { answered = ps.answerUser(row.id, 'allow-door', by); } catch (err) { takeBack(); if (keyInputRefused(res, err)) return; throw err; }
+    if (!answered) { takeBack(); errorResponse(res, 410, CLOSED_PROMPT_MESSAGE.timed_out, 'timed_out'); return; }
+    jsonResponse(res, 200, consentReply(row, 'allow-door'));
   }
 
   /**
@@ -6937,7 +7038,7 @@ export class LynoxHTTPApi {
         // Read in the run's own chat: live over this stream, or on reconnect through
         // /pending-prompt, which shows this session's question with the run above it. Neither
         // sends it anywhere else (no notification on this path), so a hard block may be asked here.
-        const promptId = promptStore.insertQuestion({ blocked: meta?.blocked === true, attended: true }, sessionId, question, options, meta?.multiSelect === true, segments, origin, undefined, askStamp, meta?.consent, meta?.consentAction, meta?.consentLanguage);
+        const promptId = promptStore.insertQuestion({ blocked: meta?.blocked === true, attended: true }, sessionId, question, options, meta?.multiSelect === true, segments, origin, undefined, askStamp, meta?.consent, meta?.consentAction, meta?.consentLanguage, meta?.consentDoor);
         hasActivePendingPrompt = true;
         pauseWallClock(); // parked on a human — don't spend the compute budget
         const releaseWithdraw = withdrawPromptOnAbort(promptStore, promptId, meta?.signal, () => endedBy);
@@ -6962,6 +7063,8 @@ export class LynoxHTTPApi {
             consentAction: meta?.consentAction,
             // The language the consent's text is in: the client draws the rest of the card in it.
             consentLanguage: meta?.consent !== undefined ? meta.consentLanguage : undefined,
+            // The plugin door a door question's second yes treats like other writes: the card names it.
+            consentDoor: meta?.consent === 'guard-door' ? meta.consentDoor : undefined,
           });
           res.write(`event: prompt\ndata: ${data}\n\n`);
         }
@@ -7708,6 +7811,7 @@ export class LynoxHTTPApi {
         consent: consentOfPayload(row.payload_json),
         consentAction: consentActionOfPayload(row.payload_json),
         consentLanguage: consentLanguageOfPayload(row.payload_json),
+        consentDoor: consentDoorOfPayload(row.payload_json),
         // Who asked (v52). A workflow's prompt can sit here for minutes, which
         // is exactly the window in which a page gets reloaded — restoring the
         // dialog without its provenance would put the user back in front of the
@@ -7744,11 +7848,25 @@ export class LynoxHTTPApi {
         if (!existing) { errorResponse(res, 404, 'No pending prompt'); return; }
         if (existing.session_id !== params['id']) { errorResponse(res, 409, 'Prompt belongs to a different session'); return; }
         if (existing.prompt_type !== 'ask_user' || existing.questions_json) { errorResponse(res, 409, 'Prompt is a different kind of question'); return; }
+        // The yes that treats a plugin door like other writes from now on: read from the marker the
+        // engine stored with its own question, never from the options. Only the owner gives it, and
+        // only in the browser session: a mandate, a token, the owner's included, and whatever answers
+        // through one (a notification, a script) are refused, nothing is recorded and the question
+        // stays open.
+        const doorYes = consentOfPayload(existing.payload_json) === 'guard-door' && answer === 'allow-door';
+        if (doorYes && (!isOwnerPrincipal(by) || this._ambientOf(_req, process.env['LYNOX_HTTP_SECRET']) === 'none')) {
+          errorResponse(res, 403, 'Only the owner, in the browser, can treat this door like other writes. Nothing was changed, and the question stays open.', 'owner_session_only');
+          return;
+        }
         if (existing.status === 'expired') { refuseClosedPrompt(res, existing); return; }
         // A retry learns what the recorded answer decided, so a lost first response does not turn
         // an unrecognised answer into a silent "no".
         if (existing.status === 'answered') { jsonResponse(res, 200, { ...consentReply(existing, existing.answer ?? ''), idempotent: true }); return; }
         if (!this._answerRecorded(_req, res, by, promptId)) return;
+        if (doorYes) {
+          this._answerWithDoor(res, ps, existing, by);
+          return;
+        }
         // Pending, yet not answered: its time ran out before the sweep marked it. Nothing between
         // the read above and this write yields, so another answer cannot settle it in between
         // today; should that change, this still names only this question.
@@ -17040,6 +17158,39 @@ export class LynoxHTTPApi {
       }
       jsonResponse(res, 200, { released: host });
     }, ownerOnly('allow reading from a connection without asking')));
+
+    // The plugin doors the owner lets be treated like other writes, each on one shop
+    // (`plugin-door-allow.ts`). Set only by the owner's answer to a door's question (`/reply`), and
+    // taken back here. The list is the owner's: a mandate neither sees it nor changes it.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/plugin-door-allows', async (_req, res) => {
+      const store = engine.getPluginDoorAllows();
+      if (!requireService(res, store, 'Plugin doors')) return;
+      jsonResponse(res, 200, { allows: store.list().map((row) => ({ host: row.host, door: row.door, name: row.name, route: consentDoorRoute(row), createdAt: row.createdAt })) });
+    }, ownerOnly('see which plugin doors are treated like other writes')));
+
+    // Taken back only in the owner's browser session, as it is set: a token, the owner's included,
+    // is what a script or a run that read outside content would use. Recorded before anything
+    // changes, as a release of a connection is; without a trail, or when the row cannot be removed,
+    // nothing changes and the answer says so.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/plugin-door-allows/:host/:door/:name', async (req, res, params) => {
+      if (this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
+        errorResponse(res, 403, 'A plugin door is taken back only in the owner\'s browser session, not with a token.', 'session_only');
+        return;
+      }
+      const store = engine.getPluginDoorAllows();
+      if (!requireService(res, store, 'Plugin doors')) return;
+      let door: unknown;
+      try {
+        door = { host: decodeURIComponent(params['host'] ?? ''), door: decodeURIComponent(params['door'] ?? ''), name: decodeURIComponent(params['name'] ?? '') };
+      } catch {
+        door = null;
+      }
+      if (!isConsentDoor(door)) { errorResponse(res, 400, 'Not a plugin door.', 'not_a_door'); return; }
+      const removed = this._changePluginDoor(res, 'DELETE /api/plugin-door-allows/:host/:door/:name', this._principalOf(req), door, () => store.remove(door), PLUGIN_DOOR_NOT_REMOVED);
+      if (removed === undefined) return;
+      if (!removed) { errorResponse(res, 404, 'This plugin door is not treated like other writes.', 'not_found'); return; }
+      jsonResponse(res, 200, { removed: { host: door.host, door: door.door, name: door.name } });
+    }, ownerOnly('treat a plugin door like other writes')));
 
     // The connection form of a profile on a built-in provider: the one place the owner enters the
     // provider app's client id and secret. Both live under the names the preset's id derives

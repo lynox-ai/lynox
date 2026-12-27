@@ -17,6 +17,7 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/threads/:id/messages': 'thread_messages',
 	'GET /api/threads/:id/keyword-cards': 'keyword_cards',
 	'GET /api/keyword-settings': 'keyword_settings',
+	'GET /api/plugin-door-allows': 'plugin_door_allows',
 	'GET /api/threads': 'threads',
 	'GET /api/threads/:id': 'thread',
 	'GET /api/knowledge/queue': 'knowledge_queue',
@@ -183,7 +184,8 @@ export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de
 	thinking: { de: /Gedankengang/, en: /reasoning/i },
 	// A person's address: a login, a mailbox. A service's address is `host`, and does not count here.
 	address: { de: /Adressen?(?![a-zß]| de[rs] Dienste?s?)/, en: /(?<!service's |services' )address(?!es of services)/i },
-	host: { de: /Adressen? des Dienstes|Adressen der Dienste/, en: /service's address|services' addresses|addresses of services/ },
+	// A shop is the service a plugin route is on: its address is the host.
+	host: { de: /Adressen? des Dienstes|Adressen der Dienste|ihrem Shop/, en: /service's address|services' addresses|addresses of services|its shop/ },
 };
 
 /** What each worded route returns (U-306 N1). Every key of `WORDS` and `SETTINGS_PAGES`, no other. */
@@ -195,6 +197,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/threads/:id/messages': ['messages'],
 	'GET /api/threads/:id/keyword-cards': ['terms'],
 	'GET /api/keyword-settings': ['state'],
+	'GET /api/plugin-door-allows': ['host'],
 	'GET /api/threads': ['title', 'summary', 'cost', 'address'],
 	'GET /api/threads/:id': ['title', 'summary', 'cost', 'address'],
 	'GET /api/knowledge/queue': ['memory'],

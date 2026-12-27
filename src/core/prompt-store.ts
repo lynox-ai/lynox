@@ -16,7 +16,7 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { PromptSegment, TabQuestion, SecretOutcome, PromptMeta, PromptOrigin } from '../types/index.js';
-import { isConsentKind, type ConsentKind, isConsentAction, type ConsentAction } from '../contract/prompt.js';
+import { isConsentKind, type ConsentKind, isConsentAction, type ConsentAction, isConsentDoor, type ConsentDoor } from '../contract/prompt.js';
 import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, principalFromTag, principalTag, type RequestPrincipal, grantHasEnded } from './request-principal.js';
 import { MandateKeyInputError, mandateCredentialInput, maskCredentialInput, withoutTypedCredentials } from './secret-store.js';
 import type { NoticeLanguage } from './notice-language.js';
@@ -147,6 +147,17 @@ export function consentActionOfPayload(payloadJson: string | null): ConsentActio
   if (consentOfPayload(payloadJson) === undefined || payloadJson === null) return undefined;
   const { action } = JSON.parse(payloadJson) as { action?: unknown };
   return isConsentAction(action) ? action : undefined;
+}
+
+/**
+ * The plugin door a stored `guard-door` consent offers to treat like other writes
+ * (`PromptMeta.consentDoor`), as the engine stored it with its question. Any other consent, or a
+ * marker without a well-formed door, has none.
+ */
+export function consentDoorOfPayload(payloadJson: string | null): ConsentDoor | undefined {
+  if (consentOfPayload(payloadJson) !== 'guard-door' || payloadJson === null) return undefined;
+  const { door } = JSON.parse(payloadJson) as { door?: unknown };
+  return isConsentDoor(door) ? { host: door.host, door: door.door, name: door.name } : undefined;
 }
 
 /**
@@ -434,6 +445,8 @@ export class PromptStore {
     consentAction?: ConsentAction,
     /** The language that confirmation's text is worded in; stored with the marker only. */
     consentLanguage?: NoticeLanguage,
+    /** For a `guard-door` confirmation: the door its second yes stores (`PromptMeta.consentDoor`). */
+    consentDoor?: ConsentDoor,
   ): string {
     return this._insert({
       sessionId,
@@ -451,7 +464,7 @@ export class PromptStore {
       multiSelect: multiSelect === true,
       // The engine-only consent marker, like the onboarding card's: a question the model
       // writes stores NULL here, so no option text can make it the engine's confirmation.
-      payloadJson: consent !== undefined ? JSON.stringify({ kind: 'consent', consent, ...(consentAction !== undefined ? { action: consentAction } : {}), ...(consentLanguage !== undefined ? { lang: consentLanguage } : {}) }) : null,
+      payloadJson: consent !== undefined ? JSON.stringify({ kind: 'consent', consent, ...(consentAction !== undefined ? { action: consentAction } : {}), ...(consentLanguage !== undefined ? { lang: consentLanguage } : {}), ...(consent === 'guard-door' && consentDoor !== undefined ? { door: { host: consentDoor.host, door: consentDoor.door, name: consentDoor.name } } : {}) }) : null,
       origin,
     });
   }
