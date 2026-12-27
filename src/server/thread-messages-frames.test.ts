@@ -18,7 +18,7 @@ import { Containment } from '../core/containment.js';
 type Engine = {
   getThreadStore: () => ThreadStore | null;
   getToolContext: () => ToolContext;
-  getRunHistory: () => { insertPipelineRun: (p: { id: string; manifestName: string; status: string; manifestJson: string }) => void } | null;
+  getRunHistory: () => { insertPipelineRun: (p: { id: string; manifestName: string; status: string; manifestJson: string; originThreadId?: string }) => void } | null;
 };
 
 /**
@@ -137,6 +137,10 @@ describe('GET /api/threads/:id/messages carries `frames`, read after the message
     engine().getRunHistory()!.insertPipelineRun({ id: 'wf-run-1', manifestName: 'w', status: 'running', manifestJson: '{}' });
     expect(await frames('escalation-task-1')).toBe('code');
     expect(await frames('wf-run-1')).toBe('code');
+    // A run a chat started carries that chat as its origin; its questions are a run's all the same.
+    chat('wf-run-2');
+    engine().getRunHistory()!.insertPipelineRun({ id: 'wf-run-2', manifestName: 'w', status: 'running', manifestJson: '{}', originThreadId: 'f-origin' });
+    expect(await frames('wf-run-2')).toBe('code');
     // CONTROL: a chat beside them.
     chat('f-plain');
     expect(await frames('f-plain')).toBe('ok');
