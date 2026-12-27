@@ -77,8 +77,11 @@ export function degradedSearchNote(d: SearchDegradation): string {
   const from = d.answering.length === 1
     ? 'Only one web engine answered, so the results may not match the query.'
     : 'No web engine answered.';
-  return `Search degraded: ${String(d.unresponsive.length)} web search engine(s) did not answer. ${from} `
-    + 'Check every result against the query before you use it, and tell the user that the web search is degraded right now.';
+  const n = d.unresponsive.length;
+  const engines = n === 1 ? '1 web search engine' : `${String(n)} web search engines`;
+  return `Search degraded: ${engines} did not answer this search. ${from} `
+    + 'Check every result against the query before you use it. Tell the user that the web search only partly worked this time '
+    + 'and that the results may not fit, and offer to search again later or with other words.';
 }
 
 function formatSearchResults(results: SearchResult[]): string {

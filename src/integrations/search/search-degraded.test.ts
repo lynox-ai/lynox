@@ -36,8 +36,10 @@ const BING_ONLY: Hit[] = [
 ];
 const DOWN: Array<[string, string]> = [['duckduckgo', 'CAPTCHA'], ['qwant', 'access denied']];
 
-const NOTE_ONE = 'Search degraded: 2 web search engine(s) did not answer. Only one web engine answered, so the results may not match the query. '
-  + 'Check every result against the query before you use it, and tell the user that the web search is degraded right now.';
+const NOTE_TAIL = 'Check every result against the query before you use it. Tell the user that the web search only partly worked this time '
+  + 'and that the results may not fit, and offer to search again later or with other words.';
+const NOTE_ONE = 'Search degraded: 2 web search engines did not answer this search. Only one web engine answered, so the results may not match the query. '
+  + NOTE_TAIL;
 
 describe('judgeSearxngAnswer', () => {
   it('counts the engines that did not answer and the one that did', () => {
@@ -118,8 +120,12 @@ describe('web_research says the search is degraded', () => {
   it('with no results', async () => {
     answer([], DOWN);
     const out = await search();
-    expect(out).toBe('Search degraded: 2 web search engine(s) did not answer. No web engine answered. '
-      + 'Check every result against the query before you use it, and tell the user that the web search is degraded right now.\n\nNo results found.');
+    expect(out).toBe(`Search degraded: 2 web search engines did not answer this search. No web engine answered. ${NOTE_TAIL}\n\nNo results found.`);
+  });
+
+  it('names one engine in the singular', async () => {
+    answer(BING_ONLY, [['qwant', 'access denied']]);
+    expect((await search()).startsWith('Search degraded: 1 web search engine did not answer this search. Only one web engine answered')).toBe(true);
   });
 
   it('when the rerank hands back a new list', async () => {
