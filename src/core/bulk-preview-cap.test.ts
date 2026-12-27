@@ -325,6 +325,33 @@ describe('the cap and emptied previews', () => {
     expect(live.every((id) => runs().some((r) => r.id === id))).toBe(true);
   });
 
+  it('an undo planned by token or in the owner\'s chat drops nothing while the runs not emptied fit, and keeps the emptied ones', () => {
+    const written = (): string => {
+      const id = plan(OWNER_PRINCIPAL);
+      const ok = ledger.approve(id, { checksum: ledger.computeChecksum(id)! });
+      if (!ok.ok) throw new Error(ok.reason);
+      engineDb.getDb().prepare('UPDATE bulk_targets SET applied_at = ?, result = ? WHERE run_id = ?').run(new Date().toISOString(), engineDb.enc('written'), id);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done', targets_applied = 1 WHERE id = ?`).run(id);
+      return id;
+    };
+    fill(OWNER_PRINCIPAL, BULK_MAX_PREVIEWED_RUNS);
+    emptyAll();
+    fill(OWNER_PRINCIPAL, 3);
+    for (const id of fill(OWNER_PRINCIPAL, 3)) {
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted', halt_reason = ? WHERE id = ?`).run(BULK_HALT_REASONS.superseded, id);
+    }
+    const byToken = written();
+    const inChat = written();
+    const before = runs().map((r) => r.id);
+    const token = ledger.planUndo(byToken);
+    if (!token.ok) throw new Error(token.reason);
+    expect(token.dropped).toEqual([]);
+    const chat = ledger.planUndo(inChat, { ownerWatching: true });
+    if (!chat.ok) throw new Error(chat.reason);
+    expect(chat.dropped).toEqual([]);
+    expect(runs().map((r) => r.id)).toEqual([...before, token.status.id, chat.status.id]);
+  });
+
   it('the owner\'s planning in chat over the cap drops the oldest preview not emptied, and keeps the emptied ones', () => {
     const emptied = fill(OWNER_PRINCIPAL, 3);
     emptyAll();
