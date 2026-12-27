@@ -756,8 +756,16 @@ describe('going on from a run that halted', () => {
 		expect(bulkSentUnknownText({ ...undone, sentUnknown: 1 }, EN)).toBe('For one target it is unclear whether the change reached the provider. The send got no clear answer. lynox does not send it again, or the change could arrive twice. The undo of this run has finished, but the change may still arrive. Check at the provider. If it is there, undo the run again.');
 		expect(bulkSentUnknownText({ ...undone, sentUnknown: 3 }, EN)).toBe('For 3 targets it is unclear whether the change reached the provider. The sends got no clear answer. lynox does not send them again, or changes could arrive twice. The undo of this run has finished, but the changes may still arrive. Check at the provider. If one is there, undo the run again.');
 		// A mandate reads that only the owner undoes the run again.
-		expect(bulkSentUnknownText({ ...undone, sentUnknown: 1 }, bulkMandateI18n(DE))).toMatch(/Steht sie dort, kann nur der Inhaber dieser Instanz den Lauf noch einmal zurücknehmen; bitte den Inhaber darum\.$/);
-		expect(bulkSentUnknownText({ ...undone, sentUnknown: 3 }, bulkMandateI18n(EN))).toMatch(/If one is there, only the owner of this instance can undo the run again; ask the owner to\.$/);
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 1 }, bulkMandateI18n(DE))).toMatch(/Steht sie dort, kann nur der Inhaber dieser Instanz den Lauf noch einmal zurücknehmen\. Bitte den Inhaber darum\.$/);
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 3 }, bulkMandateI18n(EN))).toMatch(/If one is there, only the owner of this instance can undo the run again\. Ask the owner to do so\.$/);
+		// Every new mandate sentence of this way back ends on its own sentence, no semicolon.
+		for (const tr of [bulkMandateI18n(DE), bulkMandateI18n(EN)]) {
+			for (const k of ['bulk.sent_unknown.one_after_undo', 'bulk.sent_unknown.many_after_undo', 'bulk.target_error.write_failed_undo_unchanged', 'bulk.target_error.redirect_undo_unchanged', 'bulk.target_error.sent_unknown_undo_unchanged']) {
+				const text = tr.t(k);
+				expect(text).not.toContain(';');
+				expect(text).toMatch(/(?:zurücknehmen\. Bitte den Inhaber darum|undo the run again\. Ask the owner to do so)\.$/);
+			}
+		}
 		for (const s of [bulkSentUnknownText({ ...undone, sentUnknown: 1 }, DE)!, bulkSentUnknownText({ ...undone, sentUnknown: 3 }, bulkMandateI18n(DE))!]) expect(s).not.toMatch(/im Chat/);
 		// An undo has its own words, the mark or not; no undo finished keeps the chat.
 		expect(bulkSentUnknownText({ ...undone, kind: 'undo', sentUnknown: 1 }, DE)).toBe(bulkSentUnknownText({ ...undone, kind: 'undo', undoFinished: undefined, sentUnknown: 1 }, DE));
