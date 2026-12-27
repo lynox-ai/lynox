@@ -2598,9 +2598,9 @@ export function bulkReachHopeless(code: string | undefined): boolean {
 }
 
 /** Whether an undo refused approving or writing on for good: an undo whose run changed since it
- *  was planned (`undo_stale`), or a run with a finished undo (`source_undone`). Every further press
- *  meets the same refusal; the second clears only once an undo of that undo has finished, and the
- *  page, reloaded, offers writing on again. */
+ *  was planned (`undo_stale`), or a run an undo took back, or began to (`source_undone`). Every
+ *  further press meets the same refusal. The second clears only where an undo of that undo finishes,
+ *  and an undo that wrote nothing has none: the way on is a new plan, as its sentence says. */
 export function bulkUndoHopeless(code: string | undefined): boolean {
 	return code === 'undo_stale' || code === 'source_undone';
 }

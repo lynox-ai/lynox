@@ -4958,8 +4958,9 @@ export class BulkLedger {
    *    still checked against the state the source wrote, so nothing is overwritten unseen.)
    *    And an undo planned before an undo of another undo of its source wrote the source's
    *    values back: those are that run's writes now;
-   *  - a run with a finished undo that still stands (`source_undone`): the owner took it back,
-   *    so it is not resumed, even while a target the undo could not settle keeps it halted.
+   *  - a run with an undo that still stands and finished, or stopped after writing
+   *    (`source_undone`): the owner took it back, or started to, so it is not resumed, even
+   *    while a target the undo could not settle keeps it halted.
    *
    * "May write" means approved or writing and NOT halted. Two states are left out
    * on purpose, and each would look like a gap to a reader who does not know why:
@@ -5007,10 +5008,15 @@ export class BulkLedger {
     if (open !== null) return open === run.source_run_id ? 'source_running' : 'undo_open';
     // A run the owner took back is not written on, though a target its undo left unclear or in
     // conflict keeps it from reading as undone: going on would send the targets it never sent.
-    // Only a finished undo counts, and only one still standing: an undo itself taken back (an
-    // undo of it finished) gave the run's changes back, and with them the way on.
+    // A finished undo counts, and so does one that stopped (halted, or aborted) after it took a
+    // target back or sent one without a clear answer: the owner started taking the run back.
+    // Only one still standing: an undo itself taken back (an undo of it finished) gave the run's
+    // changes back, and with them the way on; one that stopped before it wrote took nothing back.
     const undoneBy = this.engineDb.getDb().prepare(
-      `SELECT 1 FROM bulk_runs WHERE source_run_id = ? AND kind = 'undo' AND phase = 'done' LIMIT 1`,
+      `SELECT 1 FROM bulk_runs u WHERE u.source_run_id = ? AND u.kind = 'undo'
+         AND (u.phase = 'done' OR (u.phase IN ('writing','aborted') AND EXISTS (
+           SELECT 1 FROM bulk_targets t WHERE t.run_id = u.id AND ((t.applied_at IS NOT NULL AND t.undone_at IS NULL) OR t.unknown_sends > 0))))
+         LIMIT 1`,
     ).get(run.id);
     if (undoneBy !== undefined) return 'source_undone';
     if (run.kind !== 'undo' || run.source_run_id === null) return null;
