@@ -317,6 +317,65 @@ describe('the error of a target, in the preview', () => {
 		});
 	}
 
+	// A finished undo found the target as before while the run's own send may still land (U-883):
+	// the owner meant the change gone, so the row says how to take it back if it arrives.
+	const UNDO_UNCHANGED: Record<string, { de: string; en: string }> = {
+		write_failed: {
+			de: 'Beim Schreiben dieses Ziels kam ein Fehler zurück. Die Rücknahme fand dort noch den alten Wert. Die Änderung kann aber noch ankommen. Sieh beim Anbieter nach. Steht sie dort, nimm den Lauf noch einmal zurück.',
+			en: 'Writing this target returned an error. The undo still found the old value there. The change may still arrive. Check at the provider. If it is there, undo the run again.',
+		},
+		redirect: {
+			de: 'Der Anbieter hat mit einer Weiterleitung geantwortet, und lynox folgt keiner Weiterleitung. Die Rücknahme fand dort noch den alten Wert. Die Änderung kann aber noch ankommen. Sieh beim Anbieter nach. Steht sie dort, nimm den Lauf noch einmal zurück.',
+			en: 'The provider answered with a redirect, and lynox does not follow redirects. The undo still found the old value there. The change may still arrive. Check at the provider. If it is there, undo the run again.',
+		},
+		sent_unknown: {
+			de: 'Offen, ob die Änderung angekommen ist. Die Rücknahme fand dort noch den alten Wert. Die Änderung kann aber noch ankommen. Sieh beim Anbieter nach. Steht sie dort, nimm den Lauf noch einmal zurück.',
+			en: 'Unclear whether the change arrived. The undo still found the old value there. The change may still arrive. Check at the provider. If it is there, undo the run again.',
+		},
+	};
+	const AFTER_UNDO_BOX = {
+		de: 'Bei einem Ziel ist offen, ob die Änderung beim Anbieter angekommen ist. Die Sendung blieb ohne klare Antwort. lynox sendet sie nicht noch einmal, sonst könnte die Änderung doppelt ankommen. Die Rücknahme dieses Laufs ist fertig, die Änderung kann aber noch ankommen. Sieh beim Anbieter nach. Steht sie dort, nimm den Lauf noch einmal zurück.',
+		en: 'For one target it is unclear whether the change reached the provider. The send got no clear answer. lynox does not send it again, or the change could arrive twice. The undo of this run has finished, but the change may still arrive. Check at the provider. If it is there, undo the run again.',
+	};
+	/** A write run after a finished undo that left one target unclear. */
+	function undoneRun(targets: BulkTarget[]): BulkRunDetailData {
+		allTargets = targets;
+		const total = targets.length;
+		return makeRun({
+			phase: 'done', total, changes: UPDATES(total), applied: total - 1, sentUnknown: 1, undone: total - 1, undoFinished: true,
+			probeConfirmed: true, maxTargets: total, heads: { ...NONE, takenBack: total - 1, unclear: 1 },
+		});
+	}
+	for (const lang of ['de', 'en'] as const) {
+		it(`says a target a finished undo found unchanged, with a send that may still land, and the way back, in ${lang}`, async () => {
+			setLocale(lang);
+			run = undoneRun([
+				{ ...field(0, 'write_failed'), written: true, applied: false, undone: false, sendUnclear: true, undoFoundBefore: true },
+				{ ...unread(1, 'redirect'), applied: false, undone: false, sendUnclear: true, undoFoundBefore: true },
+				{ ...field(2, 'sent_unknown'), written: true, applied: false, undone: false, sendUnclear: true, undoFoundBefore: true },
+				// Without the mark: the sentence that only leaves it open.
+				{ ...field(3, 'write_failed'), written: true, applied: false, undone: false, sendUnclear: true },
+				// Taken back since: the settled sentence comes first.
+				{ ...field(4, 'write_failed'), written: true, applied: false, undone: true, sendUnclear: true, undoFoundBefore: true },
+			]);
+			await render();
+			expect(errorTexts()).toEqual([UNDO_UNCHANGED['write_failed']![lang], UNDO_UNCHANGED['redirect']![lang], UNDO_UNCHANGED['sent_unknown']![lang], SENTENCES['write_failed']![lang], SETTLED['write_failed']![lang]]);
+			// The box over the run says the same way back, not to plan the run again.
+			const box = target.querySelector('[data-testid="bulk-sent-unknown"]')!;
+			expect(box.textContent).toBe(AFTER_UNDO_BOX[lang]);
+			expect(box.textContent).not.toContain(lang === 'de' ? 'neu zu planen' : 'plan the run again');
+		});
+	}
+
+	it('keeps the open sentence for a marked target on a local run, recorded as applied, or of another code', () => {
+		const i18n = { t };
+		setLocale('de');
+		expect(bulkTargetErrorText({ error: 'write_failed', sendUnclear: true, undoFoundBefore: true }, true, i18n)).toBe(LOCAL_WRITE_FAILED.de);
+		expect(bulkTargetErrorText({ error: 'write_failed', sendUnclear: true, applied: true, undoFoundBefore: true }, false, i18n)).toBe(SENTENCES['write_failed']!.de);
+		expect(bulkTargetErrorText({ error: 'conflict', undoFoundBefore: true }, false, i18n)).toBe(SENTENCES['conflict']!.de);
+		expect(bulkTargetErrorText({ error: 'forbidden', sendUnclear: false, undoFoundBefore: true }, false, i18n)).toBe(SENTENCES['forbidden']!.de);
+	});
+
 	it('keeps the sentence of a code a settle does not touch, and of a target recorded as applied', () => {
 		const i18n = { t };
 		setLocale('de');

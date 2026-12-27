@@ -48,7 +48,7 @@ import { ApiStore } from './api-store.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
-import { bulkStatusTool } from '../tools/builtin/bulk.js';
+import { bulkStatusTool, formatStatus } from '../tools/builtin/bulk.js';
 import type { IAgent } from '../types/index.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { shopifySeoEntityFields } from './bulk-shopify.js';
@@ -670,6 +670,52 @@ describe('applying an external run', () => {
       expect((await runBulkEffect(again.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: contractWriter })).status).toBe('done');
       expect(s.items.get('/products/1')!['price']).toBe('12.00');
       expect(ledger.getStatus(runId)!.phase).toBe('undone');
+    } finally {
+      restore();
+    }
+  });
+
+  it('a target a finished undo found unchanged while the send may still land is marked so, and its run tells the model to undo again', async () => {
+    const s = shop();
+    s.special.set('PATCH /products/1', { status: 502 });
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', deps);
+      s.special.clear();
+      // Before any undo: unclear, but no undo found it, and the model reads a new plan as the way.
+      expect(ledger.getPreview(runId)[1]).toMatchObject({ error: 'write_failed', sendUnclear: true });
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      expect(formatStatus(ledger.getStatus(runId)!)).toContain('a new plan reads them afresh');
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(undo.status.id, 'bulk_undo', deps)).status).toBe('done');
+      const preview = ledger.getPreview(runId);
+      expect(preview[1]).toMatchObject({ error: 'write_failed', undone: false, sendUnclear: true, undoFoundBefore: true });
+      // The target the undo wrote back is taken back: nothing open there.
+      expect(preview[0]!.undoFoundBefore).toBeUndefined();
+      const status = ledger.getStatus(runId)!;
+      expect(status.undoFinished).toBe(true);
+      expect(status.sentUnknown).toBe(1);
+      expect(formatStatus(status)).toContain('a change that still arrives is taken back by another undo');
+      expect(formatStatus(status)).not.toContain('a new plan reads them afresh');
+      // The undo is a run of its own kind: it carries neither mark.
+      expect(ledger.getStatus(undo.status.id)!.undoFinished).toBeUndefined();
+      // Only a finished undo counts: one still writing has not found what the run left.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing' WHERE id = ?").run(undo.status.id);
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'done' WHERE id = ?").run(undo.status.id);
+      // The change lands, and another undo from the run takes it back: the mark goes with it.
+      s.items.get('/products/1')!['price'] = '20.00';
+      const again = ledger.planUndo(runId);
+      if (!again.ok) throw new Error(again.reason);
+      expect(ledger.approve(again.status.id, { checksum: ledger.computeChecksum(again.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(again.status.id, 'bulk_undo', deps)).status).toBe('done');
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
     } finally {
       restore();
     }

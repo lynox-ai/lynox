@@ -448,6 +448,10 @@ export interface BulkRunStatus {
    *  to them again. Counted from the halt that left them so, not only once a later pass has
    *  recorded them `sent_unknown`. */
   sentUnknown: number;
+  /** A write run an undo of which has finished and is not itself taken back: a change of
+   *  {@link sentUnknown} that still arrives is taken back by another undo, not by a new plan.
+   *  Set only where it holds. */
+  undoFinished?: true | undefined;
   /** Targets taken back since — by an undo run, or an atomic run's rollback. Applied ones, and
    *  for a run that is not atomic also one an external undo took back after a send that was
    *  never recorded. Not one an atomic rollback found unrecorded and settled. */
@@ -1312,6 +1316,10 @@ export interface PreviewTarget {
    *  (`unknown_sends > 0`), so the change may have arrived. A refusal takes its send back; a
    *  redirect, a server error or no answer does not. */
   sendUnclear?: boolean | undefined;
+  /** Beside an error on a target of an external write run only: a finished undo of the run found
+   *  the target still holding its value from before, while this run's send to it has no clear
+   *  answer, so the undo left it unclear and the change may still arrive. Set only where it holds. */
+  undoFoundBefore?: true | undefined;
 }
 
 /**
@@ -2813,13 +2821,17 @@ export class BulkLedger {
       `SELECT seq, target_key, change, undo, before, after_planned, error, judged_at, deselected_at,
          (((applied_at IS NOT NULL AND found_unsent = 0) OR (applied_at IS NULL AND write_sent = 1 AND undone_at IS NULL)) AND ${WRITING_SQL}) AS written,
          undone_at IS NOT NULL AS undone, applied_at IS NOT NULL AS applied, unknown_sends > 0 AS send_unclear,
+         (applied_at IS NULL AND undone_at IS NULL AND write_sent = 1 AND unknown_sends > 0 AND EXISTS (
+           SELECT 1 FROM bulk_targets u JOIN bulk_runs x ON x.id = u.run_id
+             WHERE x.source_run_id = bulk_targets.run_id AND x.kind = 'undo' AND x.phase = 'done'
+               AND u.source_seq = bulk_targets.seq AND u.applied_at IS NOT NULL)) AS undo_found_before,
          shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, target_handle, refusal_detail, source_numbers,
          unwritten_fields
        FROM bulk_targets WHERE run_id = ?${opts.seq !== undefined ? ' AND seq = ?' : ''}${opts.changed === true ? " AND (change != 'unchanged' OR unwritten_fields IS NOT NULL) ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
     ).all(runId, ...(opts.seq !== undefined ? [opts.seq] : []), Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
       seq: number; target_key: string; change: BulkChange; undo: UndoKind | null;
       before: string | null; after_planned: string | null; error: string | null; judged_at: string | null;
-      deselected_at: string | null; written: number; undone: number; applied: number; send_unclear: number; shop_added_markup: number; host_rewrote: number;
+      deselected_at: string | null; written: number; undone: number; applied: number; send_unclear: number; undo_found_before: number; shop_added_markup: number; host_rewrote: number;
       context_secret_field: number | null; link_domain: string | null; target_title: string | null; target_handle: string | null; refusal_detail: string | null;
       source_numbers: string | null; unwritten_fields: string | null;
     }[];
@@ -2918,6 +2930,9 @@ export class BulkLedger {
         error: r.error, deselected: r.deselected_at !== null, written: r.written === 1, undone: r.undone === 1,
         // Only beside an error a target still to write can carry: what the page says about it.
         ...(r.error !== null && r.change !== 'invalid' ? { applied: r.applied === 1, sendUnclear: r.send_unclear === 1 } : {}),
+        // A finished undo found it as before, and the run's own send may still land (core PR 3560):
+        // the page tells the owner how to take that change back. Only where a host can be checked.
+        ...(r.error !== null && r.change !== 'invalid' && external && run?.kind === 'apply' && r.undo_found_before === 1 ? { undoFoundBefore: true as const } : {}),
         ...(r.shop_added_markup === 1 ? { shopAddedMarkup: true as const } : {}),
         ...(r.host_rewrote === 1 ? { hostRewrote: true as const } : {}),
         ...(r.error === 'secret_in_context' && r.context_secret_field !== null && contextNames[r.context_secret_field] !== undefined
@@ -3286,6 +3301,14 @@ export class BulkLedger {
     return judgeOutliers(inputs, own, kinds, markers);
   }
 
+  /** Whether an undo of `runId` has finished and is not itself taken back (phase `done`): the run
+   *  an owner meant to take back ({@link BulkRunStatus.undoFinished}). A halted undo does not count. */
+  private undoFinishedOf(runId: string): boolean {
+    return this.engineDb.getDb().prepare(
+      `SELECT 1 FROM bulk_runs WHERE source_run_id = ? AND kind = 'undo' AND phase = 'done' LIMIT 1`,
+    ).get(runId) !== undefined;
+  }
+
   /** Each target in the first class of {@link BULK_HEADS} it belongs to, in one grouped read, so
    *  the counts sum to the run's targets by construction. */
   private headsOf(row: RunRow, now: number): Record<BulkHead, number> {
@@ -3346,6 +3369,7 @@ export class BulkLedger {
       applied: row.targets_applied, foundAsPlanned: outcome.foundAsPlanned ?? 0, shopAddedMarkup: outcome.shopAddedMarkup ?? 0, hostRewrote: outcome.hostRewrote ?? 0, failed: outcome.failed ?? 0,
       conflicts: outcome.conflicts ?? 0, undone: outcome.undone ?? 0,
       sentUnknown: externalHostOf(row.target_system) === null ? 0 : outcome.sentUnknown ?? 0,
+      ...(row.kind === 'apply' && this.undoFinishedOf(row.id) ? { undoFinished: true as const } : {}),
       heads: this.headsOf(row, now),
       maxTargets: row.max_targets,
       failedOnce: (pass.unknown ?? 0) > 0 ? null : pass.failedOnce ?? 0,
