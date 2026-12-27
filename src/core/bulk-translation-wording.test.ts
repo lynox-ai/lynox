@@ -62,14 +62,14 @@ describe('the two sentences of a text to translate that is not sent', () => {
 });
 
 describe('the sentence of a translated description whose markup differs from its source', () => {
-  it('names a changed style and a missing element of the source, not only a new or moved tag', () => {
+  it('names a changed style and a missing standalone element of the source, not only a new or moved tag', () => {
     const line = readFileSync(I18N, 'utf8').split('\n').filter((l) => l.includes("'bulk.invalid.translation_body_markup':"));
     expect(line).toHaveLength(1);
     const m = /de: '((?:[^'\\]|\\.)*)', en: '((?:[^'\\]|\\.)*)'/.exec(line[0]!);
     expect(m).not.toBeNull();
     expect([m![1]!, m![2]!.replaceAll("\\'", "'")]).toEqual([
-      'Die übersetzte Beschreibung ist anders formatiert als der Text in der Hauptsprache des Shops: ein Link, ein Bild, ein Tag oder eine Formatangabe wie Schrift oder Größe ist neu, geändert oder steht an anderer Stelle, oder ein Absatz, ein Element oder ein Platzhalter der Quelle fehlt. lynox schreibt sie nicht.',
-      "The translated description is formatted differently from the text in the store's main language: a link, an image, a tag or a style setting such as font or size is new, changed or in another place, or a paragraph, an element or a placeholder of the source is missing. lynox does not write it.",
+      'Die übersetzte Beschreibung ist anders formatiert als der Text in der Hauptsprache des Shops: ein Link, ein Bild, ein Tag oder eine Formatangabe wie Schrift oder Größe ist neu, geändert oder steht an anderer Stelle, oder ein Absatz, ein eigenständiges Element wie eine Meta-Angabe oder ein Platzhalter der Quelle fehlt. lynox schreibt sie nicht.',
+      "The translated description is formatted differently from the text in the store's main language: a link, an image, a tag or a style setting such as font or size is new, changed or in another place, or a paragraph, a standalone element such as a meta tag or a placeholder of the source is missing. lynox does not write it.",
     ]);
   });
 });
