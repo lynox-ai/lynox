@@ -110,8 +110,9 @@ export interface BulkRun {
 	/** Targets not written because an earlier send reached them without a clear answer; the
 	 *  engine does not send to them again. */
 	sentUnknown: number;
-	/** A write run an undo of which has finished: a change of `sentUnknown` that still arrives is
-	 *  taken back by another undo, not planned again. Set only where it holds; an older engine sends none. */
+	/** A write run whose every `sentUnknown` target an undo found as before ({@link BulkTarget.undoFoundBefore}):
+	 *  a change that still arrives is taken back by another undo, not planned again. Set only where
+	 *  it holds; an older engine sends none. */
 	undoFinished?: true | undefined;
 	/** The run's list as the engine counts it; null for a run without one. Absent from an engine
 	 *  older than the field, which reads as no list. The runs list carries it too, from the run's own row.

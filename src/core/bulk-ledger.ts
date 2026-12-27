@@ -448,9 +448,9 @@ export interface BulkRunStatus {
    *  to them again. Counted from the halt that left them so, not only once a later pass has
    *  recorded them `sent_unknown`. */
   sentUnknown: number;
-  /** A write run an undo of which has finished and is not itself taken back: a change of
-   *  {@link sentUnknown} that still arrives is taken back by another undo, not by a new plan.
-   *  Set only where it holds. */
+  /** An external write run whose every target of {@link sentUnknown} is one an undo found as
+   *  before ({@link PreviewTarget.undoFoundBefore}): a change that still arrives is taken back by
+   *  another undo, not by a new plan. Set only where it holds. */
   undoFinished?: true | undefined;
   /** Targets taken back since — by an undo run, or an atomic run's rollback. Applied ones, and
    *  for a run that is not atomic also one an external undo took back after a send that was
@@ -813,6 +813,17 @@ const WRITE_FAILED_SQL = `(change != 'invalid' AND applied_at IS NULL AND error 
 // its target stays open however long that takes; only a loop that stopped renewing (dead, or
 // stalled past the bound) leaves it to count as unclear. One bound
 // parameter: the time before which a claim is stale ({@link staleBefore}).
+// A write run's target an undo found still holding its value from before while the run's own send
+// to it has no clear answer, so the undo left it unclear (the change may still land). Read off the
+// latest undo of the run that recorded this target, so a later undo, or an undo of that one, decides:
+// that undo finished, its target was not taken back since, and no undo of the run is approved or
+// writing now (a new one would be refused then; the open one is finished first). On `bulk_targets`
+// of the write run, unaliased.
+const UNDO_FOUND_BEFORE_SQL = `(applied_at IS NULL AND undone_at IS NULL AND write_sent = 1 AND unknown_sends > 0
+  AND (SELECT x.phase = 'done' AND u.undone_at IS NULL FROM bulk_targets u JOIN bulk_runs x ON x.id = u.run_id
+         WHERE x.source_run_id = bulk_targets.run_id AND x.kind = 'undo' AND u.source_seq = bulk_targets.seq AND u.applied_at IS NOT NULL
+         ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1) = 1
+  AND NOT EXISTS (SELECT 1 FROM bulk_runs o WHERE o.source_run_id = bulk_targets.run_id AND o.kind = 'undo' AND o.phase IN ('approved', 'writing')))`;
 const UNCLEAR_SQL = "(unknown_sends > 0 AND applied_at IS NULL AND undone_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?) AND (error IS NULL OR error != 'conflict'))";
 // {@link UNCLEAR_SQL} on a run: two bound parameters, 1 for an external run, then the stale time.
 // Every count that names or leaves out a run's unclear targets reads this one, so they move together.
@@ -2821,10 +2832,7 @@ export class BulkLedger {
       `SELECT seq, target_key, change, undo, before, after_planned, error, judged_at, deselected_at,
          (((applied_at IS NOT NULL AND found_unsent = 0) OR (applied_at IS NULL AND write_sent = 1 AND undone_at IS NULL)) AND ${WRITING_SQL}) AS written,
          undone_at IS NOT NULL AS undone, applied_at IS NOT NULL AS applied, unknown_sends > 0 AS send_unclear,
-         (applied_at IS NULL AND undone_at IS NULL AND write_sent = 1 AND unknown_sends > 0 AND EXISTS (
-           SELECT 1 FROM bulk_targets u JOIN bulk_runs x ON x.id = u.run_id
-             WHERE x.source_run_id = bulk_targets.run_id AND x.kind = 'undo' AND x.phase = 'done'
-               AND u.source_seq = bulk_targets.seq AND u.applied_at IS NOT NULL)) AS undo_found_before,
+         ${UNDO_FOUND_BEFORE_SQL} AS undo_found_before,
          shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, target_handle, refusal_detail, source_numbers,
          unwritten_fields
        FROM bulk_targets WHERE run_id = ?${opts.seq !== undefined ? ' AND seq = ?' : ''}${opts.changed === true ? " AND (change != 'unchanged' OR unwritten_fields IS NOT NULL) ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
@@ -3301,12 +3309,13 @@ export class BulkLedger {
     return judgeOutliers(inputs, own, kinds, markers);
   }
 
-  /** Whether an undo of `runId` has finished and is not itself taken back (phase `done`): the run
-   *  an owner meant to take back ({@link BulkRunStatus.undoFinished}). A halted undo does not count. */
-  private undoFinishedOf(runId: string): boolean {
-    return this.engineDb.getDb().prepare(
-      `SELECT 1 FROM bulk_runs WHERE source_run_id = ? AND kind = 'undo' AND phase = 'done' LIMIT 1`,
-    ).get(runId) !== undefined;
+  /** Whether every unclear target of `runId` ({@link UNCLEAR_SQL}) is one an undo found as before
+   *  ({@link UNDO_FOUND_BEFORE_SQL}), and there is one: {@link BulkRunStatus.undoFinished}. */
+  private undoFinishedOf(runId: string, now: number): boolean {
+    const r = this.engineDb.getDb().prepare(
+      `SELECT COUNT(*) AS n, SUM(${UNDO_FOUND_BEFORE_SQL}) AS found FROM bulk_targets WHERE run_id = ? AND ${UNCLEAR_SQL}`,
+    ).get(runId, staleBefore(now)) as { n: number; found: number | null };
+    return r.n > 0 && (r.found ?? 0) === r.n;
   }
 
   /** Each target in the first class of {@link BULK_HEADS} it belongs to, in one grouped read, so
@@ -3369,7 +3378,7 @@ export class BulkLedger {
       applied: row.targets_applied, foundAsPlanned: outcome.foundAsPlanned ?? 0, shopAddedMarkup: outcome.shopAddedMarkup ?? 0, hostRewrote: outcome.hostRewrote ?? 0, failed: outcome.failed ?? 0,
       conflicts: outcome.conflicts ?? 0, undone: outcome.undone ?? 0,
       sentUnknown: externalHostOf(row.target_system) === null ? 0 : outcome.sentUnknown ?? 0,
-      ...(row.kind === 'apply' && this.undoFinishedOf(row.id) ? { undoFinished: true as const } : {}),
+      ...(row.kind === 'apply' && externalHostOf(row.target_system) !== null && this.undoFinishedOf(row.id, now) ? { undoFinished: true as const } : {}),
       heads: this.headsOf(row, now),
       maxTargets: row.max_targets,
       failedOnce: (pass.unknown ?? 0) > 0 ? null : pass.failedOnce ?? 0,

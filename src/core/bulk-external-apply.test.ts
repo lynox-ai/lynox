@@ -709,6 +709,14 @@ describe('applying an external run', () => {
       expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
       expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
       engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'done' WHERE id = ?").run(undo.status.id);
+      // Another undo approved and not yet run: a new one would be refused now, so no way back is named.
+      const pending = ledger.planUndo(runId);
+      if (!pending.ok) throw new Error(pending.reason);
+      expect(ledger.approve(pending.status.id, { checksum: ledger.computeChecksum(pending.status.id)! }).ok).toBe(true);
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?").run(pending.status.id);
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBe(true);
       // The change lands, and another undo from the run takes it back: the mark goes with it.
       s.items.get('/products/1')!['price'] = '20.00';
       const again = ledger.planUndo(runId);
@@ -716,6 +724,17 @@ describe('applying an external run', () => {
       expect(ledger.approve(again.status.id, { checksum: ledger.computeChecksum(again.status.id)! }).ok).toBe(true);
       expect((await runBulkEffect(again.status.id, 'bulk_undo', deps)).status).toBe('done');
       expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      // The owner undoes that undo: the run's change is back on purpose, though the first undo
+      // once found the target as before. The latest undo of the target decides: no mark.
+      const redo = ledger.planUndo(again.status.id);
+      if (!redo.ok) throw new Error(redo.reason);
+      expect(ledger.approve(redo.status.id, { checksum: ledger.computeChecksum(redo.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(redo.status.id, 'bulk_undo', deps)).status).toBe('done');
+      expect(s.items.get('/products/1')!['price']).toBe('20.00');
+      expect(ledger.getPreview(runId)[1]).toMatchObject({ undone: false, sendUnclear: true });
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
     } finally {
       restore();
     }
