@@ -96,8 +96,8 @@ async function openRun(chat: string, task: string): Promise<Render[]> {
 	return answer;
 }
 
-/** Both renders of the answer, while its link policy loads and after: each holds the frames. */
-function expectBothRendersAsCode(answer: Render[]): void {
+/** Both renders of the answer, while its link policy loads and after: each is passed the history's hold. */
+function expectBothRendersHeld(answer: Render[]): void {
 	const pending = answer.filter((r) => r.links === NO_KNOWN_TARGETS);
 	const settled = answer.filter((r) => r.links !== NO_KNOWN_TARGETS);
 	expect(pending.length).toBeGreaterThan(0);
@@ -107,10 +107,10 @@ function expectBothRendersAsCode(answer: Render[]): void {
 
 describe('a run\'s answer in the run history', () => {
 	it('of a chat that read a store passes the run history hold to every render of the answer', async () => {
-		expectBothRendersAsCode(await openRun('Chat Shop', 'Shopbericht'));
+		expectBothRendersHeld(await openRun('Chat Shop', 'Shopbericht'));
 	});
 
-	it('of a clean chat shows them as code as well, since the runs list carries no mark', async () => {
-		expectBothRendersAsCode(await openRun('Chat Wetter', 'Wetterbericht'));
+	it('of a clean chat passes the same hold, since the runs list carries no mark', async () => {
+		expectBothRendersHeld(await openRun('Chat Wetter', 'Wetterbericht'));
 	});
 });

@@ -385,7 +385,9 @@ describe('a stamped report and a chat that read a store', () => {
 
 	it('say nothing above plain code in a run\'s answer: an html snippet without a document, a ts snippet', async () => {
 		await render({ content: '```html\n<p>snippet</p>\n```\n\n```ts\nconst a = 1;\n```', framesHeld: 'history' });
-		expect(Array.from(target.querySelectorAll('pre code')).map((c) => c.textContent ?? '').join('\n'), 'both as code').toContain('snippet');
+		const code = Array.from(target.querySelectorAll('pre code')).map((c) => c.textContent ?? '').join('\n');
+		expect(code, 'the html snippet as code').toContain('snippet');
+		expect(code, 'the ts snippet as code').toContain('const a = 1');
 		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
 	});
 
