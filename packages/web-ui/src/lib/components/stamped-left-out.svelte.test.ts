@@ -22,8 +22,10 @@ type SvelteClient = {
 };
 const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 
-const DE_TAIL = 'die ein Chat aus Shop-Daten angelegt hat. lynox lässt sie weg, damit sie mit der Shop-Verbindung verschwinden. Brauchst du sie wieder, bitte lynox im Chat, sie über die Verbindung neu anzulegen.';
-const EN_TAIL = 'that a chat created from store data. lynox leaves them out so they disappear with the store connection. If you need them again, ask lynox in the chat to create them again through the connection.';
+const DE_TAIL = 'die ein Chat aus Shop-Daten angelegt hat. lynox lässt sie aus Backups weg, weil sie zur Shop-Verbindung gehören. Brauchst du sie wieder, bitte lynox im Chat, sie über die Verbindung neu anzulegen.';
+const DE_MIGRATION_TAIL = 'die ein Chat aus Shop-Daten angelegt hat. lynox lässt sie beim Umzug weg, weil sie zur Shop-Verbindung gehören. Brauchst du sie wieder, bitte lynox im Chat, sie über die Verbindung neu anzulegen.';
+const EN_TAIL = 'that a chat created from store data. lynox leaves them out of backups because they belong to the store connection. If you need them again, ask lynox in the chat to create them again through the connection.';
+const EN_MIGRATION_TAIL = 'that a chat created from store data. lynox leaves them out of migrations because they belong to the store connection. If you need them again, ask lynox in the chat to create them again through the connection.';
 
 let locale: ReturnType<typeof getLocale>;
 beforeEach(() => { locale = getLocale(); });
@@ -52,9 +54,9 @@ describe('stampedLeftOutLine: the fixed text and its count forms', () => {
 
 	it('the migration line starts with its own words, the rest is the same', () => {
 		setLocale('de');
-		expect(stampedLeftOutLine({ tables: 1, cards: 1 }, 'migration', tf)).toBe('Bei diesem Umzug nicht mitgenommen: 1 Tabelle und 1 Suchbegriff-Liste, ' + DE_TAIL);
+		expect(stampedLeftOutLine({ tables: 1, cards: 1 }, 'migration', tf)).toBe('Bei diesem Umzug nicht mitgenommen: 1 Tabelle und 1 Suchbegriff-Liste, ' + DE_MIGRATION_TAIL);
 		setLocale('en');
-		expect(stampedLeftOutLine({ tables: 0, cards: 1 }, 'migration', tf)).toBe('Not moved with this migration: 1 search term list ' + EN_TAIL);
+		expect(stampedLeftOutLine({ tables: 0, cards: 1 }, 'migration', tf)).toBe('Not moved with this migration: 1 search term list ' + EN_MIGRATION_TAIL);
 	});
 
 	it('reads only counts of the right shape, and none when both are 0', () => {
@@ -93,11 +95,11 @@ describe('backupCoverageNotice and the restore result with stamped counts', () =
 
 	it('the restore confirmation names what the restore takes away, with the same count forms', () => {
 		setLocale('de');
-		expect(stampedLeftOutLine({ tables: 2, cards: 1 }, 'restore', tf)).toBe('Nach dem Wiederherstellen sind 2 Tabellen und 1 Suchbegriff-Liste weg, die ein Chat aus Shop-Daten angelegt hat. Auch das Sicherheits-Backup vor dem Wiederherstellen nimmt sie nicht mit. Brauchst du sie danach, bitte lynox im Chat, sie über die Shop-Verbindung neu anzulegen.');
-		expect(stampedLeftOutLine({ tables: 0, cards: 3 }, 'restore', tf)).toBe('Nach dem Wiederherstellen sind 3 Suchbegriff-Listen weg, die ein Chat aus Shop-Daten angelegt hat. Auch das Sicherheits-Backup vor dem Wiederherstellen nimmt sie nicht mit. Brauchst du sie danach, bitte lynox im Chat, sie über die Shop-Verbindung neu anzulegen.');
+		expect(stampedLeftOutLine({ tables: 2, cards: 1 }, 'restore', tf)).toBe('Das Wiederherstellen ersetzt den jetzigen Stand. Dabei nicht erhalten: 2 Tabellen und 1 Suchbegriff-Liste, die ein Chat aus Shop-Daten angelegt hat. Auch das Sicherheits-Backup vor dem Wiederherstellen nimmt sie nicht mit. Brauchst du sie danach, bitte lynox im Chat, sie über die Shop-Verbindung neu anzulegen.');
+		expect(stampedLeftOutLine({ tables: 0, cards: 3 }, 'restore', tf)).toBe('Das Wiederherstellen ersetzt den jetzigen Stand. Dabei nicht erhalten: 3 Suchbegriff-Listen, die ein Chat aus Shop-Daten angelegt hat. Auch das Sicherheits-Backup vor dem Wiederherstellen nimmt sie nicht mit. Brauchst du sie danach, bitte lynox im Chat, sie über die Shop-Verbindung neu anzulegen.');
 		setLocale('en');
-		expect(stampedLeftOutLine({ tables: 1, cards: 0 }, 'restore', tf)).toBe('After the restore, 1 table that a chat created from store data are gone. The safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.');
-		expect(stampedLeftOutLine({ tables: 2, cards: 2 }, 'restore', tf)).toBe('After the restore, 2 tables and 2 search term lists that a chat created from store data are gone. The safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.');
+		expect(stampedLeftOutLine({ tables: 1, cards: 0 }, 'restore', tf)).toBe('The restore replaces the current state. Not kept: 1 table that a chat created from store data. The safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.');
+		expect(stampedLeftOutLine({ tables: 2, cards: 2 }, 'restore', tf)).toBe('The restore replaces the current state. Not kept: 2 tables and 2 search term lists that a chat created from store data. The safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.');
 	});
 });
 
@@ -229,7 +231,7 @@ describe('the views', () => {
 		button(t('backups.restore')).click();
 		await settle();
 		const line = target.querySelector('[data-testid="restore-stamped-lost"]');
-		expect(line?.textContent?.trim()).toBe('After the restore, 1 table and 2 search term lists that a chat created from store data are gone. The safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.');
+		expect(line?.textContent?.trim()).toBe('The restore replaces the current state. Not kept: 1 table and 2 search term lists that a chat created from store data. The safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.');
 		// Seen, not hidden: a paragraph before the confirming button, not a title.
 		const confirm = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('backups.restore'))!;
 		expect(line!.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -244,7 +246,7 @@ describe('the views', () => {
 		expect(target.textContent).toContain(t('backups.restore_confirm'));
 	});
 
-	const UNKNOWN_EN = 'lynox cannot check right now whether this instance has tables or search term lists that a chat created from store data. If it does, they are gone after the restore, and the safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.';
+	const UNKNOWN_EN = 'lynox cannot check right now whether this instance has tables or search term lists that a chat created from store data. If it does, the restore does not keep them, and the safety backup taken before the restore leaves them out as well. If you need them afterwards, ask lynox in the chat to create them again through the store connection.';
 
 	it('the confirmation says it could not check when the engine cannot tell, never nothing', async () => {
 		await backupsView({ success: true, skipped: [] }, { live_stamped: null });
@@ -255,7 +257,7 @@ describe('the views', () => {
 		const line = target.querySelector('[data-testid="restore-stamped-lost"]')!;
 		expect(line.compareDocumentPosition(target.querySelector('[data-testid="restore-confirm"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		setLocale('de');
-		expect(t('backups.restore_stamped_unknown')).toBe('lynox kann gerade nicht prüfen, ob diese Instanz Tabellen oder Suchbegriff-Listen hat, die ein Chat aus Shop-Daten angelegt hat. Falls ja, sind sie nach dem Wiederherstellen weg, und auch das Sicherheits-Backup vor dem Wiederherstellen nimmt sie nicht mit. Brauchst du sie danach, bitte lynox im Chat, sie über die Shop-Verbindung neu anzulegen.');
+		expect(t('backups.restore_stamped_unknown')).toBe('lynox kann gerade nicht prüfen, ob diese Instanz Tabellen oder Suchbegriff-Listen hat, die ein Chat aus Shop-Daten angelegt hat. Falls ja, bleiben sie beim Wiederherstellen nicht erhalten, und auch das Sicherheits-Backup vor dem Wiederherstellen nimmt sie nicht mit. Brauchst du sie danach, bitte lynox im Chat, sie über die Shop-Verbindung neu anzulegen.');
 		setLocale('en');
 	});
 
@@ -301,7 +303,7 @@ describe('the views', () => {
 	}
 
 	it('the migration done step shows the line when the export counted some', async () => {
-		expect(await migrate({ success: true, verification: VERIFICATION, stamped_left_out: { tables: 1, cards: 0 } })).toBe('Not moved with this migration: 1 table ' + EN_TAIL);
+		expect(await migrate({ success: true, verification: VERIFICATION, stamped_left_out: { tables: 1, cards: 0 } })).toBe('Not moved with this migration: 1 table ' + EN_MIGRATION_TAIL);
 	});
 
 	it('the migration done step shows no line without counts', async () => {
