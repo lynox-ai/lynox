@@ -34,14 +34,15 @@ let lexQuoteDepth = 0;
  * The chat's own marked instance: `marked.use()` would reconfigure the shared singleton.
  *
  * A blockquote is where lynox shows text someone else wrote (a watch's page summary,
- * `watchChangedSeed` in core). Done on tokens, at render time: every `html` token (block
- * and inline) rendered while the depth is above zero is escaped.
+ * `watchChangedSeed` in core). That text must not end the quote or add raw HTML, so the
+ * escaping is done on tokens, at render time: every `html` token (block and inline)
+ * rendered while the depth is above zero is escaped. Markdown in a quote still renders.
  *
  * A text token in a quote without inline children is rendered escaped too, whatever marked's
  * `escaped` flag says; one with children renders them.
  *
  * A link definition in a quote does not register: definitions are document-wide, so one
- * there would retarget a `[x]` in lynox's own text. The line stays as text in the quote.
+ * there would retarget a `[x]` in lynox's own text. The line stays in the quote.
  */
 const chatMarked = new Marked({
 	tokenizer: {
@@ -54,8 +55,10 @@ const chatMarked = new Marked({
 			}
 		},
 		def() {
-			// `undefined` is "no definition here": the line stays text in the quote (paragraph, text,
-			// table or heading), all rendered through the escaping `text` renderer.
+			// `undefined` is "no definition here": the line stays in the quote as ordinary markdown
+			// (paragraph, text, table or heading). A URL in it still becomes a link inside the quote,
+			// and like every link it goes through the sanitizer (DOMPurify); an http(s) link gets
+			// rel="noreferrer noopener".
 			return lexQuoteDepth > 0 ? undefined : false;
 		},
 	},

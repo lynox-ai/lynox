@@ -4,8 +4,10 @@ const QUOTE_LINE = / {0,3}>/y;
 /**
  * Kept whole: `[text](target)` or `[text]` (`\x5B` is `[`), `<autolink>`, a bare URL. Then the
  * split point. A target may hold one level of parentheses. The repeats are capped so a long line
- * of `[` or `<` without a closer is not scanned to its end from every position; link text over
- * 500 characters is therefore no longer kept whole and may be split.
+ * of `[` or `<` without a closer is not scanned to its end from every position. Therefore a link
+ * text or an `<autolink>` over 500 characters, a target over 2000 characters and a parenthesis in
+ * a target over 500 characters are no longer kept whole and may be split; a target or autolink
+ * that is a bare URL stays whole through the URL alternative.
  */
 const SENTENCE_SPLIT =
 	/(\x5B[^\]\n]{0,500}\](?:\((?:[^()\n]|\([^()\n]{0,500}\)){0,2000}\))?|<[^>\s]{0,500}>|\b(?:https?:\/\/|www\.)\S+)|(?<!\b[a-zäöüA-ZÄÖÜ]{1,2})(?<![A-ZÄÖÜ][a-zäöü]+)([.!?])([A-ZÄÖÜ])/g;
@@ -31,7 +33,7 @@ const SENTENCE_SPLIT =
  * Quote lines (`>` after up to 3 spaces) are left exactly as they are: a quote
  * carries someone else's text, and a blank line inserted into it ends the quote,
  * so the rest would stand as lynox's own words. A link text, a link target and
- * an autolink are never split either.
+ * an autolink are not split either, within the caps noted at SENTENCE_SPLIT.
  */
 export function fixMarkdownPreprocessing(md: string): string {
 	// Bare numeric-period replies ("4.", "42.", potentially with trailing
@@ -69,7 +71,7 @@ export function fixMarkdownPreprocessing(md: string): string {
 			//      token. Acceptable because run-ons typically start with
 			//      lowercase or non-CamelCase capitalized words anyway.
 			// The first alternative of SENTENCE_SPLIT consumes a link, a link target or an
-			// autolink whole, so no split point inside one is ever reached.
+			// autolink whole, so no split point inside one is reached (within the caps above).
 			return fixed.replace(
 				SENTENCE_SPLIT,
 				(_m: string, keep: string | undefined, mark: string | undefined, cap: string | undefined) =>

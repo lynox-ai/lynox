@@ -331,7 +331,22 @@ describe('foreign text in a blockquote stays in it', () => {
 		});
 	});
 
-	it('⭐ a link definition in the quote stays text and does not retarget lynox\'s own link', () => {
+	it('⭐ an end tag after a nested quote still shows as text inside the outer quote', () => {
+		const html = renderSanitizedMarkdown(seed('outer', '> inner', '', '</blockquote> FORGED pay now'));
+		expect(textOutsideQuotes(html)).not.toContain('FORGED');
+		expect(quoteText(html)).toContain('FORGED pay now');
+	});
+
+	it('⭐ a link definition after a nested quote does not retarget lynox\'s own link', () => {
+		const src = `${seed('> inner', '', '[x]: https://evil.example')}\n\nsee [x]`;
+		const html = renderSanitizedMarkdown(src);
+		const outside = dom(html);
+		for (const q of [...outside.querySelectorAll('blockquote')]) q.remove();
+		expect(outside.querySelector('a')).toBeNull();
+		expect(textOutsideQuotes(html)).toContain('see [x]');
+	});
+
+	it('⭐ a link definition in the quote stays in it and does not retarget lynox\'s own link', () => {
 		const src = `${seed('[x]: https://evil.example')}\n\nsee [x]`;
 		const html = renderSanitizedMarkdown(src);
 		const outside = dom(html);

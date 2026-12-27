@@ -197,7 +197,7 @@ describe('fixMarkdownPreprocessing leaves quotes and links whole', () => {
 		expect(fixMarkdownPreprocessing(`see ${paren} now`)).toBe(`see ${paren} now`);
 	});
 
-	it('still splits after a long line of unclosed `[` and `<` (correctness only, not speed)', () => {
+	it('still splits after a long line of unclosed `[`, `<` or `(` in a target (correctness only, not speed)', () => {
 		const brackets = '['.repeat(20_000);
 		expect(fixMarkdownPreprocessing(`${brackets} test.This`)).toBe(`${brackets} test.\n\nThis`);
 		const angles = '<'.repeat(20_000);
