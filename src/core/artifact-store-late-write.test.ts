@@ -39,11 +39,13 @@ describe('a save whose write lands after the time it took', () => {
     expect(store.get(doc.id, { kind: 'owner' })?.version).toBe(1);
   });
 
-  it('an update counts once, and history holds every version before it', () => {
+  it('an update counts once, and history has a snapshot for every version before the current', () => {
     const doc = store.save({ title: 'Pitch', content: '<p>v1</p>' }, { kind: 'owner' });
     lateWrite(() => store.save({ id: doc.id, title: 'Pitch', content: '<p>v2</p>' }, { kind: 'owner' }));
-    expect(store.get(doc.id, { kind: 'owner' })?.version).toBe(2);
-    expect(store.history(doc.id).map(v => v.version)).toEqual([1]);
+    const version = store.get(doc.id, { kind: 'owner' })?.version ?? 0;
+    const before = Array.from({ length: version - 1 }, (_, i) => version - 1 - i);
+    expect(store.history(doc.id).map(v => v.version)).toEqual(before);
+    expect(version).toBe(2);
   });
 
   it('control: an edit outside a save after it still counts as a new version', () => {
