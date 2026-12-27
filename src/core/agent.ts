@@ -5445,6 +5445,19 @@ export class Agent implements IAgent {
   }
 
   /**
+   * The input and error text a finished call puts on the `toolEnd` channel. A chat that read a
+   * store gets neither: the channel's readers (the debug log on stderr or in its file) are no sink
+   * the erasure of a connection reaches, and such a call's input or error can hold the store's data.
+   * `contained` says why they are missing. When it cannot be read whether the chat is contained,
+   * they are left out too.
+   */
+  private _toolEndText(text: { input: string; error?: string }): { input?: string; error?: string; contained?: true } {
+    let contained: boolean;
+    try { contained = chatIsContained(this); } catch { contained = true; }
+    return contained ? { contained: true } : text;
+  }
+
+  /**
    * Hand one finished tool call to the injected sink, stamped with the run this
    * agent is working under.
    *
@@ -6957,8 +6970,8 @@ export class Agent implements IAgent {
       this._recordToolCall(tc.name, safeInput, softMasked ?? '', duration, softMasked !== null, callSlot.connection, tc.id, this._factsOfCall(tc, callSlot));
       channels.toolEnd.publish(
         softMasked === null
-          ? { name: tc.name, agent: this.name, duration, success: true, input: safeInput, threadId: this.currentThreadId }
-          : { name: tc.name, agent: this.name, duration, success: false, error: softMasked, input: safeInput, threadId: this.currentThreadId },
+          ? { name: tc.name, agent: this.name, duration, success: true, ...this._toolEndText({ input: safeInput }), threadId: this.currentThreadId }
+          : { name: tc.name, agent: this.name, duration, success: false, ...this._toolEndText({ error: softMasked, input: safeInput }), threadId: this.currentThreadId },
       );
 
       if (this.onStream) {
@@ -7026,7 +7039,7 @@ export class Agent implements IAgent {
       // A failed call is recorded like a successful one — it consumed the same
       // budget and counts against the same rate limits.
       this._recordToolCall(tc.name, safeErrInput, ledgerMessage, duration, true, callSlot.connection, tc.id, this._factsOfCall(tc, callSlot));
-      channels.toolEnd.publish({ name: tc.name, agent: this.name, duration, success: false, error: ledgerMessage, input: safeErrInput, threadId: this.currentThreadId });
+      channels.toolEnd.publish({ name: tc.name, agent: this.name, duration, success: false, ...this._toolEndText({ error: ledgerMessage, input: safeErrInput }), threadId: this.currentThreadId });
 
       if (this.onStream) {
         // Tool-level error: surface inline via tool_result (UI renders it red on
