@@ -106,7 +106,7 @@ function expectBothRendersAsCode(answer: Render[]): void {
 }
 
 describe('a run\'s answer in the run history', () => {
-	it('of a chat that read a store shows its documents as code with the line of the history, in every render of the answer', async () => {
+	it('of a chat that read a store passes the run history hold to every render of the answer', async () => {
 		expectBothRendersAsCode(await openRun('Chat Shop', 'Shopbericht'));
 	});
 

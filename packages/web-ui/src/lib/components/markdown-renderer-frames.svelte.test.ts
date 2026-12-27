@@ -383,7 +383,13 @@ describe('a stamped report and a chat that read a store', () => {
 		expect(target.querySelectorAll('iframe')).toHaveLength(0);
 	});
 
-	it('CONTROL: a run\'s answer in the history with only a diagram draws it and says nothing', async () => {
+	it('say nothing above plain code in a run\'s answer: an html snippet without a document, a ts snippet', async () => {
+		await render({ content: '```html\n<p>snippet</p>\n```\n\n```ts\nconst a = 1;\n```', framesHeld: 'history' });
+		expect(Array.from(target.querySelectorAll('pre code')).map((c) => c.textContent ?? '').join('\n'), 'both as code').toContain('snippet');
+		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
+	});
+
+	it('CONTROL: a run\'s answer in the history with only a diagram says nothing and holds no placeholder', async () => {
 		await render({ content: '```mermaid\ngraph TD; A-->B\n```', framesHeld: 'history' });
 		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
 		expect(target.querySelectorAll('.frame-held')).toHaveLength(0);
