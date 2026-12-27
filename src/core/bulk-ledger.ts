@@ -448,9 +448,10 @@ export interface BulkRunStatus {
    *  to them again. Counted from the halt that left them so, not only once a later pass has
    *  recorded them `sent_unknown`. */
   sentUnknown: number;
-  /** An external write run whose every target of {@link sentUnknown} is one an undo found as
-   *  before ({@link PreviewTarget.undoFoundBefore}): a change that still arrives is taken back by
-   *  another undo, not by a new plan. Set only where it holds. */
+  /** An external write run whose every target of {@link sentUnknown} an undo found as before
+   *  (the condition of {@link PreviewTarget.undoFoundBefore}, read on the target whether or not it
+   *  carries an error), where a new undo can be planned now: a change that still arrives is taken
+   *  back by another undo, not by a new plan. Set only where it holds. */
   undoFinished?: true | undefined;
   /** Targets taken back since — by an undo run, or an atomic run's rollback. Applied ones, and
    *  for a run that is not atomic also one an external undo took back after a send that was
@@ -816,14 +817,12 @@ const WRITE_FAILED_SQL = `(change != 'invalid' AND applied_at IS NULL AND error 
 // A write run's target an undo found still holding its value from before while the run's own send
 // to it has no clear answer, so the undo left it unclear (the change may still land). Read off the
 // latest undo of the run that recorded this target, so a later undo, or an undo of that one, decides:
-// that undo finished, its target was not taken back since, and no undo of the run is approved or
-// writing now (a new one would be refused then; the open one is finished first). On `bulk_targets`
-// of the write run, unaliased.
+// that undo finished, and its target was not taken back since. On `bulk_targets` of the write run,
+// unaliased. Whether a new undo can be planned now is asked once per run ({@link BulkLedger.undoWayOpen}).
 const UNDO_FOUND_BEFORE_SQL = `(applied_at IS NULL AND undone_at IS NULL AND write_sent = 1 AND unknown_sends > 0
   AND (SELECT x.phase = 'done' AND u.undone_at IS NULL FROM bulk_targets u JOIN bulk_runs x ON x.id = u.run_id
          WHERE x.source_run_id = bulk_targets.run_id AND x.kind = 'undo' AND u.source_seq = bulk_targets.seq AND u.applied_at IS NOT NULL
-         ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1) = 1
-  AND NOT EXISTS (SELECT 1 FROM bulk_runs o WHERE o.source_run_id = bulk_targets.run_id AND o.kind = 'undo' AND o.phase IN ('approved', 'writing')))`;
+         ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1) = 1)`;
 const UNCLEAR_SQL = "(unknown_sends > 0 AND applied_at IS NULL AND undone_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?) AND (error IS NULL OR error != 'conflict'))";
 // {@link UNCLEAR_SQL} on a run: two bound parameters, 1 for an external run, then the stale time.
 // Every count that names or leaves out a run's unclear targets reads this one, so they move together.
@@ -2845,6 +2844,8 @@ export class BulkLedger {
     }[];
     const run = this.runRow(runId);
     const external = externalHostOf(run?.target_system ?? '') !== null;
+    // The way back a marked target names, another undo, only where one can be planned now.
+    const undoWay = external && run?.kind === 'apply' && this.undoWayOpen(runId);
     const judged = (run?.judge_rule ?? null) !== null;
     // The field of C a `secret_in_context` names, by its name in the rule (the owner cleans it there).
     const contextNames = judged ? this.judgeRuleOf(run!).context ?? [] : [];
@@ -2940,7 +2941,7 @@ export class BulkLedger {
         ...(r.error !== null && r.change !== 'invalid' ? { applied: r.applied === 1, sendUnclear: r.send_unclear === 1 } : {}),
         // A finished undo found it as before, and the run's own send may still land (core PR 3560):
         // the page tells the owner how to take that change back. Only where a host can be checked.
-        ...(r.error !== null && r.change !== 'invalid' && external && run?.kind === 'apply' && r.undo_found_before === 1 ? { undoFoundBefore: true as const } : {}),
+        ...(r.error !== null && r.change !== 'invalid' && undoWay && r.undo_found_before === 1 ? { undoFoundBefore: true as const } : {}),
         ...(r.shop_added_markup === 1 ? { shopAddedMarkup: true as const } : {}),
         ...(r.host_rewrote === 1 ? { hostRewrote: true as const } : {}),
         ...(r.error === 'secret_in_context' && r.context_secret_field !== null && contextNames[r.context_secret_field] !== undefined
@@ -3309,9 +3310,51 @@ export class BulkLedger {
     return judgeOutliers(inputs, own, kinds, markers);
   }
 
+  /**
+   * What {@link planUndo} refuses a run on before it reads the targets to take back: an emptied run,
+   * a mail API, a run still writing, another run of its family that may write ({@link openInFamily},
+   * a halted one is not), a phase not kept, an atomic run not taken back whole. Null where it plans.
+   * The page's way back ({@link undoWayOpen}) asks this same function, so it never offers an undo
+   * this refuses.
+   */
+  private undoPlanRefusal(src: RunRow): 'not_undoable' | 'atomic_partial' | 'undo_open' | 'mail_api' | 'phase_not_kept' | 'purged' | null {
+    if (src.purged_at !== null) return 'purged';
+    // An undo writes the same host and paths under the same contract, so it could never be
+    // approved; refuse it here rather than leave a run that only waits.
+    if (contractWritesMail(src.target_system, src.contract_json)) return 'mail_api';
+    if (!isStopped(src)) return 'not_undoable';
+    // An undo beside another run of the family that may write would write the same targets.
+    if (this.openInFamily(src.id, null) !== null) return 'undo_open';
+    if (this.phaseNotKept(src.id)) return 'phase_not_kept';
+    if (src.atomic === 1) {
+      // Form B's rule (PRD §2.2): an atomic run is taken back whole or not at all.
+      const partial = this.engineDb.getDb().prepare(
+        `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL}
+           AND (applied_at IS NULL OR undone_at IS NOT NULL)`,
+      ).get(src.id) as { n: number };
+      if (src.phase !== 'done' || partial.n > 0) return 'atomic_partial';
+    }
+    return null;
+  }
+
+  /** Whether the page names another undo as the way back for `runId`: a finished undo of it stands,
+   *  and {@link planUndo} would plan one now ({@link undoPlanRefusal}). A marked target is one it
+   *  takes back ({@link undoEligible}: sent, not taken back), so it is not refused for nothing. */
+  private undoWayOpen(runId: string): boolean {
+    const src = this.runRow(runId);
+    if (!src) return false;
+    const done = this.engineDb.getDb().prepare(
+      `SELECT 1 FROM bulk_runs WHERE source_run_id = ? AND kind = 'undo' AND phase = 'done' LIMIT 1`,
+    ).get(runId) !== undefined;
+    return done && this.undoPlanRefusal(src) === null;
+  }
+
   /** Whether every unclear target of `runId` ({@link UNCLEAR_SQL}) is one an undo found as before
-   *  ({@link UNDO_FOUND_BEFORE_SQL}), and there is one: {@link BulkRunStatus.undoFinished}. */
+   *  ({@link UNDO_FOUND_BEFORE_SQL}), there is one, and a new undo can be planned
+   *  ({@link undoWayOpen}): {@link BulkRunStatus.undoFinished}. Read only where the run has unclear
+   *  targets, so the per-target lookup runs in that state alone. */
   private undoFinishedOf(runId: string, now: number): boolean {
+    if (!this.undoWayOpen(runId)) return false;
     const r = this.engineDb.getDb().prepare(
       `SELECT COUNT(*) AS n, SUM(${UNDO_FOUND_BEFORE_SQL}) AS found FROM bulk_targets WHERE run_id = ? AND ${UNCLEAR_SQL}`,
     ).get(runId, staleBefore(now)) as { n: number; found: number | null };
@@ -3378,7 +3421,7 @@ export class BulkLedger {
       applied: row.targets_applied, foundAsPlanned: outcome.foundAsPlanned ?? 0, shopAddedMarkup: outcome.shopAddedMarkup ?? 0, hostRewrote: outcome.hostRewrote ?? 0, failed: outcome.failed ?? 0,
       conflicts: outcome.conflicts ?? 0, undone: outcome.undone ?? 0,
       sentUnknown: externalHostOf(row.target_system) === null ? 0 : outcome.sentUnknown ?? 0,
-      ...(row.kind === 'apply' && externalHostOf(row.target_system) !== null && this.undoFinishedOf(row.id, now) ? { undoFinished: true as const } : {}),
+      ...(row.kind === 'apply' && externalHostOf(row.target_system) !== null && (outcome.sentUnknown ?? 0) > 0 && this.undoFinishedOf(row.id, now) ? { undoFinished: true as const } : {}),
       heads: this.headsOf(row, now),
       maxTargets: row.max_targets,
       failedOnce: (pass.unknown ?? 0) > 0 ? null : pass.failedOnce ?? 0,
@@ -5091,23 +5134,9 @@ export class BulkLedger {
     { ok: true; status: BulkRunStatus; dropped: readonly BulkDroppedRun[] } | { ok: false; reason: 'not_found' | 'not_undoable' | 'nothing_to_undo' | 'atomic_partial' | 'undo_open' | 'mail_api' | 'phase_not_kept' | 'purged' } {
     const src = this.runRow(sourceRunId);
     if (!src) return { ok: false, reason: 'not_found' };
-    if (src.purged_at !== null) return { ok: false, reason: 'purged' };
-    // An undo writes the same host and paths under the same contract, so it could never be
-    // approved; refuse it here rather than leave a run that only waits.
-    if (contractWritesMail(src.target_system, src.contract_json)) return { ok: false, reason: 'mail_api' };
-    if (!isStopped(src)) return { ok: false, reason: 'not_undoable' };
-    // An undo beside another run of the family that may write would write the same targets.
-    if (this.openInFamily(sourceRunId, null) !== null) return { ok: false, reason: 'undo_open' };
-    if (this.phaseNotKept(sourceRunId)) return { ok: false, reason: 'phase_not_kept' };
+    const refused = this.undoPlanRefusal(src);
+    if (refused !== null) return { ok: false, reason: refused };
     const db = this.engineDb.getDb();
-    if (src.atomic === 1) {
-      // Form B's rule (PRD §2.2): an atomic run is taken back whole or not at all.
-      const partial = db.prepare(
-        `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL}
-           AND (applied_at IS NULL OR undone_at IS NOT NULL)`,
-      ).get(sourceRunId) as { n: number };
-      if (src.phase !== 'done' || partial.n > 0) return { ok: false, reason: 'atomic_partial' };
-    }
     const external = externalHostOf(src.target_system) !== null;
     const rows = db.prepare(
       `SELECT seq, target_key, change, before, after_planned, after_actual, target_title, target_handle, before_grants, write_grants,

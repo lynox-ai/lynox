@@ -675,6 +675,68 @@ describe('applying an external run', () => {
     }
   });
 
+  it('offers another undo as the way back exactly where a new undo of the run would be planned, in every state of its family', async () => {
+    const s = shop();
+    s.special.set('PATCH /products/1', { status: 502 });
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', deps);
+      s.special.clear();
+      const u1 = ledger.planUndo(runId);
+      if (!u1.ok) throw new Error(u1.reason);
+      expect(ledger.approve(u1.status.id, { checksum: ledger.computeChecksum(u1.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(u1.status.id, 'bulk_undo', deps)).status).toBe('done');
+      // The page's offer, on the box and on the row, against what a new undo of the run meets.
+      const offered = (): boolean => {
+        const box = ledger.getStatus(runId)!.undoFinished === true;
+        const row = ledger.getPreview(runId)[1]!.undoFoundBefore === true;
+        expect(row, 'row and box agree').toBe(box);
+        return box;
+      };
+      const planned = (): boolean => {
+        const p = ledger.planUndo(runId);
+        // A plan stays previewed: it holds nothing, and its targets record nothing.
+        return p.ok;
+      };
+      const approved = (id: string): void => {
+        expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)! }).ok).toBe(true);
+      };
+      const drop = (id: string): void => { engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?").run(id); };
+      // A finished undo, nothing open.
+      expect(offered()).toBe(true);
+      expect(planned()).toBe(true);
+      // A direct undo of the run approved: a new one is refused, and none is offered.
+      const direct = ledger.planUndo(runId);
+      if (!direct.ok) throw new Error(direct.reason);
+      approved(direct.status.id);
+      expect(offered()).toBe(false);
+      expect(planned()).toBe(false);
+      drop(direct.status.id);
+      // An undo of the finished undo approved: the family has a run that may write.
+      const ofUndo = ledger.planUndo(u1.status.id);
+      if (!ofUndo.ok) throw new Error(ofUndo.reason);
+      approved(ofUndo.status.id);
+      expect(offered()).toBe(false);
+      expect(planned()).toBe(false);
+      drop(ofUndo.status.id);
+      // A halted undo holds nothing: a new one is planned, and offered.
+      const halted = ledger.planUndo(runId);
+      if (!halted.ok) throw new Error(halted.reason);
+      approved(halted.status.id);
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing', halt_reason = 'expired' WHERE id = ?").run(halted.status.id);
+      expect(offered()).toBe(true);
+      expect(planned()).toBe(true);
+      drop(halted.status.id);
+      // Back to nothing open: offered again, and planned.
+      expect(offered()).toBe(true);
+      expect(planned()).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
   it('a target a finished undo found unchanged while the send may still land is marked so, and its run tells the model to undo again', async () => {
     const s = shop();
     s.special.set('PATCH /products/1', { status: 502 });
