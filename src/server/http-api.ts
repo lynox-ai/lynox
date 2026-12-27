@@ -4244,6 +4244,27 @@ export class LynoxHTTPApi {
    * A new thread stores the tier it opened on, already held to the ceiling of that day, so after
    * the ceiling is raised this says the lower tier until the user picks one again.
    */
+  /**
+   * Whether the messages of an answer may show a document in a frame, read after the answer's
+   * messages: a thread holds store data only after it was contained, and stays contained, so a
+   * thread not contained once its messages were read holds none in them. `contained`: it is (or
+   * its record cannot be read); `code`: a thread the engine writes from runs (an escalation, a
+   * workflow's questions), whose text may come from a run that read a store, so never a frame;
+   * `ok` otherwise. Anything that throws reads as `code`.
+   */
+  private _framesOf(engine: Engine, threadId: string): 'ok' | 'contained' | 'code' {
+    try {
+      const states = containedThreadStates(engine.getToolContext().containment, [threadId]);
+      if (containedFields(states, threadId).contained) return 'contained';
+      if (threadId.startsWith('escalation-')) return 'code';
+      const history = engine.getRunHistory();
+      if (history === null || history.getPipelineRunOrigin(threadId) !== undefined) return 'code';
+      return 'ok';
+    } catch {
+      return 'code';
+    }
+  }
+
   private _runTierOf(engine: Engine, thread: { readonly model_tier: string }): { run_tier?: string } {
     try {
       return { run_tier: sessionInitialTier(engine, normalizeTier(thread.model_tier)) };
@@ -7331,7 +7352,9 @@ export class LynoxHTTPApi {
             res.write(`event: changeset_ready\ndata: ${JSON.stringify({ fileCount: csm.size, runId: csm.runId })}\n\n`);
           }
           // `notice`: the result is lynox's own sentence, not the model's (set by the engine only).
-          res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice(), budget: session.getLastRunBudget() })}\n\n`);
+          // Read after the run, whose text is all sent by now (`_framesOf`).
+          const frames = this._framesOf(engine, sessionId);
+          res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice(), budget: session.getLastRunBudget(), frames })}\n\n`);
           // The chips follow below, once this run's slot is free (`_sendLateFollowUps`).
           if (lateFollowUps) followUpsOwed = true;
           else res.end();
@@ -8392,7 +8415,9 @@ export class LynoxHTTPApi {
       } catch {
         allowedTargets = [];
       }
-      jsonResponse(res, 200, { messages, activeRun, allowedTargets });
+      // Read after the messages, never before (`_framesOf`).
+      const frames = this._framesOf(engine, params['id']!);
+      jsonResponse(res, 200, { messages, activeRun, allowedTargets, frames });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     // The keyword cards of a chat (`keyword-cards.ts`): read by the owner and by whoever may read

@@ -1852,6 +1852,12 @@
 	const ctxBudget = $derived(getContextBudget());
 	const compactionOffer = $derived(getCompactionOffer());
 	const threadContained = $derived(getThreadContained());
+	/** Why a message shows no frame: only an answer of the engine that delivered it may allow one. */
+	function heldFrames(m: ChatMessage): 'loading' | 'reload' | 'code' | false {
+		if (m.frames === 'ok' || m.frames === 'contained') return false;
+		if (m.frames === 'code') return 'code';
+		return m.frames === 'reload' ? 'reload' : 'loading';
+	}
 	// Set when the engine could not read whether this chat read store data (`contained-text.ts`):
 	// every chat is locked then, so a new one does not help and is not offered.
 	const threadContainedUnknown = $derived(getThreadContainedUnknown());
@@ -3275,7 +3281,7 @@
 										aria-label={t('chat.ai_generated_aria')}
 									>{t('chat.ai_generated_badge')}</span>
 								{/if}
-								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
 						{/if}
 						{/each}
 						<!-- One footer per logical reply, not per text-block. A single
@@ -3312,12 +3318,12 @@
 									<!-- Artifact card (the only non-prose text group here) the
 									     pre-blocks path used to drop. Prose (=== msg.content)
 									     renders once below, so it's skipped here. -->
-									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
 								{/if}
 							{/each}
 							{#if msg.content}
 								{@const hasArtifact = msg.content.includes('```html') && (msg.content.includes('<!DOCTYPE') || msg.content.includes('<html'))}
-								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
 								{@render messageActions(`msg-${msgIdx}`, msg.content, hasArtifact, msg.usage, isStreaming && msgIdx === messages.length - 1, msgIdx === messages.length - 1)}
 							{/if}
 						{/if}

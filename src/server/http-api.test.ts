@@ -3213,6 +3213,24 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
+    it('says in `done` whether the run\'s documents may show in a frame, read after the run', async () => {
+      const eng = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const orig = eng['getToolContext'] as () => Record<string, unknown>;
+      let contained = false;
+      eng['getToolContext'] = () => ({ ...orig(), containment: { threadStates: (ids: string[]) => ({ contained: new Set(contained ? ids : []), unknown: new Set<string>() }) } });
+      // The run reads a store: the chat is contained from then on.
+      mockSessionRun.mockImplementation(async () => { contained = true; return 'done'; });
+      try {
+        const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'read the shop' }) });
+        const text = await res.text();
+        const done = text.split('\n\n').find((e) => e.startsWith('event: done'));
+        expect(done, 'positive control: the run finished').toBeDefined();
+        expect(JSON.parse(done!.split('data: ')[1]!)['frames']).toBe('contained');
+      } finally {
+        eng['getToolContext'] = orig;
+      }
+    });
+
     it('streams SSE events for a run', async () => {
       // Make run complete immediately
       mockSessionRun.mockImplementation(async () => {
