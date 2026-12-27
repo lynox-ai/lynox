@@ -824,6 +824,8 @@
 	 *  (a step's task, an answered line) can push the buttons out of a phone's view, whatever the
 	 *  question's own count says. 0 for a question without buttons: its answer goes in the field. */
 	let cardBelow = $state(0);
+	/** The question `cardBelow` was measured for: a value from the one before never counts. */
+	let cardBelowFor = $state<string | null>(null);
 	/** Set for a moment after a click on the cue: the cue stays where it is, so a second tap of a
 	 *  double tap lands on it and not on an answer button the scroll brought under the finger. */
 	let cueHeldFor = $state<string | null>(null);
@@ -833,12 +835,6 @@
 	 *  or not: a row that left would move the stack and its buttons down by its height, under a
 	 *  finger aimed at one of them (wrapped rows put an approve over the exit). */
 	let cueSeenFor = $state<string | null>(null);
-	const cueKey = $derived(pendingPermission && !inBatchMode ? `${pendingPermission.promptId ?? ''}\u0000${pendingPermission.question}` : null);
-	const cueShown = $derived(cueKey !== null && ((cardBelow > 0 && cardBelowFor === cueKey) || cueHeldFor === cueKey));
-	$effect(() => {
-		if (cueShown) cueSeenFor = cueKey;
-	});
-	$effect(() => () => clearTimeout(cueHoldTimer));
 	function answerButtonsBelow(): { below: number; stack: HTMLElement | null } {
 		if (typeof document === 'undefined') return { below: 0, stack: null };
 		const card = document.querySelector<HTMLElement>('[data-pending-prompt][data-prompt-kind="permission"]');
@@ -850,8 +846,6 @@
 		const below = last.getBoundingClientRect().bottom - seenBottom;
 		return { below: below >= 1 ? below : 0, stack };
 	}
-	/** The question `cardBelow` was measured for: a value from the one before never counts. */
-	let cardBelowFor = $state<string | null>(null);
 	function measureCard(): void {
 		cardBelow = answerButtonsBelow().below;
 		cardBelowFor = cueKey;
@@ -1912,6 +1906,13 @@
 	});
 	const queueLength = $derived(getQueueLength());
 	const pendingPermission = $derived(getPendingPermission());
+	// The answer cue under the stack (cardBelow, readOnToAnswer): which question it is for, and whether it shows.
+	const cueKey = $derived(pendingPermission && !inBatchMode ? `${pendingPermission.promptId ?? ''}\u0000${pendingPermission.question}` : null);
+	const cueShown = $derived(cueKey !== null && ((cardBelow > 0 && cardBelowFor === cueKey) || cueHeldFor === cueKey));
+	$effect(() => {
+		if (cueShown) cueSeenFor = cueKey;
+	});
+	$effect(() => () => clearTimeout(cueHoldTimer));
 	/** The language of the open confirmation's card: the one the engine worded it in, so its buttons
 	 *  and its other words match its text, also after a reload or a switch of the page's language.
 	 *  Any other question, and a confirmation from an engine that does not say: the page's. */
