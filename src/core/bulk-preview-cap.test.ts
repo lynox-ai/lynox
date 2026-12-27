@@ -334,22 +334,33 @@ describe('the cap and emptied previews', () => {
       engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done', targets_applied = 1 WHERE id = ?`).run(id);
       return id;
     };
-    fill(OWNER_PRINCIPAL, BULK_MAX_PREVIEWED_RUNS);
+    const emptied = fill(OWNER_PRINCIPAL, BULK_MAX_PREVIEWED_RUNS);
     emptyAll();
+    // Kept out of the set while the setup plans: each planning in chat would drop them otherwise,
+    // and the undo below would never meet them. Back as emptied previews before the undo plans.
+    const park = (phase: string): void => {
+      for (const id of emptied) engineDb.getDb().prepare('UPDATE bulk_runs SET phase = ? WHERE id = ?').run(phase, id);
+    };
+    park('approved');
     fill(OWNER_PRINCIPAL, 3);
     for (const id of fill(OWNER_PRINCIPAL, 3)) {
       engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted', halt_reason = ? WHERE id = ?`).run(BULK_HALT_REASONS.superseded, id);
     }
-    const byToken = written();
     const inChat = written();
+    const byToken = written();
+    park('previewed');
+    expect(emptied.every((id) => ledger.isPurged(id))).toBe(true);
     const before = runs().map((r) => r.id);
-    const token = ledger.planUndo(byToken);
-    if (!token.ok) throw new Error(token.reason);
-    expect(token.dropped).toEqual([]);
+    expect(emptied.every((id) => before.includes(id))).toBe(true);
     const chat = ledger.planUndo(inChat, { ownerWatching: true });
     if (!chat.ok) throw new Error(chat.reason);
-    expect(chat.dropped).toEqual([]);
-    expect(runs().map((r) => r.id)).toEqual([...before, token.status.id, chat.status.id]);
+    expect(chat.dropped, 'the undo planned in chat').toEqual([]);
+    const token = ledger.planUndo(byToken);
+    if (!token.ok) throw new Error(token.reason);
+    expect(token.dropped, 'the undo planned by token').toEqual([]);
+    const after = runs().map((r) => r.id);
+    expect(after).toEqual([...before, chat.status.id, token.status.id]);
+    expect(emptied.every((id) => after.includes(id))).toBe(true);
   });
 
   it('the owner\'s planning in chat over the cap drops the oldest preview not emptied, and keeps the emptied ones', () => {
