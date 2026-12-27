@@ -819,37 +819,6 @@ describe('applying an external run', () => {
     }
   });
 
-  for (const send of ['written', 'unclear'] as const) {
-    it(`does not write on a halted run once its undo sent a target (${send}) and halted, but does when the undo halted before it wrote`, async () => {
-      const s = shop();
-      const restore = serve(s);
-      try {
-        const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
-        const runId = await previewedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '20.00' } })));
-        seedProbe('PATCH');
-        expect(ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, maxTargets: 2 }).ok).toBe(true);
-        expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('halted');
-        const u = ledger.planUndo(runId);
-        if (!u.ok) throw new Error(u.reason);
-        // Approved, and its loop halted before its first write: nothing taken back, the run goes on.
-        expect(ledger.approve(u.status.id, { checksum: ledger.computeChecksum(u.status.id)!, maxTargets: 1 }).ok).toBe(true);
-        engineDb.getDb().prepare('UPDATE bulk_runs SET phase = ?, halt_reason = ? WHERE id = ?').run('writing', BULK_HALT_REASONS.expired, u.status.id);
-        expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! }).ok).toBe(true);
-        expect(ledger.halt(runId, BULK_HALT_REASONS.expired)).toBe(true);
-        // Resumed, it sends to one target and halts: the owner began to take the run back.
-        expect(ledger.resume(u.status.id, { checksum: ledger.computeChecksum(u.status.id)! }).ok).toBe(true);
-        if (send === 'unclear') s.special.set('PATCH /products/1', { status: 502 });
-        expect((await runBulkEffect(u.status.id, 'bulk_undo', deps)).status).toBe('halted');
-        s.special.clear();
-        expect(s.items.get('/products/1')!['price']).toBe(send === 'written' ? '12.00' : '20.00');
-        expect(ledger.getStatus(u.status.id)!.phase).toBe('writing');
-        expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! })).toEqual({ ok: false, reason: 'source_undone' });
-      } finally {
-        restore();
-      }
-    });
-  }
-
   // The WooCommerce product form is measured, and a product's stock fields lie on the field-effect
   // table: a run of that form is approved and written, and a stock field never goes out with it.
   it('an approved WooCommerce product run never sends a field its stock status follows from, and writes the rest', async () => {

@@ -1650,7 +1650,7 @@ export const OPEN_IN_FAMILY_SQL =
    WHERE b.phase IN ('approved','writing') AND b.halt_reason IS NULL AND b.id IS NOT ? LIMIT 1`;
 
 /** Why a run may not start writing because of an undo — see `BulkLedger.writeBlocked`. */
-export type UndoRefusal = 'undo_open' | 'source_running' | 'undo_stale' | 'phase_not_kept' | 'source_undone';
+export type UndoRefusal = 'undo_open' | 'source_running' | 'undo_stale' | 'phase_not_kept';
 
 /** A run whose own loop has stopped and is not started again unless a human resumes it. */
 function isStopped(r: { phase: BulkPhase; halt_reason: string | null }): boolean {
@@ -4857,7 +4857,7 @@ export class BulkLedger {
     | { ok: false; reason: 'probe_required'; probe: BulkProbeBlock }
     | { ok: false; reason: 'first_judged_run'; firstRun: BulkFirstRunBlock }
     | { ok: false; reason: 'sample_unseen'; sample: BulkSampleBlock }
-    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | 'purged' | UndoRefusal } {
+    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | 'purged' | 'source_undone' | UndoRefusal } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
     if (run.purged_at !== null) return { ok: false, reason: 'purged' };
@@ -4906,12 +4906,13 @@ export class BulkLedger {
     let triggerId = '';
     // Checked again under the write lock, as in the approval.
     let lateFirstRun: string[] = [];
-    const moved = db.transaction((): UndoRefusal | 'purged' | boolean => {
+    const moved = db.transaction((): UndoRefusal | 'source_undone' | 'purged' | boolean => {
       const fresh = this.runRow(runId);
       // As in the approval: emptied by another process since the check above is refused as such.
       if (fresh !== undefined && fresh.purged_at !== null) return 'purged';
       const blocked = this.writeBlocked(run);
       if (blocked !== null) return blocked;
+      if (this.undoStands(runId)) return 'source_undone';
       // As in the approval: a run moved on meanwhile is refused for that first.
       const phaseNow = fresh?.phase;
       if (phaseNow !== 'approved' && phaseNow !== 'writing') return false;
@@ -4957,10 +4958,7 @@ export class BulkLedger {
    *    job. (A source only partly taken back by another undo is not refused: each target is
    *    still checked against the state the source wrote, so nothing is overwritten unseen.)
    *    And an undo planned before an undo of another undo of its source wrote the source's
-   *    values back: those are that run's writes now;
-   *  - a run with an undo that still stands and finished, or stopped after writing
-   *    (`source_undone`): the owner took it back, or started to, so it is not resumed, even
-   *    while a target the undo could not settle keeps it halted.
+   *    values back: those are that run's writes now.
    *
    * "May write" means approved or writing and NOT halted. Two states are left out
    * on purpose, and each would look like a gap to a reader who does not know why:
@@ -5003,22 +5001,24 @@ export class BulkLedger {
     return false;
   }
 
+  /**
+   * Whether a finished undo of `runId` stands (`source_undone`): a run the owner took back is not
+   * written on, though a target its undo left unclear or in conflict keeps it from reading as
+   * undone. Going on would send the targets it never sent. Asked only at a resume, after
+   * {@link writeBlocked}: a run up for approval has no undo yet, and an undo refused as stale is
+   * told that first. Only one still standing: an undo itself taken back (an undo of it finished)
+   * gave the run's changes back, and with them the way on. A halted undo does not count, as it
+   * holds nothing in {@link writeBlocked}: it may never be resumed, and nothing withdraws it.
+   */
+  private undoStands(runId: string): boolean {
+    return this.engineDb.getDb().prepare(
+      `SELECT 1 FROM bulk_runs WHERE source_run_id = ? AND kind = 'undo' AND phase = 'done' LIMIT 1`,
+    ).get(runId) !== undefined;
+  }
+
   private writeBlocked(run: RunRow): UndoRefusal | null {
     const open = this.openInFamily(run.id, run.id);
     if (open !== null) return open === run.source_run_id ? 'source_running' : 'undo_open';
-    // A run the owner took back is not written on, though a target its undo left unclear or in
-    // conflict keeps it from reading as undone: going on would send the targets it never sent.
-    // A finished undo counts, and so does one that stopped (halted, or aborted) after it took a
-    // target back or sent one without a clear answer: the owner started taking the run back.
-    // Only one still standing: an undo itself taken back (an undo of it finished) gave the run's
-    // changes back, and with them the way on; one that stopped before it wrote took nothing back.
-    const undoneBy = this.engineDb.getDb().prepare(
-      `SELECT 1 FROM bulk_runs u WHERE u.source_run_id = ? AND u.kind = 'undo'
-         AND (u.phase = 'done' OR (u.phase IN ('writing','aborted') AND EXISTS (
-           SELECT 1 FROM bulk_targets t WHERE t.run_id = u.id AND ((t.applied_at IS NOT NULL AND t.undone_at IS NULL) OR t.unknown_sends > 0))))
-         LIMIT 1`,
-    ).get(run.id);
-    if (undoneBy !== undefined) return 'source_undone';
     if (run.kind !== 'undo' || run.source_run_id === null) return null;
     if (this.phaseNotKept(run.source_run_id)) return 'phase_not_kept';
     const src = this.runRow(run.source_run_id);
