@@ -506,10 +506,11 @@ describe('where the stored Shopify list form is read', () => {
     'tools/builtin/bulk.ts | if (form === SHOPIFY_TRANSLATION_LIST_FORM && namesTranslate',
     // The planner's form on a store whose connection may not run it: the image form where it may
     // not write files, either form where the connection cannot write at all, and the refusal says
-    // which; the image form is named after a refused product plan only where it may run.
+    // which; the image form is named after a refused product plan only where it may run, and the
+    // connection is read for that note only in the product form.
     'tools/builtin/bulk.ts | if (access.kind !== \'writable\' && (form === \'shopify_media\' ',
     'tools/builtin/bulk.ts | throw new ShopifyAccessRefusal(SHOPIFY_MEDIA_NO_SCOPE[access',
-    'tools/builtin/bulk.ts | const images = form !== \'shopify\' ? \'\' : access.kind === \'wr',
+    'tools/builtin/bulk.ts | const access = form !== \'shopify\' ? null : mediaCaseInRefusa',
     // The translation form where the connection cannot write translations: refused at plan time.
     'tools/builtin/bulk.ts | if (form === SHOPIFY_TRANSLATION_LIST_FORM) {',
     // The translation form held back by who pays the model calls, whatever the connection may do.
