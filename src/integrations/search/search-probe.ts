@@ -10,7 +10,7 @@
  * `judgeSearchProbe` is pure: the caller runs the query and passes what came back.
  * `SearchProbeRunner` runs it on a timer and keeps the last verdict for the health body.
  */
-import { FallbackSearchProvider, hashQuery, NON_WEB_ENGINES } from './search-provider.js';
+import { FallbackSearchProvider, hashQuery, NON_WEB_ENGINES, SearchDailyLimitError } from './search-provider.js';
 import type { SearchProvider, SearchResult, WebSearchEvent } from './search-provider.js';
 import type { ToolContext } from '../../core/tool-context.js';
 import type { SearchProbeState } from '../../contract/http.js';
@@ -195,6 +195,13 @@ export class SearchProbeRunner {
       const engines = v.webEngines === undefined ? '' : ` web_engines=${String(v.webEngines)} unresponsive=${String(observed.unresponsive.length)}`;
       log(`[lynox] search probe: ${v.status} provider=${this.deps.provider.name} results=${String(v.results)} matching=${String(v.matching)} empty_host=${String(v.emptyHost)}${engines}${v.reasons.length > 0 ? ` reasons=${v.reasons.join(',')}` : ''}`);
     } catch (err) {
+      // A spent daily bound on a shared key is not a failing backend: the probe sent nothing, and
+      // the monitor must not read the rest of the day as an outage.
+      if (err instanceof SearchDailyLimitError) {
+        this._state = 'limited';
+        log(`[lynox] search probe: limited provider=${this.deps.provider.name}`);
+        return this._state;
+      }
       this._state = 'degraded';
       log(`[lynox] search probe: degraded provider=${this.deps.provider.name} error=${err instanceof Error ? err.name : 'error'}`);
     } finally {

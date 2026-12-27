@@ -607,6 +607,17 @@ function mapBraveResult(raw: unknown): SearchResult | null {
 }
 
 /**
+ * The instance's daily bound on a shared Brave key is spent: no call went out. Its own class so
+ * the search probe can tell a spent bound from a backend that fails (`SearchProbeRunner`).
+ */
+export class SearchDailyLimitError extends Error {
+  constructor() {
+    super('Brave Search daily limit for this instance reached');
+    this.name = 'SearchDailyLimitError';
+  }
+}
+
+/**
  * Web search over the Brave Search API. The key is sent only in the `X-Subscription-Token`
  * header; it is never part of the URL, an error message or a published event.
  */
@@ -649,7 +660,7 @@ export class BraveSearchProvider implements SearchProvider {
     const url = braveSearchUrl(params);
     assertEgressAllowed(url, ctx);
     const quota = this.#quota?.take() ?? 'ok';
-    if (quota === 'limit') throw new Error('Brave Search daily limit for this instance reached');
+    if (quota === 'limit') throw new SearchDailyLimitError();
     if (quota === 'unavailable') throw new Error('Brave Search count for this instance unavailable');
     let response: Response;
     try {
