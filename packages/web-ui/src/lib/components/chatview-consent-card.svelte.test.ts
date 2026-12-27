@@ -811,6 +811,7 @@ describe('a question whose buttons lie below the stack\'s bottom', () => {
 	const STACK_BOTTOM = 500;
 	const STACK_HEIGHT = 400;
 	let cardBottom = 0;
+	let otherBottom = 0;
 	let stackBottom = STACK_BOTTOM;
 	const restore: [string, PropertyDescriptor | undefined][] = [];
 	const scrolled: number[] = [];
@@ -819,6 +820,7 @@ describe('a question whose buttons lie below the stack\'s bottom', () => {
 
 	beforeEach(() => {
 		cardBottom = 0;
+		otherBottom = 0;
 		stackBottom = STACK_BOTTOM;
 		scrolled.length = 0;
 		const proto = HTMLElement.prototype;
@@ -829,6 +831,8 @@ describe('a question whose buttons lie below the stack\'s bottom', () => {
 			if (this.hasAttribute('data-chat-stack')) return at(stackBottom);
 			// Every answer button sits on the card's last row; the test moves that row.
 			if (this.tagName === 'BUTTON' && this.closest('[data-prompt-actions]')) return at(cardBottom);
+			// The card's other buttons (dismiss, read more) sit higher up, unless a test moves them.
+			if (this.tagName === 'BUTTON' && this.closest('[data-pending-prompt]')) return at(otherBottom);
 			return at(0);
 		} });
 		Object.defineProperty(proto, 'scrollBy', { configurable: true, value(this: HTMLElement, opts: ScrollToOptions) {
@@ -974,8 +978,11 @@ describe('a question whose buttons lie below the stack\'s bottom', () => {
 	it('a question without buttons (its answer goes in the field) gets no cue', async () => {
 		i18n.setLocale('de');
 		cardBottom = 900;
+		// Its dismiss button lies below too: only an answer button counts.
+		otherBottom = 900;
 		await renderPrompt([]);
 		await settle();
+		expect(target.querySelector('[data-pending-prompt] button')).not.toBeNull();
 		expect(cue()).toBeNull();
 	});
 
