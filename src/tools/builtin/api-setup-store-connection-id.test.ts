@@ -20,7 +20,7 @@ let lynoxDir: string;
 vi.mock('../../core/config.js', () => ({ getLynoxDir: () => lynoxDir }));
 
 import { apiSetupTool, storeConnectionId } from './api-setup.js';
-import { ApiStore, type ApiProfile } from '../../core/api-store.js';
+import { ApiStore, accessTokenKey, type ApiProfile } from '../../core/api-store.js';
 import { OAUTH_PRESETS } from '../../core/oauth-presets.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
@@ -119,6 +119,31 @@ describe('api_setup: a new store connection is saved under an id the store does 
     // The way out the refusal names: an update of the stored id.
     await apiSetupTool.handler({ action: 'update', profile: storeProfile(first, 'acme-goods', { description: 'edited' }) }, agentFor(store));
     expect(store.knownProfiles().map((p) => [p.id, p.description])).toEqual([[first, 'edited']]);
+  });
+
+  it('a create whose sign-in record names another profile\'s vault name is checked as it is saved: without that record', async () => {
+    const store = new ApiStore();
+    await apiSetupTool.handler({ action: 'create', profile: storeProfile('beta-goods', 'beta-goods') }, agentFor(store));
+    const other = onHost(store, 'beta-goods.myshopify.com')[0]!.id;
+    const otherName = accessTokenKey(other);
+    // Control: the name the record copies is one the other profile holds.
+    expect(store.storedProfile(other)?.auth?.type).toBe('oauth2');
+    const copied = { written: [{ name: otherName, fp: 'x' }] } as unknown as ApiProfile['oauth_grant'];
+    const asked: string[] = [];
+    const result = await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods', 'acme-goods', { oauth_grant: copied }) }, agentFor(store, OWNER_PRINCIPAL, asked)) as string;
+    const saved = onHost(store, 'acme-goods.myshopify.com');
+    expect(saved, result).toHaveLength(1);
+    expect(saved[0]!.id).toMatch(NEUTRAL);
+    expect(saved[0]!.oauth_grant?.written ?? []).toEqual([]);
+    expect(result).not.toContain(other);
+    expect(result).not.toContain(otherName);
+    expect(asked.length).toBeGreaterThan(0);
+    // A second store on the same host is still refused before any question, record or not.
+    const againAsked: string[] = [];
+    const again = await apiSetupTool.handler({ action: 'create', profile: storeProfile('acme-goods', 'acme-goods', { oauth_grant: copied }) }, agentFor(store, OWNER_PRINCIPAL, againAsked)) as string;
+    expect(againAsked).toEqual([]);
+    expect(again).toContain(`api_profile "${saved[0]!.id}" already maps to acme-goods.myshopify.com.`);
+    expect(onHost(store, 'acme-goods.myshopify.com')).toHaveLength(1);
   });
 
   it('draws again when the drawn id is a profile the import waits to write', async () => {
