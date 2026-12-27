@@ -36,9 +36,11 @@
 		/** Why this message shows no frame although its chat may: no answer of the engine said the
 		 *  chat was clean when it delivered the message. `loading`: it has not been read from the
 		 *  engine yet (a reopened chat); `reload`: its run's stream ended without that answer;
-		 *  `code`: a thread the engine writes from runs, which never shows a frame. A document is
-		 *  then a placeholder (`loading`, `reload`) or code (`code`), never framed. */
-		framesHeld?: 'loading' | 'reload' | 'code' | false;
+		 *  `code`: a thread the engine writes from runs, which never shows a frame; `history`: a run's
+		 *  answer in the run history, which does not know whether the run read a store, shown as code
+		 *  with a line saying so. A document is then a placeholder (`loading`, `reload`) or code
+		 *  (`code`, `history`), never framed. */
+		framesHeld?: 'loading' | 'reload' | 'code' | 'history' | false;
 		/** Which links and images may stay (`checkLinks`). Required: model text passes the set of its
 		 *  conversation, empty when there is none; only a mail body in the Inbox passes `foreign`. */
 		links: LinkPolicy;
@@ -668,13 +670,15 @@
 			|| (f.lang === 'html' && (f.code.includes('<!DOCTYPE') || f.code.includes('<html')));
 	}
 
-	/** The line above a fence shown as code only because the text holds store data, or ''. */
+	/** The line above a fence shown as code only because the text holds or may hold store data, or ''. */
 	function asCodeNote(f: CodeFence): string {
-		if (!(stamped || containedChat) || isRich(f) || !drawnElsewhere(f)) return '';
+		if (!(stamped || containedChat || framesHeld === 'history') || isRich(f) || !drawnElsewhere(f)) return '';
 		const svg = f.lang === 'artifact' && /<!-{2}\s*type:\s*svg\s*-->/i.test(resolveArtifactRender(f.code).src);
 		const key = stamped
 			? (svg ? 'markdown.as_code_report_svg' : 'markdown.as_code_report')
-			: (svg ? 'markdown.as_code_chat_svg' : 'markdown.as_code_chat');
+			: containedChat
+				? (svg ? 'markdown.as_code_chat_svg' : 'markdown.as_code_chat')
+				: 'markdown.as_code_history';
 		return `<p class="as-code-note">${escapeHtml(t(key))}</p>`;
 	}
 

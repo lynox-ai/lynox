@@ -84,7 +84,7 @@ async function settle(ms = 0): Promise<void> {
 /** Past the 400 ms debounce of the frame blocks. */
 const DEBOUNCE = 500;
 
-async function render(props: { content: string; stamped?: boolean; containedChat?: boolean; framesHeld?: 'loading' | 'reload' | 'code' | false; streaming?: boolean }): Promise<void> {
+async function render(props: { content: string; stamped?: boolean; containedChat?: boolean; framesHeld?: 'loading' | 'reload' | 'code' | 'history' | false; streaming?: boolean }): Promise<void> {
 	const { default: MarkdownRenderer } = await import('./MarkdownRenderer.svelte');
 	// Added to the caller's own (reactive) object, so a later change of its content still reaches the component.
 	Object.assign(props, { links: { links: 'checked', allowed: new Set<string>() } });
@@ -333,6 +333,7 @@ describe('a stamped report and a chat that read a store', () => {
 		['framesHeld loading', { framesHeld: 'loading' }],
 		['framesHeld reload', { framesHeld: 'reload' }],
 		['framesHeld code', { framesHeld: 'code' }],
+		['framesHeld history', { framesHeld: 'history' }],
 	] as const)('show a document and an html artifact as code, with no frame, when %s', async (_name, flag) => {
 		await render({ content, ...flag });
 		expect(target.querySelectorAll('iframe'), 'no frame at all').toHaveLength(0);
@@ -347,6 +348,7 @@ describe('a stamped report and a chat that read a store', () => {
 	it.each([
 		['stamped', { stamped: true }, 'markdown.as_code_report'],
 		['containedChat', { containedChat: true }, 'markdown.as_code_chat'],
+		['framesHeld history', { framesHeld: 'history' }, 'markdown.as_code_history'],
 	] as const)('say above each document shown as code why, when %s', async (_name, flag, key) => {
 		await render({ content, ...flag });
 		const notes = Array.from(target.querySelectorAll('p.as-code-note')).map((p) => p.textContent);
@@ -372,6 +374,27 @@ describe('a stamped report and a chat that read a store', () => {
 		// It is not known that the chat read a store: no word of it.
 		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
 		expect(target.querySelectorAll('iframe')).toHaveLength(0);
+	});
+
+	it('say the history\'s line, the same one, above an svg artifact in a run\'s answer', async () => {
+		const svgCard = '```artifact\n' + open + 'type: svg -->\n<svg xmlns="http://www.w3.org/2000/svg"></svg>\n```';
+		await render({ content: svgCard, framesHeld: 'history' });
+		expect(Array.from(target.querySelectorAll('p.as-code-note')).map((p) => p.textContent)).toEqual([t('markdown.as_code_history')]);
+		expect(target.querySelectorAll('iframe')).toHaveLength(0);
+	});
+
+	it('say nothing above plain code in a run\'s answer: an html snippet without a document, a ts snippet', async () => {
+		await render({ content: '```html\n<p>snippet</p>\n```\n\n```ts\nconst a = 1;\n```', framesHeld: 'history' });
+		const code = Array.from(target.querySelectorAll('pre code')).map((c) => c.textContent ?? '').join('\n');
+		expect(code, 'the html snippet as code').toContain('snippet');
+		expect(code, 'the ts snippet as code').toContain('const a = 1');
+		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
+	});
+
+	it('CONTROL: a run\'s answer in the history with only a diagram says nothing and holds no placeholder', async () => {
+		await render({ content: '```mermaid\ngraph TD; A-->B\n```', framesHeld: 'history' });
+		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
+		expect(target.querySelectorAll('.frame-held')).toHaveLength(0);
 	});
 
 	it('show code, no placeholder and no note, for a thread the engine writes from runs', async () => {
