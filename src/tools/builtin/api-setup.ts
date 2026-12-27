@@ -175,6 +175,18 @@ function vaultKeyNamesIn(auth: ApiAuth): Array<readonly [string, unknown]> {
 const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 /**
+ * `profile` with the grant record a create or update stores: the one `stored` holds, or none,
+ * never the one the caller wrote (the save replaces it further down). For a check that asks
+ * before the save whether the save would refuse.
+ */
+function withStoredGrant(profile: ApiProfile, stored: ApiProfile | undefined): ApiProfile {
+  const asSaved: ApiProfile = { ...profile };
+  if (stored?.oauth_grant) asSaved.oauth_grant = stored.oauth_grant;
+  else delete asSaved.oauth_grant;
+  return asSaved;
+}
+
+/**
  * The id a new store connection is saved under, or `undefined` when the id stays as written.
  *
  * The model picks a profile's id, and for a store it tends to pick one from the shop's name. The
@@ -2796,8 +2808,10 @@ ${draftJson}
       if (storeId !== undefined) {
         profile.id = storeId;
         // A second store on a host already connected is refused by the save; asked now, so the
-        // user is not asked first to accept a connection that is then not saved.
-        const refusal = agent.toolContext?.apiStore?.saveRefusal(profile) ?? null;
+        // user is not asked first to accept a connection that is then not saved. Asked of the
+        // profile as the save stores it: with the stored grant record, never the one written.
+        const store = agent.toolContext?.apiStore;
+        const refusal = store?.saveRefusal(withStoredGrant(profile, store.storedProfile(profile.id))) ?? null;
         if (refusal !== null) return `Error: ${refusal}`;
       }
       // `create` overwrites an existing id as well, so both ask. The author is the engine's
