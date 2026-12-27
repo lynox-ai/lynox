@@ -876,6 +876,8 @@
 			frame = requestAnimationFrame(measureCard);
 		};
 		cardBelow = 0;
+		// Nothing to measure without an open question: no observer, no scroll listener.
+		if (!pendingPermission || inBatchMode) return;
 		let ro: ResizeObserver | null = null;
 		let mo: MutationObserver | null = null;
 		let stack: HTMLElement | null = null;
