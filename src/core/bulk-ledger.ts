@@ -1650,7 +1650,7 @@ export const OPEN_IN_FAMILY_SQL =
    WHERE b.phase IN ('approved','writing') AND b.halt_reason IS NULL AND b.id IS NOT ? LIMIT 1`;
 
 /** Why a run may not start writing because of an undo — see `BulkLedger.writeBlocked`. */
-export type UndoRefusal = 'undo_open' | 'source_running' | 'undo_stale' | 'phase_not_kept';
+export type UndoRefusal = 'undo_open' | 'source_running' | 'undo_stale' | 'phase_not_kept' | 'source_undone';
 
 /** A run whose own loop has stopped and is not started again unless a human resumes it. */
 function isStopped(r: { phase: BulkPhase; halt_reason: string | null }): boolean {
@@ -4957,7 +4957,9 @@ export class BulkLedger {
    *    job. (A source only partly taken back by another undo is not refused: each target is
    *    still checked against the state the source wrote, so nothing is overwritten unseen.)
    *    And an undo planned before an undo of another undo of its source wrote the source's
-   *    values back: those are that run's writes now.
+   *    values back: those are that run's writes now;
+   *  - a run with a finished undo that still stands (`source_undone`): the owner took it back,
+   *    so it is not resumed, even while a target the undo could not settle keeps it halted.
    *
    * "May write" means approved or writing and NOT halted. Two states are left out
    * on purpose, and each would look like a gap to a reader who does not know why:
@@ -5003,6 +5005,14 @@ export class BulkLedger {
   private writeBlocked(run: RunRow): UndoRefusal | null {
     const open = this.openInFamily(run.id, run.id);
     if (open !== null) return open === run.source_run_id ? 'source_running' : 'undo_open';
+    // A run the owner took back is not written on, though a target its undo left unclear or in
+    // conflict keeps it from reading as undone: going on would send the targets it never sent.
+    // Only a finished undo counts, and only one still standing: an undo itself taken back (an
+    // undo of it finished) gave the run's changes back, and with them the way on.
+    const undoneBy = this.engineDb.getDb().prepare(
+      `SELECT 1 FROM bulk_runs WHERE source_run_id = ? AND kind = 'undo' AND phase = 'done' LIMIT 1`,
+    ).get(run.id);
+    if (undoneBy !== undefined) return 'source_undone';
     if (run.kind !== 'undo' || run.source_run_id === null) return null;
     if (this.phaseNotKept(run.source_run_id)) return 'phase_not_kept';
     const src = this.runRow(run.source_run_id);
