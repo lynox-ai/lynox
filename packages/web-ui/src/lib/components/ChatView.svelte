@@ -826,9 +826,19 @@
 	let cardBelow = $state(0);
 	/** Set for a moment after a click on the cue: the cue stays where it is, so a second tap of a
 	 *  double tap lands on it and not on an answer button the scroll brought under the finger. */
-	let cueHeld = $state(false);
+	let cueHeldFor = $state<string | null>(null);
 	let cueHoldTimer: ReturnType<typeof setTimeout> | undefined;
 	const CUE_HOLD_MS = 600;
+	/** The question the cue stood for once. Its row then keeps its height until the card goes, shown
+	 *  or not: a row that left would move the stack and its buttons down by its height, under a
+	 *  finger aimed at one of them (wrapped rows put an approve over the exit). */
+	let cueSeenFor = $state<string | null>(null);
+	const cueKey = $derived(pendingPermission && !inBatchMode ? `${pendingPermission.promptId ?? ''}\u0000${pendingPermission.question}` : null);
+	const cueShown = $derived(cueKey !== null && ((cardBelow > 0 && cardBelowFor === cueKey) || cueHeldFor === cueKey));
+	$effect(() => {
+		if (cueShown) cueSeenFor = cueKey;
+	});
+	$effect(() => () => clearTimeout(cueHoldTimer));
 	function answerButtonsBelow(): { below: number; stack: HTMLElement | null } {
 		if (typeof document === 'undefined') return { below: 0, stack: null };
 		const card = document.querySelector<HTMLElement>('[data-pending-prompt][data-prompt-kind="permission"]');
@@ -840,8 +850,11 @@
 		const below = last.getBoundingClientRect().bottom - seenBottom;
 		return { below: below >= 1 ? below : 0, stack };
 	}
+	/** The question `cardBelow` was measured for: a value from the one before never counts. */
+	let cardBelowFor = $state<string | null>(null);
 	function measureCard(): void {
 		cardBelow = answerButtonsBelow().below;
+		cardBelowFor = cueKey;
 	}
 	/** One step down the stack, by the whole lines seen in it, at most until the last button is in
 	 *  view: no line of the question is passed over on the way to its buttons. On the last step focus
@@ -849,8 +862,8 @@
 	function readOnToAnswer(): void {
 		const { below, stack } = answerButtonsBelow();
 		clearTimeout(cueHoldTimer);
-		cueHeld = true;
-		cueHoldTimer = setTimeout(() => { cueHeld = false; }, CUE_HOLD_MS);
+		cueHeldFor = cueKey;
+		cueHoldTimer = setTimeout(() => { cueHeldFor = null; }, CUE_HOLD_MS);
 		if (!stack || below === 0) return;
 		const step = Math.min(below, readOnStep(stack.clientHeight, 22, 0));
 		stack.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
@@ -4302,10 +4315,15 @@
 
 	<!-- While the open question's answer buttons lie below what is seen of the stack, a row under the
 	     stack says the answer is further down. Under it, not over it: an overlay hid part of the
-	     question it points to. -->
-	{#if pendingPermission && !inBatchMode && (cardBelow > 0 || cueHeld)}
-		<div class="flex shrink-0 justify-center border-t border-border bg-bg-subtle py-1">
-			<button data-prompt-answer-below type="button" onclick={readOnToAnswer} class="whitespace-nowrap rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-xs text-text-muted hover:text-text">{ct('chat.prompt_answer_below')} <span aria-hidden="true">↓</span></button>
+	     question it points to. Once it stood for a question, its row stays until the card goes; with
+	     nothing below it is an empty band of the same height, with no button to hit. -->
+	{#if cueShown || (cueKey !== null && cueSeenFor === cueKey)}
+		<div data-prompt-answer-row class="flex shrink-0 justify-center border-t border-border bg-bg-subtle py-1">
+			{#if cueShown}
+				<button data-prompt-answer-below type="button" onclick={readOnToAnswer} class="whitespace-nowrap rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-xs text-text-muted hover:text-text">{ct('chat.prompt_answer_below')} <span aria-hidden="true">↓</span></button>
+			{:else}
+				<span aria-hidden="true" class="invisible inline-block whitespace-nowrap rounded-[var(--radius-sm)] border border-transparent px-2 py-0.5 text-xs">{ct('chat.prompt_answer_below')} ↓</span>
+			{/if}
 		</div>
 	{/if}
 

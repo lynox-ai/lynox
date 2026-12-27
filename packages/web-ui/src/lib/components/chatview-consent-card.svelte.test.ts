@@ -979,6 +979,48 @@ describe('a question whose buttons lie below the stack\'s bottom', () => {
 		expect(cue()).toBeNull();
 	});
 
+	it('once it stood, its row stays as an empty band when nothing is below: the buttons do not move', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()).not.toBeNull();
+		cardBottom = STACK_BOTTOM;
+		stack().dispatchEvent(new Event('scroll'));
+		await settle();
+		svelte.flushSync();
+		expect(cue()).toBeNull();
+		const row = target.querySelector<HTMLElement>('[data-prompt-answer-row]');
+		expect(row).not.toBeNull();
+		expect(row!.querySelector('button')).toBeNull();
+	});
+
+	it('the next question starts without the row', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cardBottom = STACK_BOTTOM - 10;
+		run.send('prompt', { question: 'Nächste Frage', options: ['confirm', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(target.querySelector('[data-prompt-answer-row]')).toBeNull();
+	});
+
+	it('a click\'s hold is for its own question: the next one with nothing below shows no cue', async () => {
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM + 50;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.click();
+		await settle();
+		cardBottom = STACK_BOTTOM - 10;
+		run.send('prompt', { question: 'Nächste Frage', options: ['confirm', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(cue()).toBeNull();
+	});
+
 	it('control: buttons in view, no button', async () => {
 		i18n.setLocale('de');
 		cardBottom = STACK_BOTTOM - 10;
