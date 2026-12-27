@@ -105,6 +105,17 @@ export interface RowStamp {
  * and whether its turn had read content from outside. An agent no run has named an author
  * for writes as unknown.
  */
+/** How many overwritten rows {@link DataStore.overwritesOf} names by their key values. */
+export const OVERWRITE_SAMPLE_MAX = 5;
+/** One key's identity for matching, by each part's text: a key SQLite holds equal under the
+ *  column's affinity (5 and "5" in a text column) matches, and ±Infinity stay apart. */
+function keyIdentity(parts: readonly unknown[]): string {
+  return JSON.stringify(parts.map((p) => String(p)));
+}
+
+/** Bound values per lookup statement, well under SQLite's limit whatever the key's width. */
+const OVERWRITE_LOOKUP_PARAMS = 900;
+
 export function rowStampOf(agent: Pick<IAgent, 'conversationGrants' | 'currentRunId' | 'writeAuthor' | keyof UntrustedSignals>): RowStamp {
   return {
     grants: agent.conversationGrants?.members() ?? null,
@@ -849,6 +860,111 @@ export class DataStore {
   }
 
   // === Record Operations ===
+
+  /**
+   * How many rows that exist now an {@link insertRecords} call with these records would overwrite
+   * through the collection's unique key, read before anything is written. Each existing row counts
+   * once, however often the records name its key; a record whose key is new, or missing a part,
+   * or not a value the column takes, overwrites nothing. Without a unique key nothing is
+   * overwritten. `keys` holds the key values (as the records give them, in key-column order) of
+   * at most {@link OVERWRITE_SAMPLE_MAX} of those rows; `named` the non-key columns the records
+   * give, `emptied` the non-key columns they leave out, which an overwrite empties. Null when the
+   * collection does not exist, is hidden from `writer`, or the write rule refuses `writer` a write:
+   * {@link insertRecords} answers that, and nothing about the rows is told before it. Throws the
+   * read rule's `StampedReadRefused` when the write rule admits `writer` and the read rule does not.
+   * Reads only: a subject key is looked up, never created. Both rules may contain the writer's
+   * chat for the table's stamp; the read rule runs first, so it may contain a chat the write rule
+   * then refuses without containing (one with a connection of unknown host). That chat is only
+   * restricted more, and learns nothing about the rows.
+   */
+  overwritesOf(params: { collection: string; records: readonly Record<string, unknown>[] }, writer: StampAccess):
+    { count: number; keys: unknown[][]; named: string[]; emptied: string[] } | null {
+    const { collection, records } = params;
+    const info = this._getCollectionMeta(collection);
+    if (!info || this._hiddenFrom(collection, writer)) return null;
+    // The count reads rows, so the read rule admits it before any row is read. Its refusal waits
+    // for the write rule: a writer that rule refuses gets the insert's answer, and one it admits
+    // still gets the read refusal, so a table the writer may not read is never written uncounted.
+    let readRefused: StampedReadRefused | null = null;
+    try { this._admitRead(collection, writer); } catch (err) {
+      if (!(err instanceof StampedReadRefused)) throw err;
+      readRefused = err;
+    }
+    // The insert's own write rule: a writer it refuses learns nothing from a count.
+    // Any other error is the insert's too, and is thrown here as it would be there.
+    try { this._stampAfterWrite(collection, writer, 'write'); } catch (err) {
+      if (err instanceof StampedWriteRefused) return null;
+      throw err;
+    }
+    if (readRefused !== null) throw readRefused;
+    const uniqueKey = info.unique_key ? info.unique_key.split(',') : null;
+    if (records.length > MAX_INSERT_BATCH) throw new Error(`Maximum ${MAX_INSERT_BATCH} records per insert call.`);
+    if (!uniqueKey || uniqueKey.length === 0 || records.length === 0) return { count: 0, keys: [], named: [], emptied: [] };
+    const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
+    const colDefMap = new Map(columns.map(c => [c.name, c]));
+    const tuples = new Map<string, { given: unknown[]; stored: unknown[] }>();
+    for (const record of records) {
+      const given: unknown[] = [];
+      const stored: unknown[] = [];
+      let usable = true;
+      for (const k of uniqueKey) {
+        const val = record[k];
+        const def = colDefMap.get(k);
+        if (val === undefined || val === null || def === undefined) { usable = false; break; }
+        let v: unknown;
+        try { v = this._keyLookupValue(val, def); } catch { usable = false; break; }
+        if (v === null || v === undefined) { usable = false; break; }
+        stored.push(v);
+        given.push(val);
+      }
+      if (!usable) continue;
+      const id = keyIdentity(stored);
+      if (!tuples.has(id)) tuples.set(id, { given, stored });
+    }
+    const tableName = `ds_${collection}`;
+    const keyCols = uniqueKey.map(k => `"${k}"`).join(', ');
+    const all = [...tuples.values()];
+    const perStatement = Math.max(1, Math.floor(OVERWRITE_LOOKUP_PARAMS / uniqueKey.length));
+    let count = 0;
+    const keys: unknown[][] = [];
+    for (let i = 0; i < all.length; i += perStatement) {
+      const chunk = all.slice(i, i + perStatement);
+      const rowValues = chunk.map(() => `(${uniqueKey.map(() => '?').join(', ')})`).join(', ');
+      // Names from the table's own schema and its checked name; every key value is bound.
+      const sql = `SELECT ${keyCols} FROM "${tableName}" WHERE (${keyCols}) IN (VALUES ${rowValues})`;
+      const found = this.db.prepare(sql).raw().all(...chunk.flatMap(t => t.stored)) as unknown[][];
+      // Counted by the rows SQLite matched, not by the tuples matched back below: a key two
+      // records spell differently but SQLite holds equal is one row.
+      count += found.length;
+      const hit = new Set(found.map(row => keyIdentity(row)));
+      for (const t of chunk) {
+        if (keys.length < OVERWRITE_SAMPLE_MAX && hit.has(keyIdentity(t.stored))) keys.push(t.given);
+      }
+    }
+    const nonKey = columns.map(c => c.name).filter(c => !uniqueKey.includes(c));
+    const named = nonKey.filter(c => records.some(r => Object.prototype.hasOwnProperty.call(r, c)));
+    const emptied = nonKey.filter(c => !named.includes(c));
+    return { count, keys, named, emptied };
+  }
+
+  /**
+   * A key part as the insert would store it, for looking up the row it conflicts with, without
+   * writing anything: a subject name is found, never created; it names a row only when exactly one
+   * subject carries it (the insert stores none for an ambiguous one, which conflicts with no row).
+   * `null` = this part conflicts with no row.
+   */
+  private _keyLookupValue(val: unknown, col: DataStoreColumnDef): unknown {
+    if (col.type !== 'subject') return this._coerceValue(val, col);
+    const raw = String(val).trim();
+    if (raw === '') return null;
+    if (!this._subjectBridge) return raw;
+    const kind = col.subjectKind ?? 'person';
+    // The lookup the insert's own `resolve` makes, so a spelling it folds into an existing subject
+    // ("Acme AG." for "Acme AG") is counted against that subject's row.
+    if (this._subjectBridge.existing !== undefined) return this._subjectBridge.existing(raw, kind);
+    const ids = this._subjectBridge.findAll(raw, kind);
+    return ids.length === 1 ? ids[0]! : null;
+  }
 
   insertRecords(params: {
     collection: string;

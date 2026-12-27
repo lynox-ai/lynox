@@ -15,7 +15,7 @@
 import type { ConsentAction, ConsentKey, ConsentKind } from '../contract/prompt.js';
 import type { NoticeLanguage } from '../core/notice-language.js';
 import type { SendRoleKind, SendSlot } from '../core/profile-secret-view.js';
-import { promptFrame, pv, shortLinePrompt, singleLine } from '../core/prompt-value.js';
+import { joinPrompts, promptFrame, pv, shortLinePrompt, singleLine } from '../core/prompt-value.js';
 import { PROMPT_TEXT_BRAND, type PromptText } from '../types/agent.js';
 
 /** The language a confirmation dialog is asked in. */
@@ -629,6 +629,46 @@ export const BINDING_DIALOG: Readonly<Record<DialogLanguage, BindingDialog>> = {
     question: (name, bound, added) => bound.length === 0
       ? pv`${name} liegt in deinem Vault und ist noch an keine Adresse gebunden.\n\nDiese Verbindung würde den Wert senden an: ${added.join(', ')}.\n\nDarf ${name} dorthin gesendet werden? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.`
       : pv`${name} wird nur gesendet an: ${bound.join(', ')}.\n\nDiese Verbindung würde den Wert auch senden an: ${added.join(', ')}.\n\nDarf ${name} auch dorthin gesendet werden?`,
+  },
+};
+
+/** What the owner is shown before a run overwrites more existing rows of a data table than it may
+ *  without a yes (`data_store_insert`). Every table name, column name and key value is its own value. */
+export interface OverwriteDialog {
+  readonly tableRows: (q: {
+    readonly table: string;
+    readonly count: number;
+    /** Rows the run overwrote before this call, in any table. */
+    readonly before: number;
+    /** How many existing rows a run overwrites without a yes. */
+    readonly threshold: number;
+    readonly named: readonly string[];
+    readonly emptied: readonly string[];
+    /** Some of the rows by their key; all of them when as many as `count`. */
+    readonly keys: readonly string[];
+  }) => PromptText;
+}
+
+const each = (values: readonly string[], separator: string): PromptText => joinPrompts(values.map((v) => pv`${v}`), separator);
+
+export const OVERWRITE_DIALOG: Readonly<Record<DialogLanguage, OverwriteDialog>> = {
+  en: {
+    tableRows: ({ table, count, before, threshold, named, emptied, keys }) => {
+      const f = promptFrame;
+      const rowsOf = (n: number): string => `${n} existing ${n === 1 ? 'row' : 'rows'}`;
+      const which = count === 1 ? 'The row' : keys.length >= count ? 'The rows' : 'Among them';
+      // The columns it empties come first after the count: at 390 px the box folds after about ten
+      // lines, and that is the sentence the owner must not miss (a design review asked so).
+      return pv`This would overwrite ${f(rowsOf(count))} in the table ${table}.${before > 0 ? f(` This run has already overwritten ${rowsOf(before)}.`) : f('')}${emptied.length > 0 ? pv`\n\nIn these rows it empties the columns: ${each(emptied, ', ')}.` : f('')}${named.length > 0 ? pv`\n\nIt writes the columns: ${each(named, ', ')}.` : f('')}${keys.length > 0 ? pv`\n\n${f(which)}: ${each(keys, ', ')}.` : f('')}\n\n${f(`lynox overwrites more than ${threshold} existing rows in one run only if you allow it. ${count === 1 ? 'Overwrite it?' : 'Overwrite them?'}`)}`;
+    },
+  },
+  de: {
+    tableRows: ({ table, count, before, threshold, named, emptied, keys }) => {
+      const f = promptFrame;
+      const rowsOf = (n: number): string => `${n} bestehende ${n === 1 ? 'Zeile' : 'Zeilen'}`;
+      const which = count === 1 ? 'Die Zeile' : keys.length >= count ? 'Die Zeilen' : 'Darunter';
+      return pv`Das würde in der Tabelle ${table} ${f(rowsOf(count))} überschreiben.${before > 0 ? f(` Dieser Lauf hat schon ${rowsOf(before)} überschrieben.`) : f('')}${emptied.length > 0 ? pv`\n\nIn diesen Zeilen leert es die Spalten: ${each(emptied, ', ')}.` : f('')}${named.length > 0 ? pv`\n\nEs schreibt die Spalten: ${each(named, ', ')}.` : f('')}${keys.length > 0 ? pv`\n\n${f(which)}: ${each(keys, ', ')}.` : f('')}\n\n${f(`Mehr als ${threshold} bestehende Zeilen in einem Lauf überschreibt lynox nur, wenn du es erlaubst. Überschreiben?`)}`;
+    },
   },
 };
 

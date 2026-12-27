@@ -321,7 +321,9 @@ describe('DataStore source stamp', () => {
       const toolContext = createToolContext({});
       toolContext.dataStore = ds;
       toolContext.crm = new CRM(ds);
-      return { principal: OWNER_PRINCIPAL, toolContext, conversationGrants: grants, currentRunId: runId } as unknown as IAgent;
+      // Every agent carries its run's counters; the insert counts the rows a run overwrites there.
+      const sessionCounters = { httpRequests: 0, writeBytes: 0, costUSD: 0 };
+      return { principal: OWNER_PRINCIPAL, toolContext, conversationGrants: grants, currentRunId: runId, sessionCounters } as unknown as IAgent;
     };
 
     it('data_store_insert writes the conversation\'s set and the run id', async () => {

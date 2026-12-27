@@ -982,6 +982,9 @@ export async function spawnViaAgent(
   chatOrigin?: ChatOrigin | undefined,
   /** The review of the chat run that started the workflow, as its writer view; absent = none. */
   parentChangeset?: ChangesetWriter | undefined,
+  /** The run's tally of overwritten data-table rows (`SessionCounters.dataStoreOverwrites`), so
+   *  every step counts into the same one; absent = this step's own. */
+  overwriteTally?: { count: number } | undefined,
 ): Promise<StepSpawnResult> {
   let tokensIn = 0;
   let tokensOut = 0;
@@ -1164,6 +1167,8 @@ export async function spawnViaAgent(
     // tag), so an isDangerous guard decision during this step is stamped onto
     // the append-only audit with the run it occurred in.
     currentRunId: stepRunId,
+    // Counters of its own, as before, but the run's one tally of overwritten table rows.
+    sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, ...(overwriteTally !== undefined ? { dataStoreOverwrites: overwriteTally } : {}) },
     // The engine's context, as for an inline step. Without it the Agent builds an empty
     // one: its guard decisions reach no audit trail, its helper model calls go unmetered,
     // and it sees no API profiles. (The definition's own tools are called with their input
@@ -1488,6 +1493,9 @@ export async function spawnInline(
   chatOrigin?: ChatOrigin | undefined,
   /** The review of the chat run that started the workflow, as its writer view; absent = none. */
   parentChangeset?: ChangesetWriter | undefined,
+  /** The run's tally of overwritten data-table rows (`SessionCounters.dataStoreOverwrites`), so
+   *  every step counts into the same one; absent = this step's own. */
+  overwriteTally?: { count: number } | undefined,
 ): Promise<StepSpawnResult> {
   let tokensIn = 0;
   let tokensOut = 0;
@@ -1747,6 +1755,8 @@ export async function spawnInline(
     durableMemoryEnabled: config.durable_memory_enabled === true,
     // A2: stamp guard decisions during this inline step onto the audit (see spawnViaAgent).
     currentRunId: stepRunId,
+    // Counters of its own, as before, but the run's one tally of overwritten table rows.
+    sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, ...(overwriteTally !== undefined ? { dataStoreOverwrites: overwriteTally } : {}) },
     toolContext: parentToolContext,
     // The step runs the parent's task and memory tools, which filter by `agent.activeScopes`:
     // inherit the calling session's scopes so a step sees no more than its caller.
