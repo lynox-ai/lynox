@@ -36,7 +36,8 @@
 		/** Why this message shows no frame although its chat may: no answer of the engine said the
 		 *  chat was clean when it delivered the message. `loading`: it has not been read from the
 		 *  engine yet (a reopened chat); `reload`: its run's stream ended without that answer;
-		 *  `code`: a thread the engine writes from runs, which never shows a frame. A document is
+		 *  `code`: a thread the engine writes from runs, or a run's answer in the run history, which
+		 *  never shows a frame. A document is
 		 *  then a placeholder (`loading`, `reload`) or code (`code`), never framed. */
 		framesHeld?: 'loading' | 'reload' | 'code' | false;
 		/** Which links and images may stay (`checkLinks`). Required: model text passes the set of its
