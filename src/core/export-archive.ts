@@ -168,7 +168,7 @@ export interface StoreConnectionData {
 }
 
 /** What `containers_unknown` says. */
-export const CONTAINERS_UNKNOWN = 'lynox could not read which chats, list jobs and runs read data through a store connection; any of them in this archive may hold such data.';
+export const CONTAINERS_UNKNOWN = 'lynox could not read which chats, list jobs, runs and workflows read data through a store connection. Any of them in this archive may hold such data.';
 
 export interface PreparedArchive {
   /** The request's own staging directory; remove it with `removeArchive` once handed out. */

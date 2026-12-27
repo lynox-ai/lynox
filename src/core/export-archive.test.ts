@@ -696,6 +696,10 @@ describe('prepareArchive', () => {
     expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers_unknown).toBe(CONTAINERS_UNKNOWN);
   });
 
+  it('tells the owner in plain sentences which kinds of container may hold such data', () => {
+    expect(CONTAINERS_UNKNOWN).toBe('lynox could not read which chats, list jobs, runs and workflows read data through a store connection. Any of them in this archive may hold such data.');
+  });
+
   it('names the chats, list jobs and runs of a store connection by id and still carries their rows', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-'));
     const f = containedFixture(dir);
