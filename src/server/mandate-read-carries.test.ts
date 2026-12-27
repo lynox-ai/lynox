@@ -84,6 +84,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     preset hasCredentials isDefault authType receiveOnly lastError warning imap smtp host port secure muted method
     oauth_grant connected_mandate_id connected_by_reader connection fetchedAt direction inboxItemId
     subjectKind finishedAt report lynox_dir encrypted alg mac backup_id provenance file_count total_bytes mailbox_removed
+    coverage stamped_left_out tables
   `],
   // What it cost: money, tokens, budgets.
   ['cost', `
@@ -144,6 +145,8 @@ const serviceOf = (at: string): Record<string, Kind> => ({
 const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
   'GET /api/threads': { title: 'title', summary: 'summary' },
   // The backup plan: which of off, daily or weekly, whether its save stamped it, and its next run.
+  // How many keyword cards a backup left out of its copy of engine.db (`coverage.stamped_left_out`).
+  'GET /api/backups': { 'backups.coverage.stamped_left_out.cards': 'state' },
   'GET /api/backups/schedule': { plan: 'state', confirmed: 'state', nextRunAt: 'state' },
   // A failed run's error stands where its answer would; it is kept encrypted because it can echo the request.
   'GET /api/history/runs': { error_text: 'answer' },

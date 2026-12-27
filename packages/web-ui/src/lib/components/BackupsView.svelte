@@ -4,8 +4,8 @@
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
-	import { backupCoverageNotice, type BackupCoverageFields } from '../backup-coverage.js';
+	import { pickBackupConfig, fetchBackupConfig, fetchRestorePreview, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
+	import { backupCoverageNotice, stampedLeftOutLine, type BackupCoverageFields } from '../backup-coverage.js';
 	import { BACKUP_PLANS, readBackupPlan, planLabelKey, planConfirmKey, planConfirmVars, type BackupPlan, type BackupPlanView } from '../backup-plan.js';
 	import { isManaged, managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
@@ -33,10 +33,30 @@
 	let creating = $state(false);
 	let restoring = $state<string | null>(null);
 	let confirmRestore = $state<string | null>(null);
+	/**
+	 * The live stamped data a restore would take away, read when the confirmation opens:
+	 * `'checking'` until the preview answered, and the confirm button stays locked until then.
+	 */
+	let restoreLoss = $state<{ tables: number; cards: number } | 'unknown' | 'checking' | null>(null);
+
+	/** Counts the openings of the confirmation, so an answer can tell whether it is for the one still open. */
+	let restoreOpening = 0;
+
+	async function openRestoreConfirm(backupId: string): Promise<void> {
+		const opening = ++restoreOpening;
+		restoreLoss = 'checking';
+		confirmRestore = backupId;
+		const loss = await fetchRestorePreview(getApiBase());
+		// Only for this opening, still open: a slow answer lands neither on another backup's
+		// confirmation nor on a later opening of the same one.
+		if (opening === restoreOpening && confirmRestore === backupId) restoreLoss = loss;
+	}
 	/** A restore the engine refused for want of a proof of origin, with its reason, awaiting a second yes. */
 	let unverified = $state<{ id: string; reason: string; mismatch: boolean } | null>(null);
 	/** After a restore that left entries out: what was not written and where it still is (U-132). Stays until closed. */
 	let skippedNotice = $state<string[] | null>(null);
+	/** After a restore of a backup that left stamped data out: the line saying so. */
+	let restoredStampedLine = $state<string | null>(null);
 	/** A restore refused by a lock holder the engine cannot check: it names a file to remove on the host, so it stays until closed or the next restore starts. */
 	let lockNotice = $state(false);
 	/** The lock file the notice names, as the engine calls it. */
@@ -207,6 +227,9 @@
 			const outcome = await requestRestore(getApiBase(), backupId, allowUnverified);
 			unverified = null;
 			if (outcome.kind === 'restored') {
+				// What the backup left out of stamped data: a muted line of its own, not part of the
+				// warning about skipped entries, in the tone the list uses.
+				restoredStampedLine = outcome.stampedLeftOut !== undefined ? stampedLeftOutLine(outcome.stampedLeftOut, 'backup', tf) : null;
 				if (outcome.skipped.length > 0) {
 					// A list of paths is not read in a toast's six seconds: it stays in the view instead.
 					const encrypted = backups.find((b) => b.backup_id === backupId)?.encrypted === true;
@@ -286,6 +309,16 @@
 		</div>
 	{/if}
 
+	{#if restoredStampedLine}
+		<div class="rounded-[var(--radius-md)] border border-border px-4 py-3 text-xs text-text-muted mb-4" role="status" data-testid="restore-stamped-left-out">
+			<p class="mb-1">{restoredStampedLine}</p>
+			<button onclick={() => restoredStampedLine = null}
+				class="mt-1 rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs hover:bg-bg-subtle">
+				{t('common.dismiss')}
+			</button>
+		</div>
+	{/if}
+
 	{#if lockNotice}
 		<div class="rounded-[var(--radius-md)] bg-warning/10 border border-warning/20 px-4 py-3 text-sm mb-4" role="status" data-testid="restore-lock-unchecked">
 			<!-- The file name is kept on one line: broken at its hyphen it no longer reads as one name. -->
@@ -313,16 +346,20 @@
 							{#if backup.encrypted}
 								<span class="text-xs rounded-[var(--radius-sm)] bg-success/15 text-success px-1.5 py-0.5">{t('backups.encrypted')}</span>
 							{/if}
-							{#if coverage}
+							{#if coverage?.badge}
 								<span data-testid="backup-coverage-badge" class="text-xs rounded-[var(--radius-sm)] px-1.5 py-0.5 {coverage.tone === 'warning' ? 'bg-warning/15 text-warning' : 'bg-border text-text-muted'}">{t(coverage.badge)}</span>
 							{/if}
 							<span class="text-xs text-text-muted">{fileCount(backup)} {t(fileCount(backup) === 1 ? 'backups.files_one' : 'backups.files')}</span>
 						</div>
 					</div>
-					{#if coverage}
+					{#if coverage && coverage.lines.length > 0}
 						<p data-testid="backup-coverage-line" class="mt-1.5 text-xs {coverage.tone === 'warning' ? 'text-warning' : 'text-text-muted'}">{coverage.lines.map((key) => t(key)).join(' ')}</p>
 					{/if}
-					<div class="flex items-center justify-between mt-1.5">
+					{#if coverage?.stamped}
+						<p data-testid="backup-stamped-left-out" class="mt-1.5 text-xs text-text-muted">{stampedLeftOutLine(coverage.stamped, 'backup', tf)}</p>
+					{/if}
+					<!-- Wraps: the restore's confirmation takes a line of its own, full width. -->
+					<div class="flex flex-wrap items-center justify-between gap-y-1.5 mt-1.5">
 						<div class="flex gap-2 text-xs text-text-subtle">
 							<span>v{backup.version}</span>
 							<span>{formatSize(totalBytes(backup))}</span>
@@ -349,25 +386,32 @@
 								</div>
 							</div>
 						{:else if confirmRestore === backup.backup_id}
-							<div class="flex items-center gap-2">
-								<span class="text-xs text-warning">{t('backups.restore_confirm')}</span>
-								<button
-									onclick={() => restoreBackup(backup.backup_id)}
-									disabled={restoring !== null}
-									class="rounded-[var(--radius-sm)] bg-warning/15 border border-warning/30 px-2 py-0.5 text-xs text-warning hover:bg-warning/25 disabled:opacity-50"
-								>
-									{restoring === backup.backup_id ? t('backups.restoring') : t('backups.restore')}
-								</button>
-								<button
-									onclick={() => confirmRestore = null}
-									class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text"
-								>
-									{t('backups.cancel')}
-								</button>
+							<div class="w-full flex flex-col gap-1.5" data-testid="restore-confirm-block">
+								{#if restoreLoss !== null && restoreLoss !== 'checking'}
+									<p data-testid="restore-stamped-lost" class="text-xs text-warning">{restoreLoss === 'unknown' ? t('backups.restore_stamped_unknown') : stampedLeftOutLine(restoreLoss, 'restore', tf)}</p>
+								{/if}
+								<div class="flex flex-wrap items-center justify-end gap-2">
+									<span class="text-xs text-warning">{t('backups.restore_confirm')}</span>
+									<button
+										onclick={() => restoreBackup(backup.backup_id)}
+										disabled={restoring !== null || restoreLoss === 'checking'}
+										aria-busy={restoreLoss === 'checking'}
+										data-testid="restore-confirm"
+										class="rounded-[var(--radius-sm)] bg-warning/15 border border-warning/30 px-2 py-0.5 text-xs text-warning hover:bg-warning/25 disabled:opacity-50"
+									>
+										{restoring === backup.backup_id ? t('backups.restoring') : t('backups.restore')}
+									</button>
+									<button
+										onclick={() => confirmRestore = null}
+										class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text"
+									>
+										{t('backups.cancel')}
+									</button>
+								</div>
 							</div>
 						{:else}
 							<button
-								onclick={() => confirmRestore = backup.backup_id}
+								onclick={() => openRestoreConfirm(backup.backup_id)}
 								disabled={restoring !== null}
 								class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text hover:border-border-hover transition-all disabled:opacity-50"
 							>

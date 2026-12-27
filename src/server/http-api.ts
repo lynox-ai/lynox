@@ -16830,6 +16830,15 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { managed: false, ...taskManager.setBackupPlan(plan) });
     }, ownerOnly('set the backup plan'));
 
+    // What a restore would take away for good: the stamped data the live data dir holds, which the
+    // safety backup before the restore leaves out (`stamped-copy.ts`). Asked by the restore's
+    // confirmation; the same gate as the restore. `live_stamped: null`: it could not be read to tell.
+    this.addStatic('admin', 'GET /api/backups/restore-preview', async (_req, res) => {
+      if (denyOnManagedInstance(res, 'backup restore')) return;
+      const { liveStampedCounts } = await import('../core/stamped-presence.js');
+      jsonResponse(res, 200, { live_stamped: liveStampedCounts() });
+    });
+
     this.dynamicRoutes.push(parseDynamicRoute('admin', 'POST', '/api/backups/:id/restore', async (_req, res, params, body) => {
       if (denyOnManagedInstance(res, 'backup restore')) return;
       const bm = engine.getBackupManager();
@@ -19212,7 +19221,7 @@ export class LynoxHTTPApi {
         } finally {
           crypto.zeroize(transferKey);
         }
-        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, plain: exportPlain } = exported;
+        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, stampedLeftOut: exportStampedLeftOut, plain: exportPlain } = exported;
         // From here one deadline holds for the whole transfer, from the bundle's size, on top of each
         // request's own: it ends a request still waiting, and no request starts once it has passed.
         const transferMs = transferDeadlineMs(chunks.reduce((n, c) => n + c.data.length, 0));
@@ -19325,6 +19334,8 @@ export class LynoxHTTPApi {
           success: true, verification: relayedReport(result?.verification),
           ...(exportSkipped !== undefined ? { skipped: exportSkipped } : {}),
           ...(exportWorkspace !== undefined ? { workspace: exportWorkspace } : {}),
+          // Stamped data the bundle left out (collections and keyword cards), named in the done step.
+          ...(exportStampedLeftOut !== undefined ? { stamped_left_out: exportStampedLeftOut } : {}),
           // Per store the path it took and why a store took the raw path, for the report.
           ...(exportPlain !== undefined ? { plain: exportPlain } : {}),
         });
