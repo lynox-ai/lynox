@@ -11,7 +11,7 @@ import { LLM_CATALOG, vaultSlotForEndpoint, pinnedVaultSlotForEndpoint } from '.
 import { isGuardedBaselineHost } from './endpoint-allowlist.js';
 import { cpSuppliesLLMKey } from '../../contract/vocab.js';
 import { readEnvAlias } from '../env.js';
-import { configApiKeyIsAnthropicKey, anthropicKeyFitsDestination, isEngineAnthropicEnvCopy } from './anthropic-key-shape.js';
+import { configApiKeyIsAnthropicKey, anthropicKeyFitsDestination, isEngineAnthropicEnvCopy, anthropicWireTargetsAnthropicApi } from './anthropic-key-shape.js';
 
 export const VAULT_SLOT_BY_PROVIDER: Readonly<Record<LLMProvider, string | null>> = Object.freeze({
   anthropic: 'ANTHROPIC_API_KEY',
@@ -166,7 +166,13 @@ export function resolveProviderApiKey(input: ResolveProviderApiKeyInput): string
     : undefined;
   if (byEndpoint === null) return undefined;
 
-  const providerSlot = vaultSlotForProvider(provider);
+  // A config without `provider` is an Anthropic one: the client is built on the Anthropic wire
+  // and the settings page shows Anthropic. Its key is the Anthropic slot, but only on the way
+  // to api.anthropic.com. With an unset provider no catalog entry binds the endpoint, so toward
+  // any other base URL nothing is chosen, as before.
+  const providerSlot = provider === undefined
+    ? (anthropicWireTargetsAnthropicApi(apiBaseURL) ? ANTHROPIC_VAULT_SLOT : null)
+    : vaultSlotForProvider(provider);
   const slot = byEndpoint ?? providerSlot;
   if (!slot) return undefined;
 

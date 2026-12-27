@@ -588,6 +588,46 @@ describe('resolveProviderApiKey', () => {
   });
 });
 
+describe('resolveProviderApiKey — a config without provider', () => {
+  // A key saved from the empty chat goes only to the vault; config.json may name no provider.
+  const vault = (value: string) => ({ resolve: (n: string) => (n === 'ANTHROPIC_API_KEY' ? value : null) });
+
+  beforeEach(() => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '');
+    vi.stubEnv('ANTHROPIC_BASE_URL', '');
+    vi.stubEnv('LYNOX_BILLING_TIER', '');
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('finds the stored Anthropic key on the way to api.anthropic.com', () => {
+    expect(resolveProviderApiKey({ provider: undefined, secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBe(VAULT_ANTHROPIC_KEY);
+    expect(resolveProviderApiKey({ provider: undefined, apiBaseURL: 'https://api.anthropic.com', secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBe(VAULT_ANTHROPIC_KEY);
+  });
+
+  it('gives the stored key to no other base URL', () => {
+    expect(resolveProviderApiKey({ provider: undefined, apiBaseURL: 'https://proxy.example.com/v1', secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBeUndefined();
+  });
+
+  it('gives the stored key to no base URL set in the environment', () => {
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://proxy.example.com/v1');
+    expect(resolveProviderApiKey({ provider: undefined, secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBeUndefined();
+  });
+
+  it('still withholds a stored value that is not an Anthropic key', () => {
+    expect(resolveProviderApiKey({ provider: undefined, secretStore: vault('not-an-anthropic-key-0123456789'), userConfig: {} }))
+      .toBeUndefined();
+  });
+});
+
 describe('resolveProviderApiKey — legacy config.api_key is base-provider gated', () => {
   // The legacy `config.api_key` field has no schema guarantee that it holds an
   // Anthropic key. On a non-Anthropic-base tenant it may hold that provider's
