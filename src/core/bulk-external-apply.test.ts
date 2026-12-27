@@ -725,6 +725,44 @@ describe('applying an external run', () => {
     }
   });
 
+  it('an undo of an undo leaves the undo\'s unclear target unclear when it finds it unchanged', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('done');
+      // U takes both back; its send to the second gets no clear answer and has not landed.
+      const u = ledger.planUndo(runId);
+      if (!u.ok) throw new Error(u.reason);
+      expect(ledger.approve(u.status.id, { checksum: ledger.computeChecksum(u.status.id)! }).ok).toBe(true);
+      s.special.set('PATCH /products/1', { status: 502 });
+      await runBulkEffect(u.status.id, 'bulk_undo', deps);
+      s.special.clear();
+      expect(ledger.getStatus(u.status.id)!.sentUnknown).toBe(1);
+      expect(s.items.get('/products/1')!['price']).toBe('20.00');
+      const uPhase = ledger.getStatus(u.status.id)!.phase;
+      const runPhase = ledger.getStatus(runId)!.phase;
+      // An undo of U finds the second target still holding what U would give back: U's send may
+      // still land there, so U's target is not taken back.
+      const v = ledger.planUndo(u.status.id);
+      if (!v.ok) throw new Error(v.reason);
+      expect(ledger.approve(v.status.id, { checksum: ledger.computeChecksum(v.status.id)! }).ok).toBe(true);
+      s.requests.length = 0;
+      expect((await runBulkEffect(v.status.id, 'bulk_undo', deps)).status).toBe('done');
+      // Read, not written: it already holds the value V gives back.
+      expect(s.requests.some((r) => r.method === 'GET' && r.path === '/products/1')).toBe(true);
+      expect(s.requests.some((r) => r.method === 'PATCH' && r.path === '/products/1')).toBe(false);
+      // U's target for the run's second target (seq 1).
+      const second = engineDb.getDb().prepare('SELECT undone_at FROM bulk_targets WHERE run_id = ? AND source_seq = 1').all(u.status.id) as { undone_at: string | null }[];
+      expect(second).toEqual([{ undone_at: null }]);
+      expect(ledger.getStatus(u.status.id)!.phase).toBe(uPhase);
+      expect(ledger.getStatus(runId)!.phase).toBe(runPhase);
+    } finally {
+      restore();
+    }
+  });
+
 
   // The WooCommerce product form is measured, and a product's stock fields lie on the field-effect
   // table: a run of that form is approved and written, and a stock field never goes out with it.
