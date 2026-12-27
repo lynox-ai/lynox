@@ -819,26 +819,43 @@
 			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
 		};
 	});
-	/** Pixels of the open question's card below the stack's visible bottom: its buttons are there.
-	 *  Something opened above them (a step's task, an answered line) can push them out of a phone's
-	 *  view while the question's own box shows all of it, so its line count says nothing. */
+	/** Pixels by which the open question's last answer button lies below what is seen of the stack
+	 *  (its visible bottom, or the window's when the stack reaches below it). Something opened above
+	 *  (a step's task, an answered line) can push the buttons out of a phone's view, whatever the
+	 *  question's own count says. 0 for a question without buttons: its answer goes in the field. */
 	let cardBelow = $state(0);
-	function measureCard(): void {
-		if (typeof document === 'undefined') return;
+	/** Set for a moment after a click on the cue: the cue stays where it is, so a second tap of a
+	 *  double tap lands on it and not on an answer button the scroll brought under the finger. */
+	let cueHeld = $state(false);
+	let cueHoldTimer: ReturnType<typeof setTimeout> | undefined;
+	const CUE_HOLD_MS = 600;
+	function answerButtonsBelow(): { below: number; stack: HTMLElement | null } {
+		if (typeof document === 'undefined') return { below: 0, stack: null };
 		const card = document.querySelector<HTMLElement>('[data-pending-prompt][data-prompt-kind="permission"]');
-		const stack = card?.closest<HTMLElement>('[data-chat-stack]');
-		if (!card || !stack) { cardBelow = 0; return; }
-		const below = card.getBoundingClientRect().bottom - stack.getBoundingClientRect().bottom;
-		cardBelow = below >= 1 ? below : 0;
+		const stack = card?.closest<HTMLElement>('[data-chat-stack]') ?? null;
+		const buttons = card?.querySelectorAll<HTMLElement>('[data-prompt-actions] button');
+		const last = buttons && buttons.length > 0 ? buttons[buttons.length - 1] : undefined;
+		if (!stack || !last) return { below: 0, stack };
+		const seenBottom = typeof window === 'undefined' ? stack.getBoundingClientRect().bottom : Math.min(stack.getBoundingClientRect().bottom, window.innerHeight);
+		const below = last.getBoundingClientRect().bottom - seenBottom;
+		return { below: below >= 1 ? below : 0, stack };
 	}
-	/** One step down the stack, by the lines seen in it, at most to the card's end: no line of the
-	 *  question is passed over on the way to its buttons. */
+	function measureCard(): void {
+		cardBelow = answerButtonsBelow().below;
+	}
+	/** One step down the stack, by the whole lines seen in it, at most until the last button is in
+	 *  view: no line of the question is passed over on the way to its buttons. On the last step focus
+	 *  moves to the card, as "read more" does, so it does not fall to the page when the cue goes. */
 	function readOnToAnswer(): void {
-		const card = document.querySelector<HTMLElement>('[data-pending-prompt][data-prompt-kind="permission"]');
-		const stack = card?.closest<HTMLElement>('[data-chat-stack]');
-		if (!stack) return;
-		const step = Math.min(cardBelow, readOnStep(stack.clientHeight, 22, 0));
+		const { below, stack } = answerButtonsBelow();
+		clearTimeout(cueHoldTimer);
+		cueHeld = true;
+		cueHoldTimer = setTimeout(() => { cueHeld = false; }, CUE_HOLD_MS);
+		if (!stack || below === 0) return;
+		const step = Math.min(below, readOnStep(stack.clientHeight, 22, 0));
 		stack.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+		// The last step: the cue goes once its hold ends, the buttons are in view.
+		if (step >= below) stack.querySelector<HTMLElement>('[data-pending-prompt]')?.focus({ preventScroll: true });
 	}
 	$effect(() => {
 		void pendingPermission?.promptId;
@@ -853,6 +870,7 @@
 		};
 		cardBelow = 0;
 		let ro: ResizeObserver | null = null;
+		let mo: MutationObserver | null = null;
 		let stack: HTMLElement | null = null;
 		let disposed = false;
 		void tick().then(() => {
@@ -861,19 +879,30 @@
 			stack = typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-chat-stack]');
 			if (!stack) return;
 			stack.addEventListener('scroll', schedule, { passive: true });
-			if (typeof ResizeObserver !== 'undefined') {
-				ro = new ResizeObserver(schedule);
+			const observeAll = (): void => {
+				if (!ro || !stack) return;
+				ro.disconnect();
 				ro.observe(stack);
 				// What opens above the buttons, inside the card or beside it, changes a child's size.
 				for (const child of stack.children) ro.observe(child);
 				const card = stack.querySelector<HTMLElement>('[data-pending-prompt]');
 				if (card) for (const child of card.querySelectorAll<HTMLElement>(':scope > div > *')) ro.observe(child);
+			};
+			if (typeof ResizeObserver !== 'undefined') {
+				ro = new ResizeObserver(schedule);
+				observeAll();
+			}
+			// A block mounted above the card later (a workflow's progress) is observed too.
+			if (typeof MutationObserver !== 'undefined') {
+				mo = new MutationObserver(() => { observeAll(); schedule(); });
+				mo.observe(stack, { childList: true });
 			}
 		});
 		if (typeof window !== 'undefined') window.addEventListener('resize', schedule);
 		return () => {
 			disposed = true;
 			ro?.disconnect();
+			mo?.disconnect();
 			stack?.removeEventListener('scroll', schedule);
 			if (typeof window !== 'undefined') window.removeEventListener('resize', schedule);
 			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
@@ -3958,6 +3987,8 @@
 					</div>
 				</div>
 
+				<!-- The answer controls, measured for the cue under the stack (cardBelow): their last button. -->
+				<div data-prompt-actions class="space-y-2">
 				{#if isDeepConsent}
 					<div class="flex flex-wrap gap-2">
 						<button onclick={() => answerPrompt('deep', ct('chat.consent_allow_deep'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{ct('chat.consent_allow_deep')}</button>
@@ -4020,18 +4051,9 @@
 					<!-- Open-ended: user types in normal chat input below -->
 					<p class="text-xs text-text-subtle">{t('chat.hint')}</p>
 				{/if}
-			</div>
-		</div>
-		<!-- While the card's buttons lie below the stack's visible bottom and the question's own count
-		     says nothing (its box shows all of it), a button at that bottom says the answer is further
-		     down. It takes no height: the stack scrolls the same with it as without. -->
-		{#if cardBelow > 0 && questionBelow === 0}
-			<div class="pointer-events-none sticky bottom-0 h-0">
-				<div class="absolute inset-x-0 bottom-2 flex justify-center">
-					<button data-prompt-answer-below type="button" onclick={readOnToAnswer} class="pointer-events-auto whitespace-nowrap rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-xs text-text-muted shadow-sm hover:text-text">{ct('chat.prompt_answer_below')} <span aria-hidden="true">↓</span></button>
 				</div>
 			</div>
-		{/if}
+		</div>
 	{/if}
 
 	<!-- Secure Secret Prompt -->
@@ -4277,6 +4299,15 @@
 	     itself can only refuse a yes/no confirmation, never allow one. `secret`/`mail` stay excluded — surfacing a credential
 	     prompt's context in a persistent bar risks leaking it (pipeline-status.ts). -->
 	</div>
+
+	<!-- While the open question's answer buttons lie below what is seen of the stack, a row under the
+	     stack says the answer is further down. Under it, not over it: an overlay hid part of the
+	     question it points to. -->
+	{#if pendingPermission && !inBatchMode && (cardBelow > 0 || cueHeld)}
+		<div class="flex shrink-0 justify-center border-t border-border bg-bg-subtle py-1">
+			<button data-prompt-answer-below type="button" onclick={readOnToAnswer} class="whitespace-nowrap rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-xs text-text-muted hover:text-text">{ct('chat.prompt_answer_below')} <span aria-hidden="true">↓</span></button>
+		</div>
+	{/if}
 
 	<!-- OUTSIDE the scrollable stack on purpose: both of these exist to be
 		 GUARANTEED visible (the anchor locates a waiting prompt, the activity

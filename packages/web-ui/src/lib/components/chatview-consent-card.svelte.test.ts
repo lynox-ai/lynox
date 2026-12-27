@@ -811,6 +811,7 @@ describe('a question whose buttons lie below the stack\'s bottom', () => {
 	const STACK_BOTTOM = 500;
 	const STACK_HEIGHT = 400;
 	let cardBottom = 0;
+	let stackBottom = STACK_BOTTOM;
 	const restore: [string, PropertyDescriptor | undefined][] = [];
 	const scrolled: number[] = [];
 	const cue = (): HTMLButtonElement | null => target.querySelector<HTMLButtonElement>('[data-prompt-answer-below]');
@@ -818,14 +819,16 @@ describe('a question whose buttons lie below the stack\'s bottom', () => {
 
 	beforeEach(() => {
 		cardBottom = 0;
+		stackBottom = STACK_BOTTOM;
 		scrolled.length = 0;
 		const proto = HTMLElement.prototype;
 		for (const prop of ['clientHeight', 'getBoundingClientRect', 'scrollBy']) restore.push([prop, Object.getOwnPropertyDescriptor(proto, prop)]);
 		Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: HTMLElement) { return this.hasAttribute('data-chat-stack') ? STACK_HEIGHT : 0; } });
 		Object.defineProperty(proto, 'getBoundingClientRect', { configurable: true, value(this: HTMLElement) {
 			const at = (bottom: number) => ({ top: 0, bottom, left: 0, right: 0, width: 0, height: bottom, x: 0, y: 0, toJSON: () => ({}) });
-			if (this.hasAttribute('data-chat-stack')) return at(STACK_BOTTOM);
-			if (this.matches('[data-pending-prompt][data-prompt-kind="permission"]')) return at(cardBottom);
+			if (this.hasAttribute('data-chat-stack')) return at(stackBottom);
+			// Every answer button sits on the card's last row; the test moves that row.
+			if (this.tagName === 'BUTTON' && this.closest('[data-prompt-actions]')) return at(cardBottom);
 			return at(0);
 		} });
 		Object.defineProperty(proto, 'scrollBy', { configurable: true, value(this: HTMLElement, opts: ScrollToOptions) {
@@ -887,6 +890,92 @@ describe('a question whose buttons lie below the stack\'s bottom', () => {
 		stack().dispatchEvent(new Event('scroll'));
 		await settle();
 		svelte.flushSync();
+		expect(cue()).toBeNull();
+	});
+
+	it('it holds for a moment after the last step, so a second tap lands on it and scrolls nothing', async () => {
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM + 50;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.click();
+		await settle();
+		cardBottom = STACK_BOTTOM;
+		stack().dispatchEvent(new Event('scroll'));
+		await settle();
+		svelte.flushSync();
+		expect(cue()).not.toBeNull();
+		cue()!.click();
+		await settle();
+		expect(scrolled).toEqual([50]);
+		await new Promise((r) => setTimeout(r, 700));
+		svelte.flushSync();
+		expect(cue()).toBeNull();
+	});
+
+	it('on the last step focus moves to the card, not to the page', async () => {
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM + 50;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.focus();
+		cue()!.click();
+		await settle();
+		expect(document.activeElement).toBe(target.querySelector('[data-pending-prompt]'));
+	});
+
+	it('control: a step that does not reach the buttons leaves the focus on the cue', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.focus();
+		cue()!.click();
+		await settle();
+		expect(document.activeElement).toBe(cue());
+	});
+
+	it('a stack reaching below the window is seen only to the window\'s bottom', async () => {
+		i18n.setLocale('de');
+		stackBottom = window.innerHeight + 200;
+		cardBottom = window.innerHeight + 40;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()).not.toBeNull();
+	});
+
+	it('something opening above the card, with no scroll, is read through the resize observer', async () => {
+		const observers: Array<() => void> = [];
+		vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { observers.push(cb); } observe(): void {} disconnect(): void {} unobserve(): void {} });
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM - 10;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()).toBeNull();
+		cardBottom = 900;
+		for (const cb of observers) cb();
+		await settle();
+		svelte.flushSync();
+		expect(cue()).not.toBeNull();
+	});
+
+	it('a block mounted above the card later is read too', async () => {
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM - 10;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cardBottom = 900;
+		stack().prepend(document.createElement('div'));
+		await settle();
+		svelte.flushSync();
+		expect(cue()).not.toBeNull();
+	});
+
+	it('a question without buttons (its answer goes in the field) gets no cue', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt([]);
+		await settle();
 		expect(cue()).toBeNull();
 	});
 
