@@ -803,3 +803,90 @@ describe('a question longer than its box', () => {
 		expect(box().className.split(/\s+/)).toContain('max-h-64');
 	});
 });
+
+// A phone, 390 x 844: something opened above an open question (a step's task, an answered line)
+// pushes its card past the stack's visible bottom. The question's own box shows all of it, so its
+// line count is 0; without another cue nothing says the buttons are further down.
+describe('a question whose buttons lie below the stack\'s bottom', () => {
+	const STACK_BOTTOM = 500;
+	const STACK_HEIGHT = 400;
+	let cardBottom = 0;
+	const restore: [string, PropertyDescriptor | undefined][] = [];
+	const scrolled: number[] = [];
+	const cue = (): HTMLButtonElement | null => target.querySelector<HTMLButtonElement>('[data-prompt-answer-below]');
+	const stack = (): HTMLElement => target.querySelector<HTMLElement>('[data-chat-stack]')!;
+
+	beforeEach(() => {
+		cardBottom = 0;
+		scrolled.length = 0;
+		const proto = HTMLElement.prototype;
+		for (const prop of ['clientHeight', 'getBoundingClientRect', 'scrollBy']) restore.push([prop, Object.getOwnPropertyDescriptor(proto, prop)]);
+		Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: HTMLElement) { return this.hasAttribute('data-chat-stack') ? STACK_HEIGHT : 0; } });
+		Object.defineProperty(proto, 'getBoundingClientRect', { configurable: true, value(this: HTMLElement) {
+			const at = (bottom: number) => ({ top: 0, bottom, left: 0, right: 0, width: 0, height: bottom, x: 0, y: 0, toJSON: () => ({}) });
+			if (this.hasAttribute('data-chat-stack')) return at(STACK_BOTTOM);
+			if (this.matches('[data-pending-prompt][data-prompt-kind="permission"]')) return at(cardBottom);
+			return at(0);
+		} });
+		Object.defineProperty(proto, 'scrollBy', { configurable: true, value(this: HTMLElement, opts: ScrollToOptions) {
+			if (this.hasAttribute('data-chat-stack')) scrolled.push(opts.top ?? 0);
+		} });
+	});
+	afterEach(() => {
+		for (const [prop, desc] of restore.splice(0)) {
+			if (desc) Object.defineProperty(HTMLElement.prototype, prop, desc);
+			else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[prop];
+		}
+	});
+
+	it('a button at the stack\'s bottom says the answer is further down, in the card\'s words', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()?.textContent).toContain(i18n.t('chat.prompt_answer_below'));
+		expect(cue()?.textContent).toContain('Antwort weiter unten');
+	});
+
+	it('its click scrolls the stack one view down, so no line is passed over', async () => {
+		i18n.setLocale('en');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.click();
+		await settle();
+		// 400 px of stack hold 18 whole lines of 22 px: 396, less than the 400 px still below.
+		expect(scrolled).toEqual([396]);
+	});
+
+	it('it scrolls no further than the card\'s end', async () => {
+		i18n.setLocale('en');
+		cardBottom = STACK_BOTTOM + 50;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		cue()!.click();
+		await settle();
+		expect(scrolled).toEqual([50]);
+	});
+
+	it('it goes once the buttons are in view, read on a scroll of the stack', async () => {
+		i18n.setLocale('de');
+		cardBottom = 900;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()).not.toBeNull();
+		cardBottom = STACK_BOTTOM;
+		stack().dispatchEvent(new Event('scroll'));
+		await settle();
+		svelte.flushSync();
+		expect(cue()).toBeNull();
+	});
+
+	it('control: buttons in view, no button', async () => {
+		i18n.setLocale('de');
+		cardBottom = STACK_BOTTOM - 10;
+		await renderPrompt(['confirm', 'cancel'], 'google');
+		await settle();
+		expect(cue()).toBeNull();
+	});
+});

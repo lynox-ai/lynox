@@ -125,7 +125,7 @@
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
-	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
+	import { contentBottomOf, contentLeftBelow, linesLeftBelow, readOnStep, splitPromptHead } from '../utils/prompt-head.js';
 	import ChatBulkRuns from './ChatBulkRuns.svelte';
 	import ChatKeywordCards from './ChatKeywordCards.svelte';
 	import PromptQuestionField from './PromptQuestionField.svelte';
@@ -815,6 +815,66 @@
 		return () => {
 			disposed = true;
 			ro?.disconnect();
+			if (typeof window !== 'undefined') window.removeEventListener('resize', schedule);
+			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
+		};
+	});
+	/** Pixels of the open question's card below the stack's visible bottom: its buttons are there.
+	 *  Something opened above them (a step's task, an answered line) can push them out of a phone's
+	 *  view while the question's own box shows all of it, so its line count says nothing. */
+	let cardBelow = $state(0);
+	function measureCard(): void {
+		if (typeof document === 'undefined') return;
+		const card = document.querySelector<HTMLElement>('[data-pending-prompt][data-prompt-kind="permission"]');
+		const stack = card?.closest<HTMLElement>('[data-chat-stack]');
+		if (!card || !stack) { cardBelow = 0; return; }
+		const below = card.getBoundingClientRect().bottom - stack.getBoundingClientRect().bottom;
+		cardBelow = below >= 1 ? below : 0;
+	}
+	/** One step down the stack, by the lines seen in it, at most to the card's end: no line of the
+	 *  question is passed over on the way to its buttons. */
+	function readOnToAnswer(): void {
+		const card = document.querySelector<HTMLElement>('[data-pending-prompt][data-prompt-kind="permission"]');
+		const stack = card?.closest<HTMLElement>('[data-chat-stack]');
+		if (!stack) return;
+		const step = Math.min(cardBelow, readOnStep(stack.clientHeight, 22, 0));
+		stack.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+	}
+	$effect(() => {
+		void pendingPermission?.promptId;
+		void pendingPermission?.question;
+		void inBatchMode;
+		void questionOpen;
+		let frame = 0;
+		const schedule = (): void => {
+			if (typeof requestAnimationFrame === 'undefined') { measureCard(); return; }
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(measureCard);
+		};
+		cardBelow = 0;
+		let ro: ResizeObserver | null = null;
+		let stack: HTMLElement | null = null;
+		let disposed = false;
+		void tick().then(() => {
+			if (disposed) return;
+			measureCard();
+			stack = typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-chat-stack]');
+			if (!stack) return;
+			stack.addEventListener('scroll', schedule, { passive: true });
+			if (typeof ResizeObserver !== 'undefined') {
+				ro = new ResizeObserver(schedule);
+				ro.observe(stack);
+				// What opens above the buttons, inside the card or beside it, changes a child's size.
+				for (const child of stack.children) ro.observe(child);
+				const card = stack.querySelector<HTMLElement>('[data-pending-prompt]');
+				if (card) for (const child of card.querySelectorAll<HTMLElement>(':scope > div > *')) ro.observe(child);
+			}
+		});
+		if (typeof window !== 'undefined') window.addEventListener('resize', schedule);
+		return () => {
+			disposed = true;
+			ro?.disconnect();
+			stack?.removeEventListener('scroll', schedule);
 			if (typeof window !== 'undefined') window.removeEventListener('resize', schedule);
 			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
 		};
@@ -3962,6 +4022,16 @@
 				{/if}
 			</div>
 		</div>
+		<!-- While the card's buttons lie below the stack's visible bottom and the question's own count
+		     says nothing (its box shows all of it), a button at that bottom says the answer is further
+		     down. It takes no height: the stack scrolls the same with it as without. -->
+		{#if cardBelow > 0 && questionBelow === 0}
+			<div class="pointer-events-none sticky bottom-0 h-0">
+				<div class="absolute inset-x-0 bottom-2 flex justify-center">
+					<button data-prompt-answer-below type="button" onclick={readOnToAnswer} class="pointer-events-auto whitespace-nowrap rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-xs text-text-muted shadow-sm hover:text-text">{ct('chat.prompt_answer_below')} <span aria-hidden="true">↓</span></button>
+				</div>
+			</div>
+		{/if}
 	{/if}
 
 	<!-- Secure Secret Prompt -->
