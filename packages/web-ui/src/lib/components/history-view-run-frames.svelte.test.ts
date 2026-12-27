@@ -9,10 +9,11 @@ import { dirname, join } from 'node:path';
 
 // The real renderer does not parse in this project's transform (a `<!--` inside a regex literal).
 // This one records what it was given.
-const rendered: Array<{ content: string; framesHeld: unknown }> = [];
+type Render = { content: string; framesHeld: unknown; links: unknown };
+const rendered: Render[] = [];
 vi.mock('./MarkdownRenderer.svelte', () => ({
-	default: (anchor: Comment, props: { content: string; framesHeld?: unknown }) => {
-		rendered.push({ content: props.content, framesHeld: props.framesHeld });
+	default: (anchor: Comment, props: { content: string; framesHeld?: unknown; links: unknown }) => {
+		rendered.push({ content: props.content, framesHeld: props.framesHeld, links: props.links });
 		const el = document.createElement('div');
 		el.className = 'answer';
 		el.textContent = props.content;
@@ -31,6 +32,7 @@ type SvelteClient = {
 };
 const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 const HistoryView = (await import('./HistoryView.svelte')).default;
+const { NO_KNOWN_TARGETS } = await import('../stores/link-policy.js');
 
 const DOC = '```html\n<!DOCTYPE html><html><body><p>Bericht</p></body></html>\n```';
 
@@ -80,7 +82,7 @@ async function settle(): Promise<void> {
 }
 
 /** Opens the run and returns what the renderer was given for its answer. */
-async function openRun(chat: string, task: string): Promise<Array<{ content: string; framesHeld: unknown }>> {
+async function openRun(chat: string, task: string): Promise<Render[]> {
 	component = mount(HistoryView, { target });
 	await settle();
 	const group = [...target.querySelectorAll('button')].find((b) => b.textContent?.includes(chat));
@@ -94,14 +96,21 @@ async function openRun(chat: string, task: string): Promise<Array<{ content: str
 	return answer;
 }
 
+/** Both renders of the answer, while its link policy loads and after: each holds the frames. */
+function expectBothRendersAsCode(answer: Render[]): void {
+	const pending = answer.filter((r) => r.links === NO_KNOWN_TARGETS);
+	const settled = answer.filter((r) => r.links !== NO_KNOWN_TARGETS);
+	expect(pending.length).toBeGreaterThan(0);
+	expect(settled.length).toBeGreaterThan(0);
+	expect(answer.map((r) => r.framesHeld)).toEqual(answer.map(() => 'code'));
+}
+
 describe('a run\'s answer in the run history', () => {
 	it('of a chat that read a store shows its documents as code, in every render of the answer', async () => {
-		const answer = await openRun('Chat Shop', 'Shopbericht');
-		expect(answer.map((r) => r.framesHeld)).toEqual(answer.map(() => 'code'));
+		expectBothRendersAsCode(await openRun('Chat Shop', 'Shopbericht'));
 	});
 
 	it('of a clean chat shows them as code as well, since the runs list carries no mark', async () => {
-		const answer = await openRun('Chat Wetter', 'Wetterbericht');
-		expect(answer.map((r) => r.framesHeld)).toEqual(answer.map(() => 'code'));
+		expectBothRendersAsCode(await openRun('Chat Wetter', 'Wetterbericht'));
 	});
 });
