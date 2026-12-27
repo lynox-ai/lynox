@@ -350,10 +350,27 @@ function planList(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger, judge
     if (!(err instanceof BulkSourceError) || err instanceof RunSourceRefusal || !isPlannerShopifyForm(form) || err.message === SHOPIFY_READ_OFF) throw err;
     if (err instanceof ShopifyAccessRefusal) throw err;
     // The image form is named only where the store connection may run it; elsewhere the product
-    // rules say why a bulk run cannot change alt texts and what to offer instead.
-    const access = mediaCaseFor(input, agent);
-    const images = form !== 'shopify' ? '' : access.kind === 'writable' ? ' For the images of the products, use form shopify_media.' : ` ${SHOPIFY_MEDIA_NOTE[access.kind](access.host, access.cause ?? 'unbound')}`;
+    // rules say why a bulk run cannot change alt texts and what to offer instead. Without the
+    // connection, the rules go out without the image note (`mediaCaseInRefusal`).
+    const access = form !== 'shopify' ? null : mediaCaseInRefusal(input, agent, 'the image note of the form rules');
+    const images = access === null ? '' : access.kind === 'writable' ? ' For the images of the products, use form shopify_media.' : ` ${SHOPIFY_MEDIA_NOTE[access.kind](access.host, access.cause ?? 'unbound')}`;
     throw new BulkSourceError(`${err.message} ${SHOPIFY_FORM_RULES[String(form)]!}${images}`);
+  }
+}
+
+/**
+ * `mediaCaseFor` where a refusal is already decided and only a note is added to it: a failure
+ * reading the store connection must not replace the refusal with its own text, which no scan has
+ * seen. Then `null`, and the note is left out. The log names only the error's class: its message
+ * may quote stored data.
+ */
+function mediaCaseInRefusal(input: BulkPlanInput, agent: IAgent, note: string): ReturnType<typeof mediaCaseFor> | null {
+  try {
+    return mediaCaseFor(input, agent);
+  } catch (err) {
+    const kind = err instanceof Error ? err.name : typeof err;
+    process.stderr.write(`[lynox] bulk_plan: the store connection could not be read for ${note} of a refusal (${kind}); the note was left out\n`);
+    return null;
   }
 }
 
@@ -551,14 +568,9 @@ function shopifyHostHint(input: BulkPlanInput, agent: IAgent): string {
   const list = input.source_list;
   if (typeof list === 'object' && list !== null && isPlannerShopifyForm((list as Record<string, unknown>)['form'])) return '';
   // The image form only where the connection may run it (`mediaCaseFor`); elsewhere the note.
-  // The hint is built in the refusal path: a failure reading the connection must not replace the
-  // refusal with its own text, which no scan has seen. Then the refusal goes out without the hint.
-  let access: ReturnType<typeof mediaCaseFor>;
-  try {
-    access = mediaCaseFor(input, agent);
-  } catch {
-    return '';
-  }
+  // Without the connection, the refusal goes out without the hint (`mediaCaseInRefusal`).
+  const access = mediaCaseInRefusal(input, agent, 'the Shopify hint');
+  if (access === null) return '';
   return access.kind === 'writable'
     ? ' target_host is a Shopify store: to change its products across the store, plan with source_list and form shopify (product fields) or shopify_media (image alt texts).'
     : ` target_host is a Shopify store: to change its products across the store, plan with source_list and form shopify (product fields). ${SHOPIFY_MEDIA_NOTE[access.kind](access.host, access.cause ?? 'unbound')}`;
