@@ -1465,6 +1465,47 @@ describe('spawn_agent tool', () => {
   });
 
   /**
+   * In a chat that read data through a store connection, a child's tool calls are refused
+   * (`contained`), but the child still ends its turn normally. `refused` on its
+   * `spawn_child_done` is what lets the chat show it as refused instead of done.
+   */
+  describe('refused child', () => {
+    const runChild = async (results: Array<{ contained?: 'contained_call' }>) => {
+      const { Agent: MockAgent } = await import('../../core/agent.js');
+      mockSend.mockImplementationOnce(async () => {
+        const config = vi.mocked(MockAgent).mock.calls.at(-1)![0] as { onStream: StreamHandler };
+        for (const r of results) {
+          await config.onStream({ type: 'tool_result', name: 'web_search', result: 'x', agent: 'researcher', isError: r.contained !== undefined, ...r });
+        }
+        return 'sub-agent result';
+      });
+      const onStream = vi.fn();
+      await spawnAgentTool.handler(
+        { agents: [{ name: 'researcher', task: 'Find positions' }] },
+        makeAgent({ onStream: onStream as StreamHandler }),
+      );
+      return streamEvents(onStream).find((e) => e['type'] === 'spawn_child_done')!;
+    };
+
+    it('marks a child whose every tool call was refused as refused', async () => {
+      const done = await runChild([{ contained: 'contained_call' }, { contained: 'contained_call' }]);
+      expect(done).toMatchObject({ ok: true, refused: true });
+    });
+
+    it('does not mark a child refused when one of its calls ran', async () => {
+      const done = await runChild([{ contained: 'contained_call' }, {}]);
+      expect(done['ok']).toBe(true);
+      expect(done['refused']).toBeUndefined();
+    });
+
+    it('does not mark a child refused that made no tool call', async () => {
+      const done = await runChild([]);
+      expect(done['ok']).toBe(true);
+      expect(done['refused']).toBeUndefined();
+    });
+  });
+
+  /**
    * Batch + child identity, the contract the chat UI attributes activity with.
    *
    * The UI used to key sub-agent state on the model-chosen NAME and keep a

@@ -212,6 +212,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'spawn.completed': { de: 'Abgeschlossen', en: 'Completed' },
 	'spawn.status_ok': { de: 'erfolgreich', en: 'succeeded' },
 	'spawn.status_fail': { de: 'fehlgeschlagen', en: 'failed' },
+	'spawn.status_refused': { de: 'abgewiesen', en: 'refused' },
+	'spawn.done_with_refused': { de: '{done} von {total} fertig, {refused} abgewiesen', en: '{done} of {total} done, {refused} refused' },
 	'spawn.subagents': { de: 'Subagenten', en: 'Sub-agents' },
 	'spawn.downgraded_note': { de: 'mit Ausgewogen — Tief abgelehnt', en: 'on Balanced — Deep declined' },
 	'spawn.slow': { de: 'ungewöhnlich lang', en: 'taking unusually long' },
