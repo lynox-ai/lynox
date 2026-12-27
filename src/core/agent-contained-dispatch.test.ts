@@ -173,7 +173,7 @@ describe('dispatch in a contained chat', () => {
     const recall = tool('memory_recall');
     const fails = tool('memory_list');
     vi.mocked(fails.handler).mockRejectedValue(new Error('failed on row Acme-4711'));
-    // A call that reports its failure itself (the soft way) rather than throwing.
+    // A call that reports its failure itself (the soft way) rather than with a hard error.
     const soft = tool('archive_search');
     vi.mocked(soft.handler).mockRejectedValue(new ToolSoftFailure('no match', 'no match for row Acme-4711'));
     const ended = (name: string): Record<string, unknown> => {
