@@ -350,15 +350,30 @@ class ArtifactRoot {
     }, () => ({ fd: null, created: !existsSync(path) }));
   }
 
-  /** Empty and write the file {@link openContent} opened, and close it. */
-  private fillContent(fd: number | null, rel: string, data: string): void {
+  /**
+   * When a save wrote its file: the time {@link fillContent} read from the file it wrote, if that
+   * is later than `now`, the time the save took before it wrote. reconcile() counts a file newer
+   * than its entry as edited outside a save, so an entry dated before a write that landed late
+   * would count the save twice.
+   */
+  private writtenAt(mtimeMs: number | null, now: string): string {
+    return mtimeMs !== null && mtimeMs > Date.parse(now) ? new Date(mtimeMs).toISOString() : now;
+  }
+
+  /**
+   * Empty and write the file {@link openContent} opened, and close it. Returns the file's
+   * modification time, read through the handle before it closes (without a handle, by name
+   * right after the write), or null if it cannot be read.
+   */
+  private fillContent(fd: number | null, rel: string, data: string): number | null {
     if (fd === null) {
       writeFileSync(join(this.dir, rel), data, 'utf-8');
-      return;
+      return this.statRel(rel)?.mtimeMs ?? null;
     }
     try {
       if (fstatSync(fd).size > 0) ftruncateSync(fd, 0);
       writeFileSync(fd, data, 'utf-8');
+      try { return fstatSync(fd).mtimeMs; } catch { return null; }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       throw typeof code === 'string' ? errnoError(code, join(this.dir, rel), err) : err;
@@ -780,7 +795,7 @@ class ArtifactRoot {
       if (st !== null) meta.createdAt = new Date(st.mtimeMs).toISOString();
       return this.update(meta, opened, opts, now, true);
     }
-    this.fillContent(opened.fd, `${id}.html`, opts.content);
+    meta.updatedAt = this.writtenAt(this.fillContent(opened.fd, `${id}.html`, opts.content), now);
     this.index.push(meta);
     this.saveIndex();
     return { ...meta, content: opts.content };
@@ -814,12 +829,12 @@ class ArtifactRoot {
       } catch { /* no prior content to back up */ }
     }
 
-    this.fillContent(fd, `${existing.id}.html`, opts.content);
+    const writtenMs = this.fillContent(fd, `${existing.id}.html`, opts.content);
     existing.title = opts.title || existing.title;
     existing.description = opts.description ?? existing.description;
     existing.type = opts.type ?? existing.type;
     if (opts.stamp) (existing as IndexEntry).stamp = opts.stamp;
-    existing.updatedAt = now;
+    existing.updatedAt = this.writtenAt(writtenMs, now);
     existing.version += 1;
     if (adopt) this.index.push(existing);
     this.saveIndex();
