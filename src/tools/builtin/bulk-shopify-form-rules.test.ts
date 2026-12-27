@@ -182,6 +182,17 @@ describe('a refused bulk_plan in a Shopify form', () => {
       expect(logged()).not.toContain('STORE-FAILURE-TEXT');
       expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
     });
+
+    // Only form shopify carries the image note, so only it reads the connection for one.
+    it('a refused plan in form shopify_media keeps its refusal and its rules, and does not read the connection for a note', async () => {
+      const refusal = await refusalOf({ atomic: true, source_list: { form: 'shopify_media', after: { alt: 'x' } } });
+      expect(refusal).toBeInstanceOf(BulkPlanRefusal);
+      const text = (refusal as BulkPlanRefusal).message;
+      expect(text.startsWith('Error: target_system "http" cannot be atomic'), text).toBe(true);
+      expect(text.endsWith(` ${IMAGE_RULES}`), text).toBe(true);
+      expect(logged()).not.toContain('[lynox] bulk_plan:');
+      expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
+    });
   });
 
   it('a refused plan in another form gets no Shopify rules', async () => {

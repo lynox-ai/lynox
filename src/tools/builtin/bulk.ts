@@ -360,9 +360,10 @@ function planList(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger, judge
 
 /**
  * `mediaCaseFor` where a refusal is already decided and only a note is added to it: a failure
- * reading the store connection must not replace the refusal with its own text, which no scan has
- * seen. Then `null`, and the note is left out. The log names only the error's class: its message
- * may quote stored data.
+ * reading the store connection must not replace the refusal. In the Shopify hint its text would
+ * reach the model unscanned; in the form rules the refusal and the rules would give way to "the
+ * dry run failed". Then `null`, and the note is left out. The log names only the error's class:
+ * its message may quote stored data.
  */
 function mediaCaseInRefusal(input: BulkPlanInput, agent: IAgent, note: string): ReturnType<typeof mediaCaseFor> | null {
   try {
