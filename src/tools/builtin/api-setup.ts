@@ -26,7 +26,7 @@ import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStop
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
-import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
+import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE, vaultSlotBase } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
@@ -173,6 +173,30 @@ function vaultKeyNamesIn(auth: ApiAuth): Array<readonly [string, unknown]> {
   return out;
 }
 const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * The id a new store connection is saved under, or `undefined` when the id stays as written.
+ *
+ * The model picks a profile's id, and for a store it tends to pick one from the shop's name. The
+ * id stays in the rows that outlive the connection's removal, so a store connection's id comes
+ * from nothing the shop names: `store-` and 12 random hex digits. A profile already stored under
+ * the written id keeps it, whatever it is: an existing id is not renamed here. A second create of
+ * a store already connected gets a new id too, and the save then refuses it as a second profile
+ * on one host, naming the stored one: the model asks the user and updates that one.
+ */
+export function storeConnectionId(profile: ApiProfile, known: readonly ApiProfile[], draw: () => string = () => randomBytes(6).toString('hex')): string | undefined {
+  if (presetStoreHost(profile) === null) return undefined;
+  // An id already stored is an update of that profile, whatever it was: a stored file whose
+  // store is written in capitals, or a profile updated into a store connection, keeps its id.
+  if (known.some((p) => p.id === profile.id)) return undefined;
+  const taken = new Set(known.map((p) => vaultSlotBase(p.id)));
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const id = `store-${draw()}`;
+    if (ID_PATTERN.test(id) && !taken.has(vaultSlotBase(id))) return id;
+  }
+  throw new Error('no free id for a store connection');
+}
+
 // `graphql` accepted 2026-05-18 as alias for `reduce` with GraphQL-shaped
 // include paths (e.g. "data.products.edges[*].node"). The reducer treats
 // it identically to `reduce` but the explicit name signals intent to the
@@ -2764,6 +2788,18 @@ ${draftJson}
       if (namedPreset && profile.auth?.oauth && isPlainRecord(profile.auth.oauth.preset_params)) {
         profile.auth = { ...profile.auth, oauth: { ...profile.auth.oauth, preset_params: normalizedPresetParams(namedPreset, profile.auth.oauth.preset_params) } };
       }
+      // A new store connection is saved under an id the shop does not name (`storeConnectionId`),
+      // before anything below reads the id: the questions, the checks and the save all see it.
+      const storeKnown = agent.toolContext?.apiStore ? [...agent.toolContext.apiStore.knownProfiles(), ...agent.toolContext.apiStore.waitingProfiles()] : [];
+      const writtenId = profile.id;
+      const storeId = storeConnectionId(profile, storeKnown);
+      if (storeId !== undefined) {
+        profile.id = storeId;
+        // A second store on a host already connected is refused by the save; asked now, so the
+        // user is not asked first to accept a connection that is then not saved.
+        const refusal = agent.toolContext?.apiStore?.saveRefusal(profile) ?? null;
+        if (refusal !== null) return `Error: ${refusal}`;
+      }
       // `create` overwrites an existing id as well, so both ask. The author is the engine's
       // to record, never the input's: a mandate's save records the mandate.
       // The stored version, registered or held back by the boot: an update of a held-back profile is
@@ -3224,6 +3260,7 @@ ${draftJson}
           `${verb} API profile "${profile.name}" (${profile.id}).`,
           `Base URL: ${profile.base_url}`,
         ];
+        if (profile.id !== writtenId) parts.splice(1, 0, `A store connection gets its own id: it is saved as "${profile.id}", not "${writtenId}". Use "${profile.id}" from now on (connect, view, delete). When you tell the user about it, call it "${profile.name}". The id is only for tool calls.`);
         if (profile.auth) parts.push(`Auth: ${profile.auth.type}`);
         if (profile.rate_limit) {
           const rl: string[] = [];

@@ -122,10 +122,14 @@ describe('runGuardedSavedWorkflow — the stop seam', () => {
   it('hands the owner\'s stop signal and the abort scope to the run, by identity', async () => {
     const stop = new AbortController();
     const abortScope = { members: new Set<{ abort: () => void }>() };
-    await runGuardedSavedWorkflow(makeEngine([]), 'wf-stop', undefined, { principal: OWNER_PRINCIPAL, stopSignal: stop.signal, abortScope });
-    const opts = mockRunSavedWorkflow.mock.calls[0]![4] as { stopSignal?: unknown; abortScope?: unknown };
+    const end = new AbortController();
+    await runGuardedSavedWorkflow(makeEngine([]), 'wf-stop', undefined, { principal: OWNER_PRINCIPAL, stopSignal: stop.signal, abortScope, endSignal: end.signal, endError: 'Ended so.' });
+    const opts = mockRunSavedWorkflow.mock.calls[0]![4] as { stopSignal?: unknown; abortScope?: unknown; endSignal?: unknown; endError?: unknown };
     expect(opts.stopSignal).toBe(stop.signal);
     expect(opts.abortScope).toBe(abortScope);
+    // And an end that is not the owner's, with its sentence (a scheduled run's lost lease).
+    expect(opts.endSignal).toBe(end.signal);
+    expect(opts.endError).toBe('Ended so.');
   });
 
   // A webhook run's params stay out of what its step agents read; every other run's do not.

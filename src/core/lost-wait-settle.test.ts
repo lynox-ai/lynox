@@ -1387,13 +1387,14 @@ describe('a run that does not ask and loses its lease while it runs', () => {
     });
   });
 
-  // Only a model run stops: a workflow's steps do not end on the run's abort and its questions read
-  // it as a teardown, and a watch writes and tells after its analysis without reading the booking.
-  it('stops a model run only: not a watch, not a workflow, nor any other effect', () => {
+  // A model run and a workflow run stop (a workflow by its own stop, `workflow-lost-lease.test.ts`); a
+  // watch writes and tells after its analysis without reading the booking.
+  it('stops a model run and a workflow run only: not a watch, nor any other effect', () => {
     expect(stopsOnLostLease({ effect: 'run_agent', source: 'cron' })).toBe(true);
     expect(stopsOnLostLease({ effect: 'run_agent', source: 'manual' })).toBe(true);
     expect(stopsOnLostLease({ effect: 'run_agent', source: 'watch' })).toBe(false);
-    for (const effect of ['run_workflow', 'backup', 'notify', 'bulk_apply', 'bulk_undo', 'bulk_preview', 'bulk_judge'] as const) {
+    expect(stopsOnLostLease({ effect: 'run_workflow', source: 'cron' })).toBe(true);
+    for (const effect of ['backup', 'notify', 'bulk_apply', 'bulk_undo', 'bulk_preview', 'bulk_judge'] as const) {
       expect(stopsOnLostLease({ effect, source: 'cron' }), effect).toBe(false);
     }
   });

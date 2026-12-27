@@ -8,7 +8,9 @@ import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
 import { PLAN_ENDED_RESULT } from './plan-pause.js';
 import { onBoxBlock, pv } from './prompt-value.js';
 import { isErrorTextReducedForProcess, reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import Database from 'better-sqlite3';
+import { BackupManager } from './backup.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload, consentDoorOfPayload, consentLanguageOfPayload } from './prompt-store.js';
@@ -6335,6 +6337,28 @@ describe('WorkerLoop', () => {
         expect(toOwner[0]!.body).toContain('disk full');
       }
     }
+  });
+
+  it('a scheduled backup whose copy cannot be stripped of stamped data fails loudly: the owner is told, no backup is kept', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'lynox-wl-strip-'));
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+    mkdirSync(join(dataDir, 'memory'));
+    const store = new Database(join(dataDir, 'datastore.db'));
+    store.exec("CREATE TABLE ds_collections (name TEXT); CREATE VIEW collection_stamps AS SELECT 'orders' AS collection;");
+    store.close();
+    const backupDir = join(dataDir, 'backups');
+    const manager = new BackupManager(dataDir, { backupDir, retentionDays: 30, encrypt: false }, null);
+    const task = makeTask({ id: 'plan-strip', title: 'Daily backup', effect: 'backup', schedule_cron: '0 3 * * *' });
+    const engine = makeEngine({ taskManager: makeTaskManager([task]) });
+    Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 30 })) });
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(engine, router, 60_000);
+    await (loop as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+    const toOwner = (router.notify as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as NotificationMessage).filter((m) => m.audience === 'owner');
+    expect(toOwner).toHaveLength(1);
+    expect(toOwner[0]!.title).toContain('\u2717');
+    expect(toOwner[0]!.body).toContain('not a plain table');
+    expect(readdirSync(backupDir)).toEqual([]);
   });
 
   // ---- run-now (manual off-schedule dispatch, the Triggers-home control) ----

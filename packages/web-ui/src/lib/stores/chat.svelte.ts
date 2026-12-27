@@ -102,6 +102,12 @@ export interface ChatMessage {
 	/** Set on the answer of the run that made this chat read-only; the line under it says so.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	containedNotice?: boolean;
+	/** Whether a document in this message may show in a frame, as the answer of the engine that
+	 *  delivered the message said (`frames` of the messages read or the run's `done`): `ok` yes,
+	 *  `contained` and `code` no. `reload`: its stream ended without that answer. Absent: no such
+	 *  answer delivered it (the device's copy, a stream still going), so no frame either. Never
+	 *  saved on the device (`writePersistedRoot`): only the answer that delivered it may say so. */
+	frames?: MessageFrames;
 	toolCalls?: ToolCallInfo[];
 	/** Ordered blocks for interleaved rendering (text ↔ tool calls) */
 	blocks?: ContentBlock[];
@@ -411,11 +417,19 @@ function loadPersistedQueue(threadId: string): QueuedMessage[] {
 	}));
 }
 
+/** What the engine said of a message's documents, and `reload` for a stream that ended without it. */
+export type MessageFrames = 'ok' | 'contained' | 'code' | 'reload';
+
+/** The `frames` of an answer of the engine: one of its three values, else none. */
+function readFrames(value: unknown): 'ok' | 'contained' | 'code' | undefined {
+	return value === 'ok' || value === 'contained' || value === 'code' ? value : undefined;
+}
+
 function writePersistedRoot(root: PersistedChat): void {
 	if (typeof localStorage === 'undefined') return;
 	try {
 		// A bulk target's name stays on screen: it is store text, and the server keeps the thread.
-		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map((m) => (m !== null && typeof m === 'object' ? (({ reference: _shown, ...rest }) => rest)(m) : m)) : list]));
+		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map((m) => (m !== null && typeof m === 'object' ? (({ reference: _shown, frames: _frames, ...rest }) => rest)(m) : m)) : list]));
 		localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads }));
 	}
 	catch { /* quota exceeded */ }
@@ -3230,7 +3244,7 @@ function syncSpawnContext(msg: ChatMessage): void {
 		spawnRunning: children.filter((c) => c.status === 'running').map((c) => c.name),
 		spawnDone: children
 			.filter((c) => c.status !== 'running')
-			.map((c) => ({ name: c.name, ok: c.status === 'done', elapsedS: c.elapsedS ?? 0 })),
+			.map((c) => ({ name: c.name, ok: c.status === 'done', refused: c.status === 'refused', elapsedS: c.elapsedS ?? 0 })),
 		spawnLastTool: lastTool,
 		spawnElapsedS: Math.max(0, ...Object.values(msg.spawns ?? {}).map((sp) => sp.elapsedS)),
 	});
@@ -3285,6 +3299,9 @@ export async function drainLateFollowUps(
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
  *  transcript after the stream; `reattachRun` reconciles to the persisted
  *  transcript after the stream's `done`. */
+/** The events that add to what a message shows. */
+const FRAME_CONTENT_EVENTS: ReadonlySet<string> = new Set(['text', 'thinking', 'thinking_done', 'tool_call', 'tool_progress', 'tool_result', 'turn_end', 'error', 'warning', 'prompt', 'prompt_tabs', 'secret_prompt', 'pipeline_start', 'pipeline_progress']);
+
 function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean; threadId?: string }): void {
 	// Any event arriving counts as proof the connection is alive. Drives the
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap
@@ -3292,6 +3309,10 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 	lastEventAt = Date.now();
 	const msg = messages[idx];
 	if (!msg) return;
+	// An answer of the engine that said this message's documents may show in a frame covered the
+	// text it delivered, not what a run adds to it later (a read loop that writes on into the
+	// copy a read of the thread delivered): only the run's own `done` says it again.
+	if (msg.frames !== undefined && FRAME_CONTENT_EVENTS.has(type)) msg.frames = undefined;
 
 	// Diagnostics TTFB: stamp the first streamed content event of the run.
 	// One-shot (clears runStartAt) so later deltas don't overwrite it.
@@ -3823,6 +3844,9 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// it, counted by the engine from the run's stored calls.
 			const merged = mergeDoneUsage(msg.usage, data['usage']);
 			if (merged) msg.usage = merged;
+			// Read by the engine after the run's text: whether its documents may show in a frame.
+			const frames = readFrames(data['frames']);
+			if (frames !== undefined) msg.frames = frames;
 			// Silent-turn guard (2026-05-29): a run that the engine
 			// fail-closes BEFORE the LLM (stale managed-credit status, budget
 			// reached, content-policy block) never streams a text/tool block —
@@ -5104,6 +5128,8 @@ function signalRunEnded(): void {
  *  way to clear `isStreaming` but for the resets of a new or reopened chat. */
 function endStreaming(answer: ChatMessage | null = null): void {
 	isStreaming = false;
+	// A stream that ended without the engine's word on its documents: say so until the next read.
+	if (answer !== null && answer.frames === undefined) answer.frames = 'reload';
 	runEnded(answer);
 	signalRunEnded();
 }
@@ -5905,6 +5931,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 				activeRun?: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null;
 				threadMissing?: boolean;
 				allowedTargets?: Array<{ address: string; source: string }>;
+				frames?: unknown;
 			};
 			// Old/deleted thread (or a transient tenant-scope race): the server
 			// returns 200 + threadMissing instead of a 404 (which would land as
@@ -5928,6 +5955,9 @@ export async function resumeThread(threadId: string): Promise<void> {
 					if (m.note) { cm.note = m.note; if (m.note.budget) learnBudgetAudience(); }
 					if (m.role === 'user' && isChatRunClientKey(m.client_key)) cm.turnKey = m.client_key;
 					if (m.created_at) cm.createdAt = m.created_at;
+					// What the engine said of these messages, read after them; only this answer may.
+					const frames = readFrames(msgData.frames);
+					if (frames !== undefined) cm.frames = frames;
 					return cm;
 				}),
 			);
@@ -6124,6 +6154,7 @@ export async function reconcileThread(): Promise<void> {
 			messages: ServerRenderedMessage[];
 			activeRun?: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null;
 			threadMissing?: boolean;
+			frames?: unknown;
 		};
 		// Missing/old thread returns 200 + threadMissing — never overwrite the
 		// local snapshot with the empty server transcript.
@@ -6141,6 +6172,9 @@ export async function reconcileThread(): Promise<void> {
 				if (m.note) { cm.note = m.note; if (m.note.budget) learnBudgetAudience(); }
 				if (m.role === 'user' && isChatRunClientKey(m.client_key)) cm.turnKey = m.client_key;
 				if (m.created_at) cm.createdAt = m.created_at;
+				// What the engine said of these messages, read after them; only this answer may.
+				const frames = readFrames(data.frames);
+				if (frames !== undefined) cm.frames = frames;
 				return cm;
 			}),
 		);

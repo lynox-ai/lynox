@@ -1937,10 +1937,14 @@ describe('runSavedWorkflow', () => {
     mockRunManifest.mockResolvedValue(makeRunState());
     const stop = new AbortController();
     const abortScope = { members: new Set<{ abort: () => void }>() };
-    await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, stopSignal: stop.signal, abortScope });
+    const end = new AbortController();
+    await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, stopSignal: stop.signal, abortScope, endSignal: end.signal, endError: 'Ended so.' });
     const ctx = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     expect(ctx['stopSignal']).toBe(stop.signal);
     expect(ctx['abortScope']).toBe(abortScope);
+    // And an end that is not the owner's, with its sentence (a scheduled run's lost lease).
+    expect(ctx['endSignal']).toBe(end.signal);
+    expect(ctx['endError']).toBe('Ended so.');
   });
 
   it('does not consume the template — a saved workflow stays re-runnable', async () => {

@@ -1042,6 +1042,9 @@ export async function runSavedWorkflow(
      *  Absent for every caller with no stop to deliver. */
     stopSignal?: AbortSignal | undefined;
     abortScope?: import('../../types/config.js').AbortScope | undefined;
+    /** An end that is not the owner's and its sentence — see `RunManifestOptions.endSignal`. */
+    endSignal?: AbortSignal | undefined;
+    endError?: string | undefined;
     /**
      * The question channel of a scheduled run (PRD 3b-2 §4.1): `parentAskUserPrompt` alone, never
      * `parentPromptUser`, so a step may ask its owner and no consent gate in it can use the
@@ -1236,6 +1239,8 @@ export async function runSavedWorkflow(
       hooks: runtime?.hooks,
       // The stop seam: undefined for every caller that has no stop to deliver.
       stopSignal: runtime?.stopSignal,
+      endSignal: runtime?.endSignal,
+      endError: runtime?.endError,
       abortScope: runtime?.abortScope,
       // The question channel, only for a run that may ask (above). Its steps get `ask_user` and
       // keep `ask_secret` out, because the handles carry no `parentPromptUser`/`parentPromptSecret`.

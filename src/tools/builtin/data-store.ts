@@ -170,12 +170,14 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
           stamp: rowStampOf(agent),
         }, stampWriterOf(agent)), ifCounts);
 
-        // Publish for Knowledge Graph bridge (entity extraction from records)
+        // Counts only: the channel is process-wide, so a record published here would reach
+        // every listener without its source stamp and outside an erasure.
         if (result.inserted > 0 || result.updated > 0) {
           channels.dataStoreInsert.publish({
             event: 'records_inserted',
             collection: input.collection,
-            records: input.records,
+            inserted: result.inserted,
+            updated: result.updated,
           });
         }
 

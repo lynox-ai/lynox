@@ -4345,6 +4345,27 @@ export class LynoxHTTPApi {
    * A new thread stores the tier it opened on, already held to the ceiling of that day, so after
    * the ceiling is raised this says the lower tier until the user picks one again.
    */
+  /**
+   * Whether the messages of an answer may show a document in a frame, read after the answer's
+   * messages: a thread holds store data only after it was contained, and stays contained, so a
+   * thread not contained once its messages were read holds none in them. `contained`: it is (or
+   * its record cannot be read); `code`: a thread the engine writes from runs (an escalation, a
+   * workflow's questions), whose text may come from a run that read a store, so never a frame;
+   * `ok` otherwise. Anything that throws reads as `code`.
+   */
+  private _framesOf(engine: Engine, threadId: string): 'ok' | 'contained' | 'code' {
+    try {
+      const states = containedThreadStates(engine.getToolContext().containment, [threadId]);
+      if (containedFields(states, threadId).contained) return 'contained';
+      if (threadId.startsWith('escalation-')) return 'code';
+      const history = engine.getRunHistory();
+      if (history === null || history.getPipelineRunOrigin(threadId) !== undefined) return 'code';
+      return 'ok';
+    } catch {
+      return 'code';
+    }
+  }
+
   private _runTierOf(engine: Engine, thread: { readonly model_tier: string }): { run_tier?: string } {
     try {
       return { run_tier: sessionInitialTier(engine, normalizeTier(thread.model_tier)) };
@@ -7434,7 +7455,9 @@ export class LynoxHTTPApi {
             res.write(`event: changeset_ready\ndata: ${JSON.stringify({ fileCount: csm.size, runId: csm.runId })}\n\n`);
           }
           // `notice`: the result is lynox's own sentence, not the model's (set by the engine only).
-          res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice(), budget: session.getLastRunBudget() })}\n\n`);
+          // Read after the run, whose text is all sent by now (`_framesOf`).
+          const frames = this._framesOf(engine, sessionId);
+          res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice(), budget: session.getLastRunBudget(), frames })}\n\n`);
           // The chips follow below, once this run's slot is free (`_sendLateFollowUps`).
           if (lateFollowUps) followUpsOwed = true;
           else res.end();
@@ -8510,7 +8533,9 @@ export class LynoxHTTPApi {
       } catch {
         allowedTargets = [];
       }
-      jsonResponse(res, 200, { messages, activeRun, allowedTargets });
+      // Read after the messages, never before (`_framesOf`).
+      const frames = this._framesOf(engine, params['id']!);
+      jsonResponse(res, 200, { messages, activeRun, allowedTargets, frames });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     // The keyword cards of a chat (`keyword-cards.ts`): read by the owner and by whoever may read
@@ -16948,6 +16973,15 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { managed: false, ...taskManager.setBackupPlan(plan) });
     }, ownerOnly('set the backup plan'));
 
+    // What a restore would take away for good: the stamped data the live data dir holds, which the
+    // safety backup before the restore leaves out (`stamped-copy.ts`). Asked by the restore's
+    // confirmation; the same gate as the restore. `live_stamped: null`: it could not be read to tell.
+    this.addStatic('admin', 'GET /api/backups/restore-preview', async (_req, res) => {
+      if (denyOnManagedInstance(res, 'backup restore')) return;
+      const { liveStampedCounts } = await import('../core/stamped-presence.js');
+      jsonResponse(res, 200, { live_stamped: liveStampedCounts() });
+    });
+
     this.dynamicRoutes.push(parseDynamicRoute('admin', 'POST', '/api/backups/:id/restore', async (_req, res, params, body) => {
       if (denyOnManagedInstance(res, 'backup restore')) return;
       const bm = engine.getBackupManager();
@@ -19052,12 +19086,14 @@ export class LynoxHTTPApi {
 
     // ── Migration (zero-knowledge self-hosted → managed) ─────────────
 
-    this.addStatic('user', 'GET /api/migration/preview', async (_req, res) => {
+    this.addStatic('user', 'GET /api/migration/preview', async (req, res) => {
       try {
         const { MigrationExporter } = await import('../core/migration-export.js');
         const exporter = new MigrationExporter();
-        const preview = exporter.preview();
-        jsonResponse(res, 200, preview);
+        const { apisNotCarried, ...counts } = exporter.preview();
+        // The names of the API profile files that are not transferred are the owner's: only the
+        // owner starts a migration, and a name can be a connection's.
+        jsonResponse(res, 200, isOwnerPrincipal(this._principalOf(req)) ? { ...counts, apisNotCarried } : counts);
       } catch (err: unknown) {
         errorResponse(res, 500, err instanceof Error ? err.message : 'Preview failed');
       }
@@ -19079,6 +19115,10 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Missing targetUrl or migrationToken', 'start_missing_input');
         return;
       }
+      // The number of API profile files the owner confirmed as not transferred. The exporter checks
+      // it is a whole number: anything else (a `true`, a string) stops the export, never confirms.
+      const apisNotCarriedAck: unknown = b?.['apis_not_carried_ack'];
+      const actor = this._principalOf(req);
 
       // Validate targetUrl is a public HTTPS endpoint before opening the stream.
       // The transfer fetches below additionally go through fetchPinned, which
@@ -19240,6 +19280,9 @@ export class LynoxHTTPApi {
         const exporter = exporting(() => new MigrationExporter());
         const preview = exporting(() => exporter.preview());
         sendEvent('preview', preview);
+        // The API profile files that are not transferred, checked against the confirmed number before
+        // the target is asked for anything: a stop here holds no session there. `export()` checks again.
+        exporting(() => { exporter.checkApisNotCarried(apisNotCarriedAck); });
 
         // 2. ECDH Handshake with target
         sendEvent('progress', { phase: 'handshake', message: 'Establishing secure connection...' });
@@ -19341,11 +19384,20 @@ export class LynoxHTTPApi {
           sendEvent('progress', { phase: 'exporting', message: 'Exporting and encrypting data...' });
           exported = exporting(() => exporter.export(transferKey, (p) => {
             sendEvent('progress', { phase: p.phase, message: p.currentName, current: p.currentChunk, total: p.totalChunks });
-          }, ceiling ? { plain: { ceiling } } : undefined));
+          }, {
+            ...(ceiling ? { plain: { ceiling } } : {}),
+            ...(apisNotCarriedAck !== undefined ? { apisNotCarriedAck } : {}),
+            // The confirmation stays on this instance, in its audit trail; without a trail it is not recorded and the export stops.
+            recordApisNotCarried: (count) => {
+              const log = this.engine?.getAuditLog();
+              if (!log) throw new Error('no audit trail');
+              log.record({ principal: actor, action: 'migration:apis_not_carried', target: `count ${String(count)}`, phase: 'done', correlationId: newCorrelationId() });
+            },
+          }));
         } finally {
           crypto.zeroize(transferKey);
         }
-        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, plain: exportPlain } = exported;
+        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, stampedLeftOut: exportStampedLeftOut, plain: exportPlain } = exported;
         // From here one deadline holds for the whole transfer, from the bundle's size, on top of each
         // request's own: it ends a request still waiting, and no request starts once it has passed.
         const transferMs = transferDeadlineMs(chunks.reduce((n, c) => n + c.data.length, 0));
@@ -19458,6 +19510,8 @@ export class LynoxHTTPApi {
           success: true, verification: relayedReport(result?.verification),
           ...(exportSkipped !== undefined ? { skipped: exportSkipped } : {}),
           ...(exportWorkspace !== undefined ? { workspace: exportWorkspace } : {}),
+          // Stamped data the bundle left out (collections and keyword cards), named in the done step.
+          ...(exportStampedLeftOut !== undefined ? { stamped_left_out: exportStampedLeftOut } : {}),
           // Per store the path it took and why a store took the raw path, for the report.
           ...(exportPlain !== undefined ? { plain: exportPlain } : {}),
         });
@@ -19694,6 +19748,14 @@ export class LynoxHTTPApi {
           importer.cleanup();
           this._migrationImporter = null;
           jsonResponse(res, 409, { error: importRefusal(), code: 'workspace_sidecar_mode' });
+          return;
+        }
+        // A bundle that still carries the API profile files comes from a source older than this
+        // instance: refused before the lock and before `_restoring`, so nothing is shut down.
+        if (importer.bundlesCarryApis()) {
+          importer.cleanup();
+          this._migrationImporter = null;
+          jsonResponse(res, 409, { error: (await import('../core/migration-import.js')).APIS_BUNDLE_REFUSAL, code: 'apis_bundle' });
           return;
         }
         // Stamped data (what a chat read through a store connection) is not kept on an instance whose
