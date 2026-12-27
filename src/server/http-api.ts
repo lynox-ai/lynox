@@ -2160,8 +2160,9 @@ export type ChatTurnKeyState = {
   clientKey: string;
   /** Who sends it, as a digest (`LynoxHTTPApi._turnAuthorOf`): a key counts only with its sender. */
   author: string;
-  /** The keyed request that holds the thread while it prepares its run, or null. */
-  reservation: { clientKey: string; author: string } | null;
+  /** The request that holds the thread while it prepares its run, or null: a keyed one, or one
+   *  without a key (`clientKey` undefined), which never matches this message. */
+  reservation: { clientKey: string | undefined; author: string } | null;
   /** The thread's run slot, or null. `stale` is the route's own takeover condition. */
   slot: { stale: boolean; clientKey: string | undefined; author: string | undefined; runId: string | undefined } | null;
   /** The status of the thread's newest run with this key and this sender, null when it has none,
@@ -2646,11 +2647,13 @@ export class LynoxHTTPApi {
    * drain), before the run takes the slot. Set in the same tick as the decision, so a repeat of
    * the message that arrives meanwhile is answered from here and never starts a second run. One
    * entry per thread; it is freed only by the request that set it (`token`), when its run takes
-   * the slot or when the request ends without one. A message without a key neither reads nor
-   * sets it. `stopped` is set by a stop (`/abort`) that comes while the message is held here: the
-   * request then starts no run (`_turnStartRefused`).
+   * the slot or when the request ends without one. A message without a key holds it too, with no
+   * `clientKey`, from its busy check on: its uploads are awaited before the run takes the slot,
+   * and a second message that came meanwhile would pass the same check. `stopped` is set by a
+   * stop (`/abort`) that comes while a keyed message is held here: the request then starts no run
+   * (`_turnStartRefused`).
    */
-  private readonly turnReservations = new Map<string, { token: symbol; clientKey: string; author: string; stopped: boolean }>();
+  private readonly turnReservations = new Map<string, { token: symbol; clientKey: string | undefined; author: string; stopped: boolean }>();
   /** The key the in-memory author digests of `turnReservations` and the slots are made with
    *  (`_turnAuthorOf`): per process, as those entries are. */
   private readonly turnAuthorKey = randomBytes(32);
@@ -3862,7 +3865,9 @@ export class LynoxHTTPApi {
    */
   private _stopTurnReservation(sessionId: string, req: IncomingMessage, clientKey: string | undefined): boolean {
     const reservation = this.turnReservations.get(sessionId);
-    if (reservation === undefined) return false;
+    // A message without a key is held only against a second message, and a stop ends it once its
+    // run holds the slot, as before.
+    if (reservation === undefined || reservation.clientKey === undefined) return false;
     if (clientKey !== undefined && reservation.clientKey !== clientKey) return false;
     if (!isOwnerPrincipal(this._principalOf(req)) && reservation.author !== this._turnAuthorOf(req)) return false;
     reservation.stopped = true;
@@ -4244,6 +4249,27 @@ export class LynoxHTTPApi {
    * A new thread stores the tier it opened on, already held to the ceiling of that day, so after
    * the ceiling is raised this says the lower tier until the user picks one again.
    */
+  /**
+   * Whether the messages of an answer may show a document in a frame, read after the answer's
+   * messages: a thread holds store data only after it was contained, and stays contained, so a
+   * thread not contained once its messages were read holds none in them. `contained`: it is (or
+   * its record cannot be read); `code`: a thread the engine writes from runs (an escalation, a
+   * workflow's questions), whose text may come from a run that read a store, so never a frame;
+   * `ok` otherwise. Anything that throws reads as `code`.
+   */
+  private _framesOf(engine: Engine, threadId: string): 'ok' | 'contained' | 'code' {
+    try {
+      const states = containedThreadStates(engine.getToolContext().containment, [threadId]);
+      if (containedFields(states, threadId).contained) return 'contained';
+      if (threadId.startsWith('escalation-')) return 'code';
+      const history = engine.getRunHistory();
+      if (history === null || history.getPipelineRunOrigin(threadId) !== undefined) return 'code';
+      return 'ok';
+    } catch {
+      return 'code';
+    }
+  }
+
   private _runTierOf(engine: Engine, thread: { readonly model_tier: string }): { run_tier?: string } {
     try {
       return { run_tier: sessionInitialTier(engine, normalizeTier(thread.model_tier)) };
@@ -6137,7 +6163,7 @@ export class LynoxHTTPApi {
       const turnAuthor = clientKey !== undefined ? this._turnAuthorOf(req) : undefined;
       // This request's own reservation, once it holds one: a stop marks it, and the check before the
       // start reads it.
-      let ownReservation: { token: symbol; clientKey: string; author: string; stopped: boolean } | undefined;
+      let ownReservation: { token: symbol; clientKey: string | undefined; author: string; stopped: boolean } | undefined;
       if (clientKey !== undefined && turnAuthor !== undefined) {
         const reservation = this.turnReservations.get(sessionId);
         let latestRun: string | null | 'no-history' = null;
@@ -6190,10 +6216,22 @@ export class LynoxHTTPApi {
         }
       }
 
-      // Guard: reject concurrent runs on the same session
-      if (this.runningSessions.has(sessionId)) {
+      // Guard: reject concurrent runs on the same session, and a message that comes while another
+      // one is still being prepared (it holds the thread in `turnReservations`, with or without
+      // its key): neither has taken the slot yet.
+      const heldByOther = this.turnReservations.get(sessionId);
+      if (this.runningSessions.has(sessionId) || (heldByOther !== undefined && heldByOther !== ownReservation)) {
         errorResponse(res, 409, CHAT_RUN_BUSY);
         return;
+      }
+      // A message without a key holds the thread from here, in the tick of the check above, until
+      // its run takes the slot or the request ends without one: the uploads below are awaited.
+      if (ownReservation === undefined) {
+        const token = Symbol('turn-reservation');
+        this.turnReservations.set(sessionId, { token, clientKey: undefined, author: this._turnAuthorOf(req), stopped: false });
+        this.turnReservationRelease.set(res, () => {
+          if (this.turnReservations.get(sessionId)?.token === token) this.turnReservations.delete(sessionId);
+        });
       }
 
       // A client that shows the review card after a run (it says so with
@@ -7331,7 +7369,9 @@ export class LynoxHTTPApi {
             res.write(`event: changeset_ready\ndata: ${JSON.stringify({ fileCount: csm.size, runId: csm.runId })}\n\n`);
           }
           // `notice`: the result is lynox's own sentence, not the model's (set by the engine only).
-          res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice(), budget: session.getLastRunBudget() })}\n\n`);
+          // Read after the run, whose text is all sent by now (`_framesOf`).
+          const frames = this._framesOf(engine, sessionId);
+          res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice(), budget: session.getLastRunBudget(), frames })}\n\n`);
           // The chips follow below, once this run's slot is free (`_sendLateFollowUps`).
           if (lateFollowUps) followUpsOwed = true;
           else res.end();
@@ -8392,7 +8432,9 @@ export class LynoxHTTPApi {
       } catch {
         allowedTargets = [];
       }
-      jsonResponse(res, 200, { messages, activeRun, allowedTargets });
+      // Read after the messages, never before (`_framesOf`).
+      const frames = this._framesOf(engine, params['id']!);
+      jsonResponse(res, 200, { messages, activeRun, allowedTargets, frames });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     // The keyword cards of a chat (`keyword-cards.ts`): read by the owner and by whoever may read
@@ -16830,6 +16872,15 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { managed: false, ...taskManager.setBackupPlan(plan) });
     }, ownerOnly('set the backup plan'));
 
+    // What a restore would take away for good: the stamped data the live data dir holds, which the
+    // safety backup before the restore leaves out (`stamped-copy.ts`). Asked by the restore's
+    // confirmation; the same gate as the restore. `live_stamped: null`: it could not be read to tell.
+    this.addStatic('admin', 'GET /api/backups/restore-preview', async (_req, res) => {
+      if (denyOnManagedInstance(res, 'backup restore')) return;
+      const { liveStampedCounts } = await import('../core/stamped-presence.js');
+      jsonResponse(res, 200, { live_stamped: liveStampedCounts() });
+    });
+
     this.dynamicRoutes.push(parseDynamicRoute('admin', 'POST', '/api/backups/:id/restore', async (_req, res, params, body) => {
       if (denyOnManagedInstance(res, 'backup restore')) return;
       const bm = engine.getBackupManager();
@@ -18901,12 +18952,14 @@ export class LynoxHTTPApi {
 
     // ── Migration (zero-knowledge self-hosted → managed) ─────────────
 
-    this.addStatic('user', 'GET /api/migration/preview', async (_req, res) => {
+    this.addStatic('user', 'GET /api/migration/preview', async (req, res) => {
       try {
         const { MigrationExporter } = await import('../core/migration-export.js');
         const exporter = new MigrationExporter();
-        const preview = exporter.preview();
-        jsonResponse(res, 200, preview);
+        const { apisNotCarried, ...counts } = exporter.preview();
+        // The names of the API profile files that are not transferred are the owner's: only the
+        // owner starts a migration, and a name can be a connection's.
+        jsonResponse(res, 200, isOwnerPrincipal(this._principalOf(req)) ? { ...counts, apisNotCarried } : counts);
       } catch (err: unknown) {
         errorResponse(res, 500, err instanceof Error ? err.message : 'Preview failed');
       }
@@ -18928,6 +18981,10 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Missing targetUrl or migrationToken', 'start_missing_input');
         return;
       }
+      // The number of API profile files the owner confirmed as not transferred. The exporter checks
+      // it is a whole number: anything else (a `true`, a string) stops the export, never confirms.
+      const apisNotCarriedAck: unknown = b?.['apis_not_carried_ack'];
+      const actor = this._principalOf(req);
 
       // Validate targetUrl is a public HTTPS endpoint before opening the stream.
       // The transfer fetches below additionally go through fetchPinned, which
@@ -19089,6 +19146,9 @@ export class LynoxHTTPApi {
         const exporter = exporting(() => new MigrationExporter());
         const preview = exporting(() => exporter.preview());
         sendEvent('preview', preview);
+        // The API profile files that are not transferred, checked against the confirmed number before
+        // the target is asked for anything: a stop here holds no session there. `export()` checks again.
+        exporting(() => { exporter.checkApisNotCarried(apisNotCarriedAck); });
 
         // 2. ECDH Handshake with target
         sendEvent('progress', { phase: 'handshake', message: 'Establishing secure connection...' });
@@ -19190,11 +19250,20 @@ export class LynoxHTTPApi {
           sendEvent('progress', { phase: 'exporting', message: 'Exporting and encrypting data...' });
           exported = exporting(() => exporter.export(transferKey, (p) => {
             sendEvent('progress', { phase: p.phase, message: p.currentName, current: p.currentChunk, total: p.totalChunks });
-          }, ceiling ? { plain: { ceiling } } : undefined));
+          }, {
+            ...(ceiling ? { plain: { ceiling } } : {}),
+            ...(apisNotCarriedAck !== undefined ? { apisNotCarriedAck } : {}),
+            // The confirmation stays on this instance, in its audit trail; without a trail it is not recorded and the export stops.
+            recordApisNotCarried: (count) => {
+              const log = this.engine?.getAuditLog();
+              if (!log) throw new Error('no audit trail');
+              log.record({ principal: actor, action: 'migration:apis_not_carried', target: `count ${String(count)}`, phase: 'done', correlationId: newCorrelationId() });
+            },
+          }));
         } finally {
           crypto.zeroize(transferKey);
         }
-        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, plain: exportPlain } = exported;
+        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, stampedLeftOut: exportStampedLeftOut, plain: exportPlain } = exported;
         // From here one deadline holds for the whole transfer, from the bundle's size, on top of each
         // request's own: it ends a request still waiting, and no request starts once it has passed.
         const transferMs = transferDeadlineMs(chunks.reduce((n, c) => n + c.data.length, 0));
@@ -19307,6 +19376,8 @@ export class LynoxHTTPApi {
           success: true, verification: relayedReport(result?.verification),
           ...(exportSkipped !== undefined ? { skipped: exportSkipped } : {}),
           ...(exportWorkspace !== undefined ? { workspace: exportWorkspace } : {}),
+          // Stamped data the bundle left out (collections and keyword cards), named in the done step.
+          ...(exportStampedLeftOut !== undefined ? { stamped_left_out: exportStampedLeftOut } : {}),
           // Per store the path it took and why a store took the raw path, for the report.
           ...(exportPlain !== undefined ? { plain: exportPlain } : {}),
         });
@@ -19543,6 +19614,14 @@ export class LynoxHTTPApi {
           importer.cleanup();
           this._migrationImporter = null;
           jsonResponse(res, 409, { error: importRefusal(), code: 'workspace_sidecar_mode' });
+          return;
+        }
+        // A bundle that still carries the API profile files comes from a source older than this
+        // instance: refused before the lock and before `_restoring`, so nothing is shut down.
+        if (importer.bundlesCarryApis()) {
+          importer.cleanup();
+          this._migrationImporter = null;
+          jsonResponse(res, 409, { error: (await import('../core/migration-import.js')).APIS_BUNDLE_REFUSAL, code: 'apis_bundle' });
           return;
         }
         // Stamped data (what a chat read through a store connection) is not kept on an instance whose

@@ -150,11 +150,15 @@ export function pv(strings: TemplateStringsArray, ...values: unknown[]): PromptT
     if (segment.text === '') return;
     const last = segments[segments.length - 1];
     // Merged only within one visibility: a frame shown on the instance only (`onBoxBlock`)
-    // never runs into one that leaves it.
-    if (last?.kind === 'frame' && segment.kind === 'frame' && last.onBoxOnly === segment.onBoxOnly) {
-      segments[segments.length - 1] = segment.onBoxOnly === true
-        ? { kind: 'frame', text: last.text + segment.text, onBoxOnly: true }
-        : { kind: 'frame', text: last.text + segment.text };
+    // never runs into one that leaves it. Nor does a sentence the folded line keeps
+    // (`shortLinePrompt`) run into the text around it.
+    if (last?.kind === 'frame' && segment.kind === 'frame' && last.onBoxOnly === segment.onBoxOnly && last.shortLine === segment.shortLine) {
+      segments[segments.length - 1] = {
+        kind: 'frame',
+        text: last.text + segment.text,
+        ...(segment.onBoxOnly === true ? { onBoxOnly: true as const } : {}),
+        ...(segment.shortLine === true ? { shortLine: true as const } : {}),
+      };
       return;
     }
     segments.push(segment);
@@ -195,6 +199,18 @@ export function promptValue(text: string): PromptText {
  */
 export function promptFrame(text: string): PromptText {
   return { [PROMPT_TEXT_BRAND]: true, segments: text === '' ? [] : [{ kind: 'frame', text }] };
+}
+
+/**
+ * Mark a sentence the folded line of the answered question must keep: a fact, in a sentence lynox
+ * wrote, that stands after the first line or after its question mark, which the web UI would
+ * otherwise cut (a reply that goes
+ * to another address than the sender, every guest removed). The engine decides which sentence
+ * that is, because the web UI cannot tell it from the rest of the text. Frame and value keep
+ * their kind; only the mark is added.
+ */
+export function shortLinePrompt(prompt: PromptText): PromptText {
+  return { [PROMPT_TEXT_BRAND]: true, segments: prompt.segments.map((s) => ({ ...s, shortLine: true as const })) };
 }
 
 /**

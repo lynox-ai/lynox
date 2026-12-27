@@ -16,14 +16,56 @@ const LEADING_WARNING = /^\s*\u26A0\uFE0F?\s*/u;
  * read as words instead: "Send email" says nothing of the recipient, and two approvals of one key for
  * two addresses would read the same. Without segments, which only an older engine sends, the question
  * stands as it came: its values cannot be told from its marks.
+ *
+ * A sentence the engine marked (`shortLine`) is a fact the line must keep although it stands after
+ * the first line or after its question mark: it follows the line, and where the whole question is read instead, it comes first,
+ * so a long mail cannot push it out of the rows the line shows.
  */
 export function answeredLine(question: string, segments: readonly BarSegment[] | undefined): BoxedSegment[] {
 	const all = segments ?? [];
-	const short = upToQuestionMark(firstLineRead(all)).line;
-	const line = all.length === 0 ? [{ kind: 'frame' as const, text: question }] : short.length > 0 && namesAll(short, all) ? withoutOffer(short) : wholeAsWords(all);
+	if (all.length === 0) return clean([{ kind: 'frame', text: question }]);
+	const kept = keptSentences(all);
+	if (kept.length === 0) {
+		const short = upToQuestionMark(firstLineRead(all)).line;
+		return clean(short.length > 0 && namesAll(short, all) ? withoutOffer(short) : wholeAsWords(all));
+	}
+	const rest = all.filter((s) => s.shortLine !== true);
+	const keptValues = all.filter((s) => s.shortLine === true && s.kind === 'value').map((s) => s.text);
+	const short = upToQuestionMark(firstLineRead(rest)).line;
+	return short.length > 0 && namesAll(short, rest, keptValues)
+		? [...clean(withoutOffer(short)), KEPT_SEPARATOR, ...kept]
+		: [...kept, KEPT_SEPARATOR, ...clean(wholeAsWords(rest))];
+}
+
+/** Between the line and a sentence it keeps. */
+const KEPT_SEPARATOR: BoxedSegment = { kind: 'frame', text: ' · ' };
+
+/** The leading ⚠ off, and no empty frame left. */
+function clean(line: readonly BoxedSegment[]): BoxedSegment[] {
 	return line
 		.map((s, i) => (i === 0 && s.kind === 'frame' ? { ...s, text: s.text.replace(LEADING_WARNING, '') } : s))
 		.filter((s) => s.kind === 'value' || s.text !== '');
+}
+
+/** The marked sentences read as words, each run of marked segments one sentence, in their order. */
+function keptSentences(all: readonly BarSegment[]): BoxedSegment[] {
+	const runs: BarSegment[][] = [];
+	let run: BarSegment[] | null = null;
+	for (const s of all) {
+		if (s.shortLine !== true) { run = null; continue; }
+		if (run === null) { run = []; runs.push(run); }
+		run.push({ kind: s.kind, text: s.text });
+	}
+	const out: BoxedSegment[] = [];
+	for (const r of runs) {
+		// A run of values only keeps its boxes: read as words, a lone value would turn into prose.
+		const words = r.some((s) => s.kind === 'frame' && s.text.trim() !== '') ? promptBarSegments(r) : boxedSegments(r.filter((s) => s.kind === 'value'));
+		const read = clean(words.map((s, i) => (i === 0 && s.kind === 'frame' ? { ...s, text: s.text.trimStart() } : s)));
+		if (read.length === 0) continue;
+		if (out.length > 0) out.push({ kind: 'frame', text: ' ' });
+		out.push(...read);
+	}
+	return out;
 }
 
 function withoutOffer(line: BoxedSegment[]): BoxedSegment[] {
@@ -61,10 +103,10 @@ function firstLineRead(all: readonly BarSegment[]): BoxedSegment[] {
 
 /** Whether the line, which holds the question's first values, leaves none of the others unsaid. A
  *  value of several lines is not said by its first one. */
-function namesAll(line: readonly BoxedSegment[], all: readonly BarSegment[]): boolean {
+function namesAll(line: readonly BoxedSegment[], all: readonly BarSegment[], alsoNamed: readonly string[] = []): boolean {
 	const values = all.filter((s) => s.kind === 'value').map((s) => s.text);
 	const named = values.slice(0, valueCount(line));
-	return !named.some((text) => /[\r\n]/u.test(text)) && values.slice(named.length).every((text) => named.includes(text));
+	return !named.some((text) => /[\r\n]/u.test(text)) && values.slice(named.length).every((text) => named.includes(text) || alsoNamed.includes(text));
 }
 
 function upToQuestionMark(read: readonly BoxedSegment[]): { line: BoxedSegment[]; asked: boolean } {

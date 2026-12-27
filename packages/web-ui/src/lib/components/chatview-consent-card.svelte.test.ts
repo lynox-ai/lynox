@@ -308,7 +308,8 @@ describe('the engine\'s own confirmation', () => {
 		await renderPrompt(['allow', 'deny'], 'guard', undefined, { workflow_name: 'Preise', step_id: 'lesen', step_task: 'Lies die Preisseite.' });
 		const task = target.querySelector<HTMLDetailsElement>('[data-step-task]');
 		expect(task?.open).toBe(false);
-		expect(task?.querySelector('summary')?.textContent).toBe('Lies die Preisseite.');
+		expect(task?.querySelector('summary')?.textContent).toBe('Auftrag dieses Schritts');
+		expect(task?.querySelector('[data-step-task-text]')?.textContent).toBe('Lies die Preisseite.');
 	});
 
 	// jsdom lays nothing out: every box is 0 high at the top, so the question counts as off screen

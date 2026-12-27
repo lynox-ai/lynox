@@ -5011,11 +5011,12 @@ export class BulkLedger {
     // The same once an undo of an undo of the source (another one, or this one halted) wrote the
     // source's values back after this undo was planned ({@link flipChain}): what this one would
     // take back is that run's write now, and taking it back is the job of an undo of that run.
+    // A send of that run without a clear answer (not refused) counts too: it may have landed.
     const rewritten = this.engineDb.getDb().prepare(
       `SELECT 1 FROM bulk_runs s JOIN bulk_runs x ON x.source_run_id = s.id
          WHERE s.source_run_id = ?
            AND (x.created_at > ? OR (x.created_at = ? AND x.rowid > (SELECT rowid FROM bulk_runs WHERE id = ?)))
-           AND EXISTS (SELECT 1 FROM bulk_targets t WHERE t.run_id = x.id AND t.applied_at IS NOT NULL)
+           AND EXISTS (SELECT 1 FROM bulk_targets t WHERE t.run_id = x.id AND (t.applied_at IS NOT NULL OR t.unknown_sends > 0))
          LIMIT 1`,
     ).get(src.id, run.created_at, run.created_at, run.id);
     if (rewritten !== undefined) return 'undo_stale';
@@ -6644,7 +6645,14 @@ export class BulkLedger {
       }
       db.prepare('UPDATE bulk_runs SET targets_applied = targets_applied + 1 WHERE id = ?').run(run.id);
       if (run.kind === 'undo' && run.sourceRunId !== null) {
-        this.flipChain(run.id, seq, at, true);
+        // Found already holding the value to give back, where a send of the source to it has no
+        // clear answer (sent, never recorded, not refused): that send may still land, so the source
+        // target is not taken back. It stays unclear and keeps its source run from reading as undone.
+        const sourceUnclear = result === 'already' && db.prepare(
+          `SELECT 1 FROM bulk_targets u JOIN bulk_targets s ON s.run_id = ? AND s.seq = u.source_seq
+             WHERE u.run_id = ? AND u.seq = ? AND s.applied_at IS NULL AND s.write_sent = 1 AND s.unknown_sends > 0`,
+        ).get(run.sourceRunId, run.id, seq) !== undefined;
+        if (!sourceUnclear) this.flipChain(run.id, seq, at, true);
         this.settleChainAbove(run.id, run.sourceRunId);
       }
       return true;

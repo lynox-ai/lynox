@@ -4,6 +4,7 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
+import Database from 'better-sqlite3';
 import { MigrationImporter } from '../core/migration-import.js';
 import { deriveSigningKey, signHandshake, type MigrationManifest } from '../core/migration-crypto.js';
 import { TARGET_BODY_CAPS } from '../core/migration-target-reply.js';
@@ -269,8 +270,6 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     const addr = (api as unknown as { server: Server | null }).server?.address();
     if (addr === null || addr === undefined || typeof addr === 'string') throw new Error('no port');
     baseUrl = `http://127.0.0.1:${String(addr.port)}`;
-    mkdirSync(join(dir, 'apis'), { recursive: true });
-    writeFileSync(join(dir, 'apis', 'shop.json'), '{"id":"shop"}');
     locked = join(dir, 'workspace', 'pool-7');
     mkdirSync(locked, { recursive: true });
     writeFileSync(join(dir, 'workspace', 'mine.txt'), 'ZZ-mine');
@@ -340,7 +339,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
   });
 
   /** Runs the export and returns the SSE events by name. */
-  async function exportTo(opts: { acceptPlainStores?: boolean; sameTarget?: boolean } = {}): Promise<Map<string, unknown>> {
+  async function exportTo(opts: { acceptPlainStores?: boolean; sameTarget?: boolean; ack?: unknown } = {}): Promise<Map<string, unknown>> {
     // `sameTarget`: the importer of the attempt before, with whatever session it still holds.
     if (opts.sameTarget !== true || target.importer === null) {
       target.importer = new MigrationImporter({ lynoxDir: dst, vaultKey: 'a-dst-vault-key-for-the-route-test', acceptPlainStores: opts.acceptPlainStores === true });
@@ -348,7 +347,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     const res = await fetch(`${baseUrl}/api/migration/export`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetUrl: 'https://target.example', migrationToken: TOKEN }),
+      body: JSON.stringify({ targetUrl: 'https://target.example', migrationToken: TOKEN, ...('ack' in opts ? { apis_not_carried_ack: opts.ack } : {}) }),
     });
     expect(res.status).toBe(200);
     const events = new Map<string, unknown>();
@@ -366,7 +365,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     expect(events.get('error')).toBeUndefined();
     expect(events.get('done')).toMatchObject({ success: true, workspace: 'omitted-sidecar' });
     const names = target.manifest!.chunks.map(c => c.name);
-    expect(names).toContain('apis');
+    expect(names).toContain('engine.db');
     expect(names.filter(n => n.split(':')[0] === 'workspace')).toEqual([]);
   });
 
@@ -778,8 +777,8 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     target.lagMs = 300;
     transferDeadline.ms = 700;
     expect(await message()).toBe('The migration took longer than 0.7 seconds, so lynox stopped it. The target instance has not restored anything. You can start the migration again in 30 minutes at the latest.');
-    // Stopped while a part was still waiting, not after all of them: at most two of the six answered.
-    expect(target.manifest?.chunks.length).toBe(6);
+    // Stopped while a part was still waiting, not after all of them: at most two of the five answered.
+    expect(target.manifest?.chunks.length).toBe(5);
     expect(target.partsAnswered).toBeLessThanOrEqual(2);
     // Out of time while the restore was asked for: the data has gone out, so check the target.
     // (The restore does not answer; the whole transfer's 1.5 s end before its own 3 s.)
@@ -935,23 +934,95 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     target.broken = undefined;
   });
 
+  // An API profile file no row names does not travel.
+  describe('API profile files that are not transferred', () => {
+    const auditRows = (): Array<{ action: string; target: string | null; actor_kind: string }> => {
+      const db = new Database(join(dir, 'engine.db'), { readonly: true });
+      try {
+        return db.prepare("SELECT action, target, actor_kind FROM audit_log WHERE action = 'migration:apis_not_carried'").all() as Array<{ action: string; target: string | null; actor_kind: string }>;
+      } finally {
+        db.close();
+      }
+    };
+    const plant = (): string => {
+      const path = join(dir, 'apis', 'z.json');
+      mkdirSync(join(dir, 'apis'), { recursive: true });
+      writeFileSync(path, JSON.stringify({ id: 'z', name: 'z', base_url: 'https://api.example.com' }));
+      return path;
+    };
+
+    it('without the confirmation the route stops before it asks the target anything, and records nothing', async () => {
+      setShellIsolationForTest(sidecar);
+      const path = plant();
+      try {
+        const events = await exportTo();
+        expect(events.get('error')).toMatchObject({ code: 'apis_not_carried', params: { count: 1 }, retry: 'none' });
+        expect(target.steps, 'no request to the target').toEqual([]);
+        expect(auditRows()).toEqual([]);
+        // A confirmation that is not a number stops it the same way, never confirms.
+        target.steps = [];
+        expect((await exportTo({ ack: true })).get('error')).toMatchObject({ code: 'apis_changed', retry: 'none' });
+        expect(target.steps).toEqual([]);
+      } finally {
+        rmSync(path, { force: true });
+      }
+    });
+
+    it('with the count confirmed, the export goes, the file stays behind, and the source records the confirmation once', async () => {
+      setShellIsolationForTest(sidecar);
+      const path = plant();
+      try {
+        const events = await exportTo({ ack: 1 });
+        expect(events.get('error')).toBeUndefined();
+        expect(events.get('done')).toMatchObject({ success: true });
+        expect(target.manifest!.chunks.filter(c => c.apisNotCarried !== undefined).map(c => [c.name, c.apisNotCarried])).toEqual([['engine.db', { count: 1 }]]);
+        expect(target.manifest!.chunks.some(c => c.name.split(':')[0] === 'apis')).toBe(false);
+        expect(auditRows()).toEqual([{ action: 'migration:apis_not_carried', target: 'count 1', actor_kind: 'owner' }]);
+      } finally {
+        rmSync(path, { force: true });
+      }
+    });
+
+    it('a confirmation the source cannot record stops the export before the manifest goes', async () => {
+      setShellIsolationForTest(sidecar);
+      const path = plant();
+      const { AuditLog } = await import('../core/audit-log.js');
+      const real = AuditLog.prototype.record;
+      const spy = vi.spyOn(AuditLog.prototype, 'record').mockImplementation(function (this: InstanceType<typeof AuditLog>, entry) {
+        if (entry.action === 'migration:apis_not_carried') throw new Error('disk full');
+        real.call(this, entry);
+      });
+      try {
+        const events = await exportTo({ ack: 1 });
+        expect(events.get('error')).toMatchObject({ code: 'export_failed' });
+        expect(String((events.get('error') as { message: string }).message)).toMatch(/could not record/);
+        expect(target.steps).not.toContain('manifest');
+      } finally {
+        spy.mockRestore();
+        rmSync(path, { force: true });
+      }
+    });
+  });
+
   it('gives a folder over the limits its code and no retry, after the handshake too', async () => {
-    setShellIsolationForTest(sidecar);
+    // Local mode, so the workspace is walked: open the closed directory for this case.
+    chmodSync(locked, 0o700);
     const { MigrationExporter } = await import('../core/migration-export.js');
     const proto = MigrationExporter.prototype as unknown as { export: (...a: unknown[]) => unknown };
     const real = proto.export;
-    // The real exporter, with limits the data dir's `apis` folder is over: two files, one allowed.
-    const extra = join(dir, 'apis', 'more.json');
-    writeFileSync(extra, '{"id":"more"}');
+    // The real exporter, with limits the data dir's `workspace` folder is over: two files, one allowed.
+    const extra = join(dir, 'workspace', 'more.txt');
+    writeFileSync(extra, 'more');
     const spy = vi.spyOn(proto, 'export').mockImplementation(function (this: unknown, ...a: unknown[]) {
       (this as { portableDirLimits: unknown }).portableDirLimits = { maxEntries: 1, maxBytes: 1024 };
       return real.apply(this, a);
     });
     try {
-      expect(await stopOf()).toMatchObject({ code: 'folder_too_large', params: { dir: 'apis', entries: 1, bytes: 1024 }, retry: 'none' });
+      expect(await stopOf()).toMatchObject({ code: 'folder_too_large', params: { dir: 'workspace', entries: 1, bytes: 1024 }, retry: 'none' });
     } finally {
       spy.mockRestore();
       rmSync(extra, { force: true });
+      chmodSync(locked, 0o000);
     }
   });
 
@@ -1077,7 +1148,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     target.manifestStatus = undefined;
     // After the manifest no session can be ended: the target's "now" does not replace lynox's 30 minutes.
     target.chunkError = { at: 0, error: posing };
-    expect(await message()).toBe(`The target instance refused part 1 of 6 of the data. It says: ${quoted}. ${AGAIN}`);
+    expect(await message()).toBe(`The target instance refused part 1 of 5 of the data. It says: ${quoted}. ${AGAIN}`);
     target.chunkError = undefined;
   });
 
@@ -1093,9 +1164,9 @@ describe('the migration export route in sidecar mode (real engine)', () => {
   it('says which part of the data the destination refused, counted from 1 out of all parts, and that it could not restore', async () => {
     setShellIsolationForTest(sidecar);
     target.chunkError = { at: 0, error: 'chunk refused' };
-    expect(((await exportTo()).get('error') as { message: string }).message).toBe('The target instance refused part 1 of 6 of the data. It says: "chunk refused". You can start the migration again in 30 minutes at the latest.');
+    expect(((await exportTo()).get('error') as { message: string }).message).toBe('The target instance refused part 1 of 5 of the data. It says: "chunk refused". You can start the migration again in 30 minutes at the latest.');
     target.chunkError = { at: 2, error: 'chunk refused' };
-    expect(((await exportTo()).get('error') as { message: string }).message).toBe('The target instance refused part 3 of 6 of the data. It says: "chunk refused". You can start the migration again in 30 minutes at the latest.');
+    expect(((await exportTo()).get('error') as { message: string }).message).toBe('The target instance refused part 3 of 5 of the data. It says: "chunk refused". You can start the migration again in 30 minutes at the latest.');
     target.chunkError = undefined;
     target.restoreError = 'restore refused';
     expect(((await exportTo()).get('error') as { message: string }).message).toBe('The target instance could not restore the data. It says: "restore refused". Check on the target instance whether your data arrived before you migrate again.');
@@ -1105,7 +1176,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     expect(((await exportTo()).get('error') as { message: string }).message).toBe('The target instance could not restore the data. It says: "Check on the target instance.". Check on the target instance whether your data arrived before you migrate again.');
     target.chunkError = { at: 0, error: `support@lynox.ai ${'\ud800'.repeat(600)}` };
     target.restoreError = undefined;
-    expect(((await exportTo()).get('error') as { message: string }).message).toBe('The target instance refused part 1 of 6 of the data. It says: "support@lynox.ai". You can start the migration again in 30 minutes at the latest.');
+    expect(((await exportTo()).get('error') as { message: string }).message).toBe('The target instance refused part 1 of 5 of the data. It says: "support@lynox.ai". You can start the migration again in 30 minutes at the latest.');
     target.chunkError = undefined;
     // A refusal before the restore started (here: a missing chunk, 400) keeps the retry sentence.
     target.restoreError = undefined;
@@ -1198,7 +1269,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       expect(run.status).toBe(200);
       expect(run.reached, 'the moment to cancel').toBe(true);
       expect(run.stops, JSON.stringify(run.said)).toEqual(ONE_CANCEL_AFTER_MANIFEST);
-      expect(target.manifest?.chunks.length).toBe(6);
+      expect(target.manifest?.chunks.length).toBe(5);
       // The first part was answered when the cancel came; the second may already be on its way (it
       // is not called back), and none goes after it.
       expect(count('chunk')).toBeGreaterThanOrEqual(1);
@@ -1216,7 +1287,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       expect(run.status).toBe(200);
       expect(run.reached, 'the moment to cancel').toBe(true);
       expect(run.stops, JSON.stringify(run.said)).toEqual(ONE_CANCEL_AFTER_MANIFEST);
-      expect(count('chunk')).toBe(6);
+      expect(count('chunk')).toBe(5);
       expect(count('restore')).toBe(0);
     });
 
@@ -1303,7 +1374,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
         await until(() => stopsIn(said).length > 0);
         expect(reached, 'the moment to cancel').toBe(true);
         expect(stopsIn(said), JSON.stringify(said)).toEqual(ONE_CANCEL_AFTER_MANIFEST);
-        expect(target.manifest?.chunks.length).toBe(6);
+        expect(target.manifest?.chunks.length).toBe(5);
         expect(count('chunk')).toBeGreaterThanOrEqual(1);
         expect(count('chunk')).toBeLessThanOrEqual(2);
         expect(count('restore')).toBe(0);
@@ -1410,7 +1481,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       target.lastPartBodyLagMs = 600;
       const events = await exportTo();
       expect(events.get('done')).toBeDefined();
-      expect(count('chunk')).toBe(6);
+      expect(count('chunk')).toBe(5);
       expect(count('restore')).toBe(1);
     });
   });

@@ -18,6 +18,9 @@ export interface ArtifactMeta {
 	/** Set by the engine when the stored file holds its placeholder for a
 	 *  saved body instead of a document — the document was lost on save. */
 	lostOnSave?: boolean;
+	/** Set by the engine when the report is stamped: it holds data read through a store
+	 *  connection, and is shown without a frame that runs scripts. */
+	stamped?: boolean;
 }
 
 export interface Artifact extends ArtifactMeta {

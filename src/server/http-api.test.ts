@@ -3213,6 +3213,24 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
+    it('says in `done` whether the run\'s documents may show in a frame, read after the run', async () => {
+      const eng = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const orig = eng['getToolContext'] as () => Record<string, unknown>;
+      let contained = false;
+      eng['getToolContext'] = () => ({ ...orig(), containment: { threadStates: (ids: string[]) => ({ contained: new Set(contained ? ids : []), unknown: new Set<string>() }) } });
+      // The run reads a store: the chat is contained from then on.
+      mockSessionRun.mockImplementation(async () => { contained = true; return 'done'; });
+      try {
+        const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'read the shop' }) });
+        const text = await res.text();
+        const done = text.split('\n\n').find((e) => e.startsWith('event: done'));
+        expect(done, 'positive control: the run finished').toBeDefined();
+        expect(JSON.parse(done!.split('data: ')[1]!)['frames']).toBe('contained');
+      } finally {
+        eng['getToolContext'] = orig;
+      }
+    });
+
     it('streams SSE events for a run', async () => {
       // Make run complete immediately
       mockSessionRun.mockImplementation(async () => {
@@ -5907,8 +5925,16 @@ describe('LynoxHTTPApi', () => {
       try {
         a = send('first');
         await wait(() => extractHolds.length === 1);
+        // The first message holds the thread while it is prepared, so the route refuses a second
+        // one (chat-turn-key-route.test.ts). Its hold is dropped here to reach the slot's own
+        // ownership, which still has to hold if two runs ever overlap.
+        const held = (api as unknown as { turnReservations: Map<string, unknown> }).turnReservations;
+        // Read now, asserted once the second message is sent: a throw before that would leave its
+        // queued run implementation to the next test.
+        const firstHeld = held.delete(sid);
         b = send('second');
         await wait(() => extractHolds.length === 0);
+        expect(firstHeld, 'positive control: the first message held the thread').toBe(true);
         expect(extractHolds.length, 'positive control: setup reached').toBe(0);
         expect(slots.has(sid), 'positive control: no slot set').toBe(false);
         openA();
@@ -5966,8 +5992,16 @@ describe('LynoxHTTPApi', () => {
       try {
         a = send('first');
         await wait(() => extractHolds.length === 1);
+        // The first message holds the thread while it is prepared, so the route refuses a second
+        // one (chat-turn-key-route.test.ts). Its hold is dropped here to reach the slot's own
+        // ownership, which still has to hold if two runs ever overlap.
+        const held = (api as unknown as { turnReservations: Map<string, unknown> }).turnReservations;
+        // Read now, asserted once the second message is sent: a throw before that would leave its
+        // queued run implementation to the next test.
+        const firstHeld = held.delete(sid);
         b = send('second');
         await wait(() => extractHolds.length === 0);
+        expect(firstHeld, 'positive control: the first message held the thread').toBe(true);
         expect(extractHolds.length, 'positive control: setup reached').toBe(0);
         openA();
         await wait(() => finishA !== undefined);
