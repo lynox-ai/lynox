@@ -204,6 +204,26 @@ describe('the views', () => {
 		expect(restores()).toBe(1);
 	});
 
+	it('keeps a reopened confirmation locked when the answer for an earlier opening arrives', async () => {
+		let releaseFirst: (value: unknown) => void = () => undefined;
+		const first = new Promise((resolve) => { releaseFirst = resolve; });
+		await backupsView({ success: true, skipped: [] }, first);
+		button(t('backups.restore')).click();
+		await settle();
+		button(t('backups.cancel')).click();
+		await settle();
+		// The second opening of the same backup asks again and gets no answer yet.
+		const earlier = answer;
+		answer = (u) => (u.split('?')[0]!.endsWith('/restore-preview') ? new Promise(() => undefined) : earlier(u));
+		button(t('backups.restore')).click();
+		await settle();
+		releaseFirst({ live_stamped: { tables: 0, cards: 0 } });
+		await settle();
+		const confirm = target.querySelector('[data-testid="restore-confirm"]') as HTMLButtonElement;
+		expect(confirm.disabled).toBe(true);
+		expect(confirm.getAttribute('aria-busy')).toBe('true');
+	});
+
 	it('the confirmation names the live stamped data a restore takes away, before its button, and nothing at 0', async () => {
 		await backupsView({ success: true, skipped: [] }, { live_stamped: { tables: 1, cards: 2 } });
 		button(t('backups.restore')).click();

@@ -39,12 +39,17 @@
 	 */
 	let restoreLoss = $state<{ tables: number; cards: number } | 'unknown' | 'checking' | null>(null);
 
+	/** Counts the openings of the confirmation, so an answer can tell whether it is for the one still open. */
+	let restoreOpening = 0;
+
 	async function openRestoreConfirm(backupId: string): Promise<void> {
+		const opening = ++restoreOpening;
 		restoreLoss = 'checking';
 		confirmRestore = backupId;
 		const loss = await fetchRestorePreview(getApiBase());
-		// Only for the confirmation still open: a slow answer does not land on another one.
-		if (confirmRestore === backupId) restoreLoss = loss;
+		// Only for this opening, still open: a slow answer lands neither on another backup's
+		// confirmation nor on a later opening of the same one.
+		if (opening === restoreOpening && confirmRestore === backupId) restoreLoss = loss;
 	}
 	/** A restore the engine refused for want of a proof of origin, with its reason, awaiting a second yes. */
 	let unverified = $state<{ id: string; reason: string; mismatch: boolean } | null>(null);
