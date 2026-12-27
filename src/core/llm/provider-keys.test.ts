@@ -622,7 +622,7 @@ describe('resolveProviderApiKey — a config without provider', () => {
     ['another port', 'https://api.anthropic.com:8443'],
     ['a user part', 'https://user@api.anthropic.com'],
     ['a longer host', 'https://api.anthropic.com.example.com'],
-    ['a scheme and no host', 'http:api'],
+    ['a scheme and a one-word host', 'http:api'],
     ['a URL that does not parse', 'https://'],
   ])('gives the stored key to no base URL with %s', (_what, apiBaseURL) => {
     expect(resolveProviderApiKey({ provider: undefined, apiBaseURL, secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))

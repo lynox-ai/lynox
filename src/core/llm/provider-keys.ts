@@ -144,7 +144,9 @@ export interface ResolveProviderApiKeyInput {
 /**
  * Does a request on the Anthropic wire with this base URL go to https://api.anthropic.com, on
  * its default port? Without a base URL the SDK takes `ANTHROPIC_BASE_URL`, and without that
- * api.anthropic.com. This is the answer to "may the key be sent", so unlike
+ * api.anthropic.com. An empty base URL is judged by `ANTHROPIC_BASE_URL` too, although the SDK
+ * sends an empty one to api.anthropic.com: that can only withhold a key, never send one.
+ * This is the answer to "may the key be sent", so unlike
  * `anthropicWireTargetsAnthropicApi`, which answers "must it be withheld", a URL that does not
  * parse, plain http, another port or a user part in the URL count as no.
  */
