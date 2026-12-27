@@ -120,7 +120,7 @@ describe('initDebugSubscriber', () => {
     ch.toolEnd.publish({ name: 'data_store_insert', agent: 'main', duration: 3, success: true, contained: true });
     ch.toolEnd.publish({ name: 'memory_recall', agent: 'main', duration: 3, success: true, input: '{"query":"q"}' });
     const lines = stderrSpy.mock.calls.map(c => String(c[0])).filter(c => c.includes('lynox:tool:end'));
-    expect(lines.find(c => c.includes('tool=data_store_insert'))).toContain('input and error not logged: the chat read a store');
+    expect(lines.find(c => c.includes('tool=data_store_insert'))).toContain('input and error not logged: the chat read a store, or this could not be checked');
     // CONTROL: a call with its input is logged with it.
     expect(lines.find(c => c.includes('tool=memory_recall'))).toContain('input={"query":"q"}');
   });
