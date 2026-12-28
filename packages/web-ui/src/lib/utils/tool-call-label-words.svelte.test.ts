@@ -206,7 +206,15 @@ describe('the word a failed call\'s line reads', () => {
   it('keeps the subject of a failed call', () => {
     setLocale('de');
     expect(toolCallLabel('write_file', { path: '/workspace/a/labels.txt' }, t, 'error'))
-      .toEqual({ action: 'Datei schreiben fehlgeschlagen', subject: 'labels.txt' });
+      .toEqual({ action: 'Datei schreiben fehlgeschlagen', subject: 'labels.txt', failed: true });
+  });
+
+  it('marks only a failed form as one, never a noun or a raw name', () => {
+    setLocale('de');
+    expect(toolCallLabel('write_file', {}, t, 'unsuccessful')?.failed).toBe(true);
+    expect(toolCallLabel('bash', { command: 'npm test' }, t, 'unsuccessful')?.failed).toBeUndefined();
+    expect(toolCallLabel('some_new_tool', {}, t, 'error')?.failed).toBeUndefined();
+    expect(toolCallLabel('write_file', {}, t, 'ok')?.failed).toBeUndefined();
   });
 
   it('reads the success word for a call that succeeded or still runs', () => {

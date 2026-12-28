@@ -27,6 +27,9 @@ export interface ToolLabelParts {
   action: string;
   /** Subject text — empty string is OK (renders no separator). */
   subject: string;
+  /** Set when `action` is a failed form („Datei schreiben fehlgeschlagen“): the word itself says
+   *  the call did not succeed. A noun or a raw name never is one, so its row must say it. */
+  failed?: true;
 }
 
 /** Translator function shape — accepts an i18n key, returns the rendered string. */
@@ -203,9 +206,9 @@ export type ToolOutcome = 'ok' | 'unsuccessful' | 'error';
 
 /**
  * The words that name a tool by a noun, or by what it is about to do, not by a participle that
- * says it worked. A failed call keeps these, and the mark beside them says it failed. Every other
- * word under `tool.*` has a failed form under `<key>_failed`; a test fails on one that has
- * neither, so a new tool cannot show a success word beside a ✗.
+ * says it worked. A failed call keeps these: for an error the ✗ beside them says it failed,
+ * for a call that came back without success the row's words do. Every other word under
+ * `tool.*` has a failed form under `<key>_failed`; a test fails on one that has neither, so a new tool cannot show a success word beside a ✗.
  */
 export const NOUN_ACTION_KEYS: ReadonlySet<string> = new Set([
   'tool.command',
@@ -268,7 +271,9 @@ export function toolCallLabel(
   const label = labelKey(toolName, input, t);
   if (!label) return null;
   if (outcome === 'ok') return { action: label.raw === true ? label.key : t(label.key), subject: label.subject };
-  return { action: failedAction(label, t), subject: label.subject };
+  const action = failedAction(label, t);
+  if (label.raw === true || NOUN_ACTION_KEYS.has(label.key)) return { action, subject: label.subject };
+  return { action, subject: label.subject, failed: true };
 }
 
 /**

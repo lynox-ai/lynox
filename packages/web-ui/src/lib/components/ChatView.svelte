@@ -560,14 +560,14 @@
 	 *  Logic lives in `utils/tool-call-label.ts` so the per-tool rules
 	 *  (the subject each tool shows, and the bounds on it) are unit-tested
 	 *  outside this component. A call that did not succeed reads its failed form. */
-	function toolCallLabel(tc: ToolCallInfo): { action: string; subject: string } | null {
+	function toolCallLabel(tc: ToolCallInfo): { action: string; subject: string; failed?: true } | null {
 		return resolveToolCallLabel(tc.name, tc.input, t, toolOutcome(tc));
 	}
 
 	type GroupedBlock =
 		| { type: 'text'; text: string }
 		| { type: 'thinking'; text: string; startedAt?: number | undefined; live: boolean }
-		| { type: 'tools'; action: string; subjects: string[]; toolName: string; status: ToolCallInfo['status']; outcome: ToolOutcome }
+		| { type: 'tools'; action: string; subjects: string[]; toolName: string; status: ToolCallInfo['status']; outcome: ToolOutcome; failedWord: boolean }
 		| { type: 'plan'; summary: string; phases: Array<{ name: string; steps: string[] }> }
 		| { type: 'spawn'; spawnId: string }
 		| { type: 'notice'; code: string; text: string; budget?: BudgetNoteRef };
@@ -712,7 +712,7 @@
 					if (label.subject && !last.subjects.includes(label.subject)) last.subjects.push(label.subject);
 					last.status = worstStatus(last.status, tc.status);
 				} else {
-					result.push({ type: 'tools', action: label.action, subjects: label.subject ? [label.subject] : [], toolName: tc.name, status: tc.status, outcome });
+					result.push({ type: 'tools', action: label.action, subjects: label.subject ? [label.subject] : [], toolName: tc.name, status: tc.status, outcome, failedWord: label.failed === true });
 				}
 			}
 		}
@@ -3365,10 +3365,15 @@
 									{#if isError}
 										<span aria-hidden="true" class="ml-auto md:ml-1 text-[11px] md:text-[10px] text-danger">✗</span><span class="sr-only">{t('chat.tool.status_error')}</span>
 									{:else if !isRunning && gBlock.outcome === 'unsuccessful'}
-										<!-- A call that returned without doing what was asked: no mark, not danger. The row
-										     already reads its failed form; the words are for a screen reader, so soft and
-										     hard still differ there. The model usually deals with it in its answer. -->
-										<span class="sr-only">{t('chat.tool.unsuccessful')}</span>
+										<!-- A call that returned without doing what was asked: no mark, not danger. A row
+										     that reads its failed form says it already, so the words are for a screen reader
+										     only and soft and hard still differ there; a noun says nothing either way, so
+										     its row shows them. The model usually deals with it in its answer. -->
+										{#if gBlock.failedWord}
+											<span class="sr-only">{t('chat.tool.unsuccessful')}</span>
+										{:else}
+											<span class="ml-auto md:ml-1 text-[11px] md:text-[10px]">{t('chat.tool.unsuccessful')}</span>
+										{/if}
 									{:else if !isRunning}
 										<span aria-hidden="true" class="ml-auto md:ml-1 text-[11px] md:text-[10px] text-success">✓</span><span class="sr-only">{t('chat.tool.status_done')}</span>
 									{/if}

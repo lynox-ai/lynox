@@ -97,11 +97,9 @@ describe('ChatView tool rows after a reload', () => {
 		const rows = [...target.querySelectorAll('div.border-l-2')] as HTMLElement[];
 		expect(rows.length).toBe(3);
 		const [soft, hard, done] = rows as [HTMLElement, HTMLElement, HTMLElement];
-		// The soft failure reads its failed form; the words "unsuccessful" stay for a screen reader
-		// only, so soft and hard still differ there.
-		expect(soft.textContent).toContain(t('tool.api_profiles'));
-		expect(soft.querySelector('.sr-only')?.textContent).toBe(t('chat.tool.unsuccessful'));
-		expect([...soft.querySelectorAll('span:not(.sr-only)')].some((el) => el.textContent === t('chat.tool.unsuccessful'))).toBe(false);
+		// A noun says nothing either way, so the soft failure's row shows the words.
+		expect(rowText(soft)).toBe(`${t('tool.api_profiles')}: shop`);
+		expect([...soft.querySelectorAll('span:not(.sr-only)')].some((el) => el.textContent === t('chat.tool.unsuccessful'))).toBe(true);
 		expect(soft.textContent).not.toContain('✓');
 		expect(soft.textContent).not.toContain('✗');
 		expect(soft.className).not.toContain('border-danger');
@@ -126,7 +124,11 @@ describe('ChatView tool rows after a reload', () => {
 			`${t('tool.file_read_failed')}: b.md`,
 		]);
 		expect(rows[0]!.textContent).toContain('✓');
+		// The failed form says it already: the words stay for a screen reader only, so soft and hard
+		// still differ there.
 		expect(rows[1]!.querySelector('.sr-only')?.textContent).toBe(t('chat.tool.unsuccessful'));
+		expect([...rows[1]!.querySelectorAll('span:not(.sr-only)')].some((el) => el.textContent === t('chat.tool.unsuccessful'))).toBe(false);
+		expect(rows[1]!.textContent).not.toContain('✓');
 	});
 
 	it('shows a failed write and the write that worked after it as two rows, each with its own status', async () => {
