@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { pv, promptValue, promptSegments, flattenPrompt, isPromptText, singleLine } from './prompt-value.js';
+import { pv, promptValue, promptSegments, flattenPrompt, isPromptText, singleLine, afterBlocks, onBoxBlock, offBoxPrompt } from './prompt-value.js';
 
 const LF = String.fromCharCode(0x0a);
 
@@ -455,5 +455,27 @@ describe('promptUser callers', () => {
     }
 
     expect(offenders).toEqual([]);
+  });
+});
+
+describe('afterBlocks — a sentence after a block', () => {
+  it('starts on a paragraph of its own, its leading space dropped', () => {
+    const text = flattenPrompt(afterBlocks([pv`Allow?`, onBoxBlock('a = 1'), pv` It sets ${'X-Note'}.`]));
+    expect(text).toBe('Allow?\n\n```\na = 1\n```\n\nIt sets X-Note.');
+  });
+
+  it('leaves a part alone that starts a line already, or follows no block', () => {
+    expect(flattenPrompt(afterBlocks([onBoxBlock('a'), onBoxBlock('b')]))).toBe('\n\n```\na\n```\n\n```\nb\n```');
+    expect(flattenPrompt(afterBlocks([pv`Allow?`, pv` Once.`]))).toBe('Allow? Once.');
+  });
+
+  it('breaks before a value too, and keeps it a value', () => {
+    const asked = afterBlocks([onBoxBlock('a'), pv`${'v'}`]);
+    expect(promptSegments(asked).slice(-2)).toEqual([{ kind: 'frame', text: '\n\n' }, { kind: 'value', text: 'v' }]);
+  });
+
+  it('the copy that leaves the instance keeps the sentence, without the block', () => {
+    const asked = afterBlocks([pv`Allow?`, onBoxBlock('secret'), pv` It sets X.`]);
+    expect(flattenPrompt(offBoxPrompt(asked))).toBe('Allow?\n\nIt sets X.');
   });
 });

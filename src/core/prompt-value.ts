@@ -270,3 +270,26 @@ export function joinPrompts(parts: readonly PromptText[], separator: string): Pr
   // instead of leaving the wire shape dependent on how the caller sliced it.
   return pv`${{ [PROMPT_TEXT_BRAND]: true, segments } as PromptText}`;
 }
+
+/**
+ * Join parts of a question where some end in a block (`onBoxBlock`): a sentence right after a
+ * block's closing fence starts a paragraph of its own. On the same line as the fence, its words
+ * would keep the block open, and the fence would show as text (` ``` It sets the headers`).
+ * The break is frame text that leaves the instance too, where the block does not: there it only
+ * starts the sentence on a new paragraph.
+ */
+export function afterBlocks(parts: readonly PromptText[]): PromptText {
+  const segments: PromptSegment[] = [];
+  for (const part of parts) {
+    const first = part.segments[0];
+    const last = segments[segments.length - 1];
+    const closesBlock = last?.kind === 'frame' && last.onBoxOnly === true && last.text.endsWith('\n```');
+    if (closesBlock && first !== undefined && !first.text.startsWith('\n')) {
+      segments.push({ kind: 'frame', text: '\n\n' });
+      segments.push(first.kind === 'frame' ? { ...first, text: first.text.trimStart() } : first, ...part.segments.slice(1));
+    } else {
+      segments.push(...part.segments);
+    }
+  }
+  return pv`${{ [PROMPT_TEXT_BRAND]: true, segments } as PromptText}`;
+}
