@@ -38,6 +38,7 @@ import { copyOut } from './workspace-fd.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR } from './sidecar-refusals.js';
 import { stripStampedFromCopy, type StampedCopyStore, type StampedLeftOut } from './stamped-copy.js';
+import { stampedArtifactsDir } from './stamped-paths.js';
 import { containedLeftOutAny, ledgersInMap, NO_CONTAINED_LEFT_OUT, stripContainedFromCopies, type ContainedCopies, type ContainedLeftOut } from './contained-copy.js';
 import type { SecretScope } from '../types/index.js';
 import { deriveEngineEncKey } from './engine-db.js';
@@ -944,7 +945,7 @@ export class MigrationExporter {
    * after the last store is copied; a test reads that it ran.
    */
   protected stripContainedCopies(copies: ContainedCopies): ContainedLeftOut {
-    return stripContainedFromCopies(copies, { engine: join(this.lynoxDir, 'engine.db'), history: join(this.lynoxDir, 'history.db'), vaultKey: this.vaultKey });
+    return stripContainedFromCopies(copies, { engine: join(this.lynoxDir, 'engine.db'), history: join(this.lynoxDir, 'history.db'), vaultKey: this.vaultKey, stampedArtifacts: stampedArtifactsDir(join(this.lynoxDir, 'artifacts')) });
   }
 
   private collectArtifacts(): PlaintextChunk | null {

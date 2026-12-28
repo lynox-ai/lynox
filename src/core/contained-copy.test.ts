@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import { EngineDb, engineTextCodec } from './engine-db.js';
 import { RunHistory } from './run-history.js';
@@ -38,7 +38,7 @@ import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
 import type { LynoxConfig } from '../types/index.js';
 import {
-  CONTAINED_COPY_TABLE, containedCopyGaps, stripContainedFromCopies, ledgersInDir, type ContainedCopies,
+  CONTAINED_COPY_TABLE, containedCopyGaps, containedLeftOutOf, copyEngine, stripContainedFromCopies, ledgersInDir, stampedReportIds, type ContainedCopies,
 } from './contained-copy.js';
 
 /** Every value of a contained container carries this; no copy may hold it. */
@@ -133,6 +133,11 @@ function seedEngine(path: string): void {
         id: `mail-${s.suffix}`, kind: 'mail_send', payload_json: JSON.stringify(`${s.tag}mail`), origin_json: JSON.stringify({ threadId: s.thread }),
         dedup_key: `d-${s.suffix}`, checksum: 'c', binding: 'unkeyed', status: 'pending', created_at: '2026-12-01', expires_at: '2099-01-01',
       });
+      // A mail a run of the chat's plan queued: only its plan names it.
+      put(db, 'approval_entries', {
+        id: `mail-plan-${s.suffix}`, kind: 'mail_send', payload_json: JSON.stringify(`${s.tag}plan-mail`), origin_json: JSON.stringify({ triggerId: `plan-${s.suffix}` }),
+        dedup_key: `dp-${s.suffix}`, checksum: 'c', binding: 'unkeyed', status: 'pending', created_at: '2026-12-01', expires_at: '2099-01-01',
+      });
       put(db, 'workflows', { id: `wf-${s.suffix}`, name: `${s.tag}workflow`, definition_json: '{}', created_from_chat: 1 });
       put(db, 'content_chats', { kind: 'workflow', row_id: `wf-${s.suffix}`, thread_id: s.thread });
       put(db, 'triggers', { id: `plan-${s.suffix}`, title: `${s.tag}plan`, created_from_chat: 1 });
@@ -207,6 +212,8 @@ function expectStripped(stores: { engine: Buffer; history: Buffer; agentMemory: 
     expect(count(e, 'SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ?', B1)).toBe(0);
     expect(count(e, "SELECT COUNT(*) AS n FROM subjects WHERE id = 'subj-1'")).toBe(0);
     expect(count(e, "SELECT COUNT(*) AS n FROM subjects WHERE id = 'subj-0'")).toBe(1);
+    expect(count(e, "SELECT COUNT(*) AS n FROM approval_entries WHERE id = 'mail-plan-1'")).toBe(0);
+    expect(count(e, "SELECT COUNT(*) AS n FROM approval_entries WHERE id = 'mail-plan-0'")).toBe(1);
     expect(count(e, 'SELECT COUNT(*) AS n FROM contained')).toBe(2);
   } finally {
     e.close();
@@ -356,16 +363,24 @@ describe('a backup carries nothing of a contained chat or bulk run', () => {
     expect(readdirSync(backupDir)).toEqual([]);
   });
 
-  it('fails, and keeps no backup, when the live record of an erasure does not read', async () => {
-    const src = seededDir();
-    const e = new Database(join(src, 'engine.db'));
-    put(e, 'containment_erasures', { id: 'er-1', kind: 'api', connection_id: 'shop-old', cause: 'owner_remove', phase: 'marked', phase_no: 0, state: 'failed', marked_at: '2026-12-01', deadline: '2026-12-31', containers_json: 'not json' });
-    e.close();
-    const backupDir = join(dir, 'backups');
-    const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
-    expect(result.success).toBe(false);
-    expect(readdirSync(backupDir)).toEqual([]);
-  });
+  // Not JSON, or JSON that is a list where the record is an object: neither reads as an empty record.
+  for (const [what, record] of [
+    ['not JSON', { containers_json: 'not json' }],
+    ['a list for the containers', { containers_json: '[]', derived_json: '{}' }],
+    ['a list for the derived ids', { containers_json: '{}', derived_json: '["run-x"]' }],
+  ] as const) {
+    it(`fails, and keeps no backup, when the live record of an erasure does not read (${what})`, async () => {
+      const src = seededDir();
+      const e = new Database(join(src, 'engine.db'));
+      put(e, 'containment_erasures', { id: 'er-1', kind: 'api', connection_id: 'shop-old', cause: 'owner_remove', phase: 'marked', phase_no: 0, state: 'failed', marked_at: '2026-12-01', deadline: '2026-12-31', ...record });
+      e.close();
+      const backupDir = join(dir, 'backups');
+      const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/containment_erasures/);
+      expect(readdirSync(backupDir)).toEqual([]);
+    });
+  }
 
   it('S4: fails, and keeps no backup, when a merge record in the copy cannot be read', async () => {
     const src = seededDir();
@@ -451,7 +466,7 @@ describe('a migration bundle carries nothing of a contained chat or bulk run', (
   });
 });
 
-describe('an encrypted engine.db: the seeded profile line of a contained chat is not in the copy', () => {
+describe('an encrypted engine.db: the seeded profile line of a contained chat is not in the copy', { timeout: 30_000 }, () => {
   const VAULT = 'a-vault-key-for-the-encrypted-profile-test';
   const BUNDLE_KEY = Buffer.alloc(32, 9);
   const LINE_GONE = `${GONE}seeded profile line`;
@@ -533,6 +548,130 @@ describe('an encrypted engine.db: the seeded profile line of a contained chat is
   });
 });
 
+describe('the notes of which run saved a stamped report are not in the copy of history.db', () => {
+  const STAMPED = 'aaaa1111';
+  const CLEAN = 'bbbb2222';
+
+  /** The seeded dir, with a stamped report saved by a run without a chat (no chat reaches it) and a clean report's note. */
+  function withReportNotes(index: string | null = JSON.stringify([{ id: STAMPED, title: 't', type: 'markdown', version: 1 }])): string {
+    const src = seededDir();
+    const h = new RunHistory(join(src, 'history.db'));
+    try {
+      h.recordArtifactRun(STAMPED, 1, 'run-without-chat', `${GONE}stamped report`);
+      h.recordArtifactRun(CLEAN, 1, 'run-without-chat', `${KEPT}clean report`);
+    } finally {
+      h.close();
+    }
+    if (index !== null) {
+      mkdirSync(join(src, 'artifacts-contained'), { recursive: true });
+      writeFileSync(join(src, 'artifacts-contained', 'index.json'), index);
+    }
+    return src;
+  }
+  const notesIn = (path: string): string[] => {
+    const db = new Database(path, { readonly: true });
+    try { return (db.prepare('SELECT artifact_id AS id FROM artifact_run_refs ORDER BY artifact_id').all() as Array<{ id: string }>).map((r) => r.id); } finally { db.close(); }
+  };
+
+  it('backup: the stamped report\'s note is left out, the clean one stays, the live one is untouched', async () => {
+    const src = withReportNotes();
+    const result = await new BackupManager(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
+    expect(result.error).toBeUndefined();
+    expect(notesIn(join(result.path, 'history.db'))).toEqual([CLEAN]);
+    expect(notesIn(join(src, 'history.db'))).toEqual([STAMPED, CLEAN]);
+  });
+
+  it('a stamped report file without an index entry counts as stamped too', async () => {
+    const src = withReportNotes(null);
+    mkdirSync(join(src, 'artifacts-contained', 'versions'), { recursive: true });
+    writeFileSync(join(src, 'artifacts-contained', 'versions', `${STAMPED}.v1.html`), 'x');
+    expect(stampedReportIds(join(src, 'artifacts-contained'))).toEqual([STAMPED]);
+    const result = await new BackupManager(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
+    expect(notesIn(join(result.path, 'history.db'))).toEqual([CLEAN]);
+  });
+
+  for (const [what, index] of [['does not read', '{not json'], ['is not a list', JSON.stringify({ id: STAMPED })], ['holds an entry without an id', JSON.stringify([{ title: 't' }])]] as const) {
+    it(`fails, and keeps no backup, when the stamped index ${what}`, async () => {
+      const src = withReportNotes(index);
+      const backupDir = join(dir, 'backups');
+      const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/index of stamped reports/);
+      expect(readdirSync(backupDir)).toEqual([]);
+    });
+  }
+
+  it('the table names both parts for the sink', () => {
+    expect(CONTAINED_COPY_TABLE['artifacts-stamped']?.mode).toBe('excluded-by-inventory-and-delete');
+    expect(CONTAINED_COPY_TABLE['artifacts-stamped']?.inventory).toEqual(['artifacts-contained']);
+  });
+});
+
+describe('the owner is told what a backup left out of contained data', { timeout: 30_000 }, () => {
+  const VAULT = 'a-vault-key-for-the-contained-restore-test';
+  async function backupAndRestore(restoreKey: string): Promise<{ created: Awaited<ReturnType<BackupManager['createBackup']>>; restored: Awaited<ReturnType<BackupManager['restoreBackup']>>; backupDir: string }> {
+    const src = seededDir();
+    const backupDir = join(dir, 'backups');
+    const created = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, VAULT).createBackup();
+    expect(created.success).toBe(true);
+    const target = join(dir, 'target');
+    mkdirSync(join(target, 'memory'), { recursive: true });
+    writeFileSync(join(target, 'config.json'), '{}');
+    process.env['LYNOX_DATA_DIR'] = target;
+    _resetWorkspaceAccess();
+    const restored = await new BackupManager(target, { backupDir, retentionDays: 30, encrypt: false }, restoreKey)
+      .restoreBackup(created.path, restoreKey === VAULT ? undefined : { allowUnverified: true });
+    return { created, restored, backupDir };
+  }
+
+  it('carries the counts of the restored backup into the restore result, and the list shows them', async () => {
+    const { created, restored, backupDir } = await backupAndRestore(VAULT);
+    expect(restored.success).toBe(true);
+    expect(restored.contained_left_out).toEqual(created.contained_left_out);
+    expect(restored.contained_left_out?.threads).toBe(1);
+    const listed = new BackupManager(join(dir, 'target'), { backupDir, retentionDays: 30, encrypt: false }, VAULT).listBackups()
+      .find((b) => b.backup_id === basename(created.path));
+    expect(listed?.provenance).toBe('verified');
+    expect(listed?.coverage?.contained_left_out).toEqual(created.contained_left_out);
+  });
+
+  it('does not carry the counts of a backup whose origin is not verified', async () => {
+    const { restored } = await backupAndRestore('another-vault-key-for-the-contained-restore');
+    expect(restored.success).toBe(true);
+    expect(restored.provenance ?? 'mismatch').not.toBe('verified');
+    expect(restored.contained_left_out).toBeUndefined();
+  });
+
+  it.each([
+    [{ contained_left_out: { threads: 1, bulk_runs: 0, rows: 3, files: 0 } }, { threads: 1, bulk_runs: 0, rows: 3, files: 0 }],
+    [{ contained_left_out: { threads: 0, bulk_runs: 0, rows: 0, files: 0 } }, null],
+    [{ contained_left_out: { threads: -1, bulk_runs: 0, rows: 3, files: 0 } }, null],
+    [{ contained_left_out: { threads: 1, bulk_runs: 0, rows: 3 } }, null],
+    [{ contained_left_out: { threads: '1', bulk_runs: 0, rows: 3, files: 0 } }, null],
+    [{ contained_left_out: [1, 0, 3, 0] }, null],
+    [{}, null],
+    [null, null],
+  ])('reads the counts from coverage %j', (coverage, expected) => {
+    expect(containedLeftOutOf(coverage)).toEqual(expected);
+  });
+});
+
+describe('the stores on a copy reach only the members of EngineDb the copy provides', () => {
+  it('a member the copy does not provide throws with its name, the provided ones work', () => {
+    const db = new Database(':memory:');
+    try {
+      const ce = copyEngine(db, engineTextCodec(null));
+      expect(ce.getDb()).toBe(db);
+      expect(ce.dec('plain')).toBe('plain');
+      expect(() => ce.hashIsKeyed).toThrow(/EngineDb\.hashIsKeyed/);
+      expect(() => ce.keyedHash(['x'])).toThrow(/EngineDb\.keyedHash/);
+      expect(() => ce.close()).toThrow(/EngineDb\.close/);
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('S3: per sink, what the sink erases live is not in the copy', () => {
   /** Every row of every table, as text, per table. */
   function rowsOf(db: Database.Database): Map<string, Set<string>> {
@@ -548,7 +687,7 @@ describe('S3: per sink, what the sink erases live is not in the copy', () => {
     mkdirSync(join(copies, 'sweeps'), { recursive: true });
     for (const store of ['engine.db', 'history.db', 'agent-memory.db']) snapshotSqlite(join(src, store), join(copies, store));
     for (const name of readdirSync(join(src, 'sweeps'))) writeFileSync(join(copies, 'sweeps', name), readFileSync(join(src, 'sweeps', name)));
-    const live = { engine: join(src, 'engine.db'), history: join(src, 'history.db'), vaultKey: null };
+    const live = { engine: join(src, 'engine.db'), history: join(src, 'history.db'), vaultKey: null, stampedArtifacts: join(src, 'artifacts-contained') };
     const at: ContainedCopies = { engine: join(copies, 'engine.db'), history: join(copies, 'history.db'), agentMemory: join(copies, 'agent-memory.db'), sweeps: ledgersInDir(join(copies, 'sweeps')) };
     stripContainedFromCopies(at, live);
 
@@ -612,6 +751,10 @@ describe('S3: per sink, what the sink erases live is not in the copy', () => {
       }
       // The live sinks did erase: rows of every store went or changed.
       expect(erasedLive).toBeGreaterThan(10);
+      // The mail a run of the chat's plan queued is among what went live, so the comparison covers it.
+      const mailOfPlan = (rows: Set<string> | undefined): boolean => [...(rows ?? [])].some((r) => r.includes('"mail-plan-1"'));
+      expect(mailOfPlan(before.engine.get('approval_entries'))).toBe(true);
+      expect(mailOfPlan(after.engine.get('approval_entries'))).toBe(false);
       expect(leaked).toEqual([]);
       // And the merge record the live sink removed is not in the copy.
       expect(existsSync(join(src, 'sweeps', LEDGER_S1))).toBe(false);
@@ -647,7 +790,7 @@ describe('the strip table against the engine\'s sink registry', () => {
 
   it('each entry left to the inventory names rows a backup and a migration do not carry', () => {
     for (const [name, entry] of Object.entries(CONTAINED_COPY_TABLE)) {
-      if (entry.mode !== 'excluded-by-inventory') continue;
+      if (entry.mode !== 'excluded-by-inventory' && entry.mode !== 'excluded-by-inventory-and-delete') continue;
       expect(entry.inventory?.length ?? 0, name).toBeGreaterThan(0);
       for (const row of entry.inventory ?? []) {
         const at = DATA_DIR_INVENTORY.find((e) => e.name === row);
@@ -664,6 +807,10 @@ describe('the strip table against the engine\'s sink registry', () => {
     expect(containedCopyGaps(registered, carried)).toEqual(['entry wire-sink-files: inventory row engine.db is carried by a backup or a migration']);
     const unnamed = { ...CONTAINED_COPY_TABLE, 'wire-sink-files': { mode: 'excluded-by-inventory' as const, how: 'x' } };
     expect(containedCopyGaps(registered, unnamed)).toEqual(['entry wire-sink-files names no inventory row']);
+    const mixedUnnamed = { ...CONTAINED_COPY_TABLE, 'artifacts-stamped': { mode: 'excluded-by-inventory-and-delete' as const, how: 'x' } };
+    expect(containedCopyGaps(registered, mixedUnnamed)).toEqual(['entry artifacts-stamped names no inventory row']);
+    const mixedCarried = { ...CONTAINED_COPY_TABLE, 'artifacts-stamped': { mode: 'excluded-by-inventory-and-delete' as const, how: 'x', inventory: ['history.db'] } };
+    expect(containedCopyGaps(registered, mixedCarried)).toEqual(['entry artifacts-stamped: inventory row history.db is carried by a backup or a migration']);
   });
 });
 
