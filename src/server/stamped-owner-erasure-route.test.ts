@@ -225,6 +225,22 @@ describe('the owner\'s routes for stamped data (real engine)', () => {
     expect(reportFiles(a).length).toBe(2);
   });
 
+  it('names the running export first when a chat runs too, and erases nothing', async () => {
+    const table = seedTable(true);
+    const taken = acquireSlot(dir, 'export', 'command');
+    if (!taken.ok) throw new Error('fixture: slot held');
+    const running = (api as unknown as { runningSessions: Map<string, unknown> }).runningSessions;
+    running.set('busy-thread', { streamAlive: true, takeover: () => {}, lastEventAt: Date.now() });
+    try {
+      const r = await erase('table', table);
+      expect([r.status, r.body['code']]).toEqual([409, 'export_running']);
+    } finally {
+      running.delete('busy-thread');
+      taken.slot.release();
+    }
+    expect(tableThere(table)).toBe(true);
+  });
+
   it('refuses while an erasure is marked as running, and erases nothing', async () => {
     const table = seedTable(true);
     const flag = api as unknown as { erasureInProgress: boolean };
