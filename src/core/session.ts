@@ -510,6 +510,15 @@ export function applyPluginToolGate(entries: ToolEntry[], pluginManager: PluginM
  * is a hybrid slot's own where the tier runs on another provider. One reading for the session's
  * route and for the config answer, so the chat and its lines decide the same way.
  */
+/**
+ * Whether this instance can keep store data in tables and reports: only where its shell runs in
+ * the sidecar. Elsewhere every such write is refused (`stamp-write-rule.ts`, `no_isolation`), so
+ * the prompt does not say a chat that read a store can keep what it finds.
+ */
+export function keepsStoreData(engine: Engine): boolean {
+  return engine.getToolContext().shellIsolation.kind === 'sidecar';
+}
+
 export function chatBulkPlanLocked(
   engine: { getBulkLedger(): unknown; getUserConfig(): import('../types/index.js').LynoxUserConfig },
   tier: ModelTier,
@@ -1642,7 +1651,7 @@ export class Session {
     basePrompt += languageOverrideSuffix(this.engine.config.language);
     const mirrorBulkOn = this.engine.getBulkLedger() !== null;
     const mirrorPlanLocked = this.agent?.bulkPlanModelLocked === true;
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), mirrorPlanLocked, mirrorBulkOn);
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), mirrorPlanLocked, mirrorBulkOn, keepsStoreData(this.engine));
     basePrompt += bulkRunsPromptSuffix(mirrorBulkOn, mirrorPlanLocked);
     // Mirror the prompt-assembly that _createAgent uses so the hash and the
     // recorded snapshot reflect what the Agent actually sees (Fix C, v1.5.2).
@@ -3574,7 +3583,7 @@ export class Session {
     const bulkPlanLocked = bulkPlanLockedFor(bulkRunsOn, agentApiBaseURL);
     // The Shopify preset, named only while the token exchange is switched on. Read here, at
     // each agent build, not at import: the switch is the exchange's own predicate.
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), bulkPlanLocked, bulkRunsOn);
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), bulkPlanLocked, bulkRunsOn, keepsStoreData(engine));
     // What a bulk run is, and whether it is off: the switch moves the registry's version, so the
     // agent is rebuilt with the other sentence on the next turn.
     basePrompt += bulkRunsPromptSuffix(bulkRunsOn, bulkPlanLocked);
