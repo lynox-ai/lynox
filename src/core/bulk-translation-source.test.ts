@@ -104,3 +104,9 @@ describe('a link or an address the source states, in a translated title or SEO t
     expect(reason(translated('Voir https://evil.example/faq'), source, { tr_meta_description: null })).toBe('translation_new_mark');
   });
 });
+
+describe('a dotted word the SEO check reads as a domain, in a translated SEO text', () => {
+  it('is refused with the reason whose sentence names a word that only looks like a domain', () => {
+    expect(reason({ tr_meta_description: 'Huile pressée à froid, p.ex. pour salades.' }, { tr_meta_description: 'Kaltgepresstes Olivenöl, z.B. für Salate.' }, { tr_meta_description: null })).toBe('translation_seo_mark');
+  });
+});

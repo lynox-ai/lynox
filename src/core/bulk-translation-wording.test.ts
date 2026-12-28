@@ -81,8 +81,8 @@ describe('the sentence of a translated title or SEO text with a link or an addre
     const m = /de: '((?:[^'\\]|\\.)*)', en: '((?:[^'\\]|\\.)*)'/.exec(line[0]!);
     expect(m).not.toBeNull();
     expect([m![1]!, m![2]!.replaceAll("\\'", "'")]).toEqual([
-      'Der übersetzte Titel oder SEO-Text enthält einen Link, eine E-Mail-Adresse oder eine neue Domain. Links, etwa mit http://, https:// oder www., und E-Mail-Adressen schreibt lynox in Titel und SEO-Texte nie, auch wenn der Text in der Hauptsprache des Shops sie enthält. Eine Domain allein, ohne etwas wie http:// oder www. davor, schreibt lynox nur, wenn sie dort schon steht.',
-      "The translated title or SEO text contains a link, an email address or a new domain. lynox never writes links, such as with http://, https:// or www., or email addresses into titles and SEO texts, even where the text in the store's main language contains them. lynox writes a domain on its own, with nothing like http:// or www. in front, only where it is already there.",
+      'Der übersetzte Titel oder SEO-Text enthält einen Link, eine E-Mail-Adresse oder etwas, das wie eine Domain aussieht, etwa ein Wort mit Punkt wie „Node.js“. Links, etwa mit http://, https:// oder www., und E-Mail-Adressen schreibt lynox in Titel und SEO-Texte nie, auch wenn der Text in der Hauptsprache des Shops sie enthält. Was nur wie eine Domain aussieht, ohne etwas wie http:// oder www. davor, schreibt lynox nur, wenn es dort schon steht.',
+      "The translated title or SEO text contains a link, an email address or something that looks like a domain, such as a word with a dot like “Node.js”. lynox never writes links, such as with http://, https:// or www., or email addresses into titles and SEO texts, even where the text in the store's main language contains them. lynox writes something that only looks like a domain, with nothing like http:// or www. in front, only where it is already there.",
     ]);
   });
 });
