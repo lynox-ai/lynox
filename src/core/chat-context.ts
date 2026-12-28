@@ -778,7 +778,7 @@ export function resolveChatContext(
         : `\nDiagnose with diagnose_workflow_run (run_id "${run.id}")` +
           (wfExists ? `, fix with update_workflow_steps (workflow_id "${run.workflow_id}"), then re-run with run_workflow.` : '.')
       : limitStopped
-        ? `\nThis run stopped at a spending limit before a step; it did not fail. The steps that finished keep their results. Do not diagnose it or run it again now: it would stop at the same limit. The limits can be changed under Settings → Limits.`
+        ? `\nThis run stopped at a spending limit before a step. It did not fail. The steps that finished keep their results. Do not diagnose it or run it again now: it would stop at the same limit. The limits can be changed under Settings → Limits.`
         : '')
   );
 }

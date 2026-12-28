@@ -184,7 +184,7 @@ describe('resolveChatContext (Slice C context-injection seam)', () => {
     history.insertPipelineStepResult({ pipelineRunId: 'run-lim', stepId: 'step-1', status: 'failed', error: sentence, costUsd: 0 });
     const out = resolveChatContext(history, { kind: 'run', id: 'run-lim' })!;
     expect(out).toContain('Status: limit_stopped');
-    expect(out).toContain('This run stopped at a spending limit before a step; it did not fail.');
+    expect(out).toContain('This run stopped at a spending limit before a step. It did not fail.');
     expect(out).toContain('Do not diagnose it or run it again now');
     expect(out).not.toContain('Diagnose with diagnose_workflow_run');
     expect(out).not.toContain('re-run with run_workflow');
