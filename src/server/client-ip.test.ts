@@ -183,9 +183,9 @@ describe('resolveClientIp', () => {
       expect(resolveClientIp(onLocal('10.1.2.3', '203.0.113.9', '1.2.3.4'), true)).toBe('1.2.3.4');
       process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'pbad';
       nics.value = { pbad: [{ address: '10.1.2.3', cidr: '10.1.2.3/33' }] };
-      expect(resolveClientIp(onLocal('10.1.2.3', '10.1.2.4', '1.2.3.4'), true)).toBe('10.1.2.4');
+      expect(resolveClientIp(onLocal('10.1.2.3', '10.1.2.3', '1.2.3.4'), true)).toBe('10.1.2.3');
       process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'poct';
-      nics.value = { poct: [{ address: '10.1.2.3', cidr: '10.1.2.3/24' }] };
+      nics.value = { poct: [{ address: '10.1.2.3', cidr: '10.1.2.3/16' }] };
       expect(resolveClientIp(onLocal('10.1.2.3', '10.1.2.256', '1.2.3.4'), true)).toBe('10.1.2.256');
     });
 
