@@ -629,8 +629,8 @@ export const BULK_HALT_REASONS = {
   expired: 'the approval expired',
   // A read the retention sweep halts in a family idle for as long, in the pass that empties it
   // (`haltIdleReads`): such a run is always emptied too.
-  // bulk_status does not say the run is emptied, so the reason says it cannot go on (U-891). It names
-  // what holds for every such run by the sweep's clock: no start and no approval for as long (U-892).
+  // bulk_status does not say the run is emptied, so the reason says it cannot go on. It names what
+  // holds for every such run by the sweep's clock: no start and no approval for as long.
   idle: `the run had not been started or approved in more than ${BULK_IDLE_RETENTION_DAYS} days, so lynox stopped it and cleared its contents. It cannot be continued or taken back`,
   checksum: 'the run no longer matches what was approved',
   maxTargets: 'the approved maximum number of targets is reached',
