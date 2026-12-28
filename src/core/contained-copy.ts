@@ -1,0 +1,565 @@
+/**
+ * What the contained sinks erase, left out of a copy of the stores: every new backup and every
+ * migration bundle carries nothing of a contained chat or bulk run that the erasure of its store
+ * connection (`containment-erasure.ts`, through the sinks in `contained-sinks.ts`) would delete.
+ * What stays are the ids-only records that the containers were contained (`contained` in engine.db,
+ * `contained_threads` in history.db) and the erasures' own records (`containment_erasures`): a
+ * restore still knows which containers are contained.
+ *
+ * ONE PASS, AFTER THE LAST COPY. A backup and a bundle copy the stores file by file, at slightly
+ * different times. The pass runs once, after every file is copied and before anything is hashed,
+ * sealed or sent. It reads the containers from the LIVE stores at that moment: contained records
+ * only grow, so the set covers every copy, also one taken before a chat was contained. The runs,
+ * workflow runs and workflows the chats reached are read from the copy of history.db and from the
+ * live one, joined: a run the live file has lost since the copy (retention) is still found in the
+ * copy. Any read that fails throws, and the caller fails the copy instead of keeping it whole.
+ *
+ * THE STRICTER FORM. Where a sink only marks or rewrites live (the source of what a chat taught,
+ * questions withdrawn), the copy deletes, where a delete is possible; where it is not (a run is a
+ * row of the cost ledger that other tables point at), the copy gets the live rewrite.
+ * {@link CONTAINED_COPY_TABLE} records the form per sink, and a test holds it to the engine's
+ * registry. Where a sink's own function takes a database handle, it is called on the copy rather
+ * than mirrored in SQL here.
+ *
+ * Works on copies only, never on a live file: the live stores are opened read-only. Each copy is
+ * opened as `stamped-copy.ts` opens one (the schema is not trusted, rollback journal, secure
+ * delete) and rebuilt with `VACUUM` when anything went, so the freed pages are not in the file. A
+ * journal file left beside a copy fails the pass. Error texts name tables and steps, never a value.
+ */
+import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { purgeThreadMemoriesOn } from './agent-memory-db.js';
+import { containedApprovals, containedPlanRows, registerContainedGapSinks } from './contained-gap-sinks.js';
+import { ContainedSinkRegistry, NO_CONTAINED_IDS, type ContainedSinkCtx, type ContainedSinkIds, type ContainedTxSink } from './contained-sinks.js';
+import { containersOfAllConnections, type ErasureContainers } from './containment-erasure.js';
+import { COLLECTION_NAME_RE, RESERVED_NAMES } from './data-store.js';
+import { DATA_DIR_INVENTORY, type DataDirEntry } from './data-dir-inventory.js';
+import { engineTextCodec, type EngineDb, type EngineTextCodec } from './engine-db.js';
+import { ContainmentMirror } from './history-markers.js';
+import { KnowledgeStore } from './knowledge-store.js';
+import { MemoryGraphStore } from './memory-graph-store.js';
+import { setJournalBytes } from './stamped-copy.js';
+import { presentAt } from './stamped-presence.js';
+import { registerStoreErasureSinks } from './store-erasure-sinks.js';
+import { isMergeLedgerFileName } from './subject-merge-runner.js';
+import { makeSubjectExternalRefs, SubjectStore, type RecordProbe } from './subject-store.js';
+import { registerThreadContentSinks, unionIds } from './thread-erasure.js';
+import { ThreadStore } from './thread-store.js';
+import { TriggerStore } from './trigger-store.js';
+import { WorkflowStore, type WorkflowRunReads } from './workflow-store.js';
+import { reachedRunHistory } from './connection-erasure.js';
+
+/** How a copy treats what one sink erases live. */
+export type ContainedCopyMode =
+  /** Deleted from the copy. */
+  | 'delete'
+  /** Rewritten in the copy as the sink rewrites it live; a delete is not possible there. */
+  | 'rewrite'
+  /** Already left out of every copy by the strip of stamped data (`stamped-copy.ts`). */
+  | 'covered-by-stamped-strip'
+  /** The sink erases process memory only: a copy of the files holds nothing of it. */
+  | 'memory-only'
+  /** The sink erases files a backup and a bundle do not carry (`data-dir-inventory.ts`). */
+  | 'excluded-by-inventory';
+
+export interface ContainedCopyEntry {
+  readonly mode: ContainedCopyMode;
+  /** What the copy does, or why it needs nothing. */
+  readonly how: string;
+  /** For `excluded-by-inventory`: the inventory rows that hold what the sink erases. */
+  readonly inventory?: readonly string[] | undefined;
+}
+
+/**
+ * Every contained sink the engine registers, with what a copy does about it. Keyed by sink name;
+ * `contained-copy.test.ts` holds the keys to the engine's registry.
+ */
+export const CONTAINED_COPY_TABLE: Readonly<Record<string, ContainedCopyEntry>> = {
+  'memory-source': { mode: 'delete', how: 'live marks the memories and the durable entries of the chats as from a deleted chat; the copy deletes them as contained-knowledge does' },
+  'run-content': { mode: 'rewrite', how: 'blankRunHistoryRows on the copy of history.db: a run is a row of the cost ledger that other tables point at, so its content is blanked, not the row deleted' },
+  threads: { mode: 'delete', how: 'the sink, with a ThreadStore on the copy of history.db: the chats, their messages (cascade), their link targets' },
+  'wire-snapshots': { mode: 'delete', how: 'the sink on the copy of history.db' },
+  prompts: { mode: 'delete', how: 'live withdraws the questions of the chats and workflow runs; the copy deletes their rows in pending_prompts' },
+  'pipeline-memory': { mode: 'memory-only', how: 'the step outputs a retry reads are held in process memory' },
+  'wire-sink-files': { mode: 'excluded-by-inventory', how: 'the debug capture files', inventory: ['wire-sink', 'wire-sink-raw'] },
+  'bulk-triggers': { mode: 'delete', how: 'the sink, with a TriggerStore on the copy of engine.db' },
+  'bulk-runs': { mode: 'delete', how: 'the sink on the copy of engine.db: the runs, their host probes, their targets (cascade)' },
+  'audit-requests': { mode: 'delete', how: 'the sink on the copy of engine.db' },
+  'bulk-outliers': { mode: 'memory-only', how: 'the bulk ledger holds the outliers in process memory' },
+  approvals: { mode: 'delete', how: 'containedApprovals on the copy of engine.db, then the entries deleted in every state' },
+  'contained-plans': { mode: 'delete', how: 'containedPlanRows on the copy of engine.db: the workflows deleted through a WorkflowStore on the copy, then the plans the chats made and the plans that run a deleted workflow through a TriggerStore on the copy' },
+  'contained-knowledge': { mode: 'delete', how: 'KnowledgeStore.deleteByThreads on the copy of engine.db, then per chat the legacy memories (purgeThreadMemoriesOn on the copy of agent-memory.db) and their engine.db copies (MemoryGraphStore.purgeMemories)' },
+  'contained-subjects': { mode: 'delete', how: 'the merge records in sweeps/ that name a subject the chats created are left out, then KnowledgeStore.reapThreadMints on the copy of engine.db, asked against the copies of history.db and datastore.db' },
+  'datastore-stamped': { mode: 'covered-by-stamped-strip', how: 'every stamped collection is left out of the copy of datastore.db' },
+  'artifacts-stamped': { mode: 'excluded-by-inventory', how: 'the stamped reports are files in artifacts-contained', inventory: ['artifacts-contained'] },
+  'keyword-cards': { mode: 'covered-by-stamped-strip', how: 'every keyword card is left out of the copy of engine.db' },
+};
+
+/**
+ * What does not hold between `sinks` (the names the engine registers) and `table`: a sink without
+ * an entry, an entry for no sink, an `excluded-by-inventory` entry without inventory rows, or one
+ * that names a row that is not in the inventory or that a backup or a migration carries. Empty
+ * when they agree.
+ */
+export function containedCopyGaps(
+  sinks: readonly string[],
+  table: Readonly<Record<string, ContainedCopyEntry>> = CONTAINED_COPY_TABLE,
+  inventory: readonly DataDirEntry[] = DATA_DIR_INVENTORY,
+): string[] {
+  const gaps: string[] = [];
+  for (const s of sinks) if (table[s] === undefined) gaps.push(`sink ${s} has no entry`);
+  for (const [name, entry] of Object.entries(table)) {
+    if (!sinks.includes(name)) gaps.push(`entry ${name} names no sink`);
+    if (entry.how.trim() === '') gaps.push(`entry ${name} does not say how`);
+    if (entry.mode !== 'excluded-by-inventory') continue;
+    if (entry.inventory === undefined || entry.inventory.length === 0) {
+      gaps.push(`entry ${name} names no inventory row`);
+      continue;
+    }
+    for (const row of entry.inventory) {
+      const at = inventory.find((e) => e.name === row);
+      if (at === undefined) gaps.push(`entry ${name}: inventory row ${row} is not in the inventory`);
+      else if (at.backup !== false || at.migrate !== false) gaps.push(`entry ${name}: inventory row ${row} is carried by a backup or a migration`);
+    }
+  }
+  return gaps;
+}
+
+/** What one pass left out of the copies: counts only. */
+export interface ContainedLeftOut {
+  /** Contained chats the copies held. */
+  threads: number;
+  /** Contained bulk runs the copies held. */
+  bulk_runs: number;
+  /** Rows deleted or blanked across the copies. */
+  rows: number;
+  /** Merge records left out of the copy of sweeps/. */
+  files: number;
+}
+
+export const NO_CONTAINED_LEFT_OUT: Readonly<ContainedLeftOut> = Object.freeze({ threads: 0, bulk_runs: 0, rows: 0, files: 0 });
+
+/** Whether a pass left anything out. */
+export function containedLeftOutAny(left: ContainedLeftOut): boolean {
+  return left.threads + left.bulk_runs + left.rows + left.files > 0;
+}
+
+/** The merge records of a copy of `sweeps/`, as the copy holds them: files in a folder, or the bundle's map. */
+export interface CopyLedgers {
+  /** The names of the records, merge records or not. */
+  names(): readonly string[];
+  /** The record's text. Throws when it cannot be read. */
+  read(name: string): string;
+  /** Leaves the record out of the copy. */
+  remove(name: string): void;
+}
+
+/** The records of a copied `sweeps/` folder. A record that cannot be read, or is not a plain file, throws. */
+export function ledgersInDir(dir: string): CopyLedgers {
+  return {
+    names: () => (existsSync(dir) ? readdirSync(dir) : []),
+    read: (name) => {
+      const path = join(dir, name);
+      if (!lstatSync(path).isFile()) throw new Error('A merge record in the copy of sweeps/ is not a plain file.');
+      return readFileSync(path, 'utf8');
+    },
+    remove: (name) => { unlinkSync(join(dir, name)); },
+  };
+}
+
+/** The records a bundle carries, by name. */
+export function ledgersInMap(files: Record<string, string>): CopyLedgers {
+  return {
+    names: () => Object.keys(files),
+    read: (name) => {
+      const text = files[name];
+      if (text === undefined) throw new Error('A merge record of the bundle is gone.');
+      return text;
+    },
+    remove: (name) => { delete files[name]; },
+  };
+}
+
+/** The copies one pass works on; a store that was not copied is absent. */
+export interface ContainedCopies {
+  readonly engine?: string | null | undefined;
+  readonly history?: string | null | undefined;
+  readonly agentMemory?: string | null | undefined;
+  /** Read only, to ask whether a table row still links a subject. */
+  readonly datastore?: string | null | undefined;
+  readonly sweeps?: CopyLedgers | null | undefined;
+}
+
+/** The live stores the containers are read from, by path. Opened read-only. */
+export interface ContainedLive {
+  readonly engine: string;
+  readonly history: string;
+  /** The vault key the live engine.db is encrypted with (`LYNOX_VAULT_KEY`); null or empty: none. */
+  readonly vaultKey: string | null;
+}
+
+/** Whether `db` holds a plain table of this name. Throws when the name is taken by anything else. */
+function hasTable(db: Database.Database, table: string): boolean {
+  const rows = db.prepare('SELECT type FROM sqlite_master WHERE lower(name) = lower(?)').all(table) as Array<{ type: unknown }>;
+  if (rows.length === 0) return false;
+  if (rows.some((r) => r.type !== 'table')) throw new Error(`${table} is not a plain table.`);
+  return true;
+}
+
+function openLive(path: string): Database.Database | null {
+  if (!existsSync(path)) return null;
+  const db = new Database(path, { readonly: true, fileMustExist: true });
+  db.pragma('trusted_schema = OFF');
+  db.pragma('busy_timeout = 5000');
+  return db;
+}
+
+/** A list of strings in a stored record, or a throw: a record that does not read is not read as empty. */
+function idList(value: unknown, what: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((v) => typeof v === 'string')) throw new Error(`${what} in containment_erasures does not read.`);
+  return value as string[];
+}
+
+/** What the erasures' records name: the containers they cover and the ids they derived. */
+function erasureRecords(db: Database.Database): { containers: ErasureContainers; derived: ContainedSinkIds } {
+  if (!hasTable(db, 'containment_erasures')) return { containers: { threads: [], bulkRuns: [] }, derived: NO_CONTAINED_IDS };
+  const threads = new Set<string>();
+  const bulkRuns = new Set<string>();
+  let derived: ContainedSinkIds = NO_CONTAINED_IDS;
+  for (const r of db.prepare('SELECT containers_json, derived_json FROM containment_erasures').all() as Array<{ containers_json: unknown; derived_json: unknown }>) {
+    if (typeof r.containers_json !== 'string' || typeof r.derived_json !== 'string') throw new Error('containment_erasures does not read.');
+    const c = JSON.parse(r.containers_json) as Record<string, unknown>;
+    const d = JSON.parse(r.derived_json) as Record<string, unknown>;
+    if (typeof c !== 'object' || c === null || typeof d !== 'object' || d === null) throw new Error('containment_erasures does not read.');
+    for (const t of idList(c['threads'], 'containers')) threads.add(t);
+    for (const b of idList(c['bulkRuns'], 'containers')) bulkRuns.add(b);
+    derived = unionIds(derived, {
+      threads: idList(d['threads'], 'derived'), bulkRuns: idList(d['bulkRuns'], 'derived'), runs: idList(d['runs'], 'derived'),
+      pipelines: idList(d['pipelines'], 'derived'), workflows: idList(d['workflows'], 'derived'),
+    });
+  }
+  return { containers: { threads: [...threads], bulkRuns: [...bulkRuns] }, derived };
+}
+
+/**
+ * Every contained container one engine.db and one history.db record, whether or not its erasure
+ * ran, with the ids the erasures derived. Either handle may be null (the store is not there).
+ */
+function containedIn(engine: Database.Database | null, history: Database.Database | null): ContainedSinkIds {
+  const mirror = history !== null && hasTable(history, 'contained_threads') ? new ContainmentMirror(history) : null;
+  let found: ErasureContainers = { threads: [], bulkRuns: [] };
+  if (engine !== null && hasTable(engine, 'contained')) {
+    found = containersOfAllConnections(engine, mirror);
+  } else if (mirror !== null) {
+    found = { threads: [...new Set(mirror.allRows().map((r) => r.threadId))], bulkRuns: [] };
+  }
+  let ids = unionIds(NO_CONTAINED_IDS, { ...NO_CONTAINED_IDS, threads: found.threads, bulkRuns: found.bulkRuns });
+  if (engine !== null) {
+    const records = erasureRecords(engine);
+    ids = unionIds(ids, { ...records.derived, threads: [...records.derived.threads, ...records.containers.threads], bulkRuns: [...records.derived.bulkRuns, ...records.containers.bulkRuns] });
+  }
+  return ids;
+}
+
+/** The runs, workflow runs and workflows the chats reached in one history.db. */
+function reachedIn(history: Database.Database | null, threads: readonly string[]): ContainedSinkIds {
+  if (history === null || threads.length === 0) return NO_CONTAINED_IDS;
+  const reached = reachedRunHistory(history, threads);
+  return { ...NO_CONTAINED_IDS, runs: [...reached.runs], pipelines: [...reached.pipelines], workflows: [...reached.workflows] };
+}
+
+/**
+ * The containers and what they reached, read from the live stores: every container either record
+ * names, the ids the erasures derived, and what the chats reached in the live history.db. Throws
+ * when a store that is there cannot be read.
+ */
+export function containedIdsLive(live: ContainedLive): ContainedSinkIds {
+  const engine = openLive(live.engine);
+  try {
+    const history = openLive(live.history);
+    try {
+      const ids = containedIn(engine, history);
+      return unionIds(ids, reachedIn(history, ids.threads));
+    } finally {
+      history?.close();
+    }
+  } finally {
+    engine?.close();
+  }
+}
+
+/** A copy opened for the pass, and whether anything in it changed. */
+interface OpenCopy {
+  readonly path: string;
+  readonly db: Database.Database;
+  readonly wasWal: boolean;
+  changed: boolean;
+}
+
+function openCopy(path: string): OpenCopy {
+  const wasWal = setJournalBytes(path, 1);
+  const db = new Database(path, { fileMustExist: true });
+  try {
+    // The copy's schema is not trusted to run code it names.
+    db.pragma('trusted_schema = OFF');
+    db.pragma('journal_mode = DELETE');
+    db.pragma('secure_delete = ON');
+    // The cascades the live stores rely on (a bulk run's targets, a chat's messages).
+    db.pragma('foreign_keys = ON');
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+  return { path, db, wasWal, changed: false };
+}
+
+/** Rebuilds a copy that changed, closes it, checks no journal file is beside it and sets its journal mode back. */
+function closeCopy(copy: OpenCopy, failed: boolean): void {
+  try {
+    if (!failed && copy.changed) copy.db.exec('VACUUM');
+  } finally {
+    copy.db.close();
+  }
+  if (failed) return;
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    if (presentAt(`${copy.path}${suffix}`)) throw new Error(`A ${suffix.slice(1)} file was left beside a copy the contained strip changed.`);
+  }
+  if (copy.wasWal) setJournalBytes(copy.path, 2);
+}
+
+/**
+ * The few members of `EngineDb` the stores below read on a copy: the handle and the text codec of
+ * the live engine.db (`engineTextCodec`, the same key derivation and functions). The copy is
+ * byte-equal to the live file, so the live key reads it. A text that is encrypted and cannot be
+ * decrypted (no key, a wrong key, damaged) throws, and the pass with it: a seeded line in the
+ * `profile` block that cannot be read cannot be found and taken out, and a copy is not kept with
+ * it. A store reached on the copy that reads any other member fails with a TypeError, and the
+ * pass with it.
+ */
+function copyEngine(db: Database.Database, codec: EngineTextCodec): EngineDb {
+  const dec = (text: string): string => {
+    if (!text) return text;
+    const r = codec.decStrict(text);
+    if (!r.ok) throw new Error('Stored text in the copy of engine.db cannot be decrypted with the vault key.');
+    return r.text;
+  };
+  const members: Pick<EngineDb, 'getDb' | 'enc' | 'dec' | 'tryDec' | 'decStrict'> = {
+    getDb: () => db, enc: (text) => codec.enc(text), dec, tryDec: dec, decStrict: (text) => codec.decStrict(text),
+  };
+  return members as EngineDb;
+}
+
+/** Whether a row of a copy of datastore.db links the subject, read as `DataStore.hasRecordsForSubject` reads it. */
+function recordProbeOn(db: Database.Database | null): RecordProbe {
+  return {
+    hasRecordsForSubject(subjectId: string): boolean {
+      if (db === null || !hasTable(db, 'ds_collections')) return false;
+      for (const c of db.prepare('SELECT name, schema_json FROM ds_collections').all() as Array<{ name: unknown; schema_json: unknown }>) {
+        if (typeof c.name !== 'string' || !COLLECTION_NAME_RE.test(c.name) || RESERVED_NAMES.has(c.name) || typeof c.schema_json !== 'string') {
+          throw new Error('ds_collections in the copy does not read.');
+        }
+        const columns = JSON.parse(c.schema_json) as Array<{ name?: unknown; type?: unknown }>;
+        const subjectCols = columns.filter((col) => col.type === 'subject').map((col) => col.name);
+        if (subjectCols.length === 0) continue;
+        if (!subjectCols.every((n): n is string => typeof n === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(n))) throw new Error('ds_collections in the copy does not read.');
+        const sql = `SELECT 1 FROM "ds_${c.name}" WHERE ${subjectCols.map((n) => `"${n}" = ?`).join(' OR ')} LIMIT 1`;
+        if (db.prepare(sql).get(...subjectCols.map(() => subjectId)) !== undefined) return true;
+      }
+      return false;
+    },
+  };
+}
+
+/** The sinks whose own functions take a handle, registered with stores on the copies. */
+function copySinks(history: Database.Database | null, engine: Database.Database | null, codec: EngineTextCodec): Map<string, ContainedTxSink> {
+  const registry = new ContainedSinkRegistry();
+  const triggers = (): TriggerStore | null => (engine === null ? null : new TriggerStore(copyEngine(engine, codec)));
+  registerThreadContentSinks(registry, {
+    knowledgeLayer: () => null,
+    durableStore: () => Promise.resolve(null),
+    threadStore: () => (history === null ? null : new ThreadStore(history)),
+    promptStore: () => null,
+  });
+  registerStoreErasureSinks(registry, { triggers, bulkLedger: () => null });
+  registerContainedGapSinks(registry, { triggers, workflows: () => null });
+  const out = new Map<string, ContainedTxSink>();
+  for (const s of registry.all()) if (s.target.kind === 'tx') out.set(s.name, s as ContainedTxSink);
+  return out;
+}
+
+function sinkOf(sinks: Map<string, ContainedTxSink>, name: string): ContainedTxSink {
+  const s = sinks.get(name);
+  if (s === undefined) throw new Error(`The contained sink ${name} is not registered.`);
+  return s;
+}
+
+/** How many ids one `IN (…)` takes. */
+const CHUNK = 500;
+
+function deleteIn(db: Database.Database, sql: (marks: string) => string, ids: readonly string[]): number {
+  let n = 0;
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const part = ids.slice(i, i + CHUNK);
+    n += db.prepare(sql(part.map(() => '?').join(','))).run(...part).changes;
+  }
+  return n;
+}
+
+/**
+ * Leaves what the contained sinks erase out of `copies`, by the containers read from `live` now
+ * and what they reached in the copy of history.db and in the live one. Call it once, after the
+ * last file is copied and before any copy is hashed, sealed or read for sending. Returns what was
+ * left out. Throws on any error; the caller then fails the copy.
+ */
+export function stripContainedFromCopies(copies: ContainedCopies, live: ContainedLive): ContainedLeftOut {
+  const liveIds = containedIdsLive(live);
+  const opened: OpenCopy[] = [];
+  let failed = true;
+  try {
+    const open = (path: string | null | undefined): OpenCopy | null => {
+      if (path === null || path === undefined || !existsSync(path)) return null;
+      const c = openCopy(path);
+      opened.push(c);
+      return c;
+    };
+    const history = open(copies.history);
+    const engine = open(copies.engine);
+    // Read first in the copies too: a record the copy holds that the live file no longer does is
+    // still a container (the set is a superset, never a subset).
+    const containers = unionIds(liveIds, containedIn(engine?.db ?? null, history?.db ?? null));
+    if (containers.threads.length === 0 && containers.bulkRuns.length === 0) {
+      failed = false;
+      return { ...NO_CONTAINED_LEFT_OUT };
+    }
+    const agentMemory = open(copies.agentMemory);
+    const datastore = open(copies.datastore);
+    const ids = unionIds(containers, reachedIn(history?.db ?? null, containers.threads));
+    const left = strip(ids, history, engine, agentMemory, datastore, copies.sweeps ?? null, engineTextCodec(live.vaultKey));
+    failed = false;
+    return left;
+  } finally {
+    // Every copy is closed; the first error is the one that is thrown.
+    let firstError: unknown = null;
+    for (const c of opened.reverse()) {
+      try { closeCopy(c, failed); } catch (err) { if (firstError === null) firstError = err; }
+    }
+    if (firstError !== null && !failed) throw firstError;
+  }
+}
+
+function strip(ids: ContainedSinkIds, history: OpenCopy | null, engine: OpenCopy | null, agentMemory: OpenCopy | null, datastore: OpenCopy | null, sweeps: CopyLedgers | null, codec: EngineTextCodec): ContainedLeftOut {
+  const left: ContainedLeftOut = { ...NO_CONTAINED_LEFT_OUT };
+  const ctx: ContainedSinkCtx = { kind: 'copy', connectionId: null, containerIds: ids };
+  const sinks = copySinks(history?.db ?? null, engine?.db ?? null, codec);
+  // Rebuilt whatever the counts say: a rewrite in place (an entry handed to another source's
+  // wording, a run blanked) counts no row, and its old bytes must not stay in a free page.
+  for (const c of [history, engine, agentMemory]) if (c !== null) c.changed = true;
+  const count = (_copy: OpenCopy, n: number): void => {
+    left.rows += n;
+  };
+
+  // engine.db, before the chats go: what they taught and the memories they wrote.
+  let knowledge: KnowledgeStore | null = null;
+  if (engine !== null) {
+    const db = engine.db;
+    const ce = copyEngine(db, codec);
+    left.bulk_runs = hasTable(db, 'bulk_runs') ? countIn(db, 'bulk_runs', 'id', ids.bulkRuns) : 0;
+    for (const name of ['bulk-triggers', 'bulk-runs', 'audit-requests']) count(engine, sinkOf(sinks, name).erase(ctx, db));
+    // The entries in every state: no mail is sent from a copy.
+    count(engine, deleteIn(db, (m) => `DELETE FROM approval_entries WHERE id IN (${m})`, containedApprovals(db, ids).map((r) => r.id)));
+    const plans = containedPlanRows(db, ids.threads);
+    const workflows = new WorkflowStore(ce);
+    const triggers = new TriggerStore(ce);
+    const reads = workflowRunReadsOn(history?.db ?? null);
+    for (const r of plans.only) if (r.kind === 'workflow' && workflows.removeExact(r.id, reads)) count(engine, 1);
+    const planIds = new Set([...plans.only.filter((r) => r.kind === 'trigger').map((r) => r.id), ...plans.planIds]);
+    for (const p of planIds) if (triggers.remove(p)) count(engine, 1);
+    knowledge = new KnowledgeStore(ce, new SubjectStore(ce), null, { readOnly: true });
+    count(engine, knowledge.deleteByThreads(ids.threads).removed);
+  }
+  if (agentMemory !== null) {
+    const graph = engine !== null ? new MemoryGraphStore(copyEngine(engine.db, codec)) : null;
+    for (const t of ids.threads) {
+      const memoryIds = (agentMemory.db.prepare('SELECT id FROM memories WHERE source_thread_id = ?').all(t) as Array<{ id: string }>).map((r) => r.id);
+      if (memoryIds.length === 0) continue;
+      if (engine !== null && knowledge !== null && graph !== null) {
+        knowledge.recordLinkedMints(t, memoryIds);
+        count(engine, graph.purgeMemories(memoryIds));
+      }
+      count(agentMemory, purgeThreadMemoriesOn(agentMemory.db, t));
+    }
+  }
+
+  // history.db: the runs' content, the debug captures, the questions, then the chats.
+  if (history !== null) {
+    const db = history.db;
+    left.threads = hasTable(db, 'threads') ? countIn(db, 'threads', 'id', ids.threads) : 0;
+    count(history, sinkOf(sinks, 'run-content').erase(ctx, db));
+    count(history, sinkOf(sinks, 'wire-snapshots').erase(ctx, db));
+    const sessions = [...new Set([...ids.threads, ...ids.pipelines])];
+    if (hasTable(db, 'pending_prompts')) count(history, deleteIn(db, (m) => `DELETE FROM pending_prompts WHERE session_id IN (${m})`, sessions));
+    count(history, sinkOf(sinks, 'threads').erase(ctx, db));
+  }
+
+  // engine.db, once the chats are gone: the merge records, then the subjects the chats created.
+  if (engine !== null && knowledge !== null) {
+    const minted = knowledge.threadMintIds(ids.threads);
+    if (minted.length > 0) {
+      if (sweeps !== null) left.files += removeLedgers(sweeps, minted);
+      const anchors = history !== null ? new ThreadStore(history.db) : { listBySubjectId: (): readonly unknown[] => [] };
+      const refs = makeSubjectExternalRefs(anchors, recordProbeOn(datastore?.db ?? null));
+      if (refs === null) throw new Error('The subjects in the copy cannot be checked.');
+      const { reaped } = knowledge.reapThreadMints(ids.threads, refs);
+      count(engine, reaped.length);
+    }
+    // The records of which chat created which subject go with the chats.
+    count(engine, deleteIn(engine.db, (m) => `DELETE FROM subject_mints WHERE thread_id IN (${m})`, ids.threads));
+  }
+  return left;
+}
+
+/**
+ * What a workflow's delete reads of the run history (`RunHistory.workflowRunReads`), read from the
+ * copy of history.db with the statements `RunHistory.hasWorkflowRuns` and
+ * `getWorkflowOriginChats` run. Without a copy of history.db every workflow counts as having runs,
+ * so its chat links stay: they only hide words, never show them.
+ */
+function workflowRunReadsOn(history: Database.Database | null): WorkflowRunReads {
+  if (history === null) return { originChats: () => [], hasRuns: () => true };
+  return {
+    originChats: (workflowId) => (history.prepare("SELECT DISTINCT origin_thread_id AS id FROM pipeline_runs WHERE workflow_id = ? AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
+      .all(workflowId) as Array<{ id: string }>).map((r) => r.id),
+    hasRuns: (workflowId) => history.prepare('SELECT 1 FROM pipeline_runs WHERE workflow_id = ? LIMIT 1').get(workflowId) !== undefined,
+  };
+}
+
+/** How many rows of `table` have `column` among `ids`. */
+function countIn(db: Database.Database, table: string, column: string, ids: readonly string[]): number {
+  let n = 0;
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const part = ids.slice(i, i + CHUNK);
+    const row = db.prepare(`SELECT COUNT(*) AS n FROM "${table}" WHERE "${column}" IN (${part.map(() => '?').join(',')})`).get(...part) as { n: number };
+    n += row.n;
+  }
+  return n;
+}
+
+/**
+ * Leaves out of the copy every merge record that names one of `subjectIds` anywhere in it, read as
+ * text as the sink reads it, so one that does not parse is still found. A record that cannot be read
+ * throws. Returns how many went.
+ */
+function removeLedgers(ledgers: CopyLedgers, subjectIds: readonly string[]): number {
+  const quoted = subjectIds.map((id) => JSON.stringify(id));
+  let removed = 0;
+  for (const name of ledgers.names()) {
+    if (!isMergeLedgerFileName(name)) continue;
+    const text = ledgers.read(name);
+    if (!quoted.some((q) => text.includes(q))) continue;
+    ledgers.remove(name);
+    removed++;
+  }
+  return removed;
+}

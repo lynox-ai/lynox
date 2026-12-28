@@ -2252,6 +2252,34 @@ export interface EngineDbOptions {
  * All methods are synchronous (better-sqlite3 is sync). Mirrors the RunHistory
  * constructor + corruption-recovery + encryption pattern.
  */
+/** Encrypt text as {@link EngineDb.enc} stores it under `key`; plaintext without a key. */
+function encryptEngineText(key: Buffer | null, text: string): string {
+  if (!key || !text) return text;
+  const iv = randomBytes(CRYPTO_IV_LENGTH);
+  const cipher = createCipheriv(CRYPTO_ALGORITHM, key, iv, { authTagLength: CRYPTO_TAG_LENGTH });
+  const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return ENCRYPTED_PREFIX + Buffer.concat([iv, tag, encrypted]).toString('base64');
+}
+
+/** The text codec of engine.db's encrypted columns, without a database ({@link engineTextCodec}). */
+export interface EngineTextCodec {
+  /** As {@link EngineDb.enc}. */
+  enc(text: string): string;
+  /** As {@link EngineDb.decStrict}. */
+  decStrict(text: string): StrictDecryptResult;
+}
+
+/**
+ * The codec an `EngineDb` opened with `vaultKey` uses for its encrypted columns, the same key
+ * derivation and the same functions, for a copy of engine.db that must not be opened as an
+ * `EngineDb` (its constructor migrates the file). An empty or absent key: no key, as in `EngineDb`.
+ */
+export function engineTextCodec(vaultKey: string | null | undefined): EngineTextCodec {
+  const key = vaultKey ? deriveEngineEncKey(vaultKey) : null;
+  return { enc: (text) => encryptEngineText(key, text), decStrict: (text) => strictDecrypt(text, key) };
+}
+
 export class EngineDb {
   private db: Database.Database;
   private readonly dbPath: string;
@@ -2460,12 +2488,7 @@ export class EngineDb {
    * nested rather than separate modules, fold this back to a private `_enc`.
    */
   enc(text: string): string {
-    if (!this._encKey || !text) return text;
-    const iv = randomBytes(CRYPTO_IV_LENGTH);
-    const cipher = createCipheriv(CRYPTO_ALGORITHM, this._encKey, iv, { authTagLength: CRYPTO_TAG_LENGTH });
-    const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
-    const tag = cipher.getAuthTag();
-    return ENCRYPTED_PREFIX + Buffer.concat([iv, tag, encrypted]).toString('base64');
+    return encryptEngineText(this._encKey, text);
   }
 
   /** Whether {@link keyedHash} is an HMAC (a vault key is set) or plain SHA-256. A
