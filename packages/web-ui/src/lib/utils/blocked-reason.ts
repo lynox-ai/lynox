@@ -271,7 +271,7 @@ export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReason
     // store such a cause (`parseOverwriteHeldReason`), and the line says nothing of one.
     if (reason.tables.length === 0) return { before: '', hosts: [], after: '' };
     // As for a refused read, where the status already says the rows were not written (`only`), the
-    // line does not say it again (U-866). Several tables, named or counted, take the plural sentence.
+    // line does not say it again. Several tables, named or counted, take the plural sentence.
     const many = reason.tables.length + (reason.more ?? 0) > 1;
     const key = reason.only === true
       ? (many ? 'triggers.run_cause.overwrite_held_only_many' : 'triggers.run_cause.overwrite_held_only_one')

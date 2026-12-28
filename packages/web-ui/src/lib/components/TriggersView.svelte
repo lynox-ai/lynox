@@ -947,7 +947,7 @@
 								<p class="mt-1 text-xs text-text-muted break-words" data-read-refused-way>{t('triggers.run_cause.read_refused_way')}</p>
 								{/if}
 								<!-- The same for a held overwrite: a run on its own is held again; in the chat lynox asks the
-								     owner before it overwrites (U-866). -->
+								     owner before it overwrites. -->
 								{#if viewer === 'owner' && trigger.blocked_reason.kind === 'overwrite_held' && trigger.blocked_reason.asks === true}
 								<p class="mt-1 text-xs text-text-muted break-words" data-overwrite-held-way>{t('triggers.run_cause.overwrite_held_way')}</p>
 								{/if}
