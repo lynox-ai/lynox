@@ -12,14 +12,13 @@
  * - `inventorySetQuantities` sets an absolute quantity. Each quantity names `changeFromQuantity`,
  *   the quantity the writer expects to replace; a stored quantity that differs refuses the write
  *   with `CHANGE_FROM_QUANTITY_STALE`. The older `compareQuantity` does not exist at 2026-10.
- * - From 2026-07 the mutation needs an idempotency key, given with `@idempotent(key:)`.
+ * - From 2026-07 the mutation needs an idempotency key, given with `@idempotent(key:)`. The key
+ *   is the caller's (see {@link ShopifyInventoryWrite}).
  * - `name` is `available` (setting `on_hand` is deprecated); `reason` is a free string Shopify
  *   checks against its own list, `correction` among them.
  * - The scopes are `write_inventory` for the write, `read_inventory` for the level and
  *   `read_locations` for the store's locations.
  */
-import { createHash } from 'node:crypto';
-
 /** The quantity name the form reads and writes. */
 export const SHOPIFY_INVENTORY_QUANTITY_NAME = 'available';
 
@@ -154,74 +153,46 @@ export function shopifyInventoryPlanOf(stored: number, quantity: number): Shopif
  * it against. `set` writes the approved value; `undo` writes the before-image back, from the
  * approved value. `from` is the approved before-image held by the ledger, never a read made at
  * apply time: a store that moved since the approval then refuses the write as stale, instead of
- * the write overwriting what changed in between. `attempt` is the step's attempt as
- * {@link shopifyInventoryNextAttempt} gives it from the ledger, never a caller's count: a send
- * whose answer was lost keeps its attempt, so Shopify answers a resend from its record of the
- * first send instead of applying the change twice.
+ * the write overwriting what changed in between.
+ *
+ * `key` is the idempotency key Shopify requires, given by the caller; this module only checks
+ * its form. Which key a send carries, when a step may be sent again, and what an answer means
+ * for a send whose earlier answer was lost belong to the ledger's flow that sends these writes,
+ * not to this module.
  */
 export interface ShopifyInventoryWrite {
   readonly op: 'set' | 'undo';
-  readonly runId: string;
   readonly target: string;
   readonly quantity: number;
   readonly from: number;
-  readonly attempt: number;
+  readonly key: string;
 }
 
-/**
- * The idempotency key of a write: the same for the same run, target, step and values, so a send
- * the store already took is not taken twice; another for anything else. Hex of a SHA-256, so it
- * carries nothing of the run but its hash.
- */
-export function shopifyInventoryIdempotencyKey(write: ShopifyInventoryWrite): string {
-  const parts = [write.runId, write.target, write.op, write.from, write.quantity, write.attempt];
-  return createHash('sha256').update(JSON.stringify(parts), 'utf8').digest('hex');
-}
+/** The form of an idempotency key the form sends: 64 lower-case hex digits. */
+const IDEMPOTENCY_KEY = /^[0-9a-f]{64}$/;
 
 /**
- * The body of a write; null when it does not fit: a target that is not one, a run without an id,
- * an attempt that is not a count, a quantity or a starting quantity the form does not write (so
- * every write that is built can be undone), or a write that would change nothing.
+ * The body of a write; null when it does not fit: a target that is not one, a key not of the
+ * form, a quantity or a starting quantity the form does not write (so every write that is built
+ * can be undone), or a write that would change nothing.
  */
 export function shopifyInventorySetBody(write: ShopifyInventoryWrite): string | null {
   const target = shopifyInventoryTargetOf(write.target);
-  if (target === null || write.runId === '' || !Number.isSafeInteger(write.attempt) || write.attempt < 0) return null;
+  if (target === null || !IDEMPOTENCY_KEY.test(write.key)) return null;
   if (!isShopifyInventoryQuantity(write.quantity) || !isShopifyInventoryQuantity(write.from) || write.quantity === write.from) return null;
   return JSON.stringify({
     query: SHOPIFY_INVENTORY_SET_DOCUMENT,
-    variables: { i: target.item, l: target.location, q: write.quantity, f: write.from, k: shopifyInventoryIdempotencyKey(write) },
+    variables: { i: target.item, l: target.location, q: write.quantity, f: write.from, k: write.key },
   });
 }
 
 /**
- * The attempt the next send of a step carries, from the last send of that step in the run and
- * its answer, or null where the step must not be sent again under this approval:
- * - no send yet: attempt 0;
- * - the answer was lost or unreadable (a timeout among them): the same attempt, so the same
- *   key, and a send the store already took is answered from its record, not applied again;
- * - written: a new attempt only where the step was undone since (applied again after an
- *   undo); otherwise none, the step is done;
- * - stale or refused: none. The store moved or refused the write; a new send needs a new
- *   approval against what the store now holds.
- */
-export function shopifyInventoryNextAttempt(
-  last: { readonly attempt: number; readonly answer: ShopifyInventoryWriteAnswer['kind'] } | null, undoneSince: boolean,
-): number | null {
-  if (last === null) return 0;
-  if (!Number.isSafeInteger(last.attempt) || last.attempt < 0) return null;
-  switch (last.answer) {
-    case 'unreadable': return last.attempt;
-    case 'written': return undoneSince ? last.attempt + 1 : null;
-    case 'stale': case 'refused': return null;
-  }
-}
-
-/**
  * The undo of a write: the before-image written back, checked against the approved value the
- * write left. A store that has moved on since refuses it, as it refuses a stale write.
+ * write left, under the key the caller gives it. A store that has moved on since refuses it, as
+ * it refuses a stale write.
  */
-export function shopifyInventoryUndoOf(write: ShopifyInventoryWrite, attempt: number): ShopifyInventoryWrite {
-  return { op: 'undo', runId: write.runId, target: write.target, quantity: write.from, from: write.quantity, attempt };
+export function shopifyInventoryUndoOf(write: ShopifyInventoryWrite, key: string): ShopifyInventoryWrite {
+  return { op: 'undo', target: write.target, quantity: write.from, from: write.quantity, key };
 }
 
 /** What a write's answer says. */
@@ -234,7 +205,8 @@ export type ShopifyInventoryWriteAnswer =
 /**
  * A write's answer from its `data`. Written only without user errors and with an adjustment
  * group; `CHANGE_FROM_QUANTITY_STALE` alone is stale (the store changed since the read); every
- * other error is a refusal, named by its codes.
+ * other error is a refusal, named by its codes. This names one answer only: whether a send may
+ * have landed although its answer is not `written` is the ledger's to decide.
  */
 export function shopifyInventoryWriteAnswer(data: unknown): ShopifyInventoryWriteAnswer {
   if (data === null || typeof data !== 'object') return { kind: 'unreadable' };
