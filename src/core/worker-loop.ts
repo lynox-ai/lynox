@@ -21,7 +21,7 @@ import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, EVENT_LIMIT_STOPPED, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
+import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, EVENT_LIMIT_STOPPED, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -320,6 +320,12 @@ const saidAs = (title: string): Said => ({ title, withheld: false });
 /** A dropped event's reason that is not lynox's own, counted apart in the drain's summary. */
 const WITHHELD_REASON = '';
 const ownSentence = (name: string, say: SayNotice): OwnSentence => ({ ownSentence: name, say });
+/** What a run a limit stopped has to report besides the stop (`#recordLimitStop`): for its stored
+ *  result, the owner's push, and the push of the person it ran for. Each empty or opening with a newline. */
+interface LimitStopReport { readonly stored: string; readonly ownerLines: string; readonly grantLines: string }
+/** The period a limit stop is told once in: the month for the monthly budget, the day otherwise
+ *  (the start of the next one, `capResetAt`). */
+const limitStopPeriod = (limit: LimitStop['limit'], now: Date): number => capResetAt(limit === 'monthly' ? 'monthly' : 'daily', now).getTime();
 /** How each end of a run is recorded and announced (`recordAndNotify`). */
 const RUN_END_LOOK = {
   success: { status: 'success', mark: '\u2713', priority: 'normal' },
@@ -1388,18 +1394,23 @@ export class WorkerLoop {
   }
 
   /**
-   * A workflow run a spending limit stopped before a step (`LimitStop`): the limit per run, or the
-   * daily or monthly budget. Before its first step nothing of it ran, so it is a run that did not
-   * start (`#recordNotRun`), as a cap's refusal before the start is. After it, it is recorded as its
-   * own end, `limit_stopped`, with the stop as numbers (`LimitStopRunCause`) for the Triggers view:
-   * not failed, no retry (the same occurrence would meet the same limit), no escalation thread. The
-   * steps that finished keep their results and their cost.
+   * A workflow run a spending limit stopped before a step (`LimitStop`, a clean stop: no step failed
+   * for anything else): the limit per run, or the daily or monthly budget. With no step done nothing
+   * of it ran, so it is a run that did not start (`#recordNotRun`), as a cap's refusal before the
+   * start is. After a step, it is recorded as its own end, `limit_stopped`, with the stop as numbers
+   * (`LimitStopRunCause`) for the Triggers view: not failed, no retry (the same occurrence would meet
+   * the same limit), no escalation thread. The steps that finished keep their results and their cost.
    *
-   * Told with priority normal, once per stop of the same limit in a row: the told key is the one a
-   * not-run refusal keeps (`#notRunTold`), and a run that ends otherwise clears it (`#recordRun`). A
-   * webhook event's stop is told by the drain, from its event, as every event's end.
+   * What the owner must read of the run whatever its end (`report`: a send refused for a target the
+   * owner did not name, a write refused or possibly landed, why it had no write grant) stays in the
+   * stored result and in both pushes, as on a success or a failure.
+   *
+   * Told with priority normal, once per stop of the same limit in a row and per period (the day for
+   * the daily budget and the limit per run, the month for the monthly one), for a schedule and a
+   * webhook's events alike: the told key is the one a not-run refusal keeps (`#notRunTold`), and a
+   * run that ends otherwise clears it (`#recordRun`). A run with lines to report is told each time.
    */
-  #recordLimitStop(task: TriggerRecord, stop: LimitStop, runAs: RequestPrincipal, byEvent: boolean, runId: string | undefined): void {
+  #recordLimitStop(task: TriggerRecord, stop: LimitStop, runAs: RequestPrincipal, byEvent: boolean, runId: string | undefined, report: LimitStopReport): void {
     const slot = this.#runSlotOf(task.id);
     if (stop.stepsDone === 0) {
       const cause: NotRunCause = stop.limit === 'run'
@@ -1419,11 +1430,12 @@ export class WorkerLoop {
       selfHosted: !isHostedInstance(tier),
       ...(stop.limit === 'run' ? {} : { resetAtMs: capResetAt(stop.limit, now).getTime() }),
     };
-    endEvent(slot, { state: 'failed', reason: EVENT_LIMIT_STOPPED, runId });
-    this.#recordRun(this.engine.getTaskManager(), task.id, limitStopCard(lang, cause, now), 'limit_stopped', undefined, { cause, runId });
-    if (byEvent) return;
-    const tellKey = `limit_stop:${stop.limit}`;
-    if (this.#notRunTold.get(task.id) === tellKey) return;
+    // A webhook event's stop is told here, with the run's push, and not again by the drain.
+    endEvent(slot, { state: 'failed', reason: eventLimitStopped(stop.stepsDone), runId });
+    this.#recordRun(this.engine.getTaskManager(), task.id, `${limitStopCard(lang, cause, now)}${report.stored}`, 'limit_stopped', undefined, { cause, runId });
+    const hasLines = report.ownerLines !== '' || report.grantLines !== '';
+    const tellKey = `limit_stop:${stop.limit}:${String(limitStopPeriod(stop.limit, now))}`;
+    if (this.#notRunTold.get(task.id) === tellKey && !hasLines) return;
     if (!this.#notRunTold.has(task.id) && this.#notRunTold.size >= NOT_RUN_KEYS_MAX) this.#notRunTold.clear();
     // Not marked told from inside a test run by hand, whose push is dropped (`#notify`).
     if (!inAnyTestRun()) this.#notRunTold.set(task.id, tellKey);
@@ -1434,12 +1446,18 @@ export class WorkerLoop {
       return { title: `${look.mark} ${push.title}`, body: push.body };
     };
     const notice = { ...say(saidAs(task.title)), taskId: task.id, priority: look.priority };
-    void this.#notify({ ...notice, audience: 'owner' }, ownSentence(task.title, say));
-    // And to the person the run was for, under the plan's name for them, as a not-run notice goes.
+    // With lines of the run's own (a target it tried, a write), the push is held back while an
+    // erasure overlaps the run, as any run end's push: they can name what the erasure clears.
+    if (report.ownerLines === '') void this.#notify({ ...notice, audience: 'owner' }, ownSentence(task.title, say));
+    else void this.#notify({ ...notice, body: `${notice.body}${report.ownerLines}`, audience: 'owner' });
+    // And to the person the run was for, under the plan's name for them, as a not-run notice goes,
+    // with the sends it refused in the lines a grant reads (`#grantRefusedNotice`).
     const forMandate = questionMandate(runAs);
     if (forMandate !== null) {
       const name = this.#planNameFor(task, runAs);
-      void this.#notify({ ...notice, ...say(saidAs(name)), ...forMandate }, ownSentence(name, say));
+      const theirs = { ...notice, ...say(saidAs(name)), ...forMandate };
+      if (report.grantLines === '') void this.#notify(theirs, ownSentence(name, say));
+      else void this.#notify({ ...theirs, body: `${theirs.body}${report.grantLines}` });
     }
   }
 
@@ -2704,6 +2722,9 @@ export class WorkerLoop {
             // that one stays on the event and is not pushed.
             // A mapping refusal opens with lynox's sentence and goes on with the owner's own
             // workflow; only the sentence is told.
+            // A run a spending limit stopped was told by its own push (`#recordLimitStop`), once per
+            // stop of the same kind in a row, as a schedule's.
+            if (ended.reason !== null && eventLimitStoppedStep(ended.reason) !== undefined) continue;
             const said = ended.reason === null ? EVENT_RUN_FAILED
               : OWN_FAILURE_REASONS.has(ended.reason) ? ended.reason
               : ended.reason.startsWith(EVENT_MAPPING_REFUSED) ? EVENT_MAPPING_REFUSED
@@ -5491,7 +5512,12 @@ export class WorkerLoop {
     // A spending limit stopped the run before a step: its own end, not a failure (`#recordLimitStop`).
     // A run also refused a page keeps that failure, which says more about what it did not do.
     if (result.limitStop !== undefined && readRefused === null) {
-      this.#recordLimitStop(task, result.limitStop, runAs, event !== undefined, result.runId);
+      const grantRefused = this.#grantRefusedNotice(result.originRefusals ?? [], null);
+      this.#recordLimitStop(task, result.limitStop, runAs, event !== undefined, result.runId, {
+        stored: grantReport,
+        ownerLines: grantLines.length > 0 ? `\n${grantLines.map((l) => `\u2022 ${l}`).join('\n')}` : '',
+        grantLines: grantRefused !== null ? `\n${grantRefused}` : '',
+      });
       return;
     }
     const success = result.status === 'completed' && readRefused === null;
@@ -6002,7 +6028,7 @@ export class WorkerLoop {
   #settleEvent(taskId: string, event: SlotEvent, entry: ActiveTask): void {
     const settle = (overlapped: boolean): void => {
       const outcome = entry.event?.outcome;
-      if (overlapped && outcome?.state === 'failed' && !LYNOX_END_SENTENCES.has(outcome.reason)) entry.event!.outcome = { ...outcome, reason: STORE_ERASED_RESULT };
+      if (overlapped && outcome?.state === 'failed' && !LYNOX_END_SENTENCES.has(outcome.reason) && eventLimitStoppedStep(outcome.reason) === undefined) entry.event!.outcome = { ...outcome, reason: STORE_ERASED_RESULT };
       event.settle(entry);
     };
     const history = this.engine.getRunHistory?.();

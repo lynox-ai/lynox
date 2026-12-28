@@ -58,12 +58,29 @@ export const EVENT_CAP_NOT_STARTED = 'the daily or monthly AI budget was used up
 /** As {@link EVENT_HOLD_NOT_STARTED}, for a run a check before the start did not let begin. */
 export const EVENT_HOOK_NOT_STARTED = 'a check before the start did not let the run begin. lynox does not make up for it. Make any change by hand or in a chat.';
 /** As {@link EVENT_HOLD_NOT_STARTED}, for a run whose limit per run was below what its first step needs. */
-export const EVENT_RUN_LIMIT_NOT_STARTED = 'the limit per run was too low for the workflow\'s first step. lynox does not make up for it. Make any change by hand or in a chat. You can change the limit under Settings → Limits, in the field “Per conversation or run”.';
+export const EVENT_RUN_LIMIT_NOT_STARTED = 'the limit per run was too low for this workflow\'s first step, so it did nothing. lynox does not make up this run. You can change the limit under Settings → Limits, in the field “Per conversation or run”.';
 /** The reasons a webhook event's workflow run did not start for; the drain tells them grouped. */
 export const EVENT_NOT_STARTED_REASONS: ReadonlySet<string> = new Set([EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_RUN_LIMIT_NOT_STARTED]);
-/** Why an event's workflow run ended before all its steps: a spending limit stopped it after some of
- *  them. Not a failure; told on its own, as lynox's own sentence, never with the limit's message. */
-export const EVENT_LIMIT_STOPPED = 'An event\'s run stopped at a spending limit after some of its steps; the steps that finished keep their results. lynox does not run the other steps of this event; later events run as usual. You can change the limits under Settings → Limits.';
+/** What an event's limit-stop reason says after the step: the rest of the sentence, fixed. */
+const EVENT_LIMIT_STOPPED_REST = '. The finished steps keep their result. lynox does not make up the remaining steps of this event. You can change the limits under Settings → Limits. The trigger stays on.';
+const EVENT_LIMIT_STOPPED_HEAD = 'A run for an event stopped at a spending limit after ';
+/**
+ * Why an event's workflow run ended before all its steps: a spending limit stopped it after step
+ * `n` (`after some steps` without one). Not a failure; told by the run's own push, never with the
+ * limit's message. The trigger stays on: a webhook trigger's status is not written by a run's end.
+ */
+export function eventLimitStopped(stepsDone?: number): string {
+  return `${EVENT_LIMIT_STOPPED_HEAD}${stepsDone === undefined ? 'some steps' : `step ${String(stepsDone)}`}${EVENT_LIMIT_STOPPED_REST}`;
+}
+/** The reason without a step number. */
+export const EVENT_LIMIT_STOPPED = eventLimitStopped();
+/** The step a stored limit-stop reason names: a number, null for `after some steps`, undefined for any other reason. */
+export function eventLimitStoppedStep(stored: string): number | null | undefined {
+  if (stored === EVENT_LIMIT_STOPPED) return null;
+  const m = /^A run for an event stopped at a spending limit after step ([1-9][0-9]{0,4})\. /.exec(stored);
+  if (m === null || stored !== eventLimitStopped(Number(m[1]))) return undefined;
+  return Number(m[1]);
+}
 /** The fixed result of a mandate's start by hand of a plan that acts for another mandate. */
 export const PLAN_OF_ANOTHER_RESULT = 'Not run: this plan acts for another person with delegated access, so only the owner may start it by hand.';
 /** The fixed result of a plan's run that did not start because its start could not be recorded. */
@@ -862,6 +879,10 @@ let deEventReasons: Readonly<Record<string, string>> | undefined;
 function deEventReason(stored: string): string {
   const own = deEventReasonTable()[stored];
   if (own !== undefined) return own;
+  const limitStep = eventLimitStoppedStep(stored);
+  if (limitStep !== undefined) {
+    return `Ein Lauf zu einem Ereignis hat ${limitStep === null ? 'nach einigen Schritten' : `nach Schritt ${String(limitStep)}`} an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits. Der Trigger bleibt an.`;
+  }
   const workflowId = firstRunUnconfirmedId(stored);
   if (workflowId !== undefined) {
     return `Workflow „${saidWorkflowId(workflowId)}“ ist vor dem ersten Lauf noch nicht bestätigt; der Auslöser ist darum aus. Plane den Workflow in der Bibliothek ein und schalte den Auslöser wieder ein.`;
@@ -882,7 +903,7 @@ function deEventReason(stored: string): string {
  * generated id in it), and so may be told: any other text can be a run's or a third party's.
  */
 export function isOwnEventReason(stored: string): boolean {
-  return deEventReasonTable()[stored] !== undefined || firstRunUnconfirmedId(stored) !== undefined
+  return deEventReasonTable()[stored] !== undefined || eventLimitStoppedStep(stored) !== undefined || firstRunUnconfirmedId(stored) !== undefined
     || webhookAwaitsStampId(stored) !== undefined || eventModeRefusedId(stored) !== undefined;
 }
 
@@ -901,8 +922,7 @@ function deEventReasonTable(): Readonly<Record<string, string>> {
     [EVENT_HOLD_NOT_STARTED]: 'Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.',
     [EVENT_CAP_NOT_STARTED]: 'Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.',
     [EVENT_HOOK_NOT_STARTED]: 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.',
-    [EVENT_RUN_LIMIT_NOT_STARTED]: 'Die Grenze pro Lauf reichte nicht für den ersten Schritt des Workflows. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Ändern lässt sie sich unter Einstellungen → Limits, im Feld „Pro Gespräch oder Lauf“.',
-    [EVENT_LIMIT_STOPPED]: 'Ein Lauf zu einem Ereignis wurde nach einigen Schritten an einem Ausgabenlimit angehalten; die fertigen Schritte behalten ihr Ergebnis. lynox holt die übrigen Schritte dieses Ereignisses nicht nach; spätere Ereignisse laufen wie gewohnt. Ändern lassen sich die Limits unter Einstellungen → Limits.',
+    [EVENT_RUN_LIMIT_NOT_STARTED]: 'Die Grenze pro Lauf reichte nicht für den ersten Schritt dieses Workflows, darum hat er nichts getan. lynox holt diesen Lauf nicht nach. Ändern lässt sich die Grenze unter Einstellungen → Limits, im Feld „Pro Gespräch oder Lauf“.',
     [WEBHOOK_ASKS_RESULT]: 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
     [ACCESS_ENDED_RESULT]: 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
     [MANDATE_UNSTAMPED_RESULT]: DE_MANDATE_UNSTAMPED,

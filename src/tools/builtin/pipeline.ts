@@ -1319,11 +1319,21 @@ export async function runSavedWorkflow(
 export const WORKFLOW_RUN_UNRECORDED_RESULT = 'Not run: this workflow runs for someone you let in, and its start cannot be recorded in the instance\'s log right now.';
 
 /** The two rows of one run of a stored workflow. */
+/** How a chat's workflow run ended, for its trail: a run a spending limit stopped is its own end. */
+export type WorkflowRunOutcome = 'success' | 'failed' | 'limit_stopped';
+
+/** The outcome a finished run's trail records. @internal exported for tests. */
+export function workflowRunOutcome(state: RunState, memberRefused: boolean): WorkflowRunOutcome {
+  if (memberRefused) return 'failed';
+  if (state.status === 'completed') return 'success';
+  return limitStopOf(state) !== undefined ? 'limit_stopped' : 'failed';
+}
+
 export interface WorkflowRunTrail {
   /** The start row. Throws when it cannot be written; no step runs then. */
   begin: () => void;
   /** The end row: how the run ended, and whether its one-shot definition was removed after it. Never throws. */
-  end: (outcome: 'success' | 'failed', definitionRemoved: boolean) => void;
+  end: (outcome: WorkflowRunOutcome, definitionRemoved: boolean) => void;
   /** The key every row of its steps carries (`plan_run`): the correlation id of these two rows. */
   readonly key: string;
 }
@@ -1392,7 +1402,7 @@ export function workflowRunTrail(
     end: (outcome, definitionRemoved) => {
       // `success`/`failed`: a plan's vocabulary, which the owner's view reads (`planEndStatus`).
       try {
-        write(outcome === 'success' ? 'done' : 'failed', [['outcome', outcome], ['definition', definitionRemoved ? 'removed' : undefined]]);
+        write(outcome === 'failed' ? 'failed' : 'done', [['outcome', outcome], ['definition', definitionRemoved ? 'removed' : undefined]]);
       } catch { /* the start row stands alone, as a write's attempt row does */ }
     },
   };
@@ -1611,7 +1621,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     if (retryTrail !== null) {
       try { retryTrail.begin(); } catch { return WORKFLOW_RUN_UNRECORDED_RESULT; }
     }
-    let retryOutcome: 'success' | 'failed' = 'failed';
+    let retryOutcome: WorkflowRunOutcome = 'failed';
     try {
       const hooks = buildProgressHooks(deps.streamHandler, prev.manifest);
       // buildRunCtx restores the two fields the retry path used to drop
@@ -1700,7 +1710,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
       debitInSessionWorkflowCost(deps, state, prev.manifest.agents, prev.state.outputs);
       const text = formatResult(state, planned.name, resultLimit, prev.manifest.agents.map(a => a.id));
       // Set last: a throw above returns an error, and the end row must not say success then.
-      retryOutcome = state.status === 'completed' && !memberRefused ? 'success' : 'failed';
+      retryOutcome = workflowRunOutcome(state, memberRefused);
       return text;
     } catch (err: unknown) {
       // A refusal before the run (validation, the graph, a role) quotes the stored step id and name.
@@ -1778,7 +1788,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   }
 
   let trail: WorkflowRunTrail | null = null;
-  let outcome: 'success' | 'failed' = 'failed';
+  let outcome: WorkflowRunOutcome = 'failed';
   let definitionRemoved = false;
   try {
     const manifest = buildManifest(
@@ -1864,7 +1874,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     debitInSessionWorkflowCost(deps, state, manifest.agents, null);
     const text = formatResult(state, planned.name, resultLimit, runSteps.map(s => s.id));
     // Set last: a throw above returns an error, and the end row must not say success then.
-    outcome = state.status === 'completed' && !memberRefused ? 'success' : 'failed';
+    outcome = workflowRunOutcome(state, memberRefused);
     return text;
   } catch (err: unknown) {
     if (!isTemplate) planned.executed = false; // Allow retry on validation errors

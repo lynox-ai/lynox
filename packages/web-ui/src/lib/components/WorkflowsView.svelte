@@ -132,10 +132,21 @@
 	// The statuses shown in words; any other is shown as the engine names it.
 	const statusWord: Record<string, 'tasks.run_limit_stopped'> = { limit_stopped: 'tasks.run_limit_stopped' };
 	const LIMIT_STOPPED = 'limit_stopped';
-	// The steps of a run a limit stopped that finished, for the result's heading ("up to step n").
-	function stepsDone(steps: StepResult[]): number {
-		return steps.filter((s) => s.status === 'completed').length;
+	// The steps of a run a limit stopped that finished, for the result's heading ("up to step n"),
+	// counted as the engine counts them: each top-level step of the workflow once, however many rows
+	// it wrote (a for_each step writes one per item), and none that only belongs to a nested run.
+	function stepsDone(steps: StepResult[], manifestJson: string): number {
+		const topLevel = new Set(parseManifestSteps(manifestJson).map((s) => s.id));
+		const done = new Set(steps.filter((s) => s.status === 'completed' && (topLevel.size === 0 || topLevel.has(s.step_id))).map((s) => s.step_id));
+		return done.size;
 	}
+	// The fixed sentences a step's record carries when a spending limit stopped the run before it,
+	// said in the reader's language instead of the engine's English.
+	const LIMIT_STOP_STEP_ERROR: Record<string, 'workflow.step_limit_run' | 'workflow.step_limit_daily' | 'workflow.step_limit_monthly'> = {
+		'Stopped at the limit per run: the next step would have gone over it. The steps before it keep their results.': 'workflow.step_limit_run',
+		'Stopped at the daily budget: it was used up before the next step. The steps before it keep their results.': 'workflow.step_limit_daily',
+		'Stopped at the monthly budget: it was used up before the next step. The steps before it keep their results.': 'workflow.step_limit_monthly',
+	};
 
 	const statusIcon: Record<string, string> = {
 		completed: '\u2713',
@@ -287,8 +298,10 @@
 								<!-- DAG visualization -->
 								{#if selectedSteps.length > 0}
 									{@const manifestSteps = parseManifestSteps(selectedRun.manifest_json)}
+									{@const doneSteps = selectedRun.status === LIMIT_STOPPED ? stepsDone(selectedSteps, selectedRun.manifest_json) : 0}
 									<div>
-										<h3 class="text-xs font-medium uppercase tracking-widest text-text-subtle mb-2" data-step-results-heading>{selectedRun.status === LIMIT_STOPPED ? t('workflow.result_up_to').replace('{n}', String(stepsDone(selectedSteps))) : t('workflow.step_results')}</h3>
+										<!-- Nothing of a run stopped before its first step ran: no "result up to step 0". -->
+										<h3 class="text-xs font-medium uppercase tracking-widest text-text-subtle mb-2" data-step-results-heading>{doneSteps > 0 ? t('workflow.result_up_to').replace('{n}', String(doneSteps)) : t('workflow.step_results')}</h3>
 										<div class="space-y-1">
 											{#each selectedSteps as step}
 												{@const mStep = manifestSteps.find(s => s.id === step.step_id)}
@@ -383,7 +396,11 @@
 															{#if step.error}
 																<div>
 																	<p class="text-[10px] uppercase tracking-widest text-text-subtle mb-0.5">{t('workflow.error')}</p>
-																	<pre class="text-xs text-danger font-mono bg-danger/5 rounded-[var(--radius-sm)] p-2 overflow-x-auto whitespace-pre-wrap">{step.error}</pre>
+																	{#if Object.hasOwn(LIMIT_STOP_STEP_ERROR, step.error)}
+																		<p class="text-xs text-warning bg-warning/5 rounded-[var(--radius-sm)] p-2" data-step-limit-error>{t(LIMIT_STOP_STEP_ERROR[step.error]!)}</p>
+																	{:else}
+																		<pre class="text-xs text-danger font-mono bg-danger/5 rounded-[var(--radius-sm)] p-2 overflow-x-auto whitespace-pre-wrap">{step.error}</pre>
+																	{/if}
 																</div>
 															{/if}
 														</div>

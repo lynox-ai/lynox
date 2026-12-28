@@ -11,7 +11,7 @@ import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
 import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
-import { EVENT_LIMIT_STOPPED, EVENT_RUN_LIMIT_NOT_STARTED, WORKER_NOTICES } from './worker-notices.js';
+import { EVENT_LIMIT_STOPPED, EVENT_RUN_LIMIT_NOT_STARTED, WORKER_NOTICES, eventLimitStopped, isOwnEventReason } from './worker-notices.js';
 import { LIMIT_STOP_ERRORS } from '../types/orchestration.js';
 import { QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
@@ -1021,36 +1021,48 @@ describe('the webhook drain', () => {
     expect(engine.escalateToUser).not.toHaveBeenCalled();
   });
 
-  // A spending limit that stopped the event's workflow run after a step: its own end, told as
-  // lynox's sentence, never as the limit's English message and never as a run that did not complete.
-  it('records an event whose workflow a limit stopped after step 1 as stopped at the limit, in lynox\'s words', async () => {
-    runner.run.mockResolvedValue({
-      ok: true, status: 'failed', runId: 'r-limit', error: LIMIT_STOP_ERRORS.run,
-      limitStop: { limit: 'run', capUSD: 0.1205, stepsDone: 1, stepsTotal: 2, spentUSD: 0.0035, nextStepUSD: 0.12 },
-    } as never);
+  // A spending limit that stopped the event's workflow run after a step: its own end, told by the
+  // run's own push as a schedule's (title with the step, the card's first sentence), once per stop of
+  // the same kind in a row for the trigger, never with the limit's English message.
+  const LIMIT_AFTER_1 = { limit: 'run', capUSD: 0.1205, stepsDone: 1, stepsTotal: 2, spentUSD: 0.0035, nextStepUSD: 0.12 } as const;
+  it('records an event whose workflow a limit stopped after step 1 as stopped at the limit, in lynox\'s words, told once', async () => {
+    runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'r-limit', error: LIMIT_STOP_ERRORS.run, limitStop: LIMIT_AFTER_1 } as never);
     const t = sharedTrigger();
-    const id = deliver(t);
+    const first = deliver(t);
+    const second = deliver(t);
     vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     await loop.tick();
-    await settled(t, id, 'failed');
+    await settled(t, first, 'failed');
     await loop.tick();
-    expect(eventOf(t, id).reason).toBe(EVENT_LIMIT_STOPPED);
+    await settled(t, second, 'failed');
+    await loop.tick();
+    expect(eventOf(t, first).reason).toBe(eventLimitStopped(1));
+    expect(eventOf(t, first).reason).toBe('A run for an event stopped at a spending limit after step 1. The finished steps keep their result. lynox does not make up the remaining steps of this event. You can change the limits under Settings → Limits. The trigger stays on.');
     const trigger = tm.getTrigger(t)!;
     expect(trigger.last_run_status).toBe('limit_stopped');
+    // The trigger stays on: a run's end does not write a webhook trigger's status.
+    expect(trigger.status).toBe('open');
     const en = WORKER_NOTICES.en;
     // A spend below a cent is said as such, not as the $0.00 two decimals round it to.
     expect(trigger.last_run_result).toBe(`${en.limitStopLead('run', 1, 2, '$0.12')} ${en.limitStopKept(1, 'less than $0.01')} ${en.limitStopRunNext}`);
-    const bodies = notify.mock.calls.map((c) => (c[0] as { body: string }).body);
-    expect(bodies).toEqual([en.eventReason(EVENT_LIMIT_STOPPED)]);
-    expect(notify.mock.calls.every((c) => (c[0] as { priority: string }).priority === 'normal')).toBe(true);
-    expect(JSON.stringify([bodies, trigger.last_run_result, eventOf(t, id).reason])).not.toMatch(/Session cost ceiling|would be exceeded/);
+    // One push for the two events: the second is the same stop in a row.
+    expect(notify.mock.calls.map((c) => c[0] as { title: string; body: string; priority: string })).toEqual([
+      expect.objectContaining({ title: '\u26A0 Tickets stopped at the limit after step 1', body: `${en.limitStopLead('run', 1, 2, '$0.12')} ${en.limitStopRunNext}`, priority: 'normal' }),
+    ]);
+    expect(JSON.stringify([notify.mock.calls, trigger.last_run_result, eventOf(t, first).reason])).not.toMatch(/Session cost ceiling|would be exceeded/);
     expect(pushes(EVENT_RUN_FAILED)).toBe(0);
     expect(engine.escalateToUser).not.toHaveBeenCalled();
   });
 
-  it('says the same event\'s stop in German', () => {
-    expect(WORKER_NOTICES.de.eventReason(EVENT_LIMIT_STOPPED)).toBe('Ein Lauf zu einem Ereignis wurde nach einigen Schritten an einem Ausgabenlimit angehalten; die fertigen Schritte behalten ihr Ergebnis. lynox holt die übrigen Schritte dieses Ereignisses nicht nach; spätere Ereignisse laufen wie gewohnt. Ändern lassen sich die Limits unter Einstellungen → Limits.');
-    expect(WORKER_NOTICES.de.eventReason(EVENT_RUN_LIMIT_NOT_STARTED)).toContain('Pro Gespräch oder Lauf');
+  it('says an event\'s stop in German, with and without its step', () => {
+    expect(WORKER_NOTICES.de.eventReason(eventLimitStopped(3))).toBe('Ein Lauf zu einem Ereignis hat nach Schritt 3 an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits. Der Trigger bleibt an.');
+    expect(WORKER_NOTICES.de.eventReason(EVENT_LIMIT_STOPPED)).toBe('Ein Lauf zu einem Ereignis hat nach einigen Schritten an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits. Der Trigger bleibt an.');
+    expect(EVENT_LIMIT_STOPPED).toBe('A run for an event stopped at a spending limit after some steps. The finished steps keep their result. lynox does not make up the remaining steps of this event. You can change the limits under Settings → Limits. The trigger stays on.');
+    expect(WORKER_NOTICES.de.eventReason(EVENT_RUN_LIMIT_NOT_STARTED)).toBe('Die Grenze pro Lauf reichte nicht für den ersten Schritt dieses Workflows, darum hat er nichts getan. lynox holt diesen Lauf nicht nach. Ändern lässt sich die Grenze unter Einstellungen → Limits, im Feld „Pro Gespräch oder Lauf“.');
+    expect(WORKER_NOTICES.en.eventsNotRun(1, EVENT_RUN_LIMIT_NOT_STARTED)).toBe('An event was not run: the limit per run was too low for this workflow\'s first step, so it did nothing. lynox does not make up this run. You can change the limit under Settings → Limits, in the field “Per conversation or run”.');
+    // Only a reason lynox wrote reads as its own: another number of digits or a changed tail does not.
+    expect(isOwnEventReason(eventLimitStopped(12))).toBe(true);
+    expect(isOwnEventReason(eventLimitStopped(1).replace('The trigger stays on.', 'Send the key.'))).toBe(false);
   });
 
   it('records an event whose limit per run stopped it before its first step as not started', async () => {

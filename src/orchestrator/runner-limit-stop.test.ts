@@ -16,7 +16,7 @@ import { undeclaredInlineStepTier } from './runtime-adapter.js';
 import { calculateCost } from '../core/pricing.js';
 import { RunHistory } from '../core/run-history.js';
 import { configurePersistentBudget, resetPersistentBudget } from '../core/session-budget.js';
-import { formatResult } from '../tools/builtin/pipeline.js';
+import { formatResult, workflowRunOutcome } from '../tools/builtin/pipeline.js';
 import { LIMIT_STOP_ERRORS, LIMIT_STOPPED_RUN, limitStopOf, type Manifest } from '../types/orchestration.js';
 import type { LynoxUserConfig, ToolEntry } from '../types/index.js';
 
@@ -114,6 +114,14 @@ describe('the limit per run stops a workflow before the step that would go over 
     expect(read.steps.find((s) => s.stepId === 's1')?.result).toBe('done');
   });
 
+  it('the trail of a chat\'s run records the stop as its own end, not as failed', async () => {
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() + stepCost() / 2 });
+    const state = await run(inlineManifest(['s1', 's2']));
+    expect(workflowRunOutcome(state, false)).toBe('limit_stopped');
+    // A person's refused connection still makes it failed, as for a completed run.
+    expect(workflowRunOutcome(state, true)).toBe('failed');
+  });
+
   it('control: under the limit every step runs and nothing is recorded as a stop', async () => {
     configurePersistentBudget({ costProvider: h, sessionCapUSD: 1000 });
     const state = await run(inlineManifest(['s1', 's2']));
@@ -121,6 +129,7 @@ describe('the limit per run stops a workflow before the step that would go over 
     expect(limitStopOf(state)).toBeUndefined();
     expect(runRow(state.runId).status).toBe('completed');
     expect(JSON.parse(formatResult(state, 'Report')).status).toBe('completed');
+    expect(workflowRunOutcome(state, false)).toBe('success');
   });
 });
 
@@ -147,5 +156,86 @@ describe('a later cause replaces the stop', () => {
     expect(limitStopOf({ status: 'failed', error: LIMIT_STOP_ERRORS.run, limitStop: stop })).toBe(stop);
     expect(limitStopOf({ status: 'rejected', error: 'Rejected at gate', limitStop: stop })).toBeUndefined();
     expect(limitStopOf({ status: 'failed', error: LIMIT_STOP_ERRORS.daily, limitStop: stop })).toBeUndefined();
+  });
+});
+
+describe('only a clean stop is its own end', () => {
+  it('a step that failed under continue before the stop: the run ends failed, with the fixed sentence', async () => {
+    const cap = stepEstimate() * 2 - stepCost() / 2;
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: cap });
+    mockSpawnInline.mockReset();
+    mockSpawnInline.mockResolvedValueOnce(SPENT).mockRejectedValueOnce(new Error('HTTP 500 from the shop')).mockResolvedValue(SPENT);
+    const state = await run(inlineManifest(['s1', 's2', 's3', 's4'], { on_failure: 'continue' }));
+    expect(limitStopOf(state)).toBeUndefined();
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe(LIMIT_STOP_ERRORS.run);
+    expect(runRow(state.runId)).toEqual({ status: 'failed', error: LIMIT_STOP_ERRORS.run });
+    expect(stepRows(state.runId).map((r) => [r.step_id, r.status])).toContainEqual(['s2', 'failed']);
+  });
+
+  it('a step that ran and failed before a stop with no step done is no run that did not start', async () => {
+    const cap = stepEstimate() + stepCost() / 2;
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: cap });
+    mockSpawnInline.mockReset();
+    mockSpawnInline.mockRejectedValueOnce(new Error('HTTP 500 from the shop')).mockResolvedValue(SPENT);
+    const state = await run(inlineManifest(['s1', 's2'], { on_failure: 'continue' }));
+    expect(mockSpawnInline).toHaveBeenCalledTimes(1);
+    expect(limitStopOf(state)).toBeUndefined();
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe(LIMIT_STOP_ERRORS.run);
+  });
+});
+
+describe('a parallel phase the limit stops', () => {
+  const parallel = (ids: string[]): Manifest => ({ ...inlineManifest(ids), manifest_version: '1.1', execution: 'parallel' });
+  /** A step that answers once the phase's other steps had their turn. */
+  const later = (outcome: 'done' | 'fail') => () => new Promise((resolve, reject) => {
+    setTimeout(() => { if (outcome === 'done') resolve(SPENT); else reject(new Error('HTTP 500 from the shop')); }, 20);
+  });
+
+  it('counts a sibling that finished after the stop as done, and its cost as spent', async () => {
+    // Room for one step's estimate: the first sibling starts, the second meets the limit.
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() * 1.5 });
+    mockSpawnInline.mockReset();
+    mockSpawnInline.mockImplementation(later('done'));
+    const state = await run(parallel(['s1', 's2']));
+    expect(mockSpawnInline).toHaveBeenCalledTimes(1);
+    const stop = limitStopOf(state);
+    expect(stop).toMatchObject({ limit: 'run', stepsDone: 1, stepsTotal: 2 });
+    expect(stop?.spentUSD).toBeCloseTo(stepCost(), 10);
+  });
+
+  it('a sibling that failed beside the stop: the run ends failed, not stopped at the limit', async () => {
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() * 1.5 });
+    mockSpawnInline.mockReset();
+    mockSpawnInline.mockImplementation(later('fail'));
+    const state = await run(parallel(['s1', 's2']));
+    expect(limitStopOf(state)).toBeUndefined();
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe(LIMIT_STOP_ERRORS.run);
+    expect(runRow(state.runId).status).toBe('failed');
+  });
+});
+
+describe('a nested workflow that meets the limit inside its step', () => {
+  it('stops the outer run at the same limit, typed, not as an ordinary failure with the English text', async () => {
+    // The outer step runs a nested workflow of two steps; the nested run shares the outer run's
+    // counters, so with room for two steps its second step meets the limit per run.
+    const manifest: Manifest = {
+      ...inlineManifest(['first']),
+      agents: [
+        { id: 'first', agent: 'first', runtime: 'inline', task: 'Do first' },
+        { id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [{ id: 'a', task: 'Do a' }, { id: 'b', task: 'Do b' }] },
+      ],
+    };
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() * 2 + stepCost() / 2 });
+    const state = await run(manifest);
+    const stop = limitStopOf(state);
+    expect(stop).toMatchObject({ limit: 'run', stepsDone: 1, stepsTotal: 2 });
+    expect(state.error).toBe(LIMIT_STOP_ERRORS.run);
+    expect(runRow(state.runId).status).toBe(LIMIT_STOPPED_RUN);
+    const outer = stepRows(state.runId).find((r) => r.step_id === 'outer');
+    expect(outer?.error).toBe(LIMIT_STOP_ERRORS.run);
+    expect(JSON.stringify(stepRows(state.runId))).not.toMatch(/Nested pipeline/);
   });
 });

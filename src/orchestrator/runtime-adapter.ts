@@ -13,7 +13,7 @@ import type { IMemory } from '../types/memory.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import type { ManifestStep, AgentDef, AgentTool, GateAdapter, Manifest } from '../types/orchestration.js';
 import { isRefusedRead, type OriginRefusal } from '../core/origin-notices.js';
-import { GateRejectedError, StepReadRefusedError, type ReplayRefusal, failedOnlyOnRefusedReads, StepReportedFailureError, reportedFailureNotice, reportedErrorStep } from '../types/orchestration.js';
+import { GateRejectedError, StepReadRefusedError, type ReplayRefusal, failedOnlyOnRefusedReads, StepReportedFailureError, reportedFailureNotice, reportedErrorStep, limitStopOf, NestedLimitStopError } from '../types/orchestration.js';
 import { getRole, getRoleNames, roleToolProfile, statedToolGrant } from '../core/roles.js';
 import { resolveRunModel, resolveCrossProviderSlotCreds } from '../core/tier-resolver.js';
 import { resolveProviderApiKey } from '../core/llm/provider-keys.js';
@@ -2099,6 +2099,10 @@ export async function spawnPipeline(
   // nested run keeps a failed step out of `state.outputs`). A rejected nested run stays
   // rejected, since readers of the outer run's status tell the two apart.
   if (state.status === 'rejected') throw new GateRejectedError(step.id, state.error);
+  // A nested run a spending limit stopped stops this run at the same limit: no later step could
+  // start either, and its readers word the stop from its numbers, not from an error text.
+  const nestedStop = limitStopOf(state);
+  if (nestedStop !== undefined) throw new NestedLimitStopError(step.id, nestedStop);
   // A sub-step that reported its own failure fails this step the same way, so the reason stays
   // marked as model text one level up (kept out of the escalation thread, `reportedFailureNotice`).
   if (state.status === 'failed' && reportedErrorStep(state) !== undefined) {

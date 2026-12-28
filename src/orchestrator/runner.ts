@@ -19,7 +19,7 @@ import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, stepSpendOnThrow,
 import { computePhases } from './graph.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
-import { GateRejectedError, GateExpiredError, GateSkippedError, StepBudgetCapError, StepReadRefusedError, StepReportedFailureError, StepReplayRefusedError, StepRunLimitError, LIMIT_STOP_ERRORS, LIMIT_STOPPED_RUN, limitStopOf, type LimitStop, type LimitStopKind } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError, GateSkippedError, StepBudgetCapError, StepReadRefusedError, StepReportedFailureError, StepReplayRefusedError, StepRunLimitError, NestedLimitStopError, isLimitStopError, LIMIT_STOP_ERRORS, LIMIT_STOPPED_RUN, limitStopOf, type LimitStop, type LimitStopKind } from '../types/orchestration.js';
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
@@ -831,6 +831,7 @@ async function runManifestInGroup(
     options.hooks?.onRunComplete?.(state);
     return state;
   } catch (err) {
+    settleLimitStop(state);
     // A thrown (catastrophic) error must not leave the record at 'running':
     // settle the in-memory state to 'failed' so the finalize records a terminal
     // row. Re-throw — recording must never swallow the caller's error.
@@ -1554,7 +1555,7 @@ async function executeStep(
     // before it kept. It carries the stop as numbers (`LimitStop`), so its readers word it from
     // those and never from the limit's message; a budget whose spend could not be checked is no
     // limit reached and keeps its message.
-    if (err instanceof StepBudgetCapError || err instanceof StepRunLimitError) {
+    if (err instanceof StepBudgetCapError || err instanceof StepRunLimitError || err instanceof NestedLimitStopError) {
       stoppedOnFailure.add(state);
       if (state.status === 'running') {
         replaceableCause.add(state);
@@ -1637,6 +1638,7 @@ function stopAtRunLimit(stepId: string, counters: SessionCounters, estimateUSD: 
  *  could not be checked. */
 function limitKindOf(err: unknown): LimitStopKind | undefined {
   if (err instanceof StepRunLimitError) return 'run';
+  if (err instanceof NestedLimitStopError) return err.stop.limit;
   if (err instanceof StepBudgetCapError) {
     const ref = budgetNoteRef(err.check);
     return ref.cap === 'unknown' ? undefined : ref.cap;
@@ -1661,21 +1663,44 @@ function runSpentOf(state: RunState): number {
 }
 
 /** The stop a limit error ends the run with, or undefined for an error that is no limit reached. */
-function limitStopFor(err: StepBudgetCapError | StepRunLimitError, manifest: Manifest, state: RunState): LimitStop | undefined {
+function limitStopFor(err: StepBudgetCapError | StepRunLimitError | NestedLimitStopError, manifest: Manifest, state: RunState): LimitStop | undefined {
   const base = { stepsDone: stepsDoneOf(state), stepsTotal: manifest.agents.length, spentUSD: runSpentOf(state) };
   if (err instanceof StepRunLimitError) return { limit: 'run', capUSD: err.capUSD, ...base, nextStepUSD: err.estimateUSD };
+  // A nested workflow met the limit inside this step: the same limit and amounts, this run's steps.
+  if (err instanceof NestedLimitStopError) {
+    const { stepsDone: _d, stepsTotal: _t, spentUSD: _s, ...limit } = err.stop;
+    return { ...limit, ...base };
+  }
   const ref = budgetNoteRef(err.check);
   if (ref.cap === 'unknown' || ref.limitUSD === undefined) return undefined;
   return { limit: ref.cap, capUSD: ref.limitUSD, ...base, periodSpentUSD: ref.spentUSD ?? 0, ...(ref.own === true ? { own: true as const } : {}) };
 }
 
 /**
+ * Whether a step of the run failed for something other than a limit: before the stop under
+ * `on_failure: continue`, or a sibling in the stop's parallel phase.
+ */
+function failedOtherwise(state: RunState): boolean {
+  for (const r of state.failedSteps ?? []) if (!isLimitStopError(r.error)) return true;
+  for (const o of state.outputs.values()) if (!o.skipped && o.error !== undefined && o.error !== '' && !isLimitStopError(o.error)) return true;
+  return false;
+}
+
+/**
  * The stop as the run ended: a parallel phase's siblings run on after it, so the steps that
- * finished and what they cost are read once the run is over.
+ * finished and what they cost are read once the run is over. A run that also failed for something
+ * else, or that spent on no step it finished, is no clean stop: it ends failed, as any failed run,
+ * with the limit's fixed sentence as its error (`LimitStop`).
  */
 function settleLimitStop(state: RunState): void {
   if (state.limitStop === undefined) return;
-  state.limitStop = { ...state.limitStop, stepsDone: stepsDoneOf(state), spentUSD: runSpentOf(state) };
+  const stepsDone = stepsDoneOf(state);
+  const spentUSD = runSpentOf(state);
+  if (failedOtherwise(state) || (stepsDone === 0 && spentUSD > 0)) {
+    state.limitStop = undefined;
+    return;
+  }
+  state.limitStop = { ...state.limitStop, stepsDone, spentUSD };
 }
 
 /**

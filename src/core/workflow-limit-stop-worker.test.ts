@@ -151,6 +151,55 @@ describe('a scheduled workflow a spending limit stopped after step 1', () => {
     expect(pushed.priority).toBe('normal');
   });
 
+  // The same stop is told once per period: the day for the limit per run and the daily budget, the
+  // month for the monthly budget. A cron that meets it every day is told every day.
+  it.each([
+    ['the limit per run', STOP_RUN, '2026-01-06T10:00:00Z', true],
+    ['the daily budget', { limit: 'daily', capUSD: 5, stepsDone: 1, stepsTotal: 3, spentUSD: 0.4, periodSpentUSD: 5.1 } as LimitStop, '2026-01-06T10:00:00Z', true],
+    ['the monthly budget, the next day', { limit: 'monthly', capUSD: 50, stepsDone: 1, stepsTotal: 3, spentUSD: 0.4, periodSpentUSD: 50.1 } as LimitStop, '2026-01-06T10:00:00Z', false],
+    ['the monthly budget, the next month', { limit: 'monthly', capUSD: 50, stepsDone: 1, stepsTotal: 3, spentUSD: 0.4, periodSpentUSD: 50.1 } as LimitStop, '2026-02-02T10:00:00Z', true],
+  ] as const)('%s: the same stop in a new period is told again', async (_what, stop, later, toldAgain) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-01-05T10:00:00Z'));
+      const p = boot();
+      vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      runner.run = stopped(stop);
+      await p.loop.tick();
+      await vi.waitFor(() => { expect(p.notify).toHaveBeenCalledTimes(1); }, { timeout: 5000 });
+      vi.setSystemTime(new Date(later));
+      p.db.prepare('UPDATE triggers SET next_run_at = ?, last_run_status = NULL WHERE id = ?').run(new Date(Date.parse(later) - 60_000).toISOString(), 'p');
+      await p.loop.tick();
+      await vi.waitFor(() => { expect(row(p).last_run_status).toBe('limit_stopped'); }, { timeout: 5000 });
+      if (toldAgain) await vi.waitFor(() => { expect(p.notify).toHaveBeenCalledTimes(2); }, { timeout: 5000 });
+      else {
+        for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+        expect(p.notify).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps what the run must report beside the stop: in its stored result and in the push, also when the stop was told', async () => {
+    const p = boot();
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const WRITE_NOTE = 'A write to the shop may have landed before a redirect lynox refused.';
+    const GRANT_NOTE = 'Ran without its write grant: the contract names no accepted grant.';
+    runner.run = () => Promise.resolve({ ok: true, status: 'failed', runId: 'run-1', error: LIMIT_STOP_ERRORS.run, limitStop: STOP_RUN, costUsd: 0.0035, writeNotes: [WRITE_NOTE], grantNote: GRANT_NOTE });
+    await p.loop.tick();
+    await vi.waitFor(() => { expect(row(p).last_run_status).toBe('limit_stopped'); }, { timeout: 5000 });
+    const en = WORKER_NOTICES.en;
+    const card = `${en.limitStopLead('run', 1, 2, '$0.12')} ${en.limitStopKept(1, 'less than $0.01')} ${en.limitStopRunNext}`;
+    expect(row(p).last_run_result).toBe(`${card}\n\u2022 ${GRANT_NOTE}\n\u2022 ${WRITE_NOTE}`);
+    const pushed = p.notify.mock.calls[0]![0] as { body: string };
+    expect(pushed.body).toBe(`${en.limitStopLead('run', 1, 2, '$0.12')} ${en.limitStopRunNext}\n\u2022 ${GRANT_NOTE}\n\u2022 ${WRITE_NOTE}`);
+    // The same stop again is told again, for its lines.
+    due(p);
+    await p.loop.tick();
+    await vi.waitFor(() => { expect(p.notify).toHaveBeenCalledTimes(2); }, { timeout: 5000 });
+  });
+
   it('a run that ended otherwise in between makes the next same stop told again', async () => {
     const p = boot();
     vi.spyOn(process.stderr, 'write').mockReturnValue(true);

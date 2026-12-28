@@ -123,8 +123,13 @@ export type LimitStopKind = 'run' | 'daily' | 'monthly';
 /**
  * A run a spending limit stopped before one of its steps, as numbers only, so every reader says it
  * in its own words and none reads the limit's English message. `stepsDone` counts the top-level
- * steps that finished with a result (a step skipped by its condition or failed under `continue` is
- * not counted), `stepsTotal` the top-level steps of the workflow, as the run view lists them.
+ * steps that finished with a result (a step skipped by its condition is not counted), `stepsTotal`
+ * the top-level steps of the workflow, as the run view lists them.
+ *
+ * Held only for a clean stop: no step failed for another reason before it or beside it (under
+ * `on_failure: continue`, or a sibling in a parallel phase). A run that also failed ends failed, with
+ * its failed steps named, and only its error is the fixed sentence. `stepsDone` 0 then means no step
+ * started at all: nothing of the run ran.
  */
 export interface LimitStop {
   readonly limit: LimitStopKind;
@@ -287,6 +292,23 @@ export class StepRunLimitError extends Error {
     super(LIMIT_STOP_ERRORS.run);
     this.name = 'StepRunLimitError';
   }
+}
+
+/**
+ * A step that runs a nested workflow whose run a spending limit stopped (`limitStopOf` on the nested
+ * run): the outer run stops at the same limit, as if its own step had met it, and carries the
+ * nested stop's limit and amounts. Thrown by the nested runtime; the message is the fixed sentence.
+ */
+export class NestedLimitStopError extends Error {
+  constructor(public readonly stepId: string, public readonly stop: LimitStop) {
+    super(LIMIT_STOP_ERRORS[stop.limit]);
+    this.name = 'NestedLimitStopError';
+  }
+}
+
+/** Whether a step's error is one of the fixed sentences a limit stop records. */
+export function isLimitStopError(error: string | undefined): boolean {
+  return error !== undefined && (error === LIMIT_STOP_ERRORS.run || error === LIMIT_STOP_ERRORS.daily || error === LIMIT_STOP_ERRORS.monthly);
 }
 
 /** Whether pages its steps were refused are all a run failed on, as far as it can tell: no step failed
