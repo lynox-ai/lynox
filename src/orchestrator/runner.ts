@@ -1440,15 +1440,16 @@ async function executeStep(
     return 'ok';
 
   } catch (err: unknown) {
-    // A spawn that threw after its model answered (a timeout, the owner's stop, a provider error)
-    // marks the error with what it had spent: stamp that here, so the step's row and the booking
-    // in the `finally` carry it like any other step's.
+    // A spawn that threw after its model spent (a timeout, the owner's stop, a provider error)
+    // marks the error with what it had spent — the turns that answered, plus the upper bound of a
+    // call cut off mid-stream — so the step's row and the booking in the `finally` carry it like
+    // any other step's.
     if (costUsd === 0 && stepModelId !== '') {
       const spent = stepSpendOnThrow(err);
       if (spent !== undefined) {
         stepTokensIn = spent.tokensIn;
         stepTokensOut = spent.tokensOut;
-        costUsd = calculateCost(stepModelId, { input_tokens: spent.tokensIn, output_tokens: spent.tokensOut });
+        costUsd = calculateCost(stepModelId, { input_tokens: spent.tokensIn, output_tokens: spent.tokensOut }) + spent.stoppedCallUsd;
       }
     }
     const error = err instanceof Error ? err : new Error(String(err));

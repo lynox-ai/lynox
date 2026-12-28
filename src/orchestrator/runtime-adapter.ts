@@ -1242,9 +1242,9 @@ export async function spawnViaAgent(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut, stoppedCallUsd(agent));
     }
-    throw withStepSpend(err, tokensIn, tokensOut);
+    throw withStepSpend(err, tokensIn, tokensOut, stoppedCallUsd(agent));
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
@@ -1852,9 +1852,9 @@ export async function spawnInline(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut, stoppedCallUsd(agent));
     }
-    throw withStepSpend(err, tokensIn, tokensOut);
+    throw withStepSpend(err, tokensIn, tokensOut, stoppedCallUsd(agent));
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
@@ -1864,22 +1864,44 @@ export async function spawnInline(
 }
 
 /** What a step's agent had spent when its spawn threw, by the error it threw. */
-const spentWhenThrown = new WeakMap<object, { tokensIn: number; tokensOut: number }>();
+interface SpendOnThrow {
+  /** Tokens of the turns that answered in full (the turn-end events the spawn counted). */
+  tokensIn: number;
+  tokensOut: number;
+  /** The upper bound of the call that was cut off mid-stream (the agent's stopped-call booking),
+   *  already priced; 0 when no call was cut. */
+  stoppedCallUsd: number;
+}
+const spentWhenThrown = new WeakMap<object, SpendOnThrow>();
 
 /**
- * Mark `err` with the tokens a step's agent had spent when its spawn ended in a throw (a timeout,
- * the owner's stop, a provider error after some turns answered), and return it unchanged, so the
- * runner can still stamp and book what the step cost. The error keeps its type and message.
+ * What the agent booked to its caps for calls it cut off mid-stream (a timeout, the owner's stop, a
+ * provider error after the provider answered): their upper bound. 0 when it cannot be read.
  */
-export function withStepSpend<E>(err: E, tokensIn: number, tokensOut: number): E {
-  if (typeof err === 'object' && err !== null && (tokensIn > 0 || tokensOut > 0)) {
-    spentWhenThrown.set(err, { tokensIn, tokensOut });
+function stoppedCallUsd(agent: { getStoppedCallSessionCostUsd?: () => number }): number {
+  try {
+    const usd = typeof agent.getStoppedCallSessionCostUsd === 'function' ? agent.getStoppedCallSessionCostUsd() : 0;
+    return Number.isFinite(usd) && usd > 0 ? usd : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Mark `err` with what a step's agent had spent when its spawn ended in a throw (a timeout, the
+ * owner's stop, a provider error after some turns answered): the tokens of the turns that answered,
+ * and the upper bound of a call cut off mid-stream. Returns `err` unchanged, so the runner can still
+ * stamp and book what the step cost; the error keeps its type and message.
+ */
+export function withStepSpend<E>(err: E, tokensIn: number, tokensOut: number, stoppedCallUsdValue = 0): E {
+  if (typeof err === 'object' && err !== null && (tokensIn > 0 || tokensOut > 0 || stoppedCallUsdValue > 0)) {
+    spentWhenThrown.set(err, { tokensIn, tokensOut, stoppedCallUsd: stoppedCallUsdValue });
   }
   return err;
 }
 
-/** The tokens {@link withStepSpend} marked on `err`, or `undefined` when it carries none. */
-export function stepSpendOnThrow(err: unknown): { tokensIn: number; tokensOut: number } | undefined {
+/** What {@link withStepSpend} marked on `err`, or `undefined` when it carries nothing. */
+export function stepSpendOnThrow(err: unknown): SpendOnThrow | undefined {
   return typeof err === 'object' && err !== null ? spentWhenThrown.get(err) : undefined;
 }
 

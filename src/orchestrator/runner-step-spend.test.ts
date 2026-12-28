@@ -133,6 +133,29 @@ describe('a workflow step\'s spend counts against the daily and monthly limits',
     expect(today()).toBeCloseTo(steps[0]!, 10);
   });
 
+  it('books the upper bound of a call cut off mid-stream, on top of the turns that answered', async () => {
+    // A timeout set just below the first answer: no turn answered, only the cut call's bound.
+    mockSpawnInline.mockRejectedValueOnce(withStepSpend(new Error('Step "s1" timed out after 10ms'), 0, 0, 0.05));
+    const state = await runManifest(inlineManifest(['s1']), CONFIG, { source: { kind: 'adhoc' as const }, parentTools: TOOLS, runHistory: h });
+    expect(state.status).toBe('failed');
+    expect(ledger(state.runId)).toEqual([0.05]);
+    expect(stepRowCosts(state.runId)).toEqual([0.05]);
+  });
+
+  it('says on stderr when a step\'s spend could not be booked, and the run still ends as it would', async () => {
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.spyOn(h, 'recordStepSpend').mockImplementation(() => { throw new Error('disk full'); });
+    try {
+      const state = await runManifest(inlineManifest(['s1']), CONFIG, { source: { kind: 'adhoc' as const }, parentTools: TOOLS, runHistory: h });
+      expect(state.status).toBe('completed');
+      const lines = write.mock.calls.map((c) => String(c[0]));
+      expect(lines.some((l) => l.includes('could not be booked') && l.includes(state.runId))).toBe(true);
+      expect(lines.some((l) => l.includes('disk full'))).toBe(false);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it('books nothing for a step that threw before its model answered', async () => {
     mockSpawnInline.mockRejectedValueOnce(new Error('aborted'));
     const state = await runManifest(inlineManifest(['s1']), CONFIG, { source: { kind: 'adhoc' as const }, parentTools: TOOLS, runHistory: h });
@@ -147,7 +170,10 @@ describe('the spend a thrown spawn carries', () => {
     expect(withStepSpend(err, 0, 0)).toBe(err);
     expect(stepSpendOnThrow(err)).toBeUndefined();
     expect(withStepSpend(err, 3, 4)).toBe(err);
-    expect(stepSpendOnThrow(err)).toEqual({ tokensIn: 3, tokensOut: 4 });
+    expect(stepSpendOnThrow(err)).toEqual({ tokensIn: 3, tokensOut: 4, stoppedCallUsd: 0 });
+    const cut = new Error('cut');
+    expect(withStepSpend(cut, 0, 0, 0.02)).toBe(cut);
+    expect(stepSpendOnThrow(cut)).toEqual({ tokensIn: 0, tokensOut: 0, stoppedCallUsd: 0.02 });
     expect(err.message).toBe('stopped');
     expect(stepSpendOnThrow('a string')).toBeUndefined();
   });
