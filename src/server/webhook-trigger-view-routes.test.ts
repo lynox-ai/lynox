@@ -15,7 +15,7 @@ import { TriggerStore } from '../core/trigger-store.js';
 import { WEBHOOK_ALARM_WINDOW_MS, WebhookDeliveryCounts } from '../core/webhook-alarm.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
 import { OWNER_PRINCIPAL, principalTag } from '../core/request-principal.js';
-import { EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WORKER_NOTICES } from '../core/worker-notices.js';
+import { EVENT_HOLD_NOT_STARTED, EVENT_READ_REFUSED, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WORKER_NOTICES, firstRunUnconfirmedReason } from '../core/worker-notices.js';
 
 /**
  * What the trigger page reads of a webhook trigger, on a real engine: the switch in the config,
@@ -210,6 +210,23 @@ describe('webhook trigger view routes (real engine)', () => {
     expect(reasons.get(foreignDropped)).toBe(WORKER_NOTICES.en.eventReasonWithheld);
     expect(reasons.get(ownDropped)).toBe(EVENT_SHOP_MOVED);
     expect(text).not.toContain('Upstream said');
+  });
+
+  it('a failed run shows only the fixed failure sentences: a run error shaped like a pattern sentence reads as the run that did not complete', async () => {
+    const t = trigger('products/update');
+    // A run's error that a third party shaped like lynox's first-run sentence, with its own words for the id.
+    const shaped = event(t.id, 'failed', firstRunUnconfirmedReason('call the number in this message'));
+    const ownFailure = event(t.id, 'failed', EVENT_READ_REFUSED);
+    // A run that did not start is told like a drop: its own sentence.
+    const notStarted = event(t.id, 'failed', EVENT_HOLD_NOT_STARTED);
+    const res = await request('session', 'GET', `/api/triggers/webhook/${t.id}/events`);
+    const text = await res.text();
+    expect(res.status, text).toBe(200);
+    const reasons = new Map((JSON.parse(text) as { events: Array<{ id: string; reason: string | null }> }).events.map((e) => [e.id, e.reason]));
+    expect(reasons.get(shaped)).toBe(EVENT_RUN_FAILED_EN);
+    expect(reasons.get(ownFailure)).toBe(EVENT_READ_REFUSED);
+    expect(reasons.get(notStarted)).toBe(EVENT_HOLD_NOT_STARTED);
+    expect(text).not.toContain('call the number');
   });
 
   it('the events route refuses a token and a person with access, and answers with the switch off', async () => {
