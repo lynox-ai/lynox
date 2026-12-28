@@ -265,6 +265,28 @@ describe('purgeIdleRuns: what stays', () => {
     expect(ledger.purgeIdleRuns(LATER())).toBe(0);
     expect(ledger.isPurged(id)).toBe(false);
     expect(rawRun(id)['judge_rule']).not.toBeNull();
+    // Nor halted by the pass: a halt names contents cleared that the run still holds.
+    expect(rawRun(id)).toMatchObject({ phase: 'planned', halt_reason: null });
+  });
+
+  it('records no verdict in flight into a judged run that was emptied', () => {
+    const rule = normalizeJudgeRule({ rule: 'Write a short title.', schema: { title: { type: 'string', maxLength: 40 } } });
+    const id = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
+      targets: [{ key: 'A', before: { absent: false, value: { sku: 'A', title: 'old' } }, after: judgeTemplate(rule) }],
+      judge: rule,
+    }).id;
+    expect(ledger.resumePreview(id, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+    const seq = ledger.listUnjudged(id)[0]!;
+    expect(ledger.claimJudge(id, seq, 'in-flight', Date.now(), 60 * 60_000)).toBe(true);
+    // The sweep leaves such a run to its own sweep; emptied here directly, as any later hold change could.
+    (ledger as unknown as { purgeFamily: (family: readonly string[], now: number) => number }).purgeFamily([id], Date.now());
+    expect(ledger.isPurged(id)).toBe(true);
+    expect(ledger.recordJudgement(id, seq, 'in-flight', { after: { sku: 'A', title: 'new' } })).toBe(false);
+    expect(ledger.recordJudgement(id, seq, 'in-flight', { invalid: 'html_too_long' })).toBe(false);
+    for (const t of db().prepare('SELECT * FROM bulk_targets WHERE run_id = ?').all(id) as Record<string, unknown>[]) {
+      for (const col of CONTENT) expect(t[col], col).toBeNull();
+    }
   });
 });
 
