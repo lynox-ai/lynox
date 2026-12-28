@@ -1675,8 +1675,9 @@ const MIGRATIONS: string[] = [
    );`,
   // v75: a Shopify product target's title, as the read in the preview answered it, encrypted like
   // `before`, so the targets route shows each target by its name. That read writes it (`recordRead`) and an
-  // undo copies it from its source; NULL for every existing target, for an image target and for a
-  // target without a title.
+  // undo copies it from its source; NULL for every existing target and for a target without a title.
+  // Since v112 an image target of a Shopify image run holds its product's title, written from its
+  // run's media list (`recordListPage`); an image target listed before v112 holds none.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (75);
    ALTER TABLE bulk_targets ADD COLUMN target_title TEXT;`,
   // v76: with `verdict_invalid`, which field of the run's rule the judge's answer broke and by
@@ -2234,7 +2235,8 @@ const MIGRATIONS: string[] = [
   // (`shopifyMediaListPage`, bulk-shopify.ts): its position among its product's images
   // (`target_image_n`, from 1), how many images that product has (`target_image_of`, only where the
   // answer held all of them), the product's number (`target_parent`), and whether the list showed
-  // the same image again, at another product (`target_image_shared`, 1). Numbers the owner reads the
+  // the same image again, at another product (`target_image_shared`, 1). Beside them the title column
+  // of v75 now holds the product's title from that list for such a target. Numbers the owner reads the
   // target by, no text of the store, so plain like `target_named`. Emptied with the run's other
   // content; NULL on every existing row and on every target that is not such an image.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (112);

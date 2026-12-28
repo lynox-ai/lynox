@@ -995,13 +995,15 @@
 	// A run whose list was not read names that in its title; its head has nothing to count.
 	const listUnread = $derived(run !== null ? bulkListUnread(run) : null);
 	const workingLine = $derived(run && workingStep !== null ? bulkWorkingLine(workingStep, run) : null);
-	const probeLabel = $derived(run?.probe ? bulkTargetLabel(run.targetSystem, { key: run.probe.key }, i18n, getLocale()) : '');
-	// The probe's target by its title where the loaded targets hold its before-image (U-550).
+	// The probe's target as the loaded targets hold it, where they do: its title, and an image's
+	// place among its product's images and its product.
+	const probeLoaded = $derived(run?.probe ? targets.find((t) => t.key === run!.probe!.key) : undefined);
+	const probeLabel = $derived(run?.probe ? bulkTargetLabel(run.targetSystem, { key: run.probe.key, image: probeLoaded?.image }, i18n, getLocale()) : '');
 	const probeTarget = $derived(run?.probe
-		? bulkProbeTarget(run.targetSystem, { key: run.probe.key, title: targets.find((t) => t.key === run!.probe!.key)?.title }, i18n, getLocale())
+		? bulkProbeTarget(run.targetSystem, { key: run.probe.key, title: probeLoaded?.title, image: probeLoaded?.image }, i18n, getLocale())
 		: null);
 	// The probe's admin link: its target is often not among the targets the page shows.
-	const probeName = $derived(run?.probe ? bulkTargetName(run.targetSystem, { key: run.probe.key }) : null);
+	const probeName = $derived(run?.probe ? bulkTargetName(run.targetSystem, { key: run.probe.key, image: probeLoaded?.image }) : null);
 	// The unmeasured note in English is the engine's own sentence; German is the approved translation.
 	// What is written first, the line below it says (`one_first` / `only_one`), not the note.
 	// The second sentence of the notice above every button that writes the run's values into a store, or null.
@@ -1360,7 +1362,7 @@
      a name „Produkt <Zahl>“ for a Shopify product, else the address in the value box. Of a variation's ids
      only the first word stays on the box's line, the rest wraps: glued whole, they left the box a few
      letters wide on a phone. The box never gets narrower than its floor, whatever follows it. -->
-{#snippet probeTargetText(bound: boolean)}{#if probeTarget !== null}{#if probeTarget.kind === 'name'}{@const after = bulkProbeNameAfterParts(probeTarget, i18n)}{@const room = bulkProbeNameRoom(after?.glued ?? null, bound && (after === null || after.rest === ''), probeTarget.language ?? null)}<span class={after !== null || bound ? 'whitespace-nowrap' : ''}><bdi data-foreign-value class="{BULK_HOST_BOX} inline-block whitespace-normal max-w-full" style:max-width={room} style:min-width={bulkProbeNameFloor(probeTarget.name)} data-testid="bulk-probe-name">{#each bulkNameWords(probeTarget.name) as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{piece.slice(word.length)}{/each}</bdi>{#if after !== null}&nbsp;{#if after.rest === ''}<span data-testid="bulk-probe-id">{after.glued}</span>{:else}<span data-testid="bulk-probe-id">{after.glued}<span class="whitespace-normal" data-testid="bulk-probe-id-rest">{after.rest}</span></span>{/if}{/if}</span>{probeTarget.language !== undefined ? ' ' : ''}{#if probeTarget.language !== undefined}<span class="whitespace-nowrap" data-testid="bulk-probe-language">·&nbsp;{probeTarget.language}</span>{/if}{:else if probeTarget.kind === 'product'}{probeTarget.text}{:else}<BulkHost value={probeTarget.key} testid="bulk-probe-key" {bound} ordered />{/if}{/if}{/snippet}
+{#snippet probeTargetText(bound: boolean)}{#if probeTarget !== null}{#if probeTarget.kind === 'name'}{@const after = bulkProbeNameAfterParts(probeTarget, i18n)}{@const room = bulkProbeNameRoom(after?.glued ?? null, bound && (after === null || after.rest === ''), probeTarget.language ?? null)}<span class={after !== null || bound ? 'whitespace-nowrap' : ''}><bdi data-foreign-value class="{BULK_HOST_BOX} inline-block whitespace-normal max-w-full" style:max-width={room} style:min-width={bulkProbeNameFloor(probeTarget.name)} data-testid="bulk-probe-name">{#each bulkNameWords(probeTarget.name) as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{piece.slice(word.length)}{/each}</bdi>{#if after !== null}&nbsp;{#if after.rest === ''}<span data-testid="bulk-probe-id">{after.glued}</span>{:else}<span data-testid="bulk-probe-id">{after.glued}<span class="whitespace-normal" data-testid="bulk-probe-id-rest">{after.rest}</span></span>{/if}{/if}</span>{probeTarget.language !== undefined ? ' ' : ''}{#if probeTarget.language !== undefined}<span class="whitespace-nowrap" data-testid="bulk-probe-language">·&nbsp;{probeTarget.language}</span>{/if}{probeTarget.place !== undefined ? ' ' : ''}{#if probeTarget.place !== undefined}<span data-testid="bulk-probe-image">·&nbsp;{probeTarget.place}</span>{/if}{:else if probeTarget.kind === 'product'}{probeTarget.text}{:else}<BulkHost value={probeTarget.key} testid="bulk-probe-key" {bound} ordered />{/if}{/if}{/snippet}
 <!-- A sentence of the page split at its placeholders: the host boxed, the target's name and the field
      names as the page shows them. Text the page did not write (a target's key) is never searched for
      the host, so it cannot get a box that vouches for part of another name. -->

@@ -2905,14 +2905,19 @@ export class BulkLedger {
    * in the run: only in a run that waits for its approval (an apply run, previewed), as the run's page
    * offers it, and only a target the run has not written and did not refuse, whose verdict found the
    * data not enough for at least one field, that the owner took out, or that states claims without a source. Null for any
-   * other target, a target the run does not have, any other run, and an emptied one.
+   * other target, a target the run does not have, any other run, and an emptied one. A target is
+   * named by its title, except an image target of a Shopify image run: by its key, since its title is
+   * its product's from the run's own list and stays on the owner's page.
    */
   chatTargetOf(runId: string, seq: number): BulkChatTarget | null {
     const run = this.runRow(runId);
     if (run === undefined || run.phase !== 'previewed' || run.kind !== 'apply') return null;
     const t = this.getPreview(runId, { seq, limit: 1 })[0];
     if (t === undefined || t.seq !== seq || t.change === 'invalid' || t.written) return null;
-    const name = t.title !== undefined && t.title !== '' ? t.title : t.key;
+    // An image target is named by its key: the title beside it is its product's, from
+    // the run's media list, and is for the owner's page only. It never goes to the chat.
+    const image = mediaImageGidNumber(t.key) !== null || this.shopifyFormOfFamily(run) === 'shopify_media_alt';
+    const name = !image && t.title !== undefined && t.title !== '' ? t.title : t.key;
     const unwritten = t.unwritten ?? [];
     const noData = unwritten.filter((u) => u.reason === 'no_data');
     if (noData.length > 0) {

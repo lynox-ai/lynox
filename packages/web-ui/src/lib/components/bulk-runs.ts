@@ -1728,11 +1728,20 @@ export function bulkWooVariationIds(targetSystem: string, key: string): { produc
  *  product's id does (`variation`, {@link bulkProbeNameAfter}): no word of lynox's stands before the
  *  store's text. Every text is made visible (control and bidi characters shown). */
 export type BulkProbeTarget =
-	| { kind: 'name'; name: string; id: string | null; variation?: { product: string; variation: string } | undefined; language?: string | undefined }
+	| { kind: 'name'; name: string; id: string | null; variation?: { product: string; variation: string } | undefined; language?: string | undefined; place?: string | undefined }
 	| { kind: 'product'; text: string }
 	| { kind: 'key'; key: string };
-export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): BulkProbeTarget {
+export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined; image?: BulkTargetImage | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): BulkProbeTarget {
 	const name = bulkTargetName(targetSystem, target);
+	// An image of a Shopify image run, in the target list's words: its product's title in the
+	// box with its place after it („· Bild 2 von 3“), without a title its place alone, never its key.
+	if (name.image === true) {
+		if (target.title !== undefined && target.title.trim() !== '') {
+			const place = bulkImagePlaceText(target.image, true, i18n);
+			return { kind: 'name', name: bulkVisibleText(target.title), id: null, ...(place !== null ? { place } : {}) };
+		}
+		return { kind: 'product', text: bulkImageName(undefined, target.image, i18n) };
+	}
 	if (target.title !== undefined && target.title.trim() !== '') {
 		const variation = name.adminUrl === null ? bulkWooVariationIds(targetSystem, target.key) : null;
 		if (variation !== null) return { kind: 'name', name: bulkVisibleText(target.title), id: null, variation };

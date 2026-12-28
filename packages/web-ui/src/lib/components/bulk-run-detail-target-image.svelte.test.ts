@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
-import { bulkDiscussName, bulkImageName, bulkTargetLabel, bulkTargetName, type BulkRunDetailData, type BulkTarget, type BulkTargetImage } from './bulk-runs.js';
+import { bulkDiscussName, bulkImageName, bulkProbeTarget, bulkTargetLabel, bulkTargetName, type BulkRunDetailData, type BulkTarget, type BulkTargetImage } from './bulk-runs.js';
 import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
 
 // An image target of a Shopify image run is named by its product's title from the
@@ -46,6 +46,7 @@ const alt = (n: number, title?: string, image?: BulkTargetImage): BulkTarget => 
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let targets: BulkTarget[];
+let run: BulkRunDetailData | null;
 let locale: string;
 
 beforeEach(() => {
@@ -54,13 +55,14 @@ beforeEach(() => {
 	document.body.appendChild(target);
 	resetSettingsViewer();
 	targets = [];
+	run = null;
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 		const u = String(url);
 		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 		if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
-		const page = /\/targets\?offset=(\d+)&limit=(\d+)$/.exec(u);
+		const page = /\/targets\?offset=(\d+)&limit=(\d+)(&changed=1)?$/.exec(u);
 		if (page) return reply({ targets: targets.slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
-		return reply(makeRun({ total: targets.length }));
+		return reply(run ?? makeRun({ total: targets.length }));
 	}));
 });
 
@@ -148,5 +150,44 @@ describe('an image run in the preview', () => {
 		expect([...target.querySelectorAll('[data-testid="bulk-target-image-name"]')].map(text)).toEqual(['Image 2 of 2 · also on other products']);
 		expect(t('bulk.field.shopify.alt')).toBe('Alt text');
 		expect(target.textContent).toContain('Alt text');
+	});
+});
+
+// The probe sentence names its target as the target list does: never by its key.
+describe('an image run\'s probe', () => {
+	const probed = (n: number): BulkRunDetailData => makeRun({ phase: 'writing', undone: 0, undoneBy: null, total: 3, applied: 1,
+		haltKey: 'probeRequired', haltReason: 'probeRequired', probe: { key: KEY(n), fields: ['alt'] } });
+
+	it('is its product\'s title with its place, its place alone, or an image without a name', () => {
+		setLocale('de');
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), title: 'Linen Shirt', image: { n: 2, of: 3, parent: 7 } }, i18n)).toEqual({ kind: 'name', name: 'Linen Shirt', id: null, place: 'Bild 2 von 3' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), image: { n: 2, of: 3, parent: 7 } }, i18n)).toEqual({ kind: 'product', text: 'Bild 2 von 3' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3) }, i18n)).toEqual({ kind: 'product', text: 'Bild ohne Namen' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), title: 'Linen Shirt' }, i18n)).toEqual({ kind: 'name', name: 'Linen Shirt', id: null });
+	});
+
+	it('reads so in the sentence and on its link, and never shows the key', async () => {
+		setLocale('de');
+		const cases: [BulkTarget[], string, string | null][] = [
+			// Among the loaded targets, with a title: the box holds the title, its place follows.
+			[[alt(1, 'Linen Shirt', { n: 1, of: 2, parent: 7 })], 'Linen Shirt', '·\u00A0Bild 1 von 2'],
+			// Loaded without a title: its place alone.
+			[[alt(1, undefined, { n: 1, of: 2, parent: 7 })], 'Bild 1 von 2', null],
+			// Not among the loaded targets: no data on it, an image without a name.
+			[[alt(2, 'Linen Shirt', { n: 2, of: 2, parent: 7 })], 'Bild ohne Namen', null],
+		];
+		for (const [loaded, name, place] of cases) {
+			run = probed(1);
+			targets = loaded;
+			await render();
+			const explain = target.querySelector('[data-testid="bulk-probe-explain"]');
+			expect(explain, name).not.toBeNull();
+			expect(explain!.textContent, name).toContain(name);
+			expect(explain!.querySelector('[data-testid="bulk-probe-image"]')?.textContent ?? null, name).toBe(place);
+			expect(target.querySelector('[data-testid="bulk-probe-explain"]')?.textContent).not.toContain('gid://');
+			const link = target.querySelector<HTMLAnchorElement>('[data-testid="bulk-probe-admin"]');
+			expect(link?.textContent ?? '', name).not.toContain('gid://');
+			unmount(component!); component = undefined; target.replaceChildren();
+		}
 	});
 });

@@ -31,6 +31,7 @@ import {
   shopifyMediaAltWriteBody, shopifyMediaListBody, shopifyTargetReadBody, shopifyWriteRequest,
 } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
+import { resolveChatContext } from './chat-context.js';
 import { mintStorePass } from './store-pass.js';
 import { withShopifyApply, withShopifyRead, type ListQueryConstraints, type ShopifyReadPhase } from '../tools/permission-guard.js';
 import { bulkPlanTool, bulkPlanAnswer, bulkStatusTool } from '../tools/builtin/bulk.js';
@@ -526,6 +527,26 @@ describe('naming an image target by its product and its place', () => {
     expect(named(productRun)[0]!.title).toBeNull();
   });
 
+  it('names a product target by its title in a chat on it, as before, and an image target by its key', async () => {
+    fill(1);
+    s.titles = new Map([[10, 'Linen Shirt']]);
+    const imageRun = await previewed();
+    const taken = ledger.deselectTarget(imageRun, 0, { checksum: ledger.computeChecksum(imageRun)! });
+    expect(taken.ok).toBe(true);
+    expect(ledger.chatTargetOf(imageRun, 0)?.name).toBe(image(11));
+    // A product run's target that its read named: the chat names it by that title.
+    const product7 = product(7);
+    const productRun = startedList({ seo_title: 'New' }, 'shopify');
+    expect(ledger.recordListPage(productRun, { page: 1, items: [{ key: product7, id: product7 }], bytes: 1, lastId: 7 })).toMatchObject({ ok: true });
+    expect(ledger.finishList(productRun, () => listReadContract(HOST, parseListSource(HOST, { form: 'shopify', after: { seo_title: 'New' } }, 'PATCH', scan)))).toBe('listed');
+    expect(ledger.resumePreview(productRun).ok).toBe(true);
+    expect(ledger.recordRead(productRun, 0, { before: { seo_title: 'Old' } }, null, undefined, 'Linen Shirt')).toBe(true);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'previewed', halt_reason = NULL WHERE id = ?`).run(productRun);
+    const out = ledger.deselectTarget(productRun, 0, { checksum: ledger.computeChecksum(productRun)! });
+    if (!out.ok) throw new Error(out.reason);
+    expect(ledger.chatTargetOf(productRun, 0)).toMatchObject({ seq: 0, name: 'Linen Shirt', why: 'deselected' });
+  });
+
   it('gives no count to the images of a product whose media go past the answer, and no title where the list gave none', async () => {
     s.products.set(10, Array.from({ length: SHOPIFY_MEDIA_PER_PRODUCT + 1 }, (_, i) => ({ id: image(1000 + i), type: 'IMAGE' as const, alt: null })));
     s.products.set(20, [{ id: image(21), type: 'IMAGE', alt: null }]);
@@ -612,10 +633,11 @@ describe('naming an image target by its product and its place', () => {
   });
 
   // The title the list answered is for the owner's page only. A unique one never shows in
-  // what a model reads (the preview's summaries, the status the tool answers), what the chat is told,
-  // what the approval's checksum is computed over, or what is sent to the store. The image form takes
-  // no judge (refused at the plan), so no judge text can hold it either.
-  it('never carries the list\'s title into a summary, the status, the chat, the checksum or the write', async () => {
+  // what a model reads (the preview's summaries, the status the tool answers, the target the owner
+  // takes to a chat: `chatTargetOf` and the context it loads), what the approval's checksum is
+  // computed over, or what is sent to the store. The image form takes no judge (refused at the plan),
+  // so no judge text can hold it either.
+  it('never carries the list\'s title into a summary, the status, a chat on a target, the checksum or the write', async () => {
     vi.stubEnv(FLAG, '1');
     const CANARY = 'CANARY-IMAGE-TARGET-TITLE';
     fill(1);
@@ -640,7 +662,15 @@ describe('naming an image target by its product and its place', () => {
     engineDb.getDb().prepare('UPDATE bulk_targets SET target_title = ? WHERE run_id = ?').run(engineDb.enc('Another Title'), id);
     expect(ledger.computeChecksum(id)).toBe(checksum);
     engineDb.getDb().prepare('UPDATE bulk_targets SET target_title = ? WHERE run_id = ?').run(engineDb.enc(CANARY), id);
-    expect(ledger.approve(id, { checksum, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    // The owner takes the second image out and to a chat: it is named there by its key, never by the
+    // product title its list stored.
+    const taken = ledger.deselectTarget(id, 1, { checksum });
+    if (!taken.ok) throw new Error(taken.reason);
+    expect(ledger.chatTargetOf(id, 1)).toMatchObject({ seq: 1, name: image(12), why: 'deselected' });
+    const loaded = resolveChatContext(null, { kind: 'bulk-target', runId: id, seq: 1 }, null, { threadId: 't', containment: null, threadStore: null, principal: OWNER_PRINCIPAL }, null, ledger)!;
+    expect(loaded).toContain(image(12));
+    expect(loaded).not.toContain(CANARY);
+    expect(ledger.approve(id, { checksum: taken.checksum, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
     s.requests.length = 0;
     const applied = await runBulkEffect(id, 'bulk_apply', {
       ledger, trailFor: () => null, shopifyGrantOf: () => ({ consent_version: SHOPIFY_CONSENT_VERSION }),
