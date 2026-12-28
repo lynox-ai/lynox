@@ -391,7 +391,8 @@ Bulk runs are off on this instance. When the user asks about them, start the ans
 }
 
 /**
- * {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing; without its planning
+ * {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing, plus `STORE_TOOLS_KEPT`
+ * where the contained-tools switch is on and `storeDataKept` holds; without its planning
  * steps when the turn's model may not plan a bulk run. With bulk runs off on the instance, the
  * planning steps give way to one step: ask before the first read whether to read, saying that the
  * chat then only reads, and read only on a clear yes. `storeDataKept` says whether this instance

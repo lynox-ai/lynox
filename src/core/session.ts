@@ -505,12 +505,6 @@ export function applyPluginToolGate(entries: ToolEntry[], pluginManager: PluginM
  * Created via engine.createSession().
  */
 /**
- * Whether an agent on `tier` (with a profile or a background slot, as a session holds them) may not
- * plan a bulk run (`bulk-plan-model-lock.ts`): bulk runs on and the endpoint its client gets, which
- * is a hybrid slot's own where the tier runs on another provider. One reading for the session's
- * route and for the config answer, so the chat and its lines decide the same way.
- */
-/**
  * Whether this instance can keep store data in tables and reports: only where its shell runs in
  * the sidecar. Elsewhere every such write is refused (`stamp-write-rule.ts`, `no_isolation`), so
  * the prompt does not say a chat that read a store can keep what it finds.
@@ -519,6 +513,12 @@ export function keepsStoreData(engine: Engine): boolean {
   return engine.getToolContext().shellIsolation.kind === 'sidecar';
 }
 
+/**
+ * Whether an agent on `tier` (with a profile or a background slot, as a session holds them) may not
+ * plan a bulk run (`bulk-plan-model-lock.ts`): bulk runs on and the endpoint its client gets, which
+ * is a hybrid slot's own where the tier runs on another provider. One reading for the session's
+ * route and for the config answer, so the chat and its lines decide the same way.
+ */
 export function chatBulkPlanLocked(
   engine: { getBulkLedger(): unknown; getUserConfig(): import('../types/index.js').LynoxUserConfig },
   tier: ModelTier,
