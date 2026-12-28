@@ -332,7 +332,8 @@ describe('the engine\'s own confirmation', () => {
 		expect(line?.open).toBe(false);
 		expect(line?.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('✓ Erlaubt: Seite auf „docs.example.ch“ lesen');
 		expect(line?.querySelector('[data-answered-about] [data-prompt-value]')?.textContent).toBe('„docs.example.ch“');
-		expect(line?.querySelector('[data-answered-whole]')?.textContent).toBe('Seite auf „docs.example.ch“ lesen? Ein Ja gilt nur für dieses eine Lesen.');
+		// The opened text is drawn as the card drew it: its paragraphs, not the raw marks.
+		expect([...(line?.querySelectorAll('[data-answered-whole] p') ?? [])].map((p) => p.textContent)).toEqual(['Seite auf „docs.example.ch“ lesen? Ein Ja gilt nur für dieses eine Lesen.']);
 	});
 
 	it('an answered confirmation whose first line leaves out the address names it all the same', async () => {
@@ -347,7 +348,7 @@ describe('the engine\'s own confirmation', () => {
 		const row = target.querySelector('[data-answered-line]');
 		expect(row?.querySelector('[data-answered-about]')?.textContent).toBe(question.replaceAll('\n\n', ' '));
 		expect(row?.querySelector('[data-answered-state]')?.getAttribute('data-answered-state')).toBe('allowed');
-		expect(row?.querySelector('[data-answered-whole]')?.textContent).toBe(question);
+		expect([...(row?.querySelectorAll('[data-answered-whole] p') ?? [])].map((p) => p.textContent)).toEqual(question.split('\n\n'));
 	});
 
 	it('the bar shows the sentence a yes/no confirmation asks, another question whole', async () => {

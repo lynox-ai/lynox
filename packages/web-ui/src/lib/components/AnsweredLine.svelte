@@ -1,22 +1,30 @@
 <script lang="ts">
-	import { t } from '../i18n.svelte.js';
-	import type { PromptSegment } from '../stores/chat.svelte.js';
+	import { getLocale, t, type Locale } from '../i18n.svelte.js';
+	import { getLinkPolicy, type PromptSegment } from '../stores/chat.svelte.js';
+	import { uncheckedWordsIn } from '../stores/link-policy.js';
+	import { insertChecked } from '../utils/allowed-targets.js';
+	import { renderPromptSegments } from '../utils/prompt-markdown.js';
 	import { ANSWERED_STATE_KEY } from '../utils/answered-state.js';
 	import { answeredLine } from '../utils/answered-line.js';
-	import { VALUE_MARK_CLASS, boxedSegments, pieceParts, type BoxedSegment } from '../utils/value-box.js';
+	import { VALUE_MARK_CLASS, pieceParts, type BoxedSegment } from '../utils/value-box.js';
 	import { valueDirection } from '../utils/value-breaks.js';
 
 	interface Props {
 		question: string;
 		segments?: PromptSegment[] | undefined;
 		state: 'allowed' | 'allowed-in-chat' | 'denied';
+		/** The language the card was asked in: a link it names is checked in that language, as on the card. */
+		lang?: Locale | undefined;
 	}
 
-	let { question, segments, state: decided }: Props = $props();
+	let { question, segments, state: decided, lang }: Props = $props();
 
 	const VALUE_CLASS = 'rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono';
 	const line = $derived(answeredLine(question, segments));
-	const whole = $derived(segments !== undefined && segments.length > 0 ? boxedSegments(segments) : [{ kind: 'frame' as const, text: question }]);
+	/** With segments, the opened text is drawn by the open card's renderer, its links checked as there:
+	 *  the same shape after the answer as before. Without segments it stays as written: the web
+	 *  UI cannot tell a markdown mark from a name (`__init__.py`). */
+	const rendered = $derived(segments !== undefined && segments.length > 0 ? renderPromptSegments(segments) : null);
 </script>
 
 <!-- In the folded line a line break inside a value would read as a space, so it shows as a muted
@@ -34,6 +42,12 @@
 		<svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3 shrink-0 self-center text-text-subtle group-open/answered:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
 	</summary>
 	<!-- A scrolling region takes the keyboard focus, so it can be scrolled without a pointer. -->
+	{#if rendered !== null}
+	<!-- Filled by insertChecked: renderPromptSegments (utils/prompt-markdown.ts), its links checked on the inserted nodes, as on the card. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-	<div role="region" aria-label={t(ANSWERED_STATE_KEY[decided])} tabindex="0" class="relative max-h-[30dvh] overflow-y-auto scrollbar-thin whitespace-pre-wrap pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-whole>{@render words(whole, false)}</div>
+	<div role="region" aria-label={t(ANSWERED_STATE_KEY[decided])} tabindex="0" class="relative max-h-[30dvh] overflow-y-auto scrollbar-thin pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere] [&_strong]:text-text-muted [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-1 [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces]" data-answered-whole data-prompt-markdown use:insertChecked={{ html: rendered, links: getLinkPolicy(), words: uncheckedWordsIn(lang ?? getLocale()) }}></div>
+	{:else}
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+	<div role="region" aria-label={t(ANSWERED_STATE_KEY[decided])} tabindex="0" class="relative max-h-[30dvh] overflow-y-auto scrollbar-thin whitespace-pre-wrap pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-whole>{question}</div>
+	{/if}
 </details>

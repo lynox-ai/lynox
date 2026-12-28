@@ -38,7 +38,7 @@ describe('the line of an answered question', () => {
 		} });
 		flushSync();
 		await tick();
-		const boxes = [...host.querySelectorAll('[data-prompt-value]')];
+		const boxes = [...host.querySelectorAll('[data-foreign-value]')];
 		expect(boxes.length).toBeGreaterThan(0);
 		expect(boxes.map((b) => [b.textContent, b.getAttribute('dir')])).toContainEqual([name, 'rtl']);
 		expect(boxes.map((b) => [b.textContent, b.getAttribute('dir')])).toContainEqual([address, 'ltr']);
@@ -86,12 +86,43 @@ describe('the opened text and the value box', () => {
 		expect(whole?.getAttribute('tabindex')).toBe('0');
 		expect(whole?.getAttribute('aria-label')).toBe(state);
 		// A value has an edge of its own in both readings, so lynox's words and the value never run together.
-		const boxes = [...host.querySelectorAll('[data-prompt-value]')];
+		const boxes = [...host.querySelectorAll('[data-foreign-value]')];
 		expect(boxes.length, 'positive control: the value in the line and in the opened text').toBe(2);
 		for (const box of boxes) {
 			expect(box.textContent).toBe('a@x.test');
 			expect(box.classList.contains('border')).toBe(true);
 			expect(box.classList.contains('font-mono')).toBe(true);
 		}
+	});
+});
+
+describe('the opened text of an answered question with segments', () => {
+	it('is drawn as the open card drew it: no markdown marks, bold as bold, a quote as a quote, a value outside the quote in its box', async () => {
+		app = mount(AnsweredLine, { target: host, props: {
+			question: '**Send email?**\n\n**To:** a@x.test\n\n> Hello Anna',
+			segments: [{ kind: 'frame', text: '**Send email?**\n\n**To:** ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: '\n\n> ' }, { kind: 'value', text: 'Hello Anna' }],
+			state: 'allowed',
+		} });
+		flushSync();
+		await tick();
+		const whole = host.querySelector('[data-answered-whole]');
+		expect(whole, 'positive control: the opened text is there').not.toBeNull();
+		expect(whole?.textContent).not.toContain('**');
+		expect(whole?.textContent).not.toMatch(/^>|\n>/u);
+		expect(whole?.querySelector('strong')?.textContent).toBe('Send email?');
+		expect(whole?.querySelector('blockquote')?.textContent).toContain('Hello Anna');
+		// As on the card: a value outside a quote stands in its box; a value inside one is set apart by the quote.
+		const boxes = [...(whole?.querySelectorAll('[data-foreign-value]') ?? [])].map((b) => b.textContent);
+		expect(boxes).toEqual(['a@x.test']);
+		// Still the region the keyboard reaches, named by the answer.
+		expect(whole?.getAttribute('role')).toBe('region');
+		expect(whole?.getAttribute('tabindex')).toBe('0');
+	});
+
+	it('CONTROL: a question without segments stays as written (the web UI cannot tell a mark from a name)', async () => {
+		app = mount(AnsweredLine, { target: host, props: { question: 'Delete __init__.py?', segments: [], state: 'allowed' } });
+		flushSync();
+		await tick();
+		expect(host.querySelector('[data-answered-whole]')?.textContent).toBe('Delete __init__.py?');
 	});
 });
