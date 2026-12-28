@@ -174,7 +174,7 @@ describe('resolveClientIp', () => {
     });
 
     it('SECURITY: an empty or non-decimal prefix trusts no peer, it is not read as /0', () => {
-      for (const [i, cidr] of ['10.1.2.3/', '10.1.2.3', '10.1.2.3/0x10', '10.1.2.3/1e1', '10.1.2.3/ 8'].entries()) {
+      for (const [i, cidr] of ['10.1.2.3/', '10.1.2.3/ ', '10.1.2.3/ 0', '10.1.2.3/0x0', '10.1.2.3/0e0', '10.1.2.3/-0'].entries()) {
         process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = `pfx${String(i)}`;
         nics.value = { [`pfx${String(i)}`]: [{ address: '10.1.2.3', cidr }] };
         expect(resolveClientIp(onLocal('10.1.2.3', '203.0.113.9', '1.2.3.4'), true), cidr).toBe('203.0.113.9');
