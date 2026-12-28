@@ -1,12 +1,70 @@
 import type { IncomingMessage } from 'node:http';
+import { networkInterfaces } from 'node:os';
 
 /**
  * Minimal shape needed to resolve a client IP — a real {@link IncomingMessage}
  * satisfies it, and tests can construct it directly without a live socket.
+ * `localAddress` is the engine's own address the connection arrived on.
  */
 export interface ProxyAwareRequest {
-  readonly socket: { readonly remoteAddress?: string | undefined };
+  readonly socket: { readonly remoteAddress?: string | undefined; readonly localAddress?: string | undefined };
   readonly headers: IncomingMessage['headers'];
+}
+
+/**
+ * The network interface the trusted proxy reaches the engine on
+ * (`LYNOX_TRUSTED_PROXY_INTERFACE`). In managed deployments the tenant compose
+ * names the network only Traefik shares with the engine, so a connection that
+ * arrives on any other interface comes from a peer that did not pass the proxy
+ * and its `X-Forwarded-For` is not trusted.
+ *
+ * `undefined` = not configured: every peer is trusted as before (self-host
+ * behind a proxy it runs itself). `null` = set but blank: no interface is
+ * trusted, so every request keys on its socket address.
+ */
+function trustedProxyInterface(): string | null | undefined {
+  const raw = process.env['LYNOX_TRUSTED_PROXY_INTERFACE'];
+  if (raw === undefined) return undefined;
+  const name = raw.trim();
+  return name.length > 0 ? name : null;
+}
+
+let interfaceCache: { readonly name: string; readonly addresses: ReadonlySet<string> } | undefined;
+
+function addressesOf(name: string): ReadonlySet<string> {
+  const list = networkInterfaces()[name] ?? [];
+  return new Set(list.map((a) => normalizeIp(a.address)));
+}
+
+/**
+ * Whether `localAddress` is an address of interface `name`. A hit is served
+ * from the cache; a miss reads the interfaces again, because a network
+ * reconnect can give the interface a new address.
+ */
+function arrivedOnInterface(name: string, localAddress: string | undefined): boolean {
+  if (localAddress === undefined) return false;
+  const local = normalizeIp(localAddress);
+  if (interfaceCache?.name === name && interfaceCache.addresses.has(local)) return true;
+  interfaceCache = { name, addresses: addressesOf(name) };
+  return interfaceCache.addresses.has(local);
+}
+
+/**
+ * One line for the boot log when the proxy interface is configured but cannot
+ * be used: every request then keys on the proxy's own address, so all clients
+ * share one rate-limit window and one sign-in lock. `null` when nothing is wrong.
+ */
+export function trustedProxyInterfaceProblem(trustProxy: boolean): string | null {
+  if (!trustProxy) return null;
+  const name = trustedProxyInterface();
+  if (name === undefined) return null;
+  if (name === null) {
+    return 'LYNOX_TRUSTED_PROXY_INTERFACE is set but blank: every request is keyed on the proxy address, so all clients share one rate limit';
+  }
+  if (addressesOf(name).size === 0) {
+    return `LYNOX_TRUSTED_PROXY_INTERFACE names an interface with no address (${JSON.stringify(name)}): every request is keyed on the proxy address, so all clients share one rate limit`;
+  }
+  return null;
 }
 
 /**
@@ -49,6 +107,10 @@ function normalizeIp(addr: string): string {
  * When `trustProxy` is false the value is the direct TCP peer
  * (`socket.remoteAddress`) — no header is trusted.
  *
+ * When `trustProxy` is true and `LYNOX_TRUSTED_PROXY_INTERFACE` is set, the
+ * header is read only for a connection that arrived on that interface; any
+ * other peer keys on its socket address.
+ *
  * When `trustProxy` is true the engine runs behind a reverse proxy (managed
  * deployments front it with Traefik) that APPENDS the address it observed to
  * `X-Forwarded-For`. A hostile client can pre-populate the header
@@ -62,6 +124,13 @@ function normalizeIp(addr: string): string {
 export function resolveClientIp(req: ProxyAwareRequest, trustProxy: boolean): string {
   const socketIp = req.socket.remoteAddress ?? 'unknown';
   if (!trustProxy) return normalizeIp(socketIp);
+
+  // Only a connection that arrived on the proxy's interface may name another address.
+  const proxyInterface = trustedProxyInterface();
+  if (proxyInterface === null) return normalizeIp(socketIp);
+  if (proxyInterface !== undefined && !arrivedOnInterface(proxyInterface, req.socket.localAddress)) {
+    return normalizeIp(socketIp);
+  }
 
   const forwarded = req.headers['x-forwarded-for'];
   const chain = Array.isArray(forwarded) ? forwarded.join(',') : forwarded;

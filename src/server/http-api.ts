@@ -167,7 +167,7 @@ import type {
 } from '../contract/http.js';
 import { readMandateRevocation, MANDATE_REVOCATION_MAX, isChatRunClientKey, CP_EXPORT_REQUEST_HEADER, type ChatRunConflictCode } from '../contract/http.js';
 import { WallClockBudget } from './wall-clock-budget.js';
-import { resolveClientIp } from './client-ip.js';
+import { resolveClientIp, trustedProxyInterfaceProblem } from './client-ip.js';
 import { awaitsOwnQuestion } from './own-question.js';
 import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
@@ -5107,6 +5107,9 @@ export class LynoxHTTPApi {
     const secret = process.env['LYNOX_HTTP_SECRET'];
 
     const trustProxy = process.env['LYNOX_TRUST_PROXY'] === 'true';
+    // Loud once at start: a proxy interface that cannot be used makes all clients share one window.
+    const proxyProblem = trustedProxyInterfaceProblem(trustProxy);
+    if (proxyProblem !== null) process.stderr.write(`[lynox] client address: ${proxyProblem}\n`);
 
     const handler = async (req: IncomingMessage, res: ServerResponse) => {
       const start = Date.now();
