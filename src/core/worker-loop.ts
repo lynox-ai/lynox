@@ -4949,10 +4949,13 @@ export class WorkerLoop {
       // lines name the plan and the target; lynox's own nameless line for the person the run is for.
       // A page the run was refused leads every push with lynox's own sentence (`readNote`), never its host.
       // `withResult` false leaves the run's own text out: after a refused page it may repeat the host
-      // the refusal named to the model, which only the owner, whose run and refusal it is, reads.
-      // Without it the sentence says that only the owner gets the run's report (`taskReadRefusedOwnerReport`).
-      const bodyWith = (lines: string | null, containedLines: string | null = null, withResult = true): string => {
-        const note = readNote === null || withResult ? readNote : notices.taskReadRefusedOwnerReport;
+      // the refusal named to the model, and a push lands on a lock screen, the owner's too. The run
+      // keeps its text where it is recorded. Without it the sentence says where it is: the owner reads
+      // that the answer is in the chat (`taskReadRefusedResultInApp`), the person the run is for that
+      // only the owner gets the run's report (`taskReadRefusedOwnerReport`).
+      const bodyWith = (lines: string | null, containedLines: string | null = null, withResult = true, forOwner = true): string => {
+        const note = readNote === null || withResult ? readNote
+          : forOwner ? `${readNote}\n\n${notices.taskReadRefusedResultInApp}` : notices.taskReadRefusedOwnerReport;
         const lead = (rest: string | null): string | null => note === null ? rest : rest === null ? note : `${note}\n\n${rest}`;
         const leadLines = lead(lines);
         const told = !withResult && leadLines !== null ? leadLines : leadLines === null ? result : `${leadLines}\n\n${result}`;
@@ -4984,7 +4987,7 @@ export class WorkerLoop {
         // finish) nor ✗ at high priority (nothing went wrong). The budget word stays in
         // the body; the title answers who ended it.
         title: endTitle(task.title),
-        body: bodyWith(originPushed),
+        body: bodyWith(originPushed, null, readRefused === null),
         taskId: task.id,
         priority: endedByOwner || (budgetCut === null && !questionWentUnanswered && readRefused === null) ? 'normal' : 'high',
         // Deep-link the notification to THIS run's chat thread so a tap opens the
@@ -5022,7 +5025,7 @@ export class WorkerLoop {
           const hiddenFromThem = this.#planHiddenFrom(task, runAs);
           const theirLines = this.#grantRefusedNotice(pushedRefusals, hiddenFromThem || resultReduced ? null : task.title);
           // After a refused page they read lynox's lines without the run's text (`bodyWith`).
-          const body = bodyWith(theirLines, theirLines, readRefused === null);
+          const body = bodyWith(theirLines, theirLines, readRefused === null, false);
           await this.#notify(!hiddenFromThem ? { ...message, body, ...endedFor } : { ...withoutFollowUps, body, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor });
         }
       }

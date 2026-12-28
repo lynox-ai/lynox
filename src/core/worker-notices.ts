@@ -414,6 +414,9 @@ export interface WorkerNotices {
   /** In place of `taskReadRefused` in the push to the person a run acts for, which leaves the run's report out:
    *  it says why, and points them nowhere they may not see. */
   readonly taskReadRefusedOwnerReport: string;
+  /** After `taskReadRefused` in the owner's push, which leaves the run's own text out (it may repeat the
+   *  refused page's host): it says where the answer is, so the push is not a sentence without a result. */
+  readonly taskReadRefusedResultInApp: string;
   /** The title of a standalone reminder. */
   readonly reminderTitle: string;
   /** A run the engine's restart cut off; recorded and pushed (ux U-099 A). */
@@ -748,6 +751,7 @@ const EN: WorkerNotices = Object.freeze({
     ? 'The run did not read a page. lynox needed your yes for that, and a scheduled run cannot ask you. The website is shown under Automation → Triggers. If the page should be read, ask lynox in the chat.'
     : 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. The website is shown under Automation → Triggers.',
   taskReadRefusedOwnerReport: 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. That is why only the owner of this instance gets this run\'s report.',
+  taskReadRefusedResultInApp: 'This notification leaves out the run\'s answer, because it can name that page. Open the chat to read it.',
   workflowReply: (ref: string) => `Reply here and I'll help you fix it. I have this run loaded${ref ? ` ${ref}` : ''}.`,
   reminderTitle: 'Reminder',
   interrupted: 'lynox restarted while this run was in progress. It is recorded as interrupted and does not continue by itself, so that nothing it already did happens twice. Check what it already did, and start it again if needed.',
@@ -988,6 +992,7 @@ const DE: WorkerNotices = Object.freeze({
     ? 'Der Lauf hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und ein geplanter Lauf kann dich nicht fragen. Die Website steht unter Automation → Trigger. Soll die Seite gelesen werden, bitte lynox im Chat darum.'
     : 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Die Website steht unter Automation → Trigger.',
   taskReadRefusedOwnerReport: 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Den Bericht dieses Laufs bekommt deshalb nur der Inhaber dieser Instanz.',
+  taskReadRefusedResultInApp: 'Diese Benachrichtigung lässt die Antwort des Laufs weg, weil sie diese Seite nennen kann. Öffne den Chat, um sie zu lesen.',
   workflowReply: (ref: string) => `Antworte hier, dann helfe ich dir, ihn zu reparieren. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   reminderTitle: 'Erinnerung',
   interrupted: 'lynox wurde während dieses Laufs neu gestartet. Er gilt als unterbrochen und läuft nicht von selbst weiter, damit Erledigtes nicht doppelt geschieht. Prüf, was schon erledigt ist, und starte ihn bei Bedarf neu.',

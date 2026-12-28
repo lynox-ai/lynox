@@ -3125,7 +3125,7 @@ describe('WorkerLoop', () => {
   it.each([
     ['the owner\'s run, which could not ask', undefined, WORKER_NOTICES.en.taskReadRefused(true), { only: true, asks: true }],
     ['a run for a person with access, whom no one asks', true, WORKER_NOTICES.en.taskReadRefused(false), { only: true }],
-  ] as const)('a page the run was refused (%s) books it failed, not again, with the host in the stored result and none in the push', async (_who, asksNoOne, sentence, flags) => {
+  ] as const)('a page the run was refused (%s) books it failed, not again, with the host and the run\'s text in the stored result and neither in the push', async (_who, asksNoOne, sentence, flags) => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
     const session = makeSession('Bericht erstellt.');
@@ -3147,10 +3147,29 @@ describe('WorkerLoop', () => {
     const pushed = vi.mocked(router.notify).mock.calls[0]![0] as { title: string; body: string; priority: string };
     expect(pushed.title).toBe('\u2717 Daily Report');
     expect(pushed.priority).toBe('high');
-    expect(pushed.body.startsWith(`${sentence}\n\n`)).toBe(true);
+    // The run's text can repeat the host the refusal named to the model: the push says where the answer is instead.
+    expect(pushed.body.startsWith(`${sentence}\n\n${WORKER_NOTICES.en.taskReadRefusedResultInApp}\n\n`)).toBe(true);
     expect(pushed.body).not.toContain('source.example');
     expect(pushed.body, 'a refused send is still told in the push').toContain('did not send to "x@evil.example"');
-    expect(pushed.body).toMatch(/Bericht erstellt\.$/);
+    expect(pushed.body, 'without the run\'s text').not.toContain('Bericht erstellt');
+  });
+
+  it('the owner\'s push after a refused page leaves out the run\'s text that repeats the host, and says the answer is in the chat', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const REPLY = 'Bericht erstellt, source.example.net konnte ich nicht lesen.';
+    const session = makeSession(REPLY);
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const N = WORKER_NOTICES.en;
+    expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.body])).toEqual([
+      ['owner', `${N.taskReadRefused(true)}\n\n${N.taskReadRefusedResultInApp}`],
+    ]);
+    // The run keeps its text where it is recorded.
+    expect(String(vi.mocked(tm.recordTaskRun).mock.calls[0]![1])).toContain(REPLY);
   });
 
   it.each([
@@ -3169,6 +3188,14 @@ describe('WorkerLoop', () => {
   ] as const)('the sentence the person a run acts for reads in place of its report (%s) is lynox\'s own and fits a push', (lang, said, length) => {
     expect(WORKER_NOTICES[lang].taskReadRefusedOwnerReport).toBe(said);
     expect(said.length).toBe(length);
+  });
+
+  it.each([
+    ['en', 'This notification leaves out the run\'s answer, because it can name that page. Open the chat to read it.'],
+    ['de', 'Diese Benachrichtigung lässt die Antwort des Laufs weg, weil sie diese Seite nennen kann. Öffne den Chat, um sie zu lesen.'],
+  ] as const)('the sentence the owner reads in place of the run\'s answer (%s) is lynox\'s own and fits a push with the page sentence', (lang, said) => {
+    expect(WORKER_NOTICES[lang].taskReadRefusedResultInApp).toBe(said);
+    for (const ownerAsked of [true, false]) expect(`${WORKER_NOTICES[lang].taskReadRefused(ownerAsked)}\n\n${said}`.length).toBeLessThanOrEqual(400);
   });
 
   it('a mandate\'s plan refused a page by a check that marks no one asked gets the access sentence, not a yes it could not have given', async () => {
@@ -3213,13 +3240,13 @@ describe('WorkerLoop', () => {
     expect(body).not.toContain('source.example');
     expect(body, 'no line of its own for the page').not.toContain('A plan did not carry out a step.');
     expect(body, 'without the run\'s text').not.toContain('Bericht erstellt');
-    // The owner, whose run and refusal it is, reads the run's text.
+    // The owner reads where the answer is, not the run's text: it repeats the host, and a push lands on a lock screen.
     const owner = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string }).find((m) => m.audience === 'owner')!;
-    expect(owner.body).toContain(REPLY);
-    expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefused(false)}\n\n`)).toBe(true);
+    expect(owner.body).not.toContain('source.example');
+    expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefused(false)}\n\n${WORKER_NOTICES.en.taskReadRefusedResultInApp}\n\n`)).toBe(true);
   });
 
-  it('a contained run for a mandate refused a page: the person reads the sentence alone, not the chat sentence; the owner reads both', async () => {
+  it('a contained run for a mandate refused a page: the person reads the sentence alone; the owner reads it and where the answer is', async () => {
     const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
     const tm = makeTaskManager([task]);
     const session = makeSession('Bericht erstellt, source.example.net konnte ich nicht lesen.');
@@ -3230,7 +3257,7 @@ describe('WorkerLoop', () => {
     await vi.advanceTimersByTimeAsync(0);
     const N = WORKER_NOTICES.en;
     expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.body])).toEqual([
-      ['owner', `${N.taskReadRefused(false)}\n\n${N.containedResult}`],
+      ['owner', `${N.taskReadRefused(false)}\n\n${N.taskReadRefusedResultInApp}`],
       ['mandates', N.taskReadRefusedOwnerReport],
     ]);
   });
