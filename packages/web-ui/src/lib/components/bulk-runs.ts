@@ -353,7 +353,10 @@ const BULK_RESTART_AS_IS = new Set([
 	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable',
 ]);
 /** Halts a restart would meet again on the same targets: the run has to be planned again. */
-const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'shopifySelfHosted', 'shopifyNoApiVersion',
+const BULK_RESTART_NONE = new Set([
+	// Halted in the pass that emptied the run: nothing is left to read on.
+	'idle',
+	'contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'shopifySelfHosted', 'shopifyNoApiVersion',
 	// The store connection is being erased: nothing more goes out through it.
 	'connectionErasing',
 	// A run holding a store chat's data whose target or connections the lock refuses: going on meets
@@ -369,10 +372,10 @@ const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterW
  *  instance, which no plan reaches a store from, and none for a missing setting of lynox's, whose
  *  own sentence already says that going on does not help (U-232). None either where the halt's own
  *  sentences already ask to plan it again in the chat (U-685): a list too large says it in each of
- *  its forms, so the note would say it twice. */
+ *  its forms, so the note would say it twice, and a read the sweep halted (`idle`) says it in its own. */
 export function bulkRestartNoneNote(haltKey: string | null): 'bulk.restart.none' | 'bulk.restart.none_self_hosted' | null {
 	if (haltKey === 'shopifySelfHosted') return 'bulk.restart.none_self_hosted';
-	if (haltKey === 'shopifyNoApiVersion' || haltKey === 'connectionErasing' || haltKey === 'containedTarget' || haltKey === 'listTooLarge') return null;
+	if (haltKey === 'shopifyNoApiVersion' || haltKey === 'connectionErasing' || haltKey === 'containedTarget' || haltKey === 'listTooLarge' || haltKey === 'idle') return null;
 	return 'bulk.restart.none';
 }
 

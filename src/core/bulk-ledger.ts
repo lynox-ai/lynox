@@ -613,6 +613,10 @@ export const BULK_PHASE_NOT_KEPT =
   'This run was undone before lynox kept the phase a run had before its undo, so it cannot be reapplied. Nothing was written. ' +
   'To write its values again, plan a new bulk run with the same targets and values; it needs its own approval.';
 
+/** How many days a run family keeps its contents after its last activity: the one source of
+ *  {@link BULK_IDLE_RETENTION_MS} and of the texts that name the bound. */
+export const BULK_IDLE_RETENTION_DAYS = 90;
+
 /**
  * Why a run stopped short. FIXED texts: `halt_reason` reaches the model through
  * `bulk_status`, and anything else written there — an error message, a file's content
@@ -624,6 +628,10 @@ export const BULK_HALT_REASONS = {
   consecutiveFailures: 'three targets in a row failed',
   timeBudget: 'the run used up its time budget',
   expired: 'the approval expired',
+  // A read the retention sweep halts in a family idle for as long, in the pass that empties it
+  // (`haltIdleReads`): such a run is always emptied too.
+  // bulk_status does not say the run is emptied, so the reason says it cannot go on (U-891).
+  idle: `the run did nothing for ${BULK_IDLE_RETENTION_DAYS} days, so lynox stopped it and cleared its contents. It cannot be continued or taken back`,
   checksum: 'the run no longer matches what was approved',
   maxTargets: 'the approved maximum number of targets is reached',
   probeRequired: 'more targets need a confirmed probe for this write form',
@@ -1012,7 +1020,7 @@ export class BulkPreviewCapError extends Error {
 export const BULK_JUDGED_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 /** How long a run family keeps its contents after its last activity ({@link BulkLedger.purgeIdleRuns}). */
-export const BULK_IDLE_RETENTION_MS = 90 * 24 * 60 * 60_000;
+export const BULK_IDLE_RETENTION_MS = BULK_IDLE_RETENTION_DAYS * 24 * 60 * 60_000;
 
 /** The planner tag an emptied run keeps once its family did nothing for as long as the instance
  *  trail keeps a row ({@link AUDIT_RETENTION_MS}): still a mandate's, so the run never reads as the
@@ -6263,6 +6271,7 @@ export class BulkLedger {
           const last = this.familyLastActivity(root);
           if (last === null || last >= cutoff) return 0;
           this.haltOpenRuns(family);
+          this.haltIdleReads(family);
           if (this.familyHeld(family)) return 0;
           return this.purgeFamily(family, now);
         }).immediate();
@@ -6286,6 +6295,21 @@ export class BulkLedger {
       `UPDATE bulk_runs SET halt_reason = ? WHERE id IN (${family.map(() => '?').join(',')})
          AND phase IN ('approved','writing') AND halt_reason IS NULL`,
     ).run(BULK_HALT_REASONS.expired, ...family);
+  }
+
+  /**
+   * Halt each run of an idle family that still reads (planned, not halted), inside its
+   * {@link purgeIdleRuns} transaction, so the family is no longer held ({@link familyHeld}) and is
+   * emptied in the same pass. Such a run holds a live read trigger (one without is halted by
+   * {@link haltDeadReads}), re-armed for later, and has recorded no activity for as long as the
+   * cutoff: its plan and its start count, its reads do not. Halted, a read tick that is still
+   * running records nothing more: it writes a before-image only into a run planned and not halted.
+   */
+  private haltIdleReads(family: readonly string[]): void {
+    this.engineDb.getDb().prepare(
+      `UPDATE bulk_runs SET halt_reason = ? WHERE id IN (${family.map(() => '?').join(',')})
+         AND phase = 'planned' AND halt_reason IS NULL`,
+    ).run(BULK_HALT_REASONS.idle, ...family);
   }
 
   /**

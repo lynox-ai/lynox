@@ -714,21 +714,44 @@ describe('purgeIdleRuns: holds, failures and the vault key', () => {
     expect(ledger.isPurged(id)).toBe(true);
   });
 
-  it('holds a planned run while its started read goes on, and counts the start as activity once it halts', () => {
+  it('keeps a planned run whose started read goes on for 90 days after its start, and halts and empties it after', () => {
     const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { description: '<p>x</p>' } }, 'PUT', () => null);
     const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
     if (!out.ok) throw new Error(out.reason);
     const id = out.status.id;
+    // Its read trigger is armed for later, so the run is live and not a dead read.
     const startedAt = Date.now() + 30 * DAY;
     expect(ledger.resumePreview(id, startedAt, { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
     expect(rawRun(id)['started_at']).toBe(new Date(startedAt).toISOString());
-    // Reading: held whatever its age.
-    expect(ledger.purgeIdleRuns(startedAt + BULK_IDLE_RETENTION_MS + DAY)).toBe(0);
-    ledger.haltPreview(id, BULK_HALT_REASONS.expired);
-    // Halted: its start is its last activity.
-    expect(ledger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 10 * DAY)).toBe(0);
+    // The start is its last activity: a day inside the bound it stays as it is.
+    expect(ledger.purgeIdleRuns(startedAt + BULK_IDLE_RETENTION_MS - DAY)).toBe(0);
+    expect(rawRun(id)).toMatchObject({ phase: 'planned', halt_reason: null, purged_at: null });
+    // A day past it the sweep halts the read and empties the family in the same pass.
     expect(ledger.purgeIdleRuns(startedAt + BULK_IDLE_RETENTION_MS + DAY)).toBe(1);
     expect(ledger.isPurged(id)).toBe(true);
+    expect(rawRun(id)).toMatchObject({ phase: 'planned', halt_reason: BULK_HALT_REASONS.idle });
+    expect(new TriggerStore(engineDb).get(bulkPreviewTriggerId(id))).toBeUndefined();
+  });
+
+  it('lets a read tick still running record nothing into a run the sweep halted and emptied', () => {
+    const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { description: '<p>x</p>' } }, 'PUT', () => null);
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
+    ledger.recordListPage(id, { page: 1, items: [1, 2].map((i) => ({ key: `${LIST}/${String(i)}`, id: String(i) })), bytes: 1 });
+    ledger.finishList(id, (keys) => mintBulkContract(HOST, keys, 'PUT'));
+    const startedAt = Date.now() + 10 * DAY;
+    expect(ledger.resumePreview(id, startedAt).ok).toBe(true);
+    const [first, second] = ledger.listUnread(id);
+    expect(ledger.recordRead(id, first!, { before: { description: '<p>one</p>' } })).toBe(true);
+    // A tick that took the second target before the pass and comes back after it.
+    expect(ledger.purgeIdleRuns(startedAt + BULK_IDLE_RETENTION_MS + DAY)).toBe(1);
+    expect(rawRun(id)['halt_reason']).toBe(BULK_HALT_REASONS.idle);
+    expect(ledger.recordRead(id, second!, { before: { description: '<p>two</p>' } })).toBe(false);
+    for (const t of db().prepare('SELECT * FROM bulk_targets WHERE run_id = ?').all(id) as Record<string, unknown>[]) {
+      for (const col of CONTENT) expect(t[col], col).toBeNull();
+    }
   });
 
   it('empties a run whose list source does not decrypt, without its form, and the family after it too', () => {
