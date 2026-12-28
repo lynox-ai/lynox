@@ -68,6 +68,8 @@ export const SHOPIFY_INVENTORY_DOCUMENTS: readonly string[] = Object.freeze([
 
 const INVENTORY_ITEM_GID = /^gid:\/\/shopify\/InventoryItem\/[1-9][0-9]{0,18}$/;
 const LOCATION_GID = /^gid:\/\/shopify\/Location\/[1-9][0-9]{0,18}$/;
+const VARIANT_GID = /^gid:\/\/shopify\/ProductVariant\/[1-9][0-9]{0,18}$/;
+const PRODUCT_GID = /^gid:\/\/shopify\/Product\/[1-9][0-9]{0,18}$/;
 const TARGET_KEY = /^(gid:\/\/shopify\/InventoryItem\/[1-9][0-9]{0,18})@(gid:\/\/shopify\/Location\/[1-9][0-9]{0,18})$/;
 
 /** The key of one target: an inventory item at one location. Null when either id is not one. */
@@ -88,8 +90,9 @@ export function isShopifyInventoryQuantity(value: unknown): value is number {
 }
 
 /**
- * Whether a value is a quantity Shopify may hold before the write: any whole number Shopify
- * reports, a negative one included (an oversold item). The form writes from it, never to it.
+ * Whether a value is a quantity Shopify may report: any whole number, a negative one included
+ * (an oversold item). The before-image holds it as read; {@link shopifyInventoryPlanOf} decides
+ * whether the form may write from it.
  */
 function isStoredQuantity(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value);
@@ -132,8 +135,28 @@ export function shopifyInventoryBeforeImage(data: unknown, targetKey: string): S
 }
 
 /**
- * One write of the form: a target set to `quantity`, from the quantity `from` its read found.
- * `set` writes the approved value; `undo` writes the before-image back, from the approved value.
+ * What a target's write would be, decided before the person approves: a write; nothing, where
+ * the store already holds the quantity (a write that changes nothing is not sent); or none that
+ * can be undone, where the stored quantity is one the form cannot write back (negative, from an
+ * oversold item, or above the bound). Such a target is refused, never written without a way back.
+ */
+export type ShopifyInventoryPlan = 'write' | 'unchanged' | 'not_reversible';
+
+/** The plan of a target from its stored quantity and the approved one. */
+export function shopifyInventoryPlanOf(stored: number, quantity: number): ShopifyInventoryPlan {
+  if (!isShopifyInventoryQuantity(quantity)) throw new Error('shopifyInventoryPlanOf: the approved quantity is one the form writes');
+  if (!isShopifyInventoryQuantity(stored)) return 'not_reversible';
+  return stored === quantity ? 'unchanged' : 'write';
+}
+
+/**
+ * One write of the form: a target set to `quantity`, from the quantity `from` the person approved
+ * it against. `set` writes the approved value; `undo` writes the before-image back, from the
+ * approved value. `from` is the approved before-image held by the ledger, never a read made at
+ * apply time: a store that moved since the approval then refuses the write as stale, instead of
+ * the write overwriting what changed in between. `attempt` counts the sends of this step in
+ * the run, so a step sent again (after a stale answer, or applied again after an undo) carries
+ * a new idempotency key and is not answered from the store's record of the first send.
  */
 export interface ShopifyInventoryWrite {
   readonly op: 'set' | 'undo';
@@ -141,6 +164,7 @@ export interface ShopifyInventoryWrite {
   readonly target: string;
   readonly quantity: number;
   readonly from: number;
+  readonly attempt: number;
 }
 
 /**
@@ -149,18 +173,19 @@ export interface ShopifyInventoryWrite {
  * carries nothing of the run but its hash.
  */
 export function shopifyInventoryIdempotencyKey(write: ShopifyInventoryWrite): string {
-  const parts = [write.runId, write.target, write.op, write.from, write.quantity];
+  const parts = [write.runId, write.target, write.op, write.from, write.quantity, write.attempt];
   return createHash('sha256').update(JSON.stringify(parts), 'utf8').digest('hex');
 }
 
 /**
  * The body of a write; null when it does not fit: a target that is not one, a run without an id,
- * a quantity the form does not write, or a starting quantity that is not a whole number.
+ * an attempt that is not a count, a quantity or a starting quantity the form does not write (so
+ * every write that is built can be undone), or a write that would change nothing.
  */
 export function shopifyInventorySetBody(write: ShopifyInventoryWrite): string | null {
   const target = shopifyInventoryTargetOf(write.target);
-  if (target === null || write.runId === '') return null;
-  if (!isShopifyInventoryQuantity(write.quantity) || !isStoredQuantity(write.from)) return null;
+  if (target === null || write.runId === '' || !Number.isSafeInteger(write.attempt) || write.attempt < 0) return null;
+  if (!isShopifyInventoryQuantity(write.quantity) || !isShopifyInventoryQuantity(write.from) || write.quantity === write.from) return null;
   return JSON.stringify({
     query: SHOPIFY_INVENTORY_SET_DOCUMENT,
     variables: { i: target.item, l: target.location, q: write.quantity, f: write.from, k: shopifyInventoryIdempotencyKey(write) },
@@ -171,8 +196,8 @@ export function shopifyInventorySetBody(write: ShopifyInventoryWrite): string | 
  * The undo of a write: the before-image written back, checked against the approved value the
  * write left. A store that has moved on since refuses it, as it refuses a stale write.
  */
-export function shopifyInventoryUndoOf(write: ShopifyInventoryWrite): ShopifyInventoryWrite {
-  return { op: 'undo', runId: write.runId, target: write.target, quantity: write.from, from: write.quantity };
+export function shopifyInventoryUndoOf(write: ShopifyInventoryWrite, attempt: number): ShopifyInventoryWrite {
+  return { op: 'undo', runId: write.runId, target: write.target, quantity: write.from, from: write.quantity, attempt };
 }
 
 /** What a write's answer says. */
@@ -220,7 +245,7 @@ export function shopifyVariantBySkuBody(sku: string): string | null {
 
 /** What a SKU's lookup found. */
 export type ShopifySkuMatch =
-  | { readonly kind: 'one'; readonly variant: string; readonly item: string; readonly product: string; readonly title: string }
+  | { readonly kind: 'one'; readonly sku: string; readonly variant: string; readonly item: string; readonly product: string; readonly title: string }
   | { readonly kind: 'none' }
   | { readonly kind: 'several' }
   | { readonly kind: 'not_tracked' }
@@ -245,9 +270,10 @@ export function shopifySkuMatch(data: unknown, sku: string): ShopifySkuMatch {
   const product = node.product as { id?: unknown; title?: unknown } | null | undefined;
   const item = node.inventoryItem as { id?: unknown; tracked?: unknown } | null | undefined;
   if (typeof node.id !== 'string' || product === null || typeof product !== 'object' || item === null || typeof item !== 'object') return { kind: 'unreadable' };
-  if (typeof product.id !== 'string' || typeof product.title !== 'string' || typeof item.id !== 'string' || !INVENTORY_ITEM_GID.test(item.id)) return { kind: 'unreadable' };
+  if (!VARIANT_GID.test(node.id) || typeof product.id !== 'string' || !PRODUCT_GID.test(product.id) || typeof product.title !== 'string') return { kind: 'unreadable' };
+  if (typeof item.id !== 'string' || !INVENTORY_ITEM_GID.test(item.id)) return { kind: 'unreadable' };
   if (item.tracked !== true) return item.tracked === false ? { kind: 'not_tracked' } : { kind: 'unreadable' };
-  return { kind: 'one', variant: node.id, item: item.id, product: product.id, title: product.title };
+  return { kind: 'one', sku, variant: node.id, item: item.id, product: product.id, title: product.title };
 }
 
 /** The body of the location read. */
@@ -288,7 +314,7 @@ export interface SupplierLine {
 
 /** A line's place in the diff list: a change for one variant, or an open point with its reason. */
 export type SupplierLineVerdict =
-  | { readonly kind: 'change'; readonly item: string; readonly variant: string; readonly product: string; readonly title: string; readonly quantity: number; readonly date: string | null }
+  | { readonly kind: 'change'; readonly sku: string; readonly item: string; readonly variant: string; readonly product: string; readonly title: string; readonly quantity: number; readonly date: string | null }
   | { readonly kind: 'open'; readonly reason: SupplierLineOpen };
 
 const ISO_DATE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
@@ -316,6 +342,7 @@ export function supplierDate(text: string): string | null {
  * as written (no sign, no separator, no decimals), and a date, if the line has one, is a real
  * day no earlier than `today` (`YYYY-MM-DD`, the store's day). Anything else is an open point.
  * There is no check of plausibility or content: the person approving the list does that.
+ * `match` must be the lookup of this line's SKU; one of another SKU throws.
  */
 export function supplierLineVerdict(line: SupplierLine, match: ShopifySkuMatch | null, today: string): SupplierLineVerdict {
   if (!ISO_DATE.test(today) || supplierDate(today) !== today) throw new Error('supplierLineVerdict: today is a day as YYYY-MM-DD');
@@ -325,7 +352,7 @@ export function supplierLineVerdict(line: SupplierLine, match: ShopifySkuMatch |
     case 'several': return { kind: 'open', reason: 'sku_not_unique' };
     case 'not_tracked': return { kind: 'open', reason: 'sku_not_tracked' };
     case 'unreadable': return { kind: 'open', reason: 'sku_unreadable' };
-    case 'one': break;
+    case 'one': if (match.sku !== line.sku) throw new Error('supplierLineVerdict: the match is the lookup of another SKU'); break;
   }
   const quantity = WHOLE.test(line.quantity) ? Number(line.quantity) : NaN;
   if (!isShopifyInventoryQuantity(quantity)) return { kind: 'open', reason: 'quantity_not_whole' };
@@ -335,5 +362,5 @@ export function supplierLineVerdict(line: SupplierLine, match: ShopifySkuMatch |
     if (date === null) return { kind: 'open', reason: 'date_unreadable' };
     if (date < today) return { kind: 'open', reason: 'date_past' };
   }
-  return { kind: 'change', item: match.item, variant: match.variant, product: match.product, title: match.title, quantity, date };
+  return { kind: 'change', sku: line.sku, item: match.item, variant: match.variant, product: match.product, title: match.title, quantity, date };
 }

@@ -10,7 +10,7 @@ import {
   SHOPIFY_INVENTORY_DOCUMENTS, SHOPIFY_INVENTORY_QUANTITY_MAX, SHOPIFY_INVENTORY_READ_DOCUMENT, SHOPIFY_INVENTORY_SET_DOCUMENT,
   SHOPIFY_LOCATIONS_DOCUMENT, SHOPIFY_SKU_LOOKUP_PAGE, SHOPIFY_VARIANT_BY_SKU_DOCUMENT,
   isShopifyInventoryQuantity, isShopifyLookupSku, shopifyActiveLocations, shopifyInventoryBeforeImage, shopifyInventoryIdempotencyKey,
-  shopifyInventoryReadBody, shopifyInventorySetBody, shopifyInventoryTargetKey, shopifyInventoryTargetOf, shopifyInventoryUndoOf,
+  shopifyInventoryPlanOf, shopifyInventoryReadBody, shopifyInventorySetBody, shopifyInventoryTargetKey, shopifyInventoryTargetOf, shopifyInventoryUndoOf,
   shopifyInventoryWriteAnswer, shopifyLocationsBody, shopifySkuMatch, shopifyVariantBySkuBody, supplierDate, supplierLineVerdict,
   type ShopifyInventoryWrite, type ShopifySkuMatch,
 } from './shopify-inventory.js';
@@ -20,7 +20,7 @@ const LOC = 'gid://shopify/Location/77';
 const KEY = `${ITEM}@${LOC}`;
 const RUN = 'run-1';
 const body = (b: string | null): { query: string; variables: Record<string, unknown> } => JSON.parse(b!) as { query: string; variables: Record<string, unknown> };
-const write = (over: Partial<ShopifyInventoryWrite> = {}): ShopifyInventoryWrite => ({ op: 'set', runId: RUN, target: KEY, quantity: 12, from: 5, ...over });
+const write = (over: Partial<ShopifyInventoryWrite> = {}): ShopifyInventoryWrite => ({ op: 'set', runId: RUN, target: KEY, quantity: 12, from: 5, attempt: 0, ...over });
 const level = (quantities: unknown, over: Record<string, unknown> = {}): unknown => ({ inventoryItem: { id: ITEM, tracked: true, inventoryLevel: { quantities }, ...over } });
 
 describe('the documents', () => {
@@ -114,9 +114,26 @@ describe('the write', () => {
     }));
   });
 
-  it('writes from a negative stored quantity, never to one', () => {
-    expect(body(shopifyInventorySetBody(write({ from: -3 }))).variables.f).toBe(-3);
+  it('writes neither from nor to a quantity it could not write back', () => {
+    expect(shopifyInventorySetBody(write({ from: -3 }))).toBeNull();
+    expect(shopifyInventorySetBody(write({ from: SHOPIFY_INVENTORY_QUANTITY_MAX + 1 }))).toBeNull();
     expect(shopifyInventorySetBody(write({ quantity: -3 }))).toBeNull();
+    expect(body(shopifyInventorySetBody(write({ from: 0 }))).variables.f).toBe(0);
+    expect(body(shopifyInventorySetBody(write({ from: SHOPIFY_INVENTORY_QUANTITY_MAX }))).variables.f).toBe(SHOPIFY_INVENTORY_QUANTITY_MAX);
+  });
+
+  it('sends no write that changes nothing', () => {
+    expect(shopifyInventorySetBody(write({ quantity: 5, from: 5 }))).toBeNull();
+    expect(shopifyInventorySetBody(write({ quantity: 6, from: 5 }))).not.toBeNull();
+  });
+
+  it('every write it builds has an undo it builds', () => {
+    for (const from of [-1, 0, 5, SHOPIFY_INVENTORY_QUANTITY_MAX, SHOPIFY_INVENTORY_QUANTITY_MAX + 1]) {
+      for (const quantity of [0, 6, SHOPIFY_INVENTORY_QUANTITY_MAX]) {
+        const set = write({ from, quantity });
+        if (shopifyInventorySetBody(set) !== null) expect(shopifyInventorySetBody(shopifyInventoryUndoOf(set, 0))).not.toBeNull();
+      }
+    }
   });
 
   it('builds no body for a write that does not fit', () => {
@@ -126,26 +143,48 @@ describe('the write', () => {
     expect(shopifyInventorySetBody(write({ quantity: SHOPIFY_INVENTORY_QUANTITY_MAX + 1 }))).toBeNull();
     expect(shopifyInventorySetBody(write({ from: 1.5 }))).toBeNull();
     expect(shopifyInventorySetBody(write({ from: Number.NaN }))).toBeNull();
+    expect(shopifyInventorySetBody(write({ attempt: -1 }))).toBeNull();
+    expect(shopifyInventorySetBody(write({ attempt: 0.5 }))).toBeNull();
+    expect(shopifyInventorySetBody(write({ attempt: 3 }))).not.toBeNull();
   });
 
   it('keys the same write the same, and any other write another way', () => {
     const k = shopifyInventoryIdempotencyKey(write());
     expect(shopifyInventoryIdempotencyKey(write())).toBe(k);
     expect(k).toMatch(/^[0-9a-f]{64}$/);
-    expect(k).toBe(createHash('sha256').update(JSON.stringify([RUN, KEY, 'set', 5, 12]), 'utf8').digest('hex'));
-    const others = [write({ runId: 'run-2' }), write({ target: `${ITEM}@gid://shopify/Location/78` }), write({ op: 'undo' }), write({ from: 6 }), write({ quantity: 13 })];
+    expect(k).toBe(createHash('sha256').update(JSON.stringify([RUN, KEY, 'set', 5, 12, 0]), 'utf8').digest('hex'));
+    const others = [write({ runId: 'run-2' }), write({ target: `${ITEM}@gid://shopify/Location/78` }), write({ op: 'undo' }), write({ from: 6 }), write({ quantity: 13 }), write({ attempt: 1 })];
     for (const o of others) expect(shopifyInventoryIdempotencyKey(o)).not.toBe(k);
   });
 
   it('undoes a write by writing the before-image back, from the approved value', () => {
-    const undo = shopifyInventoryUndoOf(write());
-    expect(undo).toEqual({ op: 'undo', runId: RUN, target: KEY, quantity: 5, from: 12 });
+    const undo = shopifyInventoryUndoOf(write(), 0);
+    expect(undo).toEqual({ op: 'undo', runId: RUN, target: KEY, quantity: 5, from: 12, attempt: 0 });
+    expect(shopifyInventoryUndoOf(write(), 2).attempt).toBe(2);
     expect(body(shopifyInventorySetBody(undo)).variables).toMatchObject({ q: 5, f: 12 });
     expect(shopifyInventoryIdempotencyKey(undo)).not.toBe(shopifyInventoryIdempotencyKey(write()));
   });
 
-  it('undoes nothing back to a negative quantity: that before-image cannot be written', () => {
-    expect(shopifyInventorySetBody(shopifyInventoryUndoOf(write({ from: -3 })))).toBeNull();
+});
+
+describe('the plan of a target', () => {
+  it('writes where the store holds another quantity it could write back', () => {
+    expect(shopifyInventoryPlanOf(5, 12)).toBe('write');
+    expect(shopifyInventoryPlanOf(0, SHOPIFY_INVENTORY_QUANTITY_MAX)).toBe('write');
+  });
+
+  it('sends nothing where the store already holds the quantity', () => {
+    expect(shopifyInventoryPlanOf(12, 12)).toBe('unchanged');
+  });
+
+  it('refuses a target whose stored quantity it could not write back', () => {
+    expect(shopifyInventoryPlanOf(-3, 12)).toBe('not_reversible');
+    expect(shopifyInventoryPlanOf(SHOPIFY_INVENTORY_QUANTITY_MAX + 1, 12)).toBe('not_reversible');
+  });
+
+  it('takes only an approved quantity the form writes', () => {
+    expect(() => shopifyInventoryPlanOf(5, -1)).toThrow();
+    expect(() => shopifyInventoryPlanOf(5, 1.5)).toThrow();
   });
 });
 
@@ -187,7 +226,7 @@ describe('the SKU lookup', () => {
 
   it('matches exactly one tracked variant whose SKU is the SKU byte for byte', () => {
     expect(shopifySkuMatch(found([node('TL-100'), node('TL-1000')]), 'TL-100')).toEqual({
-      kind: 'one', variant: 'gid://shopify/ProductVariant/6', item: ITEM, product: 'gid://shopify/Product/5', title: 'Teelicht',
+      kind: 'one', sku: 'TL-100', variant: 'gid://shopify/ProductVariant/6', item: ITEM, product: 'gid://shopify/Product/5', title: 'Teelicht',
     });
   });
 
@@ -206,7 +245,9 @@ describe('the SKU lookup', () => {
   it('names a variant Shopify does not track, and reads nothing it cannot be sure of', () => {
     expect(shopifySkuMatch(found([node('TL-100', { inventoryItem: { id: ITEM, tracked: false } })]), 'TL-100')).toEqual({ kind: 'not_tracked' });
     for (const data of [null, {}, { productVariants: null }, { productVariants: {} }, found([node('TL-100', { inventoryItem: null })]),
-      found([node('TL-100', { inventoryItem: { id: 'gid://shopify/Product/1', tracked: true } })]), found([node('TL-100', { product: { id: 'p' } })])]) {
+      found([node('TL-100', { inventoryItem: { id: 'gid://shopify/Product/1', tracked: true } })]), found([node('TL-100', { product: { id: 'p' } })]),
+      found([node('TL-100', { id: '' })]), found([node('TL-100', { id: 'gid://shopify/Product/6' })]),
+      found([node('TL-100', { product: { id: 'gid://shopify/Collection/5', title: 'Teelicht' } })])]) {
       expect(shopifySkuMatch(data, 'TL-100')).toEqual({ kind: 'unreadable' });
     }
   });
@@ -232,8 +273,8 @@ describe('the locations', () => {
 
 describe('the rule for a supplier\'s line', () => {
   const TODAY = '2026-12-28';
-  const one: ShopifySkuMatch = { kind: 'one', variant: 'gid://shopify/ProductVariant/6', item: ITEM, product: 'gid://shopify/Product/5', title: 'Teelicht' };
-  const change = { kind: 'change', item: ITEM, variant: one.variant, product: one.product, title: 'Teelicht' };
+  const one: ShopifySkuMatch = { kind: 'one', sku: 'TL-100', variant: 'gid://shopify/ProductVariant/6', item: ITEM, product: 'gid://shopify/Product/5', title: 'Teelicht' };
+  const change = { kind: 'change', sku: 'TL-100', item: ITEM, variant: one.variant, product: one.product, title: 'Teelicht' };
 
   it('makes a change of a unique SKU, a whole quantity and a date that has not passed', () => {
     expect(supplierLineVerdict({ sku: 'TL-100', quantity: '40', date: '2026-12-28' }, one, TODAY)).toEqual({ ...change, quantity: 40, date: '2026-12-28' });
@@ -263,6 +304,11 @@ describe('the rule for a supplier\'s line', () => {
     }
     expect(supplierLineVerdict({ sku: 'TL-100', quantity: '40', date: '2026-12-27' }, one, TODAY)).toEqual({ kind: 'open', reason: 'date_past' });
     expect(supplierLineVerdict({ sku: 'TL-100', quantity: '40', date: '27.12.2026' }, one, TODAY)).toEqual({ kind: 'open', reason: 'date_past' });
+  });
+
+  it('refuses a match of another SKU', () => {
+    expect(() => supplierLineVerdict({ sku: 'TL-200', quantity: '40' }, one, TODAY)).toThrow();
+    expect(supplierLineVerdict({ sku: 'TL-100', quantity: '40' }, one, TODAY).kind).toBe('change');
   });
 
   it('refuses a today that is not a day', () => {
