@@ -88,3 +88,35 @@ describe('the command palette and an open modal', () => {
 		expect(isOpen()).toBe(false);
 	});
 });
+
+/** Lets the page's mutation observers run, then renders what they changed. */
+async function settle(): Promise<void> {
+	await Promise.resolve();
+	svelte.flushSync();
+}
+
+describe('a modal that comes up while the palette is open', () => {
+	it('closes the palette when a dialog marked modal is added', async () => {
+		pressCtrlK();
+		expect(isOpen()).toBe(true);
+		place('<div class="fixed"><div role="dialog" aria-modal="true"></div></div>');
+		await settle();
+		expect(isOpen()).toBe(false);
+	});
+
+	it('closes the palette when a dialog already on the page becomes modal', async () => {
+		place('<div class="fixed"><div role="dialog" id="late"></div></div>');
+		pressCtrlK();
+		expect(isOpen()).toBe(true);
+		document.getElementById('late')?.setAttribute('aria-modal', 'true');
+		await settle();
+		expect(isOpen()).toBe(false);
+	});
+
+	it('leaves the palette open when a dialog comes up in the window-wide app root without a layer', async () => {
+		pressCtrlK();
+		place('<div class="fixed inset-0"><div role="dialog" aria-label="Answer a question"></div></div>');
+		await settle();
+		expect(isOpen()).toBe(true);
+	});
+});
