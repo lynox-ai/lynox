@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
-import { claimWebUiAddressHeader, pinWebUiClientAddress } from './client-ip.js';
+import { claimWebUiAddressHeader } from './client-ip.js';
 
 /**
  * The Web UI's sign-in lock keys on SvelteKit's getClientAddress(). Behind the managed proxy the
@@ -52,44 +52,6 @@ describe('claimWebUiAddressHeader', () => {
     const env: NodeJS.ProcessEnv = { ADDRESS_HEADER: 'x-real-ip', XFF_DEPTH: '3' };
     expect(claimWebUiAddressHeader(env)).toBe(false);
     expect(env).toEqual({ ADDRESS_HEADER: 'x-real-ip', XFF_DEPTH: '3' });
-  });
-});
-
-describe('pinWebUiClientAddress', () => {
-  afterEach(() => { delete process.env['LYNOX_TRUSTED_PROXY_HOPS']; });
-
-  it('without a trusted proxy, the Web UI sees the socket peer, whatever the visitor sent', () => {
-    const req = { socket: { remoteAddress: '::ffff:10.0.0.5' }, headers: { 'x-forwarded-for': '198.51.100.66' } as IncomingMessage['headers'] };
-    pinWebUiClientAddress(req, false);
-    expect(adapterAddress(req.headers, 1)).toBe('10.0.0.5');
-  });
-
-  it('behind the trusted proxy, a forged left-most entry does not move the address', () => {
-    const req = { socket: { remoteAddress: '172.18.0.3' }, headers: { 'x-forwarded-for': '198.51.100.66, 203.0.113.9' } as IncomingMessage['headers'] };
-    pinWebUiClientAddress(req, true);
-    expect(req.headers['x-forwarded-for']).toBe('203.0.113.9');
-    expect(adapterAddress(req.headers, 1)).toBe('203.0.113.9');
-  });
-
-  it('two visitors behind the proxy get two addresses, so two lock keys', () => {
-    const a = { socket: { remoteAddress: '172.18.0.3' }, headers: { 'x-forwarded-for': '203.0.113.9' } as IncomingMessage['headers'] };
-    const b = { socket: { remoteAddress: '172.18.0.3' }, headers: { 'x-forwarded-for': '203.0.113.10' } as IncomingMessage['headers'] };
-    pinWebUiClientAddress(a, true);
-    pinWebUiClientAddress(b, true);
-    expect(adapterAddress(a.headers, 1)).not.toBe(adapterAddress(b.headers, 1));
-  });
-
-  it('writes a header when the request carried none, so adapter-node never meets a missing one', () => {
-    const req = { socket: { remoteAddress: '172.18.0.3' }, headers: {} as IncomingMessage['headers'] };
-    pinWebUiClientAddress(req, true);
-    expect(adapterAddress(req.headers, 1)).toBe('172.18.0.3');
-  });
-
-  it('honours LYNOX_TRUSTED_PROXY_HOPS and still hands the Web UI one entry', () => {
-    process.env['LYNOX_TRUSTED_PROXY_HOPS'] = '2';
-    const req = { socket: { remoteAddress: '172.18.0.3' }, headers: { 'x-forwarded-for': '198.51.100.66, 203.0.113.9, 10.1.1.1' } as IncomingMessage['headers'] };
-    pinWebUiClientAddress(req, true);
-    expect(req.headers['x-forwarded-for']).toBe('203.0.113.9');
   });
 });
 
@@ -152,82 +114,103 @@ describe('loading the Web UI handler sets ADDRESS_HEADER before the module runs'
 });
 
 describe('LynoxHTTPApi passes the Web UI the address it trusts', () => {
-  const SECRET = `t-${randomBytes(12).toString('hex')}`;
-  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_TRUST_PROXY', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE'];
-  const saved: Record<string, string | undefined> = {};
-  let api: LynoxHTTPApi;
-  let dir: string;
-  let base: string;
+  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_TRUST_PROXY',
+    'LYNOX_TRUSTED_PROXY_HOPS', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE', 'ADDRESS_HEADER', 'XFF_DEPTH'];
   type Inner = {
     webUiHandler: ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | null;
     webUiAddressFromEngine: boolean;
     server: Server | null;
   };
-  const inner = (): Inner => api as unknown as Inner;
-  let seen: Array<string | string[] | undefined> = [];
+  type Running = { api: LynoxHTTPApi; inner: Inner; base: string; dir: string; seen: Array<string | string[] | undefined> };
+  const saved: Record<string, string | undefined> = {};
+  const running: Running[] = [];
 
-  beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'lynox-webui-addr-'));
-    for (const k of ENV) saved[k] = process.env[k];
+  /** An engine on a free port, with LYNOX_TRUST_PROXY as given at start() and a Web UI stub that records the header. */
+  async function startEngine(trustProxy: boolean): Promise<Running> {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-webui-addr-'));
     process.env['LYNOX_DATA_DIR'] = dir;
-    process.env['LYNOX_HTTP_SECRET'] = SECRET;
+    process.env['LYNOX_HTTP_SECRET'] = `t-${randomBytes(12).toString('hex')}`;
     process.env['LYNOX_ALLOW_PLAIN_HTTP'] = 'true';
     process.env['LYNOX_VAULT_KEY'] = `v-${randomBytes(12).toString('hex')}`;
-    delete process.env['LYNOX_BILLING_TIER'];
-    delete process.env['LYNOX_MANAGED_MODE'];
+    if (trustProxy) process.env['LYNOX_TRUST_PROXY'] = 'true';
+    else delete process.env['LYNOX_TRUST_PROXY'];
     reloadConfig();
-    api = new LynoxHTTPApi();
+    const api = new LynoxHTTPApi();
     await api.init();
     await api.start(0);
-    const addr = inner().server?.address();
+    const inner = api as unknown as Inner;
+    const addr = inner.server?.address();
     if (addr === null || addr === undefined || typeof addr === 'string') throw new Error('fixture: no port');
-    base = `http://127.0.0.1:${String(addr.port)}`;
-    inner().webUiHandler = async (req, res) => {
-      seen.push(req.headers['x-forwarded-for']);
+    const r: Running = { api, inner, base: `http://127.0.0.1:${String(addr.port)}`, dir, seen: [] };
+    inner.webUiHandler = async (req, res) => {
+      r.seen.push(req.headers['x-forwarded-for']);
       res.writeHead(200);
       res.end('shell');
     };
-  }, 120_000);
+    running.push(r);
+    return r;
+  }
+
+  let plain: Running;
+  let proxied: Running;
+
+  beforeAll(async () => {
+    for (const k of ENV) saved[k] = process.env[k];
+    for (const k of ['LYNOX_TRUSTED_PROXY_HOPS', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE']) delete process.env[k];
+    plain = await startEngine(false);
+    proxied = await startEngine(true);
+  }, 240_000);
 
   afterAll(async () => {
     try {
-      await api?.shutdown();
+      for (const r of running) await r.api.shutdown();
     } finally {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }
-      if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+      for (const r of running) rmSync(r.dir, { recursive: true, force: true });
       reloadConfig();
     }
   });
 
-  const page = async (xff: string | undefined): Promise<void> => {
-    seen = [];
-    const res = await fetch(`${base}/login`, { headers: xff === undefined ? {} : { 'X-Forwarded-For': xff } });
+  const page = async (r: Running, xff: string | undefined, fromEngine = true): Promise<Array<string | string[] | undefined>> => {
+    r.inner.webUiAddressFromEngine = fromEngine;
+    r.seen = [];
+    const res = await fetch(`${r.base}/login`, { headers: xff === undefined ? {} : { 'X-Forwarded-For': xff } });
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('shell');
+    return r.seen;
   };
 
   it('without LYNOX_TRUST_PROXY, a page request reaches the Web UI with the socket address only', async () => {
-    inner().webUiAddressFromEngine = true;
-    delete process.env['LYNOX_TRUST_PROXY'];
-    await page('198.51.100.66');
-    expect(seen).toEqual(['127.0.0.1']);
+    expect(await page(plain, '198.51.100.66')).toEqual(['127.0.0.1']);
   });
 
-  it('with LYNOX_TRUST_PROXY=true, it reaches the Web UI with the proxy-appended entry, not the forged one', async () => {
-    inner().webUiAddressFromEngine = true;
+  it('behind the trusted proxy, it reaches the Web UI with the proxy-appended entry, not the forged one', async () => {
+    const seen = await page(proxied, '198.51.100.66, 203.0.113.9');
+    expect(seen).toEqual(['203.0.113.9']);
+    expect(adapterAddress({ 'x-forwarded-for': seen[0] }, 1)).toBe('203.0.113.9');
+  });
+
+  it('two visitors behind the proxy get two addresses, so two lock keys', async () => {
+    const a = await page(proxied, '203.0.113.9');
+    const b = await page(proxied, '203.0.113.10');
+    expect([a, b]).toEqual([['203.0.113.9'], ['203.0.113.10']]);
+  });
+
+  it('a request without the header still reaches the Web UI with one address, so adapter-node never meets a missing one', async () => {
+    expect(await page(proxied, undefined)).toEqual(['127.0.0.1']);
+  });
+
+  it('LYNOX_TRUST_PROXY counts as read at start(): a later change does not move the address', async () => {
     process.env['LYNOX_TRUST_PROXY'] = 'true';
     try {
-      await page('198.51.100.66, 203.0.113.9');
-      expect(seen).toEqual(['203.0.113.9']);
+      expect(await page(plain, '198.51.100.66')).toEqual(['127.0.0.1']);
     } finally { delete process.env['LYNOX_TRUST_PROXY']; }
   });
 
-  it("leaves the header as sent when the operator set ADDRESS_HEADER (the engine did not claim it)", async () => {
-    inner().webUiAddressFromEngine = false;
-    await page('198.51.100.66, 203.0.113.9');
-    expect(seen).toEqual(['198.51.100.66, 203.0.113.9']);
+  it('leaves the header as sent when the operator set ADDRESS_HEADER (the engine did not claim it)', async () => {
+    expect(await page(proxied, '198.51.100.66, 203.0.113.9', false)).toEqual(['198.51.100.66, 203.0.113.9']);
   });
 });

@@ -52,7 +52,7 @@ async function post(action: string, cookie?: string, extraHeaders: Record<string
 		headers: { 'Content-Type': 'application/json', ...extraHeaders },
 		body: JSON.stringify({ action, response: {}, deviceName: 'TEST-DEVICE' }),
 	});
-	const getClientAddress = (): string => '203.0.113.9';
+	const getClientAddress = (): string => '192.0.2.1';
 	const res = await POST({ request, cookies, getClientAddress } as Parameters<typeof POST>[0]);
 	return { status: res.status, body: await res.json() as Record<string, unknown> };
 }
@@ -104,10 +104,10 @@ describe('POST /auth/passkey — only the owner adds a passkey', () => {
 });
 
 describe('POST /auth/passkey — the sign-in address the control plane counts', () => {
-	it('authenticate/complete sends getClientAddress(), not a forwarded chain a visitor can prefix', async () => {
+	it('authenticate/complete sends getClientAddress(), not any entry of the forwarded chain', async () => {
 		const r = await post('authenticate/complete', undefined, { 'X-Forwarded-For': '198.51.100.66, 203.0.113.9' });
 		expect(r.status).toBe(200);
 		expect(cpCalls).toEqual(['/internal/auth/webauthn/authenticate/complete']);
-		expect(cpHeaders[0]?.get('x-login-ip')).toBe('203.0.113.9');
+		expect(cpHeaders[0]?.get('x-login-ip')).toBe('192.0.2.1');
 	});
 });

@@ -82,9 +82,10 @@ export function resolveClientIp(req: ProxyAwareRequest, trustProxy: boolean): st
  * lock, its magic-link and its code sign-in on its own: from `ADDRESS_HEADER` (read once, when
  * its handler module loads), otherwise from the socket. Behind the proxy the socket is the
  * proxy, so every visitor shared one lock key. So the engine hands the Web UI the address it
- * resolved itself: {@link claimWebUiAddressHeader} sets `ADDRESS_HEADER=x-forwarded-for` and
- * `XFF_DEPTH=1` before the handler loads, and {@link pinWebUiClientAddress} writes exactly one
- * `X-Forwarded-For` entry, {@link resolveClientIp}'s answer, into each request it passes on.
+ * resolved itself: this function sets `ADDRESS_HEADER=x-forwarded-for` and `XFF_DEPTH=1` before
+ * the handler loads, and the engine writes exactly one `X-Forwarded-For` entry, the
+ * {@link resolveClientIp} answer it already computed for the request, into each request it
+ * passes on.
  * The Web UI then keys on the same address as the engine's own limiter, and a client-sent
  * `X-Forwarded-For` reaches it only the way resolveClientIp trusts it.
  *
@@ -96,9 +97,4 @@ export function claimWebUiAddressHeader(env: NodeJS.ProcessEnv = process.env): b
   env['ADDRESS_HEADER'] = 'x-forwarded-for';
   env['XFF_DEPTH'] = '1';
   return true;
-}
-
-/** Replace the request's `X-Forwarded-For` with the one address {@link resolveClientIp} trusts. */
-export function pinWebUiClientAddress(req: ProxyAwareRequest & { headers: IncomingMessage['headers'] }, trustProxy: boolean): void {
-  req.headers['x-forwarded-for'] = resolveClientIp(req, trustProxy);
 }

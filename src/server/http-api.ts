@@ -167,7 +167,7 @@ import type {
 } from '../contract/http.js';
 import { readMandateRevocation, MANDATE_REVOCATION_MAX, isChatRunClientKey, CP_EXPORT_REQUEST_HEADER, type ChatRunConflictCode } from '../contract/http.js';
 import { WallClockBudget } from './wall-clock-budget.js';
-import { claimWebUiAddressHeader, pinWebUiClientAddress, resolveClientIp } from './client-ip.js';
+import { claimWebUiAddressHeader, resolveClientIp } from './client-ip.js';
 import { awaitsOwnQuestion } from './own-question.js';
 import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
@@ -3230,7 +3230,7 @@ export class LynoxHTTPApi {
         const abs = resolve(candidate);
         accessSync(abs); // fast existence check before dynamic import
         // adapter-node reads ADDRESS_HEADER once, when its handler module loads (as with the
-        // secret below): claimed before the first import(), once, and only when a handler exists.
+        // secret below): claimed before the first import(), once, and only when a handler file exists.
         if (!addressClaimed) { this.webUiAddressFromEngine = claimWebUiAddressHeader(); addressClaimed = true; }
         // The SvelteKit handler snapshots process.env at module-init time
         // (server.init() → set_private_env). LYNOX_HTTP_SECRET MUST be set
@@ -5400,8 +5400,9 @@ export class LynoxHTTPApi {
     // ── Non-API routes → Web UI handler (if available) ──────────────────
     // SvelteKit handles its own auth (session cookies), body parsing, and CSP.
     if (!pathname.startsWith('/api/') && this.webUiHandler) {
-      // The Web UI keys its sign-in lock on getClientAddress(); give it the address the engine trusts.
-      if (this.webUiAddressFromEngine) pinWebUiClientAddress(req, process.env['LYNOX_TRUST_PROXY'] === 'true');
+      // The Web UI keys its sign-in lock on getClientAddress(): hand it the one address the engine
+      // resolved for this request, the same key as its own limiter and audit (see client-ip.ts).
+      if (this.webUiAddressFromEngine) req.headers['x-forwarded-for'] = clientIp;
       await this.webUiHandler(req, res);
       return;
     }
