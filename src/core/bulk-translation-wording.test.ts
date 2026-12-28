@@ -73,3 +73,16 @@ describe('the sentence of a translated description whose markup differs from its
     ]);
   });
 });
+
+describe('the sentence of a translated title or SEO text with a link or an address', () => {
+  it('says such texts never carry a link or an address, not that the source lacks it', () => {
+    const line = readFileSync(I18N, 'utf8').split('\n').filter((l) => l.includes("'bulk.invalid.translation_seo_mark':"));
+    expect(line).toHaveLength(1);
+    const m = /de: '((?:[^'\\]|\\.)*)', en: '((?:[^'\\]|\\.)*)'/.exec(line[0]!);
+    expect(m).not.toBeNull();
+    expect([m![1]!, m![2]!.replaceAll("\\'", "'")]).toEqual([
+      'Der übersetzte Titel oder SEO-Text enthält einen Link, eine E-Mail-Adresse oder eine neue Webadresse. In Titeln und SEO-Texten schreibt lynox keinen Link und keine E-Mail-Adresse, auch wenn der Text in der Hauptsprache des Shops sie enthält.',
+      "The translated title or SEO text contains a link, an email address or a new web address. lynox does not write a link or an email address into titles and SEO texts, even where the text in the store's main language contains it.",
+    ]);
+  });
+});

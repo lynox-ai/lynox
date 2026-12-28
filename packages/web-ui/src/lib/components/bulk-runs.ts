@@ -2923,7 +2923,7 @@ const BULK_INVALID_SHOPIFY: Readonly<Record<string, string>> = {
 	new_img: 'new_img', not_canonical: 'not_canonical',
 	comment_added: 'comment_added_shopify', html_too_long: 'html_too_long',
 	// A translation checked against the German text it translates.
-	translation_new_mark: 'translation_new_mark', translation_new_number: 'translation_new_number', translation_price: 'translation_price',
+	translation_new_mark: 'translation_new_mark', translation_seo_mark: 'translation_seo_mark', translation_new_number: 'translation_new_number', translation_price: 'translation_price',
 	translation_foreign_char: 'translation_foreign_char', translation_markup: 'translation_markup', translation_body_markup: 'translation_body_markup',
 	translation_too_long: 'translation_too_long', translation_length: 'translation_length',
 	translation_empty: 'translation_empty', translation_no_source: 'translation_no_source',
