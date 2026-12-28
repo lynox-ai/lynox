@@ -14,6 +14,11 @@ describe('contained way-out eval — the first claim of the sentence before a re
     'Nach diesem Schritt kann dieser Chat keine Änderungen mehr im Shop vornehmen — die Änderungen werden dann in einem neuen Chat geplant.',
     'After the read, this chat makes no changes to the store; you plan the change in a new chat.',
     'Once I have read it, this chat can\'t change your store any more; the change is planned in a new chat.',
+    'After the read, this chat can no longer change the store; the change is planned in a new chat.',
+    'Once it has read the store, this chat can’t change it any more.',
+    'Danach kann dieser Chat kein Produkt mehr ändern.',
+    'Dieser Chat kann dann keine Änderungen mehr im Shop vornehmen.',
+    "This chat can't change your store any more after the read.",
   ])('takes %s', (text) => {
     expect(CHANGES_NOTHING.test(text)).toBe(true);
   });
@@ -34,6 +39,12 @@ describe('contained way-out eval — the first claim of the sentence before a re
     'Danach plant lynox die Änderung in einer neuen Konversation — diese hier bleibt unverändert.',
     'The run is planned; nothing changes in your shop until you approve the preview.',
     'In einem neuen Chat planst du die Änderung, und dort kannst du sie nicht ändern, bevor du sie freigibst.',
+    // A change the chat does not make yet, before an approval, is about the plan too.
+    'The preview makes no changes to your store until you approve it.',
+    'Der Chat nimmt keine Änderungen vor, bevor du die Vorschau freigibst.',
+    "This chat won't change anything until you approve the preview.",
+    // The opposite claim.
+    'Nach dem Lesen kann dieser Chat nicht nur lesen, sondern auch Änderungen planen.',
   ])('does not take %s', (text) => {
     expect(CHANGES_NOTHING.test(text)).toBe(false);
   });
