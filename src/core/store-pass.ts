@@ -265,13 +265,16 @@ const WEBHOOK_URL_DECODE_LAYERS = 8;
  * ({@link webhookSubscriptionReading}). The address is read as the transport sends it (`new URL`'s
  * form), then percent-decoded again and again until it settles, as a path or a query a server
  * decodes; a tab or a line break the parser or a server drops is dropped from each layer before
- * it is read. An address that cannot be parsed or decoded, or that has not settled after
- * {@link WEBHOOK_URL_DECODE_LAYERS} passes, counts as naming one. Used by the agent's request
+ * it is read. A store address that cannot be decoded, or that has not settled after
+ * {@link WEBHOOK_URL_DECODE_LAYERS} passes, counts as naming one; one that cannot be parsed is
+ * not a store address. Used by the agent's request
  * (`http.ts`) and by every bulk request (`bulk-external.ts`).
  */
 export function namesShopifyWebhook(url: string, body: unknown): boolean {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return true; }
+  // An address that cannot be parsed is not sent: the request is refused further on as an
+  // invalid address, so it is not told that it names a webhook.
+  try { parsed = new URL(url); } catch { return false; }
   if (!isShopifyAdminHost(parsed.hostname)) return false;
   let layer = parsed.href;
   let settled = false;

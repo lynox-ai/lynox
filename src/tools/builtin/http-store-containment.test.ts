@@ -824,14 +824,26 @@ describe('the owner\'s GraphQL read of a connected store asks nothing', () => {
     }
   });
 
-  it('an address that does not settle within the decoding bound, or cannot be parsed, counts as naming one', () => {
+  it('a store address that does not settle within the decoding bound counts as naming one', () => {
     // `w` encoded n times: each pass of a server's decoding takes one layer off.
     const encoded = (n: number): string => { let w = '%77'; for (let i = 1; i < n; i++) w = w.replace('%', '%25'); return `${ORIGIN}/admin/api/2025-10/${w}ebhooks.json`; };
     expect(namesShopifyWebhook(encoded(8), undefined)).toBe(true);
     expect(namesShopifyWebhook(encoded(9), undefined)).toBe(true);
-    expect(namesShopifyWebhook(`https://${'acme.myshopify.com'}:99999/admin/api/2025-10/shop.json`, undefined)).toBe(true);
     // Control: a deeply encoded address that names nothing and settles is no webhook.
     expect(namesShopifyWebhook(`${ORIGIN}/admin/api/2025-10/products.json?q=%252561`, undefined)).toBe(false);
+  });
+
+  it('an address that cannot be parsed names no webhook: it is refused later as an invalid address, not with the webhook refusal', async () => {
+    expect(namesShopifyWebhook('api.example.com/v1/webhooks', undefined)).toBe(false);
+    expect(namesShopifyWebhook(`https://${'acme.myshopify.com'}:99999/admin/api/2025-10/webhooks.json`, undefined)).toBe(false);
+    let out: string;
+    try {
+      out = await httpRequestTool.handler({ url: 'api.example.com/v1/items', method: 'GET' }, agent({ current: 'thread-2' }) as never);
+    } catch (err) {
+      out = err instanceof ToolSoftFailure ? err.agentVisibleResult : err instanceof Error ? err.message : String(err);
+    }
+    expect(out).not.toContain(SHOPIFY_WEBHOOK_REFUSAL);
+    expect(out.length).toBeGreaterThan(0);
   });
 
   it('a translation mutation is still refused before anything is asked or sent', async () => {
