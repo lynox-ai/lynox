@@ -84,7 +84,7 @@ describe('the owner\'s search over stamped data', () => {
     for (const term of [NAME, EMAIL]) {
       const r = search(term);
       expect(r.reports).toEqual([{ id: stamped, title: 'Returns this week' }]);
-      expect(r.tables).toEqual([{ name: 'shop_orders', nameMatches: false, recordIds: [2], truncated: false }]);
+      expect(r.tables).toEqual([{ name: 'shop_orders', nameMatches: false, recordIds: [2], truncated: false, unread: false }]);
       expect(r.complete).toBe(true);
       expect(r.unreadable).toEqual({ reports: 0, tables: 0 });
     }
@@ -92,7 +92,7 @@ describe('the owner\'s search over stamped data', () => {
 
   it('finds an order number in a numeric field', () => {
     table('shop_orders', SHOP, [{ customer: 'Otto Brenner', email: 'otto@brenner.invalid', order_no: 1001 }, { customer: NAME, email: EMAIL, order_no: 1002 }]);
-    expect(search('1002').tables).toEqual([{ name: 'shop_orders', nameMatches: false, recordIds: [2], truncated: false }]);
+    expect(search('1002').tables).toEqual([{ name: 'shop_orders', nameMatches: false, recordIds: [2], truncated: false, unread: false }]);
   });
 
   it('matches whole words only, case and width aside', () => {
@@ -183,7 +183,7 @@ describe('the owner\'s search over stamped data', () => {
 
   it('finds a stamped table by its name, not by a column name', () => {
     table('returns_10023', SHOP, [{ customer: 'Otto Brenner', email: 'otto@brenner.invalid', order_no: 1 }]);
-    expect(search('10023').tables).toEqual([{ name: 'returns_10023', nameMatches: true, recordIds: [], truncated: false }]);
+    expect(search('10023').tables).toEqual([{ name: 'returns_10023', nameMatches: true, recordIds: [], truncated: false, unread: false }]);
     expect(search('email').tables).toEqual([]);
   });
 
@@ -213,7 +213,8 @@ describe('the owner\'s search over stamped data', () => {
     expect(search('Müller').complete).toBe(true);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"M\\u00fcller","who":"Otto"}' }], stamp: ROW }, SHOP);
     const r = search('Müller');
-    expect(r.tables).toEqual([]);
+    // Listed, so the owner can tell which table it is, with no record named.
+    expect(r.tables).toEqual([{ name: 'shop_notes', nameMatches: false, recordIds: [], truncated: false, unread: true }]);
     expect(r.unreadable.tables).toBe(1);
     expect(r.complete).toBe(false);
   });
@@ -265,12 +266,47 @@ describe('the owner\'s search over stamped data', () => {
     expect(found.complete).toBe(true);
   });
 
-  it('counts a json value escaped twice as not read', () => {
+  it('finds a json value escaped twice, a unicode escape or a line break before the name, and a name in a json string kept in a string', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
-    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"M\\\\u00fcller"}' }], stamp: ROW }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [
+      { payload: '{"who":"M\\\\u00fcller"}' },
+      { payload: '{"note":"Kunde:\\\\nM\\u00fcller"}' },
+      { payload: '{"v":"\\"M\\\\u00fcller\\""}' },
+      { payload: '{"who":"Otto"}' },
+    ], stamp: ROW }, SHOP);
     const r = search('Müller');
-    expect(r.unreadable.tables).toBe(1);
+    expect(r.tables.map((t) => [t.recordIds, t.unread])).toEqual([[[1, 2, 3], false]]);
+    expect(r.complete).toBe(true);
+  });
+
+  it('lists a table with json in the middle of a value that does not decode as not read', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: JSON.stringify({ v: 'Notiz: {"who":"M\\u00fcller"}' }) }], stamp: ROW }, SHOP);
+    const r = search('Müller');
+    expect(r.tables.map((t) => [t.name, t.unread])).toEqual([['shop_notes', true]]);
     expect(r.complete).toBe(false);
+  });
+
+  it('compares a decimal term by value only where it is exact and has no leading zero', () => {
+    ds.createCollection({ name: 'shop_orders', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_orders', records: [
+      { payload: '{"price":1002.5}' },
+      { payload: '{"order":123}' },
+      { payload: '{"order":9007199254740992}' },
+    ], stamp: ROW }, SHOP);
+    expect(search('1002.50').tables.map((t) => t.recordIds)).toEqual([[1]]);
+    expect(search('1002.51').tables).toEqual([]);
+    expect(search('00123').tables).toEqual([]);
+    expect(search('9007199254740993').tables).toEqual([]);
+  });
+
+  it('finds a number by its value in a json cell that does not parse and has no backslash', () => {
+    ds.createCollection({ name: 'shop_orders', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_orders', records: [{ payload: '{"order":1.002e3,}' }], stamp: ROW }, SHOP);
+    const r = search('1002');
+    expect(r.tables.map((t) => t.recordIds)).toEqual([[1]]);
+    expect(r.complete).toBe(true);
+    expect(search('1003').tables).toEqual([]);
   });
 
   it('counts a json cell too long to parse as not read, and reads a json cell that does not parse and has no backslash', () => {
@@ -306,13 +342,13 @@ describe('the owner\'s search over stamped data', () => {
     expect(r.complete).toBe(false);
   });
 
-  it('counts a table with json kept in strings past the depth as not read, though nothing in it was found', () => {
+  it('lists a table with json kept in strings past the depth as not read, though nothing in it was found', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: wrapped('{"who":"Otto"}', 3) }], stamp: ROW }, SHOP);
     expect(search('Müller').complete).toBe(true);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: wrapped('{"who":"Otto"}', 5) }], stamp: ROW }, SHOP);
     const r = search('Müller');
-    expect(r.tables).toEqual([]);
+    expect(r.tables).toEqual([{ name: 'shop_notes', nameMatches: false, recordIds: [], truncated: false, unread: true }]);
     expect(r.unreadable.tables).toBe(1);
     expect(r.complete).toBe(false);
   });
