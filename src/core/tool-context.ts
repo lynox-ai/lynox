@@ -32,6 +32,12 @@ export interface ToolCallCountProvider {
   getToolCallCountSince(toolName: string, hours: number): number;
 }
 
+/** What {@link ToolContext.beforeConnectionRemoved} answers: the way back for a removal that did not happen. */
+export interface ConnectionRemoval {
+  /** The connection stayed (its removal threw, refused or found nothing): the triggers whose subscription went are told so. */
+  kept(): void;
+}
+
 export interface ToolContext {
   // ── Core dependencies ──
   dataStore: DataStore | null;
@@ -99,11 +105,12 @@ export interface ToolContext {
    *  way a store connection is removed. Null or absent without engine.db. */
   containmentErasure?: import('./containment-erasure.js').ContainmentErasure | null | undefined;
   /**
-   * Before an API connection is removed or its erasure starts: deletes the store subscriptions of
-   * its webhook triggers while its token is still there (`webhook-subscriptions.ts`). Never throws;
-   * absent or null where the engine has none.
+   * Before an API connection is removed or its erasure starts, once every step that can still
+   * refuse it has passed: deletes the store subscriptions of its webhook triggers while its token
+   * is still there (`webhook-subscriptions.ts`). The answer's `kept` is called when the removal
+   * did not go through after all. Never throws; absent or null where the engine has none.
    */
-  beforeConnectionRemoved?: ((connectionId: string) => Promise<void>) | null | undefined;
+  beforeConnectionRemoved?: ((connectionId: string) => Promise<ConnectionRemoval>) | null | undefined;
   /** Where each of the owner's vault secrets may go (`vault-name-bindings.ts`). Null when
    *  engine.db is unavailable; then no name is bound and none of them is sent. */
   vaultNameBindings: import('./vault-name-bindings.js').VaultNameBindings | null;

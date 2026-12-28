@@ -225,6 +225,32 @@ describe('webhook subscriptions', () => {
       expect(logs.join('\n')).toMatch(/could not be removed/);
       expect(logs.join('\n')).not.toContain(ORIGIN);
     });
+
+    it('a connection kept after its subscriptions went sets those triggers to removed by the provider, and only those', async () => {
+      const a = await subs.create(input());
+      const a2 = await subs.create(input('products/delete'));
+      // The second one's delete fails: its subscription stands, and the trigger stays as it was.
+      const api = (subs as unknown as { deps: { api: WebhookSubscriptionApi } }).deps.api;
+      const remove = api.remove;
+      api.remove = async (c, id) => (id === subId(101) ? false : remove(c, id));
+      const deleted = await subs.beforeConnectionRemoved('shop-a');
+      expect(deleted).toEqual([{ triggerId: a.id, subscriptionId: subId(100) }]);
+      subs.connectionKept(deleted);
+      expect(spec(a.id)?.state).toBe('removed_by_provider');
+      expect(spec(a2.id)?.state).toBeUndefined();
+      // The owner enables it again: a new subscription under a new token.
+      await subs.reenable(a.id);
+      expect(spec(a.id)).toMatchObject({ subscriptionId: subId(102) });
+      expect(spec(a.id)?.state).toBeUndefined();
+    });
+
+    it('a connection that went after all is not marked kept', async () => {
+      const a = await subs.create(input());
+      const deleted = await subs.beforeConnectionRemoved('shop-a');
+      new ConnectionStore(engine).removeApiWithRecord('shop-a', 'closing', new Date());
+      subs.connectionKept(deleted);
+      expect(spec(a.id)?.state).toBe('connection_removed');
+    });
   });
 
   describe('re-enable', () => {
@@ -239,6 +265,20 @@ describe('webhook subscriptions', () => {
       expect(store.findWebhookReceiver(hashRouteToken(fresh))?.id).toBe(trigger.id);
       expect(spec(trigger.id)).toMatchObject({ subscriptionId: subId(101) });
       expect(spec(trigger.id)?.state).toBeUndefined();
+    });
+
+    it('a re-enable that loses its race removes the new subscription again and logs it, without an address or a token', async () => {
+      const trigger = await subs.create(input());
+      expect(store.setWebhookState(trigger.id, 'removed_by_provider', subId(100))).toBe(true);
+      vi.spyOn(store.constructor.prototype as TriggerStore, 'replaceWebhookRoute').mockReturnValue(false);
+      expect((await refusal(subs.reenable(trigger.id))).code).toBe('changed');
+      expect(calls.filter((c) => c.op === 'remove').map((c) => c.detail)).toEqual([subId(101)]);
+      expect(logs.join('\n')).toMatch(/changed while it was being enabled; the new subscription was removed again/);
+      removeOk = false;
+      expect((await refusal(subs.reenable(trigger.id))).code).toBe('changed');
+      expect(logs.join('\n')).toMatch(/could not be removed again/);
+      for (const t of tokens) expect(logs.join('\n')).not.toContain(t);
+      expect(logs.join('\n')).not.toContain(ORIGIN);
     });
 
     it('refuses a trigger whose subscription was not removed, and one whose connection was', async () => {

@@ -52,8 +52,10 @@ describe('webhook delivery counts', () => {
   });
 
   it('says one sentence in the singular and the plural, with repeats only when there are any', () => {
-    expect(webhookAlarmSentence(1, 0)).toBe('In one hour, 1 delivery failed its signature check and none passed. The signing secret may have changed. If this goes on, the provider may remove the subscription.');
-    expect(webhookAlarmSentence(4, 1)).toContain('4 deliveries failed their signature check and none passed. 1 repeated delivery came in.');
+    expect(webhookAlarmSentence(1, 0)).toBe('In one hour, 1 delivery failed its signature check and no new delivery passed it. The signing secret may have changed or be missing. If this goes on, the provider may remove the subscription.');
+    // A repeated delivery passed the check: the sentence says no NEW one did, never that none did.
+    expect(webhookAlarmSentence(4, 1)).toContain('4 deliveries failed their signature check and no new delivery passed it. 1 repeated delivery came in.');
+    expect(webhookAlarmSentence(4, 1)).not.toContain('none passed');
   });
 
   it('keeps a week of hours', () => {

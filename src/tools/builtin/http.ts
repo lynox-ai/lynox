@@ -54,7 +54,7 @@ import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
 import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
-import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, webhookSubscriptionReading, type StorePass } from '../../core/store-pass.js';
+import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, namesShopifyWebhook, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
 import { bulkPlanLockedFor, planWayFor } from '../../core/bulk-plan-model-lock.js';
 import { chatIsContained, containedCallRefusal, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
@@ -118,32 +118,13 @@ export const SHOPIFY_UNREADABLE_WRITE_REFUSAL = 'holds escapes this check cannot
  * A request to a Shopify store that names a webhook, in its address or in any layer of its body
  * (`webhookSubscriptionReading`). A subscription decides where the store sends its events, so one
  * an agent set up would send them on to any address a text it read chose; its list carries the
- * route tokens of the owner's triggers. The instance manages its own subscriptions from the
- * owner's trigger page and nowhere else.
+ * route tokens of the owner's triggers. The instance manages its own subscriptions, for the
+ * webhook triggers the owner sets up, and nothing else does. The text names no page.
  */
-export const SHOPIFY_WEBHOOK_REFUSAL = 'Blocked: this request to the store names a webhook or a webhook subscription. lynox does not send such a request, with or without a yes, so nothing was sent. Do not try another way. Tell the user that webhook triggers are set up on the triggers page of lynox.';
+export const SHOPIFY_WEBHOOK_REFUSAL = 'Blocked: this request to the store names a webhook or a webhook subscription. lynox does not send such a request, with or without a yes, so nothing was sent. Do not try another way. Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox.';
 
-/**
- * Whether a request to a Shopify store names a webhook: in its address, read as sent and
- * percent-decoded again and again until it settles (a path or a query a server decodes), or in its
- * body's layers. An address that cannot be decoded counts as naming one.
- */
-export function namesShopifyWebhook(url: string, body: unknown): boolean {
-  if (!isShopifyAdminUrl(url)) return false;
-  let layer = url;
-  for (let i = 0; i < 8; i++) {
-    if (/webhook/i.test(layer)) return true;
-    let next: string;
-    try { next = decodeURIComponent(layer); } catch { return true; }
-    if (next === layer) break;
-    layer = next;
-  }
-  if (body === undefined || body === null) return false;
-  const text = typeof body === 'string' ? body : JSON.stringify(body);
-  // A body whose layers cannot be read to their end is left to the checks below, which refuse
-  // such a write to the store on their own; a subscription's address is in the path or the body.
-  return webhookSubscriptionReading(text) === 'names';
-}
+/** The check itself lives beside the body reading it uses (`store-pass.ts`), so the bulk client runs it too. */
+export { namesShopifyWebhook };
 
 function friendlyBlockMessage(technical: string): string {
   if (technical.includes('private IP')) return 'That address points to an internal network and cannot be reached.';

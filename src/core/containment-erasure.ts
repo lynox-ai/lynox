@@ -476,6 +476,29 @@ export class ContainmentErasure {
   begin(connectionId: string): ErasureBegin {
     const kind = 'api';
     // E6:pre
+    const pre = this.preconditions(kind, connectionId);
+    // The profile under this id could not be read: whose tokens it names, and what its delete
+    // would purge, cannot be told. Nothing is marked or erased; the record says so.
+    if (pre.kind === 'unreadable') return { kind: 'unreadable', id: this.writeUnreadableRecord(kind, connectionId) };
+    if (pre.kind !== 'go') return pre;
+    this.seams.betweenPreAndMark?.();
+    // E6:mark
+    const id = this.mark(kind, connectionId);
+    void this.runOnce(id);
+    return { kind: 'started', id };
+  }
+
+  /**
+   * Whether {@link begin} would start an erasure of `connectionId` now: the same preconditions,
+   * read without writing anything. What must happen while the connection can still send (its
+   * webhook subscriptions) waits for this, so a removal that is refused changes nothing.
+   */
+  wouldStart(connectionId: string): boolean {
+    return this.preconditions('api', connectionId).kind === 'go';
+  }
+
+  /** {@link begin}'s preconditions, in its order; writes nothing. */
+  private preconditions(kind: string, connectionId: string): Exclude<ErasureBegin, { readonly kind: 'unreadable' } | { readonly kind: 'started' }> | { readonly kind: 'unreadable' } | { readonly kind: 'go' } {
     if (!containmentErasureEnabled()) return { kind: 'off' };
     const open = this.openRowId(kind, connectionId);
     if (open !== null) return { kind: 'existing', id: open };
@@ -484,18 +507,10 @@ export class ContainmentErasure {
     const apiStore = this.deps.apiStore();
     if (!isStoreProfileId(apiStore, this.deps.containment(), connectionId)) return { kind: 'not_store' };
     const profile = apiStore?.storedProfile(connectionId);
-    if (profile === undefined && apiStore !== null && apiStore.unreadableSourceOf(connectionId) !== null) {
-      // The profile under this id could not be read: whose tokens it names, and what its delete
-      // would purge, cannot be told. Nothing is marked or erased; the record says so.
-      return { kind: 'unreadable', id: this.writeUnreadableRecord(kind, connectionId) };
-    }
+    if (profile === undefined && apiStore !== null && apiStore.unreadableSourceOf(connectionId) !== null) return { kind: 'unreadable' };
     const refusal = profile === undefined || apiStore === null ? null : apiStore.deleteRefusal(profile, this.deps.secretStore(), 'owner');
     if (refusal !== null) return { kind: 'refused', text: refusal };
-    this.seams.betweenPreAndMark?.();
-    // E6:mark
-    const id = this.mark(kind, connectionId);
-    void this.runOnce(id);
-    return { kind: 'started', id };
+    return { kind: 'go' };
   }
 
   /** The run of `id`: the one going, or a new one. Never rejects; a failure is logged. */

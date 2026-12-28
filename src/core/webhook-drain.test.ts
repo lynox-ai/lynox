@@ -1583,7 +1583,7 @@ describe('the webhook drain', () => {
   describe('the failure alarm', () => {
     const lastHour = (): number => Date.now() - 60 * 60 * 1000;
     const countAt = (at: number): WebhookDeliveryCounts => new WebhookDeliveryCounts(engineDb, () => at);
-    const alarms = (): number => pushes('signature check and none passed');
+    const alarms = (): number => pushes('signature check and no new delivery passed it');
 
     it('tells the owner once of an hour of failures with no success, naming the repeats', async () => {
       const t = shopifyTrigger();
@@ -1592,7 +1592,7 @@ describe('the webhook drain', () => {
       for (let i = 0; i < 2; i++) c.count(t, 'duplicate');
       await loop.tick();
       expect(alarms()).toBe(1);
-      const body = String((notify.mock.calls.find((call) => String((call[0] as { body: string }).body).includes('signature check and none passed'))![0] as { body: string }).body);
+      const body = String((notify.mock.calls.find((call) => String((call[0] as { body: string }).body).includes('signature check and no new delivery passed it'))![0] as { body: string }).body);
       expect(body).toBe(webhookAlarmSentence(3, 2));
       expect(body).toContain('3 deliveries failed');
       expect(body).toContain('2 repeated deliveries');

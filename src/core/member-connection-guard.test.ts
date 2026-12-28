@@ -131,6 +131,7 @@ const PINNED: Readonly<Record<string, string>> = {
 /** Owner-fixed attaches, each pinned by how its line starts (the line is long); each meets the member refusal. */
 const OWNER_ATTACHES: ReadonlyArray<{ file: string; starts: string; why: string }> = [
   { file: 'core/worker-loop.ts', starts: 'const profile = await attachStoredCredential(url, headers, isWriteMethod(method), { apiStore, secretStore, principal: OWNER_PRINCIPAL,', why: 'bulk run attach: refused with the member\'s line, not sent' },
+  { file: 'core/engine.ts', starts: 'const profile = await attachStoredCredential(url, headers, isWriteMethod(method), { apiStore, secretStore, principal: OWNER_PRINCIPAL,', why: 'webhook subscription calls: reached only from the owner-session trigger routes, on a connection a mandate did not make; refused with the member\'s line, not sent' },
   { file: 'server/http-api.ts', starts: 'if (!apiStore || !secretStore || !(await attachStoredCredential(key, {}, /* the run\'s first writing key: a write */ true, { apiStore, secretStore, principal: OWNER_PRINCIPAL,', why: 'bulk reach probe: refused with the member\'s line, not sent' },
 ];
 

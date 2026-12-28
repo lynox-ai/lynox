@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
 import { BULK_READ_FIELDS } from '../access-trail-words.js';
-import { SHOPIFY_READ_DOCUMENTS, SHOPIFY_METAFIELD_READ_DOCUMENTS, SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS } from '../../../../../src/core/shopify-graphql.js';
+import { SHOPIFY_READ_DOCUMENTS, SHOPIFY_METAFIELD_READ_DOCUMENTS, SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS, SHOPIFY_WEBHOOK_DOCUMENTS } from '../../../../../src/core/shopify-graphql.js';
 import { SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_READ_DOCUMENT } from '../../../../../src/core/shopify-translation-shape.js';
 
 // A bulk run's reads, planned by a person with delegated access, are said in words with the
@@ -327,6 +327,7 @@ describe('each bulk read word says every field its query selects', () => {
 		shopify_metafield_value_read: SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS[0],
 		shopify_translation_read: SHOPIFY_TRANSLATION_READ_DOCUMENT,
 		shopify_shop_locales: SHOPIFY_SHOP_LOCALES_DOCUMENT,
+		shopify_webhook_subscriptions: SHOPIFY_WEBHOOK_DOCUMENTS.list,
 	};
 	// The read type of the engine, every form it can read (the write forms are another type).
 	const READ_TYPE = /export type ShopifyRead =[\s\S]+?;\n\n/.exec(SRC)?.[0] ?? '';
@@ -347,7 +348,7 @@ describe('each bulk read word says every field its query selects', () => {
 	});
 
 	it('and each word says each of them, in German and English', () => {
-		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list', shopify_metafield_definition: 'metafield_definition', shopify_metafield_read: 'metafields', shopify_metafield_value_read: 'metafield_values', shopify_translation_read: 'translations', shopify_shop_locales: 'shop_locales', shopify_catalog_list: 'catalog' } as Record<string, string>)[form]!}`;
+		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list', shopify_webhook_subscriptions: 'webhook_subscriptions', shopify_metafield_definition: 'metafield_definition', shopify_metafield_read: 'metafields', shopify_metafield_value_read: 'metafield_values', shopify_translation_read: 'translations', shopify_shop_locales: 'shop_locales', shopify_catalog_list: 'catalog' } as Record<string, string>)[form]!}`;
 		for (const lang of ['de', 'en'] as const) {
 			setLocale(lang);
 			for (const [form, fields] of Object.entries(BULK_READ_FIELDS)) {

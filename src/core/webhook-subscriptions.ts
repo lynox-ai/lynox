@@ -41,6 +41,12 @@ export interface WebhookSubscriptionApi {
   list(connectionId: string, signal: AbortSignal): Promise<{ ok: true; ids: ReadonlySet<string>; complete: boolean } | { ok: false }>;
 }
 
+/** A subscription {@link WebhookSubscriptions.beforeConnectionRemoved} deleted at the store. */
+export interface DeletedSubscription {
+  readonly triggerId: string;
+  readonly subscriptionId: string;
+}
+
 /** A refusal of a webhook trigger route, with its HTTP status and code. Its text names no address. */
 export class WebhookTriggerRefused extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -184,15 +190,38 @@ export class WebhookSubscriptions {
   /**
    * Before connection `connectionId` is removed: the subscriptions of its webhook triggers, while
    * its token is still there. A delete that fails is logged and does not hold the removal up: the
-   * removal sets the triggers' state, and the receiver refuses them from then on.
+   * removal sets the triggers' state, and the receiver refuses them from then on. Called only once
+   * every step that can still refuse the removal has passed; the subscriptions it deleted are
+   * returned for {@link connectionKept}, should the removal not go through after all.
    */
-  async beforeConnectionRemoved(connectionId: string): Promise<void> {
+  async beforeConnectionRemoved(connectionId: string): Promise<DeletedSubscription[]> {
+    const deleted: DeletedSubscription[] = [];
     for (const row of this.triggers.webhookTriggersOf(connectionId)) {
       const spec = parseWebhookSpec(row.conditionJson);
       if (spec?.subscriptionId === undefined || spec.state !== undefined) continue;
       let removed = false;
       try { removed = await this.deps.api.remove(connectionId, spec.subscriptionId); } catch { removed = false; }
-      if (!removed) this.deps.log(`webhook trigger ${row.id}: its subscription could not be removed before its connection; the trigger refuses its deliveries`);
+      if (removed) deleted.push({ triggerId: row.id, subscriptionId: spec.subscriptionId });
+      else this.deps.log(`webhook trigger ${row.id}: its subscription could not be removed before its connection; the trigger refuses its deliveries`);
+    }
+    return deleted;
+  }
+
+  /**
+   * The connection stayed after {@link beforeConnectionRemoved} deleted `deleted` at the store:
+   * the removal threw or found nothing to remove. The store sends those triggers nothing any more,
+   * so each is set to `removed_by_provider`, which says so, refuses every delivery and lets the
+   * owner enable it again under a new subscription. A trigger whose connection went after all, or
+   * that holds a state or another subscription since, is left as it is.
+   */
+  connectionKept(deleted: readonly DeletedSubscription[]): void {
+    for (const d of deleted) {
+      const row = this.triggers.webhookTrigger(d.triggerId);
+      const spec = row === undefined ? null : parseWebhookSpec(row.conditionJson);
+      if (row === undefined || row.sourceConnectionId === null || spec === null || spec.state !== undefined || spec.subscriptionId !== d.subscriptionId) continue;
+      if (this.triggers.setWebhookState(d.triggerId, 'removed_by_provider', d.subscriptionId)) {
+        this.deps.log(`webhook trigger ${d.triggerId}: its connection was kept after its subscription was removed; deliveries are refused until the owner enables it again`);
+      }
     }
   }
 
@@ -217,7 +246,12 @@ export class WebhookSubscriptions {
     const made = await this.deps.api.create(row.sourceConnectionId, spec.topic, route.token);
     if (!made.ok) throw subscriptionFailed();
     if (!this.triggers.replaceWebhookRoute(id, route.hash, made.subscriptionId, spec.subscriptionId)) {
-      await this.deps.api.remove(row.sourceConnectionId, made.subscriptionId);
+      // The subscription just made delivers to a token no trigger holds: it goes again.
+      let undone = false;
+      try { undone = await this.deps.api.remove(row.sourceConnectionId, made.subscriptionId); } catch { undone = false; }
+      this.deps.log(undone
+        ? `webhook trigger ${id}: it changed while it was being enabled; the new subscription was removed again`
+        : `webhook trigger ${id}: it changed while it was being enabled, and the new subscription could not be removed again; its deliveries are refused`);
       throw new WebhookTriggerRefused(409, 'changed', 'This trigger changed while it was being enabled. Look at it again.');
     }
   }

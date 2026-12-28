@@ -43,7 +43,7 @@ export function windowStartOf(at: number): string {
 export function webhookAlarmSentence(failures: number, duplicates: number): string {
   const failed = failures === 1 ? '1 delivery failed its signature check' : `${String(failures)} deliveries failed their signature check`;
   const dup = duplicates === 0 ? '' : duplicates === 1 ? ' 1 repeated delivery came in.' : ` ${String(duplicates)} repeated deliveries came in.`;
-  return `In one hour, ${failed} and none passed.${dup} The signing secret may have changed. If this goes on, the provider may remove the subscription.`;
+  return `In one hour, ${failed} and no new delivery passed it.${dup} The signing secret may have changed or be missing. If this goes on, the provider may remove the subscription.`;
 }
 
 export class WebhookDeliveryCounts {

@@ -812,6 +812,28 @@ describe('the owner\'s GraphQL read of a connected store asks nothing', () => {
     expect(namesShopifyWebhook(GRAPHQL, JSON.stringify({ query: '{ webhookSubscriptions(first: 1) { nodes { id } } }' }))).toBe(true);
   });
 
+  it('the refusal names no page that does not exist: only that lynox does not send it and that the owner sets up webhook triggers in lynox', () => {
+    expect(SHOPIFY_WEBHOOK_REFUSAL).not.toMatch(/page/i);
+    expect(SHOPIFY_WEBHOOK_REFUSAL).toContain('Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox.');
+  });
+
+  it('reads the address as it is sent: a tab or a line break inside the name, encoded or not, in the path or the query, still names a webhook', () => {
+    for (const cut of ['\t', '\n', '\r', '%09', '%0A', '%0d']) {
+      expect(namesShopifyWebhook(`${ORIGIN}/admin/api/2025-10/web${cut}hooks.json`, undefined), `path ${JSON.stringify(cut)}`).toBe(true);
+      expect(namesShopifyWebhook(`${ORIGIN}/admin/api/2025-10/products.json?fields=web${cut}hook`, undefined), `query ${JSON.stringify(cut)}`).toBe(true);
+    }
+  });
+
+  it('an address that does not settle within the decoding bound, or cannot be parsed, counts as naming one', () => {
+    // `w` encoded n times: each pass of a server's decoding takes one layer off.
+    const encoded = (n: number): string => { let w = '%77'; for (let i = 1; i < n; i++) w = w.replace('%', '%25'); return `${ORIGIN}/admin/api/2025-10/${w}ebhooks.json`; };
+    expect(namesShopifyWebhook(encoded(8), undefined)).toBe(true);
+    expect(namesShopifyWebhook(encoded(9), undefined)).toBe(true);
+    expect(namesShopifyWebhook(`https://${'acme.myshopify.com'}:99999/admin/api/2025-10/shop.json`, undefined)).toBe(true);
+    // Control: a deeply encoded address that names nothing and settles is no webhook.
+    expect(namesShopifyWebhook(`${ORIGIN}/admin/api/2025-10/products.json?q=%252561`, undefined)).toBe(false);
+  });
+
   it('a translation mutation is still refused before anything is asked or sent', async () => {
     const out = await send(caller(), { url: GRAPHQL, method: 'POST', headers: json, body: JSON.stringify({ query: 'mutation { translationsRegister(resourceId: "gid://shopify/Product/1", translations: []) { userErrors { message } } }' }) });
     expect(out).toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);

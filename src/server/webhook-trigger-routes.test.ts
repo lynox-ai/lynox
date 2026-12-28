@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,9 @@ import type { ApiProfile } from '../core/api-store.js';
 import { MANDATE_TAG_PREFIX } from '../core/request-principal.js';
 import { WorkflowStore } from '../core/workflow-store.js';
 import type { WebhookSubscriptionApi } from '../core/webhook-subscriptions.js';
-import { parseWebhookSpec } from '../core/webhook-verifiers.js';
+import { mintRouteToken, parseWebhookSpec } from '../core/webhook-verifiers.js';
+import { setContainmentErasureForTests } from '../core/containment-erasure.js';
+import { OWNER_PRINCIPAL, principalTag } from '../core/request-principal.js';
 
 /**
  * The webhook trigger routes on a real engine, with a stub store behind the subscriptions: only
@@ -31,6 +33,7 @@ describe('webhook trigger routes (real engine)', () => {
   const tokens: string[] = [];
   const removed: string[] = [];
   let next = 500;
+  let stub: WebhookSubscriptionApi;
 
   const request = (auth: 'token' | 'session', method: string, path: string, body?: unknown): Promise<Response> =>
     fetch(`${baseUrl}${path}`, {
@@ -72,7 +75,7 @@ describe('webhook trigger routes (real engine)', () => {
     const addr = (api as unknown as { server: Server | null }).server?.address();
     if (addr === null || addr === undefined || typeof addr === 'string') throw new Error('no port');
     baseUrl = `http://127.0.0.1:${String(addr.port)}`;
-    const stub: WebhookSubscriptionApi = {
+    stub = {
       create: async (_c, _t, routeToken) => { tokens.push(routeToken); return { ok: true, subscriptionId: `gid://shopify/WebhookSubscription/${String(next++)}` }; },
       remove: async (_c, id) => { removed.push(id); return true; },
       list: async () => ({ ok: true, ids: new Set(), complete: true }),
@@ -186,5 +189,130 @@ describe('webhook trigger routes (real engine)', () => {
     expect(res.status).toBe(409);
     expect(((await res.json()) as { code: string; error: string })).toMatchObject({ code: 'http_secret_required', error: expect.stringContaining('LYNOX_HTTP_SECRET') });
     expect(webhookRows()).toEqual([]);
+  });
+
+  it('the plain task delete names the webhook trigger route to delete it with, and no page', async () => {
+    const res = await request('session', 'POST', '/api/triggers/webhook', { ...body, topic: 'products/delete' });
+    expect(res.status).toBe(201);
+    const id = ((await res.json()) as { id: string }).id;
+    const refused = await request('session', 'DELETE', `/api/tasks/${id}`);
+    expect(refused.status).toBe(409);
+    const text = ((await refused.json()) as { error: string }).error;
+    expect(text).toContain('DELETE /api/triggers/webhook/:id');
+    expect(text).not.toMatch(/page/i);
+    expect((await request('session', 'DELETE', `/api/triggers/webhook/${id}`)).status).toBe(200);
+  });
+
+  it('with the switch off a trigger is still deleted with its subscription; create and enable stay refused', async () => {
+    const made = await request('session', 'POST', '/api/triggers/webhook', { ...body, topic: 'products/create' });
+    expect(made.status).toBe(201);
+    const id = ((await made.json()) as { id: string }).id;
+    const row = webhookRows().find((r) => r.id === id)!;
+    const sub = parseWebhookSpec(row.condition_json)?.subscriptionId;
+    process.env['LYNOX_FEATURE_INBOUND_WEBHOOKS'] = 'false';
+    try {
+      const create = await request('session', 'POST', '/api/triggers/webhook', { ...body, topic: 'products/update' });
+      expect(create.status).toBe(409);
+      expect(((await create.json()) as { code: string }).code).toBe('webhooks_off');
+      const enable = await request('session', 'POST', `/api/triggers/webhook/${id}/enable`);
+      expect(enable.status).toBe(409);
+      expect(((await enable.json()) as { code: string }).code).toBe('webhooks_off');
+      // Even off, a token is refused: the switch opens nothing else.
+      expect((await request('token', 'DELETE', `/api/triggers/webhook/${id}`)).status).toBe(403);
+      const del = await request('session', 'DELETE', `/api/triggers/webhook/${id}`);
+      expect(del.status).toBe(200);
+      expect(removed).toContain(sub);
+      expect(webhookRows().find((r) => r.id === id)).toBeUndefined();
+    } finally {
+      process.env['LYNOX_FEATURE_INBOUND_WEBHOOKS'] = 'true';
+    }
+  });
+
+  /** A webhook trigger on `connectionId` with a subscription, as the route stores one. */
+  function triggerOn(connectionId: string): { id: string; subscriptionId: string } {
+    const owner = principalTag(OWNER_PRINCIPAL);
+    const subscriptionId = `gid://shopify/WebhookSubscription/${String(next++)}`;
+    const made = engine().getTaskManager()!.createWebhookTrigger({
+      title: 'On a connection', pipelineId: 'wf-products', verifier: 'shopify-hmac', connectionId, topic: 'products/update',
+      confirmedAt: new Date().toISOString(), confirmedBy: owner, createdBy: owner, route: mintRouteToken(), subscriptionId,
+    });
+    return { id: made.trigger.id, subscriptionId };
+  }
+  const stateOf = (id: string): string | undefined => parseWebhookSpec(webhookRows().find((r) => r.id === id)!.condition_json)?.state;
+  function plainProfile(id: string): void {
+    const stored = engine().getApiStore()!.save({
+      id, name: 'Plain', base_url: `https://${id}.example.com`, description: 'plain', auth: { type: 'none' },
+      custom_endpoint_ack: { accepted: true, hosts: [`${id}.example.com`], accepted_at: '2026-12-28T00:00:00.000Z' },
+    } as ApiProfile);
+    if (!stored.ok) throw new Error(stored.reason);
+  }
+
+  it('the erase of a store connection deletes its triggers\' subscriptions before the erasure begins', async () => {
+    const stored = engine().getApiStore()!.save(shopProfile('shop-e'));
+    if (!stored.ok) throw new Error(stored.reason);
+    const t = triggerOn('shop-e');
+    const restore = setContainmentErasureForTests(true);
+    try {
+      const res = await request('session', 'POST', '/api/connections/shop-e/erase');
+      expect(res.status, await res.text()).toBe(202);
+      expect(removed).toContain(t.subscriptionId);
+    } finally {
+      restore();
+    }
+  });
+
+  it('an erase that is refused deletes no subscription and leaves the trigger as it was', async () => {
+    plainProfile('plain-x');
+    const t = triggerOn('plain-x');
+    const restore = setContainmentErasureForTests(true);
+    try {
+      const res = await request('session', 'POST', '/api/connections/plain-x/erase');
+      expect(res.status).toBe(404);
+      expect(removed).not.toContain(t.subscriptionId);
+      expect(stateOf(t.id)).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+
+  it('the settings delete of a connection deletes its triggers\' subscriptions first', async () => {
+    plainProfile('plain-y');
+    const t = triggerOn('plain-y');
+    const res = await request('session', 'DELETE', '/api/api-profiles/plain-y');
+    expect(res.status, await res.text()).toBe(200);
+    expect(removed).toContain(t.subscriptionId);
+    expect(stateOf(t.id)).toBe('connection_removed');
+  });
+
+  it('a settings delete whose removal throws tells the triggers whose subscription went that the connection stayed', async () => {
+    plainProfile('plain-z');
+    const t = triggerOn('plain-z');
+    const store = engine().getApiStore()!;
+    const original = store.remove.bind(store);
+    store.remove = () => { throw new Error('disk gone'); };
+    try {
+      const res = await request('session', 'DELETE', '/api/api-profiles/plain-z');
+      expect(res.status).toBe(500);
+    } finally {
+      store.remove = original;
+    }
+    expect(removed).toContain(t.subscriptionId);
+    expect(stateOf(t.id)).toBe('removed_by_provider');
+  });
+
+  it('an error that is no refusal answers 500 with only what is known, and not that nothing was left at the store', async () => {
+    const create = stub.create;
+    stub.create = async () => { throw new Error('socket hang up'); };
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const res = await request('session', 'POST', '/api/triggers/webhook', { ...body, connectionId: 'shop-a', topic: 'products/create' });
+      expect(res.status).toBe(500);
+      const text = ((await res.json()) as { error: string }).error;
+      expect(text).toBe('The webhook trigger change stopped with an error, and how far it got is not known. Look at the trigger before you try again.');
+      expect(text).not.toMatch(/nothing was sent|undone/i);
+    } finally {
+      stub.create = create;
+      stderr.mockRestore();
+    }
   });
 });

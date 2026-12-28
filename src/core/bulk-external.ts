@@ -27,9 +27,9 @@ import { BULK_MAX_TARGET_BYTES, BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSour
 import type { BulkInvalidReason } from './bulk-ledger.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { contractGrants, isMintedShopifyWrite } from '../tools/permission-guard.js';
-import { parseStoredContract } from '../tools/contract-proof.js';
+import { brandOf, parseStoredContract } from '../tools/contract-proof.js';
 import { assertHostPolicy, fetchPinned, StoreRequestRefusedError, type HostPolicyContext } from './network-guard.js';
-import type { StorePass } from './store-pass.js';
+import { namesShopifyWebhook, type StorePass } from './store-pass.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import { urlScanForms } from './url-scan-forms.js';
 import { BulkForbiddenError, BulkRedirectError, BulkSecretError, BulkWriteConflict, BulkWriterHalt, BulkWriterStopped, type TargetWriter } from './bulk-apply.js';
@@ -541,6 +541,13 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
     if (graphql !== undefined && !isGraphqlEndpoint(url)) return { kind: 'not_granted' };
     // A GraphQL read sends the body built for it, unchanged: the contract compares those bytes.
     const payload = graphql !== undefined ? graphql.body : method !== 'GET' ? JSON.stringify(body) : undefined;
+    // No bulk request to a store names a webhook, read or write, previewed, applied or undone: a
+    // subscription's address carries a trigger's route token, and a subscription decides where the
+    // store sends its events. The same check as the agent's own request (`namesShopifyWebhook`).
+    // Only the instance's grant for its own subscriptions sends one, as the body it minted
+    // (`withShopifyWebhookSubscription`, `webhook-subscriptions.ts`).
+    const ownSubscriptionGrant = graphql !== undefined && brandOf(deps.contract)?.kind === 'webhook_subscription';
+    if (!ownSubscriptionGrant && namesShopifyWebhook(url, payload)) return { kind: 'blocked' };
     // The records decide the body, and a top-level `_method` field in it is read by some
     // servers as the request's method: the contract is checked against what such a server does.
     const gated = effectiveWriteMethod(method, { 'content-type': 'application/json' }, url, payload);

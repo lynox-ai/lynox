@@ -4145,16 +4145,30 @@ export class Engine {
   }
 
   /**
-   * Before API connection `connectionId` is removed or its erasure begins: its webhook triggers'
-   * subscriptions are deleted at the store while its token is there. Never throws; a delete that
-   * fails leaves the trigger to the removal's state, which the receiver refuses.
+   * Before API connection `connectionId` is removed or its erasure begins, once every step that
+   * can still refuse it has passed: its webhook triggers' subscriptions are deleted at the store
+   * while its token is there. Never throws; a delete that fails leaves the trigger to the
+   * removal's state, which the receiver refuses. `kept` tells the triggers whose subscription went
+   * that the connection stayed after all.
    */
-  async beforeConnectionRemoved(connectionId: string): Promise<void> {
+  async beforeConnectionRemoved(connectionId: string): Promise<import('./tool-context.js').ConnectionRemoval> {
+    let subs: import('./webhook-subscriptions.js').WebhookSubscriptions | null = null;
+    let deleted: readonly import('./webhook-subscriptions.js').DeletedSubscription[] = [];
     try {
-      await (await this.getWebhookSubscriptions())?.beforeConnectionRemoved(connectionId);
+      subs = await this.getWebhookSubscriptions();
+      deleted = (await subs?.beforeConnectionRemoved(connectionId)) ?? [];
     } catch {
       process.stderr.write('[lynox:webhooks] removing the webhook subscriptions of a connection failed; its triggers refuse their deliveries\n');
     }
+    return {
+      kept: () => {
+        const told = deleted;
+        // Once: a second call has nothing left to tell.
+        deleted = [];
+        if (subs === null || told.length === 0) return;
+        try { subs.connectionKept(told); } catch { process.stderr.write('[lynox:webhooks] the triggers of a kept connection could not be marked\n'); }
+      },
+    };
   }
 
   /**
@@ -4212,7 +4226,7 @@ export class Engine {
     const secretStore = this.secretStore;
     if (!apiStore || !secretStore) return null;
     const { externalClient } = await import('./bulk-external.js');
-    const { attachStoredCredential, connectedAccountProfiles, detectSecretInContent } = await import('../tools/builtin/http.js');
+    const { attachStoredCredential, connectedAccountProfiles, detectSecretInContent, isWriteMethod } = await import('../tools/builtin/http.js');
     const { resolveGuardedAckHosts } = await import('./tool-context.js');
     const toolContext = this._toolContext;
     return externalClient({
@@ -4220,7 +4234,7 @@ export class Engine {
       hostPolicy: toolContext,
       ackHosts: resolveGuardedAckHosts(toolContext),
       attach: async (url, headers, method, out) => {
-        const profile = await attachStoredCredential(url, headers, method !== 'GET', { apiStore, secretStore, principal: OWNER_PRINCIPAL, mandateEnds: toolContext.mandateEnds, secretReleases: toolContext.secretReleases, exactClearance: toolContext.exactClearance, storeBindingDigest: toolContext.storeBindingDigest, containment: toolContext.containment, vaultNameBindings: toolContext.vaultNameBindings, hostPolicy: toolContext }, { bulkRunId: `webhook-subscription:${connectionId}` }, out);
+        const profile = await attachStoredCredential(url, headers, isWriteMethod(method), { apiStore, secretStore, principal: OWNER_PRINCIPAL, mandateEnds: toolContext.mandateEnds, secretReleases: toolContext.secretReleases, exactClearance: toolContext.exactClearance, storeBindingDigest: toolContext.storeBindingDigest, containment: toolContext.containment, vaultNameBindings: toolContext.vaultNameBindings, hostPolicy: toolContext }, { bulkRunId: `webhook-subscription:${connectionId}` }, out);
         // The credential of another profile on the host is not this connection's.
         if (profile === null || profile.id !== connectionId) return null;
         const grantId: unknown = profile.oauth_grant?.grant_id;

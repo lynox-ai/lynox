@@ -4834,11 +4834,12 @@ export class LynoxHTTPApi {
   /**
    * Whether the webhook trigger routes may run for this request. With the receiver switched off a
    * subscription would deliver into nothing, and the store removes a subscription that keeps
-   * failing. Without `LYNOX_HTTP_SECRET` no request can be told to come from the owner's browser
+   * failing: no trigger is created or enabled then. A delete is never locked by the switch
+   * (`evenWhenOff`): it is how a subscription made before the switch went off is taken down. Without `LYNOX_HTTP_SECRET` no request can be told to come from the owner's browser
    * session, so the route is refused and names the variable. A token is refused like at /confirm.
    */
-  #webhookRouteAdmits(req: IncomingMessage, res: ServerResponse): boolean {
-    if (!isFeatureEnabled('inbound-webhooks')) {
+  #webhookRouteAdmits(req: IncomingMessage, res: ServerResponse, opts: { readonly evenWhenOff?: true } = {}): boolean {
+    if (opts.evenWhenOff !== true && !isFeatureEnabled('inbound-webhooks')) {
       errorResponse(res, 409, 'Webhook triggers are switched off on this instance.', 'webhooks_off');
       return false;
     }
@@ -4863,7 +4864,7 @@ export class LynoxHTTPApi {
       if (err instanceof WebhookTriggerRefused) { errorResponse(res, err.status, err.message, err.code); return; }
       // Not the error's text: it could hold what the store answered.
       process.stderr.write('[lynox:webhooks] a webhook trigger route failed\n');
-      errorResponse(res, 500, 'The webhook trigger could not be changed. Nothing was sent to Shopify that was not undone.');
+      errorResponse(res, 500, 'The webhook trigger change stopped with an error, and how far it got is not known. Look at the trigger before you try again.');
     }
   }
 
@@ -12140,7 +12141,7 @@ export class LynoxHTTPApi {
       // its own route, which removes the subscription first; deleted here, the store would go on
       // sending to its token.
       if (this.#holdsWebhookSubscription(params['id']!)) {
-        errorResponse(res, 409, 'This webhook trigger has a subscription at Shopify. Delete it from its trigger page, which removes the subscription first.', 'webhook_subscription');
+        errorResponse(res, 409, 'This webhook trigger has a subscription at Shopify. Delete it as a webhook trigger with DELETE /api/triggers/webhook/:id, which removes the subscription first.', 'webhook_subscription');
         return;
       }
       // A row id lives in exactly one table after the v42 split — try the TODO
@@ -12192,7 +12193,7 @@ export class LynoxHTTPApi {
     }, ownerOnly('create a webhook trigger'));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/triggers/webhook/:id', async (req, res, params) => {
-      if (!this.#webhookRouteAdmits(req, res)) return;
+      if (!this.#webhookRouteAdmits(req, res, { evenWhenOff: true })) return;
       const subs = await engine.getWebhookSubscriptions();
       if (!requireService(res, subs, 'Webhook triggers')) return;
       await this.#answerWebhook(res, async () => {
@@ -17440,13 +17441,16 @@ export class LynoxHTTPApi {
       const blocked = existing ? store.deleteBlock(existing, engine.getSecretStore(), 'owner') : null;
       // The code only for the directory the start could not look into: the page has a sentence for it.
       if (blocked !== null) { errorResponse(res, 409, blocked.reason, blocked.directory ? 'import_undetermined' : undefined); return; }
-      // Its webhook triggers' store subscriptions first, while the connection's token is there.
-      if (existing) await engine.beforeConnectionRemoved(params['id']!);
+      // Its webhook triggers' store subscriptions first, while the connection's token is there:
+      // every check that could refuse the delete ran above. A removal that throws or finds
+      // nothing tells their triggers so (`kept`).
+      const removal = existing ? await engine.beforeConnectionRemoved(params['id']!) : undefined;
       try {
         // The settings route erases nothing: it writes a closing record (PRD source-connection R8-2).
         const removed = store.remove(params['id']!, apisDir, { record: 'closing' });
-        if (!removed) { errorResponse(res, 404, 'Profile not found'); return; }
+        if (!removed) { removal?.kept(); errorResponse(res, 404, 'Profile not found'); return; }
       } catch (err) {
+        removal?.kept();
         // The store refuses a remove without engine.db by throwing; asked above, so not reached.
         if (err instanceof SaveRefused) { errorResponse(res, 409, store.engineLessRefusal('remove', 'client') ?? err.reason, 'engine_less'); return; }
         if (err instanceof ApiProfileUnlinkError) {
@@ -17488,9 +17492,11 @@ export class LynoxHTTPApi {
       const erasure = engine.getToolContext().containmentErasure;
       if (!requireService(res, erasure, 'engine database')) return;
       // The store subscriptions of its webhook triggers go first: once the erasure begins, nothing
-      // is sent to the store any more.
-      await engine.beforeConnectionRemoved(id);
+      // is sent to the store any more. Only for an erasure that starts: one that is refused leaves
+      // them and their triggers as they are.
+      const removal = erasure.wouldStart(id) ? await engine.beforeConnectionRemoved(id) : undefined;
       const begun = erasure.begin(id);
+      if (begun.kind !== 'started') removal?.kept();
       switch (begun.kind) {
         case 'off': errorResponse(res, 409, storeRemovalSupportText(), 'store_erasure_off'); return;
         case 'not_store': errorResponse(res, 404, 'Not a store connection'); return;

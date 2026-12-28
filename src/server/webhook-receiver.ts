@@ -136,7 +136,9 @@ export interface WebhookReceiverDeps {
   ledger: InboundEventStore;
   /**
    * Counts a delivery at a trigger that has a verifier, for the failure alarm
-   * (`webhook-alarm.ts`): a failed verification, a verified new delivery, a verified duplicate.
+   * (`webhook-alarm.ts`): a failed verification (also one the missing app secret made
+   * impossible), a verified new delivery, a verified duplicate. A body too long or cut off is
+   * not counted.
    * Required, so no receiver is built whose failures nobody hears of.
    */
   count(triggerId: string, outcome: DeliveryOutcome): void;
@@ -170,19 +172,26 @@ export class WebhookReceiver {
     const trigger = this.deps.findReceiver(hashRouteToken(token));
     if (trigger === undefined) { refuse(req, res); return; }
     const verification = this.verificationFor(trigger);
+    if (verification === 'no_secret') {
+      // Nothing can verify it: every delivery fails until the app secret is back, and the store
+      // removes a subscription whose deliveries keep failing, so the alarm hears of it.
+      this.countDelivery(trigger.id, 'failure');
+      refuse(req, res);
+      return;
+    }
     if (verification === null) { refuse(req, res); return; }
 
     const declared = Number(req.headers['content-length'] ?? '0');
+    // A body too long or cut off is no failed signature: the alarm, which blames the secret,
+    // does not count it.
     if (!Number.isFinite(declared) || declared > this.maxBodyBytes) {
       this.failures.charge(trigger.id);
-      this.countDelivery(trigger.id, 'failure');
       refuse(req, res);
       return;
     }
     const body = await readCapped(req, this.maxBodyBytes);
     if (body === null) {
       this.failures.charge(trigger.id);
-      this.countDelivery(trigger.id, 'failure');
       refuse(req, res);
       return;
     }
@@ -245,7 +254,7 @@ export class WebhookReceiver {
    * the Shopify preset) or without the app's client secret. All of them refuse like an unknown
    * token.
    */
-  private verificationFor(trigger: WebhookReceiverRow): Verification | null {
+  private verificationFor(trigger: WebhookReceiverRow): Verification | 'no_secret' | null {
     const spec = parseWebhookSpec(trigger.conditionJson);
     if (spec === null) return null;
     // Its connection was removed, or the provider removed its subscription: refused even with
@@ -259,7 +268,8 @@ export class WebhookReceiver {
     const shopHost = connectionShopHost(this.deps.connection(trigger.sourceConnectionId));
     if (shopHost === null) return null;
     const secret = this.deps.secret(presetClientKeys('shopify').secret);
-    if (secret === null || secret === '') return null;
+    // Refused like the rest, but told apart: the alarm counts it as a failure.
+    if (secret === null || secret === '') return 'no_secret';
     return { kind: 'shopify-hmac', secret, shopHost, mapping: spec.mapping };
   }
 }

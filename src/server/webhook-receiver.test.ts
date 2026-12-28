@@ -593,6 +593,31 @@ describe('the alarm counts', () => {
     expect(counts.window('t-count', at)).toMatchObject({ failures: 1, successes: 1, duplicates: 1 });
   });
 
+  it('counts no failure for a body announced over the limit or one over the limit without a length: no signature failed', async () => {
+    const token = webhookTrigger('t-big');
+    expect(await answerWithoutBody(`/api/webhooks/${token}`, MAX_BODY + 1)).toMatch(/^HTTP\/1\.1 401/);
+    const big = 'x'.repeat(MAX_BODY + 1);
+    const stream = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(big)); c.close(); } });
+    const res = await fetch(`${base}/api/webhooks/${token}`, {
+      method: 'POST', headers: { 'x-shopify-hmac-sha256': sign(big), 'x-shopify-shop-domain': SHOP_HOST }, body: stream, duplex: 'half',
+    } as RequestInit & { duplex: 'half' });
+    expect(res.status).toBe(401);
+    expect(counts.window('t-big', at)?.failures ?? 0).toBe(0);
+  });
+
+  it('counts a delivery the missing app secret made impossible to verify as a failure', async () => {
+    const token = webhookTrigger('t-nosecret');
+    secretValue = null;
+    expect((await deliver(token, '{"id":13}')).status).toBe(401);
+    expect(counts.window('t-nosecret', at)).toMatchObject({ failures: 1, successes: 0 });
+  });
+
+  it('counts nothing for a trigger whose connection was removed: that refusal is no failed signature', async () => {
+    const token = webhookTrigger('t-removed', { spec: { verifier: 'shopify-hmac', state: 'connection_removed' } });
+    expect((await deliver(token, '{"id":14}')).status).toBe(401);
+    expect(counts.window('t-removed', at)).toBeUndefined();
+  });
+
   it('counts nothing for a token no trigger has', async () => {
     const { token } = mintRouteToken();
     expect((await deliver(token, '{"id":12}')).status).toBe(401);
