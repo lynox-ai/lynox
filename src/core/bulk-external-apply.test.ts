@@ -48,7 +48,7 @@ import { ApiStore } from './api-store.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
-import { bulkStatusTool } from '../tools/builtin/bulk.js';
+import { bulkStatusTool, formatStatus } from '../tools/builtin/bulk.js';
 import type { IAgent } from '../types/index.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { shopifySeoEntityFields } from './bulk-shopify.js';
@@ -670,6 +670,177 @@ describe('applying an external run', () => {
       expect((await runBulkEffect(again.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: contractWriter })).status).toBe('done');
       expect(s.items.get('/products/1')!['price']).toBe('12.00');
       expect(ledger.getStatus(runId)!.phase).toBe('undone');
+    } finally {
+      restore();
+    }
+  });
+
+  it('offers another undo as the way back exactly where a new undo of the run would be planned, in every state of its family', async () => {
+    const s = shop();
+    s.special.set('PATCH /products/1', { status: 502 });
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', deps);
+      s.special.clear();
+      const u1 = ledger.planUndo(runId);
+      if (!u1.ok) throw new Error(u1.reason);
+      expect(ledger.approve(u1.status.id, { checksum: ledger.computeChecksum(u1.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(u1.status.id, 'bulk_undo', deps)).status).toBe('done');
+      // The page's offer, on the box and on the row, against what a new undo of the run meets.
+      const offered = (): boolean => {
+        const box = ledger.getStatus(runId)!.undoFinished === true;
+        const row = ledger.getPreview(runId)[1]!.undoFoundBefore === true;
+        expect(row, 'row and box agree').toBe(box);
+        return box;
+      };
+      const planned = (): boolean => {
+        const p = ledger.planUndo(runId);
+        // A plan stays previewed: it holds nothing, and its targets record nothing.
+        return p.ok;
+      };
+      const approved = (id: string): void => {
+        expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)! }).ok).toBe(true);
+      };
+      const drop = (id: string): void => { engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?").run(id); };
+      // A finished undo, nothing open.
+      expect(offered()).toBe(true);
+      expect(planned()).toBe(true);
+      // A direct undo of the run approved: a new one is refused, and none is offered.
+      const direct = ledger.planUndo(runId);
+      if (!direct.ok) throw new Error(direct.reason);
+      approved(direct.status.id);
+      expect(offered()).toBe(false);
+      expect(planned()).toBe(false);
+      drop(direct.status.id);
+      // An undo of the finished undo approved: the family has a run that may write.
+      const ofUndo = ledger.planUndo(u1.status.id);
+      if (!ofUndo.ok) throw new Error(ofUndo.reason);
+      approved(ofUndo.status.id);
+      expect(offered()).toBe(false);
+      expect(planned()).toBe(false);
+      drop(ofUndo.status.id);
+      // A halted undo holds nothing: a new one is planned, and offered.
+      const halted = ledger.planUndo(runId);
+      if (!halted.ok) throw new Error(halted.reason);
+      approved(halted.status.id);
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing', halt_reason = 'expired' WHERE id = ?").run(halted.status.id);
+      expect(offered()).toBe(true);
+      expect(planned()).toBe(true);
+      drop(halted.status.id);
+      // Back to nothing open: offered again, and planned.
+      expect(offered()).toBe(true);
+      expect(planned()).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it('a target a finished undo found unchanged while the send may still land is marked so, and its run tells the model to undo again', async () => {
+    const s = shop();
+    s.special.set('PATCH /products/1', { status: 502 });
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', deps);
+      s.special.clear();
+      // Before any undo: unclear, but no undo found it, and the model reads a new plan as the way.
+      expect(ledger.getPreview(runId)[1]).toMatchObject({ error: 'write_failed', sendUnclear: true });
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      expect(formatStatus(ledger.getStatus(runId)!)).toContain('a new plan reads them afresh');
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(undo.status.id, 'bulk_undo', deps)).status).toBe('done');
+      const preview = ledger.getPreview(runId);
+      expect(preview[1]).toMatchObject({ error: 'write_failed', undone: false, sendUnclear: true, undoFoundBefore: true });
+      // The target the undo wrote back is taken back: nothing open there.
+      expect(preview[0]!.undoFoundBefore).toBeUndefined();
+      const status = ledger.getStatus(runId)!;
+      expect(status.undoFinished).toBe(true);
+      expect(status.sentUnknown).toBe(1);
+      expect(formatStatus(status)).toContain('a change that still arrives is taken back by another undo');
+      expect(formatStatus(status)).not.toContain('a new plan reads them afresh');
+      // The undo is a run of its own kind: it carries neither mark.
+      expect(ledger.getStatus(undo.status.id)!.undoFinished).toBeUndefined();
+      // Only a finished undo counts: one still writing has not found what the run left.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing' WHERE id = ?").run(undo.status.id);
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'done' WHERE id = ?").run(undo.status.id);
+      // Another undo approved and not yet run: a new one would be refused now, so no way back is named.
+      const pending = ledger.planUndo(runId);
+      if (!pending.ok) throw new Error(pending.reason);
+      expect(ledger.approve(pending.status.id, { checksum: ledger.computeChecksum(pending.status.id)! }).ok).toBe(true);
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?").run(pending.status.id);
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBe(true);
+      // The change lands, and another undo from the run takes it back: the mark goes with it.
+      s.items.get('/products/1')!['price'] = '20.00';
+      const again = ledger.planUndo(runId);
+      if (!again.ok) throw new Error(again.reason);
+      expect(ledger.approve(again.status.id, { checksum: ledger.computeChecksum(again.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(again.status.id, 'bulk_undo', deps)).status).toBe('done');
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      // The owner undoes that undo: the run's change is back on purpose, though the first undo
+      // once found the target as before. The latest undo of the target decides: no mark.
+      const redo = ledger.planUndo(again.status.id);
+      if (!redo.ok) throw new Error(redo.reason);
+      expect(ledger.approve(redo.status.id, { checksum: ledger.computeChecksum(redo.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(redo.status.id, 'bulk_undo', deps)).status).toBe('done');
+      expect(s.items.get('/products/1')!['price']).toBe('20.00');
+      expect(ledger.getPreview(runId)[1]).toMatchObject({ undone: false, sendUnclear: true });
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+
+  it('a halted or aborted newest undo offers no way out on the targets it recorded, and a finished one again does', async () => {
+    const s = shop();
+    s.special.set('PATCH /products/1', { status: 502 });
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', deps);
+      s.special.clear();
+      const undoOnce = async (): Promise<string> => {
+        const u = ledger.planUndo(runId);
+        if (!u.ok) throw new Error(u.reason);
+        expect(ledger.approve(u.status.id, { checksum: ledger.computeChecksum(u.status.id)! }).ok).toBe(true);
+        expect((await runBulkEffect(u.status.id, 'bulk_undo', deps)).status).toBe('done');
+        return u.status.id;
+      };
+      const marked = (): boolean => {
+        const row = ledger.getPreview(runId)[1]!.undoFoundBefore === true;
+        expect(ledger.getStatus(runId)!.undoFinished === true, 'row and box agree').toBe(row);
+        return row;
+      };
+      await undoOnce();
+      expect(marked()).toBe(true);
+      // A second undo records the target too, found unchanged again. It is the newest undo of the
+      // target, so its phase decides: the page offers the way out only once it has finished.
+      const newest = await undoOnce();
+      const recorded = engineDb.getDb().prepare('SELECT applied_at FROM bulk_targets WHERE run_id = ? AND source_seq = 1').get(newest) as { applied_at: string | null };
+      expect(recorded.applied_at).not.toBeNull();
+      expect(marked()).toBe(true);
+      // Halted, it holds nothing, so a new undo would be planned; the target still offers no way out.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing', halt_reason = 'expired' WHERE id = ?").run(newest);
+      expect(ledger.planUndo(runId).ok).toBe(true);
+      expect(marked()).toBe(false);
+      // Aborted, likewise.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted', halt_reason = NULL WHERE id = ?").run(newest);
+      expect(marked()).toBe(false);
+      // Finished again: the way out is offered again.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'done' WHERE id = ?").run(newest);
+      expect(marked()).toBe(true);
     } finally {
       restore();
     }

@@ -32,6 +32,9 @@ export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
 	'bulk.halt.consentOutdated_undo', 'bulk.halt.consentOutdated_more_undo', 'bulk.halt.discarded_undo',
 	// Only the owner starts an undo again: a mandate reads that the owner does it, and where.
 	'bulk.sent_unknown.one_undo', 'bulk.sent_unknown.many_undo', 'bulk.halt.metafieldDefinitionRefused_undo',
+	// Only the owner undoes a run again: a mandate reads that the owner can, once the change is there.
+	'bulk.sent_unknown.one_after_undo', 'bulk.sent_unknown.many_after_undo',
+	'bulk.target_error.write_failed_undo_unchanged', 'bulk.target_error.redirect_undo_unchanged', 'bulk.target_error.sent_unknown_undo_unchanged',
 	// Only the owner plans an undo: a mandate reads that the owner starts a rolled-back one again.
 	'bulk.halt.atomicRolledBack_undo', 'bulk.halt.atomicTimeRolledBack_undo',
 	'bulk.invalid.before_has_shop_markup', 'bulk.invalid.before_has_shop_markup_undated',
@@ -107,6 +110,10 @@ export interface BulkRun {
 	/** Targets not written because an earlier send reached them without a clear answer; the
 	 *  engine does not send to them again. */
 	sentUnknown: number;
+	/** A write run whose every `sentUnknown` target an undo found as before ({@link BulkTarget.undoFoundBefore}):
+	 *  a change that still arrives is taken back by another undo, not planned again. Set only where
+	 *  it holds; an older engine sends none. */
+	undoFinished?: true | undefined;
 	/** The run's list as the engine counts it; null for a run without one. Absent from an engine
 	 *  older than the field, which reads as no list. The runs list carries it too, from the run's own row.
 	 *  `pagesRead` is how many pages of it were read so far; absent on an older engine. */
@@ -797,8 +804,10 @@ export function bulkShowsTargetError(target: Pick<BulkTarget, 'error' | 'change'
  *  has no provider to check: its open failed write points to the target itself. On a local run
  *  a failed write is open unless a rollback settled it: its writer may throw after it wrote, and
  *  the engine still counts that send as refused, so no unclear send there does not mean the change
- *  did not arrive. A target a rollback or an undo settled reads as standing before, first. */
-export function bulkTargetErrorText(target: Pick<BulkTarget, 'error' | 'sendUnclear'> & Partial<Pick<BulkTarget, 'undone' | 'applied'>>, local: boolean, i18n: Pick<BulkI18n, 't'>): string {
+ *  did not arrive. A target a rollback or an undo settled reads as standing before, first. A
+ *  target a finished undo found as before while the run's send may still land says how to take
+ *  that change back: check at the provider, and undo the run again if it is there. */
+export function bulkTargetErrorText(target: Pick<BulkTarget, 'error' | 'sendUnclear'> & Partial<Pick<BulkTarget, 'undone' | 'applied' | 'undoFoundBefore'>>, local: boolean, i18n: Pick<BulkI18n, 't'>): string {
 	const error = target.error ?? '';
 	if (!BULK_TARGET_ERROR_CODES.has(error)) return i18n.t('bulk.target_error.other');
 	// A send left open that a rollback or an undo settled since: it wrote the value back or found
@@ -807,6 +816,11 @@ export function bulkTargetErrorText(target: Pick<BulkTarget, 'error' | 'sendUncl
 	// names the run.
 	if (BULK_TARGET_ERROR_SETTLES.has(error) && target.undone === true && target.applied !== true) {
 		return i18n.t(`bulk.target_error.${error}_settled`);
+	}
+	// The owner wanted the run taken back, and the undo found the old value, but the run's own send
+	// may still land: said as such, with the way back, not only as open.
+	if (BULK_TARGET_ERROR_SETTLES.has(error) && target.undoFoundBefore === true && target.undone !== true && target.applied !== true && !local) {
+		return i18n.t(`bulk.target_error.${error}_undo_unchanged`);
 	}
 	if (BULK_TARGET_ERROR_SENT.has(error) && target.sendUnclear === false && !local) return i18n.t(`bulk.target_error.${error}_not_arrived`);
 	return i18n.t(`bulk.target_error.${error}${local && error === 'write_failed' ? '_local' : ''}`);
@@ -862,14 +876,15 @@ export function bulkResumeMax(input: unknown, current: number | null, all: numbe
 }
 
 /** The run fields that decide what the page says about unclear sends. */
-type BulkSentUnknownRun = Pick<BulkRunDetailData, 'sentUnknown' | 'phase' | 'haltKey' | 'haltReason'> & Partial<Pick<BulkRun, 'kind'>>;
+type BulkSentUnknownRun = Pick<BulkRunDetailData, 'sentUnknown' | 'phase' | 'haltKey' | 'haltReason'> & Partial<Pick<BulkRunDetailData, 'undoFinished'>> & Partial<Pick<BulkRun, 'kind'>>;
 
 /** The key of the sentence about unclear sends: a write's, an undo's while it still runs (it
  *  cannot be started again then, so the sentence only says that the way on follows once it
  *  stops), or a stopped undo's, which says to start it again from the run it undoes. */
 function bulkSentUnknownKey(run: BulkSentUnknownRun): string {
 	const n = run.sentUnknown === 1 ? 'one' : 'many';
-	if (run.kind !== 'undo') return `bulk.sent_unknown.${n}`;
+	// After a finished undo the owner wants the change gone: one that still lands is undone again.
+	if (run.kind !== 'undo') return `bulk.sent_unknown.${n}${run.undoFinished === true ? '_after_undo' : ''}`;
 	return `bulk.sent_unknown.${n}_undo${bulkEngineWorking(run) ? '_running' : ''}`;
 }
 
@@ -1308,6 +1323,9 @@ export interface BulkTarget {
 	/** Beside an error on a target still to write only: a send to it has no clear answer, so the
 	 *  change may have arrived. Optional: an older engine sends it nowhere. */
 	sendUnclear?: boolean | undefined;
+	/** Beside an error on an external write run's target only: a finished undo found it as before,
+	 *  while this run's send has no clear answer, so the change may still arrive. Set only where it holds. */
+	undoFoundBefore?: true | undefined;
 	/** Written, and the store kept it with markup lynox did not send: the target the halt
 	 *  `markupAddedByShop` is about. Set only where it holds. */
 	shopAddedMarkup?: true | undefined;
