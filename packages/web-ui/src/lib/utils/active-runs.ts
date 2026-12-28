@@ -264,14 +264,15 @@ export interface TurnNote {
  * today's behaviour (no note until a reload). Blank user rows are left out of the
  * server's count, because the client drops them too (they are ask_user answers).
  * Assistant rows at the end whose note is about another matter (an approved mail's
- * outcome, a compaction) are passed over: the note is the last one before them.
+ * outcome, a compaction) are passed over, and the row just before them is read as
+ * above: when it is not an assistant row with a note, there is none.
  */
 export function trailingTurnNote(body: unknown, localUserTurns: number): TurnNote | null {
 	if (typeof body !== 'object' || body === null) return null;
 	const rows = (body as { messages?: unknown }).messages;
 	if (!Array.isArray(rows) || rows.length === 0) return null;
 	// A note about another matter (an approved mail's outcome, a compaction) written behind the
-	// turn's own note says nothing about this turn: the note before it is the one to show.
+	// turn's own note says nothing about this turn: the row just before it is the one to read.
 	let end = rows.length - 1;
 	while (end >= 0 && isOtherMatterRow(rows[end])) end--;
 	if (end < 0) return null;
