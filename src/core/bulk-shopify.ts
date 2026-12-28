@@ -16,7 +16,7 @@
  */
 import { isPlainObject, type ExternalClient, type ExternalRead, type TargetIo } from './bulk-external.js';
 import { BulkWriterHalt } from './bulk-apply.js';
-import type { BulkInvalidReason, BulkRunStatus, ListPageItem } from './bulk-ledger.js';
+import type { BulkInvalidReason, BulkRunStatus, ListPageImage, ListPageItem } from './bulk-ledger.js';
 import type { BulkNotices, ShopifyFilterKind } from './bulk-notices.js';
 import {
   SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, SHOPIFY_METAFIELD_NAMESPACE, asciiLower, isShopifyMetafieldDigest, isShopifyMetafieldType, shopifyFilterValueCheck,
@@ -639,7 +639,10 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
  * no `alt` the write document sets, and is left out. A product whose media go past the page
  * (`hasNextPage`) adds one invalid item, so a cut list is counted, not silent. `count` is the
  * number of products the page held, for the caller's "short page ends the list"; on a full page,
- * the invalid items after its last product with an id are left out, as there.
+ * the invalid items after its last product with an id are left out, as there. Each image carries
+ * where it sits ({@link ListPageImage}), from this answer alone: its product's title, its position
+ * among the product's images, how many there are only where `hasNextPage` is `false`, and the
+ * product's number — so the owner reads the target by its product, never by its GID.
  */
 export function shopifyMediaListPage(data: unknown, afterId: number): ShopifyListPage {
   const products = isPlainObject(data) ? data['products'] : undefined;
@@ -666,21 +669,33 @@ export function shopifyMediaListPage(data: unknown, afterId: number): ShopifyLis
     if (!Array.isArray(mediaNodes)) {
       items.push({ invalid: 'list_item_not_object' });
     } else {
+      const rawTitle = node['title'];
+      const title = typeof rawTitle === 'string' && rawTitle !== '' ? rawTitle : undefined;
+      const pageInfo = isPlainObject(media) ? media['pageInfo'] : undefined;
+      const whole = isPlainObject(pageInfo) && pageInfo['hasNextPage'] === false;
+      // Each image's position among the product's IMAGE media as the store answered them: one with
+      // an unusable id still counts, so "image 2" is the second image the store lists.
+      let count = 0;
+      const images: { key: string; id: string; image: ListPageImage }[] = [];
       for (const m of mediaNodes) {
         if (!isPlainObject(m)) {
           items.push({ invalid: 'list_item_not_object' });
           continue;
         }
         if (m['mediaContentType'] !== 'IMAGE') continue;
+        count += 1;
         const mid = m['id'];
         if (typeof mid !== 'string' || mediaImageGidNumber(mid) === null) {
           items.push({ invalid: mid === undefined ? 'list_item_no_id' : 'list_item_bad_id' });
           continue;
         }
-        items.push({ key: mid, id: mid });
+        const target = { key: mid, id: mid, image: { ...(title !== undefined ? { title } : {}), n: count, parent: n } };
+        images.push(target);
+        items.push(target);
       }
-      const pageInfo = isPlainObject(media) ? media['pageInfo'] : undefined;
-      if (!isPlainObject(pageInfo) || pageInfo['hasNextPage'] !== false) items.push({ invalid: 'list_item_truncated' });
+      // How many images the product has: only where the answer held all its media.
+      if (whole) for (const target of images) target.image = { ...target.image, of: count };
+      if (!whole) items.push({ invalid: 'list_item_truncated' });
     }
     lastProductEnd = items.length;
   }

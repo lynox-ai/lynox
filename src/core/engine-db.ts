@@ -2230,6 +2230,18 @@ const MIGRATIONS: string[] = [
    ) WITHOUT ROWID;
    CREATE TRIGGER IF NOT EXISTS plugin_door_allow_unchanged BEFORE UPDATE ON plugin_door_allow
    BEGIN SELECT RAISE(ABORT, 'a plugin door is only added or removed'); END;`,
+  // v112: where an image target of a Shopify image run sits, as its run's media list answered
+  // (`shopifyMediaListPage`, bulk-shopify.ts): its position among its product's images
+  // (`target_image_n`, from 1), how many images that product has (`target_image_of`, only where the
+  // answer held all of them), the product's number (`target_parent`), and whether the list showed
+  // the same image again, at another product (`target_image_shared`, 1). Numbers the owner reads the
+  // target by, no text of the store, so plain like `target_named`. Emptied with the run's other
+  // content; NULL on every existing row and on every target that is not such an image.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (112);
+   ALTER TABLE bulk_targets ADD COLUMN target_image_n INTEGER;
+   ALTER TABLE bulk_targets ADD COLUMN target_image_of INTEGER;
+   ALTER TABLE bulk_targets ADD COLUMN target_parent INTEGER;
+   ALTER TABLE bulk_targets ADD COLUMN target_image_shared INTEGER;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

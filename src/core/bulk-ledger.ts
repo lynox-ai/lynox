@@ -61,6 +61,15 @@ interface ConnectionColumns {
   write_grant_id: string | null;
 }
 
+/** Where an image target sits, as its run's media list answered (v112): plain numbers, NULL for
+ *  every other target. */
+interface ImageColumns {
+  target_image_n: number | null;
+  target_image_of: number | null;
+  target_parent: number | null;
+  target_image_shared: number | null;
+}
+
 /** A stored pair as a connection: none when no connection was recorded. */
 function connectionOf(id: string | null, grantId: string | null): AttachedConnection | null {
   return id === null ? null : { id, grantId };
@@ -1230,14 +1239,38 @@ export function bulkSharedTitleForm(title: string): string {
   return title.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
 }
 
+/** Where an image target sits ({@link PreviewTarget.image}): its position among its product's
+ *  images, how many there are where the list held all of them, its product's number, and whether
+ *  the list showed the same image at another product too. */
+export interface PreviewTargetImage {
+  n: number;
+  of?: number | undefined;
+  parent: number;
+  shared?: true | undefined;
+}
+
+/** {@link PreviewTargetImage} from its stored columns, or undefined where the row holds none. */
+function imageOfColumns(r: ImageColumns): PreviewTargetImage | undefined {
+  if (r.target_image_n === null || r.target_parent === null) return undefined;
+  return {
+    n: r.target_image_n, parent: r.target_parent,
+    ...(r.target_image_of !== null ? { of: r.target_image_of } : {}),
+    ...(r.target_image_shared === 1 ? { shared: true as const } : {}),
+  };
+}
+
 export interface PreviewTarget {
   seq: number;
   key: string;
   /** A Shopify product target's title, or a WooCommerce product's name, as the store answered the
    *  preview's read: what people know the product by (the targets route: the owner and read-only
-   *  mandates). Absent for an image target, any other target, a target read before titles were
+   *  mandates). An image target of a Shopify image run holds its product's title as its run's media
+   *  list answered it. Absent for any other target, a target read or listed before titles were
    *  kept, and a product without one. Text, never markup. */
   title?: string | undefined;
+  /** An image target of a Shopify image run: where it sits, as its run's media list answered
+   *  ({@link ListPageImage}). Absent for every other target and for one listed before v112. */
+  image?: PreviewTargetImage | undefined;
   /** Set where another target of the run holds the same title ({@link bulkSharedTitleForm}): the
    *  page tells the two apart (U-685). */
   titleShared?: true | undefined;
@@ -1424,7 +1457,21 @@ export interface BulkListRun {
 }
 
 /** What one page of the list adds, as the read hands it to the ledger. */
-export type ListPageItem = { key: string; id: string } | { invalid: BulkInvalidReason };
+export type ListPageItem = { key: string; id: string; image?: ListPageImage } | { invalid: BulkInvalidReason };
+
+/**
+ * Where an image target of a Shopify media list sits, from that list's own answer
+ * (`shopifyMediaListPage`): its product's title as the store answered it (absent where the answer
+ * held no non-empty string), its position among that product's images (`n`, from 1), how many
+ * images the product has (`of`, only where the answer held all of them), and the product's number
+ * (`parent`). Stored beside the target so the owner reads it by its product, never by its GID.
+ */
+export interface ListPageImage {
+  readonly title?: string;
+  readonly n: number;
+  readonly of?: number;
+  readonly parent: number;
+}
 
 /**
  * What decides whether a run's planner still stands behind it (§3.13 B7): whether a mandate's
@@ -2488,7 +2535,13 @@ export class BulkLedger {
    * engine-made key, never one built from the provider's text. `too_large` when the targets,
    * or their after-states, would pass the run's caps; then nothing is recorded. `lastId`, for a
    * list read by id (Shopify), is where the next page starts; it is written with the page, under
-   * the same guard, so a page and its cursor are recorded together or not at all.
+   * the same guard, so a page and its cursor are recorded together or not at all. An image of a
+   * Shopify media list is stored with where it sits ({@link ListPageImage}): its product's title
+   * as this list answered it (`target_title`, encrypted, cut to {@link BULK_TARGET_TITLE_MAX}),
+   * never the plan's or a filter's, and its position, count and product as plain numbers. An image
+   * the list shows again, at another product, is passed over as any key seen before, and its first
+   * row is marked (`target_image_shared`): the owner sees that the one image hangs on more than the
+   * product it is named by.
    */
   recordListPage(runId: string, page: { page: number; items: readonly ListPageItem[]; bytes: number; lastId?: number }):
     { ok: true; added: number; total: number } | { ok: false; reason: 'moved' | 'too_large' } {
@@ -2500,15 +2553,29 @@ export class BulkLedger {
       if (!run || run.list_source === null) return { ok: false, reason: 'moved' };
       const source = JSON.parse(this.engineDb.dec(run.list_source)) as BulkListSource;
       const afterText = JSON.stringify(source.after);
-      // Keys are stored encrypted, so no index can say which are known: read them back.
-      const known = new Set((db.prepare(`SELECT target_key FROM bulk_targets WHERE run_id = ? AND change != 'invalid'`)
-        .all(runId) as { target_key: string }[]).map((r) => this.engineDb.dec(r.target_key)));
-      const fresh: { key: string; error: BulkInvalidReason | null }[] = [];
+      // Keys are stored encrypted, so no index can say which are known: read them back, each
+      // with the row it is on, so an image seen again can mark that row.
+      const knownSeq = new Map((db.prepare(`SELECT seq, target_key FROM bulk_targets WHERE run_id = ? AND change != 'invalid'`)
+        .all(runId) as { seq: number; target_key: string }[]).map((r) => [this.engineDb.dec(r.target_key), r.seq] as const));
+      const known = new Set(knownSeq.keys());
+      const fresh: { key: string; error: BulkInvalidReason | null; image?: ListPageImage; shared?: boolean }[] = [];
+      const freshByKey = new Map<string, (typeof fresh)[number]>();
+      const sharedSeqs = new Set<number>();
       page.items.forEach((item, index) => {
         if ('invalid' in item) fresh.push({ key: `#${String(page.page)}.${String(index)}`, error: item.invalid });
         else if (!known.has(item.key)) {
           known.add(item.key);
-          fresh.push({ key: item.key, error: null });
+          const t = { key: item.key, error: null, ...(item.image !== undefined ? { image: item.image } : {}) };
+          fresh.push(t);
+          freshByKey.set(item.key, t);
+        } else if (item.image !== undefined) {
+          // The same image again: on this page, or on a page recorded before.
+          const first = freshByKey.get(item.key);
+          if (first !== undefined) { if (first.image !== undefined) first.shared = true; }
+          else {
+            const seq = knownSeq.get(item.key);
+            if (seq !== undefined) sharedSeqs.add(seq);
+          }
         }
       });
       const total = run.targets_total + fresh.length;
@@ -2522,15 +2589,23 @@ export class BulkLedger {
         return { ok: false, reason: 'too_large' };
       }
       const insert = db.prepare(
-        `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error)
-         VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+        `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error,
+           target_title, target_image_n, target_image_of, target_parent, target_image_shared)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
       );
       const encAfter = this.engineDb.enc(afterText);
       fresh.forEach((t, i) => {
         const seq = run.targets_total + i;
-        if (t.error !== null) insert.run(runId, seq, this.engineDb.enc(t.key), 'invalid', null, null, t.error);
-        else insert.run(runId, seq, this.engineDb.enc(t.key), 'update', 'restorable', encAfter, null);
+        if (t.error !== null) insert.run(runId, seq, this.engineDb.enc(t.key), 'invalid', null, null, t.error, null, null, null, null, null);
+        else {
+          const title = bulkTargetTitleCell(t.image?.title);
+          insert.run(runId, seq, this.engineDb.enc(t.key), 'update', 'restorable', encAfter, null,
+            title === null ? null : this.engineDb.enc(title), t.image?.n ?? null, t.image?.of ?? null, t.image?.parent ?? null,
+            t.shared === true ? 1 : null);
+        }
       });
+      const markShared = db.prepare(`UPDATE bulk_targets SET target_image_shared = 1 WHERE run_id = ? AND seq = ? AND target_image_n IS NOT NULL`);
+      for (const seq of sharedSeqs) markShared.run(runId, seq);
       db.prepare(`UPDATE bulk_runs SET list_page = ?, list_bytes = list_bytes + ?, targets_total = ?, list_last_id = COALESCE(?, list_last_id) WHERE id = ?`)
         .run(page.page, page.bytes, total, page.lastId ?? null, runId);
       return { ok: true, added: fresh.filter((t) => t.error === null).length, total };
@@ -2712,9 +2787,10 @@ export class BulkLedger {
 
   /**
    * The titles a run's reads stored, by target key: what the owner's view of the actor trail
-   * names a product read by (`nameReads`). Only targets with a title; an image target and a
-   * target read before titles were kept have none. Read for the owner's answer, never stored
-   * anywhere else.
+   * names a product read by (`nameReads`). Only targets with a title; a target read before titles
+   * were kept has none. An image target of a Shopify image run holds its product's title as its
+   * run's media list answered it, and {@link targetImagesOf} says where it sits among its images.
+   * Read for the owner's answer, never stored anywhere else.
    *
    * Only the titles of `keys` are read: a run holds up to thousands of targets and its keys are
    * stored encrypted, so the rows are walked in order, a title is decrypted only for a key asked
@@ -2737,10 +2813,33 @@ export class BulkLedger {
   }
 
   /**
+   * Where each image target of `keys` sits ({@link PreviewTargetImage}), by target key: what the
+   * owner's view of the actor trail names an image read by beside its product's title, in the same
+   * words as the target list. Only rows with a position; the walk is bounded as
+   * {@link targetTitlesOf}'s, and decrypts only keys. A key a run held twice gives its first row.
+   */
+  targetImagesOf(runId: string, keys: ReadonlySet<string>): ReadonlyMap<string, PreviewTargetImage> {
+    const found = new Map<string, PreviewTargetImage>();
+    if (keys.size === 0) return found;
+    const rows = this.engineDb.getDb()
+      .prepare('SELECT target_key, target_image_n, target_image_of, target_parent, target_image_shared FROM bulk_targets WHERE run_id = ? AND target_image_n IS NOT NULL ORDER BY seq')
+      .iterate(runId) as IterableIterator<{ target_key: string } & ImageColumns>;
+    for (const r of rows) {
+      const key = this.engineDb.dec(r.target_key);
+      if (!keys.has(key) || found.has(key)) continue;
+      const image = imageOfColumns(r);
+      if (image !== undefined) found.set(key, image);
+      if (found.size === keys.size) break;
+    }
+    return found;
+  }
+
+  /**
    * The titles a run's reads stored, at most `max` of them in plan order: for a run over a few
    * products named by title, which of the named titles a product the store listed holds
    * (`shopifyTitlesNotFound`). A target left out for what it holds keeps its title where its read
-   * gave one; one whose read failed has none.
+   * gave one; one whose read failed has none. An image run's targets hold the titles its media list
+   * answered; a media list is never named by title, so none of them is compared with a filter.
    */
   targetTitles(runId: string, max: number): string[] {
     const rows = this.engineDb.getDb()
@@ -2754,19 +2853,22 @@ export class BulkLedger {
    * page tells those targets apart by their handle (U-685). Over the whole run, not a page of it, so
    * a target whose namesake stands on another page is told apart too. Only titles are decrypted,
    * and on a translation run the keys: its texts of one product all hold that product's title, and
-   * a title is shared only where two products hold it.
+   * a title is shared only where two products hold it. An image target counts as its product
+   * (`target_parent`): the images of one product all hold its title, and are not told apart by it.
    */
   sharedTitlesOf(runId: string): ReadonlySet<string> {
     const translations = this.writesTranslations(runId);
     const seen = new Map<string, string>();
     const shared = new Set<string>();
     const rows = this.engineDb.getDb()
-      .prepare('SELECT seq, target_key, target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL')
-      .iterate(runId) as IterableIterator<{ seq: number; target_key: string; target_title: string }>;
+      .prepare('SELECT seq, target_key, target_title, target_parent FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL')
+      .iterate(runId) as IterableIterator<{ seq: number; target_key: string; target_title: string; target_parent: number | null }>;
     for (const r of rows) {
       const form = bulkSharedTitleForm(this.engineDb.dec(r.target_title));
-      // Every target is its own product, except a translation target: its product's gid.
-      const product = (translations ? shopifyTranslationTargetOf(this.engineDb.dec(r.target_key))?.gid : undefined) ?? `#${r.seq}`;
+      // Every target is its own product, except a translation target (its product's gid) and an
+      // image target (its product's number).
+      const product = r.target_parent !== null ? `p${String(r.target_parent)}`
+        : (translations ? shopifyTranslationTargetOf(this.engineDb.dec(r.target_key))?.gid : undefined) ?? `#${r.seq}`;
       const first = seen.get(form);
       if (first === undefined) seen.set(form, product);
       else if (first !== product) shared.add(form);
@@ -2847,15 +2949,15 @@ export class BulkLedger {
          undone_at IS NOT NULL AS undone, applied_at IS NOT NULL AS applied, unknown_sends > 0 AS send_unclear,
          ${UNDO_FOUND_BEFORE_SQL} AS undo_found_before,
          shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, target_handle, refusal_detail, source_numbers,
-         unwritten_fields
+         unwritten_fields, target_image_n, target_image_of, target_parent, target_image_shared
        FROM bulk_targets WHERE run_id = ?${opts.seq !== undefined ? ' AND seq = ?' : ''}${opts.changed === true ? " AND (change != 'unchanged' OR unwritten_fields IS NOT NULL) ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
-    ).all(runId, ...(opts.seq !== undefined ? [opts.seq] : []), Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
+    ).all(runId, ...(opts.seq !== undefined ? [opts.seq] : []), Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as ({
       seq: number; target_key: string; change: BulkChange; undo: UndoKind | null;
       before: string | null; after_planned: string | null; error: string | null; judged_at: string | null;
       deselected_at: string | null; written: number; undone: number; applied: number; send_unclear: number; undo_found_before: number; shop_added_markup: number; host_rewrote: number;
       context_secret_field: number | null; link_domain: string | null; target_title: string | null; target_handle: string | null; refusal_detail: string | null;
       source_numbers: string | null; unwritten_fields: string | null;
-    }[];
+    } & ImageColumns)[];
     const run = this.runRow(runId);
     const external = externalHostOf(run?.target_system ?? '') !== null;
     // The way back a marked target names, another undo, only where one can be planned now.
@@ -2884,6 +2986,7 @@ export class BulkLedger {
     return rows.map((r) => {
       const title = r.target_title === null ? null : this.engineDb.dec(r.target_title);
       const titleShared = title !== null && shared.has(bulkSharedTitleForm(title));
+      const image = imageOfColumns(r);
       const before = shownBefore(r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage);
       const refusedRow = refusedRows && r.change === 'invalid';
       const rejected = refusedRow && r.after_planned !== null ? rejectedShape(JSON.parse(this.engineDb.dec(r.after_planned)) as unknown) : null;
@@ -2962,6 +3065,7 @@ export class BulkLedger {
           ? { contextField: contextNames[r.context_secret_field]! } : {}),
         ...(r.error !== null && carriesLinkDomain(r.error as BulkInvalidReason) && r.link_domain !== null ? { linkDomain: this.engineDb.dec(r.link_domain) } : {}),
         ...(title !== null ? { title } : {}),
+        ...(image !== undefined ? { image } : {}),
         // The handle only beside a title another target shares: what tells the two apart, nothing more.
         ...(titleShared ? { titleShared: true as const, ...(r.target_handle !== null ? { handle: this.engineDb.dec(r.target_handle) } : {}) } : {}),
         ...(rejected !== null ? { rejected } : {}),
@@ -5170,10 +5274,11 @@ export class BulkLedger {
     const external = externalHostOf(src.target_system) !== null;
     const rows = db.prepare(
       `SELECT seq, target_key, change, before, after_planned, after_actual, target_title, target_handle, before_grants, write_grants,
-         read_connection_id, read_grant_id, write_connection_id, write_grant_id FROM bulk_targets
+         read_connection_id, read_grant_id, write_connection_id, write_grant_id,
+         target_image_n, target_image_of, target_parent, target_image_shared FROM bulk_targets
        WHERE run_id = ? AND ${undoEligible(external)}
        ORDER BY seq DESC`,
-    ).all(sourceRunId) as ({ seq: number; target_key: string; change: BulkChange; before: string | null; after_planned: string | null; after_actual: string | null; target_title: string | null; target_handle: string | null; before_grants: string | null; write_grants: string | null } & ConnectionColumns)[];
+    ).all(sourceRunId) as ({ seq: number; target_key: string; change: BulkChange; before: string | null; after_planned: string | null; after_actual: string | null; target_title: string | null; target_handle: string | null; before_grants: string | null; write_grants: string | null } & ConnectionColumns & ImageColumns)[];
     if (rows.length === 0) return { ok: false, reason: 'nothing_to_undo' };
 
     const htmlFields = this.htmlFieldsOf(sourceRunId);
@@ -5217,8 +5322,10 @@ export class BulkLedger {
       const beforeGrants = t.writeGrants !== undefined ? t.writeGrants : grantsOfCell(src.planner_grants);
       // The title the source's read stored goes along as it is (the same key encrypts both rows), so
       // the owner taking a run back sees each product by its name; NULL stays NULL. Its handle too,
-      // which tells two products of one title apart there as in the source.
-      return { key: t.key, sourceSeq: r.seq, expected: held, after, change, read, tainted, title: r.target_title, handle: r.target_handle, writeGrants, beforeGrants };
+      // which tells two products of one title apart there as in the source. An image's position,
+      // count, product and shared mark go along with its title.
+      const image: readonly (number | null)[] = [r.target_image_n, r.target_image_of, r.target_parent, r.target_image_shared];
+      return { key: t.key, sourceSeq: r.seq, expected: held, after, change, read, tainted, title: r.target_title, handle: r.target_handle, image, writeGrants, beforeGrants };
     });
     const id = randomUUID();
     const undoKinds = new Set(planned.map((t) => undoFor(t.expected)));
@@ -5230,11 +5337,12 @@ export class BulkLedger {
     }
     const insertTarget = db.prepare(
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, source_seq, read_connection_id, read_grant_id, target_title,
-         target_handle, before_grants, write_grants)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         target_handle, before_grants, write_grants, target_image_n, target_image_of, target_parent, target_image_shared)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertInvalid = db.prepare(
-      `INSERT INTO bulk_targets (run_id, seq, target_key, change, source_seq, error, target_title, target_handle) VALUES (?, ?, ?, 'invalid', ?, ?, ?, ?)`,
+      `INSERT INTO bulk_targets (run_id, seq, target_key, change, source_seq, error, target_title, target_handle,
+         target_image_n, target_image_of, target_parent, target_image_shared) VALUES (?, ?, ?, 'invalid', ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     let dropped: readonly BulkDroppedRun[] = [];
     // IMMEDIATE, and the source checked again under its lock: another process may have emptied the
@@ -5262,7 +5370,7 @@ export class BulkLedger {
         src.metafield_types);
       planned.forEach((t, seq) => {
         if (t.tainted) {
-          insertInvalid.run(id, seq, this.engineDb.enc(t.key), t.sourceSeq, 'shop_added_markup' satisfies BulkInvalidReason, t.title, t.handle);
+          insertInvalid.run(id, seq, this.engineDb.enc(t.key), t.sourceSeq, 'shop_added_markup' satisfies BulkInvalidReason, t.title, t.handle, ...t.image);
           return;
         }
         insertTarget.run(
@@ -5273,6 +5381,7 @@ export class BulkLedger {
           t.read?.id ?? null, t.read?.grantId ?? null,
           t.title, t.handle,
           grantsCell(t.beforeGrants), grantsCell(t.writeGrants),
+          ...t.image,
         );
       });
       // An undo is the owner's, planned on the owner's own route. Where the owner plans it
@@ -5642,7 +5751,10 @@ export class BulkLedger {
     /** The title the same read answered: on a run compared in its store's saved form
      *  ({@link comparedInSavedForm}) classified with, and stored for the targets route to show the target
      *  by (`target_title`, at most {@link BULK_TARGET_TITLE_MAX} code points). Never the plan's
-     *  title and never a model's: only the store's answer to this read comes in here. */
+     *  title and never a model's: only the store's answer to this read comes in here. An image
+     *  target of a Shopify image run (`shopify_media_alt`) is the one exception: its read answers
+     *  no title, and the title its run's own media list answered (`recordListPage`) stays, with its
+     *  position, count, product and shared mark; this parameter is not read for it. */
     titleNow?: string | null,
     /** The context C the same read answered (PRD shopify-preset §20.2 item 7): stored beside the
      *  image for the judge, never part of it — not compared, not diffed, not undone. */
@@ -5662,11 +5774,17 @@ export class BulkLedger {
     const handleCell = handle === null ? null : this.engineDb.enc(handle);
     const guard = `run_id = ? AND seq = ? AND change != 'invalid' AND before IS NULL
       AND EXISTS (SELECT 1 FROM bulk_runs WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL)`;
+    // An image of a Shopify image run is named by what its run's media list answered: its read
+    // leaves the title and the handle as they are. Decided by the run's form, never by the title.
+    const runOfRead = this.runRow(runId);
+    const keepsListName = runOfRead !== undefined && this.shopifyFormOfFamily(runOfRead) === 'shopify_media_alt';
+    const nameSet = keepsListName ? '' : ', target_title = ?, target_handle = ?';
+    const nameCells = (title: string | null): (string | null)[] => keepsListName ? [] : [title === null ? null : this.engineDb.enc(title), handleCell];
     if ('invalid' in read) {
       // A target left out for what its read held keeps the title that read answered, where given:
       // the owner sees which product was left out, and a run over products named by title sees
       // that the store has one of that title (`shopifyTitlesNotFound`).
-      if (typeof titleNow === 'string') {
+      if (typeof titleNow === 'string' && !keepsListName) {
         const title = bulkTargetTitleCell(titleNow);
         return db.prepare(`UPDATE bulk_targets SET change = 'invalid', undo = NULL, error = ?, link_domain = ?, target_title = ?, target_handle = ? WHERE ${guard}`)
           .run(read.invalid, this.linkDomainCell(read.invalid, read.linkDomain), title === null ? null : this.engineDb.enc(title), handleCell, runId, seq, runId).changes === 1;
@@ -5687,11 +5805,11 @@ export class BulkLedger {
     const run = this.runRow(runId);
     if (run !== undefined && run.kind !== 'undo'
       && this.shopMarkedWriteOf(this.engineDb.dec(row.target_key), read.before, runId) !== null) {
-      // The title this read answered goes along, so the owner sees which product was left out.
-      const title = bulkTargetTitleCell(titleNow);
-      return db.prepare(`UPDATE bulk_targets SET before = ?, change = 'invalid', undo = NULL, error = ?, target_title = ?, target_handle = ? WHERE ${guard}`)
+      // The title this read answered goes along, so the owner sees which product was left out; an
+      // image keeps the one its run's media list answered.
+      return db.prepare(`UPDATE bulk_targets SET before = ?, change = 'invalid', undo = NULL, error = ?${nameSet} WHERE ${guard}`)
         .run(this.engineDb.enc(JSON.stringify(before)), 'before_has_shop_markup' satisfies BulkInvalidReason,
-          title === null ? null : this.engineDb.enc(title), handleCell, runId, seq, runId).changes === 1;
+          ...nameCells(bulkTargetTitleCell(titleNow)), runId, seq, runId).changes === 1;
     }
     // Stored canonical in its HTML fields (1130): the preview checked this after-state against this
     // before-image just now, and the write sends what is stored.
@@ -5705,12 +5823,11 @@ export class BulkLedger {
       && sameValue(read.before, shopifySavedForm(after, titleNow), html);
     const change = (this.runRow(runId)?.judge_rule ?? null) !== null ? 'update' : saved ? 'unchanged' : classifyChange(before, after, html);
     return db.transaction((): boolean => {
-      const title = bulkTargetTitleCell(titleNow);
-      const stored = db.prepare(`UPDATE bulk_targets SET before = ?, change = ?, error = NULL, after_planned = ?, context = ?, target_title = ?, target_handle = ?, source_numbers = ? WHERE ${guard}`)
+      const stored = db.prepare(`UPDATE bulk_targets SET before = ?, change = ?, error = NULL, after_planned = ?, context = ?${nameSet}, source_numbers = ? WHERE ${guard}`)
         .run(
           this.engineDb.enc(JSON.stringify(before)), change, this.engineDb.enc(JSON.stringify(after)),
           context === undefined ? null : this.engineDb.enc(JSON.stringify(context)),
-          title === null ? null : this.engineDb.enc(title), handleCell,
+          ...nameCells(bulkTargetTitleCell(titleNow)),
           sourceNumbers === undefined ? null : this.engineDb.enc(JSON.stringify(sourceNumbers)), runId, seq, runId,
         ).changes === 1;
       if (stored) this.noteConnection(runId, seq, 'read', via);
@@ -6475,7 +6592,7 @@ export class BulkLedger {
     const digestOf = db.prepare('UPDATE bulk_targets SET markup_key_hmac = ?, markup_values = ? WHERE run_id = ? AND seq = ?');
     const emptyTargets = db.prepare(
       `UPDATE bulk_targets SET target_key = ?, before = NULL, after_planned = NULL, after_actual = NULL, result = NULL,
-         context = NULL, link_domain = NULL, target_title = NULL, target_handle = NULL, refusal_detail = NULL, source_numbers = NULL, unsourced_ack = NULL, unwritten_fields = NULL WHERE run_id = ?`,
+         context = NULL, link_domain = NULL, target_title = NULL, target_handle = NULL, target_image_n = NULL, target_image_of = NULL, target_parent = NULL, target_image_shared = NULL, refusal_detail = NULL, source_numbers = NULL, unsourced_ack = NULL, unwritten_fields = NULL WHERE run_id = ?`,
     );
     // `rule_hash` is NOT NULL: emptied to ''. A digest over the emptied run's keys and values is
     // gone with them, and nothing compares against it any more: every act on the run is refused.
