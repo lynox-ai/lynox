@@ -12,7 +12,7 @@ interface FakeAgent {
   abort: () => void;
   noteUntrustedData: () => void;
   restoreConversationTaint: () => void;
-  getStoppedCallSessionCostUsd: () => number;
+  getStoppedCallUncountedCostUsd: () => number;
 }
 let script: (agent: FakeAgent) => Promise<string>;
 
@@ -26,7 +26,7 @@ vi.mock('../core/agent.js', () => ({
     this.abort = () => { this.stoppedUsd += 0.05; this.cut?.(new Error('Run aborted')); };
     this.noteUntrustedData = () => {};
     this.restoreConversationTaint = () => {};
-    this.getStoppedCallSessionCostUsd = () => this.stoppedUsd;
+    this.getStoppedCallUncountedCostUsd = () => this.stoppedUsd;
   }),
 }));
 

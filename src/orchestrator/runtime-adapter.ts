@@ -1868,19 +1868,21 @@ interface SpendOnThrow {
   /** Tokens of the turns that answered in full (the turn-end events the spawn counted). */
   tokensIn: number;
   tokensOut: number;
-  /** The upper bound of the call that was cut off mid-stream (the agent's stopped-call booking),
-   *  already priced; 0 when no call was cut. */
+  /** The upper bound of a call cut off mid-stream before its turn end was counted (the agent's
+   *  stopped-call booking), already priced; 0 when no such call was cut. */
   stoppedCallUsd: number;
 }
 const spentWhenThrown = new WeakMap<object, SpendOnThrow>();
 
 /**
  * What the agent booked to its caps for calls it cut off mid-stream (a timeout, the owner's stop, a
- * provider error after the provider answered): their upper bound. 0 when it cannot be read.
+ * provider error after the provider answered) and whose turn end the spawn never counted: their
+ * upper bound. A call cut off after its turn end is in the spawn's tokens already and adds nothing.
+ * 0 when it cannot be read.
  */
-function stoppedCallUsd(agent: { getStoppedCallSessionCostUsd?: () => number }): number {
+function stoppedCallUsd(agent: { getStoppedCallUncountedCostUsd?: () => number }): number {
   try {
-    const usd = typeof agent.getStoppedCallSessionCostUsd === 'function' ? agent.getStoppedCallSessionCostUsd() : 0;
+    const usd = typeof agent.getStoppedCallUncountedCostUsd === 'function' ? agent.getStoppedCallUncountedCostUsd() : 0;
     return Number.isFinite(usd) && usd > 0 ? usd : 0;
   } catch {
     return 0;
