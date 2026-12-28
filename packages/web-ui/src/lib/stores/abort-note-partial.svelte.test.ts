@@ -137,6 +137,21 @@ describe('a turn that rendered something and then lost its run shows the run\'s 
 		expect(rows[0]?.toolCalls?.length).toBe(1);
 		expect(rows[1]?.note?.code).toBe('run_interrupted');
 	});
+
+	it('a mail outcome written behind the turn\'s note: the turn\'s note follows the bubble, not the outcome', async () => {
+		const { run, turn } = await startTurn({
+			transcript: [USER, INTERRUPTED, { role: 'assistant', content: '', note: { code: 'approval_sent' } }],
+		});
+		run.send('text', { text: 'Drafting the reply now.', agent: 'lynox' });
+		await settle();
+		run.close();
+		await turn; await settle();
+
+		const rows = afterUser();
+		expect(rows[0]?.content).toBe('Drafting the reply now.');
+		expect(rows[1]?.note?.code).toBe('run_interrupted');
+		expect(rows).toHaveLength(2);
+	});
 });
 
 describe('a turn stopped because it wrote an action out as text', () => {
@@ -297,5 +312,13 @@ describe('trailingTurnNote', () => {
 		expect(trailingTurnNote({ messages: 'no' }, 0)).toBeNull();
 		expect(trailingTurnNote({ messages: [] }, 0)).toBeNull();
 		expect(trailingTurnNote({ messages: [USER, { role: 'assistant', content: '', note: { code: '' } }] }, 1)).toBeNull();
+	});
+
+	it('passes over notes about another matter at the end, and finds none when nothing stands before them', () => {
+		const sent = { role: 'assistant', content: '', note: { code: 'approval_sent' } };
+		const compacted = { role: 'assistant', content: '', note: { code: 'context_compacted' } };
+		expect(trailingTurnNote({ messages: [USER, INTERRUPTED, sent, compacted] }, 1)).toEqual({ code: 'run_interrupted' });
+		expect(trailingTurnNote({ messages: [USER, sent] }, 1)).toBeNull();
+		expect(trailingTurnNote({ messages: [sent] }, 0)).toBeNull();
 	});
 });
