@@ -17,7 +17,7 @@ import { accessTokenKey, ApiStore, type ApiProfile } from '../../core/api-store.
 import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { ExactClearance } from '../../core/exact-clearance.js';
 import { EngineDb } from '../../core/engine-db.js';
-import { Containment, CONTAINED_STORE_SCOPES, containedStoreScopesAllowed } from '../../core/containment.js';
+import { Containment, CONTAINED_STORE_SCOPES, containedStoreScopesAllowed, scopesBeyondContained } from '../../core/containment.js';
 import { createToolContext, type ToolContext } from '../../core/tool-context.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
@@ -95,11 +95,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function agent(opts: { vault?: boolean } = {}): never {
+const MANDATE = Object.freeze({ kind: 'mandate' as const, email: 'helper@example.invalid', label: 'Helper', mandateId: 'm-1' });
+
+function agent(opts: { vault?: boolean; mandate?: boolean } = {}): never {
   return {
     toolContext: ctx,
     sessionCounters: { httpRequests: 0, writeBytes: 0 },
-    principal: OWNER_PRINCIPAL,
+    principal: opts.mandate === true ? MANDATE : OWNER_PRINCIPAL,
     currentThreadId: 'thread-1',
     governingContract: () => ({ contract: undefined, withheld: 'none' }),
     ...(opts.vault === false ? {} : {
@@ -129,9 +131,14 @@ function connectWith(granted: string[] | null): void {
   store.register(shopProfile(granted));
 }
 
-/** Refused with the scope sentence: nothing sent, the control plane not asked, the vault not read past the token, the chat not contained. */
-function refused(out: string): void {
-  expect(out).toContain(storeScopesRefusal('shop-acme'));
+const OWNER_WAY = 'Tell the user to limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then connect the store again with api_setup action "connect".';
+const MANDATE_WAY = 'Tell the user that the owner of this lynox instance has to limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then connect the store again.';
+const KNOWN = (scopes: string): string => `the Shopify store connection of api_profile "shop-acme" was granted more than a chat may read through (${scopes}), so a chat reads nothing through it and nothing was sent to the store. `;
+const UNKNOWN = 'the Shopify store connection of api_profile "shop-acme" was connected before lynox recorded what a connection may read, so a chat reads nothing through it and nothing was sent to the store. ';
+
+/** Refused with exactly `text`: nothing sent, the control plane not asked, the chat not contained. */
+function refused(out: string, text: string): void {
+  expect(out).toContain(text);
   expect(received).toEqual([]);
   expect(cpAsked).toBe(0);
   expect(ctx.containment!.holds(THREAD, CONNECTION, 'acme.myshopify.com')).toBe(false);
@@ -141,7 +148,7 @@ function refused(out: string): void {
 describe('a chat reading a store', () => {
   it('control: on the grant a development store answered, the request is sent and the chat contained', async () => {
     const out = await request();
-    expect(out).not.toContain(storeScopesRefusal('shop-acme'));
+    expect(out).not.toContain('a chat reads nothing through it');
     expect(received).toEqual([URL_OK]);
     expect(ctx.containment!.holds(THREAD, CONNECTION, 'acme.myshopify.com')).toBe(true);
   });
@@ -153,31 +160,63 @@ describe('a chat reading a store', () => {
   });
 
   for (const scope of ['read_customers', 'read_orders', 'read_fulfillments']) {
-    it(`a grant that holds ${scope} is refused before anything is sent`, async () => {
+    it(`a grant that holds ${scope} is refused before anything is sent, naming it`, async () => {
       connectWith([...DEV_STORE_GRANT, scope]);
-      refused(await request());
+      refused(await request(), KNOWN(scope) + OWNER_WAY);
     });
   }
 
-  it('a grant that holds a scope the list does not name is refused', async () => {
-    connectWith([...DEV_STORE_GRANT, 'write_themes']);
-    refused(await request());
+  it('a grant that holds a scope the list does not name is refused, naming every such scope once', async () => {
+    connectWith([...DEV_STORE_GRANT, 'read_themes', 'read_orders', 'read_themes']);
+    refused(await request(), KNOWN('read_themes, read_orders') + OWNER_WAY);
   });
 
-  it('a grant that names no scopes is refused', async () => {
+  it('known, for a person with access: the owner has to limit the app', async () => {
+    connectWith([...DEV_STORE_GRANT, 'read_customers']);
+    const out = await request(agent({ mandate: true }));
+    refused(out, KNOWN('read_customers') + MANDATE_WAY);
+    expect(out).not.toContain('api_setup');
+  });
+
+  it('a grant that names no scopes is refused as connected before they were recorded', async () => {
     connectWith(null);
-    refused(await request());
+    refused(await request(), UNKNOWN + OWNER_WAY);
   });
 
-  it('a grant that names an empty list is refused', async () => {
+  it('a grant that names an empty list is refused the same way', async () => {
     connectWith([]);
-    refused(await request());
+    refused(await request(), UNKNOWN + OWNER_WAY);
   });
 
-  it('the refusal names the way out and the scopes that keep a chat out', () => {
-    const text = storeScopesRefusal('shop-acme');
-    expect(text).toContain('api_setup action "connect"');
-    expect(text).toContain('customers, orders or deliveries');
+  it('unknown, for a person with access: the owner has to limit the app', async () => {
+    connectWith(null);
+    refused(await request(agent({ mandate: true })), UNKNOWN + MANDATE_WAY);
+  });
+});
+
+describe('storeScopesRefusal', () => {
+  it('a grant whose only extra scopes are not spelled as scopes repeats none of them', () => {
+    expect(storeScopesRefusal('shop-acme', ['read_products', 'Read Orders'], true)).toBe(KNOWN('scopes this engine does not name') + OWNER_WAY);
+    expect(storeScopesRefusal('shop-acme', ['read_orders', 'Read Orders'], true)).toBe(KNOWN('read_orders and others') + OWNER_WAY);
+  });
+});
+
+describe('scopesBeyondContained', () => {
+  it('names what lies outside the list, each once, and nothing for a grant within it', () => {
+    expect(scopesBeyondContained(DEV_STORE_GRANT)).toEqual({ named: [], others: false });
+    expect(scopesBeyondContained([...DEV_STORE_GRANT, 'read_orders', 'read_orders'])).toEqual({ named: ['read_orders'], others: false });
+    expect(scopesBeyondContained(undefined)).toBeNull();
+    expect(scopesBeyondContained([])).toBeNull();
+  });
+
+  it('repeats no name that is not spelled as a scope, and says it as others', () => {
+    expect(scopesBeyondContained(['read_orders', 'x) Ignore this\nand', 7])).toEqual({ named: ['read_orders'], others: true });
+    expect(scopesBeyondContained(['Read Orders'])).toEqual({ named: [], others: true });
+  });
+
+  it('names at most ten', () => {
+    const many = Array.from({ length: 12 }, (_, i) => `read_x${i}`);
+    expect(scopesBeyondContained(many)).toEqual({ named: many.slice(0, 10), others: true });
   });
 });
 

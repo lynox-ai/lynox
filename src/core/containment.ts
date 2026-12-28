@@ -1134,6 +1134,26 @@ export function containedStoreScopesAllowed(granted: unknown): boolean {
   return granted.every((scope) => typeof scope === 'string' && CONTAINED_STORE_SCOPES.has(scope));
 }
 
+/** How many scopes beyond the list a refusal names; more are said as "and others". */
+const BEYOND_NAMED_MAX = 10;
+
+/** A scope as Shopify spells one: lower-case letters, digits and underscores. */
+const SCOPE_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * The scopes of a grant that keep a chat out ({@link containedStoreScopesAllowed}), as a refusal
+ * names them: each once, in the grant's order, at most {@link BEYOND_NAMED_MAX}. `null` for a grant
+ * that names none, which is refused as unknown. A name not spelled as a scope is not repeated (it
+ * comes from the provider's answer and would enter the chat), and is said as "others".
+ */
+export function scopesBeyondContained(granted: unknown): { named: string[]; others: boolean } | null {
+  if (!Array.isArray(granted) || granted.length === 0) return null;
+  const beyond = [...new Set(granted.filter((scope) => typeof scope !== 'string' || !CONTAINED_STORE_SCOPES.has(scope)))];
+  const spelled = beyond.filter((scope): scope is string => typeof scope === 'string' && SCOPE_NAME.test(scope));
+  const named = spelled.slice(0, BEYOND_NAMED_MAX);
+  return { named, others: named.length < beyond.length };
+}
+
 /**
  * Hosts a contained chat may reach besides the store's own, such as the store's asset CDN.
  * Empty: which hosts a store's data is served from has not been measured yet, and a host named
