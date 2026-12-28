@@ -2049,11 +2049,13 @@ const PLAIN_NAMESPACE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)*$/;
  * without a version. So is any first segment `wp-` or `wc-` begins. WooCommerce's point-of-sale
  * and commerce-protocol namespaces (`wc/pos/v1` and the like) stand under `wc` and place orders,
  * as a payment provider's doors do: they are held, and never offered. `ucp` and `agent-readiness`
- * are named on their own as well, should such a namespace stand outside `wc`.
+ * are named on their own as well, should such a namespace stand outside `wc`. So is `wpcom`:
+ * Jetpack registers several of its modules there on a site of its own, memberships and payments
+ * among them, so one yes for `wpcom/v2` would lift them all.
  */
 const CORE_REST_FIRST_SEGMENTS: ReadonlySet<string> = new Set([
   'wp', 'batch', 'oembed', 'wc', 'wccom-site', 'woocommerce', 'woocommerce-email-editor', 'jetpack',
-  'ucp', 'agent-readiness',
+  'wpcom', 'ucp', 'agent-readiness',
 ]);
 function isCoreRestFirstSegment(segment: string): boolean {
   return CORE_REST_FIRST_SEGMENTS.has(segment) || segment.startsWith('wp-') || segment.startsWith('wc-');
