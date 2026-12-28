@@ -16,6 +16,7 @@ import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
 import { MARKUP_MAX_DEPTH } from './html-tree.js';
+import { BULK_NOTICES } from './bulk-notices.js';
 
 // Emptying a bulk run family 90 days after its last activity: what is cleared, what stays, which
 // families are left alone, and what an emptied run refuses.
@@ -731,6 +732,12 @@ describe('purgeIdleRuns: holds, failures and the vault key', () => {
     expect(ledger.isPurged(id)).toBe(true);
     expect(rawRun(id)).toMatchObject({ phase: 'planned', halt_reason: BULK_HALT_REASONS.idle });
     expect(new TriggerStore(engineDb).get(bulkPreviewTriggerId(id))).toBeUndefined();
+    // The reason and its notices name the sweep's own bound, in every language: the notice tables
+    // are built while the ledger is still loading.
+    const days = `${String(BULK_IDLE_RETENTION_MS / DAY)} `;
+    expect(BULK_HALT_REASONS.idle).toContain(`${days}days`);
+    expect(BULK_NOTICES.en.halted('preview', BULK_HALT_REASONS.idle)).toContain(`${days}days`);
+    expect(BULK_NOTICES.de.halted('preview', BULK_HALT_REASONS.idle)).toContain(`${days}Tage`);
   });
 
   it('lets a read tick still running record nothing into a run the sweep halted and emptied', () => {

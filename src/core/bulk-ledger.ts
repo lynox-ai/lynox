@@ -23,6 +23,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { EngineDb } from './engine-db.js';
 import type { UndoKind } from '../types/index.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
+import { BULK_IDLE_RETENTION_DAYS } from './bulk-idle-retention.js';
 import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, principalFromTag, principalTag, type RequestPrincipal, grantHasEnded } from './request-principal.js';
 import { AUDIT_RETENTION_MS } from './audit-retention.js';
 import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
@@ -613,9 +614,7 @@ export const BULK_PHASE_NOT_KEPT =
   'This run was undone before lynox kept the phase a run had before its undo, so it cannot be reapplied. Nothing was written. ' +
   'To write its values again, plan a new bulk run with the same targets and values; it needs its own approval.';
 
-/** How many days a run family keeps its contents after its last activity: the one source of
- *  {@link BULK_IDLE_RETENTION_MS} and of the texts that name the bound. */
-export const BULK_IDLE_RETENTION_DAYS = 90;
+export { BULK_IDLE_RETENTION_DAYS };
 
 /**
  * Why a run stopped short. FIXED texts: `halt_reason` reaches the model through

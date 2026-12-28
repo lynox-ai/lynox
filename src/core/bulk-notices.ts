@@ -12,7 +12,8 @@
  */
 import type { NoticeLanguage } from './notice-language.js';
 import type { BulkTriggerEffect } from '../types/pipeline.js';
-import { BULK_HALT_REASONS, BULK_IDLE_RETENTION_DAYS, externalHostOf } from './bulk-ledger.js';
+import { BULK_HALT_REASONS, externalHostOf } from './bulk-ledger.js';
+import { BULK_IDLE_RETENTION_DAYS } from './bulk-idle-retention.js';
 
 export interface BulkApplyCounts {
   applied: number; foundAsPlanned: number; failed: number; conflicts: number;
