@@ -4882,7 +4882,7 @@ export class WorkerLoop {
     const truncatedResult = truncate(budgetCut === null ? withRefusals : `${budgetCut}\n\n${withRefusals}`);
     // The owner's sentence only for the owner's run whose page waited for a yes: a run for someone the
     // owner let in is refused its pages without a question, whatever the refusal says of itself.
-    const readNote = readRefused === null ? null : notices.taskReadRefused(isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals));
+    const ownerAsked = isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals);
 
     // Who ended the run, when an unanswered question is how it ended (see below).
     const endedByOwner = questionWentUnanswered && active?.stopRequested === true;
@@ -4947,12 +4947,16 @@ export class WorkerLoop {
       // someone the owner let in reads (`#grantRefusedNotice`).
       // `containedLines` are the lines a contained run's push still carries: none for the owner, whose
       // lines name the plan and the target; lynox's own nameless line for the person the run is for.
-      // A page the run was refused leads every push with lynox's own sentence (`readNote`), never its host.
-      // `withResult` false leaves the run's own text out: after a refused page it may repeat the host
-      // the refusal named to the model, which only the owner, whose run and refusal it is, reads.
-      // Without it the sentence says that only the owner gets the run's report (`taskReadRefusedOwnerReport`).
-      const bodyWith = (lines: string | null, containedLines: string | null = null, withResult = true): string => {
-        const note = readNote === null || withResult ? readNote : notices.taskReadRefusedOwnerReport;
+      // A page the run was refused leads every push with lynox's own sentence, never its host, and leaves
+      // the run's own text out: it may repeat the host the refusal named to the model, and a push lands
+      // on a lock screen, the owner's too. The run keeps its text where it is recorded. The sentence
+      // says where it is: the owner reads the page's reason with the chat as the place of the answer,
+      // whole within a web push's 240 (`taskReadRefusedNoAnswer`); the person the run is for that only
+      // the owner gets the run's report (`taskReadRefusedOwnerReport`).
+      const withResult = readRefused === null;
+      const bodyWith = (lines: string | null, containedLines: string | null = null, forOwner = true): string => {
+        const note = withResult ? null
+          : forOwner ? notices.taskReadRefusedNoAnswer(ownerAsked) : notices.taskReadRefusedOwnerReport;
         const lead = (rest: string | null): string | null => note === null ? rest : rest === null ? note : `${note}\n\n${rest}`;
         const leadLines = lead(lines);
         const told = !withResult && leadLines !== null ? leadLines : leadLines === null ? result : `${leadLines}\n\n${result}`;
@@ -5022,7 +5026,7 @@ export class WorkerLoop {
           const hiddenFromThem = this.#planHiddenFrom(task, runAs);
           const theirLines = this.#grantRefusedNotice(pushedRefusals, hiddenFromThem || resultReduced ? null : task.title);
           // After a refused page they read lynox's lines without the run's text (`bodyWith`).
-          const body = bodyWith(theirLines, theirLines, readRefused === null);
+          const body = bodyWith(theirLines, theirLines, false);
           await this.#notify(!hiddenFromThem ? { ...message, body, ...endedFor } : { ...withoutFollowUps, body, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor });
         }
       }

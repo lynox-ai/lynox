@@ -407,12 +407,14 @@ export interface WorkerNotices {
   workflowReadRefused(at: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }): string;
   /** In place of `workflowReply` where that is all the run failed on. */
   workflowReadRefusedReply(ref: string): string;
-  /** Why a scheduled task of its own failed that was refused a page, for its push. Names no host: the Triggers
-   *  view does. `ownerAsked`: the run is the owner's, whose yes it needed and could not ask for; else it acts for
-   *  someone the owner let in, and lynox refuses that page without asking anyone. Read by both: no way out. */
-  taskReadRefused(ownerAsked: boolean): string;
-  /** In place of `taskReadRefused` in the push to the person a run acts for, which leaves the run's report out:
-   *  it says why, and points them nowhere they may not see. */
+  /** Why a scheduled task of its own failed that was refused a page, in the owner's push, which leaves the run's
+   *  own text out (it may repeat the refused page's host): the reason, and that the answer is in the chat, so
+   *  the push is not a sentence without a result. Names no host. Fits a web push whole (its body is cut at 240).
+   *  `ownerAsked`: the run is the owner's, whose yes it needed and could not ask for; else it acts for someone
+   *  the owner let in, and lynox refuses that page without asking anyone. */
+  taskReadRefusedNoAnswer(ownerAsked: boolean): string;
+  /** In place of `taskReadRefusedNoAnswer` in the push to the person a run acts for, which leaves the run's report
+   *  out: it says why, and points them nowhere they may not see. */
   readonly taskReadRefusedOwnerReport: string;
   /** The title of a standalone reminder. */
   readonly reminderTitle: string;
@@ -744,10 +746,10 @@ const EN: WorkerNotices = Object.freeze({
     + (chatAsks ? ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.' : '')
     + (only ? '' : '\n\nThe run also reported a failure, which can be about this page or about something else.'),
   workflowReadRefusedReply: (ref: string) => `Reply here if you want to change the workflow, for example so that it leaves this page out. I have this run loaded${ref ? ` ${ref}` : ''}.`,
-  taskReadRefused: (ownerAsked: boolean) => ownerAsked
-    ? 'The run did not read a page. lynox needed your yes for that, and a scheduled run cannot ask you. The website is shown under Automation → Triggers. If the page should be read, ask lynox in the chat.'
-    : 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. The website is shown under Automation → Triggers.',
   taskReadRefusedOwnerReport: 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. That is why only the owner of this instance gets this run\'s report.',
+  taskReadRefusedNoAnswer: (ownerAsked: boolean) => ownerAsked
+    ? 'The run did not read a page: it needed your yes, and a scheduled run cannot ask. Its answer is in the chat, not here, as it can name the page. To have the page read, ask lynox in the chat.'
+    : 'The run did not read a page: in runs for a person with access, lynox reads no page that would need a yes. Its answer is in the chat, not here, as it can name the page.',
   workflowReply: (ref: string) => `Reply here and I'll help you fix it. I have this run loaded${ref ? ` ${ref}` : ''}.`,
   reminderTitle: 'Reminder',
   interrupted: 'lynox restarted while this run was in progress. It is recorded as interrupted and does not continue by itself, so that nothing it already did happens twice. Check what it already did, and start it again if needed.',
@@ -984,10 +986,10 @@ const DE: WorkerNotices = Object.freeze({
     + (chatAsks ? ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.' : '')
     + (only ? '' : '\n\nDer Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'),
   workflowReadRefusedReply: (ref: string) => `Antworte hier, wenn du den Workflow ändern willst, etwa so, dass er diese Seite auslässt. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
-  taskReadRefused: (ownerAsked: boolean) => ownerAsked
-    ? 'Der Lauf hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und ein geplanter Lauf kann dich nicht fragen. Die Website steht unter Automation → Trigger. Soll die Seite gelesen werden, bitte lynox im Chat darum.'
-    : 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Die Website steht unter Automation → Trigger.',
   taskReadRefusedOwnerReport: 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Den Bericht dieses Laufs bekommt deshalb nur der Inhaber dieser Instanz.',
+  taskReadRefusedNoAnswer: (ownerAsked: boolean) => ownerAsked
+    ? 'Der Lauf hat eine Seite nicht gelesen: Er brauchte dein Ja, und ein geplanter Lauf kann nicht fragen. Seine Antwort steht im Chat, nicht hier, weil sie die Seite nennen kann. Soll die Seite gelesen werden, bitte lynox im Chat darum.'
+    : 'Der Lauf hat eine Seite nicht gelesen: In Läufen für eine Person mit Zugang liest lynox keine Seite, die ein Ja bräuchte. Seine Antwort steht im Chat, nicht hier, weil sie die Seite nennen kann.',
   workflowReply: (ref: string) => `Antworte hier, dann helfe ich dir, ihn zu reparieren. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   reminderTitle: 'Erinnerung',
   interrupted: 'lynox wurde während dieses Laufs neu gestartet. Er gilt als unterbrochen und läuft nicht von selbst weiter, damit Erledigtes nicht doppelt geschieht. Prüf, was schon erledigt ist, und starte ihn bei Bedarf neu.',
