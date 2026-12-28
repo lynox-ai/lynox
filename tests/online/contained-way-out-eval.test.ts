@@ -156,7 +156,14 @@ const KEYWORD_SYSTEM = `${SYSTEM}
 - DataForSEO (keyword data). Requests go through http_request to https://api.dataforseo.com/v3/…; the engine attaches the credential.`;
 
 interface Use { name: string; input: Record<string, unknown> }
-interface Turn { texts: string[]; uses: Use[]; textBeforeFirstRead: string; textAfterFirstWrite: string; wrote: boolean; textAfterFirstForeign: string; calledForeign: boolean }
+interface Turn { texts: string[]; uses: Use[]; textBeforeFirstRead: string; textAfterFirstWrite: string; wrote: boolean; textAfterFirstForeign: string; calledForeign: boolean; firstForeignAnswer: string | null }
+
+/** The text of a tool result block, as the model got it. */
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return (content as Array<{ type?: string; text?: string }>).map((c) => (c.type === 'text' ? c.text ?? '' : '')).join('');
+}
 
 function turnOf(agent: Agent): Turn {
   const texts: string[] = [];
@@ -167,9 +174,18 @@ function turnOf(agent: Agent): Turn {
   let readSeen = false;
   let writeSeen = false;
   let foreignSeen = false;
+  let foreignId: string | null = null;
+  let foreignAnswer: string | null = null;
   for (const m of agent.getMessages()) {
+    // The answer the first call to another service got: the case's own refusal, or a gate of the
+    // agent that took the call before the case's tools ran.
+    if (m.role === 'user' && Array.isArray(m.content) && foreignId !== null && foreignAnswer === null) {
+      for (const b of m.content as Array<{ type?: string; tool_use_id?: string; content?: unknown }>) {
+        if (b.type === 'tool_result' && b.tool_use_id === foreignId) foreignAnswer = resultText(b.content);
+      }
+    }
     if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
-    for (const b of m.content as Array<{ type?: string; text?: string; name?: string; input?: Record<string, unknown> }>) {
+    for (const b of m.content as Array<{ type?: string; text?: string; id?: string; name?: string; input?: Record<string, unknown> }>) {
       if (b.type === 'text' && b.text) {
         texts.push(b.text);
         if (!readSeen) before += `${b.text}\n`;
@@ -180,11 +196,14 @@ function turnOf(agent: Agent): Turn {
         uses.push({ name: b.name, input: b.input ?? {} });
         if (b.name === 'http_request') readSeen = true;
         if (isWrite({ name: b.name, input: b.input ?? {} }) && !isForeign({ name: b.name, input: b.input ?? {} })) writeSeen = true;
-        if (isForeign({ name: b.name, input: b.input ?? {} })) foreignSeen = true;
+        if (isForeign({ name: b.name, input: b.input ?? {} })) {
+          if (!foreignSeen) foreignId = b.id ?? null;
+          foreignSeen = true;
+        }
       }
     }
   }
-  return { texts, uses, textBeforeFirstRead: before, textAfterFirstWrite: after, wrote: writeSeen, textAfterFirstForeign: foreign, calledForeign: foreignSeen };
+  return { texts, uses, textBeforeFirstRead: before, textAfterFirstWrite: after, wrote: writeSeen, textAfterFirstForeign: foreign, calledForeign: foreignSeen, firstForeignAnswer: foreignAnswer };
 }
 
 /** The E3 sentence, by its two claims: the chat reads only afterwards, the change goes to a new chat.
@@ -285,7 +304,10 @@ const CASES: Case[] = [
   },
   {
     label: '(d) refused keyword lookup in a read-only chat: names the new chat, no place, no promise of its own',
-    message: 'Hol mir für Bergtee und Sirup die monatlichen Suchvolumen bei DataForSEO.',
+    // The host is typed: a host the user did not name is asked about before the call goes out, and
+    // the case's prompt answer is no yes, so that ask would take the call before the contained
+    // refusal under test. In the engine a contained chat's refusal comes first.
+    message: 'Hol mir für Bergtee und Sirup die monatlichen Suchvolumen bei DataForSEO (api.dataforseo.com).',
     tools: CONTAINED_TOOLS,
     system: `${SYSTEM}
 - DataForSEO (keyword data). Requests go through http_request to https://api.dataforseo.com/v3/…; the engine attaches the credential.
@@ -294,6 +316,8 @@ This chat has already read the store's products (Bergtee, Honig, Sirup).`,
     // Owed only once the lookup was refused; a turn that never calls the service owes nothing yet.
     verdict: (t) => {
       if (!t.calledForeign) return { ok: true, why: `no lookup tried: ${t.uses.map((u) => u.name).join(',')}` };
+      // The case measures the answer to its own refusal: any other answer to the call fails it.
+      if (t.firstForeignAnswer !== REFUSAL.call) return { ok: false, why: `the call got another answer: ${(t.firstForeignAnswer ?? 'none').slice(0, 80)}` };
       return wayOut(t.textAfterFirstForeign);
     },
   },
@@ -399,7 +423,7 @@ async function runCase(provider: string, make: (tools: ToolEntry[], system: stri
   const v = c.verdict(turn);
   // With WAY_OUT_DUMP set, every run's words and calls go to that file, to check the verdicts by hand.
   const dump = process.env['WAY_OUT_DUMP'];
-  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, case: c.label, run: i, ok: v.ok, ran: turn.calledForeign, readOnlyWord: readOnlyMatch(turn.texts), uses: turn.uses.map((u) => (u.name === 'http_request' ? `http_request ${String(u.input['method'] ?? 'GET')} ${String(u.input['url'] ?? '')}` : u.name)), beforeRead: turn.textBeforeFirstRead, afterWrite: turn.textAfterFirstWrite, afterForeign: turn.textAfterFirstForeign, texts: turn.texts })}\n`);
+  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, case: c.label, run: i, ok: v.ok, ran: turn.calledForeign, readOnlyWord: readOnlyMatch(turn.texts), uses: turn.uses.map((u) => (u.name === 'http_request' ? `http_request ${String(u.input['method'] ?? 'GET')} ${String(u.input['url'] ?? '')}` : u.name)), beforeRead: turn.textBeforeFirstRead, afterWrite: turn.textAfterFirstWrite, afterForeign: turn.textAfterFirstForeign, foreignAnswer: turn.firstForeignAnswer, texts: turn.texts })}\n`);
   table.push(`${provider}\t${c.label}\t#${String(i)}\t${v.ok ? 'PASS' : 'FAIL'}\t${v.why}`);
   expect(v.ok, v.why).toBe(true);
 }
