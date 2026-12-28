@@ -49,7 +49,7 @@ async function proxyToControlPlane(
 	return json(data, { status: res.status });
 }
 
-export const POST: RequestHandler = async ({ request, cookies }) => {
+export const POST: RequestHandler = async ({ request, cookies, getClientAddress }) => {
 	const managed = getManagedConfig();
 	if (!managed) return json({ supported: false });
 
@@ -96,7 +96,8 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 					response: body.response,
 				}, {
 					'x-login-user-agent': request.headers.get('user-agent') ?? '',
-					'x-login-ip': request.headers.get('x-forwarded-for') ?? '',
+					// The address the sign-in lock keys on, not the raw header chain a visitor can prefix.
+					'x-login-ip': getClientAddress(),
 				});
 			default:
 				return json({ error: 'Unknown action' }, { status: 400 });

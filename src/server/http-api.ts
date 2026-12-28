@@ -167,7 +167,7 @@ import type {
 } from '../contract/http.js';
 import { readMandateRevocation, MANDATE_REVOCATION_MAX, isChatRunClientKey, CP_EXPORT_REQUEST_HEADER, type ChatRunConflictCode } from '../contract/http.js';
 import { WallClockBudget } from './wall-clock-budget.js';
-import { resolveClientIp } from './client-ip.js';
+import { claimWebUiAddressHeader, pinWebUiClientAddress, resolveClientIp } from './client-ip.js';
 import { awaitsOwnQuestion } from './own-question.js';
 import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
@@ -2633,6 +2633,8 @@ export class LynoxHTTPApi {
   private clientErrorResolver: (() => SecretStoreLike | null) | null = null;
   private server: Server | null = null;
   private webUiHandler: ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | null = null;
+  /** The engine set ADDRESS_HEADER for the Web UI, so it writes the client address into each request it passes on. */
+  private webUiAddressFromEngine = false;
   private readonly sessionStore = new SessionStore();
   // Pending prompts now stored in PromptStore (SQLite) — no in-memory Maps
   // Per-session run tracking. `streamAlive=false` after the SSE connection closes; a fresh /run
@@ -3222,10 +3224,14 @@ export class LynoxHTTPApi {
     // 3. Monorepo dev (after build): src/server/ → packages/web-ui/build/handler.js
     candidates.push(join(thisDir, '../../packages/web-ui/build/handler.js'));
 
+    let addressClaimed = false;
     for (const candidate of candidates) {
       try {
         const abs = resolve(candidate);
         accessSync(abs); // fast existence check before dynamic import
+        // adapter-node reads ADDRESS_HEADER once, when its handler module loads (as with the
+        // secret below): claimed before the first import(), once, and only when a handler exists.
+        if (!addressClaimed) { this.webUiAddressFromEngine = claimWebUiAddressHeader(); addressClaimed = true; }
         // The SvelteKit handler snapshots process.env at module-init time
         // (server.init() → set_private_env). LYNOX_HTTP_SECRET MUST be set
         // BEFORE the import() below, or the Web UI auth gate sees no secret
@@ -5394,6 +5400,8 @@ export class LynoxHTTPApi {
     // ── Non-API routes → Web UI handler (if available) ──────────────────
     // SvelteKit handles its own auth (session cookies), body parsing, and CSP.
     if (!pathname.startsWith('/api/') && this.webUiHandler) {
+      // The Web UI keys its sign-in lock on getClientAddress(); give it the address the engine trusts.
+      if (this.webUiAddressFromEngine) pinWebUiClientAddress(req, process.env['LYNOX_TRUST_PROXY'] === 'true');
       await this.webUiHandler(req, res);
       return;
     }
