@@ -766,12 +766,15 @@
 		// A run the refused page alone kept from its work: lynox chose not to read, nothing broke.
 		// Amber, as a run that did not start, never the danger colour.
 		page_not_read: 'text-warning',
+		// A spending limit stopped a workflow run after some of its steps: they did their work, the
+		// rest did not run. Not a failure: amber, as a run that did not start.
+		limit_stopped: 'text-warning',
 	};
 	// Colour alone does not tell these apart from the rest (and not at all to a reader
 	// who does not see colour), so every run that did not succeed carries a word. `stopped`
 	// and `halted` share the muted colour, which makes the word the only thing that
 	// separates them; `failed` and `timeout` share the danger colour.
-	const runStatusWord: Record<string, 'tasks.run_failed' | 'tasks.run_timeout' | 'tasks.run_halted' | 'tasks.run_interrupted' | 'tasks.run_stopped' | 'tasks.run_not_run' | 'tasks.run_page_not_read'> = {
+	const runStatusWord: Record<string, 'tasks.run_failed' | 'tasks.run_timeout' | 'tasks.run_halted' | 'tasks.run_interrupted' | 'tasks.run_stopped' | 'tasks.run_not_run' | 'tasks.run_page_not_read' | 'tasks.run_limit_stopped'> = {
 		failed: 'tasks.run_failed',
 		timeout: 'tasks.run_timeout',
 		halted: 'tasks.run_halted',
@@ -779,6 +782,7 @@
 		stopped: 'tasks.run_stopped',
 		not_run: 'tasks.run_not_run',
 		page_not_read: 'tasks.run_page_not_read',
+		limit_stopped: 'tasks.run_limit_stopped',
 	};
 	// The engine stores a run that refused a read as failed, and its cause beside it. Where the cause
 	// says the refused page was all that kept the run from its work (`only`), the card shows the run

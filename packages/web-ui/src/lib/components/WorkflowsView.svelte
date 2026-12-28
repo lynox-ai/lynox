@@ -126,7 +126,16 @@
 		// apart from running's BRIGHT amber (active) and from the grey fallback.
 		interrupted: 'bg-warning/10 text-text-muted',
 		planned: 'bg-accent/10 text-accent-text',
+		// A spending limit stopped the run after some of its steps: not a failure, so amber, not red.
+		limit_stopped: 'bg-warning/10 text-warning',
 	};
+	// The statuses shown in words; any other is shown as the engine names it.
+	const statusWord: Record<string, 'tasks.run_limit_stopped'> = { limit_stopped: 'tasks.run_limit_stopped' };
+	const LIMIT_STOPPED = 'limit_stopped';
+	// The steps of a run a limit stopped that finished, for the result's heading ("up to step n").
+	function stepsDone(steps: StepResult[]): number {
+		return steps.filter((s) => s.status === 'completed').length;
+	}
 
 	const statusIcon: Record<string, string> = {
 		completed: '\u2713',
@@ -135,6 +144,7 @@
 		interrupted: '\u25CC', // dotted circle: a broken/incomplete run
 		planned: '\u25CB',
 		pending: '\u25CB',
+		limit_stopped: '\u26A0',
 	};
 
 	$effect(() => { void loadRuns(); /* catches and sets its error */ });
@@ -209,8 +219,8 @@
 						</div>
 
 						<!-- Status badge -->
-						<span class="text-xs rounded-full px-2.5 py-0.5 shrink-0 {statusColor[run.status] ?? 'bg-bg-muted text-text-muted'}">
-							{run.status}
+						<span class="text-xs rounded-full px-2.5 py-0.5 shrink-0 {statusColor[run.status] ?? 'bg-bg-muted text-text-muted'}" data-run-status={run.status}>
+							{Object.hasOwn(statusWord, run.status) ? t(statusWord[run.status]!) : run.status}
 						</span>
 
 						<!-- Expand indicator -->
@@ -244,7 +254,9 @@
 								</div>
 
 								<!-- Error message -->
-								{#if selectedRun.error}
+								<!-- A run a limit stopped: its card on the Triggers page says why, in the reader's
+								     language; here its steps say what was done, under their own heading. -->
+								{#if selectedRun.error && selectedRun.status !== LIMIT_STOPPED}
 									<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-3 py-2 text-xs text-danger font-mono break-all">
 										{selectedRun.error}
 									</div>
@@ -276,7 +288,7 @@
 								{#if selectedSteps.length > 0}
 									{@const manifestSteps = parseManifestSteps(selectedRun.manifest_json)}
 									<div>
-										<h3 class="text-xs font-medium uppercase tracking-widest text-text-subtle mb-2">{t('workflow.step_results')}</h3>
+										<h3 class="text-xs font-medium uppercase tracking-widest text-text-subtle mb-2" data-step-results-heading>{selectedRun.status === LIMIT_STOPPED ? t('workflow.result_up_to').replace('{n}', String(stepsDone(selectedSteps))) : t('workflow.step_results')}</h3>
 										<div class="space-y-1">
 											{#each selectedSteps as step}
 												{@const mStep = manifestSteps.find(s => s.id === step.step_id)}

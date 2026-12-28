@@ -69,6 +69,9 @@ const SITES: readonly Site[] = [
   { file: 'core/worker-loop.ts', fn: '#notify', names: 'passes through' },
   // The one place a worker push reaches the router; a notice it says again keeps the caller's audience.
   { file: 'core/worker-loop.ts', fn: '#pushOut', names: 'passes through' },
+  // A run a spending limit stopped after a step: to the owner, and to the mandate it ran for.
+  { file: 'core/worker-loop.ts', fn: '#recordLimitStop', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: '#recordLimitStop', names: 'audience' },
   // A run that did not start: to the owner, and inside a run to the mandate it ran for; refused at
   // admission there is no run, so the owner alone.
   { file: 'core/worker-loop.ts', fn: '#recordNotRun', names: 'audience' },

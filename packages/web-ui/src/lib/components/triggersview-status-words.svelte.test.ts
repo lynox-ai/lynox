@@ -227,3 +227,21 @@ describe('a next run whose time has passed', () => {
 		expect(target.querySelector<HTMLElement>('[data-next-run]')?.dataset['nextRun']).toBe('next');
 	});
 });
+
+describe('a workflow run a spending limit stopped', () => {
+	const STOP = { kind: 'limit_stop', limit: 'run', capUSD: 0.1205, spentUSD: 0.0035, stepsDone: 1, stepsTotal: 2, own: false, selfHosted: true };
+
+	it.each([
+		['en', 'stopped at the limit', 'Stopped after step 1 of 2: the next step would have gone over the limit per run of $0.12. Up to then the run cost less than $0.01. The result of step 1 is kept, lynox does not catch up on the other steps. You can change it under Settings → Limits, in the field “Per conversation or run”.'],
+		['de', 'am Limit angehalten', 'Nach Schritt 1 von 2 angehalten: Der nächste Schritt hätte die Grenze pro Lauf von $0.12 überschritten. Bis dahin hat der Lauf unter $0.01 gekostet. Das Ergebnis von Schritt 1 bleibt erhalten, die übrigen Schritte holt lynox nicht nach. Ändern lässt sie sich unter Einstellungen → Limits, im Feld „Pro Gespräch oder Lauf“.'],
+	] as const)('%s: shows its own state in amber, with its word and its card', async (locale, word, card) => {
+		rows = [{ ...BASE, effect: 'run_workflow', id: 'p', title: 'Weekly report', last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'limit_stopped', blocked_reason: STOP }];
+		await render(locale);
+		const span = target.querySelector<HTMLElement>('[data-run-status="limit_stopped"]');
+		expect(span?.dataset['runShown']).toBe('limit_stopped');
+		expect(span?.className).toBe('text-warning');
+		expect((span?.textContent ?? '').replace(/\s+/g, ' ').trim()).toMatch(new RegExp(`· ${word}$`));
+		const reason = target.querySelector<HTMLElement>('[data-blocked-reason="limit_stop"]');
+		expect((reason?.textContent ?? '').trim()).toBe(card);
+	});
+});

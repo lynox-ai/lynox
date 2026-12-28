@@ -26,6 +26,21 @@ const DEFAULT_SESSION_COST_USD = 50;
 let _maxSessionCostUSD = DEFAULT_SESSION_COST_USD;
 
 /**
+ * The session ceiling would be exceeded by an estimate ({@link checkSessionBudget}). Its message is
+ * the one every caller has always read; the amounts ride along for a caller that says it in its own
+ * words (a workflow run stopped at its limit per run).
+ */
+export class SessionCeilingError extends Error {
+  constructor(public readonly capUSD: number, public readonly currentUSD: number, public readonly estimateUSD: number) {
+    super(
+      `Session cost ceiling ($${String(capUSD)}) would be exceeded. ` +
+      `Current: $${currentUSD.toFixed(2)}, estimated: $${estimateUSD.toFixed(2)}.`,
+    );
+    this.name = 'SessionCeilingError';
+  }
+}
+
+/**
  * Check if the estimated cost would exceed the session ceiling.
  * Throws if it would. Reserves the estimated cost immediately to prevent
  * race conditions when parallel spawns both pass the check before either
@@ -40,10 +55,7 @@ export function checkSessionBudget(counters: SessionCounters, estimatedCostUSD: 
     throw new Error('Session cost check received a non-finite estimate — refusing to run (check pricing.json).');
   }
   if (counters.costUSD + estimatedCostUSD > _maxSessionCostUSD) {
-    throw new Error(
-      `Session cost ceiling ($${String(_maxSessionCostUSD)}) would be exceeded. ` +
-      `Current: $${counters.costUSD.toFixed(2)}, estimated: $${estimatedCostUSD.toFixed(2)}.`,
-    );
+    throw new SessionCeilingError(_maxSessionCostUSD, counters.costUSD, estimatedCostUSD);
   }
   counters.costUSD += estimatedCostUSD; // reserve immediately
 }

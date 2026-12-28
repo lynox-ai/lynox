@@ -110,6 +110,53 @@ export interface RunState {
    *  later steps read: under `on_failure: stop` a failed step never enters it, and under `continue`
    *  its entry there carries no spend. Read by the result the caller gets (`formatResult`). */
   failedSteps?: AgentOutput[] | undefined;
+  /** Set when a spending limit stopped the run before a step ({@link LimitStop}): the run ends there,
+   *  with the steps before it kept. Read it through {@link limitStopOf}, which holds it only while
+   *  the run's `error` is still that stop. */
+  limitStop?: LimitStop | undefined;
+}
+
+/** The spending limit a workflow run stopped at: the one per run (the session ceiling), the daily or
+ *  the monthly budget. */
+export type LimitStopKind = 'run' | 'daily' | 'monthly';
+
+/**
+ * A run a spending limit stopped before one of its steps, as numbers only, so every reader says it
+ * in its own words and none reads the limit's English message. `stepsDone` counts the top-level
+ * steps that finished with a result (a step skipped by its condition or failed under `continue` is
+ * not counted), `stepsTotal` the top-level steps of the workflow, as the run view lists them.
+ */
+export interface LimitStop {
+  readonly limit: LimitStopKind;
+  /** The limit's amount. */
+  readonly capUSD: number;
+  readonly stepsDone: number;
+  readonly stepsTotal: number;
+  /** What the run's steps had cost when it stopped. */
+  readonly spentUSD: number;
+  /** For the per-run limit: what the runner estimated the next step would need. */
+  readonly nextStepUSD?: number | undefined;
+  /** For the daily or monthly budget: the spend against it (the day's or the month's). */
+  readonly periodSpentUSD?: number | undefined;
+  /** For the daily or monthly budget: the owner's own budget, set below the ceiling. */
+  readonly own?: true | undefined;
+}
+
+/** The status a run a limit stopped is recorded with (`pipeline_runs.status`). */
+export const LIMIT_STOPPED_RUN = 'limit_stopped';
+
+/** The run's error for a run a limit stopped: a fixed sentence per limit, never the limit's own
+ *  message, which named amounts rounded to cents (a stop at a few tenths of a cent read "$0.00"). */
+export const LIMIT_STOP_ERRORS: Readonly<Record<LimitStopKind, string>> = Object.freeze({
+  run: 'Stopped at the limit per run: the next step would have gone over it. The steps before it keep their results.',
+  daily: 'Stopped at the daily budget: it was used up before the next step. The steps before it keep their results.',
+  monthly: 'Stopped at the monthly budget: it was used up before the next step. The steps before it keep their results.',
+});
+
+/** The limit stop the run ended with, or undefined: none, or a later cause replaced it. */
+export function limitStopOf(state: Pick<RunState, 'status' | 'error' | 'limitStop'>): LimitStop | undefined {
+  const stop = state.limitStop;
+  return stop !== undefined && state.status === 'failed' && state.error === LIMIT_STOP_ERRORS[stop.limit] ? stop : undefined;
 }
 
 export interface RunHooks {
@@ -227,6 +274,18 @@ export class StepBudgetCapError extends Error {
   constructor(public readonly stepId: string, public readonly check: PersistentBudgetCheck) {
     super(check.reason ?? 'The daily or monthly AI budget is used up.');
     this.name = 'StepBudgetCapError';
+  }
+}
+
+/**
+ * The run's own per-run limit (the session ceiling, `checkSessionBudget`) would be exceeded by the
+ * next step's estimate. Thrown by the runner before the step spends anything; the steps before it
+ * keep their results and their recorded spend, as with {@link StepBudgetCapError}.
+ */
+export class StepRunLimitError extends Error {
+  constructor(public readonly stepId: string, public readonly capUSD: number, public readonly estimateUSD: number) {
+    super(LIMIT_STOP_ERRORS.run);
+    this.name = 'StepRunLimitError';
   }
 }
 

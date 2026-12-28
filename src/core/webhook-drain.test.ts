@@ -11,7 +11,8 @@ import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
 import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
-import { WORKER_NOTICES } from './worker-notices.js';
+import { EVENT_LIMIT_STOPPED, EVENT_RUN_LIMIT_NOT_STARTED, WORKER_NOTICES } from './worker-notices.js';
+import { LIMIT_STOP_ERRORS } from '../types/orchestration.js';
 import { QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
@@ -1017,6 +1018,58 @@ describe('the webhook drain', () => {
       en.eventsNotRun(1, reason),
     ]);
     expect(pushes(EVENT_RUN_FAILED), 'never as a run that did not complete').toBe(0);
+    expect(engine.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  // A spending limit that stopped the event's workflow run after a step: its own end, told as
+  // lynox's sentence, never as the limit's English message and never as a run that did not complete.
+  it('records an event whose workflow a limit stopped after step 1 as stopped at the limit, in lynox\'s words', async () => {
+    runner.run.mockResolvedValue({
+      ok: true, status: 'failed', runId: 'r-limit', error: LIMIT_STOP_ERRORS.run,
+      limitStop: { limit: 'run', capUSD: 0.1205, stepsDone: 1, stepsTotal: 2, spentUSD: 0.0035, nextStepUSD: 0.12 },
+    } as never);
+    const t = sharedTrigger();
+    const id = deliver(t);
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    await loop.tick();
+    expect(eventOf(t, id).reason).toBe(EVENT_LIMIT_STOPPED);
+    const trigger = tm.getTrigger(t)!;
+    expect(trigger.last_run_status).toBe('limit_stopped');
+    const en = WORKER_NOTICES.en;
+    // A spend below a cent is said as such, not as the $0.00 two decimals round it to.
+    expect(trigger.last_run_result).toBe(`${en.limitStopLead('run', 1, 2, '$0.12')} ${en.limitStopKept(1, 'less than $0.01')} ${en.limitStopRunNext}`);
+    const bodies = notify.mock.calls.map((c) => (c[0] as { body: string }).body);
+    expect(bodies).toEqual([en.eventReason(EVENT_LIMIT_STOPPED)]);
+    expect(notify.mock.calls.every((c) => (c[0] as { priority: string }).priority === 'normal')).toBe(true);
+    expect(JSON.stringify([bodies, trigger.last_run_result, eventOf(t, id).reason])).not.toMatch(/Session cost ceiling|would be exceeded/);
+    expect(pushes(EVENT_RUN_FAILED)).toBe(0);
+    expect(engine.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it('says the same event\'s stop in German', () => {
+    expect(WORKER_NOTICES.de.eventReason(EVENT_LIMIT_STOPPED)).toBe('Ein Lauf zu einem Ereignis wurde nach einigen Schritten an einem Ausgabenlimit angehalten; die fertigen Schritte behalten ihr Ergebnis. lynox holt die übrigen Schritte dieses Ereignisses nicht nach; spätere Ereignisse laufen wie gewohnt. Ändern lassen sich die Limits unter Einstellungen → Limits.');
+    expect(WORKER_NOTICES.de.eventReason(EVENT_RUN_LIMIT_NOT_STARTED)).toContain('Pro Gespräch oder Lauf');
+  });
+
+  it('records an event whose limit per run stopped it before its first step as not started', async () => {
+    runner.run.mockResolvedValue({
+      ok: true, status: 'failed', runId: 'r-limit0', error: LIMIT_STOP_ERRORS.run,
+      limitStop: { limit: 'run', capUSD: 0.1, stepsDone: 0, stepsTotal: 2, spentUSD: 0, nextStepUSD: 0.12 },
+    } as never);
+    const t = sharedTrigger();
+    const id = deliver(t);
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    await loop.tick();
+    expect(eventOf(t, id).reason).toBe(EVENT_RUN_LIMIT_NOT_STARTED);
+    const trigger = tm.getTrigger(t)!;
+    expect(trigger.last_run_status).toBe('not_run');
+    const en = WORKER_NOTICES.en;
+    expect(trigger.last_run_result).toBe(`${en.runLimitTooLow('$0.10', '$0.12')} ${en.notRunEventNotAgain}`);
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([en.eventsNotRun(1, EVENT_RUN_LIMIT_NOT_STARTED)]);
     expect(engine.escalateToUser).not.toHaveBeenCalled();
   });
 

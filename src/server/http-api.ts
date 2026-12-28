@@ -699,6 +699,8 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
  *  list does not name leaves with the plan's words. */
 const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
   watch_allow_list: false, read_refused: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
+  // Amounts and step counts only.
+  limit_stop: true,
 };
 
 /**
