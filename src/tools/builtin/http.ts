@@ -57,7 +57,7 @@ import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShop
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
 import { bulkPlanLockedFor, planWayFor } from '../../core/bulk-plan-model-lock.js';
-import { chatIsContained, containedCallRefusal, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
+import { chatIsContained, containedCallRefusal, containedStoreScopesAllowed, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -2326,6 +2326,17 @@ async function mintStorePassFor(
 
 const CONTAINMENT_UNWRITABLE = 'this engine could not record that this chat or run reads the store, so nothing was sent to the store. Try again later.';
 
+/**
+ * The refusal a chat gets for a store connection that may read more than products
+ * (`containedStoreScopesAllowed`), or whose grant names no scopes. It names the way out: the owner
+ * connects the store again, with the store's app granting no customer, order or delivery scopes,
+ * since the app and not the link decides what the token holds.
+ */
+export function storeScopesRefusal(profileId: string): string {
+  return `the Shopify store connection of api_profile "${profileId}" may read more than products (customers, orders or deliveries), or this engine does not know what it may read, so a chat reads nothing through it and nothing was sent to the store. `
+    + 'Tell the user that the owner of this lynox instance connects the store again, with the store\'s app granting only product scopes (products, files, inventory, translations) and none for customers, orders or deliveries, with api_setup action "connect".';
+}
+
 /** The store refusals a bulk run halts on by name, keyed by their text (each one constant). */
 const STORE_ATTACH_REFUSALS: ReadonlyMap<string, StoreAttachRefusal> = new Map<string, StoreAttachRefusal>([
   [SHOPIFY_SELF_HOSTED, 'shopifySelfHosted'],
@@ -2756,6 +2767,12 @@ async function attachEngineManagedAuth(
         // An expiring connection whose binding a refresh took away ended there: a bulk run says so.
         const ended = typeof bound !== 'string' && attachPreset?.expiringParam !== undefined && (held.oauth_grant?.state === 'refresh-dead' || typeof held.auth?.oauth?.token_expires_at === 'number');
         return { refusal: `Error: the Shopify store connection of api_profile "${profile.id}" is not the one this engine connected, so nothing was sent to the store. Connect it again with api_setup action "connect".`, reconnect: ended ? 'ended' : undefined };
+      }
+      // A chat reads a store only through a connection whose token cannot read customers, orders
+      // or deliveries (`containedStoreScopesAllowed`): before the containment, so a refused request
+      // contains nothing and nothing is sent. A bulk run reads through the engine's own documents.
+      if ('threadId' in container && !containedStoreScopesAllowed(held.oauth_grant?.granted_scope)) {
+        return { refusal: `Error: ${storeScopesRefusal(profile.id)}` };
       }
       // Step 6b, the containment and the pass: after every refusal above, so a request refused
       // there records nothing and contains nothing (`mintStorePassFor`). The pass's own checks

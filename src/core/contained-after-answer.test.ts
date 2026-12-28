@@ -407,7 +407,7 @@ describe('http_request in a contained chat, at the handler alone', () => {
       id: 'shop-a', name: 'Acme', base_url: ORIGIN, description: 'stub',
       auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'acme' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
       custom_endpoint_ack: { accepted: true, hosts: [STORE_HOST], accepted_at: '2026-10-18T00:00:00.000Z' },
-      oauth_grant: { origin: 'callback', state: 'connected', store_binding: bind('shop-a', ORIGIN, TOKEN) },
+      oauth_grant: { origin: 'callback', state: 'connected', granted_scope: ['write_products', 'write_files', 'write_translations', 'read_locales'], store_binding: bind('shop-a', ORIGIN, TOKEN) },
     } as ApiProfile);
     ctx = createToolContext({});
     ctx.shellIsolation = { kind: 'sidecar', socket: '/run/lynox/shell.sock', root: {} } as never;
