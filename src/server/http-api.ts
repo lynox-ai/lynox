@@ -5401,7 +5401,7 @@ export class LynoxHTTPApi {
     // SvelteKit handles its own auth (session cookies), body parsing, and CSP.
     if (!pathname.startsWith('/api/') && this.webUiHandler) {
       // The Web UI keys its sign-in lock on getClientAddress(): hand it the one address the engine
-      // resolved for this request, the same key as its own limiter and audit (see client-ip.ts).
+      // resolved for this request, the same key as its IP allowlist and rate limit (see client-ip.ts).
       if (this.webUiAddressFromEngine) req.headers['x-forwarded-for'] = clientIp;
       await this.webUiHandler(req, res);
       return;

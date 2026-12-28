@@ -123,7 +123,8 @@ describe('LynoxHTTPApi passes the Web UI the address it trusts', () => {
   };
   type Running = { api: LynoxHTTPApi; inner: Inner; base: string; dir: string; seen: Array<string | string[] | undefined> };
   const saved: Record<string, string | undefined> = {};
-  const running: Running[] = [];
+  /** Every engine and data dir made, recorded before init() so afterAll cleans up one whose start threw. */
+  const made: Array<{ api: LynoxHTTPApi; dir: string }> = [];
 
   /** An engine on a free port, with LYNOX_TRUST_PROXY as given at start() and a Web UI stub that records the header. */
   async function startEngine(trustProxy: boolean): Promise<Running> {
@@ -136,6 +137,7 @@ describe('LynoxHTTPApi passes the Web UI the address it trusts', () => {
     else delete process.env['LYNOX_TRUST_PROXY'];
     reloadConfig();
     const api = new LynoxHTTPApi();
+    made.push({ api, dir });
     await api.init();
     await api.start(0);
     const inner = api as unknown as Inner;
@@ -147,7 +149,6 @@ describe('LynoxHTTPApi passes the Web UI the address it trusts', () => {
       res.writeHead(200);
       res.end('shell');
     };
-    running.push(r);
     return r;
   }
 
@@ -163,13 +164,13 @@ describe('LynoxHTTPApi passes the Web UI the address it trusts', () => {
 
   afterAll(async () => {
     try {
-      for (const r of running) await r.api.shutdown();
+      for (const m of made) await m.api.shutdown().catch(() => undefined);
     } finally {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }
-      for (const r of running) rmSync(r.dir, { recursive: true, force: true });
+      for (const m of made) rmSync(m.dir, { recursive: true, force: true });
       reloadConfig();
     }
   });
