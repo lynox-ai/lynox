@@ -95,22 +95,32 @@ const JSON_STRING_DEPTH = 4;
 /** A json cell that holds an escape takes one unit of the budget per this many characters. */
 const JSON_CHARS_PER_UNIT = 1024;
 
-/** A json string literal as written: its quotes and what stands between them, escapes included. */
-const STRING_LITERAL = /"(?:[^"\\]|\\.)*"/g;
+/**
+ * A json string literal as written: its opening quote, what follows it, escapes included, and its
+ * closing quote, or the end of the text when it has none (group 1 is then empty). It cannot fail
+ * once it has started, so the scan stays linear in the text, whatever the text holds.
+ */
+const STRING_LITERAL = /"(?:[^"\\]|\\[\s\S]?)*("|$)/g;
 
 /**
  * Whether a json text holds the term in one of its string literals (a key or a value) read as the
  * text it stands for, so a value written with escapes (`\u00fc`) is found. Each literal is decoded
- * on its own: a key that stands twice is read both times, and the text does not need to parse.
- * A literal that decodes to json text is read again, down to {@link JSON_STRING_DEPTH}; past it,
- * `partial`. A literal without an escape is not decoded: the stored text was matched already.
+ * on its own: a key that stands twice is read both times. A literal that decodes to json text is
+ * read again, down to {@link JSON_STRING_DEPTH}. A literal without an escape is not decoded: the
+ * text around it was matched already. `partial` when an escape could not be read as the text it
+ * stands for: a literal past the depth, one without its closing quote, one that does not decode,
+ * or a backslash outside every literal.
  */
 function decodedLiteralsMatch(text: string, matches: (text: string) => boolean, depth: number): 'hit' | 'miss' | 'partial' {
   let partial = false;
+  let end = 0;
   for (const literal of text.matchAll(STRING_LITERAL)) {
+    if (text.slice(end, literal.index).includes('\\')) partial = true;
+    end = literal.index + literal[0].length;
     if (!literal[0].includes('\\')) continue;
+    if (literal[1] !== '"') { partial = true; continue; }
     let decoded: unknown;
-    try { decoded = JSON.parse(literal[0]); } catch { continue; }
+    try { decoded = JSON.parse(literal[0]); } catch { partial = true; continue; }
     if (typeof decoded !== 'string') continue;
     if (matches(decoded)) return 'hit';
     if (!decoded.includes('"')) continue;
@@ -119,6 +129,7 @@ function decodedLiteralsMatch(text: string, matches: (text: string) => boolean, 
     if (inner === 'hit') return 'hit';
     if (inner === 'partial') partial = true;
   }
+  if (text.slice(end).includes('\\')) partial = true;
   return partial ? 'partial' : 'miss';
 }
 

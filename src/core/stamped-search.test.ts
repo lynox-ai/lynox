@@ -248,6 +248,38 @@ describe('the owner\'s search over stamped data', () => {
     expect(r.complete).toBe(false);
   });
 
+  it('counts a table as not read where an escape stands in a literal without its closing quote, in one that does not decode, or outside every literal', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"Otto \\u00e9"}' }], stamp: ROW }, SHOP);
+    expect(search('Müller').complete).toBe(true);
+    for (const payload of [
+      '{"note":"Kunde M\\u00fcller',
+      '{"who":"M\\u00fcller\\q"}',
+      '{"who":M\\u00fcller}',
+    ]) {
+      const name = `shop_notes_${ds.listCollections(OWNER).length}`;
+      ds.createCollection({ name, scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+      ds.insertRecords({ collection: name, records: [{ payload }], stamp: ROW }, SHOP);
+      const r = search('Müller');
+      expect([payload, r.unreadable.tables, r.complete]).toEqual([payload, 1, false]);
+      ds.dropCollection(name, SHOP);
+    }
+  });
+
+  it('reads a json cell with a literal that never closes in time linear in its length', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"Otto"}' }], stamp: ROW }, SHOP);
+    search('Müller');
+    // One quote and fifty thousand escaped quotes after it, about 100 KB: a scan that tries each
+    // quote as a start and backtracks takes seconds here.
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '"' + '\\"'.repeat(50_000) }], stamp: ROW }, SHOP);
+    const started = performance.now();
+    const r = search('Müller');
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(r.unreadable.tables).toBe(1);
+    expect(r.complete).toBe(false);
+  });
+
   it('charges a json cell with an escape to the budget by its length, and one without none', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     const long = 'x'.repeat(5000);
