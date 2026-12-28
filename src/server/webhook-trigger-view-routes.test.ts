@@ -15,7 +15,7 @@ import { TriggerStore } from '../core/trigger-store.js';
 import { WEBHOOK_ALARM_WINDOW_MS, WebhookDeliveryCounts } from '../core/webhook-alarm.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
 import { OWNER_PRINCIPAL, principalTag } from '../core/request-principal.js';
-import { EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, WORKER_NOTICES } from '../core/worker-notices.js';
+import { EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WORKER_NOTICES } from '../core/worker-notices.js';
 
 /**
  * What the trigger page reads of a webhook trigger, on a real engine: the switch in the config,
@@ -190,7 +190,8 @@ describe('webhook trigger view routes (real engine)', () => {
     const body = JSON.parse(text) as { events: Array<{ id: string; state: string; received_at: string; ended_at: string; reason: string | null }>; waiting: number };
     expect(body.waiting).toBe(1);
     expect(body.events.map((e) => [e.id, e.state])).toEqual([[dropped, 'dropped'], [failed, 'failed']]);
-    expect(Object.keys(body.events[0]!).sort()).toEqual(['ended_at', 'id', 'reason', 'received_at', 'state']);
+    expect(Object.keys(body.events[0]!).sort()).toEqual(['ended_at', 'id', 'reason', 'received_at', 'runs_again', 'state']);
+    expect(body.events.map((e) => (e as { runs_again?: boolean }).runs_again)).toEqual([false, true]);
     expect(body.events[1]!.reason).toBe(EVENT_RUN_FAILED_EN);
     expect(text).not.toContain('Secret value of a third party');
     expect(text).not.toContain('x-shopify-topic');
@@ -266,6 +267,32 @@ describe('webhook trigger view routes (real engine)', () => {
     expect(stateOf(held)).toBe('failed');
   });
 
+  it('refuses to start again an event the owner stopped or whose values cannot be read, and the list says so', async () => {
+    const t = trigger('products/update');
+    const stopped = event(t.id, 'failed', EVENT_STOPPED);
+    const unreadable = event(t.id, 'failed', EVENT_VALUES_UNREADABLE);
+    const bare = event(t.id, 'failed_no_values');
+    const runnable = event(t.id, 'failed');
+    for (const id of [stopped, unreadable]) {
+      const res = await request('session', 'POST', `/api/triggers/webhook/${t.id}/events/${id}/run`);
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { code?: string }).code).toBe('not_rerunnable');
+      expect(stateOf(id)).toBe('failed');
+    }
+    const list = await request('session', 'GET', `/api/triggers/webhook/${t.id}/events`);
+    const shown = new Map(((await list.json()) as { events: Array<{ id: string; runs_again: boolean }> }).events.map((e) => [e.id, e.runs_again]));
+    expect([stopped, unreadable, bare, runnable].map((id) => shown.get(id))).toEqual([false, false, false, true]);
+  });
+
+  it('a start by hand clears the first run\'s id and its unknown-outcome report, so this run is told on its own', async () => {
+    const t = trigger('products/update');
+    const id = event(t.id, 'failed');
+    engine().getEngineDb()!.getDb().prepare("UPDATE inbound_events SET run_id = 'run-first', unknown_reported_at = '2026-12-28T00:00:00.000Z' WHERE id = ?").run(id);
+    expect(ledger().requeueFailed(id, t.id)).toBe(true);
+    expect(engine().getEngineDb()!.getDb().prepare('SELECT run_id, unknown_reported_at, reason, attempt_id, reported_at FROM inbound_events WHERE id = ?').get(id))
+      .toEqual({ run_id: null, unknown_reported_at: null, reason: null, attempt_id: null, reported_at: null });
+  });
+
   it('a start by hand is refused under a token, to a person with access, and with the switch off', async () => {
     const t = trigger('products/update');
     const id = event(t.id, 'failed');
@@ -281,7 +308,7 @@ describe('webhook trigger view routes (real engine)', () => {
   it('a webhook trigger route that finds no trigger says so in a full sentence', async () => {
     const del = await request('session', 'DELETE', '/api/triggers/webhook/no-such');
     expect(del.status).toBe(404);
-    expect(((await del.json()) as { error: string }).error).toBe('Trigger not found.');
+    expect(await del.json()).toMatchObject({ error: 'Trigger not found.', code: 'not_found' });
     const enable = await request('session', 'POST', '/api/triggers/webhook/no-such/enable');
     expect(enable.status).toBe(404);
     expect(((await enable.json()) as { error: string }).error).toBe('Trigger not found.');

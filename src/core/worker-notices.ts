@@ -72,6 +72,8 @@ export const RESUMED_RUN_NOT_CONTAINED = 'This run\'s chat was marked as holding
  *  the sweep writes is `failed`, and this is the line a human sees next to it. */
 export const WAIT_EXPIRED_RESULT = 'The run asked a question and the wait ran out before an answer arrived.';
 export const EVENT_STOPPED = 'An event\'s run was stopped on your instruction. It does not run again.';
+/** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
+export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
 /**
  * lynox's own sentences for how a run ended, on the trigger and on a webhook event. They carry
  * nothing the run read, and other paths compare with them (the drain's push, a plan's takeover,
@@ -770,7 +772,7 @@ const EN: WorkerNotices = Object.freeze({
   eventsNotRun: (count: number, why: string) => count === 1 ? `An event was not run: ${why}` : `${String(count)} events were not run: ${why}`,
   eventOutcomeUnknown: EVENT_OUTCOME_UNKNOWN,
   webhookAlarm: (failures: number) =>
-    `Within one hour, ${failures === 1 ? '1 delivery' : `${String(failures)} deliveries`} failed the signature check and no new delivery passed it. More under Automation → Trigger.`,
+    `Within one hour, ${failures === 1 ? '1 delivery' : `${String(failures)} deliveries`} failed the signature check and no new delivery passed it. More under Automation → Triggers.`,
 
   mandateUnstamped: MANDATE_UNSTAMPED_RESULT,
   planAuthorsUnreadable: 'Could not read who set up the workflow this schedule runs, so it did not run.',
@@ -872,6 +874,15 @@ export function isOwnEventReason(stored: string): boolean {
 }
 
 /**
+ * Whether the owner may start an ended event again by hand: a failed one that kept its values,
+ * unless the owner stopped its run, which said it does not run again, or its values cannot be read
+ * with this instance's key, so it would only fail again.
+ */
+export function eventRunsAgain(state: 'failed' | 'dropped', stored: string | null, hasValues: boolean): boolean {
+  return state === 'failed' && hasValues && stored !== EVENT_STOPPED && stored !== EVENT_VALUES_UNREADABLE;
+}
+
+/**
  * An ended event's stored reason as the trigger's page shows it, by the rule the push follows:
  * lynox's own sentences in the owner's language, a mapping refusal by its sentence only, and any
  * other text, which can hold a run's error with a third party's words, not at all. A failed run
@@ -879,9 +890,14 @@ export function isOwnEventReason(stored: string): boolean {
  */
 export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'dropped', stored: string | null): string | null {
   if (stored === null) return null;
-  if (isOwnEventReason(stored) || stored === EVENT_STOPPED) return notices.eventReason(stored);
+  // A drop, and a run that did not start, as the push groups them: any of lynox's own sentences.
+  if (state === 'dropped' || EVENT_NOT_STARTED_REASONS.has(stored)) {
+    return isOwnEventReason(stored) ? notices.eventReason(stored) : notices.eventReasonWithheld;
+  }
+  // A failed run: only the fixed set, since a run's error can be shaped like any pattern sentence.
+  if (OWN_FAILURE_REASONS.has(stored)) return notices.eventReason(stored);
   if (stored.startsWith(EVENT_MAPPING_REFUSED)) return notices.eventReason(EVENT_MAPPING_REFUSED);
-  return state === 'failed' ? notices.eventReason(EVENT_RUN_FAILED_EN) : notices.eventReasonWithheld;
+  return notices.eventReason(EVENT_RUN_FAILED_EN);
 }
 
 function deEventReasonTable(): Readonly<Record<string, string>> {

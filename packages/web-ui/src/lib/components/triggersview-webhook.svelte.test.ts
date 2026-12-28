@@ -255,11 +255,12 @@ describe('a webhook trigger\'s row', () => {
 		expect(alarmLines({ window_start: '', failures: 4, duplicates: 3 })[1]).toBe('3 deliveries came in again. lynox skipped these repeats.');
 	});
 
-	it('lists its events on demand and offers "Run again" only on a failed one, after a confirmation', async () => {
+	it('lists its events on demand and offers "Run again" only where the engine allows it, after a confirmation', async () => {
 		const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
 		rows = [{ ...WEBHOOK_ROW, webhook: view({ waiting: 2, failed: 1 }) }];
 		events = [
-			{ id: 'e-f', state: 'failed', received_at: '2026-12-28T08:00:00.000Z', ended_at: '2026-12-28T08:01:00.000Z', reason: 'Der Workflow-Lauf wurde nicht abgeschlossen.' },
+			{ id: 'e-f', state: 'failed', received_at: '2026-12-28T08:00:00.000Z', ended_at: '2026-12-28T08:01:00.000Z', reason: 'Der Workflow-Lauf wurde nicht abgeschlossen.', runs_again: true },
+			{ id: 'e-s', state: 'failed', received_at: '2026-12-27T09:00:00.000Z', ended_at: '2026-12-27T09:01:00.000Z', reason: 'Angehalten.', runs_again: false },
 			{ id: 'e-d', state: 'dropped', received_at: '2026-12-27T08:00:00.000Z', ended_at: '2026-12-27T08:00:00.000Z', reason: 'Der Trigger nimmt keine Ereignisse an.' },
 		];
 		await render();
@@ -268,8 +269,8 @@ describe('a webhook trigger\'s row', () => {
 		q('[data-webhook-events-toggle]')!.click();
 		await settle();
 		const items = all('[data-webhook-event]');
-		expect(items.map((i) => i.getAttribute('data-webhook-event'))).toEqual(['failed', 'dropped']);
-		expect(items.map((i) => i.querySelector('[data-webhook-event-retry]') !== null)).toEqual([true, false]);
+		expect(items.map((i) => i.getAttribute('data-webhook-event'))).toEqual(['failed', 'failed', 'dropped']);
+		expect(items.map((i) => i.querySelector('[data-webhook-event-retry]') !== null)).toEqual([true, false, false]);
 		const eventReads = (): number => calls.filter((c) => c.method === 'GET' && c.url.endsWith('/triggers/webhook/w-1/events')).length;
 		expect(eventReads()).toBe(1);
 		const runs = (): number => calls.filter((c) => c.method === 'POST' && c.url.endsWith('/triggers/webhook/w-1/events/e-f/run')).length;

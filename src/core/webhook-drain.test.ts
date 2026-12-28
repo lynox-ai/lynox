@@ -1593,7 +1593,7 @@ describe('the webhook drain', () => {
       await loop.tick();
       expect(alarms()).toBe(1);
       const body = String((notify.mock.calls.find((call) => String((call[0] as { body: string }).body).includes('signature check and no new delivery passed it'))![0] as { body: string }).body);
-      expect(body).toBe('Within one hour, 3 deliveries failed the signature check and no new delivery passed it. More under Automation → Trigger.');
+      expect(body).toBe('Within one hour, 3 deliveries failed the signature check and no new delivery passed it. More under Automation → Triggers.');
       await loop.tick();
       expect(alarms()).toBe(1);
     });

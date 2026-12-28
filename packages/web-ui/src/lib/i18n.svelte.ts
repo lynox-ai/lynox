@@ -3688,6 +3688,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.webhook.refusal.event_not_found': { de: 'Dieses Ereignis gibt es bei diesem Trigger nicht.', en: 'This trigger has no such event.' },
 	'triggers.webhook.refusal.not_failed': { de: 'Nur ein fehlgeschlagenes Ereignis lässt sich noch einmal ausführen.', en: 'Only a failed event can be run again.' },
 	'triggers.webhook.refusal.values_gone': { de: 'Die Werte dieses Ereignisses sind nicht mehr gespeichert, darum lässt es sich nicht noch einmal ausführen.', en: 'The values of this event are no longer kept, so it cannot be run again.' },
+	'triggers.webhook.refusal.not_rerunnable': { de: 'Dieses Ereignis läuft nicht noch einmal: Sein Lauf wurde angehalten, oder seine Werte lassen sich nicht lesen.', en: 'This event does not run again: its run was stopped, or its values cannot be read.' },
 	'triggers.webhook.refusal.trigger_not_live': { de: 'Dieser Trigger nimmt gerade keine Ereignisse an, darum lässt sich das Ereignis nicht noch einmal ausführen.', en: 'This trigger takes no events right now, so the event cannot be run again.' },
 	'triggers.webhook.refusal.other': { de: 'Das ging nicht. Versuch es noch einmal.', en: 'That did not work. Try again.' },
 	'triggers.subtitle': { de: 'Automatische Abläufe, die lynox für dich nach Zeitplan oder bei Ereignissen ausführt.', en: 'Automated runs lynox does for you on a schedule or when something happens.' },

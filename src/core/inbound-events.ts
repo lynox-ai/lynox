@@ -57,6 +57,8 @@ export interface EndedEvent {
   /** When it took the state it is in. */
   endedAt: string;
   reason: string | null;
+  /** Whether it still holds its values; never the values themselves. */
+  hasValues: boolean;
 }
 
 /** How a run of an event ended, as the drain writes it. */
@@ -204,11 +206,11 @@ export class InboundEventStore {
    */
   listEnded(triggerId: string, since: string, limit: number): EndedEvent[] {
     return (this.db.prepare(
-      `SELECT id, state, received_at, updated_at, reason FROM inbound_events
+      `SELECT id, state, received_at, updated_at, reason, values_json IS NOT NULL AS has_values FROM inbound_events
        WHERE trigger_id = ? AND state IN ('failed', 'dropped') AND received_at >= ?
        ORDER BY received_at DESC, id DESC LIMIT ?`,
-    ).all(triggerId, since, limit) as Array<{ id: string; state: 'failed' | 'dropped'; received_at: string; updated_at: string; reason: string | null }>)
-      .map((r) => ({ id: r.id, state: r.state, receivedAt: r.received_at, endedAt: r.updated_at, reason: r.reason }));
+    ).all(triggerId, since, limit) as Array<{ id: string; state: 'failed' | 'dropped'; received_at: string; updated_at: string; reason: string | null; has_values: number }>)
+      .map((r) => ({ id: r.id, state: r.state, receivedAt: r.received_at, endedAt: r.updated_at, reason: r.reason, hasValues: r.has_values === 1 }));
   }
 
   /** How many of the trigger's events received since `since` failed. */
@@ -227,12 +229,12 @@ export class InboundEventStore {
   /**
    * The owner's start by hand of a failed event: `failed` → `received`, in one statement and only
    * while it is a failed event of `triggerId` that still holds its values, so of two calls at once
-   * only one moves it. The drain runs it at its next pass, with the same values. Its reason and its
-   * report are cleared, so the outcome of this run is told like a new one.
+   * only one moves it. The drain runs it at its next pass, with the same values. Its reason, run, and
+   * both reports are cleared, so the outcome of this run is told like a new one.
    */
   requeueFailed(id: string, triggerId: string, now = new Date().toISOString()): boolean {
     return this.db.prepare(
-      `UPDATE inbound_events SET state = 'received', reason = NULL, attempt_id = NULL, reported_at = NULL, updated_at = ?
+      `UPDATE inbound_events SET state = 'received', reason = NULL, run_id = NULL, attempt_id = NULL, reported_at = NULL, unknown_reported_at = NULL, updated_at = ?
        WHERE id = ? AND trigger_id = ? AND state = 'failed' AND values_json IS NOT NULL`,
     ).run(now, id, triggerId).changes === 1;
   }

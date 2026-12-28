@@ -140,7 +140,7 @@ import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
-import { WORKER_NOTICES, memberEndOfStatus, shownEventReason } from '../core/worker-notices.js';
+import { WORKER_NOTICES, eventRunsAgain, memberEndOfStatus, shownEventReason } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
 import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
@@ -12260,7 +12260,7 @@ export class LynoxHTTPApi {
       const subs = await engine.getWebhookSubscriptions();
       if (!requireService(res, subs, 'Webhook triggers')) return;
       await this.#answerWebhook(res, async () => {
-        if (!(await subs.remove(params['id']!))) { errorResponse(res, 404, 'Trigger not found.'); return; }
+        if (!(await subs.remove(params['id']!))) { errorResponse(res, 404, 'Trigger not found.', 'not_found'); return; }
         jsonResponse(res, 200, { deleted: true });
       });
     }, ownerOnly('delete a webhook trigger')));
@@ -12293,6 +12293,7 @@ export class LynoxHTTPApi {
         events: ledger.listEnded(id, since, ENDED_EVENTS_SHOWN_MAX).map((e) => ({
           id: e.id, state: e.state, received_at: e.receivedAt, ended_at: e.endedAt,
           reason: shownEventReason(notices, e.state, e.reason),
+          runs_again: eventRunsAgain(e.state, e.reason, e.hasValues),
         })),
         waiting: ledger.countWaiting(id),
       });
@@ -12315,6 +12316,7 @@ export class LynoxHTTPApi {
       if (event === undefined) { errorResponse(res, 404, 'Event not found.', 'event_not_found'); return; }
       if (event.state !== 'failed') { errorResponse(res, 409, 'Only a failed event can be run again.', 'not_failed'); return; }
       if (event.valuesJson === null) { errorResponse(res, 409, 'The values of this event are no longer kept, so it cannot be run again.', 'values_gone'); return; }
+      if (!eventRunsAgain('failed', event.reason, true)) { errorResponse(res, 409, 'This event does not run again: its run was stopped, or its values cannot be read.', 'not_rerunnable'); return; }
       const live = triggers.findAcceptingWebhook(id) !== undefined && row.sourceConnectionId !== null
         && parseWebhookSpec(row.conditionJson)?.state === undefined;
       if (!live) { errorResponse(res, 409, 'This trigger takes no events now, so the event cannot be run again.', 'trigger_not_live'); return; }

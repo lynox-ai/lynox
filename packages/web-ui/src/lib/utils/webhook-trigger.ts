@@ -30,6 +30,8 @@ export interface WebhookEvent {
 	received_at: string;
 	ended_at: string;
 	reason: string | null;
+	/** Whether the owner may start it again by hand (the engine decides; the route checks again). */
+	runs_again?: boolean;
 }
 
 const TOPIC_KEYS: Readonly<Record<string, string>> = {
@@ -92,6 +94,7 @@ const REFUSAL_KEYS: Readonly<Record<string, string>> = {
 	event_not_found: 'triggers.webhook.refusal.event_not_found',
 	not_failed: 'triggers.webhook.refusal.not_failed',
 	values_gone: 'triggers.webhook.refusal.values_gone',
+	not_rerunnable: 'triggers.webhook.refusal.not_rerunnable',
 	trigger_not_live: 'triggers.webhook.refusal.trigger_not_live',
 };
 
