@@ -1,13 +1,14 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import type { NetworkInterfaceInfo } from 'node:os';
 
-const nics = vi.hoisted(() => ({ value: {} as Record<string, Array<{ address: string }>>, reads: 0 }));
+const nics = vi.hoisted(() => ({ value: {} as Record<string, Array<{ address: string; cidr: string | null }>>, reads: 0, fail: false }));
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
   return {
     ...actual,
     networkInterfaces: (): NodeJS.Dict<NetworkInterfaceInfo[]> => {
       nics.reads += 1;
+      if (nics.fail) throw new Error('getifaddrs failed');
       return nics.value as unknown as NodeJS.Dict<NetworkInterfaceInfo[]>;
     },
   };
@@ -112,7 +113,7 @@ describe('resolveClientIp', () => {
   describe('LYNOX_TRUSTED_PROXY_INTERFACE (only the proxy network may name an address)', () => {
     // The tenant compose of a managed host: `public0` is shared with the proxy only,
     // `eth1` is the internal network where other containers reach the engine directly.
-    const managedNics = { public0: [{ address: '192.168.144.2' }], eth1: [{ address: '192.168.128.2' }] };
+    const managedNics = { public0: [{ address: '192.168.144.2', cidr: '192.168.144.2/20' }], eth1: [{ address: '192.168.128.2', cidr: '192.168.128.2/20' }] };
 
     function onLocal(localAddress: string | undefined, remoteAddress: string, xff?: string): ProxyAwareRequest {
       return {
@@ -124,6 +125,7 @@ describe('resolveClientIp', () => {
     afterEach(() => {
       delete process.env['LYNOX_TRUSTED_PROXY_INTERFACE'];
       nics.value = {};
+      nics.fail = false;
     });
 
     it('takes the proxy-appended entry for a connection that arrived on the proxy interface', () => {
@@ -143,8 +145,48 @@ describe('resolveClientIp', () => {
       nics.value = managedNics;
       expect(resolveClientIp(onLocal('::ffff:192.168.144.2', '::ffff:192.168.144.3', '1.2.3.4'), true)).toBe('1.2.3.4');
       expect(resolveClientIp(onLocal('::ffff:192.168.128.2', '::ffff:192.168.128.3', '1.2.3.4'), true)).toBe('192.168.128.3');
-      nics.value = { public0: [{ address: '::ffff:192.168.144.2' }] };
+      // A cold cache (another interface name), so the interface side is read and normalised here.
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'public1';
+      nics.value = { public1: [{ address: '::ffff:192.168.144.2', cidr: '::ffff:192.168.144.0/20' }] };
       expect(resolveClientIp(onLocal('192.168.144.2', '192.168.144.3', '1.2.3.4'), true)).toBe('1.2.3.4');
+    });
+
+    it('SECURITY: a packet to the proxy-interface address from a peer outside its subnet keys on its socket address', () => {
+      // A peer on the internal network that addresses the engine's public address directly.
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'public0';
+      nics.value = managedNics;
+      expect(resolveClientIp(onLocal('192.168.144.2', '192.168.128.3', '1.2.3.4'), true)).toBe('192.168.128.3');
+      expect(resolveClientIp(onLocal('192.168.144.2', '192.168.160.1', '1.2.3.4'), true)).toBe('192.168.160.1');
+      expect(resolveClientIp(onLocal('192.168.144.2', '192.168.159.254', '1.2.3.4'), true)).toBe('1.2.3.4');
+    });
+
+    it('SECURITY: an IPv6 peer, a missing subnet or unreadable interfaces trust no one', () => {
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'public0';
+      nics.value = managedNics;
+      expect(resolveClientIp(onLocal('192.168.144.2', '2001:db8::3', '1.2.3.4'), true)).toBe('2001:db8::3');
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'public2';
+      nics.value = { public2: [{ address: '192.168.144.2', cidr: null }] };
+      expect(resolveClientIp(onLocal('192.168.144.2', '192.168.144.3', '1.2.3.4'), true)).toBe('192.168.144.3');
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'public3';
+      nics.fail = true;
+      expect(resolveClientIp(onLocal('192.168.144.2', '192.168.144.3', '1.2.3.4'), true)).toBe('192.168.144.3');
+      expect(trustedProxyInterfaceProblem(true)).toMatch(/no address/);
+    });
+
+    it('a /32 and a /0 subnet are read as ranges, a malformed one is not', () => {
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'p32';
+      nics.value = { p32: [{ address: '10.1.2.3', cidr: '10.1.2.3/32' }] };
+      expect(resolveClientIp(onLocal('10.1.2.3', '10.1.2.3', '1.2.3.4'), true)).toBe('1.2.3.4');
+      expect(resolveClientIp(onLocal('10.1.2.3', '10.1.2.4', '1.2.3.4'), true)).toBe('10.1.2.4');
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'p0';
+      nics.value = { p0: [{ address: '10.1.2.3', cidr: '0.0.0.0/0' }] };
+      expect(resolveClientIp(onLocal('10.1.2.3', '203.0.113.9', '1.2.3.4'), true)).toBe('1.2.3.4');
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'pbad';
+      nics.value = { pbad: [{ address: '10.1.2.3', cidr: '10.1.2.3/33' }] };
+      expect(resolveClientIp(onLocal('10.1.2.3', '10.1.2.4', '1.2.3.4'), true)).toBe('10.1.2.4');
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'poct';
+      nics.value = { poct: [{ address: '10.1.2.3', cidr: '10.1.2.3/24' }] };
+      expect(resolveClientIp(onLocal('10.1.2.3', '10.1.2.256', '1.2.3.4'), true)).toBe('10.1.2.256');
     });
 
     it('SECURITY: a connection without a local address keys on its socket address', () => {
@@ -162,7 +204,7 @@ describe('resolveClientIp', () => {
 
     it('SECURITY: an interface that does not exist trusts no peer, and the start reports it', () => {
       process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'public0';
-      nics.value = { eth1: [{ address: '192.168.128.2' }] };
+      nics.value = { eth1: [{ address: '192.168.128.2', cidr: '192.168.128.2/20' }] };
       expect(resolveClientIp(onLocal('192.168.128.2', '192.168.128.3', '1.2.3.4'), true)).toBe('192.168.128.3');
       expect(trustedProxyInterfaceProblem(true)).toMatch(/no address/);
     });
@@ -183,7 +225,7 @@ describe('resolveClientIp', () => {
       const readsBefore = nics.reads;
       expect(resolveClientIp(onLocal('192.168.144.2', '192.168.144.3', '1.2.3.4'), true)).toBe('1.2.3.4');
       expect(nics.reads).toBe(readsBefore);
-      nics.value = { public0: [{ address: '172.30.0.2' }], eth1: [{ address: '192.168.128.2' }] };
+      nics.value = { public0: [{ address: '172.30.0.2', cidr: '172.30.0.2/16' }], eth1: [{ address: '192.168.128.2', cidr: '192.168.128.2/20' }] };
       expect(resolveClientIp(onLocal('172.30.0.2', '172.30.0.3', '1.2.3.4'), true)).toBe('1.2.3.4');
     });
 
