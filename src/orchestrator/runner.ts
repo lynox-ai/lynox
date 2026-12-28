@@ -8,7 +8,7 @@ import { grantIdOf } from '../types/capability-contract.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { resolveRunModel, effectiveTierModelId } from '../core/tier-resolver.js';
 import { calculateCost } from '../core/pricing.js';
-import { checkSessionBudget, adjustSessionCost } from '../core/session-budget.js';
+import { checkSessionBudget, adjustSessionCost, checkPersistentBudget } from '../core/session-budget.js';
 import type { SessionCounters } from '../types/agent.js';
 import type { IMemory } from '../types/memory.js';
 import { loadAgentDef } from './agent-registry.js';
@@ -19,7 +19,7 @@ import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, undeclaredInlineS
 import { computePhases } from './graph.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
-import { GateRejectedError, GateExpiredError, GateSkippedError, StepReadRefusedError, StepReportedFailureError, StepReplayRefusedError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError, GateSkippedError, StepBudgetCapError, StepReadRefusedError, StepReportedFailureError, StepReplayRefusedError } from '../types/orchestration.js';
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
@@ -1342,6 +1342,7 @@ async function executeStep(
 
       const stepEstimate = calculateCost(stepModel, { input_tokens: 40_000, output_tokens: 16_000 });
       checkSessionBudget(stepCounters, stepEstimate);
+      stopAtPersistentCap(step.id);
       r = await spawnInline(resolvedStep, agentContext, config, options.parentTools, options.autonomy, options.parentToolContext, options.parentPrompt, options.userTimezone, options.parentMemory ?? null, options.capabilityContract, stepRunId, recordToolCall, options.secretStore, options.runTaint, options.parentActiveScopes, options.abortScope, options.principal, options.chatOrigin, options.parentChangeset, stepCounters.dataStoreOverwrites);
       costUsd = calculateCost(stepModel, { input_tokens: r.tokensIn, output_tokens: r.tokensOut });
       adjustSessionCost(stepCounters, costUsd - stepEstimate); // correct estimate to actual
@@ -1354,6 +1355,7 @@ async function executeStep(
 
       const stepEstimate = calculateCost(stepModel, { input_tokens: 40_000, output_tokens: 16_000 });
       checkSessionBudget(stepCounters, stepEstimate);
+      stopAtPersistentCap(step.id);
       r = await spawnViaAgent(step, agentDef, agentContext, config, options.gateAdapter, state.runId, options.autonomy, options.parentPrompt, options.userTimezone, options.capabilityContract, stepRunId, recordToolCall, options.secretStore, options.runTaint, options.abortScope, options.principal, options.parentToolContext, options.chatOrigin, options.parentChangeset, stepCounters.dataStoreOverwrites);
       costUsd = calculateCost(stepModel, { input_tokens: r.tokensIn, output_tokens: r.tokensOut });
       adjustSessionCost(stepCounters, costUsd - stepEstimate); // correct estimate to actual
@@ -1528,6 +1530,20 @@ async function executeStep(
       return 'halt';
     }
 
+    // The daily or monthly budget is used up: no later step could start either, so the run ends
+    // here whatever `on_failure` says, with the steps before it kept.
+    if (err instanceof StepBudgetCapError) {
+      stoppedOnFailure.add(state);
+      if (state.status === 'running') {
+        replaceableCause.add(state);
+        state.status = 'failed';
+        state.error = error.message;
+        state.errorReportedBy = undefined;
+        state.completedAt = new Date().toISOString();
+      }
+      return 'halt';
+    }
+
     const reported = err instanceof StepReportedFailureError;
     if (manifest.on_failure === 'stop') {
       stoppedOnFailure.add(state);
@@ -1559,7 +1575,29 @@ async function executeStep(
     // `notify` runs as `continue`: older workflows still carry the value, and it reports nothing
     // beyond what `continue` records.
     return 'ok';
+  } finally {
+    // What the step spent counts against the daily and monthly limits from here, on every way it
+    // ends: done, failed, rejected at its gate, stopped. Its `pipeline_step` row is left out of
+    // every aggregate, so this is the one place its spend is counted, and the check before the
+    // next step reads it. A step that threw before its model answered stamped no spend (0); a
+    // nested workflow's step books its own, so its caller's step stamps 0 here.
+    if (costUsd > 0 && options.runHistory) {
+      try {
+        options.runHistory.recordStepSpend({ runId: state.runId, modelId: stepModelId, tokensIn: stepTokensIn, tokensOut: stepTokensOut, costUsd });
+      } catch { /* best-effort, like every history write of the run */ }
+    }
   }
+}
+
+/**
+ * Throw when the daily or monthly AI budget no longer allows a step that runs a model. Read before
+ * every such step, after the steps before it booked their spend, so it sees this run's spend and
+ * every other run's. The step that is already running when the budget runs out is not stopped:
+ * its own cost guard bounds it.
+ */
+function stopAtPersistentCap(stepId: string): void {
+  const check = checkPersistentBudget();
+  if (!check.allowed) throw new StepBudgetCapError(stepId, check);
 }
 
 function makeSkipped(stepId: string, reason: string): AgentOutput {
