@@ -15,7 +15,7 @@ import { loadAgentDef } from './agent-registry.js';
 import { buildStepContext, contextForEventRun, resolveTaskTemplate, resolveInputTemplate } from './context.js';
 import { runStepsIssue } from './template-refs.js';
 import { shouldRunStep, buildConditionContext } from './conditions.js';
-import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, undeclaredInlineStepTier, headlessStepModelOverride, resolveStepSlotCreds, type SubAgentPromptHandles, type StepToolRecorder, type RunTaint, type ChatOrigin, type StepSpawnResult } from './runtime-adapter.js';
+import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, stepSpendOnThrow, undeclaredInlineStepTier, headlessStepModelOverride, resolveStepSlotCreds, type SubAgentPromptHandles, type StepToolRecorder, type RunTaint, type ChatOrigin, type StepSpawnResult } from './runtime-adapter.js';
 import { computePhases } from './graph.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
@@ -1440,6 +1440,17 @@ async function executeStep(
     return 'ok';
 
   } catch (err: unknown) {
+    // A spawn that threw after its model answered (a timeout, the owner's stop, a provider error)
+    // marks the error with what it had spent: stamp that here, so the step's row and the booking
+    // in the `finally` carry it like any other step's.
+    if (costUsd === 0 && stepModelId !== '') {
+      const spent = stepSpendOnThrow(err);
+      if (spent !== undefined) {
+        stepTokensIn = spent.tokensIn;
+        stepTokensOut = spent.tokensOut;
+        costUsd = calculateCost(stepModelId, { input_tokens: spent.tokensIn, output_tokens: spent.tokensOut });
+      }
+    }
     const error = err instanceof Error ? err : new Error(String(err));
     options.hooks?.onError?.(step.id, error);
     state.onlyRefusedReads = state.onlyRefusedReads !== false && error instanceof StepReadRefusedError && !error.alsoReported;
@@ -1577,14 +1588,20 @@ async function executeStep(
     return 'ok';
   } finally {
     // What the step spent counts against the daily and monthly limits from here, on every way it
-    // ends: done, failed, rejected at its gate, stopped. Its `pipeline_step` row is left out of
+    // ends: done, failed, rejected at its gate, timed out or stopped (the spawn marks a thrown
+    // error with what it had spent, read in the catch). Its `pipeline_step` row is left out of
     // every aggregate, so this is the one place its spend is counted, and the check before the
-    // next step reads it. A step that threw before its model answered stamped no spend (0); a
-    // nested workflow's step books its own, so its caller's step stamps 0 here.
+    // next step reads it. A step that threw before its model answered spent nothing (0); a nested
+    // workflow's step books its own, so its caller's step stamps 0 here. Not booked: a step whose
+    // process ends while it runs.
     if (costUsd > 0 && options.runHistory) {
       try {
         options.runHistory.recordStepSpend({ runId: state.runId, modelId: stepModelId, tokensIn: stepTokensIn, tokensOut: stepTokensOut, costUsd });
-      } catch { /* best-effort, like every history write of the run */ }
+      } catch {
+        // Best-effort, like every history write of the run, but not silent: this spend now
+        // misses the daily and monthly limits.
+        process.stderr.write(`[lynox:workflow] a step's spend could not be booked against the daily and monthly limits (run ${state.runId})\n`);
+      }
     }
   }
 }

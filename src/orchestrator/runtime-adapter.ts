@@ -1242,9 +1242,9 @@ export async function spawnViaAgent(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut);
     }
-    throw err;
+    throw withStepSpend(err, tokensIn, tokensOut);
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
@@ -1852,15 +1852,35 @@ export async function spawnInline(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut);
     }
-    throw err;
+    throw withStepSpend(err, tokensIn, tokensOut);
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
     // Deregister + backstop fold — see spawnViaAgent's finally.
     taintWiring.release(agent);
   }
+}
+
+/** What a step's agent had spent when its spawn threw, by the error it threw. */
+const spentWhenThrown = new WeakMap<object, { tokensIn: number; tokensOut: number }>();
+
+/**
+ * Mark `err` with the tokens a step's agent had spent when its spawn ended in a throw (a timeout,
+ * the owner's stop, a provider error after some turns answered), and return it unchanged, so the
+ * runner can still stamp and book what the step cost. The error keeps its type and message.
+ */
+export function withStepSpend<E>(err: E, tokensIn: number, tokensOut: number): E {
+  if (typeof err === 'object' && err !== null && (tokensIn > 0 || tokensOut > 0)) {
+    spentWhenThrown.set(err, { tokensIn, tokensOut });
+  }
+  return err;
+}
+
+/** The tokens {@link withStepSpend} marked on `err`, or `undefined` when it carries none. */
+export function stepSpendOnThrow(err: unknown): { tokensIn: number; tokensOut: number } | undefined {
+  return typeof err === 'object' && err !== null ? spentWhenThrown.get(err) : undefined;
 }
 
 /**

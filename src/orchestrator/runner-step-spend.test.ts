@@ -1,17 +1,23 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 // Only the step spawns are stubbed: everything the runner does around them — the budget checks
 // before a step, the step's cost, the booking on every way it ends — is real.
 const mockSpawnInline = vi.fn();
+const mockSpawnViaAgent = vi.fn();
 vi.mock('./runtime-adapter.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./runtime-adapter.js')>();
-  return { ...actual, spawnInline: (...args: unknown[]) => mockSpawnInline(...args) };
+  return {
+    ...actual,
+    spawnInline: (...args: unknown[]) => mockSpawnInline(...args),
+    spawnViaAgent: (...args: unknown[]) => mockSpawnViaAgent(...args),
+  };
 });
 
 import { runManifest, retryManifest } from './runner.js';
+import { withStepSpend, stepSpendOnThrow } from './runtime-adapter.js';
 import { RunHistory } from '../core/run-history.js';
 import { configurePersistentBudget, resetPersistentBudget, checkPersistentBudget } from '../core/session-budget.js';
 import type { Manifest, GateAdapter, GateDecision } from '../types/orchestration.js';
@@ -45,7 +51,20 @@ beforeEach(() => {
   h = new RunHistory(join(dir, 'history.db'));
   mockSpawnInline.mockReset();
   mockSpawnInline.mockResolvedValue(SPENT);
+  mockSpawnViaAgent.mockReset();
+  mockSpawnViaAgent.mockResolvedValue(SPENT);
 });
+
+// A named agent's definition, read from disk by the runner before its step runs.
+let agentsDir = '';
+beforeAll(() => {
+  agentsDir = mkdtempSync(join(tmpdir(), 'step-spend-agents-'));
+  writeFileSync(join(agentsDir, 'package.json'), '{"type":"module"}');
+  mkdirSync(join(agentsDir, 'named-agent'));
+  writeFileSync(join(agentsDir, 'named-agent', 'index.js'),
+    "export default { name: 'named-agent', version: '1', defaultTier: 'balanced', systemPrompt: 'x', tools: [] };\n");
+});
+afterAll(() => rmSync(agentsDir, { recursive: true, force: true }));
 
 afterEach(() => {
   resetPersistentBudget();
@@ -103,11 +122,34 @@ describe('a workflow step\'s spend counts against the daily and monthly limits',
     expect(today()).toBeCloseTo(afterFirst + ledger(retried.runId)[0]!, 10);
   });
 
+  it('books a step whose spawn threw after its model answered (a timeout, a stop, a provider error)', async () => {
+    mockSpawnInline.mockRejectedValueOnce(withStepSpend(new Error('Step "s1" timed out after 10ms'), SPENT.tokensIn, SPENT.tokensOut));
+    const state = await runManifest(inlineManifest(['s1']), CONFIG, { source: { kind: 'adhoc' as const }, parentTools: TOOLS, runHistory: h });
+    expect(state.status).toBe('failed');
+    const steps = stepRowCosts(state.runId);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toBeGreaterThan(0);
+    expect(ledger(state.runId)).toEqual(steps);
+    expect(today()).toBeCloseTo(steps[0]!, 10);
+  });
+
   it('books nothing for a step that threw before its model answered', async () => {
     mockSpawnInline.mockRejectedValueOnce(new Error('aborted'));
     const state = await runManifest(inlineManifest(['s1']), CONFIG, { source: { kind: 'adhoc' as const }, parentTools: TOOLS, runHistory: h });
     expect(state.status).toBe('failed');
     expect(ledger(state.runId)).toEqual([]);
+  });
+});
+
+describe('the spend a thrown spawn carries', () => {
+  it('is marked only when the agent spent something, and keeps the error as it was', () => {
+    const err = new Error('stopped');
+    expect(withStepSpend(err, 0, 0)).toBe(err);
+    expect(stepSpendOnThrow(err)).toBeUndefined();
+    expect(withStepSpend(err, 3, 4)).toBe(err);
+    expect(stepSpendOnThrow(err)).toEqual({ tokensIn: 3, tokensOut: 4 });
+    expect(err.message).toBe('stopped');
+    expect(stepSpendOnThrow('a string')).toBeUndefined();
   });
 });
 
@@ -137,6 +179,22 @@ describe('the daily and monthly limits are checked before every step', () => {
     expect(state.error).toMatch(/daily/i);
     expect(state.outputs.get('s1')?.result).toBe('done');
     expect(state.outputs.has('s3')).toBe(false);
+    expect(ledger(state.runId)).toHaveLength(1);
+  });
+
+  it('a named agent\'s step is checked the same way', async () => {
+    configurePersistentBudget({ costProvider: h, dailyCapUSD: 0.01 });
+    const manifest: Manifest = {
+      ...inlineManifest([]),
+      agents: [
+        { id: 'a1', agent: 'named-agent', runtime: 'agent' as const },
+        { id: 'a2', agent: 'named-agent', runtime: 'agent' as const },
+      ],
+    };
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: TOOLS, runHistory: h, agentsDir });
+    expect(mockSpawnViaAgent).toHaveBeenCalledTimes(1);
+    expect(state.status).toBe('failed');
+    expect(state.error).toMatch(/daily/i);
     expect(ledger(state.runId)).toHaveLength(1);
   });
 
