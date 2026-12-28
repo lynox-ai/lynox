@@ -9,7 +9,7 @@ import { TaskManager } from './task-manager.js';
 import { WorkflowStore } from './workflow-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
-import { WebhookDeliveryCounts, webhookAlarmSentence } from './webhook-alarm.js';
+import { WebhookDeliveryCounts } from './webhook-alarm.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
 import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
@@ -1579,13 +1579,13 @@ describe('the webhook drain', () => {
   });
 
   // The failure alarm: an ended hour in which a trigger's deliveries all failed their check is told
-  // once, naming the repeated deliveries; repeats alone, or a passed delivery, tell nothing.
+  // once, with the failures only (the trigger page names the repeats); repeats alone, or a passed delivery, tell nothing.
   describe('the failure alarm', () => {
     const lastHour = (): number => Date.now() - 60 * 60 * 1000;
     const countAt = (at: number): WebhookDeliveryCounts => new WebhookDeliveryCounts(engineDb, () => at);
     const alarms = (): number => pushes('signature check and no new delivery passed it');
 
-    it('tells the owner once of an hour of failures with no success, naming the repeats', async () => {
+    it('tells the owner once of an hour of failures with no success, in a push that fits', async () => {
       const t = shopifyTrigger();
       const c = countAt(lastHour());
       for (let i = 0; i < 3; i++) c.count(t, 'failure');
@@ -1593,9 +1593,7 @@ describe('the webhook drain', () => {
       await loop.tick();
       expect(alarms()).toBe(1);
       const body = String((notify.mock.calls.find((call) => String((call[0] as { body: string }).body).includes('signature check and no new delivery passed it'))![0] as { body: string }).body);
-      expect(body).toBe(webhookAlarmSentence(3, 2));
-      expect(body).toContain('3 deliveries failed');
-      expect(body).toContain('2 repeated deliveries');
+      expect(body).toBe('Within one hour, 3 deliveries failed the signature check and no new delivery passed it. More under Automation → Trigger.');
       await loop.tick();
       expect(alarms()).toBe(1);
     });

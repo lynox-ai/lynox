@@ -437,6 +437,14 @@ export interface WorkerNotices {
   eventsNotRun(count: number, why: string): string;
   /** An event that was running when the engine stopped (E3). */
   readonly eventOutcomeUnknown: string;
+  /**
+   * The failure alarm of a webhook trigger (`webhook-alarm.ts`), as a push: the first sentence of
+   * the alarm and where the rest is. A push body is cut at {@link PUSH_BODY_MAX}, so the repeats,
+   * the way out and what Shopify may do are said on the trigger's page. Numbers only,
+   * never a delivery's content, a header or the address. Only the owner sets up a webhook trigger,
+   * so only the owner is told and the sentence speaks to the owner.
+   */
+  webhookAlarm(failures: number): string;
   /** A mandate's schedule the owner has not confirmed (E4). */
   readonly mandateUnstamped: string;
   /** A schedule whose workflow's authors could not be read (E5). */
@@ -761,6 +769,9 @@ const EN: WorkerNotices = Object.freeze({
   eventReason: (stored: string) => stored,
   eventsNotRun: (count: number, why: string) => count === 1 ? `An event was not run: ${why}` : `${String(count)} events were not run: ${why}`,
   eventOutcomeUnknown: EVENT_OUTCOME_UNKNOWN,
+  webhookAlarm: (failures: number) =>
+    `Within one hour, ${failures === 1 ? '1 delivery' : `${String(failures)} deliveries`} failed the signature check and no new delivery passed it. More under Automation → Trigger.`,
+
   mandateUnstamped: MANDATE_UNSTAMPED_RESULT,
   planAuthorsUnreadable: 'Could not read who set up the workflow this schedule runs, so it did not run.',
   planEnded: PLAN_ENDED_RESULT,
@@ -1001,6 +1012,9 @@ const DE: WorkerNotices = Object.freeze({
   eventReason: deEventReason,
   eventsNotRun: (count: number, why: string) => count === 1 ? `Ein Ereignis wurde nicht ausgeführt: ${why}` : `${String(count)} Ereignisse wurden nicht ausgeführt: ${why}`,
   eventOutcomeUnknown: 'Ein Ereignis lief gerade, als die Engine anhielt. Es kann gewirkt haben und läuft nicht von selbst noch einmal. Prüf, ob es gewirkt hat, bevor du dasselbe von Hand tust.',
+  webhookAlarm: (failures: number) =>
+    `Innerhalb einer Stunde ist ${failures === 1 ? 'bei 1 Lieferung' : `bei ${String(failures)} Lieferungen`} die Signaturprüfung fehlgeschlagen, und keine neue Lieferung hat sie bestanden. Mehr unter Automation → Trigger.`,
+
   mandateUnstamped: DE_MANDATE_UNSTAMPED,
   planAuthorsUnreadable: 'Wer den Workflow dieses Zeitplans eingerichtet hat, liess sich nicht lesen; darum lief er nicht.',
   planEnded: DE_PLAN_ENDED,

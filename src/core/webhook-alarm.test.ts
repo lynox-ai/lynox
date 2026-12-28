@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
-import { WEBHOOK_ALARM_WINDOW_MS, WebhookDeliveryCounts, webhookAlarmSentence, windowStartOf } from './webhook-alarm.js';
+import { WEBHOOK_ALARM_WINDOW_MS, WebhookDeliveryCounts, windowStartOf } from './webhook-alarm.js';
 
 // The counts the failure alarm reads, on a real engine database: fixed hours, judged once ended,
 // claimed once.
@@ -49,13 +49,6 @@ describe('webhook delivery counts', () => {
     expect(counts.claim('fails', windowStartOf(HOUR))).toBe(true);
     expect(counts.claim('fails', windowStartOf(HOUR))).toBe(false);
     expect(counts.dueAlarms()).toEqual([]);
-  });
-
-  it('says one sentence in the singular and the plural, with repeats only when there are any', () => {
-    expect(webhookAlarmSentence(1, 0)).toBe('In one hour, 1 delivery failed its signature check and no new delivery passed it. The signing secret may have changed or be missing. If this goes on, the provider may remove the subscription.');
-    // A repeated delivery passed the check: the sentence says no NEW one did, never that none did.
-    expect(webhookAlarmSentence(4, 1)).toContain('4 deliveries failed their signature check and no new delivery passed it. 1 repeated delivery came in.');
-    expect(webhookAlarmSentence(4, 1)).not.toContain('none passed');
   });
 
   it('keeps a week of hours', () => {
