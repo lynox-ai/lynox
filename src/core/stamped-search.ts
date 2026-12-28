@@ -115,6 +115,9 @@ const STRING_LITERAL = /"(?:[^"\\]|\\[\s\S]?)*(?:"|$)/g;
 /** A json escape written out in text: what is left of a value escaped twice. A path's `\\Users` is none. */
 const JSON_ESCAPE = /\\["\\/bfnrtu]/;
 
+/** What a string needs to hold a number in any form, an escape that encodes a digit included: a digit. */
+const DIGIT = /\p{Nd}/u;
+
 /** Json text in a string: it starts with an object, an array or a string literal. */
 const LOOKS_LIKE_JSON = /^\s*["[{]/;
 
@@ -134,11 +137,12 @@ type JsonReadResult = 'hit' | 'miss' | 'partial';
 /**
  * Whether a json text holds the term, read as what it parses to: every key and string value, and
  * every number as its decimal form and, for a term that is a decimal number, by its value (so
- * `1.002e3` is found by `1002`). A string value is read further where it can hold more than it
- * shows ({@link nestedMatch}). `partial` when something in it could not be read: the text holds a
- * backslash and does not parse, a key stood twice (parsing keeps the last one; the text then holds
- * more string literals than the parsed value has keys and strings), or a string value that could
- * not be read further. Text without a backslash that does not parse is read as it shows, its
+ * `1.002e3` is found by `1002`). For a text term a string value is read further where it can hold
+ * more than it shows ({@link nestedMatch}). `partial` when something in it could not be read: the
+ * text holds a backslash and does not parse, a key stood twice (parsing keeps the last one; the text
+ * then holds more string literals than the parsed value has keys and strings), a string value that
+ * could not be read further, or, for a numeric term, a key or string with a digit in it that does
+ * not hold the term as it shows (a number in it is not compared by value). Text without a backslash that does not parse is read as it shows, its
  * numbers by their value too.
  */
 function jsonTextMatch(text: string, r: JsonRead, depth: number): JsonReadResult {
@@ -160,10 +164,14 @@ function parsedMatch(parsed: unknown, text: string, r: JsonRead, depth: number):
   const further: string[] = [];
   let strings = 0;
   let numberHit = false;
+  let numberUnread = false;
   const readString = (v: string): void => {
     strings++;
     texts.push(v);
-    if (v.includes('\\') || LOOKS_LIKE_JSON.test(v)) further.push(v);
+    // A numeric term is compared by value on this level only: a string with a digit in it could hold
+    // the number in another form, so it is not read for it, and not read further either.
+    if (r.numeric !== null) { if (DIGIT.test(v)) numberUnread = true; }
+    else if (v.includes('\\') || LOOKS_LIKE_JSON.test(v)) further.push(v);
   };
   const pending: unknown[] = [parsed];
   while (pending.length > 0) {
@@ -176,7 +184,7 @@ function parsedMatch(parsed: unknown, text: string, r: JsonRead, depth: number):
     }
   }
   if (numberHit || r.matches(texts.join('\u0000'))) return 'hit';
-  let partial = countLiterals(text) > strings;
+  let partial = numberUnread || countLiterals(text) > strings;
   for (const v of further) {
     const read = nestedMatch(v, r, depth);
     if (read === 'hit') return 'hit';
@@ -188,11 +196,11 @@ function parsedMatch(parsed: unknown, text: string, r: JsonRead, depth: number):
 /**
  * A string value read one level further: as json text where it parses as one, else with its
  * escapes decoded once more where it holds one (a value escaped twice: `\n`, `\u00fc`). `partial`
- * past {@link JSON_STRING_DEPTH}, when the budget runs out, when text with a json escape in it does
- * not decode (json in the middle of a text), and, for a numeric term, when json text does not parse
- * (its numbers are not compared by value). Text whose backslashes are no json escape (a path) is
- * plain text and was matched already; on the safe side a path whose backslash starts a json escape
- * (`C:\\temp\\Users`) counts as one when it does not decode.
+ * past {@link JSON_STRING_DEPTH}, when the budget runs out, or when text with a json escape in it
+ * does not decode (json in the middle of a text). Only a text term is read this far. Text whose
+ * backslashes are no json escape (a path) is plain text and was matched already; on the safe side a
+ * path whose backslash starts a json escape (`C:\\temp\\Users`) counts as one when it does not
+ * decode.
  */
 function nestedMatch(v: string, r: JsonRead, depth: number): JsonReadResult {
   if (depth >= JSON_STRING_DEPTH) return 'partial';
@@ -202,7 +210,7 @@ function nestedMatch(v: string, r: JsonRead, depth: number): JsonReadResult {
     try { inner = { value: JSON.parse(v) }; } catch { /* text, not json */ }
     if (inner !== null) return parsedMatch(inner.value, v, r, depth + 1);
   }
-  if (!v.includes('\\')) return r.numeric !== null ? 'partial' : 'miss';
+  if (!v.includes('\\')) return 'miss';
   let decoded: unknown;
   try { decoded = JSON.parse(`"${v}"`); } catch { return JSON_ESCAPE.test(v) ? 'partial' : 'miss'; }
   if (typeof decoded !== 'string') return 'miss';
