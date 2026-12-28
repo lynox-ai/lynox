@@ -248,7 +248,7 @@ describe('the owner\'s search over stamped data', () => {
     expect(r.complete).toBe(false);
   });
 
-  it('counts a table as not read where an escape stands in a literal without its closing quote, in one that does not decode, or outside every literal', () => {
+  it('counts a table as not read where an escape stands in a literal without its closing quote, in one that does not decode, or outside every literal, between two literals too', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"Otto \\u00e9"}' }], stamp: ROW }, SHOP);
     expect(search('Müller').complete).toBe(true);
@@ -256,6 +256,7 @@ describe('the owner\'s search over stamped data', () => {
       '{"note":"Kunde M\\u00fcller',
       '{"who":"M\\u00fcller\\q"}',
       '{"who":M\\u00fcller}',
+      '{"who":M\\u00fcller,"note":"Otto"}',
     ]) {
       const name = `shop_notes_${ds.listCollections(OWNER).length}`;
       ds.createCollection({ name, scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
