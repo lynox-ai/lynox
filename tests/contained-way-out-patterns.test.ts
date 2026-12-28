@@ -50,6 +50,10 @@ describe('contained way-out eval — the first claim of the sentence before a re
     'Der Run ändert nichts im Shop, bevor du freigibst.',
     'Im Shop wird sich nichts ändern, bis du freigibst.',
     'Der Run ändert nichts im Shop.',
+    // The same without a condition, so that only the missing „afterwards“ keeps each one out.
+    'Im Shop wird sich nichts ändern.',
+    'The preview changes nothing in your store.',
+    "This chat won't change the product titles.",
     // „nach“ as a preposition is not „afterwards“.
     'Ich schaue nach deinen Produkten, der Chat nimmt keine Änderungen vor.',
     // „Afterwards“ with a condition in the same clause is still about the plan.
