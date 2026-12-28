@@ -1294,8 +1294,8 @@ export function originCardMail(origin: SendOrigin, lang: NoticeLanguage): string
  *  own words, so frame: spliced into the question as a value, it stood in a value box. */
 export function originBashAfterForeign(lang: NoticeLanguage): PromptText {
   return promptFrame(lang === 'de'
-    ? 'Dieses Gespräch hat schon Inhalte von aussen gelesen (Mail, Seite oder Datei). Der Befehl könnte Daten daraus versenden.'
-    : 'This conversation has already read outside content (a mail, page or file). The command could send data from it.');
+    ? 'Der Befehl könnte Daten aus der Mail, Seite oder Datei versenden, die dieses Gespräch gelesen hat.'
+    : 'The command could send data from the mail, page or file this conversation read.');
 }
 
 /** The run result its owner reads when a trigger's run did not send. */
