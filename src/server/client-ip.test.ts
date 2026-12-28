@@ -173,6 +173,14 @@ describe('resolveClientIp', () => {
       expect(trustedProxyInterfaceProblem(true)).toMatch(/no address/);
     });
 
+    it('SECURITY: an empty or non-decimal prefix trusts no peer, it is not read as /0', () => {
+      for (const [i, cidr] of ['10.1.2.3/', '10.1.2.3', '10.1.2.3/0x10', '10.1.2.3/1e1', '10.1.2.3/ 8'].entries()) {
+        process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = `pfx${String(i)}`;
+        nics.value = { [`pfx${String(i)}`]: [{ address: '10.1.2.3', cidr }] };
+        expect(resolveClientIp(onLocal('10.1.2.3', '203.0.113.9', '1.2.3.4'), true), cidr).toBe('203.0.113.9');
+      }
+    });
+
     it('a /32 and a /0 subnet are read as ranges, a malformed one is not', () => {
       process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = 'p32';
       nics.value = { p32: [{ address: '10.1.2.3', cidr: '10.1.2.3/32' }] };

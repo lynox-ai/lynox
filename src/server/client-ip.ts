@@ -61,6 +61,8 @@ function ipv4ToInt(ip: string): number | null {
 function inSubnet(remote: string, cidr: string | null): boolean {
   if (cidr === null) return false;
   const [base, bitsRaw] = cidr.split('/');
+  // Only a plain decimal prefix: `Number('')` is 0, and a /0 would trust every peer.
+  if (bitsRaw === undefined || !/^\d{1,2}$/.test(bitsRaw)) return false;
   const bits = Number(bitsRaw);
   const r = ipv4ToInt(remote);
   const b = ipv4ToInt(normalizeIp(base ?? ''));
