@@ -189,9 +189,11 @@ export function shopifyInventorySetBody(write: ShopifyInventoryWrite): string | 
 /**
  * The undo of a write: the before-image written back, checked against the approved value the
  * write left, under the key the caller gives it. A store that has moved on since refuses it, as
- * it refuses a stale write.
+ * it refuses a stale write. The key must not be the write's own: Shopify would answer the undo
+ * from its record of the write, as written, and the stock would stay where the write left it.
  */
 export function shopifyInventoryUndoOf(write: ShopifyInventoryWrite, key: string): ShopifyInventoryWrite {
+  if (key === write.key) throw new Error('shopifyInventoryUndoOf: an undo takes a key of its own, not its write\'s');
   return { op: 'undo', target: write.target, quantity: write.from, from: write.quantity, key };
 }
 

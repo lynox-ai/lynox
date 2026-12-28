@@ -160,6 +160,12 @@ describe('the write', () => {
     expect(undo).toEqual({ op: 'undo', target: KEY, quantity: 5, from: 12, key: K2 });
     expect(body(shopifyInventorySetBody(undo)).variables).toEqual({ i: ITEM, l: LOC, q: 5, f: 12, k: K2 });
   });
+
+  it('refuses an undo under its write\'s own key', () => {
+    expect(() => shopifyInventoryUndoOf(write(), K1)).toThrow();
+    expect(() => shopifyInventoryUndoOf(write({ key: K2 }), K2)).toThrow();
+    expect(shopifyInventoryUndoOf(write({ key: K2 }), K1).key).toBe(K1);
+  });
 });
 
 describe('the plan of a target', () => {
