@@ -498,6 +498,20 @@ class ArtifactRoot {
   }
 
   /**
+   * For the owner's search: how many entries of the directory and its versions folder are a
+   * staged file a write left before its rename (it may hold a version's content or a copy of the
+   * index) or carry a name that cannot be read exactly. Their text is not searched, so each makes
+   * the search incomplete. Listed as {@link listForErasure} lists: a listing that fails throws.
+   */
+  residueCount(): number {
+    let n = 0;
+    for (const rel of ['', 'versions'] as const) {
+      for (const e of this.listForErasure(rel)) if (!e.exact || e.name.startsWith(STAGE_PREFIX)) n++;
+    }
+    return n;
+  }
+
+  /**
    * After {@link strayIds} went: every entry that is still not the store's own — a staged file a
    * write left before its rename (it holds a version's content or a copy of the index), an entry
    * of any type (a link, say) under a version name of an id the index does not hold, and a folder
@@ -1227,7 +1241,8 @@ export class ArtifactStore {
   /**
    * What the owner's search over stamped data reads of the stamped directory: every entry with
    * its stamp, whether the index could be read, the ids of files there without an entry (their
-   * text is not searched; `null` when the directory could not be listed), and a reader of an
+   * text is not searched; `null` when the directory could not be listed), how many staged files
+   * and entries with an inexact name are there ({@link ArtifactRoot.residueCount}), and a reader of an
    * entry's prior versions ({@link ArtifactRoot.versionTextsOf}, which throws when the versions
    * folder cannot be listed). Throws when the stamped directory is there and cannot be opened.
    */
@@ -1235,15 +1250,18 @@ export class ArtifactStore {
     entries: StampedArtifactMeta[];
     indexUnreadable: boolean;
     strays: string[] | null;
+    residues: number | null;
     versionsOf: (id: string) => { texts: string[]; unreadable: number };
   } {
     const root = this.containedIfPresent();
     const none = (): { texts: string[]; unreadable: number } => ({ texts: [], unreadable: 0 });
-    if (root === null) return { entries: [], indexUnreadable: false, strays: [], versionsOf: none };
-    if (root.indexUnreadable) return { entries: [], indexUnreadable: true, strays: null, versionsOf: none };
+    if (root === null) return { entries: [], indexUnreadable: false, strays: [], residues: 0, versionsOf: none };
+    if (root.indexUnreadable) return { entries: [], indexUnreadable: true, strays: null, residues: null, versionsOf: none };
     let strays: string[] | null;
     try { strays = root.strayIds(); } catch { strays = null; }
-    return { entries: this.listStamped(), indexUnreadable: false, strays, versionsOf: (id) => root.versionTextsOf(id) };
+    let residues: number | null;
+    try { residues = root.residueCount(); } catch { residues = null; }
+    return { entries: this.listStamped(), indexUnreadable: false, strays, residues, versionsOf: (id) => root.versionTextsOf(id) };
   }
 
   forgetAll(): void {

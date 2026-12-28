@@ -64,7 +64,8 @@ export interface StampedSearchResult {
   readonly tables: Array<{ name: string; nameMatches: boolean; recordIds: number[]; truncated: boolean }>;
   /**
    * How many could not be searched, at least: a report or one of its versions that could not be
-   * read, a file of the stamped directory without an entry (its text is not read), an index, a
+   * read, a file of the stamped directory without an entry or a staged file or entry with an
+   * inexact name there (their text is not read), an index, a
    * listing or a store that could not be read (counted as one); a table that could not be read to
    * its end, or a data store that is not open while its file may hold stamped tables.
    */
@@ -80,32 +81,6 @@ export interface StampedSearchResult {
 /** The term as it is matched: NFKC, trimmed. */
 function normalizedTerm(term: string): string {
   return term.normalize('NFKC').trim();
-}
-
-/**
- * Whether a cell holds the term. A json cell is parsed and every string and number in it is
- * matched, so a value written with escapes (`\u00fc`) matches as the text it stands for; one that
- * does not parse is matched as it is stored. A number is matched as its decimal form: an
- * identifier with leading zeros stored as a number ("00123" as 123) is not found by "00123".
- */
-function cellMatches(value: unknown, json: boolean, matches: (text: string) => boolean): boolean {
-  if (value === null || value === undefined) return false;
-  if (json && typeof value === 'string') {
-    let parsed: unknown;
-    try { parsed = JSON.parse(value); } catch { return matches(value); }
-    return anyLeafMatches(parsed, matches, 0);
-  }
-  return matches(String(value));
-}
-
-function anyLeafMatches(v: unknown, matches: (text: string) => boolean, depth: number): boolean {
-  // Deeper than any shape a json column is written in; past it nothing is matched (as stored).
-  if (depth > 64) return false;
-  if (typeof v === 'string') return matches(v);
-  if (typeof v === 'number' || typeof v === 'boolean') return matches(String(v));
-  if (Array.isArray(v)) return v.some((x) => anyLeafMatches(x, matches, depth + 1));
-  if (v !== null && typeof v === 'object') return Object.values(v as Record<string, unknown>).some((x) => anyLeafMatches(x, matches, depth + 1));
-  return false;
 }
 
 export function searchStamped(deps: StampedSearchDeps, term: string, opts: StampedSearchOptions = {}): StampedSearchResult | StampedSearchRefusal {
@@ -135,6 +110,8 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
     try { view = store.stampedForSearch(); } catch { view = null; }
     if (view === null || view.indexUnreadable || view.strays === null) unreadableReports++;
     else { unreadableReports += view.strays.length; unreadableReportIds.push(...view.strays); }
+    // A staged file or an entry with an inexact name: not searched, counted without an id.
+    if (view !== null && !view.indexUnreadable && view.strays !== null) unreadableReports += view.residues ?? 1;
     for (const meta of view?.entries ?? []) {
       if (!spend()) break;
       const unreadable = (): void => { unreadableReports++; unreadableReportIds.push(meta.id); };
@@ -145,9 +122,8 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
         report = null;
       }
       if (report === null) { unreadable(); continue; }
-      // An index entry written by an older build may lack a field: only text is matched.
-      const text = (v: unknown): boolean => typeof v === 'string' && matches(v);
-      let hit = text(report.title) || text(report.description) || text(report.content);
+      // An index entry written by an older build may lack a description.
+      let hit = matches(report.title) || (typeof report.description === 'string' && matches(report.description)) || matches(report.content);
       // A prior version is the report's too: restorable, and erased with it.
       let versions: { texts: string[]; unreadable: number };
       try {
@@ -182,7 +158,7 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
       // identifier is looked for in what the fields hold; a column named like the term would list
       // every table of that shape. The system columns (`_id`, where a row came from) are skipped.
       const nameMatches = matches(info.name);
-      const columns = info.columns.filter((c) => !c.name.startsWith('_')).map((c) => ({ name: c.name, json: c.type === 'json' }));
+      const columns = info.columns.map((c) => c.name).filter((c) => !c.startsWith('_'));
       const recordIds: number[] = [];
       let truncated = false;
       try {
@@ -193,7 +169,10 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
             if (!spend()) break;
             const id = row['_id'];
             if (typeof id !== 'number') throw new Error('a record without an id');
-            if (columns.some((c) => cellMatches(row[c.name], c.json, matches))) {
+            // Each cell as its stored text, a json cell included (its keys and numbers too). A json
+            // value written with escapes is matched as written; a number as its decimal form, so
+            // an identifier with leading zeros stored as a number is not found with them.
+            if (columns.some((c) => { const v = row[c]; return v !== null && v !== undefined && matches(String(v)); })) {
               if (recordIds.length >= STAMPED_SEARCH_RECORD_CAP) { truncated = true; break; }
               recordIds.push(id);
             }

@@ -187,10 +187,29 @@ describe('the owner\'s search over stamped data', () => {
     expect(search('email').tables).toEqual([]);
   });
 
-  it('matches a json value written with escapes as the text it stands for', () => {
+  it('finds a name that stands only in a json key', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"Jürg Müller":3}' }], stamp: ROW }, SHOP);
+    expect(search('Jürg Müller').tables.map((t) => [t.name, t.recordIds])).toEqual([['shop_notes', [1]]]);
+  });
+
+  it('does not find a json value written with escapes by the text it stands for (matched as stored)', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"J\\u00fcrg M\\u00fcller"}' }], stamp: ROW }, SHOP);
-    expect(search('Müller').tables.map((t) => [t.name, t.recordIds])).toEqual([['shop_notes', [1]]]);
+    expect(search('Müller').tables).toEqual([]);
+  });
+
+  it('counts a staged file in the stamped directory and in its versions folder, without an id', () => {
+    report(SHOP, 'Returns', 'A parcel came back');
+    const stamped = join(dir, 'artifacts-contained');
+    writeFileSync(join(stamped, `.lynox-stage-${'a'.repeat(24)}`), `# ${NAME}`);
+    const clean = search(NAME);
+    expect(clean.unreadable.reports).toBe(1);
+    expect(clean.unreadableReportIds).toEqual([]);
+    expect(clean.complete).toBe(false);
+    mkdirSync(join(stamped, 'versions'), { recursive: true });
+    writeFileSync(join(stamped, 'versions', `.lynox-stage-${'b'.repeat(24)}`), `# ${NAME}`);
+    expect(search(NAME).unreadable.reports).toBe(2);
   });
 
   it('counts a store that is not open while its data is on disk, and still searches the other', () => {
