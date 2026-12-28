@@ -68,7 +68,7 @@ export interface StampedSearchResult {
    * entry, a staged file, an entry with an inexact name or a folder under a report's or a
    * version's name of an id the index does not hold (their text is not read), an index, a listing
    * or a store that could not be read (counted as one); a table that could not be read to its end
-   * (json kept in strings deeper than it is decoded included), or a data store that is not open
+   * (a json cell that could not be read in full or is too long to parse included), or a data store that is not open
    * while its file may hold stamped tables.
    */
   readonly unreadable: { reports: number; tables: number };
@@ -86,57 +86,104 @@ function normalizedTerm(term: string): string {
 }
 
 /**
- * How deep a string that is itself json text is decoded: a json field may keep json in a string
- * (a shop's metafield, say), and its escapes stand one level further in. Past this, the table is
- * counted as not read to its end.
+ * How deep a string that is itself json text is parsed: a json field may keep json in a string (a
+ * shop's metafield, say). The cell is level one; json text found past this level is not parsed,
+ * and the table is counted as not read to its end.
  */
 const JSON_STRING_DEPTH = 4;
 
-/** A json cell that holds an escape takes one unit of the budget per this many characters. */
+/** A json cell that is parsed takes one unit of the budget per this many characters. */
 const JSON_CHARS_PER_UNIT = 1024;
 
 /**
- * A json string literal as written: its opening quote, what follows it, escapes included, and its
- * closing quote, or the end of the text when it has none (group 1 is then empty). It cannot fail
- * once it has started, so the scan stays linear in the text, whatever the text holds.
+ * The longest json cell the search parses (chosen, not measured: the data store has no limit per
+ * cell). A longer cell that would need parsing is not parsed, and its table is counted as not read
+ * to its end, so the answer is then not complete.
  */
-const STRING_LITERAL = /"(?:[^"\\]|\\[\s\S]?)*("|$)/g;
+const JSON_CELL_MAX_CHARS = 256 * 1024;
 
 /**
- * Whether a json text holds the term in one of its string literals (a key or a value) read as the
- * text it stands for, so a value written with escapes (`\u00fc`) is found. Each literal is decoded
- * on its own: a key that stands twice is read both times. A literal that decodes to json text is
- * read again, down to {@link JSON_STRING_DEPTH}. A literal without an escape is not decoded: the
- * text around it was matched already. `partial` when an escape could not be read as the text it
- * stands for: a literal past the depth, one without its closing quote, one that does not decode,
- * or a backslash outside every literal.
+ * A json string literal as written, only to count them (nothing is decoded with it): its opening
+ * quote, what follows, escapes included, and its closing quote or the end of the text. It cannot
+ * fail once it has started, so the count stays linear in the text.
  */
-function decodedLiteralsMatch(text: string, matches: (text: string) => boolean, depth: number): 'hit' | 'miss' | 'partial' {
+const STRING_LITERAL = /"(?:[^"\\]|\\[\s\S]?)*(?:"|$)/g;
+
+/** A unicode escape still written out in text that json parsing already decoded once. */
+const ESCAPED_UNICODE = /\\u[0-9a-fA-F]{4}/;
+
+/** Json text in a string: it starts with an object or an array. */
+const LOOKS_LIKE_JSON = /^\s*[[{]/;
+
+/**
+ * Whether a json text holds the term, read as what it parses to: every key and string value, and
+ * every number as its decimal form and, for a term that is a decimal number, by its value (so
+ * `1.002e3` is found by `1002`). A string value that is json text itself is parsed again, down to
+ * {@link JSON_STRING_DEPTH}. `partial` when something in it could not be read: the text holds a
+ * backslash and does not parse, a key stood twice (parsing keeps the last one; the text then holds
+ * more string literals than the parsed value has keys and strings), json text past the depth, or a
+ * string value in which a unicode escape is still written out (escaped twice; text that holds such
+ * an escape literally is counted too, on the safe side). Text without a backslash that does not
+ * parse holds nothing beyond what it shows, and the stored text was matched already.
+ */
+function jsonTextMatch(text: string, matches: (text: string) => boolean, numeric: number | null, depth: number): 'hit' | 'miss' | 'partial' {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return text.includes('\\') ? 'partial' : 'miss'; }
+  return parsedMatch(parsed, text, matches, numeric, depth);
+}
+
+/** {@link jsonTextMatch} on `text` once it is parsed to `parsed`. */
+function parsedMatch(parsed: unknown, text: string, matches: (text: string) => boolean, numeric: number | null, depth: number): 'hit' | 'miss' | 'partial' {
   let partial = false;
-  let end = 0;
-  for (const literal of text.matchAll(STRING_LITERAL)) {
-    if (text.slice(end, literal.index).includes('\\')) partial = true;
-    end = literal.index + literal[0].length;
-    if (!literal[0].includes('\\')) continue;
-    if (literal[1] !== '"') { partial = true; continue; }
-    let decoded: unknown;
-    try { decoded = JSON.parse(literal[0]); } catch { partial = true; continue; }
-    if (typeof decoded !== 'string') continue;
-    if (matches(decoded)) return 'hit';
-    if (!decoded.includes('"')) continue;
-    if (depth >= JSON_STRING_DEPTH) { partial = true; continue; }
-    const inner = decodedLiteralsMatch(decoded, matches, depth + 1);
-    if (inner === 'hit') return 'hit';
-    if (inner === 'partial') partial = true;
+  let strings = 0;
+  const pending: unknown[] = [parsed];
+  const readString = (v: string): 'hit' | null => {
+    strings++;
+    if (matches(v)) return 'hit';
+    if (LOOKS_LIKE_JSON.test(v)) {
+      let inner: { value: unknown } | null = null;
+      try { inner = { value: JSON.parse(v) }; } catch { /* text, not json */ }
+      if (inner !== null) {
+        const read = depth >= JSON_STRING_DEPTH ? 'partial' : parsedMatch(inner.value, v, matches, numeric, depth + 1);
+        if (read === 'hit') return 'hit';
+        if (read === 'partial') partial = true;
+        return null;
+      }
+    }
+    if (ESCAPED_UNICODE.test(v)) partial = true;
+    return null;
+  };
+  while (pending.length > 0) {
+    const v = pending.pop();
+    if (typeof v === 'string') {
+      if (readString(v) === 'hit') return 'hit';
+    } else if (typeof v === 'number') {
+      if (matches(String(v)) || v === numeric) return 'hit';
+    } else if (Array.isArray(v)) {
+      for (const x of v) pending.push(x);
+    } else if (v !== null && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+        if (readString(k) === 'hit') return 'hit';
+        pending.push(x);
+      }
+    }
   }
-  if (text.slice(end).includes('\\')) partial = true;
+  if (countLiterals(text) > strings) partial = true;
   return partial ? 'partial' : 'miss';
+}
+
+function countLiterals(text: string): number {
+  let n = 0;
+  for (const _ of text.matchAll(STRING_LITERAL)) n++;
+  return n;
 }
 
 export function searchStamped(deps: StampedSearchDeps, term: string, opts: StampedSearchOptions = {}): StampedSearchResult | StampedSearchRefusal {
   const form = normalizedTerm(term);
   if (form.length < MIN_FORM_LENGTH) return { refused: 'term_too_short' };
   const matches = personMatcher([form]);
+  /** A term that is a decimal number, by its value: a json number is matched by it too. */
+  const numeric = /^-?\d+(\.\d+)?$/.test(form) ? Number(form) : null;
   const reports: Array<{ id: string; title: string }> = [];
   const tables: Array<{ name: string; nameMatches: boolean; recordIds: number[]; truncated: boolean }> = [];
   const unreadableReportIds: string[] = [];
@@ -219,8 +266,8 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
       const columns = info.columns.filter((c) => !c.name.startsWith('_')).map((c) => ({ name: c.name, json: c.type === 'json' }));
       const recordIds: number[] = [];
       let truncated = false;
-      // A json cell whose literals stand deeper than JSON_STRING_DEPTH: the table is listed with
-      // what was found and counted as not read to its end.
+      // A json cell that could not be read in full (see jsonTextMatch, and JSON_CELL_MAX_CHARS):
+      // the table is listed with what was found and counted as not read to its end.
       let partial = false;
       try {
         let afterId: number | undefined;
@@ -231,19 +278,22 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
             const id = row['_id'];
             if (typeof id !== 'number') throw new Error('a record without an id');
             // Each cell as its stored text, a number as its decimal form (an identifier with
-            // leading zeros stored as a number is not found with them), and a json cell with an
-            // escape also as the text its literals stand for, charged to the budget by its length.
+            // leading zeros stored as a number is not found with them). A json cell is also read
+            // as what it parses to, where that can differ from its text: it holds an escape, or
+            // the term is a number (written in another form there). Parsing is charged to the
+            // budget by length; a cell past JSON_CELL_MAX_CHARS is not parsed and not read.
             let hit = false;
             for (const c of columns) {
               const v = row[c.name];
               if (v === null || v === undefined) continue;
               const stored = String(v);
               if (matches(stored)) { hit = true; break; }
-              if (!c.json || !stored.includes('\\')) continue;
+              if (!c.json || (!stored.includes('\\') && numeric === null)) continue;
+              if (stored.length > JSON_CELL_MAX_CHARS) { partial = true; continue; }
               if (!spend(Math.ceil(stored.length / JSON_CHARS_PER_UNIT))) break;
-              const decoded = decodedLiteralsMatch(stored, matches, 1);
-              if (decoded === 'hit') { hit = true; break; }
-              if (decoded === 'partial') partial = true;
+              const read = jsonTextMatch(stored, matches, numeric, 1);
+              if (read === 'hit') { hit = true; break; }
+              if (read === 'partial') partial = true;
             }
             if (exhausted) break;
             if (hit) {

@@ -207,12 +207,81 @@ describe('the owner\'s search over stamped data', () => {
     expect(search('u00fcller').tables.map((t) => t.recordIds)).toEqual([[1, 3]]);
   });
 
-  it('finds a json value written with escapes under a key that stands twice', () => {
+  it('counts a json cell whose key stands twice as not read, the earlier value lost to parsing', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"Otto \\u00e9","why":"x"}' }], stamp: ROW }, SHOP);
+    expect(search('Müller').complete).toBe(true);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"M\\u00fcller","who":"Otto"}' }], stamp: ROW }, SHOP);
     const r = search('Müller');
+    expect(r.tables).toEqual([]);
+    expect(r.unreadable.tables).toBe(1);
+    expect(r.complete).toBe(false);
+  });
+
+  it('counts a json cell as not read where a key stands twice and the earlier value is a number', () => {
+    ds.createCollection({ name: 'shop_orders', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_orders', records: [{ payload: '{"order":1.002e3,"note":"x"}' }], stamp: ROW }, SHOP);
+    expect(search('1003').complete).toBe(true);
+    ds.insertRecords({ collection: 'shop_orders', records: [{ payload: '{"order":1.002e3,"order":"x"}' }], stamp: ROW }, SHOP);
+    const r = search('1002');
+    // The first row is found by the number's value; the second lost it to parsing.
+    expect(r.tables.map((t) => t.recordIds)).toEqual([[1]]);
+    expect(r.unreadable.tables).toBe(1);
+    expect(r.complete).toBe(false);
+  });
+
+  it('counts a key that stands twice in json kept in a string as not read, on that level too', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: JSON.stringify({ v: '{"who":"Otto","why":"x"}' }) }], stamp: ROW }, SHOP);
+    expect(search('Müller').complete).toBe(true);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: JSON.stringify({ v: '{"who":"M\\u00fcller","who":"x"}' }) }], stamp: ROW }, SHOP);
+    const r = search('Müller');
+    expect(r.unreadable.tables).toBe(1);
+    expect(r.complete).toBe(false);
+  });
+
+  it('finds a number in a json cell written with an exponent by its value', () => {
+    ds.createCollection({ name: 'shop_orders', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_orders', records: [{ payload: '{"order":1.002e3}' }], stamp: ROW }, SHOP);
+    const r = search('1002');
     expect(r.tables.map((t) => t.recordIds)).toEqual([[1]]);
     expect(r.complete).toBe(true);
+    expect(search('1003').tables).toEqual([]);
+  });
+
+  it('reads quoted markup and a path in a json value as text, complete, and finds an escaped name in the same form', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [
+      { payload: '{"t":"<a href=\\"/x\\">C:\\\\Daten</a>"}' },
+      { payload: '{"t":"5\\" Rohr"}' },
+      { payload: '{"p":"C:\\\\Users"}' },
+    ], stamp: ROW }, SHOP);
+    const clean = search('Müller');
+    expect(clean.tables).toEqual([]);
+    expect(clean.complete).toBe(true);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"t":"<a href=\\"/x\\">M\\u00fcller</a>"}' }], stamp: ROW }, SHOP);
+    const found = search('Müller');
+    expect(found.tables.map((t) => t.recordIds)).toEqual([[4]]);
+    expect(found.complete).toBe(true);
+  });
+
+  it('counts a json value escaped twice as not read', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"M\\\\u00fcller"}' }], stamp: ROW }, SHOP);
+    const r = search('Müller');
+    expect(r.unreadable.tables).toBe(1);
+    expect(r.complete).toBe(false);
+  });
+
+  it('counts a json cell too long to parse as not read, and reads a json cell that does not parse and has no backslash', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: 'not json at all, 7 parcels' }], stamp: ROW }, SHOP);
+    expect(search('1002').complete).toBe(true);
+    expect(search('Müller').complete).toBe(true);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: JSON.stringify({ a: 'x'.repeat(256 * 1024), b: 'Otto \u00e9' }).replace('é', '\\u00e9') }], stamp: ROW }, SHOP);
+    const r = search('Müller');
+    expect(r.unreadable.tables).toBe(1);
+    expect(r.complete).toBe(false);
   });
 
   /** A json text whose one value is `inner`, wrapped `levels` times into a string of a json text. */
