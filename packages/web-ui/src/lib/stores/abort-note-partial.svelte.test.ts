@@ -314,7 +314,7 @@ describe('trailingTurnNote', () => {
 		expect(trailingTurnNote({ messages: [USER, { role: 'assistant', content: '', note: { code: '' } }] }, 1)).toBeNull();
 	});
 
-	it('passes over notes about another matter at the end, and finds none when the row before them is not a note', () => {
+	it('passes over notes about another matter at the end, and finds none when the row before them is not a note, or there is none', () => {
 		const sent = { role: 'assistant', content: '', note: { code: 'approval_sent' } };
 		const compacted = { role: 'assistant', content: '', note: { code: 'context_compacted' } };
 		expect(trailingTurnNote({ messages: [USER, INTERRUPTED, sent, compacted] }, 1)).toEqual({ code: 'run_interrupted' });
