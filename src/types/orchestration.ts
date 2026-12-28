@@ -294,18 +294,6 @@ export class StepRunLimitError extends Error {
   }
 }
 
-/**
- * A step that runs a nested workflow whose run a spending limit stopped (`limitStopOf` on the nested
- * run): the outer run stops at the same limit, as if its own step had met it, and carries the
- * nested stop's limit and amounts. Thrown by the nested runtime; the message is the fixed sentence.
- */
-export class NestedLimitStopError extends Error {
-  constructor(public readonly stepId: string, public readonly stop: LimitStop) {
-    super(LIMIT_STOP_ERRORS[stop.limit]);
-    this.name = 'NestedLimitStopError';
-  }
-}
-
 /** Whether a step's error is one of the fixed sentences a limit stop records. */
 export function isLimitStopError(error: string | undefined): boolean {
   return error !== undefined && (error === LIMIT_STOP_ERRORS.run || error === LIMIT_STOP_ERRORS.daily || error === LIMIT_STOP_ERRORS.monthly);

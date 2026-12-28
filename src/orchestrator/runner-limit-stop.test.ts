@@ -218,24 +218,24 @@ describe('a parallel phase the limit stops', () => {
 });
 
 describe('a nested workflow that meets the limit inside its step', () => {
-  it('stops the outer run at the same limit, typed, not as an ordinary failure with the English text', async () => {
-    // The outer step runs a nested workflow of two steps; the nested run shares the outer run's
-    // counters, so with room for two steps its second step meets the limit per run.
+  it('ends the outer step as an ordinary failure: the outer run ends failed, never stopped at the limit or not run', async () => {
+    // The outer run's first step runs a nested workflow whose own first step meets the limit per run.
+    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() / 2 });
     const manifest: Manifest = {
-      ...inlineManifest(['first']),
+      ...inlineManifest(['outer']),
       agents: [
-        { id: 'first', agent: 'first', runtime: 'inline', task: 'Do first' },
         { id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [{ id: 'a', task: 'Do a' }, { id: 'b', task: 'Do b' }] },
+        { id: 'after', agent: 'after', runtime: 'inline', task: 'Do after' },
       ],
     };
-    configurePersistentBudget({ costProvider: h, sessionCapUSD: stepEstimate() * 2 + stepCost() / 2 });
     const state = await run(manifest);
-    const stop = limitStopOf(state);
-    expect(stop).toMatchObject({ limit: 'run', stepsDone: 1, stepsTotal: 2 });
-    expect(state.error).toBe(LIMIT_STOP_ERRORS.run);
-    expect(runRow(state.runId).status).toBe(LIMIT_STOPPED_RUN);
+    expect(mockSpawnInline).not.toHaveBeenCalled();
+    expect(state.status).toBe('failed');
+    expect(limitStopOf(state)).toBeUndefined();
+    expect(state.limitStop).toBeUndefined();
+    expect(runRow(state.runId).status).toBe('failed');
     const outer = stepRows(state.runId).find((r) => r.step_id === 'outer');
-    expect(outer?.error).toBe(LIMIT_STOP_ERRORS.run);
-    expect(JSON.stringify(stepRows(state.runId))).not.toMatch(/Nested pipeline/);
+    expect(outer?.status).toBe('failed');
+    expect(outer?.error).toMatch(/^Nested pipeline "outer" /);
   });
 });
