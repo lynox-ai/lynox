@@ -24,6 +24,8 @@ function mandateCookie(): string {
 
 /** Every request the route sends to the control plane, by path. */
 let cpCalls: string[] = [];
+/** The headers of each of those requests. */
+let cpHeaders: Headers[] = [];
 
 beforeEach(() => {
 	env['LYNOX_HTTP_SECRET'] = SECRET;
@@ -31,8 +33,10 @@ beforeEach(() => {
 	env['LYNOX_MANAGED_CONTROL_PLANE_URL'] = 'https://cp.example.test';
 	env['LYNOX_MANAGED_CUSTOMER_EMAIL'] = 'owner@example.test';
 	cpCalls = [];
-	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+	cpHeaders = [];
+	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		cpCalls.push(new URL(url).pathname);
+		cpHeaders.push(new Headers(init?.headers));
 		return new Response(JSON.stringify({ hasPasskeys: false, options: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 	}));
 });
@@ -41,14 +45,15 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-async function post(action: string, cookie?: string): Promise<{ status: number; body: Record<string, unknown> }> {
+async function post(action: string, cookie?: string, extraHeaders: Record<string, string> = {}): Promise<{ status: number; body: Record<string, unknown> }> {
 	const cookies = { get: (name: string) => (name === 'lynox_session' ? cookie : undefined) } as unknown as Cookies;
 	const request = new Request('https://inst.example.test/auth/passkey', {
 		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
+		headers: { 'Content-Type': 'application/json', ...extraHeaders },
 		body: JSON.stringify({ action, response: {}, deviceName: 'TEST-DEVICE' }),
 	});
-	const res = await POST({ request, cookies } as Parameters<typeof POST>[0]);
+	const getClientAddress = (): string => '192.0.2.1';
+	const res = await POST({ request, cookies, getClientAddress } as Parameters<typeof POST>[0]);
 	return { status: res.status, body: await res.json() as Record<string, unknown> };
 }
 
@@ -95,5 +100,14 @@ describe('POST /auth/passkey — only the owner adds a passkey', () => {
 		const r = await post('authenticate/start');
 		expect(r.status).toBe(200);
 		expect(cpCalls).toEqual(['/internal/auth/webauthn/authenticate/start']);
+	});
+});
+
+describe('POST /auth/passkey — the sign-in address the control plane counts', () => {
+	it('authenticate/complete sends getClientAddress(), not any entry of the forwarded chain', async () => {
+		const r = await post('authenticate/complete', undefined, { 'X-Forwarded-For': '198.51.100.66, 203.0.113.9' });
+		expect(r.status).toBe(200);
+		expect(cpCalls).toEqual(['/internal/auth/webauthn/authenticate/complete']);
+		expect(cpHeaders[0]?.get('x-login-ip')).toBe('192.0.2.1');
 	});
 });
