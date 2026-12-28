@@ -13,6 +13,7 @@
 import type { NoticeLanguage } from './notice-language.js';
 import type { BulkTriggerEffect } from '../types/pipeline.js';
 import { BULK_HALT_REASONS, externalHostOf } from './bulk-ledger.js';
+import { BULK_IDLE_RETENTION_DAYS } from './bulk-idle-retention.js';
 
 export interface BulkApplyCounts {
   applied: number; foundAsPlanned: number; failed: number; conflicts: number;
@@ -269,6 +270,8 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   maxTargets: 'Reached the approved maximum.',
   awaitingStart: 'Waiting for you to start reading.',
   expired: 'Approval expired.',
+  // What holds for every run the retention sweep halts for idleness, by its clock: no start and no approval for as long.
+  idle: `This run has not been started or approved in more than ${BULK_IDLE_RETENTION_DAYS} days, so lynox stopped it and cleared its contents. To plan it again, ask lynox in the chat.`,
   unavailable: 'Target system not reachable, or an error in lynox. The run can be continued; if it halts again right away, the target system is not reachable yet.',
   credential: 'lynox finds no stored access to the target system. Reconnect it under Settings → API connections, or ask lynox in the chat to do so.',
   unauthorized: 'The target system refused the stored access. Once it is reconnected under Settings → API connections, the run can be continued.',
@@ -363,6 +366,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.maxTargets]: 'Freigegebene Höchstzahl erreicht.',
     [BULK_HALT_REASONS.awaitingStart]: 'Wartet, bis du das Lesen startest.',
     [BULK_HALT_REASONS.expired]: 'Freigabe abgelaufen.',
+    [BULK_HALT_REASONS.idle]: `Dieser Lauf wurde seit über ${BULK_IDLE_RETENTION_DAYS} Tagen weder gestartet noch freigegeben. Darum hat lynox ihn angehalten und seine Inhalte geleert. Neu planen geht im Chat.`,
     // ux U-105: the words of the run page (`bulk.halt.*`), so push and page say the same; neutral
     // as to person, since a mandate gets the same summary and only the owner resumes a run.
     [BULK_HALT_REASONS.unavailable]: 'Zielsystem nicht erreichbar oder Fehler in lynox. Der Lauf lässt sich fortsetzen; hält er gleich wieder an, ist das Zielsystem noch nicht erreichbar.',
