@@ -10,7 +10,7 @@ import {
   SHOPIFY_INVENTORY_DOCUMENTS, SHOPIFY_INVENTORY_QUANTITY_MAX, SHOPIFY_INVENTORY_READ_DOCUMENT, SHOPIFY_INVENTORY_SET_DOCUMENT,
   SHOPIFY_LOCATIONS_DOCUMENT, SHOPIFY_SKU_LOOKUP_PAGE, SHOPIFY_VARIANT_BY_SKU_DOCUMENT,
   isShopifyInventoryQuantity, isShopifyLookupSku, shopifyActiveLocations, shopifyInventoryBeforeImage, shopifyInventoryIdempotencyKey,
-  shopifyInventoryPlanOf, shopifyInventoryReadBody, shopifyInventorySetBody, shopifyInventoryTargetKey, shopifyInventoryTargetOf, shopifyInventoryUndoOf,
+  shopifyInventoryNextAttempt, shopifyInventoryPlanOf, shopifyInventoryReadBody, shopifyInventorySetBody, shopifyInventoryTargetKey, shopifyInventoryTargetOf, shopifyInventoryUndoOf,
   shopifyInventoryWriteAnswer, shopifyLocationsBody, shopifySkuMatch, shopifyVariantBySkuBody, supplierDate, supplierLineVerdict,
   type ShopifyInventoryWrite, type ShopifySkuMatch,
 } from './shopify-inventory.js';
@@ -107,7 +107,7 @@ describe('the read and its before-image', () => {
 });
 
 describe('the write', () => {
-  it('binds the target, the approved quantity, the quantity read before and a key, byte for byte', () => {
+  it('binds the target, the approved quantity, the approved before-image and a key, byte for byte', () => {
     const key = shopifyInventoryIdempotencyKey(write());
     expect(shopifyInventorySetBody(write())).toBe(JSON.stringify({
       query: SHOPIFY_INVENTORY_SET_DOCUMENT, variables: { i: ITEM, l: LOC, q: 12, f: 5, k: key },
@@ -128,12 +128,17 @@ describe('the write', () => {
   });
 
   it('every write it builds has an undo it builds', () => {
+    let built = 0;
     for (const from of [-1, 0, 5, SHOPIFY_INVENTORY_QUANTITY_MAX, SHOPIFY_INVENTORY_QUANTITY_MAX + 1]) {
       for (const quantity of [0, 6, SHOPIFY_INVENTORY_QUANTITY_MAX]) {
         const set = write({ from, quantity });
-        if (shopifyInventorySetBody(set) !== null) expect(shopifyInventorySetBody(shopifyInventoryUndoOf(set, 0))).not.toBeNull();
+        if (shopifyInventorySetBody(set) === null) continue;
+        built += 1;
+        expect(shopifyInventorySetBody(shopifyInventoryUndoOf(set, 0))).not.toBeNull();
       }
     }
+    // From 0, 5 and the bound to each of 0, 6 and the bound, less the two that change nothing.
+    expect(built).toBe(7);
   });
 
   it('builds no body for a write that does not fit', () => {
@@ -165,6 +170,36 @@ describe('the write', () => {
     expect(shopifyInventoryIdempotencyKey(undo)).not.toBe(shopifyInventoryIdempotencyKey(write()));
   });
 
+});
+
+describe('the attempt of the next send', () => {
+  it('starts at 0', () => {
+    expect(shopifyInventoryNextAttempt(null, false)).toBe(0);
+  });
+
+  it('keeps the attempt, and so the key, where the answer was lost', () => {
+    expect(shopifyInventoryNextAttempt({ attempt: 2, answer: 'unreadable' }, false)).toBe(2);
+    expect(shopifyInventoryNextAttempt({ attempt: 2, answer: 'unreadable' }, true)).toBe(2);
+    const resend = write({ attempt: shopifyInventoryNextAttempt({ attempt: 0, answer: 'unreadable' }, false)! });
+    expect(shopifyInventoryIdempotencyKey(resend)).toBe(shopifyInventoryIdempotencyKey(write()));
+  });
+
+  it('counts up only for a step applied again after its undo', () => {
+    expect(shopifyInventoryNextAttempt({ attempt: 0, answer: 'written' }, true)).toBe(1);
+    expect(shopifyInventoryNextAttempt({ attempt: 0, answer: 'written' }, false)).toBeNull();
+  });
+
+  it('sends nothing again under this approval after a stale or refused answer', () => {
+    for (const answer of ['stale', 'refused'] as const) {
+      expect(shopifyInventoryNextAttempt({ attempt: 0, answer }, false)).toBeNull();
+      expect(shopifyInventoryNextAttempt({ attempt: 0, answer }, true)).toBeNull();
+    }
+  });
+
+  it('takes no attempt that is not a count', () => {
+    expect(shopifyInventoryNextAttempt({ attempt: -1, answer: 'unreadable' }, false)).toBeNull();
+    expect(shopifyInventoryNextAttempt({ attempt: 0.5, answer: 'written' }, true)).toBeNull();
+  });
 });
 
 describe('the plan of a target', () => {

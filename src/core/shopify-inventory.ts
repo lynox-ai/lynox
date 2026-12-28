@@ -154,9 +154,10 @@ export function shopifyInventoryPlanOf(stored: number, quantity: number): Shopif
  * it against. `set` writes the approved value; `undo` writes the before-image back, from the
  * approved value. `from` is the approved before-image held by the ledger, never a read made at
  * apply time: a store that moved since the approval then refuses the write as stale, instead of
- * the write overwriting what changed in between. `attempt` counts the sends of this step in
- * the run, so a step sent again (after a stale answer, or applied again after an undo) carries
- * a new idempotency key and is not answered from the store's record of the first send.
+ * the write overwriting what changed in between. `attempt` is the step's attempt as
+ * {@link shopifyInventoryNextAttempt} gives it from the ledger, never a caller's count: a send
+ * whose answer was lost keeps its attempt, so Shopify answers a resend from its record of the
+ * first send instead of applying the change twice.
  */
 export interface ShopifyInventoryWrite {
   readonly op: 'set' | 'undo';
@@ -190,6 +191,29 @@ export function shopifyInventorySetBody(write: ShopifyInventoryWrite): string | 
     query: SHOPIFY_INVENTORY_SET_DOCUMENT,
     variables: { i: target.item, l: target.location, q: write.quantity, f: write.from, k: shopifyInventoryIdempotencyKey(write) },
   });
+}
+
+/**
+ * The attempt the next send of a step carries, from the last send of that step in the run and
+ * its answer, or null where the step must not be sent again under this approval:
+ * - no send yet: attempt 0;
+ * - the answer was lost or unreadable (a timeout among them): the same attempt, so the same
+ *   key, and a send the store already took is answered from its record, not applied again;
+ * - written: a new attempt only where the step was undone since (applied again after an
+ *   undo); otherwise none, the step is done;
+ * - stale or refused: none. The store moved or refused the write; a new send needs a new
+ *   approval against what the store now holds.
+ */
+export function shopifyInventoryNextAttempt(
+  last: { readonly attempt: number; readonly answer: ShopifyInventoryWriteAnswer['kind'] } | null, undoneSince: boolean,
+): number | null {
+  if (last === null) return 0;
+  if (!Number.isSafeInteger(last.attempt) || last.attempt < 0) return null;
+  switch (last.answer) {
+    case 'unreadable': return last.attempt;
+    case 'written': return undoneSince ? last.attempt + 1 : null;
+    case 'stale': case 'refused': return null;
+  }
 }
 
 /**
