@@ -527,6 +527,21 @@ describe('naming an image target by its product and its place', () => {
     expect(named(productRun)[0]!.title).toBeNull();
   });
 
+  // The read of an image is handed no title today; these hand it one, so each branch's guard is
+  // what keeps the list's title, not the missing argument.
+  it('keeps the list\'s title when an image\'s read is handed a title, left out or marked by an earlier write', async () => {
+    fill(1);
+    s.titles = new Map([[10, 'Linen Shirt']]);
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    expect(ledger.recordRead(id, 0, { invalid: 'not_found' }, null, undefined, 'Other Title')).toBe(true);
+    vi.spyOn(ledger as unknown as { shopMarkedWriteOf(...args: unknown[]): unknown }, 'shopMarkedWriteOf').mockReturnValue({ appliedAt: null });
+    expect(ledger.recordRead(id, 1, { before: { alt: '' } }, null, undefined, 'Other Title')).toBe(true);
+    expect(targets(id).map((t) => [t.change, t.error])).toEqual([['invalid', 'not_found'], ['invalid', 'before_has_shop_markup']]);
+    expect(named(id).map((r) => r.title)).toEqual(['Linen Shirt', 'Linen Shirt']);
+  });
+
   it('names a product target by its title in a chat on it, as before, and an image target by its key', async () => {
     fill(1);
     s.titles = new Map([[10, 'Linen Shirt']]);

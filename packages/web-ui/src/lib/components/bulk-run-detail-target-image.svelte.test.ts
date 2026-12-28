@@ -174,6 +174,13 @@ describe('an image run\'s probe', () => {
 		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), loaded: false, found: true }, i18n)).toEqual({ kind: 'product', text: 'an image not loaded here yet' });
 		expect(bulkTargetLabel(SYSTEM, { key: KEY(3), loaded: false }, i18n)).toBe('Image, not loaded here yet');
 		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), loaded: true }, i18n)).toEqual({ kind: 'product', text: 'Unnamed image' });
+		// After „a change to“ a loaded image without a title is named mid-sentence, in lower case.
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), image: { n: 2, of: 3, parent: 7 }, loaded: true, found: true }, i18n)).toEqual({ kind: 'product', text: 'image 2 of 3' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), image: { n: 2, parent: 7 }, loaded: true, found: true }, i18n)).toEqual({ kind: 'product', text: 'image 2' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), loaded: true, found: true }, i18n)).toEqual({ kind: 'product', text: 'an unnamed image' });
+		setLocale('de');
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), image: { n: 2, of: 3, parent: 7 }, loaded: true, found: true }, i18n)).toEqual({ kind: 'product', text: 'Bild 2 von 3' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), loaded: true, found: true }, i18n)).toEqual({ kind: 'product', text: 'einem Bild ohne Namen' });
 	});
 
 	it('reads so in the sentence, has no admin link, and never shows the key', async () => {
@@ -189,6 +196,10 @@ describe('an image run\'s probe', () => {
 			['de', true, [alt(2, 'Linen Shirt', { n: 2, of: 2, parent: 7 })], 'eine Änderung an einem hier noch nicht geladenen Bild geschickt,', null],
 			['en', false, [alt(2, 'Linen Shirt', { n: 2, of: 2, parent: 7 })], 'stopped: an image not loaded here yet.', null],
 			['en', true, [alt(2, 'Linen Shirt', { n: 2, of: 2, parent: 7 })], 'sent a change to an image not loaded here yet but', null],
+			// Loaded without a title, after „a change to“: in lower case.
+			['en', true, [alt(1, undefined, { n: 1, of: 2, parent: 7 })], 'sent a change to image 1 of 2 but', null],
+			['en', true, [alt(1)], 'sent a change to an unnamed image but', null],
+			['de', true, [alt(1)], 'eine Änderung an einem Bild ohne Namen geschickt,', null],
 		];
 		for (const [lang, found, loaded, name, place] of cases) {
 			setLocale(lang);

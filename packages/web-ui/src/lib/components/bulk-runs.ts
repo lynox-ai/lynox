@@ -1299,8 +1299,9 @@ export interface BulkTarget {
 	seq: number;
 	key: string;
 	/** A Shopify product's title or a WooCommerce product's name as the store answered the preview's
-	 *  read. Optional: an older engine sends none, nor does an image target, any other target or a
-	 *  product without one. Text, never markup. */
+	 *  read; on an image target of a Shopify image run, its product's title from the media list.
+	 *  Optional: an older engine sends none, nor does any other target or a product without one.
+	 *  Text, never markup. */
 	title?: string | undefined;
 	/** Another target of the run holds the same title: the page tells the two apart (U-685). */
 	titleShared?: true | undefined;
@@ -1736,13 +1737,15 @@ export function bulkProbeTarget(targetSystem: string, target: { key: string; tit
 	// An image of a Shopify image run, in the target list's words: its product's title in the
 	// box with its place after it („· Bild 2 von 3“), without a title its place alone, never its key.
 	// One the page has not loaded: that it is not loaded here yet, in the case its sentence takes
-	// (`found`: „eine Änderung an …“).
+	// (`found`: „eine Änderung an …“). A loaded one without a title takes the mid-sentence forms
+	// there too (EN lower case: „a change to image 2 of 3“).
 	if (name.image === true) {
 		if (target.loaded === false) return { kind: 'product', text: i18n.tf(target.found === true ? 'bulk.probe.image_not_loaded_at' : 'bulk.probe.image_not_loaded', {}) };
 		if (target.title !== undefined && target.title.trim() !== '') {
 			const place = bulkImagePlaceText(target.image, true, i18n);
 			return { kind: 'name', name: bulkVisibleText(target.title), id: null, ...(place !== null ? { place } : {}) };
 		}
+		if (target.found === true) return { kind: 'product', text: bulkImagePlaceText(target.image, true, i18n) ?? i18n.tf('bulk.probe.image_unnamed_at', {}) };
 		return { kind: 'product', text: bulkImageName(undefined, target.image, i18n) };
 	}
 	if (target.title !== undefined && target.title.trim() !== '') {
