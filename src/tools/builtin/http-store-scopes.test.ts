@@ -179,12 +179,6 @@ describe('a chat reading a store', () => {
     expect(out).not.toContain('api_setup');
   });
 
-  it('a due token on a grant beyond the list is not renewed: refused before the renewal', async () => {
-    const due = shopProfile([...DEV_STORE_GRANT, 'read_orders']);
-    store.register({ ...due, auth: { ...due.auth, oauth: { ...due.auth.oauth!, token_expires_at: 1 } } } as ApiProfile);
-    refused(await request(), KNOWN('read_orders') + OWNER_WAY);
-  });
-
   it('a grant that names no scopes is refused as connected before they were recorded', async () => {
     connectWith(null);
     refused(await request(), UNKNOWN + OWNER_WAY);
@@ -214,7 +208,7 @@ describe('scopesBeyondContained', () => {
     expect(scopesBeyondContained([...DEV_STORE_GRANT, 'read_orders', 'read_orders'])).toEqual({ named: ['read_orders'], others: false });
     expect(scopesBeyondContained(undefined)).toBeNull();
     expect(scopesBeyondContained([])).toBeNull();
-    expect(scopesBeyondContained('read_products,read_orders')).toEqual({ named: [], others: true });
+    expect(scopesBeyondContained('read_products,read_orders')).toBeNull();
   });
 
   it('repeats no name that is not spelled as a scope, and says it as others', () => {

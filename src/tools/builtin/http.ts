@@ -2676,10 +2676,10 @@ async function attachEngineManagedAuth(
     // `secretAccess` audit event in the real store, so the swap buys three vault
     // reads of a credential on a request that was never going to be sent.
     // A chat reads a store only through a connection whose token cannot read customers, orders or
-    // deliveries (`containedStoreScopesAllowed`). Asked before the renewal and the token read, so a
-    // refused request renews nothing, reads no token, contains nothing and sends nothing; a renewal
-    // cannot widen the scopes (`store-token-refresh.ts` ends the connection on another scope). A
-    // bulk run is not held here: what it reads stays on the run's own page and never enters a chat.
+    // deliveries (`containedStoreScopesAllowed`). Asked before the renewal and the access token is
+    // read, so a refused request renews nothing, contains nothing and sends nothing; asked again
+    // below, after the renewal's await. A bulk run is not held here: what it reads stays on the
+    // run's own page and never enters a chat.
     if (toStore && 'threadId' in container && !containedStoreScopesAllowed(profile.oauth_grant?.granted_scope)) {
       return { refusal: `Error: ${storeScopesRefusal(profile.id, profile.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}` };
     }
@@ -2734,6 +2734,11 @@ async function attachEngineManagedAuth(
     // await between this and the token read below, so the grant reported with the slot is the one
     // the token was stored under. A profile removed meanwhile keeps the one this attach began with.
     held = apiStore.get(profile.id) ?? profile;
+    // The scopes asked again on the profile as read now: a connect may have saved a wider grant
+    // with its own token and binding while the renewal above waited.
+    if (toStore && 'threadId' in container && !containedStoreScopesAllowed(held.oauth_grant?.granted_scope)) {
+      return { refusal: `Error: ${storeScopesRefusal(profile.id, held.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}` };
+    }
     const tokenKey = accessTokenKey(profile.id);
     const resolved = secretStore.resolve(tokenKey);
     if (!resolved) {

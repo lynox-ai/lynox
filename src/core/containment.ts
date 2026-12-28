@@ -1143,13 +1143,12 @@ const SCOPE_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 /**
  * The scopes of a grant that keep a chat out ({@link containedStoreScopesAllowed}), as a refusal
  * names them: each once, in the grant's order, at most {@link BEYOND_NAMED_MAX}. `null` for a grant
- * that records none, which is refused as unknown. A name not spelled as a scope is not repeated (it
+ * that records no list of them, which is refused as unknown. A name not spelled as a scope is not repeated (it
  * comes from the provider's answer and would enter the chat), and is said as "others".
  */
 export function scopesBeyondContained(granted: unknown): { named: string[]; others: boolean } | null {
-  if (granted === undefined || granted === null || (Array.isArray(granted) && granted.length === 0)) return null;
-  // Recorded, but not as a list of names (a profile file edited by hand): nothing in it is named.
-  if (!Array.isArray(granted)) return { named: [], others: true };
+  // Not recorded as a list of names (a profile file edited by hand included): nothing is known.
+  if (!Array.isArray(granted) || granted.length === 0) return null;
   const beyond = [...new Set(granted.filter((scope) => typeof scope !== 'string' || !CONTAINED_STORE_SCOPES.has(scope)))];
   const spelled = beyond.filter((scope): scope is string => typeof scope === 'string' && SCOPE_NAME.test(scope));
   const named = spelled.slice(0, BEYOND_NAMED_MAX);
