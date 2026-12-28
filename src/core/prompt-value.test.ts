@@ -459,9 +459,9 @@ describe('promptUser callers', () => {
 });
 
 describe('afterBlocks — a sentence after a block', () => {
-  it('starts on a paragraph of its own, its leading space dropped', () => {
+  it('starts on the next line, its leading space dropped', () => {
     const text = flattenPrompt(afterBlocks([pv`Allow?`, onBoxBlock('a = 1'), pv` It sets ${'X-Note'}.`]));
-    expect(text).toBe('Allow?\n\n```\na = 1\n```\n\nIt sets X-Note.');
+    expect(text).toBe('Allow?\n\n```\na = 1\n```\nIt sets X-Note.');
   });
 
   it('leaves a part alone that starts a line already, or follows no block', () => {
@@ -469,13 +469,21 @@ describe('afterBlocks — a sentence after a block', () => {
     expect(flattenPrompt(afterBlocks([pv`Allow?`, pv` Once.`]))).toBe('Allow? Once.');
   });
 
+  it('a value that ends in a fence closes nothing: no break after it', () => {
+    expect(flattenPrompt(afterBlocks([pv`Run ${'a\n```'}`, pv` now?`]))).toBe('Run a\n``` now?');
+  });
+
+  it('a fence of lynox\'s own words, not only an on-box block, gets the break', () => {
+    expect(flattenPrompt(afterBlocks([pv`\n\n\`\`\`\n${'x'}\n\`\`\``, pv` Run it?`]))).toBe('\n\n```\nx\n```\nRun it?');
+  });
+
   it('breaks before a value too, and keeps it a value', () => {
     const asked = afterBlocks([onBoxBlock('a'), pv`${'v'}`]);
-    expect(promptSegments(asked).slice(-2)).toEqual([{ kind: 'frame', text: '\n\n' }, { kind: 'value', text: 'v' }]);
+    expect(promptSegments(asked).slice(-2)).toEqual([{ kind: 'frame', text: '\n' }, { kind: 'value', text: 'v' }]);
   });
 
   it('the copy that leaves the instance keeps the sentence, without the block', () => {
     const asked = afterBlocks([pv`Allow?`, onBoxBlock('secret'), pv` It sets X.`]);
-    expect(flattenPrompt(offBoxPrompt(asked))).toBe('Allow?\n\nIt sets X.');
+    expect(flattenPrompt(offBoxPrompt(asked))).toBe('Allow?\nIt sets X.');
   });
 });

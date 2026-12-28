@@ -8371,8 +8371,8 @@ describe('write approvals for the write the question showed (270)', () => {
     const q = question(prompt, 0);
     expect(q).toContain('key = ***nary\npage = 2');
     expect(q).not.toContain('sk-live-canary');
-    // After the query's block, on a paragraph of its own: on the fence's line it would keep the block open.
-    expect(q).toContain('page = 2\n```\n\n' + SAYS);
+    // After the query's block, on a line of its own: on the fence's line it would keep the block open.
+    expect(q).toContain('page = 2\n```\n' + SAYS);
     const plain = agent270({ mask });
     await visible({ url: 'https://h.example/a?page=2', method: 'POST', body: '{}' }, plain.agent);
     expect(question(plain.prompt, 0)).toContain('page = 2');
@@ -9740,7 +9740,7 @@ describe('write approvals for the write the question showed (270)', () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' })));
         const { agent, prompt } = agent270({ answer: 'Deny' });
         await visible({ url: 'https://h.example/a', method: 'POST', headers: FORM, body: slowForm }, agent);
-        expect(question(prompt, 0)).toContain('```\n\nThe body has too many percent-encoded characters to check for a stored secret, so it is not shown here. If you do not know what this write sends, decline it.');
+        expect(question(prompt, 0)).toContain('```\nThe body has too many percent-encoded characters to check for a stored secret, so it is not shown here. If you do not know what this write sends, decline it.');
       });
 
       // The headers are read under one budget, each bounded, their number not: past it they are
