@@ -1675,10 +1675,10 @@ export function bulkLanguageName(locale: string, uiLang: string): string {
 /** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, with „ · <Sprache>“ on a
  *  translation target where the page's language is given, else its key. The dot and the language are
  *  joined by a no-break space: a line breaks only before the dot (U-782). */
-export function bulkTargetLabel(targetSystem: string, target: { key: string; image?: BulkTargetImage | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
+export function bulkTargetLabel(targetSystem: string, target: { key: string; image?: BulkTargetImage | undefined; loaded?: boolean | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
 	const name = bulkTargetName(targetSystem, target);
-	// An image is named by its place, never by its key.
-	if (name.image === true) return bulkImageName(undefined, target.image, i18n);
+	// An image is named by its place, never by its key; one the page has not loaded says so.
+	if (name.image === true) return target.loaded === false ? i18n.tf('bulk.target.image_not_loaded', {}) : bulkImageName(undefined, target.image, i18n);
 	// A key is a name: every hidden character marked, as the target list shows it (U-610).
 	if (name.number === null) return bulkVisibleName(target.key);
 	const product = i18n.tf('bulk.target.product', { n: name.number });
@@ -1731,11 +1731,14 @@ export type BulkProbeTarget =
 	| { kind: 'name'; name: string; id: string | null; variation?: { product: string; variation: string } | undefined; language?: string | undefined; place?: string | undefined }
 	| { kind: 'product'; text: string }
 	| { kind: 'key'; key: string };
-export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined; image?: BulkTargetImage | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): BulkProbeTarget {
+export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined; image?: BulkTargetImage | undefined; loaded?: boolean | undefined; found?: boolean | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): BulkProbeTarget {
 	const name = bulkTargetName(targetSystem, target);
 	// An image of a Shopify image run, in the target list's words: its product's title in the
 	// box with its place after it („· Bild 2 von 3“), without a title its place alone, never its key.
+	// One the page has not loaded: that it is not loaded here yet, in the case its sentence takes
+	// (`found`: „eine Änderung an …“).
 	if (name.image === true) {
+		if (target.loaded === false) return { kind: 'product', text: i18n.tf(target.found === true ? 'bulk.probe.image_not_loaded_at' : 'bulk.probe.image_not_loaded', {}) };
 		if (target.title !== undefined && target.title.trim() !== '') {
 			const place = bulkImagePlaceText(target.image, true, i18n);
 			return { kind: 'name', name: bulkVisibleText(target.title), id: null, ...(place !== null ? { place } : {}) };

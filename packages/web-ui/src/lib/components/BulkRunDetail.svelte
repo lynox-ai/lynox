@@ -998,12 +998,13 @@
 	// The probe's target as the loaded targets hold it, where they do: its title, and an image's
 	// place among its product's images and its product.
 	const probeLoaded = $derived(run?.probe ? targets.find((t) => t.key === run!.probe!.key) : undefined);
-	const probeLabel = $derived(run?.probe ? bulkTargetLabel(run.targetSystem, { key: run.probe.key, image: probeLoaded?.image }, i18n, getLocale()) : '');
+	const probeLabel = $derived(run?.probe ? bulkTargetLabel(run.targetSystem, { key: run.probe.key, image: probeLoaded?.image, loaded: probeLoaded !== undefined }, i18n, getLocale()) : '');
 	const probeTarget = $derived(run?.probe
-		? bulkProbeTarget(run.targetSystem, { key: run.probe.key, title: probeLoaded?.title, image: probeLoaded?.image }, i18n, getLocale())
+		? bulkProbeTarget(run.targetSystem, { key: run.probe.key, title: probeLoaded?.title, image: probeLoaded?.image, loaded: probeLoaded !== undefined, found: run.probe.found === true }, i18n, getLocale())
 		: null);
-	// The probe's admin link: its target is often not among the targets the page shows.
-	const probeName = $derived(run?.probe ? bulkTargetName(run.targetSystem, { key: run.probe.key, image: probeLoaded?.image }) : null);
+	// The probe's admin link: its target is often not among the targets the page shows. An image probe
+	// has none.
+	const probeName = $derived(run?.probe ? bulkTargetName(run.targetSystem, { key: run.probe.key }) : null);
 	// The unmeasured note in English is the engine's own sentence; German is the approved translation.
 	// What is written first, the line below it says (`one_first` / `only_one`), not the note.
 	// The second sentence of the notice above every button that writes the run's values into a store, or null.

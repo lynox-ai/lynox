@@ -153,40 +153,54 @@ describe('an image run in the preview', () => {
 	});
 });
 
-// The probe sentence names its target as the target list does: never by its key.
+// The probe sentence names its target as the target list does: never by its key. An image
+// probe has no admin link (it never had one), and one the page has not loaded says that it is
+// not loaded here yet, never „Bild ohne Namen“; that stays for a loaded one without title or place.
 describe('an image run\'s probe', () => {
-	const probed = (n: number): BulkRunDetailData => makeRun({ phase: 'writing', undone: 0, undoneBy: null, total: 3, applied: 1,
-		haltKey: 'probeRequired', haltReason: 'probeRequired', probe: { key: KEY(n), fields: ['alt'] } });
+	const probed = (n: number, found = false): BulkRunDetailData => makeRun({ phase: 'writing', undone: 0, undoneBy: null, total: 3, applied: 1,
+		haltKey: 'probeRequired', haltReason: 'probeRequired', probe: { key: KEY(n), fields: ['alt'], ...(found ? { found: true } : {}) } });
 
-	it('is its product\'s title with its place, its place alone, or an image without a name', () => {
+	it('is its product\'s title with its place, its place alone, an image without a name, or one not loaded here yet', () => {
 		setLocale('de');
-		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), title: 'Linen Shirt', image: { n: 2, of: 3, parent: 7 } }, i18n)).toEqual({ kind: 'name', name: 'Linen Shirt', id: null, place: 'Bild 2 von 3' });
-		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), image: { n: 2, of: 3, parent: 7 } }, i18n)).toEqual({ kind: 'product', text: 'Bild 2 von 3' });
-		expect(bulkProbeTarget(SYSTEM, { key: KEY(3) }, i18n)).toEqual({ kind: 'product', text: 'Bild ohne Namen' });
-		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), title: 'Linen Shirt' }, i18n)).toEqual({ kind: 'name', name: 'Linen Shirt', id: null });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), title: 'Linen Shirt', image: { n: 2, of: 3, parent: 7 }, loaded: true }, i18n)).toEqual({ kind: 'name', name: 'Linen Shirt', id: null, place: 'Bild 2 von 3' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), image: { n: 2, of: 3, parent: 7 }, loaded: true }, i18n)).toEqual({ kind: 'product', text: 'Bild 2 von 3' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), loaded: true }, i18n)).toEqual({ kind: 'product', text: 'Bild ohne Namen' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), loaded: false }, i18n)).toEqual({ kind: 'product', text: 'ein Bild, das hier noch nicht geladen ist' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), loaded: false, found: true }, i18n)).toEqual({ kind: 'product', text: 'einem hier noch nicht geladenen Bild' });
+		expect(bulkTargetLabel(SYSTEM, { key: KEY(3), loaded: false }, i18n)).toBe('Bild, hier noch nicht geladen');
+		expect(bulkTargetLabel(SYSTEM, { key: KEY(3), loaded: true }, i18n)).toBe('Bild ohne Namen');
+		setLocale('en');
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), loaded: false }, i18n)).toEqual({ kind: 'product', text: 'an image not loaded here yet' });
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), loaded: false, found: true }, i18n)).toEqual({ kind: 'product', text: 'an image not loaded here yet' });
+		expect(bulkTargetLabel(SYSTEM, { key: KEY(3), loaded: false }, i18n)).toBe('Image, not loaded here yet');
+		expect(bulkProbeTarget(SYSTEM, { key: KEY(3), loaded: true }, i18n)).toEqual({ kind: 'product', text: 'Unnamed image' });
 	});
 
-	it('reads so in the sentence and on its link, and never shows the key', async () => {
-		setLocale('de');
-		const cases: [BulkTarget[], string, string | null][] = [
+	it('reads so in the sentence, has no admin link, and never shows the key', async () => {
+		const cases: ['de' | 'en', boolean, BulkTarget[], string, string | null][] = [
 			// Among the loaded targets, with a title: the box holds the title, its place follows.
-			[[alt(1, 'Linen Shirt', { n: 1, of: 2, parent: 7 })], 'Linen Shirt', '·\u00A0Bild 1 von 2'],
+			['de', false, [alt(1, 'Linen Shirt', { n: 1, of: 2, parent: 7 })], 'Linen Shirt', '·\u00A0Bild 1 von 2'],
 			// Loaded without a title: its place alone.
-			[[alt(1, undefined, { n: 1, of: 2, parent: 7 })], 'Bild 1 von 2', null],
-			// Not among the loaded targets: no data on it, an image without a name.
-			[[alt(2, 'Linen Shirt', { n: 2, of: 2, parent: 7 })], 'Bild ohne Namen', null],
+			['de', false, [alt(1, undefined, { n: 1, of: 2, parent: 7 })], 'angehalten: Bild 1 von 2.', null],
+			// Loaded with neither title nor place (a run listed before its places were kept).
+			['de', false, [alt(1)], 'angehalten: Bild ohne Namen.', null],
+			// Not among the loaded targets: not loaded here yet, in the case each sentence takes.
+			['de', false, [alt(2, 'Linen Shirt', { n: 2, of: 2, parent: 7 })], 'angehalten: ein Bild, das hier noch nicht geladen ist.', null],
+			['de', true, [alt(2, 'Linen Shirt', { n: 2, of: 2, parent: 7 })], 'eine Änderung an einem hier noch nicht geladenen Bild geschickt,', null],
+			['en', false, [alt(2, 'Linen Shirt', { n: 2, of: 2, parent: 7 })], 'stopped: an image not loaded here yet.', null],
+			['en', true, [alt(2, 'Linen Shirt', { n: 2, of: 2, parent: 7 })], 'sent a change to an image not loaded here yet but', null],
 		];
-		for (const [loaded, name, place] of cases) {
-			run = probed(1);
+		for (const [lang, found, loaded, name, place] of cases) {
+			setLocale(lang);
+			run = probed(1, found);
 			targets = loaded;
 			await render();
 			const explain = target.querySelector('[data-testid="bulk-probe-explain"]');
 			expect(explain, name).not.toBeNull();
-			expect(explain!.textContent, name).toContain(name);
+			expect(text(explain!), name).toContain(name);
 			expect(explain!.querySelector('[data-testid="bulk-probe-image"]')?.textContent ?? null, name).toBe(place);
-			expect(target.querySelector('[data-testid="bulk-probe-explain"]')?.textContent).not.toContain('gid://');
-			const link = target.querySelector<HTMLAnchorElement>('[data-testid="bulk-probe-admin"]');
-			expect(link?.textContent ?? '', name).not.toContain('gid://');
+			expect(target.textContent, name).not.toContain('gid://');
+			expect(target.querySelector('[data-testid="bulk-probe-admin"]'), name).toBeNull();
 			unmount(component!); component = undefined; target.replaceChildren();
 		}
 	});

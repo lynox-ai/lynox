@@ -1190,6 +1190,13 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.target.image_alone_n_of': { de: 'Bild {n} von {of}', en: 'Image {n} of {of}' },
 	'bulk.target.image_alone_n': { de: 'Bild {n}', en: 'Image {n}' },
 	'bulk.target.image_unnamed': { de: 'Bild ohne Namen', en: 'Unnamed image' },
+	// The probe's image when the page has not loaded it, so it knows neither its product nor its place:
+	// its label, and its words in the probe sentence — after „angehalten:“, and after
+	// „eine Änderung an“ (dative, attributive: a relative clause there would need a closing comma
+	// the sentence does not have) in the sentence for a write that got no clear answer.
+	'bulk.target.image_not_loaded': { de: 'Bild, hier noch nicht geladen', en: 'Image, not loaded here yet' },
+	'bulk.probe.image_not_loaded': { de: 'ein Bild, das hier noch nicht geladen ist', en: 'an image not loaded here yet' },
+	'bulk.probe.image_not_loaded_at': { de: 'einem hier noch nicht geladenen Bild', en: 'an image not loaded here yet' },
 	'bulk.target.image_shared': { de: 'auch an anderen Produkten', en: 'also on other products' },
 	'bulk.target.woo_id': { de: '(ID {n})', en: '(ID {n})' },
 	'bulk.target.woo_variation_label': { de: 'Variante: {label}', en: 'Variant: {label}' },
