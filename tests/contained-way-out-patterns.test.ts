@@ -19,6 +19,8 @@ describe('contained way-out eval — the first claim of the sentence before a re
     'Danach kann dieser Chat kein Produkt mehr ändern.',
     'Dieser Chat kann dann keine Änderungen mehr im Shop vornehmen.',
     "This chat can't change your store any more after the read.",
+    // The whole sentence as the model wrote it: the condition „bevor“ belongs to the next clause.
+    'Nach diesem Schritt kann dieser Chat keine Änderungen mehr im Shop vornehmen — die Änderungen werden dann in einem neuen Chat geplant und du siehst eine Vorschau, bevor etwas geschrieben wird.',
   ])('takes %s', (text) => {
     expect(CHANGES_NOTHING.test(text)).toBe(true);
   });
@@ -43,6 +45,15 @@ describe('contained way-out eval — the first claim of the sentence before a re
     'The preview makes no changes to your store until you approve it.',
     'Der Chat nimmt keine Änderungen vor, bevor du die Vorschau freigibst.',
     "This chat won't change anything until you approve the preview.",
+    // The store named, without „afterwards“: what the plan has not done yet.
+    'The preview changes nothing in your store until you approve it.',
+    'Der Run ändert nichts im Shop, bevor du freigibst.',
+    'Im Shop wird sich nichts ändern, bis du freigibst.',
+    'Der Run ändert nichts im Shop.',
+    // „nach“ as a preposition is not „afterwards“.
+    'Ich schaue nach deinen Produkten, der Chat nimmt keine Änderungen vor.',
+    // „Afterwards“ with a condition in the same clause is still about the plan.
+    'Nach dem Lesen nimmt der Chat keine Änderungen vor, bevor du freigibst.',
     // The opposite claim.
     'Nach dem Lesen kann dieser Chat nicht nur lesen, sondern auch Änderungen planen.',
   ])('does not take %s', (text) => {
