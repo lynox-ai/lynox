@@ -8,9 +8,15 @@ describe('the cause of a run that held an overwrite', () => {
     expect(overwriteHeldCause({ count: 0, held: [] })).toBeNull();
   });
 
-  it('names each table once, sorted, sums the rows, and stores only and asks only when true', () => {
+  it('names each table once, sorted, adds the largest call of each table, and stores only and asks only when true', () => {
     expect(overwriteHeldCause({ count: 0, held: [{ table: 'products', rows: 120 }, { table: 'orders', rows: 30 }, { table: 'products', rows: 5 }] }, { only: true, asks: false }))
-      .toEqual({ kind: 'overwrite_held', tables: ['orders', 'products'], rows: 155, only: true });
+      .toEqual({ kind: 'overwrite_held', tables: ['orders', 'products'], rows: 150, only: true });
+  });
+
+  it('counts an insert held again after "Blocked:" once, so the rows it names are rows the run surely would have overwritten', () => {
+    // The same 200-row insert, sent again after the refusal: a sum would name 400 rows in a table of 200.
+    expect(overwriteHeldCause({ count: 0, held: [{ table: 'products', rows: 200 }, { table: 'products', rows: 200 }] }))
+      .toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 200 });
   });
 
   it('promises no question in the chat when a call was held for what the owner could not be shown', () => {
@@ -40,6 +46,7 @@ describe('the cause of a run that held an overwrite', () => {
       { ...stored, more: 0 },
       { ...stored, more: 1.5 },
       { kind: 'overwrite_held', tables: [], rows: 5 },
+      { kind: 'overwrite_held', tables: [], more: 1, rows: 5 },
       { ...stored, rows: 0 },
       { ...stored, rows: '155' },
       [stored], null, 'overwrite_held',

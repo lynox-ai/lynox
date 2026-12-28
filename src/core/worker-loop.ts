@@ -21,7 +21,7 @@ import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS } from './worker-notices.js';
+import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OVERWRITE_HELD_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -252,7 +252,7 @@ const EVENT_VALUES_KEPT_MS = 30 * 24 * 60 * 60_000;
 /** What the owner is told of an event that was not run, or whose run did not complete: lynox's own sentences. */
 // The stored English sentences live with their German ones (`worker-notices.ts`); exported here as before.
 export {
-  EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN,
+  EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OVERWRITE_HELD_AND_FAILED, EVENT_OUTCOME_UNKNOWN,
   WEBHOOK_ASKS_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, resumedRunNotContained,
 };
 export const EVENT_RUN_FAILED = EVENT_RUN_FAILED_EN;
@@ -291,7 +291,7 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
 }
 
 /** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
-export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
+export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OVERWRITE_HELD_AND_FAILED, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
 /** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
 /**
@@ -935,7 +935,7 @@ const ORIGIN_NOTICE_OF_ERROR = new WeakMap<object, string>();
 /** The error of a workflow run that threw after a step was refused a page, with that cause: recorded
  *  with it and not tried again, since the retry would meet the same refusal and repeat the rest; or
  *  after it held an overwrite of existing table rows, which a retry would hold the same way. */
-const READ_REFUSED_OF_ERROR = new WeakMap<object, ReadRefusedReason | OverwriteHeldReason>();
+const HELD_CAUSE_OF_ERROR = new WeakMap<object, ReadRefusedReason | OverwriteHeldReason>();
 /** The error of a workflow run that ended because it no longer held its lease: its run's id, so the
  *  trigger still names the run, and whether a retry would only meet the same refusal again. */
 const LEASE_ENDED_OF_ERROR = new WeakMap<object, { readonly runId: string | undefined; readonly noRetry: boolean }>();
@@ -3347,7 +3347,7 @@ export class WorkerLoop {
       // A watch that could not read its page failed for a cause lynox told: stored with the run, so
       // the trigger list can say it (`blocked_reason`). Any other error stores none.
       const runCause: RunCause | undefined = status === 'failed' && err instanceof WatchFetchFailure ? { kind: 'watch_fetch', cause: err.watchCause } : undefined;
-      const readRefused = status === 'failed' && typeof err === 'object' && err !== null ? READ_REFUSED_OF_ERROR.get(err) : undefined;
+      const readRefused = status === 'failed' && typeof err === 'object' && err !== null ? HELD_CAUSE_OF_ERROR.get(err) : undefined;
       const leaseEnded = typeof err === 'object' && err !== null ? LEASE_ENDED_OF_ERROR.get(err) : undefined;
       const { retry: willRetry, displaced } = this.#recordRun(taskManager, task.id, recordedError, status, entry,
         leaseEnded !== undefined ? { runId: leaseEnded.runId, ...(leaseEnded.noRetry ? { noRetry: true as const } : {}) }
@@ -4805,7 +4805,7 @@ export class WorkerLoop {
         // So is an overwrite it held.
         const threwAfter = readRefusedCause(thrownRefusals, { asks: isOwnerPrincipal(runAs) && !readsAskedNoOne(thrownRefusals) })
           ?? overwriteHeldCause(session.getOverwriteTally?.(), { asks: isOwnerPrincipal(runAs) });
-        if (threwAfter !== null && typeof err === 'object' && err !== null) READ_REFUSED_OF_ERROR.set(err, threwAfter);
+        if (threwAfter !== null && typeof err === 'object' && err !== null) HELD_CAUSE_OF_ERROR.set(err, threwAfter);
       } catch { /* the run's own error stands */ }
       throw err;
     }
@@ -5367,12 +5367,12 @@ export class WorkerLoop {
     // The ends above keep their own cause, the owner's stop among them, and tell nothing of a run
     // another process took either. Before the refusals at the admission below: those tell their
     // not-run end without reading whether the run was taken (`#recordNotRun`). The refused sends go into
-    // the record as for any thrown failure, never into the push; a run refused a page or a replay is
-    // not tried again, as below.
+    // the record as for any thrown failure, never into the push; a run refused a page or a replay, or
+    // one that held an overwrite, is not tried again, as below: the retry would meet the same hold.
     if (leaseStop?.aborted === true) {
       const failure = new Error(WORKFLOW_LEASE_LOST_RESULT);
       this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
-      LEASE_ENDED_OF_ERROR.set(failure, { runId: result.runId, noRetry: readRefusedCause(result.originRefusals) !== null || result.replayRefused === true });
+      LEASE_ENDED_OF_ERROR.set(failure, { runId: result.runId, noRetry: readRefusedCause(result.originRefusals) !== null || result.replayRefused === true || (result.overwritesHeld?.length ?? 0) > 0 });
       throw failure;
     }
     // Nothing of the AI budget was free for the run (`hold_exhausted`, the runner's admission): no
@@ -5415,7 +5415,7 @@ export class WorkerLoop {
       this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
       const threwAfter = readRefusedCause(result.originRefusals, { asks: !readsAskedNoOne(result.originRefusals) && this.#chatStartAsksOwner(runHistory, planned.id) })
         ?? overwriteHeldCause({ count: 0, held: result.overwritesHeld }, { asks: this.#chatStartAsksOwner(runHistory, planned.id) });
-      if (threwAfter !== null) READ_REFUSED_OF_ERROR.set(failure, threwAfter);
+      if (threwAfter !== null) HELD_CAUSE_OF_ERROR.set(failure, threwAfter);
       throw failure;
     }
 
@@ -5455,7 +5455,7 @@ export class WorkerLoop {
       : readRefused !== null ? { state: 'failed', reason: readsAskedNoOne(result.originRefusals)
         ? (result.readsRefusedOnly === true ? EVENT_READ_LEFT_OUT : EVENT_READ_LEFT_OUT_AND_FAILED)
         : (result.readsRefusedOnly === true ? EVENT_READ_REFUSED : EVENT_READ_REFUSED_AND_FAILED), runId: result.runId }
-      : overwriteHeld !== null ? { state: 'failed', reason: EVENT_OVERWRITE_HELD, runId: result.runId }
+      : overwriteHeld !== null ? { state: 'failed', reason: heldOnly ? EVENT_OVERWRITE_HELD : EVENT_OVERWRITE_HELD_AND_FAILED, runId: result.runId }
       : { state: 'failed', reason: `The workflow ended ${result.status ?? 'unknown'}.${result.error ? ` ${result.error}` : ''}`, runId: result.runId });
     if (success) {
       // Still a success: the run completed. Marking it failed would retry the whole run
@@ -5521,15 +5521,17 @@ export class WorkerLoop {
     // The schedule as it is now: the owner can have paused it while the run went on.
     const refused = readRefused === null ? undefined
       : { only: result.readsRefusedOnly === true, scheduled: Boolean(task.schedule_cron) && this.#freshRecord(task).enabled !== 0, chatAsks: this.#chatStartAsksOwner(runHistory, planned.id) };
+    // A held overwrite where no page was refused (`overwriteHeld`), with whether it is all the run failed on.
+    const held = overwriteHeld !== null ? { only: heldOnly } : undefined;
     this.#escalateEnd(task.id, () => ({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
       opener: notices.reportOpener,
       body: othersPlan
-        ? `${notices.helperWorkflowIncomplete(endedAs)}\n\n${refused !== undefined ? `${notices.workflowReadRefused(refused)}\n\n` : ''}${refused?.only === true ? notices.workflowReadRefusedReply(ref) : notices.workflowReply(ref)}`
-        : failedRunBody(notices, { title: task.title, status: endedAs, run: result, grantLines, ref, positionOf, refused }),
+        ? `${notices.helperWorkflowIncomplete(endedAs)}\n\n${refused !== undefined ? `${notices.workflowReadRefused(refused)}\n\n` : held !== undefined ? `${notices.workflowOverwriteHeld}\n\n` : ''}${refused?.only === true ? notices.workflowReadRefusedReply(ref) : held?.only === true ? notices.workflowOverwriteHeldReply(ref) : notices.workflowReply(ref)}`
+        : failedRunBody(notices, { title: task.title, status: endedAs, run: result, grantLines, ref, positionOf, refused, held }),
       // A device shows the first 200 characters: the reason, without the frame the title already gives.
-      ...(refused !== undefined ? { pushBody: notices.workflowReadRefused(refused) } : {}),
+      ...(refused !== undefined ? { pushBody: notices.workflowReadRefused(refused) } : held !== undefined ? { pushBody: notices.workflowOverwriteHeld } : {}),
       data: { taskId: task.id, ...(result.runId ? { runId: result.runId } : {}) },
       onReported: this.#recordEscalation(task.id),
     }));

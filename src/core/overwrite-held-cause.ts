@@ -12,7 +12,8 @@ export interface OverwriteHeldReason {
   readonly tables: readonly string[];
   /** How many more tables there were; absent when all are named. */
   readonly more?: number;
-  /** The existing rows the held calls would have overwritten, summed. */
+  /** At least this many existing rows the held calls would have overwritten: the largest call per
+   *  table, summed over the tables. A lower bound, never a count. */
   readonly rows: number;
   /** Set when the held overwrite is all that kept the run from its work; absent when it also failed. */
   readonly only?: true;
@@ -29,7 +30,12 @@ export function overwriteHeldCause(tally: OverwriteTally | undefined, at: { read
   const all = [...new Set(held.map((h) => h.table))].sort();
   const tables = all.filter((t) => COLLECTION_NAME_RE.test(t)).slice(0, TABLES_MAX);
   const more = all.length - tables.length;
-  const rows = held.reduce((s, h) => s + h.rows, 0);
+  // A held call can be sent again (the model retries after "Blocked:"), and the tally keeps no keys, so
+  // two calls into one table may name the same rows or different ones. The largest call per table is
+  // what the run surely would have overwritten there; tables hold rows of their own, so those add up.
+  const largest = new Map<string, number>();
+  for (const h of held) largest.set(h.table, Math.max(largest.get(h.table) ?? 0, h.rows));
+  const rows = [...largest.values()].reduce((s, n) => s + n, 0);
   return { kind: 'overwrite_held', tables, ...(more > 0 ? { more } : {}), rows, ...(at.only === true ? { only: true as const } : {}), ...(at.asks === true && held.every((h) => h.unshowable !== true) ? { asks: true as const } : {}) };
 }
 
@@ -42,7 +48,7 @@ export function parseOverwriteHeldReason(value: unknown): OverwriteHeldReason | 
   if (!Array.isArray(tables) || tables.length > TABLES_MAX || !tables.every((t) => typeof t === 'string' && COLLECTION_NAME_RE.test(t))) return null;
   if (tables.some((t, i) => i > 0 && tables[i - 1]! >= t)) return null;
   if (more !== undefined && (typeof more !== 'number' || !Number.isSafeInteger(more) || more < 1)) return null;
-  if (more === undefined && tables.length === 0) return null;
+  if (tables.length === 0) return null;
   if (typeof rows !== 'number' || !Number.isSafeInteger(rows) || rows < 1) return null;
   return { kind, tables, ...(more !== undefined ? { more } : {}), rows, ...(only === true ? { only } : {}), ...(asks === true ? { asks } : {}) };
 }

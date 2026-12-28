@@ -267,6 +267,9 @@ export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReason
     return { before, hosts: reason.hosts, after: `${reason.more === undefined ? '' : ` ${t('triggers.run_cause.read_refused_more').replace('{n}', String(reason.more))}`}${after}` };
   }
   if (reason.kind === 'overwrite_held') {
+    // Without a table to name the sentence would name none before "and 1 more"; the engine does not
+    // store such a cause (`parseOverwriteHeldReason`), and the line says nothing of one.
+    if (reason.tables.length === 0) return { before: '', hosts: [], after: '' };
     // As for a refused read, where the status already says the rows were not written (`only`), the
     // line does not say it again (U-866). Several tables, named or counted, take the plural sentence.
     const many = reason.tables.length + (reason.more ?? 0) > 1;

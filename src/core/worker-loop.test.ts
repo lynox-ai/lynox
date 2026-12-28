@@ -2685,6 +2685,21 @@ describe('WorkerLoop', () => {
       expect(record).toEqual(expect.objectContaining({ noRetry: true, cause: { kind: 'overwrite_held', tables: ['products'], rows: 120, only: true, asks: true } }));
     });
 
+    it.each([
+      ['held an overwrite', { count: 0, held: [{ table: 'products', rows: 120 }] }],
+      ['CONTROL: held nothing', { count: 0 }],
+    ] as const)('a run that %s and then threw is booked with what it held, not tried again', async (_how, tally) => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession(new Error('boom'));
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => tally;
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      if (tally.held === undefined) expect((record as { cause?: unknown } | undefined)?.cause).toBeUndefined();
+      else expect(record).toEqual(expect.objectContaining({ noRetry: true, cause: { kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true } }));
+    });
+
     it('a run a cap ended after it held an overwrite is booked with it, not as held alone', async () => {
       const tm = makeTaskManager([makeTask()]);
       const session = sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 });

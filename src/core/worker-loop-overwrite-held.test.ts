@@ -32,18 +32,10 @@ const { escalateToUser } = await import('./escalation.js');
 const { WORKER_NOTICES } = await import('./worker-notices.js');
 const { MandateEnds } = await import('./mandate-ends.js');
 const { AuditLog } = await import('./audit-log.js');
-const { STEP_READ_REFUSED_ERROR, REPLAY_CALL_MOVED_STEP_ERROR } = await import('../types/orchestration.js');
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const PAST = '2026-01-01T09:00:00.000Z';
-const HOST = 'source.example.net';
-const page = (...values: string[]): OriginRefusal => ({ targets: { values, unreadable: false }, noun: 'page', origin: { kind: 'readContent' } });
-const mail: OriginRefusal = { targets: { values: ['x@other.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
-const refusedRun = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
-  ok: true, status: 'failed', runId: 'run-1', error: STEP_READ_REFUSED_ERROR,
-  stepErrors: [{ stepId: 'fetch', error: STEP_READ_REFUSED_ERROR, costUsd: 0 }], readsRefusedOnly: true, originRefusals: [page(HOST)], ...over,
-});
 
 const closers: Array<() => void> = [];
 afterEach(() => {
@@ -51,7 +43,7 @@ afterEach(() => {
   for (const c of closers.splice(0).reverse()) c();
 });
 
-interface Opts { cron?: boolean; maxRetries?: number; mandate?: boolean; byMandate?: boolean; lang?: 'de' | 'en' }
+interface Opts { cron?: boolean; maxRetries?: number; byMandate?: boolean; lang?: 'de' | 'en' }
 
 function boot(o: Opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-overwrite-held-'));
@@ -72,11 +64,13 @@ function boot(o: Opts = {}) {
   ends.record({ kind: 'mandate', email: 'eva@example.com', mandateId: 'M-1', mandateExp: nowS + 86_400 }, nowS - 60);
   const audit = new AuditLog(db);
   const reported: Array<Promise<void>> = [];
+  const reports: string[] = [];
   const engine = {
     getTaskManager: () => manager, getToolContext: () => ({ containment: null }), getPromptStore: () => null,
     getRunHistory: () => history, getSecretStore: () => null, getBulkLedger: () => null,
     config: { language: o.lang ?? 'en' }, getUserConfig: () => ({}), workerRunModelOverride: () => ({}),
     escalateToUser: (opts: EscalateOpts) => {
+      reports.push(opts.body);
       let done!: () => void;
       reported.push(new Promise((r) => { done = r; }));
       return escalateToUser(threads, router, { ...opts, onReported: (d, detail) => { try { opts.onReported?.(d, detail); } finally { done(); } } });
@@ -92,7 +86,6 @@ function boot(o: Opts = {}) {
     id: 'trg', title: 'Research', source: 'cron', effect: 'run_workflow', nextRunAt: PAST, pipelineId: 'wf',
     ...(o.cron === false ? {} : { scheduleCron: '0 9 * * *' }), ...(o.maxRetries !== undefined ? { maxRetries: o.maxRetries } : {}),
     confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner',
-    ...(o.mandate === true ? { createdBy: 'mandate:eva@example.com', createdMandateId: 'M-1' } : {}),
   });
   const loop = new WorkerLoop(engine, router, 60_000);
   closers.push(() => loop.stop());
@@ -105,13 +98,11 @@ function boot(o: Opts = {}) {
     await Promise.all(reported);
   };
   return {
-    row, pushed,
+    row, pushed, reports,
     /** One due run that ends as `result`. */
     run: async (result: Record<string, unknown>) => { runner.result = result; await ended(async () => { db.prepare("UPDATE triggers SET next_run_at = ? WHERE id = 'trg'").run(PAST); await loop.tick(); }); },
-    byHand: async (result: Record<string, unknown>) => { runner.result = result; await ended(() => loop.runTriggerNow('trg')); },
-    pause: () => { db.prepare("UPDATE triggers SET enabled = 0 WHERE id = 'trg'").run(); },
-    owner: () => pushed.filter((m) => m.audience === 'owner').length,
-    chat: () => { const id = (history.getDb().prepare('SELECT id FROM threads').all() as Array<{ id: string }>)[0]?.id; return id === undefined ? '' : JSON.stringify(threads.getMessages(id)); },
+    /** Ends the run's lease while it runs, as another process taking the trigger does. */
+    loseLease: () => { runner.during = () => { (loop as unknown as { activeTasks: Map<string, { leaseStop?: AbortController }> }).activeTasks.get('trg')?.leaseStop?.abort(); }; },
   };
 }
 
@@ -127,7 +118,7 @@ describe('a scheduled workflow that held an overwrite', () => {
     const row = t.row();
     expect(row['last_run_status']).toBe('failed');
     expect(row['last_run_result']).toMatch(/^Pipeline failed/);
-    expect(causeOf(row)).toEqual({ kind: 'overwrite_held', tables: ['orders', 'products'], rows: 155, only: true, asks: true });
+    expect(causeOf(row)).toEqual({ kind: 'overwrite_held', tables: ['orders', 'products'], rows: 150, only: true, asks: true });
     expect(row['next_run_at']).not.toBe(PAST);
     expect(t.pushed.map((m) => m.title)).toEqual(['✗ Research']);
   });
@@ -172,6 +163,41 @@ describe('a scheduled workflow that held an overwrite', () => {
     await t.run(held({ originRefusals: [page], readsRefusedOnly: true }));
     // Not as all that kept it from its work: it also held an overwrite.
     expect(causeOf(t.row())).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
+  });
+
+  it.each(['en', 'de'] as const)('%s: tells the owner why, and offers the write, not a repair, where the held overwrite is all it failed on', async (lang) => {
+    const t = boot({ lang });
+    await t.run(held());
+    const n = WORKER_NOTICES[lang];
+    // The device gets the reason; the report, in the owner's chat, the reason and the reply.
+    expect(t.pushed.map((m) => m.body)).toEqual([n.workflowOverwriteHeld]);
+    const [report] = t.reports;
+    expect(report).toContain(n.workflowOverwriteHeld);
+    expect(report).toContain(n.workflowOverwriteHeldReply(n.workflowRef('run-1', 'wf')));
+    expect(report).not.toContain(n.workflowReply('').split('.')[0]!);
+    // A device shows the first 240 characters of the body: the reason fits whole.
+    expect(n.workflowOverwriteHeld.length).toBeLessThanOrEqual(240);
+  });
+
+  it('tells the owner why and offers the repair where another step failed too', async () => {
+    const t = boot();
+    await t.run(held({ stepErrors: [{ stepId: 'b', error: 'x', costUsd: 0 }] }));
+    const n = WORKER_NOTICES.en;
+    const [report] = t.reports;
+    expect(report).toContain(n.workflowOverwriteHeld);
+    expect(report).toContain(n.workflowReply('').split('.')[0]!);
+    expect(report).not.toContain(n.workflowOverwriteHeldReply('').split('.')[0]!);
+  });
+
+  it.each([
+    ['held an overwrite', [{ table: 'products', rows: 120 }]],
+    ['CONTROL: held nothing', undefined],
+  ] as const)('a one-time run with retries that %s and then lost its lease is tried again only when it held nothing', async (_how, overwritesHeld) => {
+    const t = boot({ cron: false, maxRetries: 3 });
+    t.loseLease();
+    await t.run(held({ overwritesHeld, status: 'failed', error: 'stopped' }));
+    if (overwritesHeld === undefined) expect(t.row()['next_run_at']).not.toBeNull();
+    else expect(t.row()['next_run_at']).toBeNull();
   });
 
   it('CONTROL: a run that held nothing stays a success', async () => {

@@ -260,6 +260,15 @@ export interface MailConnectPromptData {
 export type MailConnectOutcome = 'connected' | 'canceled';
 export type PromptMailConnectFn = (data: MailConnectPromptData, meta?: PromptMeta) => Promise<MailConnectOutcome>;
 
+/** The existing data-table rows one run has overwritten (`count`), and each call it held because
+ *  no one could be asked (`held`: its table and the rows it would have overwritten, and whether its
+ *  table, columns or keys hold characters the owner could not be shown, so the chat would not ask
+ *  either), for the run's stored cause. */
+export interface OverwriteTally {
+  count: number;
+  held?: { table: string; rows: number; unshowable?: true | undefined }[] | undefined;
+}
+
 /**
  * Mutable per-Session state previously held as module-level globals in
  * the tools layer. Session owns the object and threads the same
@@ -273,15 +282,6 @@ export type PromptMailConnectFn = (data: MailConnectPromptData, meta?: PromptMet
  * the migration; fields beyond `httpRequests`/`writeBytes` carry richer
  * per-Session state.
  */
-/** The existing data-table rows one run has overwritten (`count`), and each call it held because
- *  no one could be asked (`held`: its table and the rows it would have overwritten, and whether its
- *  table, columns or keys hold characters the owner could not be shown, so the chat would not ask
- *  either), for the run's stored cause. */
-export interface OverwriteTally {
-  count: number;
-  held?: { table: string; rows: number; unshowable?: true | undefined }[] | undefined;
-}
-
 export interface SessionCounters {
   /** Number of http_request invocations charged to this Session. */
   httpRequests: number;

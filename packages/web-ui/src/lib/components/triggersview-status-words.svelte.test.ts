@@ -189,15 +189,21 @@ describe('a run that held an overwrite', () => {
 	});
 
 	it.each([
-		['en', { only: true }, 'Writing needed a yes: the run would have overwritten 120 existing rows, in the table products.'],
-		['en', {}, 'Not written at the last run, because it needed a yes: the run would have overwritten 120 existing rows, in the table products.'],
-		['en', { rows: 1, tables: ['a', 'b'] }, 'Not written at the last run, because it needed a yes: the run would have overwritten 1 existing row, in the tables a b.'],
-		['de', { only: true, tables: ['products'], more: 3 }, 'Zum Schreiben war ein Ja nötig: Der Lauf hätte 120 bestehende Zeilen überschrieben, in den Tabellen products und 3 weiteren.'],
-		['de', { rows: 1 }, 'Beim letzten Lauf nicht geschrieben, weil dafür ein Ja nötig war: Der Lauf hätte 1 bestehende Zeile überschrieben, in der Tabelle products.'],
+		['en', { only: true }, 'Writing needed a yes: the run would have overwritten at least 120 existing rows, in the table products.'],
+		['en', {}, 'Not written at the last run, because it needed a yes: the run would have overwritten at least 120 existing rows, in the table products.'],
+		['en', { rows: 1, tables: ['a', 'b'] }, 'Not written at the last run, because it needed a yes: the run would have overwritten at least 1 existing row, in the tables a b.'],
+		['de', { only: true, tables: ['products'], more: 3 }, 'Zum Schreiben war ein Ja nötig: Der Lauf hätte mindestens 120 bestehende Zeilen überschrieben, in den Tabellen products und 3 weiteren.'],
+		['de', { rows: 1 }, 'Beim letzten Lauf nicht geschrieben, weil dafür ein Ja nötig war: Der Lauf hätte mindestens 1 bestehende Zeile überschrieben, in der Tabelle products.'],
 	] as const)('%s %j: names the rows and tables in its sentence', async (locale, over, sentence) => {
 		rows = [{ ...RUN, id: 'held', title: 'Held', blocked_reason: { ...HELD, ...over } }];
 		await render(locale);
 		expect(causeOf('Held')).toBe(sentence);
+	});
+
+	it.each(['en', 'de'] as const)('%s: says nothing of a cause that names no table, rather than a sentence with a gap', async (locale) => {
+		rows = [{ ...RUN, id: 'held', title: 'Held', blocked_reason: { ...HELD, tables: [], more: 1 } }];
+		await render(locale);
+		expect(causeOf('Held')).toBe('');
 	});
 
 	it.each(['en', 'de'] as const)('%s: names the way through the chat to the owner, only where lynox would ask', async (locale) => {
