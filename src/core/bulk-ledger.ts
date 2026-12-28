@@ -978,8 +978,9 @@ const GIVEN_UP_RUNS = `phase = 'aborted' AND halt_reason IN ('${BULK_HALT_REASON
  *  judge was started holds paid verdicts: not dropped for a newer plan (PRD bulk-loop §3.1) — its
  *  end is the owner's start of another one (superseded, which then joins this set) or the
  *  retention sweep. "Started" is the limit being set, not spend above zero: a run whose first call
- *  is in flight has spent nothing yet. */
-const PRUNABLE_RUNS = `kind = 'apply' AND (
+ *  is in flight has spent nothing yet. A run the retention sweep emptied is not in it: it can no
+ *  longer be approved or started, so it holds no room, and it stays as the sweep left it. */
+const PRUNABLE_RUNS = `kind = 'apply' AND purged_at IS NULL AND (
      (phase IN ('previewed','planned') AND NOT (judge_rule IS NOT NULL AND cost_cap_usd IS NOT NULL))
      OR (${GIVEN_UP_RUNS}))`;
 
@@ -2192,9 +2193,10 @@ export class BulkLedger {
   }
 
   /** The runs that wait on the owner's approval, not the whole set the cap counts: that also
-   *  holds runs still to be started and ones replaced by another start. */
+   *  holds runs still to be started and ones replaced by another start. An emptied run waits on
+   *  nothing: it can no longer be approved. */
   private waitingForApproval(): number {
-    return (this.engineDb.getDb().prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE kind = 'apply' AND phase = 'previewed'`).get() as { n: number }).n;
+    return (this.engineDb.getDb().prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE kind = 'apply' AND phase = 'previewed' AND purged_at IS NULL`).get() as { n: number }).n;
   }
 
   /**
