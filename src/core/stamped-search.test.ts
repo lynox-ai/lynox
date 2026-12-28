@@ -4,7 +4,7 @@
  * short to mean anything, and counts what it could not read. Every name here is invented.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -193,10 +193,32 @@ describe('the owner\'s search over stamped data', () => {
     expect(search('Jürg Müller').tables.map((t) => [t.name, t.recordIds])).toEqual([['shop_notes', [1]]]);
   });
 
-  it('does not find a json value written with escapes by the text it stands for (matched as stored)', () => {
+  it('finds a json value written with escapes by the text it stands for, and still by its stored text', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
-    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"J\\u00fcrg M\\u00fcller"}' }], stamp: ROW }, SHOP);
-    expect(search('Müller').tables).toEqual([]);
+    ds.insertRecords({ collection: 'shop_notes', records: [
+      { payload: '{"who":"J\\u00fcrg M\\u00fcller"}' },
+      { payload: '{"who":"Otto Brenner"}' },
+      { payload: '{"ref":"u00fcller"}' },
+    ], stamp: ROW }, SHOP);
+    const decoded = search('Müller');
+    expect(decoded.tables.map((t) => [t.name, t.recordIds])).toEqual([['shop_notes', [1]]]);
+    expect(decoded.complete).toBe(true);
+    // The stored text is matched too: the escape as written finds the first row and the third.
+    expect(search('u00fcller').tables.map((t) => t.recordIds)).toEqual([[1, 3]]);
+  });
+
+  it('counts a table whose json cell is nested past the bound as not read, unless its stored text matched', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    // Seventy arrays around one string whose text is written with an escape.
+    const deep = '['.repeat(70) + '"M\\u00fcller"' + ']'.repeat(70);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: deep }], stamp: ROW }, SHOP);
+    const r = search('Otto Brenner');
+    expect(r.unreadable.tables).toBe(1);
+    expect(r.complete).toBe(false);
+    // Its stored text holds the escape as written: matched before any parse.
+    const raw = search('u00fcller');
+    expect(raw.tables.map((t) => t.recordIds)).toEqual([[1]]);
+    expect(raw.complete).toBe(true);
   });
 
   it('counts a staged file in the stamped directory and in its versions folder, without an id', () => {
@@ -210,6 +232,34 @@ describe('the owner\'s search over stamped data', () => {
     mkdirSync(join(stamped, 'versions'), { recursive: true });
     writeFileSync(join(stamped, 'versions', `.lynox-stage-${'b'.repeat(24)}`), `# ${NAME}`);
     expect(search(NAME).unreadable.reports).toBe(2);
+  });
+
+  it('counts a folder under a report\'s name the index does not hold, in the directory and in its versions folder', () => {
+    report(SHOP, 'Returns', 'A parcel came back');
+    const stamped = join(dir, 'artifacts-contained');
+    expect(search(NAME).complete).toBe(true);
+    mkdirSync(join(stamped, 'feed1234.html'));
+    writeFileSync(join(stamped, 'feed1234.html', 'note.html'), `# ${NAME}`);
+    const one = search(NAME);
+    expect(one.unreadable.reports).toBe(1);
+    expect(one.complete).toBe(false);
+    mkdirSync(join(stamped, 'versions', 'beef5678.v1.html'), { recursive: true });
+    expect(search(NAME).unreadable.reports).toBe(2);
+  });
+
+  it('counts an entry without a title as not read, with its id, and goes on searching', () => {
+    const untitled = report(SHOP, 'Returns', `${NAME} returned a parcel`);
+    const other = report(SHOP, 'Other', `${NAME} again`);
+    const indexPath = join(dir, 'artifacts-contained', 'index.json');
+    const index = JSON.parse(readFileSync(indexPath, 'utf-8')) as Array<Record<string, unknown>>;
+    writeFileSync(indexPath, JSON.stringify(index.map((e) => (e['id'] === untitled ? { ...e, title: null } : e))));
+    artifacts = new ArtifactStore(join(dir, 'artifacts'));
+    const r = search(NAME);
+    expect(r.reports.map((x) => x.id).sort()).toEqual([untitled, other].sort());
+    expect(r.reports.find((x) => x.id === untitled)!.title).toBe('');
+    expect(r.unreadable.reports).toBe(1);
+    expect(r.unreadableReportIds).toEqual([untitled]);
+    expect(r.complete).toBe(false);
   });
 
   it('counts a store that is not open while its data is on disk, and still searches the other', () => {

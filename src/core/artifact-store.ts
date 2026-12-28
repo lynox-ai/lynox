@@ -500,13 +500,19 @@ class ArtifactRoot {
   /**
    * For the owner's search: how many entries of the directory and its versions folder are a
    * staged file a write left before its rename (it may hold a version's content or a copy of the
-   * index) or carry a name that cannot be read exactly. Their text is not searched, so each makes
-   * the search incomplete. Listed as {@link listForErasure} lists: a listing that fails throws.
+   * index), carry a name that cannot be read exactly, or are a folder under a report's or a
+   * version's name of an id the index does not hold ({@link strayIds} takes no folder, and
+   * {@link removeLeftovers} removes it with what is in it). Their text is not searched, so each
+   * makes the search incomplete. Listed as {@link listForErasure} lists: a listing that fails throws.
    */
   residueCount(): number {
     let n = 0;
-    for (const rel of ['', 'versions'] as const) {
-      for (const e of this.listForErasure(rel)) if (!e.exact || e.name.startsWith(STAGE_PREFIX)) n++;
+    const unindexedFolder = (e: { name: string; type: string }, re: RegExp): boolean => {
+      const m = re.exec(e.name);
+      return m !== null && e.type === 'dir' && !this.index.some(a => a.id === m[1]);
+    };
+    for (const [rel, re] of [['', /^([a-f0-9-]{8})\.html$/], ['versions', /^([a-f0-9-]{8})\.v\d+\.html$/]] as const) {
+      for (const e of this.listForErasure(rel)) if (!e.exact || e.name.startsWith(STAGE_PREFIX) || unindexedFolder(e, re)) n++;
     }
     return n;
   }
