@@ -287,6 +287,35 @@ describe('the owner\'s search over stamped data', () => {
     expect(r.complete).toBe(false);
   });
 
+  it('lists a table as not read where a string with a backslash in it does not decode, as json in the middle of a text does', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [
+      { payload: JSON.stringify({ v: 'Notiz: {"note":"Kunde:\\nMüller"}' }) },
+    ], stamp: ROW }, SHOP);
+    const r = search('Müller');
+    expect(r.tables.map((t) => [t.name, t.recordIds, t.unread])).toEqual([['shop_notes', [], true]]);
+    expect(r.complete).toBe(false);
+  });
+
+  it('reads a string whose backslash decodes, and json that does not parse for a term that is no number, as complete', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [
+      { payload: JSON.stringify({ v: 'Kunde:\\nOtto' }) },
+      { payload: JSON.stringify({ v: '{"order":1.002e3,}' }) },
+    ], stamp: ROW }, SHOP);
+    const r = search('Müller');
+    expect(r.tables).toEqual([]);
+    expect(r.complete).toBe(true);
+  });
+
+  it('lists a table as not read for a numeric term where json kept in a string does not parse', () => {
+    ds.createCollection({ name: 'shop_orders', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_orders', records: [{ payload: JSON.stringify({ meta: '{"order":1.002e3,}' }) }], stamp: ROW }, SHOP);
+    const r = search('1002');
+    expect(r.tables.map((t) => [t.name, t.unread])).toEqual([['shop_orders', true]]);
+    expect(r.complete).toBe(false);
+  });
+
   it('compares a decimal term by value only where it is exact and has no leading zero', () => {
     ds.createCollection({ name: 'shop_orders', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_orders', records: [

@@ -112,8 +112,8 @@ const JSON_CELL_MAX_CHARS = 256 * 1024;
  */
 const STRING_LITERAL = /"(?:[^"\\]|\\[\s\S]?)*(?:"|$)/g;
 
-/** A unicode escape still written out in text that json parsing already decoded once. */
-const ESCAPED_UNICODE = /\\u[0-9a-fA-F]{4}/;
+/** A json escape written out in text: what is left of a value escaped twice. A path's `\\Users` is none. */
+const JSON_ESCAPE = /\\["\\/bfnrtu]/;
 
 /** Json text in a string: it starts with an object, an array or a string literal. */
 const LOOKS_LIKE_JSON = /^\s*["[{]/;
@@ -187,9 +187,12 @@ function parsedMatch(parsed: unknown, text: string, r: JsonRead, depth: number):
 
 /**
  * A string value read one level further: as json text where it parses as one, else with its
- * escapes decoded once more where it holds one (a value escaped twice: `\n`, `\u00fc`). Text that
- * does neither is plain text and was matched already. `partial` past {@link JSON_STRING_DEPTH},
- * when the budget runs out, or when a unicode escape stays in text that does not decode.
+ * escapes decoded once more where it holds one (a value escaped twice: `\n`, `\u00fc`). `partial`
+ * past {@link JSON_STRING_DEPTH}, when the budget runs out, when text with a json escape in it does
+ * not decode (json in the middle of a text), and, for a numeric term, when json text does not parse
+ * (its numbers are not compared by value). Text whose backslashes are no json escape (a path) is
+ * plain text and was matched already; on the safe side a path whose backslash starts a json escape
+ * (`C:\\temp\\Users`) counts as one when it does not decode.
  */
 function nestedMatch(v: string, r: JsonRead, depth: number): JsonReadResult {
   if (depth >= JSON_STRING_DEPTH) return 'partial';
@@ -199,9 +202,9 @@ function nestedMatch(v: string, r: JsonRead, depth: number): JsonReadResult {
     try { inner = { value: JSON.parse(v) }; } catch { /* text, not json */ }
     if (inner !== null) return parsedMatch(inner.value, v, r, depth + 1);
   }
-  if (!v.includes('\\')) return 'miss';
+  if (!v.includes('\\')) return r.numeric !== null ? 'partial' : 'miss';
   let decoded: unknown;
-  try { decoded = JSON.parse(`"${v}"`); } catch { return ESCAPED_UNICODE.test(v) ? 'partial' : 'miss'; }
+  try { decoded = JSON.parse(`"${v}"`); } catch { return JSON_ESCAPE.test(v) ? 'partial' : 'miss'; }
   if (typeof decoded !== 'string') return 'miss';
   if (r.matches(decoded)) return 'hit';
   return decoded.includes('\\') || LOOKS_LIKE_JSON.test(decoded) ? nestedMatch(decoded, r, depth + 1) : 'miss';
