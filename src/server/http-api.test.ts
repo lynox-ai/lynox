@@ -1118,6 +1118,27 @@ describe('LynoxHTTPApi', () => {
     });
   });
 
+  describe('boot log: a proxy interface the engine cannot use', () => {
+    // With it, every request keys on the proxy's own address, so all clients share one window.
+    // Its own instance, so the line is written by this start and counted from it.
+    it('says so once at start when LYNOX_TRUSTED_PROXY_INTERFACE is set but blank', async () => {
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = ' ';
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const own = new LynoxHTTPApi();
+      try {
+        await own.init();
+        await own.start(0);
+        const lines = stderr.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('client address:'));
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toMatch(/all clients share one rate limit/);
+      } finally {
+        stderr.mockRestore();
+        delete process.env['LYNOX_TRUSTED_PROXY_INTERFACE'];
+        await own.shutdown();
+      }
+    });
+  });
+
   describe('boot order: push before the worker loop', () => {
     // The loop ticks as soon as it starts. A scheduled question it escalates before the push
     // channel is registered finds no channel at all and is recorded as `no_channel`, on an
