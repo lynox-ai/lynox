@@ -317,7 +317,7 @@ describe('the error of a target, in the preview', () => {
 		});
 	}
 
-	// A finished undo found the target as before while the run's own send may still land (U-883):
+	// A finished undo found the target as before while the run's own send may still land:
 	// the owner meant the change gone, so the row says how to take it back if it arrives.
 	const UNDO_UNCHANGED: Record<string, { de: string; en: string }> = {
 		write_failed: {

@@ -818,7 +818,7 @@ export function bulkTargetErrorText(target: Pick<BulkTarget, 'error' | 'sendUncl
 		return i18n.t(`bulk.target_error.${error}_settled`);
 	}
 	// The owner wanted the run taken back, and the undo found the old value, but the run's own send
-	// may still land: said as such, with the way back (U-883), not only as open.
+	// may still land: said as such, with the way back, not only as open.
 	if (BULK_TARGET_ERROR_SETTLES.has(error) && target.undoFoundBefore === true && target.undone !== true && target.applied !== true && !local) {
 		return i18n.t(`bulk.target_error.${error}_undo_unchanged`);
 	}
@@ -883,7 +883,7 @@ type BulkSentUnknownRun = Pick<BulkRunDetailData, 'sentUnknown' | 'phase' | 'hal
  *  stops), or a stopped undo's, which says to start it again from the run it undoes. */
 function bulkSentUnknownKey(run: BulkSentUnknownRun): string {
 	const n = run.sentUnknown === 1 ? 'one' : 'many';
-	// After a finished undo the owner wants the change gone: one that still lands is undone again (U-883).
+	// After a finished undo the owner wants the change gone: one that still lands is undone again.
 	if (run.kind !== 'undo') return `bulk.sent_unknown.${n}${run.undoFinished === true ? '_after_undo' : ''}`;
 	return `bulk.sent_unknown.${n}_undo${bulkEngineWorking(run) ? '_running' : ''}`;
 }

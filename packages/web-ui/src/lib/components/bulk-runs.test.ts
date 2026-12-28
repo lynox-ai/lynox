@@ -749,7 +749,7 @@ describe('going on from a run that halted', () => {
 		expect(bulkSentUnknownText({ phase: 'done', haltKey: null, haltReason: null, sentUnknown: 1 }, DE)).toBe(DE.t('bulk.sent_unknown.one'));
 	});
 
-	it('says a write\'s unclear sends after a finished undo with the way back, another undo, never a new plan (U-883)', () => {
+	it('says a write\'s unclear sends after a finished undo with the way back, another undo, never a new plan', () => {
 		const undone = { phase: 'done', haltKey: null, haltReason: null, kind: 'apply', undoFinished: true } as const;
 		expect(bulkSentUnknownText({ ...undone, sentUnknown: 1 }, DE)).toBe('Bei einem Ziel ist offen, ob die Änderung beim Anbieter angekommen ist. Die Sendung blieb ohne klare Antwort. lynox sendet sie nicht noch einmal, sonst könnte die Änderung doppelt ankommen. Die Rücknahme dieses Laufs ist fertig, die Änderung kann aber noch ankommen. Sieh beim Anbieter nach. Steht sie dort, nimm den Lauf noch einmal zurück.');
 		expect(bulkSentUnknownText({ ...undone, sentUnknown: 3 }, DE)).toBe('Bei 3 Zielen ist offen, ob die Änderung beim Anbieter angekommen ist. Die Sendungen blieben ohne klare Antwort. lynox sendet sie nicht noch einmal, sonst könnten Änderungen doppelt ankommen. Die Rücknahme dieses Laufs ist fertig, die Änderungen können aber noch ankommen. Sieh beim Anbieter nach. Steht eine dort, nimm den Lauf noch einmal zurück.');

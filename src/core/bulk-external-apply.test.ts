@@ -802,6 +802,50 @@ describe('applying an external run', () => {
     }
   });
 
+  it('a halted or aborted newest undo offers no way out on the targets it recorded, and a finished one again does', async () => {
+    const s = shop();
+    s.special.set('PATCH /products/1', { status: 502 });
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', deps);
+      s.special.clear();
+      const undoOnce = async (): Promise<string> => {
+        const u = ledger.planUndo(runId);
+        if (!u.ok) throw new Error(u.reason);
+        expect(ledger.approve(u.status.id, { checksum: ledger.computeChecksum(u.status.id)! }).ok).toBe(true);
+        expect((await runBulkEffect(u.status.id, 'bulk_undo', deps)).status).toBe('done');
+        return u.status.id;
+      };
+      const marked = (): boolean => {
+        const row = ledger.getPreview(runId)[1]!.undoFoundBefore === true;
+        expect(ledger.getStatus(runId)!.undoFinished === true, 'row and box agree').toBe(row);
+        return row;
+      };
+      await undoOnce();
+      expect(marked()).toBe(true);
+      // A second undo records the target too, found unchanged again. It is the newest undo of the
+      // target, so its phase decides: the page offers the way out only once it has finished.
+      const newest = await undoOnce();
+      const recorded = engineDb.getDb().prepare('SELECT applied_at FROM bulk_targets WHERE run_id = ? AND source_seq = 1').get(newest) as { applied_at: string | null };
+      expect(recorded.applied_at).not.toBeNull();
+      expect(marked()).toBe(true);
+      // Halted, it holds nothing, so a new undo would be planned; the target still offers no way out.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing', halt_reason = 'expired' WHERE id = ?").run(newest);
+      expect(ledger.planUndo(runId).ok).toBe(true);
+      expect(marked()).toBe(false);
+      // Aborted, likewise.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted', halt_reason = NULL WHERE id = ?").run(newest);
+      expect(marked()).toBe(false);
+      // Finished again: the way out is offered again.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'done' WHERE id = ?").run(newest);
+      expect(marked()).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
   it('a write the host refused is found unchanged by the undo and taken back: a refusal cannot land later', async () => {
     const s = shop();
     s.sequence = new Map([['PATCH /products/1', [422]]]);
