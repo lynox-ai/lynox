@@ -270,7 +270,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   maxTargets: 'Reached the approved maximum.',
   awaitingStart: 'Waiting for you to start reading.',
   expired: 'Approval expired.',
-  // What holds for every run the sweep halts so, by its clock: no start and no approval for as long.
+  // What holds for every run the retention sweep halts for idleness, by its clock: no start and no approval for as long.
   idle: `This run has not been started or approved in more than ${BULK_IDLE_RETENTION_DAYS} days, so lynox stopped it and cleared its contents. To plan it again, ask lynox in the chat.`,
   unavailable: 'Target system not reachable, or an error in lynox. The run can be continued; if it halts again right away, the target system is not reachable yet.',
   credential: 'lynox finds no stored access to the target system. Reconnect it under Settings → API connections, or ask lynox in the chat to do so.',
