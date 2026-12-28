@@ -4859,7 +4859,7 @@ export class BulkLedger {
     | { ok: false; reason: 'probe_required'; probe: BulkProbeBlock }
     | { ok: false; reason: 'first_judged_run'; firstRun: BulkFirstRunBlock }
     | { ok: false; reason: 'sample_unseen'; sample: BulkSampleBlock }
-    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | 'purged' | UndoRefusal } {
+    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | 'purged' | 'source_undone' | UndoRefusal } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
     if (run.purged_at !== null) return { ok: false, reason: 'purged' };
@@ -4908,12 +4908,13 @@ export class BulkLedger {
     let triggerId = '';
     // Checked again under the write lock, as in the approval.
     let lateFirstRun: string[] = [];
-    const moved = db.transaction((): UndoRefusal | 'purged' | boolean => {
+    const moved = db.transaction((): UndoRefusal | 'source_undone' | 'purged' | boolean => {
       const fresh = this.runRow(runId);
       // As in the approval: emptied by another process since the check above is refused as such.
       if (fresh !== undefined && fresh.purged_at !== null) return 'purged';
       const blocked = this.writeBlocked(run);
       if (blocked !== null) return blocked;
+      if (this.undoStands(runId)) return 'source_undone';
       // As in the approval: a run moved on meanwhile is refused for that first.
       const phaseNow = fresh?.phase;
       if (phaseNow !== 'approved' && phaseNow !== 'writing') return false;
@@ -5000,6 +5001,21 @@ export class BulkLedger {
       up = r.source_run_id;
     }
     return false;
+  }
+
+  /**
+   * Whether a finished undo of `runId` stands (`source_undone`): a run the owner took back is not
+   * written on, though a target its undo left unclear or in conflict keeps it from reading as
+   * undone. Going on would send the targets it never sent. Asked only at a resume, after
+   * {@link writeBlocked}: a run up for approval has no undo yet, and an undo refused as stale is
+   * told that first. Only one still standing: an undo itself taken back (an undo of it finished)
+   * gave the run's changes back, and with them the way on. A halted undo does not count, as it
+   * holds nothing in {@link writeBlocked}: it may never be resumed, and nothing withdraws it.
+   */
+  private undoStands(runId: string): boolean {
+    return this.engineDb.getDb().prepare(
+      `SELECT 1 FROM bulk_runs WHERE source_run_id = ? AND kind = 'undo' AND phase = 'done' LIMIT 1`,
+    ).get(runId) !== undefined;
   }
 
   private writeBlocked(run: RunRow): UndoRefusal | null {

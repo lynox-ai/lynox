@@ -2597,11 +2597,18 @@ export function bulkReachHopeless(code: string | undefined): boolean {
 	return m !== null && BULK_STORE_CAUSES_NO_WAY_ON.has(m[1]!);
 }
 
+/** Whether an undo refused approving or writing on for good: an undo whose run changed since it
+ *  was planned (`undo_stale`), or a run with a finished undo (`source_undone`). Every further press
+ *  meets the same refusal. The second clears only where an undo of that undo finishes, and an undo
+ *  that wrote nothing has none: the way on is a new plan, as its sentence says. */
+export function bulkUndoHopeless(code: string | undefined): boolean {
+	return code === 'undo_stale' || code === 'source_undone';
+}
+
 /** The sentence a refusal that turns approving and writing on off stands as, at the button it
- *  turned off: a store's cause no retry clears, or an undo whose run changed since it was planned
- *  (`undo_stale`), which every further press meets again. */
+ *  turned off: a store's cause no retry clears, or one of {@link bulkUndoHopeless}. */
 export function bulkHopelessKey(code: string): string | null {
-	return code === 'undo_stale' ? 'bulk.resume.refused.undo_stale' : bulkReachRefusalKey(code);
+	return bulkUndoHopeless(code) ? `bulk.resume.refused.${code}` : bulkReachRefusalKey(code);
 }
 
 /** Whether the page offers the owner to continue the run from this halt: a restart for a planned

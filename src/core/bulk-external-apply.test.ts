@@ -764,6 +764,61 @@ describe('applying an external run', () => {
     }
   });
 
+  // A run halted with a target never sent, then undone: the undo leaves one target it cannot
+  // settle (unclear, or a conflict), so the run is not undone and still stands halted.
+  async function haltedThenUndone(s: ReturnType<typeof shop>, settle: 'unclear' | 'conflict'): Promise<{ runId: string; undoId: string }> {
+    const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+    const runId = await previewedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '20.00' } })));
+    seedProbe('PATCH');
+    expect(ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, maxTargets: 2 }).ok).toBe(true);
+    if (settle === 'unclear') s.special.set('PATCH /products/1', { status: 502 });
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('halted');
+    s.special.clear();
+    if (settle === 'conflict') s.items.get('/products/1')!['price'] = '30.00';
+    const u = ledger.planUndo(runId);
+    if (!u.ok) throw new Error(u.reason);
+    expect(ledger.approve(u.status.id, { checksum: ledger.computeChecksum(u.status.id)! }).ok).toBe(true);
+    expect((await runBulkEffect(u.status.id, 'bulk_undo', deps)).status).toBe('done');
+    expect(ledger.getStatus(u.status.id)!.phase).toBe('done');
+    expect(ledger.getStatus(runId)!.phase).toBe('writing');
+    return { runId, undoId: u.status.id };
+  }
+
+  for (const settle of ['unclear', 'conflict'] as const) {
+    it(`does not write on a halted run once its undo finished, though a target the undo left ${settle} keeps it from reading as undone`, async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const { runId } = await haltedThenUndone(s, settle);
+        s.requests.length = 0;
+        expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! })).toEqual({ ok: false, reason: 'source_undone' });
+        // Nothing armed, nothing sent: the target the run never sent stays as it was.
+        expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter })).status).not.toBe('done');
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
+        expect(s.items.get('/products/2')!['price']).toBe('12.00');
+      } finally {
+        restore();
+      }
+    });
+  }
+
+  it('writes on a halted run again once the undo of it was itself undone', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const { runId, undoId } = await haltedThenUndone(s, 'unclear');
+      const v = ledger.planUndo(undoId);
+      if (!v.ok) throw new Error(v.reason);
+      expect(ledger.approve(v.status.id, { checksum: ledger.computeChecksum(v.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(v.status.id, 'bulk_undo', deps)).status).toBe('done');
+      expect(ledger.getStatus(undoId)!.phase).toBe('undone');
+      const resumed = ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! });
+      expect(resumed.ok).toBe(true);
+    } finally {
+      restore();
+    }
+  });
 
   // The WooCommerce product form is measured, and a product's stock fields lie on the field-effect
   // table: a run of that form is approved and written, and a stock field never goes out with it.
