@@ -2675,6 +2675,14 @@ async function attachEngineManagedAuth(
     // the refresh token, and only then does it return. Each resolve publishes a
     // `secretAccess` audit event in the real store, so the swap buys three vault
     // reads of a credential on a request that was never going to be sent.
+    // A chat reads a store only through a connection whose token cannot read customers, orders or
+    // deliveries (`containedStoreScopesAllowed`). Asked before the renewal and the token read, so a
+    // refused request renews nothing, reads no token, contains nothing and sends nothing; a renewal
+    // cannot widen the scopes (`store-token-refresh.ts` ends the connection on another scope). A
+    // bulk run is not held here: what it reads stays on the run's own page and never enters a chat.
+    if (toStore && 'threadId' in container && !containedStoreScopesAllowed(profile.oauth_grant?.granted_scope)) {
+      return { refusal: `Error: ${storeScopesRefusal(profile.id, profile.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}` };
+    }
     const expiresAt = profile.auth?.oauth?.token_expires_at;
     // A store preset's token is never renewed by the exchange below (B3): only the callback mints
     // it, and it binds it to the store there. A store whose tokens expire is refreshed in the
@@ -2778,12 +2786,6 @@ async function attachEngineManagedAuth(
         // An expiring connection whose binding a refresh took away ended there: a bulk run says so.
         const ended = typeof bound !== 'string' && attachPreset?.expiringParam !== undefined && (held.oauth_grant?.state === 'refresh-dead' || typeof held.auth?.oauth?.token_expires_at === 'number');
         return { refusal: `Error: the Shopify store connection of api_profile "${profile.id}" is not the one this engine connected, so nothing was sent to the store. Connect it again with api_setup action "connect".`, reconnect: ended ? 'ended' : undefined };
-      }
-      // A chat reads a store only through a connection whose token cannot read customers, orders
-      // or deliveries (`containedStoreScopesAllowed`): before the containment, so a refused request
-      // contains nothing and nothing is sent. A bulk run reads through the engine's own documents.
-      if ('threadId' in container && !containedStoreScopesAllowed(held.oauth_grant?.granted_scope)) {
-        return { refusal: `Error: ${storeScopesRefusal(profile.id, held.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}` };
       }
       // Step 6b, the containment and the pass: after every refusal above, so a request refused
       // there records nothing and contains nothing (`mintStorePassFor`). The pass's own checks

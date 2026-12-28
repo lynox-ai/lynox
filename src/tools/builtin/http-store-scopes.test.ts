@@ -54,7 +54,7 @@ let ctx: ToolContext;
 let cpAnswer: () => Promise<Response>;
 let cpAsked: number;
 let received: string[];
-/** The vault names a request read: step 6a refuses before the vault is read. */
+/** The vault names a request read: a scope refusal comes before any of them. */
 let vaultRead: string[];
 let restoreTransport: () => void;
 let store: ApiStore;
@@ -136,11 +136,12 @@ const MANDATE_WAY = 'Tell the user that the owner of this lynox instance has to 
 const KNOWN = (scopes: string): string => `the Shopify store connection of api_profile "shop-acme" was granted more than a chat may read through (${scopes}), so a chat reads nothing through it and nothing was sent to the store. `;
 const UNKNOWN = 'the Shopify store connection of api_profile "shop-acme" was connected before lynox recorded what a connection may read, so a chat reads nothing through it and nothing was sent to the store. ';
 
-/** Refused with exactly `text`: nothing sent, the control plane not asked, the chat not contained. */
+/** Refused with exactly `text`: nothing sent, the control plane not asked, no token read, the chat not contained. */
 function refused(out: string, text: string): void {
   expect(out).toContain(text);
   expect(received).toEqual([]);
   expect(cpAsked).toBe(0);
+  expect(vaultRead).toEqual([]);
   expect(ctx.containment!.holds(THREAD, CONNECTION, 'acme.myshopify.com')).toBe(false);
   expect(ctx.containment!.isContained({ threadId: 'thread-1' })).toBe(false);
 }
@@ -178,6 +179,12 @@ describe('a chat reading a store', () => {
     expect(out).not.toContain('api_setup');
   });
 
+  it('a due token on a grant beyond the list is not renewed: refused before the renewal', async () => {
+    const due = shopProfile([...DEV_STORE_GRANT, 'read_orders']);
+    store.register({ ...due, auth: { ...due.auth, oauth: { ...due.auth.oauth!, token_expires_at: 1 } } } as ApiProfile);
+    refused(await request(), KNOWN('read_orders') + OWNER_WAY);
+  });
+
   it('a grant that names no scopes is refused as connected before they were recorded', async () => {
     connectWith(null);
     refused(await request(), UNKNOWN + OWNER_WAY);
@@ -207,6 +214,7 @@ describe('scopesBeyondContained', () => {
     expect(scopesBeyondContained([...DEV_STORE_GRANT, 'read_orders', 'read_orders'])).toEqual({ named: ['read_orders'], others: false });
     expect(scopesBeyondContained(undefined)).toBeNull();
     expect(scopesBeyondContained([])).toBeNull();
+    expect(scopesBeyondContained('read_products,read_orders')).toEqual({ named: [], others: true });
   });
 
   it('repeats no name that is not spelled as a scope, and says it as others', () => {
