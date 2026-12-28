@@ -215,6 +215,11 @@ describe('the word a failed call\'s line reads', () => {
     expect(toolCallLabel('write_file', {}, t)?.action).toBe('Datei geschrieben');
   });
 
+  it('keeps the raw name of a tool without a word', () => {
+    setLocale('de');
+    expect(toolCallLabel('some_new_tool', {}, t, 'error')?.action).toBe('some_new_tool');
+  });
+
   it('falls back to "step failed" for a success word without its own failed form', () => {
     setLocale('de');
     const without = (key: string): string => (key.endsWith('_failed') && key !== 'tool.step_failed' ? key : t(key));
