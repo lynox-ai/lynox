@@ -44,8 +44,6 @@ export const EVENT_READ_REFUSED_AND_FAILED = 'An event\'s run failed: it did not
 /** Why an event's run failed whose workflow held an overwrite of existing table rows, as no one could be
  *  asked. Names no table: the card does (`overwrite_held`). */
 export const EVENT_OVERWRITE_HELD = 'An event\'s run failed: it did not write rows whose overwrite needed a yes (see Automation › Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.';
-/** The same for a run that held an overwrite and failed on another step too. */
-export const EVENT_OVERWRITE_HELD_AND_FAILED = 'An event\'s run failed: it did not overwrite existing rows, because that needed a yes (see Automation → Triggers), and another step failed too. lynox does not run this event again. Check whether a change is missing.';
 /** The same two for a run that acts for someone the owner let in: lynox refuses that person's page without
  *  asking anyone, so no yes would have let it through. Own sentences, so a stored event keeps its words. */
 export const EVENT_READ_LEFT_OUT = 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.';
@@ -415,8 +413,6 @@ export interface WorkerNotices {
   /** Why a workflow failed that held an overwrite of existing table rows, as no one could be asked.
    *  Names no table: it goes to devices; the Triggers view names them. */
   workflowOverwriteHeld: string;
-  /** In place of `workflowReply` where the held overwrite is all the run failed on. */
-  workflowOverwriteHeldReply(ref: string): string;
   /** Why a scheduled task of its own failed that was refused a page, for its push. Names no host: the Triggers
    *  view does. `ownerAsked`: the run is the owner's, whose yes it needed and could not ask for; else it acts for
    *  someone the owner let in, and lynox refuses that page without asking anyone. Read by both: no way out. */
@@ -754,7 +750,6 @@ const EN: WorkerNotices = Object.freeze({
     + (chatAsks ? ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.' : '')
     + (only ? '' : '\n\nThe run also reported a failure, which can be about this page or about something else.'),
   workflowOverwriteHeld: 'A step did not overwrite existing table rows. That needed your yes, and this run could not ask you. The tables are listed under Automation → Triggers.',
-  workflowOverwriteHeldReply: (ref: string) => `If the rows should be written, reply here. Then I ask you before overwriting them. I have loaded this run${ref ? ` ${ref}` : ''}.`,
   workflowReadRefusedReply: (ref: string) => `Reply here if you want to change the workflow, for example so that it leaves this page out. I have this run loaded${ref ? ` ${ref}` : ''}.`,
   taskReadRefused: (ownerAsked: boolean) => ownerAsked
     ? 'The run did not read a page. lynox needed your yes for that, and a scheduled run cannot ask you. The website is shown under Automation → Triggers. If the page should be read, ask lynox in the chat.'
@@ -883,7 +878,6 @@ function deEventReasonTable(): Readonly<Record<string, string>> {
     [EVENT_READ_LEFT_OUT]: 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
     [EVENT_READ_LEFT_OUT_AND_FAILED]: 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger), und der Lauf meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
     [EVENT_OVERWRITE_HELD]: 'Ein Lauf zu einem Ereignis ist gescheitert: Er schrieb Zeilen nicht, für deren Überschreiben ein Ja nötig war (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
-    [EVENT_OVERWRITE_HELD_AND_FAILED]: 'Ein Lauf zu einem Ereignis ist gescheitert: Er überschrieb bestehende Zeilen nicht, weil dafür ein Ja nötig war (siehe Automation → Trigger), und ein anderer Schritt scheiterte ebenfalls. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
     [EVENT_HOLD_NOT_STARTED]: 'Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.',
     [EVENT_CAP_NOT_STARTED]: 'Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.',
     [EVENT_HOOK_NOT_STARTED]: 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.',
@@ -998,7 +992,6 @@ const DE: WorkerNotices = Object.freeze({
     + (chatAsks ? ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.' : '')
     + (only ? '' : '\n\nDer Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'),
   workflowOverwriteHeld: 'Ein Schritt hat bestehende Tabellenzeilen nicht überschrieben. Dafür war dein Ja nötig, und dieser Lauf konnte dich nicht fragen. Welche Tabellen es sind, steht unter Automation → Trigger.',
-  workflowOverwriteHeldReply: (ref: string) => `Sollen die Zeilen geschrieben werden, antworte hier. Dann frage ich dich vor dem Überschreiben. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   workflowReadRefusedReply: (ref: string) => `Antworte hier, wenn du den Workflow ändern willst, etwa so, dass er diese Seite auslässt. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   taskReadRefused: (ownerAsked: boolean) => ownerAsked
     ? 'Der Lauf hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und ein geplanter Lauf kann dich nicht fragen. Die Website steht unter Automation → Trigger. Soll die Seite gelesen werden, bitte lynox im Chat darum.'

@@ -126,7 +126,7 @@ export function failedRunBody(
 ): string {
   const failure = failureAccount(at.run, notices, at.positionOf);
   // A held overwrite is the cause where no page was refused (`overwrite_held`); where it is all the run
-  // failed on, nothing broke, so the notice offers the write, not a repair (U-896).
+  // failed on, its sentence is the error, as for a refused page.
   const held = at.refused === undefined ? at.held : undefined;
   const only = at.refused?.only === true || held?.only === true;
   return `${notices.workflowIncomplete(at.title, at.status)}\n\n` +
@@ -138,6 +138,6 @@ export function failedRunBody(
     (failure.steps.length > 0 ? `${notices.affectedStepsLabel}\n\n${failure.steps.join('\n')}\n\n` : '') +
     (failure.where !== undefined && !only ? `${failure.where}\n\n` : '') +
     (at.grantLines.length > 0 ? `${notices.writesLabel}\n\n${at.grantLines.map((l) => `- ${l}`).join('\n')}\n\n` : '') +
-    // Nothing to repair where a page the run may not read, or a held overwrite, is all it failed on.
-    (at.refused?.only === true ? notices.workflowReadRefusedReply(at.ref) : held?.only === true ? notices.workflowOverwriteHeldReply(at.ref) : notices.workflowReply(at.ref));
+    // Nothing to repair where a page the run may not read is all it failed on.
+    (at.refused?.only === true ? notices.workflowReadRefusedReply(at.ref) : notices.workflowReply(at.ref));
 }

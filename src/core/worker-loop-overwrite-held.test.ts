@@ -165,28 +165,24 @@ describe('a scheduled workflow that held an overwrite', () => {
     expect(causeOf(t.row())).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
   });
 
-  it.each(['en', 'de'] as const)('%s: tells the owner why, and offers the write, not a repair, where the held overwrite is all it failed on', async (lang) => {
+  it.each(['en', 'de'] as const)('%s: tells the owner why, on the device and in the report', async (lang) => {
     const t = boot({ lang });
     await t.run(held());
     const n = WORKER_NOTICES[lang];
-    // The device gets the reason; the report, in the owner's chat, the reason and the reply.
+    // The device gets the reason; the report, in the owner's chat, the reason too.
     expect(t.pushed.map((m) => m.body)).toEqual([n.workflowOverwriteHeld]);
     const [report] = t.reports;
     expect(report).toContain(n.workflowOverwriteHeld);
-    expect(report).toContain(n.workflowOverwriteHeldReply(n.workflowRef('run-1', 'wf')));
-    expect(report).not.toContain(n.workflowReply('').split('.')[0]!);
     // A device shows the first 240 characters of the body: the reason fits whole.
     expect(n.workflowOverwriteHeld.length).toBeLessThanOrEqual(240);
   });
 
-  it('tells the owner why and offers the repair where another step failed too', async () => {
+  it('tells the owner why where another step failed too', async () => {
     const t = boot();
     await t.run(held({ stepErrors: [{ stepId: 'b', error: 'x', costUsd: 0 }] }));
     const n = WORKER_NOTICES.en;
     const [report] = t.reports;
     expect(report).toContain(n.workflowOverwriteHeld);
-    expect(report).toContain(n.workflowReply('').split('.')[0]!);
-    expect(report).not.toContain(n.workflowOverwriteHeldReply('').split('.')[0]!);
   });
 
   it.each([
