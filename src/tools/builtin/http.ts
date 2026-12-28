@@ -119,9 +119,10 @@ export const SHOPIFY_UNREADABLE_WRITE_REFUSAL = 'holds escapes this check cannot
  * (`webhookSubscriptionReading`). A subscription decides where the store sends its events, so one
  * an agent set up would send them on to any address a text it read chose; its list carries the
  * route tokens of the owner's triggers. The instance manages its own subscriptions, for the
- * webhook triggers the owner sets up, and nothing else does. The text names no page.
+ * webhook triggers the owner sets up, and nothing else does. The text names where the owner sets
+ * them up, by the names of the app's menu and tab.
  */
-export const SHOPIFY_WEBHOOK_REFUSAL = 'Blocked: this request to the store names a webhook or a webhook subscription. lynox does not send such a request, with or without a yes, so nothing was sent. Do not try another way. Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox.';
+export const SHOPIFY_WEBHOOK_REFUSAL = 'Blocked: this request to the store names a webhook or a webhook subscription. lynox does not send such a request, with or without a yes, so nothing was sent. Do not try another way. Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox under Automation → Triggers.';
 
 /** The check itself lives beside the body reading it uses (`store-pass.ts`), so the bulk client runs it too. */
 export { namesShopifyWebhook };

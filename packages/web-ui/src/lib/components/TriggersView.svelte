@@ -28,6 +28,9 @@
 	import { visibleText } from '../visible-text.js';
 	import { clockTime, isCustomSchedule, localSchedule, monthDay } from '../utils/cron-human.js';
 	import { planTextHeading } from '../utils/text-heading.js';
+	import { stateBadgeKey, webhookRefusalText, webhookTypeLabel, type WebhookView } from '../utils/webhook-trigger.js';
+	import WebhookTriggerPanel from './WebhookTriggerPanel.svelte';
+	import WebhookTriggerDetails from './WebhookTriggerDetails.svelte';
 
 	// Why a new plan on a completed, paused plan's workflow would be refused (`GET /api/triggers`).
 	const PAUSED_DONE_REFUSED = ['foreign', 'unreadable', 'chat_unreadable', 'not_saved', 'asks_more', 'awaits_stamp'] as const;
@@ -125,6 +128,9 @@
 		// A confirmed plan whose words name hosts its stamp does not carry, so its runs ask before
 		// reading from them (`GET /api/triggers`, the owner's only, sent only where it holds).
 		hosts_unconfirmed?: boolean;
+		// A webhook trigger's subscription as its page shows it: topic, state, connection, counts and the
+		// failure alarm (`GET /api/triggers`, the owner's only). No address, token or subscription id.
+		webhook?: WebhookView;
 	}
 
 	// A bulk run's trigger is titled with its run id, which the model reads; the list names it by
@@ -423,6 +429,14 @@
 		if (!window.confirm(t('triggers.delete_confirm'))) return;
 		busy[trigger.id] = true;
 		try {
+			// A webhook trigger goes through its own route, which removes its subscription at the store
+			// first; the task delete refuses one that still holds a subscription.
+			if (trigger.webhook !== undefined) {
+				const res = await fetch(`${getApiBase()}/triggers/webhook/${trigger.id}`, { method: 'DELETE' });
+				if (!res.ok) addToast(webhookRefusalText(await res.json().catch(() => undefined)), 'error');
+				await loadTriggers();
+				return;
+			}
 			const res = await fetch(`${getApiBase()}/tasks/${trigger.id}`, { method: 'DELETE' });
 			ensureOk(res);
 			await loadTriggers();
@@ -714,7 +728,8 @@
 	function typeLabel(trigger: Trigger): string {
 		// Label from the clean effect·source axes (S3-behaviour-a). effect='run_workflow'
 		// covers an FK-nulled workflow trigger too (pipeline_id undefined but effect kept),
-		// which the old pipeline_id check mislabeled.
+		// which the old pipeline_id check mislabeled. A webhook trigger names its event instead.
+		if (trigger.webhook !== undefined) return webhookTypeLabel(trigger.webhook);
 		switch (trigger.effect) {
 			case 'run_workflow': return t('triggers.type_workflow');
 			case 'backup': return t('triggers.type_backup');
@@ -807,6 +822,7 @@
 		<button onclick={createInChat} class="rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/15">+ {t('triggers.create_in_chat')}</button>
 	</div>
 	<p class="text-xs text-text-subtle mb-4">{t('triggers.subtitle')}</p>
+	<WebhookTriggerPanel owner={viewer === 'owner'} oncreated={() => void loadTriggers(true)} />
 
 	{#if error}
 		<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger mb-4">{error}</div>
@@ -840,7 +856,10 @@
 								     its title is someone else's value, as in the notice above (`pausedTitleLine`). A bulk run's trigger is named by its
 								     stage instead (`shownTitle`), its host on a line of its own below; it offers no takeover. -->
 								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if trigger.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-trigger-unreadable>{t('triggers.unreadable_chat_title')}</span>{:else if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_') && !isBackupPlan(trigger)}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
-								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted">{typeLabel(trigger)}</span>
+								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted" data-trigger-type>{typeLabel(trigger)}</span>
+								{#if trigger.webhook !== undefined && stateBadgeKey(trigger.webhook.state) !== null}
+									<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] px-1.5 py-0.5 {trigger.webhook.state === 'active' ? 'bg-success/10 text-success' : 'bg-warning/15 text-warning'}" data-webhook-state={trigger.webhook.state}>{t(stateBadgeKey(trigger.webhook.state)!)}</span>
+								{/if}
 								<!-- The backup plan: only the Backups page writes it, so it has no pause, chat or delete here. -->
 								{#if managedOnBackupsPage(trigger)}
 									<span class="shrink-0 text-[10px] text-text-muted" data-trigger-backup-plan>{t('triggers.managed_by_backups')}</span>
@@ -882,6 +901,9 @@
 							{/each}
 							<!-- A helper has no takeover button: who lets the plan run again is said here,
 							     visibly. A bulk run never reaches this pause (it has no helper's mark). -->
+							{#if trigger.webhook !== undefined}
+								<WebhookTriggerDetails triggerId={trigger.id} view={trigger.webhook} {fmtDate} onchanged={() => void loadTriggers(true)} />
+							{/if}
 							{#if viewer === 'mandate' && pausedOpen(trigger) && !(trigger.effect ?? '').startsWith('bulk_')}
 								<p class="mt-1 text-xs text-text-muted" data-trigger-paused-owner>{t('triggers.paused_owner_takes_over')}</p>
 							{/if}

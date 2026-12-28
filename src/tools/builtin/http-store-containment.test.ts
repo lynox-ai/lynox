@@ -812,9 +812,9 @@ describe('the owner\'s GraphQL read of a connected store asks nothing', () => {
     expect(namesShopifyWebhook(GRAPHQL, JSON.stringify({ query: '{ webhookSubscriptions(first: 1) { nodes { id } } }' }))).toBe(true);
   });
 
-  it('the refusal names no page that does not exist: only that lynox does not send it and that the owner sets up webhook triggers in lynox', () => {
+  it('the refusal names no page that does not exist: only that lynox does not send it and where in lynox the owner sets up webhook triggers', () => {
     expect(SHOPIFY_WEBHOOK_REFUSAL).not.toMatch(/page/i);
-    expect(SHOPIFY_WEBHOOK_REFUSAL).toContain('Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox.');
+    expect(SHOPIFY_WEBHOOK_REFUSAL).toContain('Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox under Automation → Triggers.');
   });
 
   it('reads the address as it is sent: a tab or a line break inside the name, encoded or not, in the path or the query, still names a webhook', () => {

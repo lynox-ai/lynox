@@ -232,7 +232,7 @@ export class WebhookSubscriptions {
    */
   async reenable(id: string): Promise<void> {
     const row = this.triggers.webhookTrigger(id);
-    if (row === undefined) throw new WebhookTriggerRefused(404, 'not_found', 'Trigger not found');
+    if (row === undefined) throw new WebhookTriggerRefused(404, 'not_found', 'Trigger not found.');
     const spec = parseWebhookSpec(row.conditionJson);
     if (spec?.state === 'connection_removed' || row.sourceConnectionId === null) {
       throw new WebhookTriggerRefused(409, 'connection_removed', 'The connection of this trigger was removed. Create a new trigger on another connection.');
@@ -308,7 +308,7 @@ export class WebhookSubscriptions {
   /** The connection must be a Shopify preset connection that the owner made, not a mandate. */
   private requireOwnersShopifyConnection(connectionId: string): void {
     const connection = this.deps.connection(connectionId);
-    if (connection === undefined) throw new WebhookTriggerRefused(404, 'connection_not_found', 'Connection not found');
+    if (connection === undefined) throw new WebhookTriggerRefused(404, 'connection_not_found', 'Connection not found.');
     if (connection.mandateMade) {
       throw new WebhookTriggerRefused(403, 'mandate_connection', 'This connection was set up through someone with access, not by you. A webhook trigger needs a connection of your own.');
     }

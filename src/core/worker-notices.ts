@@ -871,6 +871,19 @@ export function isOwnEventReason(stored: string): boolean {
     || webhookAwaitsStampId(stored) !== undefined || eventModeRefusedId(stored) !== undefined;
 }
 
+/**
+ * An ended event's stored reason as the trigger's page shows it, by the rule the push follows:
+ * lynox's own sentences in the owner's language, a mapping refusal by its sentence only, and any
+ * other text, which can hold a run's error with a third party's words, not at all. A failed run
+ * then reads as the run that did not complete, a dropped event as a reason not shown.
+ */
+export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'dropped', stored: string | null): string | null {
+  if (stored === null) return null;
+  if (isOwnEventReason(stored) || stored === EVENT_STOPPED) return notices.eventReason(stored);
+  if (stored.startsWith(EVENT_MAPPING_REFUSED)) return notices.eventReason(EVENT_MAPPING_REFUSED);
+  return state === 'failed' ? notices.eventReason(EVENT_RUN_FAILED_EN) : notices.eventReasonWithheld;
+}
+
 function deEventReasonTable(): Readonly<Record<string, string>> {
   return deEventReasons ??= Object.freeze({
     [NO_REASON_RECORDED]: 'kein Grund festgehalten',

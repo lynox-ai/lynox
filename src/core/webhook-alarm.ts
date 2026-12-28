@@ -20,6 +20,8 @@ import type { EngineDb } from './engine-db.js';
 export const WEBHOOK_ALARM_WINDOW_MS = 60 * 60_000;
 /** How long an ended window is kept after it ended; older ones are swept. */
 const WINDOW_KEPT_MS = 7 * 24 * 60 * 60_000;
+/** How far back the trigger's page looks for an alarm. */
+const ALARM_SHOWN_MS = 24 * 60 * 60_000;
 
 export type DeliveryOutcome = 'failure' | 'success' | 'duplicate';
 
@@ -68,6 +70,27 @@ export class WebhookDeliveryCounts {
     return this.db.prepare(
       'UPDATE webhook_delivery_windows SET alarmed_at = ? WHERE trigger_id = ? AND window_start = ? AND alarmed_at IS NULL',
     ).run(new Date(this.now()).toISOString(), triggerId, windowStart).changes === 1;
+  }
+
+  /**
+   * The alarm the trigger's page shows: the latest window of the last 24 hours that has ended with
+   * failures and no success, unless a later window, the one running now included, has a success.
+   * Told or not: the page says what holds, the push says it once. Null when none holds.
+   */
+  latestAlarm(triggerId: string): DueAlarm | null {
+    const now = this.now();
+    const current = windowStartOf(now);
+    const since = new Date(now - ALARM_SHOWN_MS).toISOString();
+    const row = this.db.prepare(
+      `SELECT window_start, failures, duplicates FROM webhook_delivery_windows
+       WHERE trigger_id = ? AND window_start < ? AND window_start >= ? AND failures > 0 AND successes = 0
+       ORDER BY window_start DESC LIMIT 1`,
+    ).get(triggerId, current, since) as { window_start: string; failures: number; duplicates: number } | undefined;
+    if (row === undefined) return null;
+    const passedSince = this.db.prepare(
+      'SELECT 1 FROM webhook_delivery_windows WHERE trigger_id = ? AND window_start > ? AND successes > 0 LIMIT 1',
+    ).get(triggerId, row.window_start) !== undefined;
+    return passedSince ? null : { triggerId, windowStart: row.window_start, failures: row.failures, duplicates: row.duplicates };
   }
 
   /** Drop windows that ended long ago. */
