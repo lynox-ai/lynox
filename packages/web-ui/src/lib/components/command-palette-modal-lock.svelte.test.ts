@@ -113,6 +113,40 @@ describe('a modal that comes up while the palette is open', () => {
 		expect(isOpen()).toBe(false);
 	});
 
+	it('closes the palette when an unmarked dialog comes up in a window-wide overlay with a layer', async () => {
+		pressCtrlK();
+		expect(isOpen()).toBe(true);
+		place('<div class="fixed inset-0" style="z-index: 60"><div role="dialog" aria-label="Setup"></div></div>');
+		await settle();
+		expect(isOpen()).toBe(false);
+	});
+
+	it('closes the palette when an overlay around a dialog gets its layer later', async () => {
+		place('<div class="fixed inset-0" id="overlay"><div role="dialog" aria-label="Setup"></div></div>');
+		pressCtrlK();
+		expect(isOpen()).toBe(true);
+		document.getElementById('overlay')?.setAttribute('style', 'z-index: 60');
+		await settle();
+		expect(isOpen()).toBe(false);
+	});
+
+	it('closes the palette when an element around a dialog becomes a window-wide overlay with a layer', async () => {
+		place('<div class="fixed" id="overlay" style="z-index: 60"><div role="dialog" aria-label="Setup"></div></div>');
+		pressCtrlK();
+		expect(isOpen()).toBe(true);
+		document.getElementById('overlay')?.classList.add('inset-0');
+		await settle();
+		expect(isOpen()).toBe(false);
+	});
+
+	it('closes the palette when a modal is drawn in the same update that opens it', () => {
+		// The key press opens the palette; before the page renders, a modal is added.
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+		place('<div class="fixed"><div role="dialog" aria-modal="true"></div></div>');
+		svelte.flushSync();
+		expect(isOpen()).toBe(false);
+	});
+
 	it('leaves the palette open when a dialog comes up in the window-wide app root without a layer', async () => {
 		pressCtrlK();
 		place('<div class="fixed inset-0"><div role="dialog" aria-label="Answer a question"></div></div>');
