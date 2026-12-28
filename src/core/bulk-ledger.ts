@@ -23,6 +23,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { EngineDb } from './engine-db.js';
 import type { UndoKind } from '../types/index.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
+import { BULK_IDLE_RETENTION_DAYS } from './bulk-idle-retention.js';
 import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, principalFromTag, principalTag, type RequestPrincipal, grantHasEnded } from './request-principal.js';
 import { AUDIT_RETENTION_MS } from './audit-retention.js';
 import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
@@ -509,7 +510,7 @@ export interface BulkRunStatus {
   /** The link domains the owner allowed at the start of a judged run, besides the store's own
    *  (PRD shopify-preset §20.2 item 5, S20-4); null where none were given. */
   startDomains: string[] | null;
-  /** Its contents were emptied after 90 days without activity ({@link BulkLedger.purgeIdleRuns}):
+  /** Its contents were emptied after {@link BULK_IDLE_RETENTION_DAYS} days without activity ({@link BulkLedger.purgeIdleRuns}):
    *  the counts stand, and it can no longer be undone or continued. */
   purged: boolean;
 }
@@ -618,6 +619,8 @@ export const BULK_PHASE_NOT_KEPT =
   'This run was undone before lynox kept the phase a run had before its undo, so it cannot be reapplied. Nothing was written. ' +
   'To write its values again, plan a new bulk run with the same targets and values; it needs its own approval.';
 
+export { BULK_IDLE_RETENTION_DAYS };
+
 /**
  * Why a run stopped short. FIXED texts: `halt_reason` reaches the model through
  * `bulk_status`, and anything else written there — an error message, a file's content
@@ -629,6 +632,11 @@ export const BULK_HALT_REASONS = {
   consecutiveFailures: 'three targets in a row failed',
   timeBudget: 'the run used up its time budget',
   expired: 'the approval expired',
+  // A read the retention sweep halts in a family idle for as long, in the pass that empties it
+  // (`haltIdleReads`): such a run is always emptied too.
+  // bulk_status does not say the run is emptied, so the reason says it cannot go on. It names what
+  // holds for every such run by the sweep's clock: no start and no approval for as long.
+  idle: `the run had not been started or approved in more than ${BULK_IDLE_RETENTION_DAYS} days, so lynox stopped it and cleared its contents. It cannot be continued or taken back`,
   checksum: 'the run no longer matches what was approved',
   maxTargets: 'the approved maximum number of targets is reached',
   probeRequired: 'more targets need a confirmed probe for this write form',
@@ -1027,7 +1035,7 @@ export class BulkPreviewCapError extends Error {
 export const BULK_JUDGED_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 /** How long a run family keeps its contents after its last activity ({@link BulkLedger.purgeIdleRuns}). */
-export const BULK_IDLE_RETENTION_MS = 90 * 24 * 60 * 60_000;
+export const BULK_IDLE_RETENTION_MS = BULK_IDLE_RETENTION_DAYS * 24 * 60 * 60_000;
 
 /** The planner tag an emptied run keeps once its family did nothing for as long as the instance
  *  trail keeps a row ({@link AUDIT_RETENTION_MS}): still a mandate's, so the run never reads as the
@@ -1077,7 +1085,7 @@ interface MarkupValues { fp: string; pv?: number; all?: true; fields?: Record<st
 const MARKUP_PARSER_DIGESTS = 2;
 
 /** The answer to an act on an emptied run, and its page's sentence in English. */
-export const BULK_PURGED_REFUSAL = 'This run did nothing for 90 days, so lynox cleared its contents: the values before and after, the targets and the rule. What the run wrote stays where it is. It can no longer be taken back or continued.';
+export const BULK_PURGED_REFUSAL = `This run did nothing for ${BULK_IDLE_RETENTION_DAYS} days, so lynox cleared its contents: the values before and after, the targets and the rule. What the run wrote stays where it is. It can no longer be taken back or continued.`;
 
 /**
  * The last activity of the family under root `?`, as a julian day, or null without one. Every
@@ -1109,6 +1117,10 @@ function julianToMs(jd: number): number {
  *  judged start, planned under an access that ended, or discarded by the owner. */
 const UNAPPROVED_JUDGED = `(phase IN ('planned','previewed')
   OR (phase = 'aborted' AND halt_reason IN ('${BULK_HALT_REASONS.superseded}', '${BULK_HALT_REASONS.mandateEnded}', '${BULK_HALT_REASONS.discarded}')))`;
+
+/** A started, unapproved judged run: it holds its family from the retention sweep, which leaves it
+ *  to its own 30-day sweep ({@link BulkLedger.expireStaleJudgedRuns}). */
+const JUDGED_HOLD = `(judge_rule IS NOT NULL AND cost_cap_usd IS NOT NULL AND judge_started_at IS NOT NULL AND ${UNAPPROVED_JUDGED})`;
 
 /** The most link domains an owner gives at a judged run's start. */
 export const BULK_START_DOMAINS_MAX = 20;
@@ -6108,7 +6120,9 @@ export class BulkLedger {
    * none. Only under the claim's own token (compare-and-set), only while the target has no
    * verdict, and only while the run is `planned`: a loop whose claim expired cannot overwrite
    * the verdict of the loop that took it over, and a verdict in flight does not write into a run
-   * that was superseded (PRD bulk-loop §3.1).
+   * that was superseded (PRD bulk-loop §3.1). A halted run still takes a verdict in flight (it was
+   * paid for); an emptied one does not, so nothing is written back into a run the retention sweep
+   * cleared ({@link purgeIdleRuns}).
    *
    * A verdict refused for `shortcode_changed` keeps the values the judge wrote (`refused`), as
    * the plan's own refusal keeps the plan: the preview shows them to the owner to copy into the
@@ -6123,7 +6137,7 @@ export class BulkLedger {
   ): boolean {
     const db = this.engineDb.getDb();
     const guard = `run_id = ? AND seq = ? AND judge_claim_token = ? AND judged_at IS NULL AND change != 'invalid'
-      AND EXISTS (SELECT 1 FROM bulk_runs WHERE id = ? AND phase = 'planned')`;
+      AND EXISTS (SELECT 1 FROM bulk_runs WHERE id = ? AND phase = 'planned' AND purged_at IS NULL)`;
     const at = new Date(now).toISOString();
     return db.transaction((): boolean => {
       if ('invalid' in verdict) {
@@ -6252,17 +6266,26 @@ export class BulkLedger {
     return bulkRetentionEnabled() && !this.engineDb.hashIsKeyed ? 'no_vault_key' : null;
   }
 
-  /** Whether the family under `root` is not emptied whatever its age: a run of it reads now
-   *  (planned and not halted), or is a started, unapproved judged run (its own 30-day sweep
-   *  deletes that). Both can only be the root: an undo is never planned, and such a root has
-   *  written nothing, so a held family has no undo and no run that may write. A run that may write
-   *  does not hold a family: once it is idle, the sweep halts that run ({@link haltOpenRuns}). */
+  /** Whether the family under `root` is not emptied now: a run of it reads (planned and not
+   *  halted), or is a started, unapproved judged run (its own 30-day sweep deletes that, so this
+   *  one holds whatever its age). Both can only be the root: an undo is never planned, and such a
+   *  root has written nothing, so a held family has no undo and no run that may write. A run that
+   *  may write does not hold a family: once it is idle, the sweep halts that run
+   *  ({@link haltOpenRuns}); nor, in the sweep, does a read: it halts that one too
+   *  ({@link haltIdleReads}). */
   private familyHeld(family: readonly string[]): boolean {
     const marks = family.map(() => '?').join(',');
     return this.engineDb.getDb().prepare(
-      `SELECT 1 FROM bulk_runs WHERE id IN (${marks}) AND (
-         (phase = 'planned' AND halt_reason IS NULL)
-         OR (judge_rule IS NOT NULL AND cost_cap_usd IS NOT NULL AND judge_started_at IS NOT NULL AND ${UNAPPROVED_JUDGED})) LIMIT 1`,
+      `SELECT 1 FROM bulk_runs WHERE id IN (${marks}) AND ((phase = 'planned' AND halt_reason IS NULL) OR ${JUDGED_HOLD}) LIMIT 1`,
+    ).get(...family) !== undefined;
+  }
+
+  /** Whether the family is held by a started, unapproved judged run ({@link familyHeld}): the hold
+   *  the sweep does not lift, checked before it halts anything, so it never halts a run it then
+   *  leaves as it is. */
+  private familyHeldByJudge(family: readonly string[]): boolean {
+    return this.engineDb.getDb().prepare(
+      `SELECT 1 FROM bulk_runs WHERE id IN (${family.map(() => '?').join(',')}) AND ${JUDGED_HOLD} LIMIT 1`,
     ).get(...family) !== undefined;
   }
 
@@ -6342,7 +6365,9 @@ export class BulkLedger {
           for (const id of family) this.haltDeadReads(id);
           const last = this.familyLastActivity(root);
           if (last === null || last >= cutoff) return 0;
+          if (this.familyHeldByJudge(family)) return 0;
           this.haltOpenRuns(family);
+          this.haltIdleReads(family);
           if (this.familyHeld(family)) return 0;
           return this.purgeFamily(family, now);
         }).immediate();
@@ -6366,6 +6391,21 @@ export class BulkLedger {
       `UPDATE bulk_runs SET halt_reason = ? WHERE id IN (${family.map(() => '?').join(',')})
          AND phase IN ('approved','writing') AND halt_reason IS NULL`,
     ).run(BULK_HALT_REASONS.expired, ...family);
+  }
+
+  /**
+   * Halt each run of an idle family that still reads (planned, not halted), inside its
+   * {@link purgeIdleRuns} transaction, so the family is no longer held ({@link familyHeld}) and is
+   * emptied in the same pass. Such a run holds a live read trigger (one without is halted by
+   * {@link haltDeadReads}), re-armed for later, and has recorded no activity for as long as the
+   * cutoff: its plan and its start count, its reads do not. Halted, a read tick that is still
+   * running records nothing more: it writes a before-image only into a run planned and not halted.
+   */
+  private haltIdleReads(family: readonly string[]): void {
+    this.engineDb.getDb().prepare(
+      `UPDATE bulk_runs SET halt_reason = ? WHERE id IN (${family.map(() => '?').join(',')})
+         AND phase = 'planned' AND halt_reason IS NULL`,
+    ).run(BULK_HALT_REASONS.idle, ...family);
   }
 
   /**

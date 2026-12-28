@@ -809,7 +809,7 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
   // "you" or name a step (awaitingStart, discarded, listTooLarge, markupAddedByShop, the rollbacks
   // that did not complete); they go to every reader as they did before.
   const NEUTRAL: ReadonlySet<string> = new Set([
-    'awaitingStart', 'failureRate', 'consecutiveFailures', 'timeBudget', 'expired', 'checksum', 'maxTargets', 'probeRequired',
+    'awaitingStart', 'failureRate', 'consecutiveFailures', 'timeBudget', 'expired', 'idle', 'checksum', 'maxTargets', 'probeRequired',
     'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete',
     'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'bulkRunsOff',
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
