@@ -1124,6 +1124,40 @@ export class ArtifactStore {
     return n;
   }
 
+  /**
+   * Remove ONE stamped report for the owner, with its versions; then what a write left in the
+   * stamped directory before its rename. A report of the first root is never removed here, nor an
+   * id both roots hold: both answer false, as an id the store does not hold does. A file of the
+   * stamped directory without an entry is reached under its id. `beforeErase` runs first, so the
+   * notes of which run saved it go before it does; when it throws, nothing is removed. Throws
+   * when the stamped index cannot be read: what it holds cannot be told apart.
+   *
+   * Takes no reader: only the owner's route calls it (`/api/privacy/stamped/erase`), never a tool.
+   */
+  eraseStampedReport(id: string, beforeErase: (id: string) => void): boolean {
+    if (!isArtifactId(id)) return false;
+    if (this.contained === null) return false;
+    if (this.contained.indexUnreadable) throw new Error('the index of stamped reports cannot be read');
+    if (this.whereIs(id) !== 'stamped') return false;
+    beforeErase(id);
+    this.contained.erase(id);
+    this.contained.removeLeftovers();
+    return true;
+  }
+
+  /**
+   * What the owner's search over stamped data reads of the stamped directory: every entry with
+   * its stamp, whether the index could be read, and how many files are there without an entry
+   * (their text is not searched; `null` when the directory could not be listed).
+   */
+  stampedForSearch(): { entries: StampedArtifactMeta[]; indexUnreadable: boolean; strays: number | null } {
+    if (this.contained === null) return { entries: [], indexUnreadable: false, strays: 0 };
+    if (this.contained.indexUnreadable) return { entries: [], indexUnreadable: true, strays: null };
+    let strays: number | null;
+    try { strays = this.contained.strayIds().length; } catch { strays = null; }
+    return { entries: this.listStamped(), indexUnreadable: false, strays };
+  }
+
   forgetAll(): void {
     this.clean.forgetAll();
     this.contained?.forgetAll();

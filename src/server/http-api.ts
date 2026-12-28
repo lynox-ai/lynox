@@ -74,7 +74,7 @@ import { buildTierPresetSignal } from '../core/tier-preset-signal.js';
 import { readEnvAlias } from '../core/env.js';
 import { shellIsolation, type ShellIsolation } from '../core/shell-isolation.js';
 import { billingTierSet, eraseRefusal, importRefusal } from '../core/sidecar-refusals.js';
-import { RESTORE_STAMPED_REFUSAL } from '../core/stamped-presence.js';
+import { RESTORE_STAMPED_REFUSAL, presentAt as stampedPresentAt } from '../core/stamped-presence.js';
 import { isProvisionedInstance } from '../core/wire-capture.js';
 import { isBackupPlan } from '../core/backup-schedule.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, type ChatApprovalReader, type ChatContextRef, type ContainedWayOutState } from '../core/chat-context.js';
@@ -149,6 +149,7 @@ import {
   PERSON_ERASURE_CONFIRM, erasePerson, personErasureSetAsideCopies, previewPersonErasure,
   type PersonErasureDeps, type PersonErasurePreview, type PersonErasureSetAsideCopy, type PersonErasureRefusal, type PersonErasureResult,
 } from '../core/person-erasure.js';
+import { STAMPED_ERASURE_CONFIRM, StampedErasureBlocked, searchStamped } from '../core/stamped-search.js';
 import { durableMemoryState } from '../core/memory-tool-set.js';
 import { migrationCeiling } from '../core/migration-ceiling.js';
 import { MIGRATION_STOP_RETRY, MigrationStop, type MigrationStopCode, type MigrationStopParams } from '../core/migration-stop.js';
@@ -13919,6 +13920,143 @@ export class LynoxHTTPApi {
       }
       noStoreJson(res, 200, rest);
     }, ownerOnly('erase a person\'s data'));
+
+    // ── Privacy & Data — stamped data, one entry at a time ──
+    // Reports and tables that hold data read through a store connection ("stamped",
+    // `stamp-read-rule.ts`) otherwise go only all together, with the connection. Here the owner
+    // searches them for one identifier and erases ONE report (with its versions and the notes of
+    // which run saved it) or ONE table. Owner-only, and refused to every bearer on a provisioned
+    // instance, as the person erasure is. Only these routes call the store methods: no tool, so
+    // neither a chat nor a writer without one reaches them (source-scanned in the route's test).
+    // The search term and a table's name never reach the trail or the log: both can come from
+    // what a chat read.
+    const readStampedTerm = (body: unknown): string | null => {
+      const v = (body as Record<string, unknown> | null)?.['term'];
+      return typeof v === 'string' && v.length > 0 && v.length <= 200 ? v : null;
+    };
+
+    this.addStatic('user', 'POST /api/privacy/stamped/search', async (req, res, _params, body) => {
+      if (refuseBearerOnProvisioned(req, res)) return;
+      const term = readStampedTerm(body);
+      if (term === null) { noStoreJson(res, 400, { error: '"term" is required (at most 200 characters)' }); return; }
+      let result: ReturnType<typeof searchStamped>;
+      try {
+        result = searchStamped({ artifacts: engine.getArtifactStore(), datastore: engine.getDataStore() }, term);
+      } catch (err: unknown) {
+        process.stderr.write(`[privacy] stamped search: failed (${err instanceof Error ? err.name : 'unknown'})\n`);
+        noStoreJson(res, 503, { error: 'The stores holding data read through a store connection cannot be read right now', code: 'stores_unavailable' });
+        return;
+      }
+      if ('refused' in result) { noStoreJson(res, 400, { error: 'The term is too short to search for', code: 'term_too_short' }); return; }
+      // Counts only: never the term, never a table's name.
+      const recordCount = result.tables.reduce((n, t) => n + t.recordIds.length, 0);
+      try {
+        engine.getAuditLog()?.record({
+          principal: this._principalOf(req), action: 'stamped-search',
+          target: `reports:${String(result.reports.length)} tables:${String(result.tables.length)} records:${String(recordCount)} unreadable:${String(result.unreadable.reports + result.unreadable.tables)}`,
+          phase: 'read', correlationId: newCorrelationId(),
+        });
+      } catch { /* the search changes nothing; its answer does not depend on the row */ }
+      noStoreJson(res, 200, result);
+    }, ownerOnly('search data read through a store connection'));
+
+    this.addStatic('user', 'POST /api/privacy/stamped/erase', async (req, res, _params, body) => {
+      if (refuseBearerOnProvisioned(req, res)) return;
+      const b = body as Record<string, unknown> | null;
+      const kind = b?.['kind'];
+      const id = b?.['id'];
+      if ((kind !== 'report' && kind !== 'table') || typeof id !== 'string' || id.length === 0 || id.length > 200) {
+        noStoreJson(res, 400, { error: '"kind" ("report" or "table") and "id" are required' });
+        return;
+      }
+      if (b?.['confirm'] !== STAMPED_ERASURE_CONFIRM) {
+        noStoreJson(res, 400, { error: `Confirmation required: send { "confirm": "${STAMPED_ERASURE_CONFIRM}" }` });
+        return;
+      }
+      const artifacts = kind === 'report' ? engine.getArtifactStore() : null;
+      const datastore = kind === 'table' ? engine.getDataStore() : null;
+      if (kind === 'report' ? artifacts === null : datastore === null) {
+        noStoreJson(res, 503, { error: 'The store is not open on this instance', code: 'stores_unavailable' });
+        return;
+      }
+      // As the person erasure: no await from here to the answer, so nothing checked below changes
+      // before the erasure has run.
+      if (this.erasureInProgress) { noStoreJson(res, 409, { error: 'An erasure is already running', code: 'erasure_in_progress' }); return; }
+      const dataDir = getLynoxDir();
+      {
+        const slot = readSlot(dataDir);
+        if (slot !== null && slot.kind === 'export') {
+          noStoreJson(res, 409, { error: 'An export is running, so nothing was erased; try again when its download has finished', code: 'export_running' });
+          return;
+        }
+      }
+      // A running chat may write the same entry again right after it went.
+      if (this.runningSessions.size > 0) {
+        noStoreJson(res, 409, { error: 'A chat is running, so nothing was erased; stop it or let it finish, then try again', code: 'runs_active' });
+        return;
+      }
+      const log = engine.getAuditLog();
+      if (log === null) { noStoreJson(res, 503, { error: 'This erasure cannot be recorded in the instance log right now, so nothing was erased.', code: 'audit_unavailable' }); return; }
+      // The trail names a report by its id (random, not read from anywhere) and a table by its
+      // opaque collection id, never by its name.
+      const target = (): string => kind === 'report'
+        ? `stamped-report:${id}`
+        : `stamped-table:${datastore?.collectionIdOf(id) ?? 'no-id'}`;
+      const erasureSlot = acquireSlot(dataDir, 'erasure', 'http');
+      if (!erasureSlot.ok) {
+        noStoreJson(res, 409, erasureSlot.held.kind === 'export'
+          ? { error: 'An export is running, so nothing was erased; try again when its download has finished', code: 'export_running' }
+          : { error: 'An erasure is already running', code: 'erasure_in_progress' });
+        return;
+      }
+      let opened: AuditEntry | null = null;
+      let erased = false;
+      try {
+        sweepStaleExports(dataDir);
+        let trailTarget: string;
+        try { trailTarget = target(); } catch { trailTarget = `stamped-${kind}:no-id`; }
+        const attempt: AuditEntry = { principal: this._principalOf(req), action: 'stamped-erasure', target: trailTarget, phase: 'attempt', correlationId: newCorrelationId() };
+        try {
+          log.record(attempt);
+        } catch {
+          noStoreJson(res, 503, { error: 'This erasure cannot be recorded in the instance log right now, so nothing was erased.', code: 'audit_unavailable' });
+          return;
+        }
+        opened = attempt;
+        try {
+          if (kind === 'report') {
+            const historyDb = join(dataDir, 'history.db');
+            // The notes of which run saved it go first; with run history not open while its
+            // database is there, nothing goes (as the connection's erasure, `stamped-sinks.ts`).
+            erased = artifacts!.eraseStampedReport(id, (reportId) => {
+              const runs = engine.getRunHistory();
+              if (runs !== null) runs.forgetArtifactRuns(reportId);
+              else if (stampedPresentAt(historyDb)) throw new StampedErasureBlocked('run history is not open');
+            });
+          } else {
+            erased = datastore!.eraseStampedCollection(id);
+          }
+        } catch (err: unknown) {
+          try { log.record({ ...attempt, phase: 'failed', target: `${attempt.target ?? ''} erased:0` }); } catch { /* the attempt row stands alone */ }
+          process.stderr.write(`[privacy] stamped erasure: kind=${kind} failed (${err instanceof Error ? err.name : 'unknown'})\n`);
+          if (err instanceof StampedErasureBlocked) {
+            noStoreJson(res, 503, { error: 'Run history is not open, so nothing was erased; try again later', code: 'stores_unavailable' });
+            return;
+          }
+          noStoreJson(res, 500, { error: 'The erasure did not finish; try again, it picks up what is left', code: 'erasure_failed' });
+          return;
+        }
+      } finally {
+        erasureSlot.slot.release();
+      }
+      const closing = opened;
+      if (closing !== null) {
+        try { log.record({ ...closing, phase: erased ? 'done' : 'refused', target: `${closing.target ?? ''} erased:${erased ? '1' : '0'}` }); } catch { /* the attempt row stands alone, which reads as "did not finish" */ }
+      }
+      process.stderr.write(`[privacy] stamped erasure: kind=${kind} erased=${String(erased)}\n`);
+      if (!erased) { noStoreJson(res, 404, { error: kind === 'report' ? 'No such report holding data read through a store connection' : 'No such table holding data read through a store connection', code: 'not_found' }); return; }
+      noStoreJson(res, 200, { erased: true, kind });
+    }, ownerOnly('erase data read through a store connection'));
 
     // ── Available tools (T5 — Tool Toggles UI) ──
     // Drives the categorised Tool Toggles surface (P3-FOLLOWUP-HOTFIX).
