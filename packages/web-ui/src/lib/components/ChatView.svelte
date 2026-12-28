@@ -125,7 +125,7 @@
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
-	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
+	import { contentBottomOf, contentLeftBelow, linesLeftBelow, readOnStep, splitPromptHead } from '../utils/prompt-head.js';
 	import ChatBulkRuns from './ChatBulkRuns.svelte';
 	import ChatKeywordCards from './ChatKeywordCards.svelte';
 	import PromptQuestionField from './PromptQuestionField.svelte';
@@ -815,6 +815,104 @@
 		return () => {
 			disposed = true;
 			ro?.disconnect();
+			if (typeof window !== 'undefined') window.removeEventListener('resize', schedule);
+			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
+		};
+	});
+	/** Pixels by which the open question's last answer button lies below what is seen of the stack
+	 *  (its visible bottom, or the window's when the stack reaches below it). Something opened above
+	 *  (a step's task, an answered line) can push the buttons out of a phone's view, whatever the
+	 *  question's own count says. 0 for a question without buttons: its answer goes in the field. */
+	let cardBelow = $state(0);
+	/** The question `cardBelow` was measured for: a value from the one before never counts. */
+	let cardBelowFor = $state<string | null>(null);
+	/** Set for a moment after a click on the cue: the cue stays where it is, so a second tap of a
+	 *  double tap lands on it and not on an answer button the scroll brought under the finger. */
+	let cueHeldFor = $state<string | null>(null);
+	let cueHoldTimer: ReturnType<typeof setTimeout> | undefined;
+	const CUE_HOLD_MS = 600;
+	/** The question the cue stood for once. Its row then keeps its height until the card goes, shown
+	 *  or not: a row that left would move the stack and its buttons down by its height, under a
+	 *  finger aimed at one of them (wrapped rows put an approve over the exit). */
+	let cueSeenFor = $state<string | null>(null);
+	function answerButtonsBelow(): { below: number; stack: HTMLElement | null } {
+		if (typeof document === 'undefined') return { below: 0, stack: null };
+		const card = document.querySelector<HTMLElement>('[data-pending-prompt][data-prompt-kind="permission"]');
+		const stack = card?.closest<HTMLElement>('[data-chat-stack]') ?? null;
+		const buttons = card?.querySelectorAll<HTMLElement>('[data-prompt-actions] button');
+		const last = buttons && buttons.length > 0 ? buttons[buttons.length - 1] : undefined;
+		if (!stack || !last) return { below: 0, stack };
+		const seenBottom = typeof window === 'undefined' ? stack.getBoundingClientRect().bottom : Math.min(stack.getBoundingClientRect().bottom, window.innerHeight);
+		const below = last.getBoundingClientRect().bottom - seenBottom;
+		return { below: below >= 1 ? below : 0, stack };
+	}
+	function measureCard(): void {
+		cardBelow = answerButtonsBelow().below;
+		cardBelowFor = cueKey;
+	}
+	/** One step down the stack, by the whole lines seen in it, at most until the last button is in
+	 *  view: no line of the question is passed over on the way to its buttons. On the last step focus
+	 *  moves to the card, as "read more" does, so it does not fall to the page when the cue goes. */
+	function readOnToAnswer(): void {
+		const { below, stack } = answerButtonsBelow();
+		clearTimeout(cueHoldTimer);
+		cueHeldFor = cueKey;
+		cueHoldTimer = setTimeout(() => { cueHeldFor = null; }, CUE_HOLD_MS);
+		if (!stack || below === 0) return;
+		const step = Math.min(below, readOnStep(stack.clientHeight, 22, 0));
+		stack.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+		// The last step: the cue goes once its hold ends, the buttons are in view.
+		if (step >= below) stack.querySelector<HTMLElement>('[data-pending-prompt]')?.focus({ preventScroll: true });
+	}
+	$effect(() => {
+		void pendingPermission?.promptId;
+		void pendingPermission?.question;
+		void inBatchMode;
+		void questionOpen;
+		let frame = 0;
+		const schedule = (): void => {
+			if (typeof requestAnimationFrame === 'undefined') { measureCard(); return; }
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(measureCard);
+		};
+		cardBelow = 0;
+		// Nothing to measure without an open question: no observer, no scroll listener.
+		if (!pendingPermission || inBatchMode) return;
+		let ro: ResizeObserver | null = null;
+		let mo: MutationObserver | null = null;
+		let stack: HTMLElement | null = null;
+		let disposed = false;
+		void tick().then(() => {
+			if (disposed) return;
+			measureCard();
+			stack = typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-chat-stack]');
+			if (!stack) return;
+			stack.addEventListener('scroll', schedule, { passive: true });
+			const observeAll = (): void => {
+				if (!ro || !stack) return;
+				ro.disconnect();
+				ro.observe(stack);
+				// What opens above the buttons, inside the card or beside it, changes a child's size.
+				for (const child of stack.children) ro.observe(child);
+				const card = stack.querySelector<HTMLElement>('[data-pending-prompt]');
+				if (card) for (const child of card.querySelectorAll<HTMLElement>(':scope > div > *')) ro.observe(child);
+			};
+			if (typeof ResizeObserver !== 'undefined') {
+				ro = new ResizeObserver(schedule);
+				observeAll();
+			}
+			// A block mounted above the card later (a workflow's progress) is observed too.
+			if (typeof MutationObserver !== 'undefined') {
+				mo = new MutationObserver(() => { observeAll(); schedule(); });
+				mo.observe(stack, { childList: true });
+			}
+		});
+		if (typeof window !== 'undefined') window.addEventListener('resize', schedule);
+		return () => {
+			disposed = true;
+			ro?.disconnect();
+			mo?.disconnect();
+			stack?.removeEventListener('scroll', schedule);
 			if (typeof window !== 'undefined') window.removeEventListener('resize', schedule);
 			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
 		};
@@ -1810,6 +1908,13 @@
 	});
 	const queueLength = $derived(getQueueLength());
 	const pendingPermission = $derived(getPendingPermission());
+	// The answer cue under the stack (cardBelow, readOnToAnswer): which question it is for, and whether it shows.
+	const cueKey = $derived(pendingPermission && !inBatchMode ? `${pendingPermission.promptId ?? ''}\u0000${pendingPermission.question}` : null);
+	const cueShown = $derived(cueKey !== null && ((cardBelow > 0 && cardBelowFor === cueKey) || cueHeldFor === cueKey));
+	$effect(() => {
+		if (cueShown) cueSeenFor = cueKey;
+	});
+	$effect(() => () => clearTimeout(cueHoldTimer));
 	/** The language of the open confirmation's card: the one the engine worded it in, so its buttons
 	 *  and its other words match its text, also after a reload or a switch of the page's language.
 	 *  Any other question, and a confirmation from an engine that does not say: the page's. */
@@ -3898,6 +4003,8 @@
 					</div>
 				</div>
 
+				<!-- The answer controls, measured for the cue under the stack (cardBelow): their last button. -->
+				<div data-prompt-actions class="space-y-2">
 				{#if isDeepConsent}
 					<div class="flex flex-wrap gap-2">
 						<button onclick={() => answerPrompt('deep', ct('chat.consent_allow_deep'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{ct('chat.consent_allow_deep')}</button>
@@ -3968,6 +4075,7 @@
 					<!-- Open-ended: user types in normal chat input below -->
 					<p class="text-xs text-text-subtle">{t('chat.hint')}</p>
 				{/if}
+				</div>
 			</div>
 		</div>
 	{/if}
@@ -4215,6 +4323,20 @@
 	     itself can only refuse a yes/no confirmation, never allow one. `secret`/`mail` stay excluded — surfacing a credential
 	     prompt's context in a persistent bar risks leaking it (pipeline-status.ts). -->
 	</div>
+
+	<!-- While the open question's answer buttons lie below what is seen of the stack, a row under the
+	     stack says the answer is further down. Under it, not over it: an overlay hid part of the
+	     question it points to. Once it stood for a question, its row stays until the card goes; with
+	     nothing below it is an empty band of the same height, with no button to hit. -->
+	{#if cueShown || (cueKey !== null && cueSeenFor === cueKey)}
+		<div data-prompt-answer-row class="flex shrink-0 justify-center border-t border-border bg-bg-subtle py-1">
+			{#if cueShown}
+				<button data-prompt-answer-below type="button" onclick={readOnToAnswer} class="whitespace-nowrap rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-xs text-text-muted hover:text-text">{ct('chat.prompt_answer_below')} <span aria-hidden="true">↓</span></button>
+			{:else}
+				<span aria-hidden="true" class="invisible inline-block whitespace-nowrap rounded-[var(--radius-sm)] border border-transparent px-2 py-0.5 text-xs">{ct('chat.prompt_answer_below')} ↓</span>
+			{/if}
+		</div>
+	{/if}
 
 	<!-- OUTSIDE the scrollable stack on purpose: both of these exist to be
 		 GUARANTEED visible (the anchor locates a waiting prompt, the activity

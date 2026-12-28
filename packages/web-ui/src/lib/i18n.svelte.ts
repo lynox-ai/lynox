@@ -2337,6 +2337,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.activity.elapsed_minutes': { de: '{n}m', en: '{n}m' },
 	'chat.activity.heartbeat_stale': { de: 'Verbindung scheint langsam — Agent arbeitet weiter', en: 'Connection seems slow — agent is still working' },
 	'chat.activity.bar_aria_label': { de: 'Agent-Aktivität', en: 'Agent activity' },
+	// A button at the bottom of the chat stack while an open question's buttons lie below it.
+	'chat.prompt_answer_below': { de: 'Antwort weiter unten', en: 'Answer further down' },
 	'chat.hint': { de: 'Enter zum Senden, Shift+Enter für Zeilenumbruch', en: 'Enter to send, Shift+Enter for new line' },
 	'chat.hint_queued': { de: 'in der Warteschlange', en: 'queued' },
 	'chat.queue': { de: 'Queuen', en: 'Queue' },
