@@ -250,6 +250,21 @@ describe('the hosts an owner\'s stamp of a workflow carries (real engine)', () =
     expect(sitesUnconfirmedLine(marked, 'mandate')).toBeNull();
   }, 120_000);
 
+  it('the card of a workflow whose origin nothing records says that, not that it was written after outside content', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    await save(wf, 'Read https://shop.example.com/prices', null);
+    engine.getEngineDb()!.getDb().prepare('UPDATE workflows SET created_untrusted = NULL WHERE id = ?').run(wf);
+    stampAsScheduled(wf);
+    const legacy = await card(wf);
+    expect(legacy['sitesUnconfirmed']).toEqual({ count: 1, afterOutside: true, originUnrecorded: true });
+    expect(sitesUnconfirmedLine(legacy, 'owner')).toEqual({ key: 'workflow_library.sites_unconfirmed_unrecorded_one', n: 1 });
+    // Control: a recorded mark keeps the field to its two keys.
+    const marked = `wf-${randomBytes(4).toString('hex')}`;
+    await save(marked, 'Read https://shop.example.com/prices', null, 'conversation');
+    stampAsScheduled(marked);
+    expect(Object.keys((await card(marked))['sitesUnconfirmed'] as object).sort()).toEqual(['afterOutside', 'count']);
+  }, 120_000);
+
   it('a workflow that runs as a person the owner let in says nothing of sites: its runs never get the list', async () => {
     const wf = `wf-${randomBytes(4).toString('hex')}`;
     await save(wf, TASK, IDA);

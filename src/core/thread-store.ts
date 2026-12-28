@@ -520,6 +520,22 @@ export class ThreadStore {
   }
 
   /**
+   * Record a host of saved connections the owner allowed for further reads in this thread, with the
+   * connections that read from it (`thread_connection_host_yes`, v84). Written by the engine from
+   * the host its question named, on the button's own answer.
+   */
+  addConnectionHostYes(threadId: string, host: string, profileIds: readonly string[]): void {
+    const insert = this.db.prepare('INSERT OR IGNORE INTO thread_connection_host_yes (thread_id, host, profile_id) VALUES (?, ?, ?)');
+    this.db.transaction(() => { for (const id of profileIds) insert.run(threadId, host, id); })();
+  }
+
+  /** The connections recorded for `host` in this thread by {@link addConnectionHostYes}. */
+  connectionHostYes(threadId: string, host: string): Set<string> {
+    const rows = this.db.prepare('SELECT profile_id FROM thread_connection_host_yes WHERE thread_id = ? AND host = ?').all(threadId, host) as Array<{ profile_id: string }>;
+    return new Set(rows.map((r) => r.profile_id));
+  }
+
+  /**
    * Append display-only rows (B-full) for a failed turn. These are persisted
    * with display_only=1 so they render on reload but are never fed back into
    * the model's API context. `startSeq` must be the thread's total message

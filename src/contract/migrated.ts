@@ -179,6 +179,11 @@ export const MIGRATED: readonly MigratedSymbol[] = [
   { name: 'ChatRunConflictCode', contractFile: 'http.ts', twinPattern: typeTwin('ChatRunConflictCode') },
   { name: 'isChatRunConflictCode', contractFile: 'http.ts', twinPattern: valueTwin('isChatRunConflictCode') },
   { name: 'ChatRunConflictBody', contractFile: 'http.ts', twinPattern: typeTwin('ChatRunConflictBody') },
+  // The control plane's id for an owner's export: the header and its form, once a local literal in
+  // the engine's control-plane trail.
+  { name: 'CP_EXPORT_REQUEST_HEADER', contractFile: 'http.ts', twinPattern: valueTwin('CP_EXPORT_REQUEST_HEADER') },
+  { name: 'CP_EXPORT_REQUEST_ID_PATTERN', contractFile: 'http.ts', twinPattern: valueTwin('CP_EXPORT_REQUEST_ID_PATTERN') },
+  { name: 'isCpExportRequestId', contractFile: 'http.ts', twinPattern: valueTwin('isCpExportRequestId') },
   // K-W3 — the guarded-capable boot marker. The literal existed twice by hand
   // across the repo boundary; a local re-declaration is that failure returning.
   { name: 'GUARDED_CAPABLE_MARKER', contractFile: 'marker.ts', twinPattern: valueTwin('GUARDED_CAPABLE_MARKER') },

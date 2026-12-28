@@ -8,6 +8,8 @@ import { setLocale, t } from '../i18n.svelte.js';
 const EXPECTED: Record<ConsentKind, Record<string, string | undefined>> = {
 	guard: { allow: 'allowed', deny: 'denied' },
 	'guard-read': { allow: 'allowed', 'allow-host': 'allowed-in-chat', deny: 'denied' },
+	// The door treated like other writes from now on is the settings' to show; the answer allowed this write.
+	'guard-door': { allow: 'allowed', 'allow-door': 'allowed', deny: 'denied' },
 	deep: { deep: 'deep-allowed', balanced: 'balanced', cancel: 'denied' },
 	send: { send: 'allowed', cancel: 'denied' },
 	google: { confirm: 'allowed', cancel: 'denied' },

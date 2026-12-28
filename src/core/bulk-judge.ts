@@ -79,6 +79,9 @@ export interface JudgeModel {
   tier: ModelTier;
   modelId: string;
   client: Anthropic;
+  /** The provider that serves the call ({@link judgeAxisOf}): with the model id, what the start
+   *  keeps and the judge compares ({@link judgeBindingOf}). Absent, the call matches no kept one. */
+  axis?: JudgeAxis | undefined;
 }
 
 /** No judge because the provider or endpoint that serves the run has no decided judge model, or
@@ -251,7 +254,7 @@ export function resolveJudgeModel(
 ): JudgeModel | NoJudgeForProvider | null {
   const pick = judgeModelPick(uc, tier, provider);
   if (pick === null || pick === NO_JUDGE_FOR_PROVIDER) return pick;
-  return { tier: pick.tier, modelId: pick.snap.modelId, client: clientForTierSnapshot(pick.snap, ambient, provider) };
+  return { tier: pick.tier, modelId: pick.snap.modelId, client: clientForTierSnapshot(pick.snap, ambient, provider), axis: pick.axis };
 }
 
 /** The model a judged run would run on now, without building its client: what the owner's view
@@ -261,15 +264,41 @@ export function judgeModelId(
   tier: ModelTier,
   provider: LLMProvider,
 ): string | null {
+  return judgeServedNow(uc, tier, provider)?.modelId ?? null;
+}
+
+/** The provider and model a judged run would run on now, or null when none the operator allows
+ *  can judge it: what the owner's view names, and what a start keeps. Anthropic and Vertex judge
+ *  on the same model id, so the provider is part of it. */
+export function judgeServedNow(
+  uc: JudgeUserConfig,
+  tier: ModelTier,
+  provider: LLMProvider,
+): { axis: JudgeAxis; modelId: string } | null {
   const pick = judgeModelPick(uc, tier, provider);
-  return pick === null || pick === NO_JUDGE_FOR_PROVIDER ? null : pick.snap.modelId;
+  return pick === null || pick === NO_JUDGE_FOR_PROVIDER ? null : { axis: pick.axis, modelId: pick.snap.modelId };
+}
+
+/** What a judged start keeps of the judge it was shown, and the judge compares: provider and model. */
+export function judgeBindingOf(axis: JudgeAxis, modelId: string): string {
+  return `${axis}:${modelId}`;
+}
+
+/** A kept judge read back, or null for none, for one kept before the provider was ('', or no
+ *  provider), and for a provider this engine does not know. */
+export function judgeBindingParts(binding: string | null): { axis: JudgeAxis; modelId: string } | null {
+  if (binding === null) return null;
+  const at = binding.indexOf(':');
+  if (at <= 0) return null;
+  const axis = binding.slice(0, at);
+  return Object.hasOwn(JUDGE_MODELS, axis) ? { axis: axis as JudgeAxis, modelId: binding.slice(at + 1) } : null;
 }
 
 function judgeModelPick(
   uc: JudgeUserConfig,
   tier: ModelTier,
   provider: LLMProvider,
-): { tier: ModelTier; snap: ReturnType<typeof resolveTierModel> } | NoJudgeForProvider | null {
+): { tier: ModelTier; snap: ReturnType<typeof resolveTierModel>; axis: JudgeAxis } | NoJudgeForProvider | null {
   let resolved: ModelTier;
   try {
     // The tier only places the call — no blocklist here, whose fallback to `fast` would move it
@@ -299,7 +328,7 @@ function judgeModelPick(
   } catch {
     return null;
   }
-  return { tier: resolved, snap: { ...slot, modelId } };
+  return { tier: resolved, snap: { ...slot, modelId }, axis };
 }
 
 /** A judge claim older than this belongs to a loop that died: the provider's request timeout
@@ -968,6 +997,11 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   const model = deps.resolveModel(run.rule.tier);
   if (model === null) return halt(BULK_HALT_REASONS.judgeModel);
   if (model === NO_JUDGE_FOR_PROVIDER) return halt(BULK_HALT_REASONS.judgeProvider);
+  // The owner started the run with the model the page showed: another one (the operator's
+  // configuration or the active provider changed since) is not called, and the owner sees why.
+  if (run.judgeModel !== null && (model.axis === undefined ? '' : judgeBindingOf(model.axis, model.modelId)) !== run.judgeModel) {
+    return halt(BULK_HALT_REASONS.judgeModelChanged);
+  }
   const fields = judgeFields(run.rule);
   const contextFields = run.rule.context ?? [];
   // The call under the names the model sees (`judgeModelView`); the verdict is read back into F's.

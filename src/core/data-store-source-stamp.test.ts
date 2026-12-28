@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { DataStore, SOURCE_COLUMNS, type RowStamp } from './data-store.js';
@@ -320,7 +321,9 @@ describe('DataStore source stamp', () => {
       const toolContext = createToolContext({});
       toolContext.dataStore = ds;
       toolContext.crm = new CRM(ds);
-      return { principal: OWNER_PRINCIPAL, toolContext, conversationGrants: grants, currentRunId: runId } as unknown as IAgent;
+      // Every agent carries its run's counters; the insert counts the rows a run overwrites there.
+      const sessionCounters = { httpRequests: 0, writeBytes: 0, costUSD: 0 };
+      return { principal: OWNER_PRINCIPAL, toolContext, conversationGrants: grants, currentRunId: runId, sessionCounters } as unknown as IAgent;
     };
 
     it('data_store_insert writes the conversation\'s set and the run id', async () => {
@@ -348,6 +351,22 @@ describe('DataStore source stamp', () => {
       ds.createCollection({ name: 'notes', scope: SCOPE, columns: [{ name: 'v', type: 'string' }] }, { kind: 'owner' });
       await dataStoreInsertTool.handler({ collection: 'notes', records: [{ v: 'x' }] }, agentWith(undefined));
       expect(grantsOf('notes')).toEqual(Array.of([UNKNOWN_GRANT]));
+    });
+
+    it('a stamped insert publishes the table and its counts on the insert channel, no record', async () => {
+      ds.createCollection({ name: 'notes', scope: SCOPE, columns: [{ name: 'v', type: 'string' }], uniqueKey: ['v'] }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'notes', records: [{ v: 'kept-earlier' }], stamp: stamp(null) }, { kind: 'owner' });
+      const set = ConversationGrants.detached();
+      set.add('g-a');
+      const seen: unknown[] = [];
+      const listen = (m: unknown): void => { seen.push(m); };
+      subscribe('lynox:datastore:insert', listen);
+      try {
+        await dataStoreInsertTool.handler({ collection: 'notes', records: [{ v: 'store-secret-value' }, { v: 'kept-earlier' }] }, agentWith(set, 'run-8'));
+      } finally {
+        unsubscribe('lynox:datastore:insert', listen);
+      }
+      expect(seen).toEqual([{ event: 'records_inserted', collection: 'notes', inserted: 1, updated: 1 }]);
     });
 
     it('contacts_save writes the conversation\'s set and the run id', async () => {

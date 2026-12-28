@@ -113,7 +113,11 @@ async function erase(): Promise<{ status: number; failed: string[] }> {
     stderr.mockRestore();
   }
 }
-/** A migration import into the stopped data directory, from a source that has profile files and no engine.db. */
+/**
+ * A migration import into the stopped data directory, from a source without engine.db. A source
+ * with profile files does not export (the files do not travel, and without engine.db the export
+ * cannot record that), so the source brings none.
+ */
 function migrate(...profiles: ApiProfile[]): void {
   const src = tmp();
   for (const p of profiles) putFile(src, p);
@@ -265,12 +269,12 @@ describe('the API connections by the state of engine.db and what happened to the
 
   it.each<[EngineDbIs, Then, Seen]>([
     ['there', 'a start', { ran: '', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [] }],
-    // The file it brings stays in apis/ unread. A bundle without an engine.db is only written by an
-    // instance that has none.
+    // A bundle without an engine.db is only written by an instance that has none, and it brings no
+    // profile files any more.
     ['there', 'a migration import', { ran: 'imported', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [] }],
     ['there', 'a full erasure', ERASED],
     ['missing', 'a start', { ran: '', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [IMPORTED(1)] }],
-    ['missing', 'a migration import', { ran: 'imported', recorded: 'done', connections: ['a', 'm'], out: NAMES, notice: [], log: [IMPORTED(2)] }],
+    ['missing', 'a migration import', { ran: 'imported', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [IMPORTED(1)] }],
     // An erasure runs on a started instance, and that start creates engine.db: erased over a
     // missing file is not reachable, and the cell is that of the one the start made.
     ['missing', 'a full erasure', ERASED],
@@ -285,7 +289,7 @@ describe('the API connections by the state of engine.db and what happened to the
     await seed(is);
     let ran = '';
     if (then === 'a migration import') {
-      try { migrate(profile('m')); ran = 'imported'; } catch (err: unknown) { ran = `refused: ${(err as Error).message}`; }
+      try { migrate(); ran = 'imported'; } catch (err: unknown) { ran = `refused: ${(err as Error).message}`; }
     } else if (then === 'a full erasure') {
       await start();
       expect(engineOf().getEngineDb() !== null, 'whether the erasure met an engine.db').toBe(is !== 'cannot be opened');
@@ -295,6 +299,11 @@ describe('the API connections by the state of engine.db and what happened to the
       await stop();
     }
     expect(await see(ran)).toEqual(expected);
-    if (ran === 'imported') expect(readdirSync(join(dir, 'apis')), 'the file the import brought').toContain('m.json');
+  }, 120_000);
+
+  it('a source with a profile file and no engine.db does not export without the owner confirming that the file stays behind', async () => {
+    await seed('missing');
+    expect(() => migrate(profile('m'))).toThrow(/1 file from the API connections folder is not transferred/);
+    expect(readdirSync(join(dir, 'apis')), 'nothing arrived').not.toContain('m.json');
   }, 120_000);
 });

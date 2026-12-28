@@ -23,7 +23,7 @@
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
 		BULK_STEPS, bulkOriginalLabel, bulkOriginalOf, bulkPreviousKey, bulkPreviousValues, bulkTranslationMarks, type BulkValueSegment, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkReplanIdle, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
-		type BulkOriginal, type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
+		type BulkOriginal, type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkUndoHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
@@ -554,6 +554,7 @@
 		start_domains_frozen: 'bulk.start_domains.frozen',
 		shopify_off: 'bulk.resume.refused.shopify_off',
 		undo_stale: 'bulk.resume.refused.undo_stale',
+		source_undone: 'bulk.resume.refused.source_undone',
 		// Wherever the engine asks for the confirmation of an unmeasured form, the page asks for it
 		// above the button (`resumeConfirmAsked`): never the engine's English.
 		unmeasured_unconfirmed: 'bulk.resume.refused.unmeasured_unconfirmed',
@@ -562,6 +563,7 @@
 		sample_unseen: 'bulk.approve.refused.sample_unseen',
 		unsourced_unseen: 'bulk.approve.refused.unsourced_unseen',
 		outliers_unknown: 'bulk.approve.refused.outliers_unknown',
+		judge_model_changed: 'bulk.start.judge_model_changed',
 	};
 	/** After the refusal of a run while Shopify bulk changes are off, the way to turn them on —
 	 *  unless the run halted on that switch, whose halt already says it above. A preview is
@@ -746,7 +748,7 @@
 	 *  empty error, so the run is not reloaded). The button that was pressed goes off under the focus,
 	 *  so the focus moves to the cause. */
 	async function reachHopeless(id: string, r: { ok: boolean; body: PostBody }): Promise<boolean> {
-		if (r.ok || !(bulkReachHopeless(r.body.code) || r.body.code === 'undo_stale')) return false;
+		if (r.ok || !(bulkReachHopeless(r.body.code) || bulkUndoHopeless(r.body.code))) return false;
 		// The page moved to another run while the approval was out: neither its state nor its focus.
 		if (runId !== id) return true;
 		hopeless = { id, code: r.body.code! };
@@ -799,9 +801,10 @@
 			} else if (kind === 'judge') {
 				const cap = bulkCostCap(capInput);
 				if (cap === null) return t('bulk.start.cap_invalid');
-				if (!run.judgeRuleHash) return loadFailedText();
+				if (!run.judgeRuleHash || !run.judgeModel || !run.judgeServedBy) return loadFailedText();
 				body = {
-					judgeRuleHash: run.judgeRuleHash, costCapUsd: cap,
+					// The judge the page shows: the engine starts only while it would call that one (U-826).
+					judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, judgeProvider: run.judgeServedBy.provider, costCapUsd: cap,
 					// Sent only when the owner gave some: without a list the run has none, as before.
 					...(bulkTakesStartDomains(run) && startDomains.length > 0 ? { startDomains } : {}),
 					...(supersedes !== undefined ? { supersedes } : {}),
@@ -848,8 +851,8 @@
 				if (!run.listStartChecksum) return loadFailedText();
 				body = { listChecksum: run.listStartChecksum };
 			} else if (kind === 'judge' || kind === 'judge_cap') {
-				if (!run.judgeRuleHash) return loadFailedText();
-				body = { judgeRuleHash: run.judgeRuleHash, ...(supersedes !== undefined ? { supersedes } : {}) };
+				if (!run.judgeRuleHash || !run.judgeModel || !run.judgeServedBy) return loadFailedText();
+				body = { judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, judgeProvider: run.judgeServedBy.provider, ...(supersedes !== undefined ? { supersedes } : {}) };
 				if (kind === 'judge_cap') {
 					const cap = bulkRestartCap(capInput, run.costCapUsd);
 					if (cap === null) return tf('bulk.restart.cap_low', { cap: bulkUsd(run.costCapUsd ?? 0) });
@@ -2013,7 +2016,7 @@
 					{:else if restartKind === 'judge_own_key'}
 						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">{t('bulk.start.judge_own_key')}</p>
 					{:else if restartKind === 'no_judge'}
-						{#if run.haltKey !== 'judgeModel' && run.haltKey !== 'judgeProvider'}
+						{#if run.haltKey !== 'judgeModel' && run.haltKey !== 'judgeProvider' && run.haltKey !== 'judgeModelChanged'}
 							<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">{t('bulk.start.no_judge_model')}</p>
 						{/if}
 					{:else}

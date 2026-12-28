@@ -49,8 +49,8 @@ function writeKeyOf(method: string, url: string, body = '{}', headers: Array<[st
   const u = new URL(url);
   return writeApprovalKey(method, approvalOrigin(u), u, body, headers);
 }
-import { OUTBOUND_EFFECT_PATHS, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, sentBytes } from '../../core/outbound-write.js';
-import { UNREAD_OVERRIDE_NOTE, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+import { OUTBOUND_EFFECT_PATHS, PLUGIN_DOOR_SAYS, PLUGIN_DOOR_WAY, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, pluginDoorAllowKey, sentBytes, setPluginDoorAllowSource } from '../../core/outbound-write.js';
+import { UNREAD_OVERRIDE_NOTE, UNRECORDED_ORIGIN_WITHHELD, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 /** What the question says when the body may name a method that cannot be read. */
 const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so the request counts as the strongest write.';
 import { collectWriteNotes } from './pipeline.js';
@@ -135,15 +135,16 @@ let testCounters: SessionCounters;
 const accepted = (contract: CapabilityContract): CapabilityContract => approvedRunContract({ ...contract, origin: 'reviewed' });
 
 /** An agent governed by `capabilityContract`, accepted; `unaccepted` hands it over as it is written. */
-function makeAgent(extras: { promptUser?: ReturnType<typeof vi.fn>; capabilityContract?: CapabilityContract; unaccepted?: true; withheld?: 'untrusted'; principal?: RequestPrincipal; batch?: object } = {}): never {
+function makeAgent(extras: { promptUser?: ReturnType<typeof vi.fn>; capabilityContract?: CapabilityContract; unaccepted?: true; withheld?: 'untrusted'; unrecordedOrigin?: true; noteUnrecordedWithheld?: () => void; principal?: RequestPrincipal; batch?: object } = {}): never {
   const given = extras.capabilityContract;
   const c = given === undefined || extras.unaccepted === true ? given : accepted(given);
   return {
     promptUser: extras.promptUser,
     ...(extras.batch !== undefined ? { approvalBatch: () => extras.batch } : {}),
+    ...(extras.noteUnrecordedWithheld !== undefined ? { noteUnrecordedWithheld: extras.noteUnrecordedWithheld } : {}),
     governingContract: () => (c !== undefined && extras.withheld === undefined
       ? { contract: c, withheld: null }
-      : { contract: undefined, withheld: extras.withheld ?? 'none' }),
+      : extras.withheld === 'untrusted' ? { contract: undefined, withheld: 'untrusted', ...(extras.unrecordedOrigin === true ? { unrecordedOrigin: true } : {}) } : { contract: undefined, withheld: 'none' }),
     toolContext: testCtx,
     sessionCounters: testCounters,
     principal: extras.principal ?? OWNER_PRINCIPAL,
@@ -1067,6 +1068,21 @@ describe('httpRequestTool', () => {
           makeAgent({ capabilityContract: contract, withheld: 'untrusted' }),
         );
         expect(res).toContain('read external content before this call');
+      });
+
+      it('says the origin is not recorded when only that withheld the grant, not that the run read', async () => {
+        mockDnsPublic();
+        const noted = vi.fn();
+        const res = await visible(
+          { url: 'https://example.com/v1/report', method: 'POST', body: '{}' },
+          makeAgent({ capabilityContract: contract, withheld: 'untrusted', unrecordedOrigin: true, noteUnrecordedWithheld: noted }),
+        );
+        expect(res).toContain(`Not granted for an unattended run: POST https://example.com/v1/report.${UNRECORDED_ORIGIN_WITHHELD}`);
+        expect(res).not.toContain('read external content before this call');
+        // The refusal records it on the run itself: the report reads that, never this text.
+        expect(noted).toHaveBeenCalledTimes(1);
+        await visible({ url: 'https://example.com/v1/report', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract, withheld: 'untrusted', noteUnrecordedWithheld: noted }));
+        expect(noted).toHaveBeenCalledTimes(1);
       });
 
       // PRD customer-granted-operator-access §3.13: a mandate answers its own session's
@@ -10904,6 +10920,160 @@ describe('write approvals for the write the question showed (270)', () => {
       await visible(status, german(de));
       expect(question(gefragt, 0)).toContain(' Grund: WooCommerce schickt dem Kunden und dem Shop eine E-Mail, wenn sich der Status einer Bestellung ändert. Darum fragt lynox jedes Mal.');
       expect(question(gefragt, 0)).not.toContain(STATUS_SAYS);
+    });
+
+    // A plugin's own route on the shop is held at its door, under a grant for it as well: unattended
+    // the model is told why and the way out, and in the chat the owner is asked, every time.
+    it('holds a write through a plugin\'s door: unattended with its reason and the way out, in the chat by asking', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const door = { url: 'https://shop.example/wp-json/acme-pay/v1/express/order', method: 'POST', headers: JSON_CT, body: '{"cart":"x"}' };
+      const refused = await visible(door, unattended(grantFor('POST', '/wp-json/acme-pay/v1/*')));
+      expect(refused).toContain(REFUSED);
+      expect(refused).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}. ${PLUGIN_DOOR_WAY}`);
+      expect(fetchMock).not.toHaveBeenCalled();
+      const { agent, prompt } = agent270();
+      await visible(door, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${PLUGIN_DOOR_SAYS.rest}. It is asked every time.`);
+      // The owner's Allow sends it.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      // CONTROL: a write the table holds for another reason gets no plugin way out.
+      const status = await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' }, unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*')));
+      expect(status).toContain(REFUSED);
+      expect(status).not.toContain(PLUGIN_DOOR_WAY);
+      // CONTROL: a granted write outside any door is sent.
+      await visible({ url: 'https://shop.example/wp-json/wp/v2/posts/5', method: 'POST', headers: JSON_CT, body: '{"title":"x"}' }, unattended(grantFor('POST', '/wp-json/wp/v2/posts/*')));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks again for a second write through a plugin\'s door; CONTROL: an ordinary write is remembered', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const door = { url: 'https://shop.example/wp-json/acme-pay/v1/express/order', method: 'POST', headers: JSON_CT, body: '{"cart":"x"}' };
+      const { agent, prompt } = agent270();
+      await visible(door, agent);
+      await visible(door, agent);
+      expect(prompt).toHaveBeenCalledTimes(2);
+      const plain = { url: 'https://shop.example/wp-json/wp/v2/posts/5', method: 'POST', headers: JSON_CT, body: '{"title":"x"}' };
+      const { agent: other, prompt: asked } = agent270();
+      await visible(plain, other);
+      await visible(plain, other);
+      expect(asked).toHaveBeenCalledTimes(1);
+    });
+
+    // The owner may let one door on one shop be treated like other writes (`guard-door`): the
+    // question offers it where the door is all that holds the write, with the door the engine read.
+    describe('the yes that treats a plugin door like other writes', () => {
+      const DOOR_URL = 'https://shop.example/wp-json/acme-pay/v1/express/order';
+      const door = { url: DOOR_URL, method: 'POST', headers: JSON_CT, body: '{"cart":"x"}' };
+      const meta = (prompt: ReturnType<typeof vi.fn>, i: number): Record<string, unknown> | undefined => prompt.mock.calls[i]![2] as Record<string, unknown> | undefined;
+      afterEach(() => { setPluginDoorAllowSource(null); });
+
+      it('is offered for a write held by the door alone, with the door read from the request', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        const { agent, prompt } = agent270();
+        await visible(door, agent);
+        expect(prompt.mock.calls[0]![1]).toEqual(['allow', 'allow-door', 'deny']);
+        expect(meta(prompt, 0)).toMatchObject({ consent: 'guard-door', consentDoor: { host: 'shop.example', door: 'rest', name: 'acme-pay/v1' } });
+        // The question itself is the door's, as before: method, route and host.
+        expect(question(prompt, 0)).toContain(` Why: ${PLUGIN_DOOR_SAYS.rest}. It is asked every time.`);
+        expect(question(prompt, 0)).toContain('shop.example');
+      });
+
+      it.each([
+        ['a payment provider\'s door', { url: 'https://shop.example/?wc-ajax=ppc-create-order', method: 'POST', headers: JSON_CT, body: '{}' }],
+        ['a door with a second reason', { url: 'https://shop.example/?wc-ajax=acme_x', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'woocommerce_checkout_place_order=1' }],
+        ['a door whose name is not read exactly', { url: 'https://shop.example/?wc-ajax=acme_x&wc-ajax=acme_y', method: 'POST', headers: JSON_CT, body: '{}' }],
+        ['a delete through a door', { url: DOOR_URL, method: 'DELETE', headers: JSON_CT }],
+      ] as const)('is not offered for %s: the question is the plain one', async (_how, request) => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        const { agent, prompt } = agent270({ answer: 'deny' });
+        await visible(request as never, agent);
+        expect(prompt.mock.calls[0]![1]).toEqual(['allow', 'deny']);
+        expect(meta(prompt, 0)).toMatchObject({ consent: 'guard' });
+        expect(meta(prompt, 0)?.['consentDoor']).toBeUndefined();
+      });
+
+      it('is not offered in a mandate\'s session', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        const { agent, prompt } = agent270({ principal: { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'M-1' } });
+        await visible(door, agent);
+        expect(meta(prompt, 0)).toMatchObject({ consent: 'guard' });
+      });
+
+      it('allows this write with the door\'s yes; a yes the question does not offer allows nothing', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        await visible(door, agent270({ answer: 'allow-door' }).agent);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        // On the plain question that key is no answer.
+        const refused = await visible({ url: 'https://shop.example/?wc-ajax=ppc-create-order', method: 'POST', headers: JSON_CT, body: '{}' }, agent270({ answer: 'allow-door' }).agent);
+        expect(refused).toContain('denied by user');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('once the door is treated like other writes: a grant writes there, and in the chat it is an ordinary write', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const grant = grantFor('POST', '/wp-json/acme-pay/v1/express/*');
+        // CONTROL: held at the door under the grant before.
+        expect(await visible(door, unattended(grant))).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}. ${PLUGIN_DOOR_WAY}`);
+        expect(fetchMock).not.toHaveBeenCalled();
+        setPluginDoorAllowSource(() => new Set([pluginDoorAllowKey('shop.example', 'rest', 'acme-pay/v1')]));
+        await visible(door, unattended(grant));
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        // In the chat lynox still asks, as for any other write, and no door is offered any more.
+        const { agent, prompt } = agent270();
+        await visible(door, agent);
+        expect(prompt).toHaveBeenCalledTimes(1);
+        expect(meta(prompt, 0)).toMatchObject({ consent: 'guard' });
+        expect(question(prompt, 0)).not.toContain(PLUGIN_DOOR_SAYS.rest);
+        // Another namespace on the shop, and the same door on another shop, are still held.
+        expect(await visible({ ...door, url: 'https://shop.example/wp-json/acme-pay/v2/express/order' }, unattended(grantFor('POST', '/wp-json/acme-pay/v2/express/*')))).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}.`);
+        expect(await visible({ ...door, url: 'https://other.example/wp-json/acme-pay/v1/express/order' }, unattended({ ...grant, hostPatterns: ['other.example'] }))).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}.`);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
+
+      it('lifts the door for the owner\'s grant run only: a mandate\'s run under the same grant is still held', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const grant = grantFor('POST', '/wp-json/acme-pay/v1/express/*');
+        setPluginDoorAllowSource(() => new Set([pluginDoorAllowKey('shop.example', 'rest', 'acme-pay/v1')]));
+        const asMandate = Object.assign(unattended(grant) as object, { principal: { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'M-1' } }) as never;
+        expect(await visible(door, asMandate)).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}.`);
+        expect(fetchMock).not.toHaveBeenCalled();
+        // CONTROL: the owner's run under the same grant writes.
+        await visible(door, unattended(grant));
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('is not offered for a write on a connected account', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        const { ApiStore } = await import('../../core/api-store.js');
+        const store = new ApiStore();
+        store.register({
+          id: 'shop-api', name: 'Shop', base_url: 'https://shop.example/wp-json', description: 'Shop API',
+          auth: { type: 'oauth2', vault_keys: ['SHOP_CLIENT_ID', 'SHOP_CLIENT_SECRET'], oauth: { grant_type: 'refresh_token', client_id_key: 'SHOP_CLIENT_ID', client_secret_key: 'SHOP_CLIENT_SECRET', preset_id: 'example-shop', preset_params: { shop: 'acme' } } },
+        } as never);
+        const before = testCtx.apiStore;
+        testCtx.apiStore = store;
+        try {
+          const { agent, prompt } = agent270({ answer: 'deny' });
+          await visible(door, agent);
+          expect(prompt).toHaveBeenCalledTimes(1);
+          expect(meta(prompt, 0)).toMatchObject({ consent: 'guard' });
+          expect(prompt.mock.calls[0]![1]).toEqual(['allow', 'deny']);
+        } finally {
+          testCtx.apiStore = before;
+        }
+      });
+    });
+
+    it('tells a run that cannot ask the way out wherever a door is among what holds the write', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      // A plugin's route that also names a second route: held by the route reason, the door still says the way.
+      const twoRoutes = await visible({ url: 'https://shop.example/wp-json/acme-pay/v1/express/order?rest_route=/wp/v2/posts/1', method: 'POST', headers: JSON_CT, body: '{}' }, unattended(grantFor('POST', '/wp-json/acme-pay/v1/*')));
+      expect(twoRoutes).toContain(REFUSED);
+      expect(twoRoutes).toContain(PLUGIN_DOOR_WAY);
     });
 
     it('tells the model why a held write was refused, unattended and when the owner declines', async () => {

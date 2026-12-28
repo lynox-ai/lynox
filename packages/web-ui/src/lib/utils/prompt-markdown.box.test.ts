@@ -106,6 +106,16 @@ describe('a value\'s box breaks between its pieces only', () => {
 		expect(doc.querySelector('bdi')?.textContent).toBe('Coffee\nTime: 09:00');
 	});
 
+	it('reads a right-to-left name of two words right to left, so its words stand in their order', () => {
+		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Send to '), value('\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd')])}</div>`, 'text/html');
+		expect(doc.querySelector('bdi[data-foreign-value]')?.getAttribute('dir')).toBe('rtl');
+	});
+
+	it('reads a number after an invisible right-to-left mark left to right, its groups in order', () => {
+		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Account '), value('\u200f1234 5678')])}</div>`, 'text/html');
+		expect(doc.querySelector('bdi[data-foreign-value]')?.getAttribute('dir')).toBe('ltr');
+	});
+
 	it('reads left to right whatever letter the value starts with, as MarkedValue', () => {
 		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Send to '), value('\u05d0@com.paypal.attacker.io')])}</div>`, 'text/html');
 		expect(doc.querySelector('bdi[data-foreign-value]')?.getAttribute('dir')).toBe('ltr');

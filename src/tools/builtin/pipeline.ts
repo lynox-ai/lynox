@@ -11,10 +11,11 @@ import { estimatePipelineCost } from '../../core/dag-planner.js';
 import type { Manifest, AgentOutput, RunState, RunHooks } from '../../types/orchestration.js';
 import { failedOnlyOnRefusedReads, reportedErrorStep, reportedFailureForCaller } from '../../types/orchestration.js';
 import type { RunHistory } from '../../core/run-history.js';
+import type { BudgetNoteRef } from '../../core/render-projection.js';
 import { formatUsdAmount, getErrorMessage } from '../../core/utils.js';
 import { getSessionCostCeiling } from '../../core/session-budget.js';
 import { asksOnlyViaAskUser, isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
-import { withWorkflowDefaults, workflowAwaitsStampResult, workflowStampState } from '../../core/workflow-stamp.js';
+import { withWorkflowDefaults, workflowAwaitsStampResult, workflowStampState, workflowStepHosts } from '../../core/workflow-stamp.js';
 import { bindWorkflowParameters } from '../../orchestrator/workflow-params.js';
 import { applyModifications, type StepModification } from '../../orchestrator/workflow-edit.js';
 import { DEFAULT_STEP_TIMEOUT_MS, undeclaredInlineStepTier, newRunTaint, runGrantSet, chatOriginOf, type RunTaint, type SubAgentPromptHandles } from '../../orchestrator/runtime-adapter.js';
@@ -22,7 +23,8 @@ import { CreatedDocuments } from '../../core/created-documents.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import type { UntrustedCause } from '../../core/untrusted-signals.js';
 import { heldTakenIn } from './taken-in.js';
-import { normalizeTier } from '../../types/index.js';
+import { isRefusedRead, takesUnrecordedSendReason } from '../../core/origin-notices.js';
+import { liftsAfterUntrusted, normalizeTier } from '../../types/index.js';
 import { modelCapability } from '../../types/models.js';
 import type { ToolContext } from '../../core/tool-context.js';
 import type { IMemory } from '../../types/memory.js';
@@ -33,7 +35,7 @@ import { isStepIdShape, runStepIds, shownStepId, stepIdIssue, stepRunNames } fro
 import { maskSecretPatterns } from '../../core/secret-store.js';
 import { chatIsContained, CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained } from '../../core/containment.js';
 import { chatThreadOf, noteWorkflowWordsRead, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
-import { UNGRANTED_WRITE_PREFIX, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+import { UNGRANTED_WRITE_PREFIX, UNRECORDED_GRANT_NOTE, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 import { MEMBER_CONNECTION_PREFIX, collectingMemberNotes, runCollectingMemberNotes } from '../../core/member-connection-notes.js';
 import { namedTarget, newCorrelationId, type AuditLog, type AuditPhase } from '../../core/audit-log.js';
 import { isOwnerPrincipal, mandateIdOf, principalTag, type RequestPrincipal } from '../../core/request-principal.js';
@@ -757,6 +759,10 @@ export interface RunSavedWorkflowResult {
   /** A refusal the run's starter shows in the owner's own language: its code and the values
    *  its sentence needs. `error` keeps the engine's English sentence for every other reader. */
   refusal?: { code: 'hold_exhausted'; cap: string } | undefined;
+  /** The daily or monthly cap (`cap`, with its figures) or a check before the run (`hook`) did not
+   *  let the run start, so no step ran. The worker records such a run as not started rather than
+   *  failed. Kept apart from `refusal`, whose code the library's Run answers with. */
+  notStarted?: { kind: 'cap'; ref: BudgetNoteRef } | { kind: 'hook' } | undefined;
   /** Total USD cost of the run, so a caller can report it to the managed
    *  credit hook (onAfterRun) — the pipeline path otherwise bypasses billing. */
   costUsd?: number | undefined;
@@ -780,6 +786,9 @@ export interface RunSavedWorkflowResult {
   errorReportedBy?: string | undefined;
   /** Why the run went ahead without the workflow's write grant, when it has one. */
   grantNote?: string | undefined;
+  /** `grantNote` is the one for writes withheld only for the workflow's unrecorded origin
+   *  (`UNRECORDED_GRANT_NOTE`): a reader that speaks the owner's language says it in that. */
+  grantWithheldUnrecorded?: true | undefined;
   /** Writes a top-level step was refused, or that may have landed before a refused
    *  redirect — one line each, as the refusal reported it (`collectWriteNotes`). For the
    *  owner's run report: a refused write leaves its step `completed`, so nothing else
@@ -961,11 +970,35 @@ export function headlessRunTaint(seed: UntrustedCause | undefined, params: Recor
  * `created_untrusted`, `RunHistory.workflowTakenIn`). The writing chat's grants are not stored, so
  * a mark adds `unknown` to the run's set, also for a run in a conversation that read nothing; the
  * cause fills only a run that has none of its own.
+ *
+ * `unrecordedHosts`: the mark is read because nothing records where the workflow came from
+ * (`RunHistory.workflowOriginUnrecorded`), and the run is for the owner; the set holds the hosts
+ * its steps name (`workflowStepHosts`), which the workflow's stamp preview lists. Where the mark is
+ * the run's only cause and the run has read nothing outside itself yet, a page refused in the form
+ * the stamp lets through (`OriginRefusal.plainHostRead`) and on hosts that list holds tells the
+ * run's result so (`OriginRefusal.reason`), and the notice names the owner's way there. Any other
+ * refusal of a page keeps its own text: the stamp would not let it through. A send to targets that
+ * was refused while the grant was withheld only for that (`OriginRefusal.grantWithheldUnrecorded`)
+ * gets the reason too (`takesUnrecordedSendReason`), without the stamp. A write a clean-only grant
+ * withholds says why too (`RunTaint.unrecordedOrigin`). Call it after the run's `onOriginRefused`
+ * is set: it is that hook it tells.
  */
-export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause): void {
+export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecordedHosts?: ReadonlySet<string>): void {
   if (takenIn === 'none') return;
-  if (taint.seeded === 'none') taint.seeded = takenIn;
+  const onlyCause = taint.seeded === 'none';
+  if (onlyCause) taint.seeded = takenIn;
   runGrantSet(taint)?.add(UNKNOWN_GRANT);
+  if (unrecordedHosts === undefined || !onlyCause) return;
+  taint.unrecordedOrigin = true;
+  const told = taint.onOriginRefused;
+  if (told === undefined) return;
+  taint.onOriginRefused = (r) => {
+    // Read when the refusal comes: a page the run read since then is a cause of its own.
+    const own = taint.earned === 'none' && r.reason === undefined && r.asksNoOne !== true;
+    const stampWay = own && isRefusedRead(r) && r.plainHostRead === true && r.targets.values.every((h) => unrecordedHosts.has(h));
+    // A send says why the run counts as after outside content, not that a target came from it.
+    told(stampWay || (own && r.grantWithheldUnrecorded === true && takesUnrecordedSendReason(r)) ? { ...r, reason: 'originUnrecorded' } : r);
+  };
 }
 
 export async function runSavedWorkflow(
@@ -1009,6 +1042,9 @@ export async function runSavedWorkflow(
      *  Absent for every caller with no stop to deliver. */
     stopSignal?: AbortSignal | undefined;
     abortScope?: import('../../types/config.js').AbortScope | undefined;
+    /** An end that is not the owner's and its sentence — see `RunManifestOptions.endSignal`. */
+    endSignal?: AbortSignal | undefined;
+    endError?: string | undefined;
     /**
      * The question channel of a scheduled run (PRD 3b-2 §4.1): `parentAskUserPrompt` alone, never
      * `parentPromptUser`, so a step may ask its owner and no consent gate in it can use the
@@ -1160,8 +1196,10 @@ export async function runSavedWorkflow(
     // grant dialog of the scheduling route while that feature is on, and its stamp
     // still matches.
     const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
-    seedFromAuthor(headlessTaint, runHistory.workflowTakenIn(planned.id));
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
+    const authorTakenIn = runHistory.workflowTakenIn(planned.id);
+    // The owner's way out is said only in a run for the owner: a mandate's run reads no stamp.
+    seedFromAuthor(headlessTaint, authorTakenIn, authorTakenIn !== 'none' && isOwnerPrincipal(runtime.principal) && runHistory.workflowOriginUnrecorded(planned.id) ? new Set(workflowStepHosts(planned)) : undefined);
     headlessTaint.failOnRefusedRead = true;
     if (stampedHosts !== undefined) headlessTaint.confirmedReadHosts = stampedHosts;
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
@@ -1201,6 +1239,8 @@ export async function runSavedWorkflow(
       hooks: runtime?.hooks,
       // The stop seam: undefined for every caller that has no stop to deliver.
       stopSignal: runtime?.stopSignal,
+      endSignal: runtime?.endSignal,
+      endError: runtime?.endError,
       abortScope: runtime?.abortScope,
       // The question channel, only for a run that may ask (above). Its steps get `ask_user` and
       // keep `ask_secret` out, because the handles carry no `parentPromptUser`/`parentPromptSecret`.
@@ -1221,6 +1261,11 @@ export async function runSavedWorkflow(
       .filter(o => o.error !== undefined && o.error !== '')
       .map(o => ({ stepId: o.stepId, error: o.error, costUsd: o.costUsd, ...(o.reportedFailure === true ? { reported: true as const } : {}) }));
     const errorReportedBy = reportedErrorStep(state);
+    // Writes the grant withheld only because nothing records where the workflow came from: the
+    // owner's way is to accept it again for writes after external content (`RunTaint.unrecordedOrigin`).
+    // Recorded by the refusal itself (`IAgent.noteUnrecordedWithheld`), not read off a result's text.
+    const withheldForUnrecorded = grant.contract !== undefined && !liftsAfterUntrusted(grant.contract)
+      && headlessTaint.unrecordedOrigin === true && headlessTaint.unrecordedWithheld === true;
     return {
       ok: true, runId: state.runId, status: state.status, costUsd, stepErrors, error: state.error,
       ...(errorReportedBy !== undefined ? { errorReportedBy } : {}),
@@ -1228,7 +1273,7 @@ export async function runSavedWorkflow(
       ...(state.replayRefused === true ? { replayRefused: true as const } : {}),
       // The runner's note when it had to drop the whole contract (an unrecorded run) says more than
       // the decision's, which may name only a withheld part; otherwise the decision's.
-      ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : {}),
+      ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : withheldForUnrecorded ? { grantNote: UNRECORDED_GRANT_NOTE, grantWithheldUnrecorded: true as const } : {}),
       ...(writeNotes.size > 0 ? { writeNotes: [...writeNotes] } : {}),
       ...(originRefusals.length > 0 ? { originRefusals } : {}),
     };
@@ -1732,7 +1777,9 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
 
     const hooks = buildProgressHooks(deps.streamHandler, manifest);
     const runTaint = newRunTaint(deps.parentAgent);
-    seedFromAuthor(runTaint, heldTakenIn(planned) ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none');
+    const heldAuthor = heldTakenIn(planned);
+    const authorTakenIn = heldAuthor ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none';
+    seedFromAuthor(runTaint, authorTakenIn, heldAuthor === undefined && authorTakenIn !== 'none' && isOwnerPrincipal(runAs) && deps.runHistory?.workflowOriginUnrecorded(planned.id) === true ? new Set(workflowStepHosts(planned)) : undefined);
     // The workflow's own stamped hosts, never the caller's (`RunTaint.confirmedReadHosts`): read off
     // the copy whose stamp was asked above, only while it holds there, only when this run changes
     // none of its steps, only for a run nobody watches (the preview says the list holds for a run on

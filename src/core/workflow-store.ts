@@ -181,7 +181,7 @@ export class WorkflowStore {
    * anything other than 'none' the row keeps it: a later clean save does not clear it, as a
    * trigger keeps its `created_untrusted`. A clean save stores 'none', so a row whose column is
    * NULL was saved before the mark existed (or by a write that knows no chat) and stays NULL
-   * until a save brings a mark ({@link readsForeign}).
+   * until a save brings a mark ({@link readsForeign}); a run reads it as marked ({@link takenIn}).
    *
    * `madeFromChat` says a chat makes the workflow (`madeFromChatOf`): a save that creates the row
    * marks it as made from a chat (`created_from_chat`); a later save never does.
@@ -355,11 +355,25 @@ export class WorkflowStore {
 
   /**
    * What the chats that wrote the workflow with exactly this id had read (`upsert`'s `takenIn`),
-   * read as `storedUntrustedCause` reads a trigger's: 'none' without a mark or without the row.
+   * for a run of it. Only a row a save marked 'none' reads clean. A row without a mark it can
+   * read (saved before the mark existed, or by a write that knows no chat) reads as having
+   * read outside content, as {@link readsForeign} reads it: nothing records where its text came
+   * from ({@link originUnrecorded}). Without the row: 'none', nothing stored runs.
    */
   takenIn(id: string): UntrustedCause {
     const r = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null } | undefined;
-    return storedUntrustedCause(r?.created_untrusted);
+    if (r === undefined || r.created_untrusted === 'none') return 'none';
+    const cause = storedUntrustedCause(r.created_untrusted);
+    return cause === 'none' ? 'conversation' : cause;
+  }
+
+  /**
+   * Whether the workflow with exactly this id has a row whose origin nothing records: the case
+   * in which {@link takenIn} reads a mark the row does not carry. False without the row.
+   */
+  originUnrecorded(id: string): boolean {
+    const r = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null } | undefined;
+    return r !== undefined && r.created_untrusted !== 'none' && storedUntrustedCause(r.created_untrusted) === 'none';
   }
 
   /**

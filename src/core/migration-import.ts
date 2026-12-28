@@ -16,7 +16,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, lstatSync, readdirSync, rmSync, accessSync, constants as fsConstants } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { getLynoxDir } from './config.js';
@@ -93,8 +93,13 @@ export interface ImportVerification {
   memoryFilesImported: number;
   /** Merge ledgers restored — the reversal records `rollbackMergeRun` consumes. */
   mergeLedgersImported: number;
-  /** Files restored into the generic portable directories (`apis/`, `workspace/`). */
+  /** Files restored into the generic portable directory (`workspace/`). */
   portableDirFilesImported: number;
+  /**
+   * API profile files the source named as not carried and the owner acknowledged there (their
+   * count, recorded in the bundle). Absent when the bundle records none.
+   */
+  apisNotCarried?: number | undefined;
   /**
    * Workspace entries of the bundle that were not written (`workspace/...`), because a path on
    * the way is a file, a link or a directory where the bundle has a file. Absent when none.
@@ -116,27 +121,15 @@ export interface EncryptedColumnsReport extends RekeyCounts {
   path: 'plain' | 'raw';
 }
 
+/** The refusal of a bundle that still carries `apis/` (a source from before the profiles stopped travelling as files). */
+export const APIS_BUNDLE_REFUSAL = 'This export still carries API profile files from an older version. Update the source first, then export again.';
+
 /** `name` or `name:partN` → the part index; `0` when the payload was not split. */
 function partNumber(chunkName: string): number {
   const idx = chunkName.indexOf(':part');
   if (idx === -1) return 0;
   const n = parseInt(chunkName.slice(idx + ':part'.length), 10);
   return Number.isFinite(n) ? n : 0;
-}
-
-/**
- * A profile file's bytes without its `custom_endpoint_ack`, read as the import reads them
- * (utf-8, `JSON.parse`). What is no JSON object or carries no ack is returned as it came: the
- * import reads no ack from it either.
- */
-function withoutEndpointAck(content: Buffer): Buffer {
-  let profile: unknown;
-  try { profile = JSON.parse(content.toString('utf-8')); } catch { return content; }
-  if (typeof profile !== 'object' || profile === null || Array.isArray(profile)) return content;
-  const fields = profile as Record<string, unknown>;
-  if (fields['custom_endpoint_ack'] === undefined) return content;
-  delete fields['custom_endpoint_ack'];
-  return Buffer.from(JSON.stringify(fields, null, 2), 'utf-8');
 }
 
 /** A database of the bundle, written next to the one it replaces and checked, not yet swapped in. */
@@ -263,14 +256,14 @@ const SECRET_SCOPES = { http_header: true, http_body: true, bash_env: true, any:
 
 /**
  * Step 6b over the flat `apis/*.json` profiles on the destination (managed only, see `restore`).
- * `check` runs in phase 1 and refuses what the strip could not handle, writing nothing; it passes
- * over the names in `replaced`, which step 4c replaces with the bundle's own files. `strip` runs at
- * the end and removes the ack.
+ * `check` runs in phase 1 and refuses what the strip could not handle, writing nothing. `strip`
+ * runs at the end and removes the ack. A bundle carries no `apis/` (it is refused when it does), so
+ * every entry here is the destination's own.
  */
-function regateFlatProfiles(apisDir: string, mode: 'check' | 'strip', replaced: ReadonlySet<string> = new Set()): void {
+function regateFlatProfiles(apisDir: string, mode: 'check' | 'strip'): void {
   if (!existsSync(apisDir) || !lstatSync(apisDir).isDirectory()) return;
   for (const file of readdirSync(apisDir)) {
-    if (!file.endsWith('.json') || replaced.has(file)) continue;
+    if (!file.endsWith('.json')) continue;
     const path = join(apisDir, file);
     const cannot = (what: string): Error => new Error(`Refusing to finish the import: apis/${file} ${what}, so a custom endpoint acceptance it may carry cannot be removed. Remove the entry, or make it and apis/ readable and writable, then run the migration again.`);
     // A file that vanished leaves nothing to import.
@@ -622,6 +615,13 @@ export class MigrationImporter {
       if ((c.ledgerForm !== undefined || c.ledgerRawBytes !== undefined) && !(c.type === 'sweeps' && isFirst(c))) {
         throw new Error(`The manifest carries a ledger form on ${JSON.stringify(c.name.slice(0, 64))}, which is not the first part of the merge ledgers.`);
       }
+      if (c.apisNotCarried !== undefined) {
+        const n = (c.apisNotCarried as { count?: unknown } | null)?.count;
+        if (!((c.type === 'sqlite_db' || c.type === 'sqlite_db_plain') && base(c) === 'engine.db' && isFirst(c))) {
+          throw new Error(`The manifest carries a count of files not carried on ${JSON.stringify(c.name.slice(0, 64))}, which is not the first part of engine.db.`);
+        }
+        if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('The manifest carries a count of files not carried that is not a positive whole number.');
+      }
       if (c.type !== 'sqlite_db' && c.type !== 'sqlite_db_plain') continue;
       const store = base(c);
       typesByStore.set(store, (typesByStore.get(store) ?? new Set()).add(c.type));
@@ -745,7 +745,7 @@ export class MigrationImporter {
    * Whether the assembled, decrypted bundles carry a workspace (PRD D7, walker 3): a
    * `portable_dir` bundle whose `dir` is `workspace`, or whose `dir` is not its chunk name's base.
    * The importer groups chunks by the manifest name but restores by `bundle.dir`, so a chunk named
-   * `apis` can carry the workspace past the manifest route. Read in memory; writes nothing. A
+   * otherwise can carry the workspace past the manifest route. Read in memory; writes nothing. A
    * bundle that does not parse is left to `prepareRest`, which refuses it.
    */
   bundlesCarryWorkspace(): boolean {
@@ -768,6 +768,34 @@ export class MigrationImporter {
         continue;
       }
       if (bundle !== null && bundle['dir'] !== base) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether a `portable_dir` bundle carries `apis/`, by its chunk name's base or by its `dir`: a
+   * bundle from a version that still sent the API profile files, which `prepareRest` refuses. Asked
+   * before the restore shuts the engine down, so such a bundle costs no restart. Read in memory;
+   * writes nothing. A bundle that does not parse is left to `prepareRest`, which refuses it.
+   */
+  bundlesCarryApis(): boolean {
+    if (!this.session?.manifest) return false;
+    const { manifest, receivedChunks } = this.session;
+    const byBase = new Map<string, Array<{ meta: MigrationChunkMeta; data: Buffer }>>();
+    for (const c of this.groupChunksByType(manifest.chunks, receivedChunks).portable_dir) {
+      const base = c.meta.name.split(':')[0]!;
+      byBase.set(base, [...(byBase.get(base) ?? []), c]);
+    }
+    for (const [base, parts] of byBase) {
+      if (base === 'apis') return true;
+      if (parts.reduce((n, c) => n + c.data.length, 0) > this.portableBundleMaxBytes) continue;
+      let bundle: Record<string, unknown> | null;
+      try {
+        bundle = asObject(JSON.parse(reassemble(parts).toString('utf-8')));
+      } catch {
+        continue;
+      }
+      if (bundle !== null && bundle['dir'] === 'apis') return true;
     }
     return false;
   }
@@ -938,6 +966,8 @@ export class MigrationImporter {
       for (const { tmpPath } of staged) dropStagedCopy(tmpPath);
       throw err;
     }
+    const notCarried = manifest.chunks.find(c => c.apisNotCarried !== undefined)?.apisNotCarried?.count;
+    if (notCarried !== undefined) verification.apisNotCarried = notCarried;
     const columns: EncryptedColumnsReport[] = [];
     for (const { baseName, tmpPath, destPath, unreadable, columns: report } of staged) {
       // The unreadable database goes first, its `-wal` with it: the copy must not land next to it.
@@ -977,7 +1007,7 @@ export class MigrationImporter {
       verification.mergeLedgersImported = this.restoreSweeps(rest.sweeps.files);
     }
 
-    // 4c. Generic portable directories (`apis/`, `workspace/`) — opaque file trees, so
+    // 4c. Generic portable directories (`workspace/`) — opaque file trees, so
     // they carry no ordering constraint against the databases. Grouped and reassembled by
     // directory in `prepareRest`.
     const portableSkipped: string[] = [];
@@ -1032,25 +1062,19 @@ export class MigrationImporter {
     // disclosure gate before reuse (the engine.db analog of restoreConfig's
     // SAFE_CONFIG_FIELDS strip). A self-hosted import keeps the ack (same data
     // owner). It runs before anything lands, not here: on engine.db's staged copy in
-    // step 1 (`stageDatabase`) and on each `apis/*.json` as step 4c writes it
-    // (`restorePortableDir`). The route has no rollback, so a strip at the end left
+    // step 1 (`stageDatabase`). The route has no rollback, so a strip at the end left
     // every ack on disk whenever a step before it threw, and the next boot read it.
 
-    // 6b. The SAME re-gate for the flat `apis/*.json` profiles, which now travel too.
-    // Without this the gate has a hole with a precise shape: a source from BEFORE the
-    // connections cutover ships `apis/` and no `engine.db`, so the engine.db re-gate never runs, the
-    // destination boots with empty `connections`, `importFromDirectoryIfNeeded` reads the
-    // flat JSON — and the ack rides in intact, defeating the managed BYOK-endpoint
-    // disclosure gate for an operator who never saw the dialog. Same condition, same
-    // reasoning, same idempotence; a self-hosted destination keeps the ack because it is
-    // the same data owner.
-    // The bundle's own files carry no ack by now (step 4c strips it as it writes them); this
-    // pass is for the entries that were on the destination before the restore.
+    // 6b. The SAME re-gate for the flat `apis/*.json` profiles already on the destination. A bundle
+    // no longer carries them (it is refused when it does, `APIS_BUNDLE_REFUSAL`), but the
+    // destination's own files are read by `importFromDirectoryIfNeeded` at the next boot, and an
+    // ack in one of them would defeat the managed BYOK-endpoint disclosure gate for an operator
+    // who never saw the dialog. Same condition, same reasoning, same idempotence; a self-hosted
+    // destination keeps the ack because it is the same data owner.
     // The import reads every `apis/*.json` it can, following a link, so a file this pass cannot
     // read or rewrite would keep its ack: the restore refuses instead of reporting success. The
     // same pass ran as a check in phase 1, so what it refuses there stops the restore before
-    // anything is replaced; here it refuses what changed since, and an entry of the same name as
-    // one the bundle carries whose write step 4c passed over. The refused entry and its ack stay
+    // anything is replaced; here it refuses what changed since. The refused entry and its ack stay
     // where they are. A link is refused rather than followed, since rewriting
     // through it writes outside the data dir. A directory and a file that does not parse are
     // passed over: the import passes the one over and holds the other with the same parser.
@@ -1188,6 +1212,10 @@ export class MigrationImporter {
       if (!bundle) throw malformed('portable directory');
       const dir = bundle['dir'];
       const files = asObject(bundle['files']);
+      // A bundle from a build that still carried the API profile files: refused, not passed over by
+      // the check below, which would drop them without a word. Their profiles travel as rows of
+      // engine.db now; nothing is replaced.
+      if (dir === 'apis') throw new Error(APIS_BUNDLE_REFUSAL);
       // The directory name comes from the bundle, so it is attacker-shaped: accept only the
       // ones this build declares portable, never whatever the payload asks for.
       if (typeof dir !== 'string' || !GENERIC_PORTABLE_DIRS.includes(dir) || !files) continue;
@@ -1288,18 +1316,8 @@ export class MigrationImporter {
       refuseUnlessRealDirectory(at(dir), portableNotADirectory(dir));
     }
 
-    // Step 6b, as a check: the bundle's own top-level `apis/*.json` replace the entries of the
-    // same name, so those are not asked.
-    if (readEnvAlias('LYNOX_BILLING_TIER')) {
-      const replaced = new Set<string>();
-      for (const { dir, entries } of rest.portable) {
-        if (dir !== 'apis') continue;
-        for (const [rel, b64] of entries) {
-          if (typeof b64 === 'string' && isPortableDirEntryName(rel) && !rel.includes('/') && rel.endsWith('.json')) replaced.add(rel);
-        }
-      }
-      regateFlatProfiles(at('apis'), 'check', replaced);
-    }
+    // Step 6b, as a check, over the destination's own `apis/*.json`.
+    if (readEnvAlias('LYNOX_BILLING_TIER')) regateFlatProfiles(at('apis'), 'check');
   }
 
   /**
@@ -1649,67 +1667,12 @@ export class MigrationImporter {
   }
 
   /**
-   * Restore one generic portable directory. Every guard the sweeps restore earned from an
-   * adversarial round applies here too, for the same reasons: the bundle comes from another
-   * machine, `writeFileSync` follows symlinks, `resolve()` is purely lexical, and
-   * `mkdirSync(recursive)` no-ops on an existing link.
+   * Restore one generic portable directory: only `workspace/` is one (`GENERIC_PORTABLE_DIRS`, and
+   * `prepareRest` passes no other), written by `restoreWorkspace`. Any other name is refused.
    */
   private restorePortableDir(dir: string, entries: Array<[string, unknown]>, skipped: string[]): number {
     if (dir === 'workspace') return this.restoreWorkspace(entries, skipped);
-
-    const root = join(this.lynoxDir, dir);
-    const rootPrefix = root + sep;
-    refuseUnlessRealDirectory(root, portableNotADirectory(dir));
-
-    // The root itself, once — the per-segment walk below deliberately does NOT use
-    // `recursive`, so it cannot create a chain through a link, and therefore cannot create
-    // the root either.
-    mkdirSync(root, { recursive: true, mode: DIR_MODE_PRIVATE });
-
-    // Managed destination: a profile file's custom_endpoint_ack is not inherited (see step 6 of
-    // `restore`), so it is left out of what is written rather than removed after the fact.
-    const regate = dir === 'apis' && Boolean(readEnvAlias('LYNOX_BILLING_TIER'));
-
-    let written = 0;
-    for (const [rel, b64] of entries) {
-      if (typeof b64 !== 'string') continue;
-      if (!isPortableDirEntryName(rel)) continue;
-
-      const filePath = resolve(root, rel);
-      if (!filePath.startsWith(rootPrefix)) continue;
-
-      // EVERY ancestor, not just the immediate parent. `resolve()` is lexical and
-      // `existsSync` FOLLOWS links, so checking only `dirname(filePath)` misses a link one
-      // level up: with `apis/sub` a symlink, the key `sub/deeper/pwn.txt` resolves to a
-      // path that still starts with the root, and `mkdirSync(recursive)` then creates
-      // `deeper` THROUGH the link and the write lands outside the data dir. Entries are
-      // written in object order, so an earlier entry could also plant the link the next
-      // one walks through — hence the check runs per entry, not once up front.
-      const segments = rel.split('/');
-      let cursor = root;
-      let ancestorEscape = false;
-      for (const segment of segments.slice(0, -1)) {
-        cursor = join(cursor, segment);
-        let st;
-        try { st = lstatSync(cursor); } catch { st = null; }   // absent — mkdir will create it
-        if (st && !st.isDirectory()) { ancestorEscape = true; break; }
-        if (!st) mkdirSync(cursor, { mode: DIR_MODE_PRIVATE });
-      }
-      if (ancestorEscape) continue;
-
-      // unlink first, then 'wx': writeFileSync opens O_CREAT|O_TRUNC and FOLLOWS a symlink,
-      // so writing onto one would put bundle content into its target.
-      let content: Buffer = Buffer.from(b64, 'base64');
-      // The files the import reads: `*.json` directly in apis/.
-      if (regate && dirname(filePath) === root && rel.endsWith('.json')) content = withoutEndpointAck(content);
-
-      try { unlinkSync(filePath); } catch { /* not there — the normal case */ }
-      try {
-        writeFileSync(filePath, content, { mode: FILE_MODE_PRIVATE, flag: 'wx' });
-      } catch { continue; } // raced, or the parent vanished
-      written++;
-    }
-    return written;
+    throw new Error(`Refusing to restore ${dir}: it is not a portable directory`);
   }
 
   /**

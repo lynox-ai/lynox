@@ -45,7 +45,7 @@ import { fireBeforeRunGate, reportMeteredCost } from './metered-request.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
 import { currentRunScopeHandle, openPendingRunGroup, openRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup, type RunScopeHandle } from './run-group.js';
 import { channels } from './observability.js';
-import { containsUntrustedMarker, detectInjectionAttempt } from './data-boundary.js';
+import { containsUntrustedMarker, detectInjectionAttempt, shownProvenanceKind } from './data-boundary.js';
 import { ToolCallTracker } from './output-guard.js';
 import { workspaceChangeset, type ChangesetManager } from './changeset.js';
 import {
@@ -107,6 +107,7 @@ import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
 import { CreatedDocuments, threadReadFilesRecord } from './created-documents.js';
 import { ReadHostYes } from './read-host-yes.js';
+import { ConnectionHostYes } from './connection-host-yes.js';
 import { AllowedTargets, conversationTargetSink } from './allowed-targets.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError, errorText, errorTextReduced } from './error-egress.js';
@@ -733,6 +734,8 @@ export class Session {
   ));
   /** The hosts the owner allowed for further reads with the read question's button (`ReadHostYes`). */
   private readonly _readHostYes = new ReadHostYes(() => this.engine.getThreadStore());
+  /** The hosts of saved connections the owner allowed for further reads with that button (`ConnectionHostYes`). */
+  private readonly _connectionHostYes = new ConnectionHostYes(() => this.engine.getThreadStore());
   /** The conversation's allowed link targets, written to its thread as they are noted. */
   // The live chat learns each target as it happens, so the answer that cites it renders it as a link.
   private readonly _allowedTargets = new AllowedTargets(conversationTargetSink(
@@ -1268,6 +1271,8 @@ export class Session {
       this._runConfirmedReadHosts = runOptions?.confirmedReadHosts !== undefined && runOptions.confirmedReadHosts.length > 0
         ? new Set(runOptions.confirmedReadHosts) : undefined;
       this._originRefusals.length = 0;
+      // The rows a run may overwrite before the owner is asked count from this run's start.
+      this._sessionCounters.dataStoreOverwrites = { count: 0 };
     }
     if (runOptions?.internal !== true) this._stopBeforeSend = false;
     // Cleared for every run the person started, before any of its returns: only the returns
@@ -1802,8 +1807,16 @@ export class Session {
             threadId: this.sessionId,
           });
           this._retrievedMemoryIds = result.memories.map(m => m.id);
-          this.agent.setKnowledgeContext(knowledgeLayer.formatRetrievalContext(result, undefined, task), {
-            holdsUntrusted: result.memories.some(m => m.sourceType === 'external_unverified'),
+          // Whether the turn holds a memory stored from outside content is read off the memories
+          // the text still holds once it fits, with the tier it shows them under: one the
+          // formatting drops never reaches the model, and one it keeps does. The entity names of
+          // the knowledge graph stay in the text whatever is dropped and carry no tier, so beside
+          // any retrieved memory from outside content they count as coming from it.
+          const { text, shown, showsGraph } = knowledgeLayer.formatRetrievalContextShown(result);
+          const fromOutside = (m: { sourceType?: Parameters<typeof shownProvenanceKind>[0] }): boolean =>
+            shownProvenanceKind(m.sourceType) === 'external_unverified';
+          this.agent.setKnowledgeContext(text, {
+            holdsUntrusted: shown.some(fromOutside) || (showsGraph && result.memories.some(fromOutside)),
           });
         } catch {
           this.agent.setKnowledgeContext('');
@@ -3771,6 +3784,7 @@ export class Session {
       createdDocuments: this._createdDocuments,
       // The hosts the owner allowed for further reads in a chat, kept in its thread.
       readHostYes: this._readHostYes,
+      connectionHostYes: this._connectionHostYes,
       allowedTargets: this._allowedTargets,
       // Phase 2: same blob-store reference across every Agent recreation so
       // `recall_tool_result` resolves handles minted by a prior `compact()`.

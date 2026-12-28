@@ -48,6 +48,25 @@ export function addressCarriesData(url: string, opts: { query: boolean }): Addre
   return null;
 }
 
+/**
+ * The data shape a read's headers carry, or `null`: each value read as the model wrote it, before any
+ * `secret:` reference is resolved and before the handler attaches a connected API's credential, which
+ * this never sees. The same shapes as for an address, over names and values alike: the model writes
+ * both.
+ */
+export function headersCarryData(headers: Readonly<Record<string, unknown>>): AddressData | null {
+  const parts = headerEntries(headers).flat();
+  if (parts.reduce((sum, part) => sum + part.length, 0) > ADDRESS_PART_MAX_CHARS) return 'long';
+  if (parts.some((part) => hasBase64ShapedRun(part))) return 'encoded';
+  return null;
+}
+
+/** Every header as name and value, a value that is not text read as text: the check and the shown
+ *  headers read the same entries. */
+export function headerEntries(headers: Readonly<Record<string, unknown>>): [string, string][] {
+  return Object.entries(headers).map(([name, value]) => [name, String(value)]);
+}
+
 /** How many characters of a long value the shown address keeps, before it says how long it is. */
 const SHOWN_RUN_KEEP = 12;
 /** A value at least this long is shortened in the shown address. */
@@ -87,4 +106,70 @@ export function shownAddress(url: string, mask: (text: string) => string, lang: 
     shown += part;
   }
   return `${parsed.host}${shown}`;
+}
+
+/** The headers a read sends, as a question shows them: one entry per header, and what the cap did
+ *  (`null` when all are shown whole). */
+export interface ShownHeaders {
+  readonly entries: readonly string[];
+  readonly cap: HeadersCap | null;
+}
+
+/** What the cap did to the headers a question shows: left whole headers out, shortened the only
+ *  header there is, or shortened the first and left the others out; and the length of all headers
+ *  as sent (with one header, its own length). */
+export interface HeadersCap {
+  readonly kind: 'omitted' | 'cut' | 'cutOmitted';
+  readonly sent: number;
+}
+
+/**
+ * The headers a read sends, as a question shows them to the owner: `Name: value` for each, one entry
+ * per header (a value can hold a `;` itself), with every credential the pattern pass knows masked
+ * (`mask`) and every long name or value cut to its start and its length, as in {@link shownAddress}.
+ * A header the mask changed keeps its value hidden and gives the length of the value as sent, so a
+ * masked value still shows how much goes out. At most {@link SHOWN_MAX_CHARS} characters of entries
+ * are shown: an entry only whole, except a first entry that alone runs past the cap, which keeps its
+ * plain text up to it and never a cut mark. When the cap leaves anything out, `cap` says what and gives
+ * the length of all entries as sent. `null` for no headers.
+ */
+export function shownHeaders(headers: Readonly<Record<string, unknown>>, mask: (text: string) => string, lang: 'de' | 'en'): ShownHeaders | null {
+  const all = headerEntries(headers);
+  if (all.length === 0) return null;
+  const chars = (n: number): string => (lang === 'de' ? `…(${String(n)} Zeichen)` : `…(${String(n)} characters)`);
+  const sent = all.reduce((sum, [name, value]) => sum + `${name}: ${value}`.length, 0);
+  // Each entry as plain text and whole units (a shortened run, or a masked value's length), in order.
+  const unitsOf = (name: string, value: string): { text: string; whole: boolean }[] => {
+    const entry = `${name}: ${value}`;
+    const masked = mask(entry);
+    const units = masked.split(new RegExp(`([^\\s;:,=]{${SHOWN_RUN_MIN},})`)).map((piece, i) =>
+      (i % 2 === 1 ? { text: `${piece.slice(0, SHOWN_RUN_KEEP)}${chars(piece.length)}`, whole: true } : { text: piece, whole: false }));
+    if (masked !== entry) units.push({ text: chars(value.length), whole: true });
+    return units;
+  };
+  const entries: string[] = [];
+  let used = 0;
+  for (const [name, value] of all) {
+    const units = unitsOf(name, value);
+    const text = units.map((unit) => unit.text).join('');
+    if (used + text.length > SHOWN_MAX_CHARS) {
+      if (entries.length === 0) {
+        // A first entry past the cap alone: plain text up to it, a whole unit only whole.
+        let cut = '';
+        for (const unit of units) {
+          if (cut.length + unit.text.length > SHOWN_MAX_CHARS) {
+            if (!unit.whole) cut += unit.text.slice(0, SHOWN_MAX_CHARS - cut.length);
+            break;
+          }
+          cut += unit.text;
+        }
+        entries.push(cut);
+        return { entries, cap: { kind: all.length > 1 ? 'cutOmitted' : 'cut', sent } };
+      }
+      return { entries, cap: { kind: 'omitted', sent } };
+    }
+    entries.push(text);
+    used += text.length;
+  }
+  return { entries, cap: null };
 }

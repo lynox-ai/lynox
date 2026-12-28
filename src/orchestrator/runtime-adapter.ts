@@ -140,6 +140,14 @@ export interface RunTaint {
    *  holds on the copy it runs, and only for the owner. Never taken from a calling agent, whose
    *  hosts were stamped onto other words ({@link newRunTaint} leaves it out). */
   confirmedReadHosts?: ReadonlySet<string> | undefined;
+  /** Set for a run for the owner whose only cause is a saved workflow without a recorded origin
+   *  (`seedFromAuthor`): a write its clean-only grant then withholds says that is why, while the run
+   *  has read nothing itself. Never taken from a calling agent. */
+  unrecordedOrigin?: true | undefined;
+  /** Set by a step agent when it refused a write because the grant was withheld only for the
+   *  unrecorded origin (`IAgent.noteUnrecordedWithheld`): the run's report then names the way.
+   *  Nothing a step reads or returns sets it. */
+  unrecordedWithheld?: true | undefined;
 }
 
 /** A live step agent the run can arm mid-flight — the one capability the
@@ -192,8 +200,10 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
   sendOrigin?: import('../core/origin-notices.js').SendOrigin;
   onOriginRefused?: (refusal: import('../core/origin-notices.js').OriginRefusal) => void;
   confirmedReadHosts?: ReadonlySet<string>;
+  unrecordedOrigin?: { holds: () => boolean; withheld: () => void };
 } {
   const name = parentPrompt?.workflowName;
+  const taint = runTaint;
   return {
     ...(runTaint?.ownerKnown !== undefined ? { ownerKnown: runTaint.ownerKnown } : {}),
     ...(runTaint?.searchResults !== undefined ? { searchResultAddresses: runTaint.searchResults } : {}),
@@ -204,6 +214,9 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
     ...(runTaint?.runLanguage !== undefined ? { runLanguage: runTaint.runLanguage } : {}),
     ...(runTaint?.onOriginRefused !== undefined ? { onOriginRefused: runTaint.onOriginRefused } : {}),
     ...(runTaint?.confirmedReadHosts !== undefined ? { confirmedReadHosts: runTaint.confirmedReadHosts } : {}),
+    // Read when a write is withheld: a page any step read since the run started is a cause of its own.
+    // Read when a write is withheld; and the one place a refused write is recorded for the run.
+    ...(taint?.unrecordedOrigin === true ? { unrecordedOrigin: { holds: () => taint.earned === 'none', withheld: () => { taint.unrecordedWithheld = true; } } } : {}),
     ...(name !== undefined && name !== '' ? { sendOrigin: { kind: 'workflowRun' as const, name } } : {}),
   };
 }
@@ -221,7 +234,9 @@ function watchRefusedReads(runTaint: RunTaint | undefined): {
   let refused = false;
   return {
     config: {
+      // A refusal with a reader may be read in a chat as it happens: it fails no step and is not the run's.
       onOriginRefused: (refusal) => {
+        if (refusal.reader === true) return;
         if (isRefusedRead(refusal)) refused = true;
         runTaint.onOriginRefused?.(refusal);
       },
@@ -967,6 +982,9 @@ export async function spawnViaAgent(
   chatOrigin?: ChatOrigin | undefined,
   /** The review of the chat run that started the workflow, as its writer view; absent = none. */
   parentChangeset?: ChangesetWriter | undefined,
+  /** The run's tally of overwritten data-table rows (`SessionCounters.dataStoreOverwrites`), so
+   *  every step counts into the same one; absent = this step's own. */
+  overwriteTally?: { count: number } | undefined,
 ): Promise<StepSpawnResult> {
   let tokensIn = 0;
   let tokensOut = 0;
@@ -1149,6 +1167,8 @@ export async function spawnViaAgent(
     // tag), so an isDangerous guard decision during this step is stamped onto
     // the append-only audit with the run it occurred in.
     currentRunId: stepRunId,
+    // Counters of its own, as before, but the run's one tally of overwritten table rows.
+    sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, ...(overwriteTally !== undefined ? { dataStoreOverwrites: overwriteTally } : {}) },
     // The engine's context, as for an inline step. Without it the Agent builds an empty
     // one: its guard decisions reach no audit trail, its helper model calls go unmetered,
     // and it sees no API profiles. (The definition's own tools are called with their input
@@ -1473,6 +1493,9 @@ export async function spawnInline(
   chatOrigin?: ChatOrigin | undefined,
   /** The review of the chat run that started the workflow, as its writer view; absent = none. */
   parentChangeset?: ChangesetWriter | undefined,
+  /** The run's tally of overwritten data-table rows (`SessionCounters.dataStoreOverwrites`), so
+   *  every step counts into the same one; absent = this step's own. */
+  overwriteTally?: { count: number } | undefined,
 ): Promise<StepSpawnResult> {
   let tokensIn = 0;
   let tokensOut = 0;
@@ -1732,6 +1755,8 @@ export async function spawnInline(
     durableMemoryEnabled: config.durable_memory_enabled === true,
     // A2: stamp guard decisions during this inline step onto the audit (see spawnViaAgent).
     currentRunId: stepRunId,
+    // Counters of its own, as before, but the run's one tally of overwritten table rows.
+    sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, ...(overwriteTally !== undefined ? { dataStoreOverwrites: overwriteTally } : {}) },
     toolContext: parentToolContext,
     // The step runs the parent's task and memory tools, which filter by `agent.activeScopes`:
     // inherit the calling session's scopes so a step sees no more than its caller.
