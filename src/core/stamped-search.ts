@@ -64,11 +64,12 @@ export interface StampedSearchResult {
   readonly tables: Array<{ name: string; nameMatches: boolean; recordIds: number[]; truncated: boolean }>;
   /**
    * How many could not be searched, at least: a report or one of its versions that could not be
-   * read or whose entry has no title, a file of the stamped directory without an entry, a staged
-   * file, an entry with an inexact name or a folder under a report's name there (their text is not
-   * read), an index, a listing or a store that could not be read (counted as one); a table that
-   * could not be read to its end (a json cell nested too deep included), or a data store that is
-   * not open while its file may hold stamped tables.
+   * read or whose entry has a field of the wrong kind, a file of the stamped directory without an
+   * entry, a staged file, an entry with an inexact name or a folder under a report's or a
+   * version's name of an id the index does not hold (their text is not read), an index, a listing
+   * or a store that could not be read (counted as one); a table that could not be read to its end
+   * (json kept in strings deeper than it is decoded included), or a data store that is not open
+   * while its file may hold stamped tables.
    */
   readonly unreadable: { reports: number; tables: number };
   /** The ids of reports counted under `unreadable` where an id is known (random ids, not data). */
@@ -84,41 +85,41 @@ function normalizedTerm(term: string): string {
   return term.normalize('NFKC').trim();
 }
 
-/** Deeper than any shape a json column is written in; past it the table is counted as not read. */
-const JSON_LEAF_DEPTH = 64;
+/**
+ * How deep a string that is itself json text is decoded: a json field may keep json in a string
+ * (a shop's metafield, say), and its escapes stand one level further in. Past this, the table is
+ * counted as not read to its end.
+ */
+const JSON_STRING_DEPTH = 4;
 
-/** A json value nested deeper than {@link JSON_LEAF_DEPTH}: its leaves were not all matched. */
-class TooDeep extends Error {}
+/** A json cell that holds an escape takes one unit of the budget per this many characters. */
+const JSON_CHARS_PER_UNIT = 1024;
+
+/** A json string literal as written: its quotes and what stands between them, escapes included. */
+const STRING_LITERAL = /"(?:[^"\\]|\\.)*"/g;
 
 /**
- * Whether a parsed json value holds the term in any string or number in it, its keys included,
- * so a value written with escapes (`\u00fc`) matches as the text it stands for. Past
- * {@link JSON_LEAF_DEPTH} it throws {@link TooDeep}: the table is then not read to its end.
+ * Whether a json text holds the term in one of its string literals (a key or a value) read as the
+ * text it stands for, so a value written with escapes (`\u00fc`) is found. Each literal is decoded
+ * on its own: a key that stands twice is read both times, and the text does not need to parse.
+ * A literal that decodes to json text is read again, down to {@link JSON_STRING_DEPTH}; past it,
+ * `partial`. A literal without an escape is not decoded: the stored text was matched already.
  */
-function anyLeafMatches(v: unknown, matches: (text: string) => boolean, depth: number): boolean {
-  if (depth > JSON_LEAF_DEPTH) throw new TooDeep();
-  if (typeof v === 'string') return matches(v);
-  if (typeof v === 'number' || typeof v === 'boolean') return matches(String(v));
-  if (Array.isArray(v)) return v.some((x) => anyLeafMatches(x, matches, depth + 1));
-  if (v !== null && typeof v === 'object') {
-    return Object.entries(v as Record<string, unknown>).some(([k, x]) => matches(k) || anyLeafMatches(x, matches, depth + 1));
+function decodedLiteralsMatch(text: string, matches: (text: string) => boolean, depth: number): 'hit' | 'miss' | 'partial' {
+  let partial = false;
+  for (const literal of text.matchAll(STRING_LITERAL)) {
+    if (!literal[0].includes('\\')) continue;
+    let decoded: unknown;
+    try { decoded = JSON.parse(literal[0]); } catch { continue; }
+    if (typeof decoded !== 'string') continue;
+    if (matches(decoded)) return 'hit';
+    if (!decoded.includes('"')) continue;
+    if (depth >= JSON_STRING_DEPTH) { partial = true; continue; }
+    const inner = decodedLiteralsMatch(decoded, matches, depth + 1);
+    if (inner === 'hit') return 'hit';
+    if (inner === 'partial') partial = true;
   }
-  return false;
-}
-
-/**
- * Whether a cell holds the term: its stored text always, and for a json cell also every string,
- * number and key it parses to. A number is matched as its decimal form, so an identifier with
- * leading zeros stored as a number is not found with them. A json cell that does not parse is
- * matched as stored only.
- */
-function cellMatches(value: unknown, json: boolean, matches: (text: string) => boolean): boolean {
-  if (value === null || value === undefined) return false;
-  if (matches(String(value))) return true;
-  if (!json || typeof value !== 'string') return false;
-  let parsed: unknown;
-  try { parsed = JSON.parse(value); } catch { return false; }
-  return anyLeafMatches(parsed, matches, 0);
+  return partial ? 'partial' : 'miss';
 }
 
 export function searchStamped(deps: StampedSearchDeps, term: string, opts: StampedSearchOptions = {}): StampedSearchResult | StampedSearchRefusal {
@@ -132,10 +133,10 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
   let unreadableTables = 0;
   let budget = opts.rowBudget ?? STAMPED_SEARCH_ROW_BUDGET;
   let exhausted = false;
-  /** Take one row or version from the budget; false once it is spent. */
-  const spend = (): boolean => {
-    if (budget <= 0) { exhausted = true; return false; }
-    budget--;
+  /** Take one row or version (or `units`) from the budget; false once it is spent. */
+  const spend = (units = 1): boolean => {
+    if (budget < units) { exhausted = true; return false; }
+    budget -= units;
     return true;
   };
 
@@ -148,7 +149,8 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
     try { view = store.stampedForSearch(); } catch { view = null; }
     if (view === null || view.indexUnreadable || view.strays === null) unreadableReports++;
     else { unreadableReports += view.strays.length; unreadableReportIds.push(...view.strays); }
-    // A staged file or an entry with an inexact name: not searched, counted without an id.
+    // A staged file, an entry with an inexact name, or a folder under a report's or a version's
+    // name of an id the index does not hold: not searched, counted without an id.
     if (view !== null && !view.indexUnreadable && view.strays !== null) unreadableReports += view.residues ?? 1;
     for (const meta of view?.entries ?? []) {
       if (!spend()) break;
@@ -160,11 +162,13 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
         report = null;
       }
       if (report === null) { unreadable(); continue; }
-      // The index is read without a check of each field: an entry without a string title is
-      // counted as not read, with its id, and its text is still searched.
+      // The index is read without a check of each field: an entry whose title or content is not
+      // a string, or whose description is there and not a string, is counted as not read, with
+      // its id, and what text it has is still searched. An index entry written by an older build
+      // may lack a description.
       const title = typeof report.title === 'string' ? report.title : '';
-      if (typeof report.title !== 'string') unreadable();
-      // An index entry written by an older build may lack a description.
+      const description = report.description ?? undefined;
+      if (typeof report.title !== 'string' || typeof report.content !== 'string' || (description !== undefined && typeof description !== 'string')) unreadable();
       const text = (v: unknown): boolean => typeof v === 'string' && matches(v);
       let hit = text(report.title) || text(report.description) || text(report.content);
       // A prior version is the report's too: restorable, and erased with it.
@@ -204,6 +208,9 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
       const columns = info.columns.filter((c) => !c.name.startsWith('_')).map((c) => ({ name: c.name, json: c.type === 'json' }));
       const recordIds: number[] = [];
       let truncated = false;
+      // A json cell whose literals stand deeper than JSON_STRING_DEPTH: the table is listed with
+      // what was found and counted as not read to its end.
+      let partial = false;
       try {
         let afterId: number | undefined;
         for (;;) {
@@ -212,8 +219,23 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
             if (!spend()) break;
             const id = row['_id'];
             if (typeof id !== 'number') throw new Error('a record without an id');
-            // Each cell as its stored text, and a json cell also as what it parses to.
-            if (columns.some((c) => cellMatches(row[c.name], c.json, matches))) {
+            // Each cell as its stored text, a number as its decimal form (an identifier with
+            // leading zeros stored as a number is not found with them), and a json cell with an
+            // escape also as the text its literals stand for, charged to the budget by its length.
+            let hit = false;
+            for (const c of columns) {
+              const v = row[c.name];
+              if (v === null || v === undefined) continue;
+              const stored = String(v);
+              if (matches(stored)) { hit = true; break; }
+              if (!c.json || !stored.includes('\\')) continue;
+              if (!spend(Math.ceil(stored.length / JSON_CHARS_PER_UNIT))) break;
+              const decoded = decodedLiteralsMatch(stored, matches, 1);
+              if (decoded === 'hit') { hit = true; break; }
+              if (decoded === 'partial') partial = true;
+            }
+            if (exhausted) break;
+            if (hit) {
               if (recordIds.length >= STAMPED_SEARCH_RECORD_CAP) { truncated = true; break; }
               recordIds.push(id);
             }
@@ -225,6 +247,7 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
         unreadableTables++;
         continue;
       }
+      if (partial) unreadableTables++;
       if (nameMatches || recordIds.length > 0) tables.push({ name: info.name, nameMatches, recordIds, truncated });
     }
   }

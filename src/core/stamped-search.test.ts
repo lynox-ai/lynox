@@ -207,18 +207,58 @@ describe('the owner\'s search over stamped data', () => {
     expect(search('u00fcller').tables.map((t) => t.recordIds)).toEqual([[1, 3]]);
   });
 
-  it('counts a table whose json cell is nested past the bound as not read, unless its stored text matched', () => {
+  it('finds a json value written with escapes under a key that stands twice', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
-    // Seventy arrays around one string whose text is written with an escape.
-    const deep = '['.repeat(70) + '"M\\u00fcller"' + ']'.repeat(70);
-    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: deep }], stamp: ROW }, SHOP);
-    const r = search('Otto Brenner');
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"M\\u00fcller","who":"Otto"}' }], stamp: ROW }, SHOP);
+    const r = search('Müller');
+    expect(r.tables.map((t) => t.recordIds)).toEqual([[1]]);
+    expect(r.complete).toBe(true);
+  });
+
+  /** A json text whose one value is `inner`, wrapped `levels` times into a string of a json text. */
+  const wrapped = (inner: string, levels: number): string => {
+    let text = inner;
+    for (let i = 0; i < levels; i++) text = JSON.stringify({ v: text });
+    return text;
+  };
+
+  it('finds an escaped value in json kept in strings down to the depth it decodes, and counts a deeper one as not read', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    const inner = '{"who":"M\\u00fcller"}';
+    ds.insertRecords({ collection: 'shop_notes', records: [
+      { payload: wrapped(inner, 3) },
+      { payload: wrapped(inner, 4) },
+      { payload: '{"who":"M\\u00fcller"}' },
+    ], stamp: ROW }, SHOP);
+    const r = search('Müller');
+    // Four levels in is past the depth: the table is listed with what was found, and not complete.
+    expect(r.tables.map((t) => [t.name, t.recordIds])).toEqual([['shop_notes', [1, 3]]]);
     expect(r.unreadable.tables).toBe(1);
     expect(r.complete).toBe(false);
-    // Its stored text holds the escape as written: matched before any parse.
-    const raw = search('u00fcller');
-    expect(raw.tables.map((t) => t.recordIds)).toEqual([[1]]);
-    expect(raw.complete).toBe(true);
+  });
+
+  it('counts a table with json kept in strings past the depth as not read, though nothing in it was found', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: wrapped('{"who":"Otto"}', 3) }], stamp: ROW }, SHOP);
+    expect(search('Müller').complete).toBe(true);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: wrapped('{"who":"Otto"}', 5) }], stamp: ROW }, SHOP);
+    const r = search('Müller');
+    expect(r.tables).toEqual([]);
+    expect(r.unreadable.tables).toBe(1);
+    expect(r.complete).toBe(false);
+  });
+
+  it('charges a json cell with an escape to the budget by its length, and one without none', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    const long = 'x'.repeat(5000);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: JSON.stringify({ a: long, b: 'Otto' }) }], stamp: ROW }, SHOP);
+    expect(search('Müller', { rowBudget: 2 }).budget_exhausted).toBe(false);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: `{"a":"${long}","b":"Otto\\u00e9"}` }], stamp: ROW }, SHOP);
+    // Two rows and five units for the second one's five thousand characters: past a budget of six.
+    expect(search('Müller', { rowBudget: 7 }).budget_exhausted).toBe(false);
+    const r = search('Müller', { rowBudget: 6 });
+    expect(r.budget_exhausted).toBe(true);
+    expect(r.complete).toBe(false);
   });
 
   it('counts a staged file in the stamped directory and in its versions folder, without an id', () => {
@@ -235,7 +275,7 @@ describe('the owner\'s search over stamped data', () => {
   });
 
   it('counts a folder under a report\'s name the index does not hold, in the directory and in its versions folder', () => {
-    report(SHOP, 'Returns', 'A parcel came back');
+    const indexed = report(SHOP, 'Returns', 'A parcel came back');
     const stamped = join(dir, 'artifacts-contained');
     expect(search(NAME).complete).toBe(true);
     mkdirSync(join(stamped, 'feed1234.html'));
@@ -245,6 +285,12 @@ describe('the owner\'s search over stamped data', () => {
     expect(one.complete).toBe(false);
     mkdirSync(join(stamped, 'versions', 'beef5678.v1.html'), { recursive: true });
     expect(search(NAME).unreadable.reports).toBe(2);
+    // A folder under a version name of an id the index holds is that report's unread version,
+    // counted once with its id, not again as a leftover.
+    mkdirSync(join(stamped, 'versions', `${indexed}.v9.html`));
+    const three = search(NAME);
+    expect(three.unreadable.reports).toBe(3);
+    expect(three.unreadableReportIds).toEqual([indexed]);
   });
 
   it('counts an entry without a title as not read, with its id, and goes on searching', () => {
@@ -259,6 +305,21 @@ describe('the owner\'s search over stamped data', () => {
     expect(r.reports.find((x) => x.id === untitled)!.title).toBe('');
     expect(r.unreadable.reports).toBe(1);
     expect(r.unreadableReportIds).toEqual([untitled]);
+    expect(r.complete).toBe(false);
+  });
+
+  it('counts an entry whose description is there and not a string as not read, with its id', () => {
+    const odd = artifacts.save({ title: 'Returns', description: 'later a number', content: `${NAME} returned a parcel`, type: 'markdown' }, SHOP).id;
+    report(SHOP, 'Other', 'A parcel came back');
+    expect(search(NAME).complete).toBe(true);
+    const indexPath = join(dir, 'artifacts-contained', 'index.json');
+    const index = JSON.parse(readFileSync(indexPath, 'utf-8')) as Array<Record<string, unknown>>;
+    writeFileSync(indexPath, JSON.stringify(index.map((e) => (e['id'] === odd ? { ...e, description: 10023 } : e))));
+    artifacts = new ArtifactStore(join(dir, 'artifacts'));
+    const r = search(NAME);
+    expect(r.reports.map((x) => x.id)).toEqual([odd]);
+    expect(r.unreadableReportIds).toEqual([odd]);
+    expect(r.unreadable.reports).toBe(1);
     expect(r.complete).toBe(false);
   });
 

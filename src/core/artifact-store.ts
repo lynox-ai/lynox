@@ -1248,7 +1248,8 @@ export class ArtifactStore {
    * What the owner's search over stamped data reads of the stamped directory: every entry with
    * its stamp, whether the index could be read, the ids of files there without an entry (their
    * text is not searched; `null` when the directory could not be listed), how many staged files
-   * and entries with an inexact name are there ({@link ArtifactRoot.residueCount}), and a reader of an
+   * and entries with an inexact name, and folders under a report's or a version's name of an id the
+   * index does not hold, are there ({@link ArtifactRoot.residueCount}), and a reader of an
    * entry's prior versions ({@link ArtifactRoot.versionTextsOf}, which throws when the versions
    * folder cannot be listed). Throws when the stamped directory is there and cannot be opened.
    */
