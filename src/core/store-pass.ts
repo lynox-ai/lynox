@@ -239,6 +239,24 @@ export function translationWriteReading(body: string): LayerReading {
   return readLayers(body, TRANSLATION_WRITE_WORD);
 }
 
+/**
+ * Every Admin API field that creates, changes, deletes or reads a webhook subscription
+ * (`webhookSubscriptionCreate`, `…Update`, `…Delete`, `eventBridgeWebhookSubscriptionCreate`,
+ * `pubSubWebhookSubscriptionCreate`, `webhookSubscriptions`, `webhookSubscriptionsCount`): all of
+ * them name it. Matched anywhere, as {@link TRANSLATION_WRITE_WORD} is.
+ */
+const WEBHOOK_SUBSCRIPTION_WORD = /webhookSubscription/i;
+
+/**
+ * What a request body to a store shows of a webhook subscription field in its layers
+ * ({@link readLayers}). A subscription decides where the store sends its events, and its address
+ * carries a trigger's route token, so only the instance's own grant sends one
+ * (`withShopifyWebhookSubscription`), never an agent's request.
+ */
+export function webhookSubscriptionReading(body: string): LayerReading {
+  return readLayers(body, WEBHOOK_SUBSCRIPTION_WORD);
+}
+
 /** The `Content-Type` values a credential request may send, as `http.ts` lets a connected write send them. */
 const JSON_CONTENT_TYPES: ReadonlySet<string> = new Set(['application/json', 'application/json; charset=utf-8']);
 

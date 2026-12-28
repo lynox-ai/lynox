@@ -31,6 +31,7 @@ import { storedUntrustedCause } from './untrusted-signals.js';
 import { grantRunNotice, isRefusedRead, originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
 import { isFeatureEnabled } from './features.js';
 import { InboundEventStore, type EventOutcome, type InboundEventRecord } from './inbound-events.js';
+import { WebhookDeliveryCounts, webhookAlarmSentence } from './webhook-alarm.js';
 import { STORE_ERASED_RESULT, TriggerStore, type WebhookReceiverRow } from './trigger-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { SHOPIFY_SHOP_HEADER, connectionShopHost, mappedValueOutsideTaskText, parseWebhookSpec } from './webhook-verifiers.js';
@@ -2614,6 +2615,13 @@ export class WorkerLoop {
     const windowStart = new Date(Date.now() - EVENT_VALUES_KEPT_MS).toISOString();
     ledger.sweepValues(windowStart);
     ledger.tombstoneRows(windowStart);
+    // The failure alarm first and on its own: a trigger whose deliveries all fail has no events to
+    // drain, and an alarm that throws holds up no event.
+    try {
+      this.#sayWebhookAlarms(taskManager, new WebhookDeliveryCounts(engineDb));
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:worker] webhook alarm: ${processErrorText(err)}\n`);
+    }
     for (const triggerId of ledger.triggersWithWork()) {
       // One trigger that throws (a store error, a row that does not read) must not hold up the
       // triggers after it in every tick.
@@ -2748,6 +2756,22 @@ export class WorkerLoop {
       } catch (err: unknown) {
         process.stderr.write(`[lynox:worker] webhook drain failed for trigger ${triggerId}: ${processErrorText(err)}\n`);
       }
+    }
+  }
+
+  /**
+   * The failure alarm (`webhook-alarm.ts`): each ended hour in which a webhook trigger's deliveries
+   * failed verification and none passed is told once, through the drain's own notice path, with
+   * the repeated deliveries named beside the failures. Claimed before it is said, so a second pass
+   * or a second process says nothing more. A trigger that is gone is not told about.
+   */
+  #sayWebhookAlarms(taskManager: NonNullable<ReturnType<Engine['getTaskManager']>>, counts: WebhookDeliveryCounts): void {
+    counts.sweep();
+    for (const due of counts.dueAlarms()) {
+      if (!counts.claim(due.triggerId, due.windowStart)) continue;
+      const record = taskManager.getTrigger(due.triggerId);
+      if (record === undefined || record.id !== due.triggerId) continue;
+      this.#sayEvent(due.triggerId, record.title, webhookAlarmSentence(due.failures, due.duplicates), record);
     }
   }
 

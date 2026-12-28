@@ -2319,6 +2319,9 @@ async function eraseStoreConnection(agent: IAgent, id: string, existing: ApiProf
   if (answer === null) { noteOwnStopSentence(); return `Blocked: store connection "${id}" not removed — the run was stopped before the question was asked.`; }
   const outcome = decideConsent('guard', answer);
   if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: store connection "${id}" not removed — user declined.`);
+  // The store subscriptions of its webhook triggers go first: once the erasure begins, nothing is
+  // sent to the store any more, and the token is gone with the profile.
+  await agent.toolContext?.beforeConnectionRemoved?.(id);
   const begun = erasure.begin(id);
   switch (begun.kind) {
     case 'off': return `Error: ${storeRemovalSupportText()}`;
@@ -3635,6 +3638,8 @@ ${draftJson}
           return consentRefusal(outcome, `Blocked: API profile "${id}" not deleted — user declined.`);
         }
       }
+      // Its webhook triggers' store subscriptions first, while the connection's token is there.
+      await agent.toolContext?.beforeConnectionRemoved?.(id);
       // Delete from the backing store + memory (S4b: engine.db `connections` when
       // wired, else the flat-JSON directory). The agent sees the deletion
       // immediately; the inbound `triggers.source_connection_id` FK nulls out.

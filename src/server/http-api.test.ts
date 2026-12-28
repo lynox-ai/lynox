@@ -540,6 +540,9 @@ vi.mock('../core/engine.js', () => ({
     this.getOwnerSessions = vi.fn().mockReturnValue(null);
     this.liveOwnerGeneration = vi.fn().mockReturnValue(0);
     this.getApiStore = mockGetApiStore;
+    // Before a connection goes, the engine deletes its webhook triggers' subscriptions; none here.
+    this.beforeConnectionRemoved = vi.fn().mockResolvedValue(undefined);
+    this.getWebhookSubscriptions = vi.fn().mockResolvedValue(null);
     // R2b subject-graph surface — null by default (flag off); route tests swap in.
     // getSubjectStore is also read by GET /api/config (has_subject_graph capability).
     this.getSubjectStore = vi.fn().mockReturnValue(null);

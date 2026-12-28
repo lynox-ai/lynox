@@ -127,6 +127,7 @@ const FUNNEL_CALLERS: Record<string, string> = {
   'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(chat)': 'attachChatReadCredential: the chat a catalog read is made for',
   'core/worker-loop.ts|attachStoredCredential|{ bulkRunId: run.id }': 'the bulk worker: the run it reads or writes for',
   'server/http-api.ts|attachStoredCredential|{ bulkRunId: runId }': 'the bulk reach check: the run it checks',
+  'core/engine.ts|attachStoredCredential|{ bulkRunId: `webhook-subscription:${connectionId}` }': 'a webhook subscription call: a container of its own per connection',
 };
 
 describe('every caller of the credential funnel names its container', () => {

@@ -19,7 +19,7 @@
  */
 import type { StoreRefreshOutcome } from './store-token-refresh.js';
 import { BULK_SENT_HEADERS, effectiveWriteMethod, gateReading, isGraphqlEndpoint, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, normalizeWritePath, outboundEffectField } from './outbound-write.js';
-import { shopifyReadRequest, shopifyWriteRequest, type ShopifyRead, type ShopifyWrite } from './shopify-graphql.js';
+import { shopifyReadRequest, shopifyWriteDetail, shopifyWriteRequest, type ShopifyGraphqlWrite, type ShopifyRead } from './shopify-graphql.js';
 import { TARGET_MAX, httpTarget } from './audit-log.js';
 import { isMeasuredWriteForm } from './bulk-write-forms.js';
 import { canonicalHost } from './canonical-host.js';
@@ -471,7 +471,7 @@ export interface ExternalClient {
    * non-empty `userErrors` is `refused` — the store did not act on it — and so is reported by
    * `onRefused` like any refusal.
    */
-  graphqlWrite(url: string, write: ShopifyWrite, signal?: AbortSignal, onSend?: () => void, onRefused?: () => void): Promise<ExternalRead>;
+  graphqlWrite(url: string, write: ShopifyGraphqlWrite, signal?: AbortSignal, onSend?: () => void, onRefused?: () => void): Promise<ExternalRead>;
   /** Requests that went out — each is one billable call on a per-call profile. */
   readonly sent: number;
   /**
@@ -669,7 +669,7 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
       const body = shopifyWriteRequest(write);
       return body === null
         ? Promise.resolve({ kind: 'not_granted' })
-        : send('POST', url, undefined, signal, onSend, onRefused, BULK_MAX_TARGET_BYTES, { body, detail: `${write.form} ${write.gid}`, writes: true });
+        : send('POST', url, undefined, signal, onSend, onRefused, BULK_MAX_TARGET_BYTES, { body, detail: shopifyWriteDetail(write), writes: true });
     },
   };
 }

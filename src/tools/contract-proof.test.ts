@@ -299,7 +299,7 @@ describe('who may brand a contract', () => {
   }, SCAN_MS);
 
   it('the issuers are named only where each brand is checked', () => {
-    const ISSUERS = ['issueWorkflowBrand', 'issueApprovedRunBrand', 'issueEngineReadBrand', 'issueCatalogReadBrand', 'inheritBrand'];
+    const ISSUERS = ['issueWorkflowBrand', 'issueApprovedRunBrand', 'issueEngineReadBrand', 'issueCatalogReadBrand', 'issueWebhookSubscriptionBrand', 'inheritBrand'];
     const taking: Record<string, string[]> = {};
     for (const f of files(SRC)) {
       for (const { spec, names } of specifiers(f)) {
@@ -315,6 +315,7 @@ describe('who may brand a contract', () => {
       issueApprovedRunBrand: ['core/bulk-ledger.ts'],
       issueEngineReadBrand: ['core/bulk-ledger.ts'],
       issueCatalogReadBrand: ['tools/permission-guard.ts'],
+      issueWebhookSubscriptionBrand: ['tools/permission-guard.ts'],
       inheritBrand: ['tools/permission-guard.ts'],
     });
   }, SCAN_MS);
@@ -375,12 +376,12 @@ describe('who may brand a contract', () => {
   const CP = 'tools/contract-proof.ts';
   const SWR = 'core/saved-workflow-runner.ts';
   const BL = 'core/bulk-ledger.ts';
-  const ISSUER_NAMES = ['issueWorkflowBrand', 'issueApprovedRunBrand', 'issueEngineReadBrand', 'issueCatalogReadBrand', 'inheritBrand'];
+  const ISSUER_NAMES = ['issueWorkflowBrand', 'issueApprovedRunBrand', 'issueEngineReadBrand', 'issueCatalogReadBrand', 'issueWebhookSubscriptionBrand', 'inheritBrand'];
   const WATCH: Watched[] = [...ISSUER_NAMES.map((name) => ({ owner: CP, name })), { owner: SWR, name: 'grantDecider' }, { owner: BL, name: 'BulkLedger' }];
   /** Today's issuer table, as the word scan above pins it. */
   const TAKING: Record<string, string[]> = {
     issueWorkflowBrand: [SWR], issueApprovedRunBrand: [BL], issueEngineReadBrand: [BL],
-    issueCatalogReadBrand: ['tools/permission-guard.ts'], inheritBrand: ['tools/permission-guard.ts'],
+    issueCatalogReadBrand: ['tools/permission-guard.ts'], issueWebhookSubscriptionBrand: ['tools/permission-guard.ts'], inheritBrand: ['tools/permission-guard.ts'],
   };
   const UNWRITTEN: Record<string, number> = { 'core/plugins.ts': 1, 'orchestrator/agent-registry.ts': 1, 'server/http-api.ts': 1 };
   interface Pins { counts: Record<string, Record<string, number>>; builds: Record<string, number>; unwritten: Record<string, number>; packages: string[] }
@@ -399,6 +400,7 @@ describe('who may brand a contract', () => {
       [`${CP}#issueApprovedRunBrand`]: { [CP]: 1, [BL]: 2 },
       [`${CP}#issueEngineReadBrand`]: { [CP]: 1, [BL]: 2 },
       [`${CP}#issueCatalogReadBrand`]: { [CP]: 1, 'tools/permission-guard.ts': 2 },
+      [`${CP}#issueWebhookSubscriptionBrand`]: { [CP]: 1, 'tools/permission-guard.ts': 2 },
       [`${CP}#inheritBrand`]: { [CP]: 1, 'tools/permission-guard.ts': 3 },
       [`${SWR}#grantDecider`]: { [SWR]: 2 },
       [`${BL}#BulkLedger`]: { [BL]: 1, 'core/engine.ts': 2 },
