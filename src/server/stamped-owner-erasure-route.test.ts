@@ -260,6 +260,7 @@ describe('the owner\'s routes for stamped data (real engine)', () => {
     vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
     const s = await search(NAME);
     expect([s.status, s.body['code']]).toEqual([403, 'session_required']);
+    expect(s.body['error']).toBe('On a managed instance this is done in the web app, signed in as the owner.');
     const e = await erase('report', a);
     expect([e.status, e.body['code']]).toEqual([403, 'session_required']);
     expect(reportFiles(a).length).toBe(2);
@@ -272,32 +273,71 @@ describe('the owner\'s routes for stamped data (real engine)', () => {
     expect([r.status, r.body['code']]).toEqual([503, 'stores_unavailable']);
     expect(reportFiles(a).length).toBe(2);
   });
+
+  it('answers 404 for a report id of another shape, and writes no trail row for it', async () => {
+    const before = auditRows('stamped-erasure').length;
+    const r = await erase('report', EMAIL);
+    expect([r.status, r.body['code']]).toEqual([404, 'not_found']);
+    expect(auditRows('stamped-erasure').length).toBe(before);
+    expect(JSON.stringify(auditRows('stamped-erasure'))).not.toContain('trostberg');
+  });
+
+  it('answers 409 ambiguous for an id both kinds of report storage hold, and erases nothing', async () => {
+    const clean = engine()._artifactStore!.save({ title: 'My notes', content: 'Mine', type: 'markdown' }, OWNER);
+    writeFileSync(join(dir, 'artifacts-contained', `${clean.id}.html`), '# also here');
+    engine()._artifactStore = new ArtifactStore();
+    const r = await erase('report', clean.id);
+    expect([r.status, r.body['code']]).toEqual([409, 'ambiguous']);
+    expect(r.body['error']).toBe('Both kinds of report storage hold this id, so nothing was erased. Write to support@lynox.ai.');
+    expect(existsSync(join(dir, 'artifacts-contained', `${clean.id}.html`))).toBe(true);
+    rmSync(join(dir, 'artifacts-contained', `${clean.id}.html`));
+  });
+
+  it('answers erased with the scrub owed when only the scrub after the drop fails, and says so in the trail', async () => {
+    const table = seedTable(true);
+    const collectionId = ds().collectionIdOf(table);
+    vi.spyOn(ds(), 'scrubFreedPages').mockImplementationOnce(() => { throw new Error('checkpoint blocked'); });
+    const r = await erase('table', table);
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ erased: true, kind: 'table', scrub_owed: true });
+    expect(tableThere(table)).toBe(false);
+    expect(auditRows('stamped-erasure').filter((x) => x.target.startsWith(`stamped-table:${String(collectionId)}`)).map((x) => [x.phase, x.target]))
+      .toEqual([['attempt', `stamped-table:${String(collectionId)}`], ['done', `stamped-table:${String(collectionId)} erased:1 scrub:owed`]]);
+  });
 });
 
 /**
  * The store methods these routes call take no reader or writer: they are the owner's. No tool
- * may call them, so neither a chat nor a writer without one reaches them. Outside tests, each
- * is called only where it is defined and in the HTTP API.
+ * may call them, so neither a chat nor a writer without one reaches them. Outside tests, every
+ * mention of each name counts (a call, a `.bind`, a destructuring, a quoted key, a comment): it
+ * is named where it is defined and in exactly the places listed, in http-api.ts by the exact
+ * number the two routes need. A new mention anywhere fails here, and is looked at.
  */
-describe('who calls the owner\'s erasure and search of stamped data', () => {
-  const SRC = fileURLToPath(new URL('..', import.meta.url));
+describe('who names the owner\'s erasure and search of stamped data', () => {
+  const ROOT = fileURLToPath(new URL('../..', import.meta.url));
   const files = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => {
     const p = join(d, e.name);
-    if (e.isDirectory()) return e.name === 'node_modules' ? [] : files(p);
-    return /\.(ts|js|mjs)$/.test(e.name) && !/\.test\.ts$/.test(e.name) ? [p] : [];
+    if (e.isDirectory()) return e.name === 'node_modules' || e.name.startsWith('.') ? [] : files(p);
+    return /\.(ts|js|mjs|svelte)$/.test(e.name) && !/\.test\.ts$/.test(e.name) ? [p] : [];
   });
-  const NAMES: Record<string, string> = {
-    eraseStampedReport: 'core/artifact-store.ts',
-    eraseStampedCollection: 'core/data-store.ts',
-    searchStamped: 'core/stamped-search.ts',
+  const sources = (): string[] => [...files(join(ROOT, 'src')), ...files(join(ROOT, 'packages'))];
+  const EXPECTED: Record<string, Record<string, number>> = {
+    eraseStampedReport: { 'src/core/artifact-store.ts': 1, 'src/server/http-api.ts': 1 },
+    eraseStampedCollection: { 'src/core/data-store.ts': 1, 'src/server/http-api.ts': 1 },
+    // http-api.ts: the import, the type of the result, the call.
+    searchStamped: { 'src/core/stamped-search.ts': 1, 'src/server/http-api.ts': 3 },
+    // stamped-search.ts: the type of the view, the call.
+    stampedForSearch: { 'src/core/artifact-store.ts': 1, 'src/core/stamped-search.ts': 2 },
   };
 
-  it.each(Object.entries(NAMES))('%s is called only where it is defined and in http-api.ts', (name, home) => {
-    // A call, or a name in quotes (a call by a computed key).
-    const reaches = new RegExp(`\\b${name}\\s*\\(|['"\`]${name}['"\`]`);
-    const found = files(SRC).filter((f) => reaches.test(readFileSync(f, 'utf-8'))).map((f) => relative(SRC, f)).sort();
-    // The positive control: the scan reads the tree, so it sees the definition and the call.
-    expect(found).toEqual([home, 'server/http-api.ts'].sort());
-    expect(readFileSync(join(SRC, 'server/http-api.ts'), 'utf-8')).toMatch(new RegExp(`${name}\\(`));
+  it.each(Object.entries(EXPECTED))('%s is named only where it is defined and where the routes need it', (name, want) => {
+    const word = new RegExp(`\\b${name}\\b`, 'g');
+    const found: Record<string, number> = {};
+    for (const f of sources()) {
+      const n = (readFileSync(f, 'utf-8').match(word) ?? []).length;
+      if (n > 0) found[relative(ROOT, f)] = n;
+    }
+    // The positive control is the definition itself: the scan reads the tree it means to read.
+    expect(found).toEqual(want);
   });
 });

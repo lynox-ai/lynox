@@ -4,7 +4,7 @@
  * short to mean anything, and counts what it could not read. Every name here is invented.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -64,8 +64,10 @@ const table = (name: string, writer: StampAccess, rows: Array<Record<string, unk
 };
 const report = (writer: StampAccess, title: string, content: string): string =>
   artifacts.save({ title, content, type: 'markdown' }, writer).id;
-const search = (term: string): StampedSearchResult => {
-  const r = searchStamped({ artifacts, datastore: ds }, term);
+const onDisk = () => ({ stampedDir: join(dir, 'artifacts-contained'), datastoreDb: join(dir, 'datastore.db') });
+const deps = () => ({ artifacts, datastore: ds, onDisk: onDisk() });
+const search = (term: string, opts: { rowBudget?: number } = {}): StampedSearchResult => {
+  const r = searchStamped(deps(), term, opts);
   if ('refused' in r) throw new Error(`refused: ${r.refused}`);
   return r;
 };
@@ -82,7 +84,7 @@ describe('the owner\'s search over stamped data', () => {
     for (const term of [NAME, EMAIL]) {
       const r = search(term);
       expect(r.reports).toEqual([{ id: stamped, title: 'Returns this week' }]);
-      expect(r.tables).toEqual([{ name: 'shop_orders', recordIds: [2], truncated: false }]);
+      expect(r.tables).toEqual([{ name: 'shop_orders', nameMatches: false, recordIds: [2], truncated: false }]);
       expect(r.complete).toBe(true);
       expect(r.unreadable).toEqual({ reports: 0, tables: 0 });
     }
@@ -90,7 +92,7 @@ describe('the owner\'s search over stamped data', () => {
 
   it('finds an order number in a numeric field', () => {
     table('shop_orders', SHOP, [{ customer: 'Otto Brenner', email: 'otto@brenner.invalid', order_no: 1001 }, { customer: NAME, email: EMAIL, order_no: 1002 }]);
-    expect(search('1002').tables).toEqual([{ name: 'shop_orders', recordIds: [2], truncated: false }]);
+    expect(search('1002').tables).toEqual([{ name: 'shop_orders', nameMatches: false, recordIds: [2], truncated: false }]);
   });
 
   it('matches whole words only, case and width aside', () => {
@@ -108,8 +110,8 @@ describe('the owner\'s search over stamped data', () => {
   });
 
   it('refuses a term shorter than three characters after trimming', () => {
-    expect(searchStamped({ artifacts, datastore: ds }, '  ab  ')).toEqual({ refused: 'term_too_short' });
-    expect(searchStamped({ artifacts, datastore: ds }, '')).toEqual({ refused: 'term_too_short' });
+    expect(searchStamped(deps(), '  ab  ')).toEqual({ refused: 'term_too_short' });
+    expect(searchStamped(deps(), '')).toEqual({ refused: 'term_too_short' });
   });
 
   it('counts a stamped table it could not read and says the answer is not complete', () => {
@@ -153,5 +155,81 @@ describe('the owner\'s search over stamped data', () => {
     const [t] = search(NAME).tables;
     expect(t!.recordIds).toHaveLength(STAMPED_SEARCH_RECORD_CAP);
     expect(t!.truncated).toBe(true);
+  });
+
+  it('finds a report whose prior version alone holds the name', () => {
+    const id = report(SHOP, 'Returns', `${NAME} returned a parcel`);
+    artifacts.save({ id, title: 'Returns', content: 'A parcel came back', type: 'markdown' }, SHOP);
+    const r = search(NAME);
+    expect(r.reports).toEqual([{ id, title: 'Returns' }]);
+    expect(r.complete).toBe(true);
+  });
+
+  it('counts a prior version it cannot read, with the report\'s id', () => {
+    const id = report(SHOP, 'Returns', 'A parcel came back');
+    const versions = join(dir, 'artifacts-contained', 'versions');
+    mkdirSync(versions, { recursive: true });
+    symlinkSync(join(dir, 'engine.db'), join(versions, `${id}.v1.html`));
+    const r = search(NAME);
+    expect(r.unreadable.reports).toBe(1);
+    expect(r.unreadableReportIds).toEqual([id]);
+    expect(r.complete).toBe(false);
+  });
+
+  it('finds a report by its description', () => {
+    const id = artifacts.save({ title: 'Returns', description: `Return of ${NAME}`, content: 'A parcel came back', type: 'markdown' }, SHOP).id;
+    expect(search(NAME).reports).toEqual([{ id, title: 'Returns' }]);
+  });
+
+  it('finds a stamped table by its name, not by a column name', () => {
+    table('returns_10023', SHOP, [{ customer: 'Otto Brenner', email: 'otto@brenner.invalid', order_no: 1 }]);
+    expect(search('10023').tables).toEqual([{ name: 'returns_10023', nameMatches: true, recordIds: [], truncated: false }]);
+    expect(search('email').tables).toEqual([]);
+  });
+
+  it('matches a json value written with escapes as the text it stands for', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"J\\u00fcrg M\\u00fcller"}' }], stamp: ROW }, SHOP);
+    expect(search('Müller').tables.map((t) => [t.name, t.recordIds])).toEqual([['shop_notes', [1]]]);
+  });
+
+  it('counts a store that is not open while its data is on disk, and still searches the other', () => {
+    table('shop_orders', SHOP, [{ customer: NAME, email: EMAIL, order_no: 1002 }]);
+    report(SHOP, 'Returns', `${NAME} returned a parcel`);
+    const noArtifacts = searchStamped({ artifacts: null, datastore: ds, onDisk: onDisk() }, NAME);
+    if ('refused' in noArtifacts) throw new Error('refused');
+    expect(noArtifacts.unreadable).toEqual({ reports: 1, tables: 0 });
+    expect(noArtifacts.tables.map((t) => t.name)).toEqual(['shop_orders']);
+    expect(noArtifacts.complete).toBe(false);
+    const noData = searchStamped({ artifacts, datastore: null, onDisk: onDisk() }, NAME);
+    if ('refused' in noData) throw new Error('refused');
+    expect(noData.unreadable).toEqual({ reports: 0, tables: 1 });
+    expect(noData.reports).toHaveLength(1);
+    expect(noData.complete).toBe(false);
+  });
+
+  it('counts nothing for a store that is not open when nothing of it is on disk', () => {
+    const r = searchStamped({ artifacts: null, datastore: null, onDisk: { stampedDir: join(dir, 'none'), datastoreDb: join(dir, 'none.db') } }, NAME);
+    if ('refused' in r) throw new Error('refused');
+    expect(r.complete).toBe(true);
+  });
+
+  it('reads a stamped directory made after the store was opened', () => {
+    const early = new ArtifactStore(join(dir, 'artifacts'));
+    const id = report(SHOP, 'Returns', `${NAME} returned a parcel`);
+    const r = searchStamped({ artifacts: early, datastore: ds, onDisk: onDisk() }, NAME);
+    if ('refused' in r) throw new Error('refused');
+    expect(r.reports.map((x) => x.id)).toEqual([id]);
+  });
+
+  it('stops at its row budget and says it is not complete', () => {
+    table('shop_orders', SHOP, [{ customer: NAME, email: EMAIL, order_no: 1 }, { customer: NAME, email: EMAIL, order_no: 2 }, { customer: NAME, email: EMAIL, order_no: 3 }]);
+    const r = search(NAME, { rowBudget: 2 });
+    expect(r.budget_exhausted).toBe(true);
+    expect(r.complete).toBe(false);
+    expect(r.tables[0]!.recordIds).toEqual([1, 2]);
+    const all = search(NAME);
+    expect(all.budget_exhausted).toBe(false);
+    expect(all.complete).toBe(true);
   });
 });

@@ -507,21 +507,37 @@ export class DataStore {
   /**
    * Drop ONE stamped collection for the owner, as {@link dropStampedFor} drops one: the table, its
    * stamp record and the owed-scrub row in one transaction, then the freed pages and the WAL are
-   * scrubbed and the row goes. A stamp that cannot be read counts as stamped. False for a
-   * collection that is not there and for a clean one, which is never dropped here, and for a CRM
-   * table that carries a stamp record: the read rule holds that one as the owner's (`corrupt`),
-   * and dropping it would take the CRM with it.
+   * scrubbed and the row goes. A stamp that cannot be read counts as stamped.
+   *
+   * - `not_found`: no collection under the name, a clean one (never dropped here), or a CRM
+   *   table that carries a stamp record: the read rule holds that one as the owner's (`corrupt`),
+   *   and dropping it would take the CRM with it.
+   * - `erased`; `erased_scrub_owed`: the table is gone, and only the scrub after it threw (a
+   *   checkpoint another connection blocks); the owed row stays.
+   *
+   * A scrub owed from before is made first, whatever the name: outside a connection's erasure
+   * ({@link dropStampedFor}, which scrubs on every run) nothing else catches it up — no boot step
+   * reads `stamp_scrub_owed`. If it throws again, the drop still goes ahead; the scrub after it
+   * tries once more.
    *
    * There is no run note to remove for a table: unlike a report (`artifact_run_refs`), run history
    * keeps no record of which run wrote which collection.
    *
    * Takes no writer: only the owner's route calls it (`/api/privacy/stamped/erase`), never a tool.
    */
-  eraseStampedCollection(name: string): boolean {
-    if (!COLLECTION_NAME_RE.test(name)) return false;
-    if (!this._getCollectionMeta(name)) return false;
+  eraseStampedCollection(name: string): 'not_found' | 'erased' | 'erased_scrub_owed' {
+    if (this.db.prepare('SELECT 1 FROM stamp_scrub_owed').get() !== undefined) {
+      try {
+        this.scrubFreedPages();
+        this.db.prepare('DELETE FROM stamp_scrub_owed').run();
+      } catch {
+        // Still owed: the scrub after the drop below tries again and reports it.
+      }
+    }
+    if (!COLLECTION_NAME_RE.test(name)) return 'not_found';
+    if (!this._getCollectionMeta(name)) return 'not_found';
     const erasable = (): boolean => { const s = this.readStampOf(name); return s !== null && s !== 'corrupt'; };
-    if (!erasable()) return false;
+    if (!erasable()) return 'not_found';
     this.db.transaction(() => {
       // Read again inside the transaction: another process may have changed it since.
       if (!this._getCollectionMeta(name) || !erasable()) throw new StampedWriteRefused('changed', 'table');
@@ -530,9 +546,13 @@ export class DataStore {
       this.db.prepare('INSERT OR IGNORE INTO stamp_scrub_owed (id) VALUES (1)').run();
     })();
     this._sourceReady.delete(name);
-    this.scrubFreedPages();
-    this.db.prepare('DELETE FROM stamp_scrub_owed').run();
-    return true;
+    try {
+      this.scrubFreedPages();
+      this.db.prepare('DELETE FROM stamp_scrub_owed').run();
+    } catch {
+      return 'erased_scrub_owed';
+    }
+    return 'erased';
   }
 
   /**

@@ -533,6 +533,55 @@ class ArtifactRoot {
   }
 
   /**
+   * As {@link removeLeftovers}, for ONE id the index no longer holds: a folder under its report's
+   * name and an entry of any type under one of its version names. Nothing of another id is
+   * touched, and no staged file either: its random name says nothing of which report it belongs
+   * to, and it may be a save another process has not renamed yet.
+   */
+  removeLeftoversOf(id: string): void {
+    if (!SAFE_ID.test(id) || this.index.some(a => a.id === id)) return;
+    const gone = (rel: string, type: string): void => {
+      try {
+        if (type === 'dir') this.removeFolder(rel);
+        else this.atDir(rel, anchor => unlinkAt(anchor, rel), () => unlinkSync(join(this.dir, rel)));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    };
+    for (const e of this.listForErasure('')) {
+      if (e.exact && e.name === `${id}.html` && e.type === 'dir') gone(e.name, e.type);
+    }
+    const version = new RegExp(`^${id}\\.v\\d+\\.html$`);
+    for (const e of this.listForErasure('versions')) {
+      if (e.exact && version.test(e.name)) gone(`versions/${e.name}`, e.type);
+    }
+  }
+
+  /**
+   * The text of every prior version of `id`, for the owner's search, listed strictly as the
+   * erasure lists: a versions folder that cannot be listed throws, never reads as "no versions".
+   * A version that cannot be read (a link, a file with a second name, a read error) is counted
+   * under `unreadable`, not left out in silence.
+   */
+  versionTextsOf(id: string): { texts: string[]; unreadable: number } {
+    if (!SAFE_ID.test(id)) return { texts: [], unreadable: 0 };
+    const re = new RegExp(`^${id}\\.v(\\d+)\\.html$`);
+    const texts: string[] = [];
+    let unreadable = 0;
+    for (const e of this.listForErasure('versions')) {
+      const m = re.exec(e.name);
+      if (!m) continue;
+      if (!e.exact || e.type !== 'file') { unreadable++; continue; }
+      try {
+        texts.push(this.readArtifactRel(`versions/${e.name}`).toString('utf-8'));
+      } catch {
+        unreadable++;
+      }
+    }
+    return { texts, unreadable };
+  }
+
+  /**
    * Remove a folder below the directory with all it holds, through the store's handle: nothing
    * below it is followed (a link goes as a link), the deepest entries first. A folder on another
    * mount (the folder itself or one in it), or a name that cannot be told exactly, is not reached:
@@ -1125,37 +1174,76 @@ export class ArtifactStore {
   }
 
   /**
-   * Remove ONE stamped report for the owner, with its versions; then what a write left in the
-   * stamped directory before its rename. A report of the first root is never removed here, nor an
-   * id both roots hold: both answer false, as an id the store does not hold does. A file of the
-   * stamped directory without an entry is reached under its id. `beforeErase` runs first, so the
-   * notes of which run saved it go before it does; when it throws, nothing is removed. Throws
-   * when the stamped index cannot be read: what it holds cannot be told apart.
-   *
-   * Takes no reader: only the owner's route calls it (`/api/privacy/stamped/erase`), never a tool.
+   * The stamped root, opened if its directory appeared after this store was built (another
+   * process saved the first stamped report): the owner's search and erasure must not read such a
+   * directory as "nothing stamped". Null only when nothing is at the directory's path.
    */
-  eraseStampedReport(id: string, beforeErase: (id: string) => void): boolean {
-    if (!isArtifactId(id)) return false;
-    if (this.contained === null) return false;
-    if (this.contained.indexUnreadable) throw new Error('the index of stamped reports cannot be read');
-    if (this.whereIs(id) !== 'stamped') return false;
+  private containedIfPresent(): ArtifactRoot | null {
+    if (this.contained !== null) return this.contained;
+    try {
+      lstatSync(this.containedDir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+    return this.containedRoot();
+  }
+
+  /**
+   * Remove ONE stamped report for the owner, with its versions, then what is left under its id
+   * alone ({@link ArtifactRoot.removeLeftoversOf}); what other reports or other saves left stays.
+   * A file of the stamped directory without an entry is reached under its id.
+   *
+   * - `not_found`: not a report id, or no stamped report under it. A report of the first root is
+   *   never removed here.
+   * - `ambiguous`: both roots hold the id; nothing is removed.
+   * - `erased`; `erased_leftovers_owed`: the report and its versions are gone, and only removing
+   *   what is left under its id threw (a call again finishes it).
+   *
+   * `beforeErase` runs first, so the notes of which run saved it go before it does; when it
+   * throws, nothing is removed. Throws when the stamped index cannot be read: what it holds
+   * cannot be told apart. Takes no reader: only the owner's route calls it, never a tool.
+   */
+  eraseStampedReport(id: string, beforeErase: (id: string) => void): 'not_found' | 'ambiguous' | 'erased' | 'erased_leftovers_owed' {
+    if (!isArtifactId(id)) return 'not_found';
+    const root = this.containedIfPresent();
+    if (root === null) return 'not_found';
+    if (root.indexUnreadable) throw new Error('the index of stamped reports cannot be read');
+    const where = this.whereIs(id);
+    if (where === 'unreadable') return 'ambiguous';
+    // Anything still under the id in the stamped directory, a version left by an erasure that did
+    // not finish included, reads as `stamped` here: a call again reaches it.
+    if (where !== 'stamped') return 'not_found';
     beforeErase(id);
-    this.contained.erase(id);
-    this.contained.removeLeftovers();
-    return true;
+    root.erase(id);
+    try {
+      root.removeLeftoversOf(id);
+    } catch {
+      return 'erased_leftovers_owed';
+    }
+    return 'erased';
   }
 
   /**
    * What the owner's search over stamped data reads of the stamped directory: every entry with
-   * its stamp, whether the index could be read, and how many files are there without an entry
-   * (their text is not searched; `null` when the directory could not be listed).
+   * its stamp, whether the index could be read, the ids of files there without an entry (their
+   * text is not searched; `null` when the directory could not be listed), and a reader of an
+   * entry's prior versions ({@link ArtifactRoot.versionTextsOf}, which throws when the versions
+   * folder cannot be listed). Throws when the stamped directory is there and cannot be opened.
    */
-  stampedForSearch(): { entries: StampedArtifactMeta[]; indexUnreadable: boolean; strays: number | null } {
-    if (this.contained === null) return { entries: [], indexUnreadable: false, strays: 0 };
-    if (this.contained.indexUnreadable) return { entries: [], indexUnreadable: true, strays: null };
-    let strays: number | null;
-    try { strays = this.contained.strayIds().length; } catch { strays = null; }
-    return { entries: this.listStamped(), indexUnreadable: false, strays };
+  stampedForSearch(): {
+    entries: StampedArtifactMeta[];
+    indexUnreadable: boolean;
+    strays: string[] | null;
+    versionsOf: (id: string) => { texts: string[]; unreadable: number };
+  } {
+    const root = this.containedIfPresent();
+    const none = (): { texts: string[]; unreadable: number } => ({ texts: [], unreadable: 0 });
+    if (root === null) return { entries: [], indexUnreadable: false, strays: [], versionsOf: none };
+    if (root.indexUnreadable) return { entries: [], indexUnreadable: true, strays: null, versionsOf: none };
+    let strays: string[] | null;
+    try { strays = root.strayIds(); } catch { strays = null; }
+    return { entries: this.listStamped(), indexUnreadable: false, strays, versionsOf: (id) => root.versionTextsOf(id) };
   }
 
   forgetAll(): void {

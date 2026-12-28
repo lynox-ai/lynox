@@ -615,20 +615,20 @@ describe('the owner\'s erasure of one stamped table', () => {
     create('shop_kpis', chat('shop-chat'));
     insert('shop_kpis', chat('shop-chat'));
     create('clean_kpis', OWNER);
-    expect(ds.eraseStampedCollection('shop_report')).toBe(true);
+    expect(ds.eraseStampedCollection('shop_report')).toBe('erased');
     expect(tableThere('shop_report')).toBe(false);
     expect(ds.getCollectionInfo('shop_report', OWNER)).toBeNull();
     expect(stampRows().map((r) => r.collection)).toEqual(['shop_kpis']);
     expect(owed()).toEqual({ n: 0 });
     expect(ds.listCollections(OWNER).map((c) => c.name).sort()).toEqual(['clean_kpis', 'shop_kpis']);
-    expect(ds.eraseStampedCollection('shop_report')).toBe(false);
+    expect(ds.eraseStampedCollection('shop_report')).toBe('not_found');
   });
 
   it('drops a table whose stamp cannot be read', () => {
     create('owner_kpis', OWNER);
     raw().prepare("INSERT INTO collection_stamps (collection, stamp_json) VALUES ('owner_kpis', 'broken')").run();
     expect(ds.stampOf('owner_kpis')).toBe('unreadable');
-    expect(ds.eraseStampedCollection('owner_kpis')).toBe(true);
+    expect(ds.eraseStampedCollection('owner_kpis')).toBe('erased');
     expect(tableThere('owner_kpis')).toBe(false);
     expect(stampRows()).toEqual([]);
   });
@@ -636,14 +636,14 @@ describe('the owner\'s erasure of one stamped table', () => {
   it('never drops a clean table, nor a CRM table carrying a stamp record', () => {
     create('clean_kpis', OWNER);
     insert('clean_kpis', OWNER);
-    expect(ds.eraseStampedCollection('clean_kpis')).toBe(false);
+    expect(ds.eraseStampedCollection('clean_kpis')).toBe('not_found');
     expect(raw().prepare('SELECT count(*) AS n FROM ds_clean_kpis').get()).toEqual({ n: 1 });
     create('contacts', OWNER);
     raw().prepare("INSERT INTO collection_stamps (collection, stamp_json) VALUES ('contacts', ?)").run(JSON.stringify([{ kind: 'api', connectionId: 'shop-x', host: ACME }]));
-    expect(ds.eraseStampedCollection('contacts')).toBe(false);
+    expect(ds.eraseStampedCollection('contacts')).toBe('not_found');
     expect(tableThere('contacts')).toBe(true);
-    expect(ds.eraseStampedCollection('no_such_table')).toBe(false);
-    expect(ds.eraseStampedCollection('Not A Name')).toBe(false);
+    expect(ds.eraseStampedCollection('no_such_table')).toBe('not_found');
+    expect(ds.eraseStampedCollection('Not A Name')).toBe('not_found');
   });
 
   it('drops nothing when the owed scrub cannot be recorded', () => {
@@ -659,3 +659,30 @@ describe('the owner\'s erasure of one stamped table', () => {
     expect(stampRows().map((r) => r.collection)).toEqual(['shop_report']);
   });
 });
+
+describe('the owner\'s erasure of one stamped table, when the scrub after it fails', () => {
+  const owed = (): unknown => raw().prepare('SELECT count(*) AS n FROM stamp_scrub_owed').get();
+  const tableThere = (name: string): boolean => raw().prepare('SELECT 1 FROM sqlite_master WHERE name = ?').get(`ds_${name}`) !== undefined;
+
+  it('counts the table as erased with the scrub owed, and the next call makes the owed scrub first', () => {
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    const scrub = vi.spyOn(ds, 'scrubFreedPages').mockImplementationOnce(() => { throw new Error('checkpoint blocked'); });
+    expect(ds.eraseStampedCollection('shop_report')).toBe('erased_scrub_owed');
+    expect(tableThere('shop_report')).toBe(false);
+    expect(stampRows()).toEqual([]);
+    expect(owed()).toEqual({ n: 1 });
+    // The next call, for a name that is not there any more, catches the scrub up.
+    scrub.mockClear();
+    expect(ds.eraseStampedCollection('shop_report')).toBe('not_found');
+    expect(scrub).toHaveBeenCalledTimes(1);
+    expect(owed()).toEqual({ n: 0 });
+  });
+
+  it('makes no scrub when none is owed and the name is not there', () => {
+    const scrub = vi.spyOn(ds, 'scrubFreedPages');
+    expect(ds.eraseStampedCollection('no_such_table')).toBe('not_found');
+    expect(scrub).not.toHaveBeenCalled();
+  });
+});
+
