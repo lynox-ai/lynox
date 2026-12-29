@@ -25,6 +25,9 @@ export type NotRunCause =
   | { readonly kind: 'waiting'; readonly sinceMs: number }
   | { readonly kind: 'hook' }
   | { readonly kind: 'hold' }
+  // Model calls are held until the owner decides on the switch to Anthropic; `once`: a one-shot,
+  // which stays due.
+  | { readonly kind: 'provider_switch'; readonly once: boolean }
   | { readonly kind: 'content'; readonly watch: boolean };
 
 /** What became of a one-shot that never started inside its run: due again at a moment, or ended. */
@@ -70,7 +73,9 @@ export type BlockedReasonKey =
   | 'triggers.not_run.waiting' | 'triggers.not_run.waiting_next'
   | 'triggers.not_run.content' | 'triggers.not_run.content_task' | 'triggers.not_run.content_watch'
   | 'triggers.not_run.retry_at' | 'triggers.not_run.from_today' | 'triggers.not_run.from_tomorrow' | 'triggers.not_run.from_on'
-  | 'triggers.not_run.ends_answer' | 'triggers.not_run.ends_content';
+  | 'triggers.not_run.ends_answer' | 'triggers.not_run.ends_content'
+  | 'triggers.not_run.provider_switch_owner_missed' | 'triggers.not_run.provider_switch_owner_once'
+  | 'triggers.not_run.provider_switch_person_missed' | 'triggers.not_run.provider_switch_person_once';
 
 const KEYS: Readonly<Record<PolicyKind, BlockedReasonKey>> = {
   watch_allow_list: 'triggers.blocked_reason.watch_allow_list',
@@ -155,6 +160,7 @@ function wellFormed(cause: NotRunCause): boolean {
     case 'cap': return cause.cap === 'unknown' || (isCap(cause.cap) && isAmount(cause.limitUSD) && isAmount(cause.spentUSD) && isAmount(cause.resetAtMs));
     case 'too_small': return isCap(cause.cap) && isAmount(cause.limitUSD) && isAmount(cause.spentUSD) && isAmount(cause.needUSD) && isAmount(cause.resetAtMs);
     case 'waiting': return isAmount(cause.sinceMs);
+    case 'provider_switch': return typeof cause.once === 'boolean';
     default: return true;
   }
 }
@@ -175,6 +181,11 @@ export interface ReasonClock {
   readonly lang: 'de' | 'en';
   /** For tests; the view passes none and gets the reader's zone. */
   readonly timeZone?: string | undefined;
+  /**
+   * The reader is the owner, who decides on the switch to Anthropic: their line says where. Anyone
+   * else, and a reader not known yet, reads that the owner decides, which is true whoever reads it.
+   */
+  readonly owner?: boolean;
 }
 
 /**
@@ -200,6 +211,7 @@ export function notRunReason(reason: { readonly cause: NotRunCause; readonly man
   switch (cause.kind) {
     case 'hook': return managed ? `${t('triggers.not_run.hook')} ${t('triggers.not_run.support')}` : `${t('triggers.not_run.hook')} ${t('triggers.not_run.log')}`;
     case 'hold': return t('triggers.not_run.hold');
+    case 'provider_switch': return t(`triggers.not_run.provider_switch_${clock.owner === true ? 'owner' : 'person'}_${cause.once ? 'once' : 'missed'}`);
     case 'content': return `${t('triggers.not_run.content')} ${t(cause.watch ? 'triggers.not_run.content_watch' : 'triggers.not_run.content_task')}${selfHosted ? ` ${t('triggers.not_run.log')}` : ''}`;
     case 'waiting':
       return `${fill(t('triggers.not_run.waiting'), { since: moment(new Date(cause.sinceMs), clock.now, clock.lang, clock.timeZone, t, 'since') })} ${t('triggers.not_run.waiting_next')}`;

@@ -14,6 +14,7 @@ export type StoredNotRunCause =
   | { readonly kind: 'waiting'; readonly sinceMs: number }
   | { readonly kind: 'hook' }
   | { readonly kind: 'hold' }
+  | { readonly kind: 'provider_switch'; readonly once: boolean }
   | { readonly kind: 'content'; readonly watch: boolean };
 
 /**
@@ -56,6 +57,7 @@ export function storedNotRunCause(cause: NotRunCause, ctx: { readonly managed: b
       case 'waiting': return { kind: 'waiting', sinceMs: cause.since.getTime() };
       case 'hook': return { kind: 'hook' };
       case 'hold': return { kind: 'hold' };
+      case 'provider_switch': return { kind: 'provider_switch', once: cause.once };
       case 'content': return { kind: 'content', watch: ctx.watch };
     }
   })();
@@ -132,6 +134,7 @@ export function parseStoredNotRunCause(value: unknown): StoredNotRunCause | null
     }
     case 'hook': return exactKeys(v, ['kind']) ? { kind: 'hook' } : null;
     case 'hold': return exactKeys(v, ['kind']) ? { kind: 'hold' } : null;
+    case 'provider_switch': return typeof v['once'] === 'boolean' && exactKeys(v, ['kind', 'once']) ? { kind: 'provider_switch', once: v['once'] } : null;
     case 'content': return typeof v['watch'] === 'boolean' && exactKeys(v, ['kind', 'watch']) ? { kind: 'content', watch: v['watch'] } : null;
     default: return null;
   }

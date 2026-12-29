@@ -111,6 +111,7 @@ import { ConnectionHostYes } from './connection-host-yes.js';
 import { AllowedTargets, conversationTargetSink } from './allowed-targets.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError, errorText, errorTextReduced } from './error-egress.js';
+import { PROVIDER_SWITCH_HELD, providerSwitchHeld } from './exchange-provider-reset.js';
 import { webSearchPromptSuffixFor } from './web-search-prompt.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { bulkPlanLocked as bulkPlanLockedFor } from './bulk-plan-model-lock.js';
@@ -166,6 +167,11 @@ const DEFAULT_COMPACTION_MODEL: ModelTier = 'fast';
 const RUN_CEILING_NOTHING_FREE = 'Nothing is left of the AI budget for this run right now. If another task is running, you can continue once it has finished; otherwise buy a credit pack or wait for your next billing period.';
 /** The `reason` a `run_blocked` warning carries when the run was refused within the balance. */
 export const RUN_BLOCKED_HOLD_EXHAUSTED = 'hold_exhausted';
+/**
+ * The `reason` a `run_blocked` warning carries, and the code of the note kept with the refused turn,
+ * when model calls are held until the owner decides on the switch to Anthropic (`providerSwitchHeld`).
+ */
+export const RUN_BLOCKED_PROVIDER_SWITCH_HELD = 'provider_switch_held';
 /** A run refused because its spending bound cannot be enforced: the agent has no cost guard. */
 const RUN_CEILING_WITHOUT_GUARD: Readonly<Record<NoticeLanguage, string>> = {
   en: 'This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up.',
@@ -1401,6 +1407,23 @@ export class Session {
         // and unreviewed.
         if (this._agentChangeset !== null) this._recreateAgent();
       }
+    }
+
+    // Model calls are held until the owner decides on the switch to Anthropic: every client refuses
+    // them (`llm-client.ts`), so the turn is refused here, before the model, with a code the chat
+    // words for its reader and keeps with the turn, as a refusal within the balance is. The sentence
+    // is the engine's fixed English one; the chat shows its own note for the code.
+    if (providerSwitchHeld()) {
+      if (runOptions?.internal === true) throw new InternalRunBlockedError(PROVIDER_SWITCH_HELD);
+      await this.onStream?.({
+        type: 'warning', code: 'run_blocked', detail: PROVIDER_SWITCH_HELD, agent: this.agent?.name ?? 'lynox',
+        reason: RUN_BLOCKED_PROVIDER_SWITCH_HELD,
+      });
+      if (runOptions?.triggerOrigin === undefined && persistRefusedTurn(threadStore, this.sessionId, task, PROVIDER_SWITCH_HELD, RUN_BLOCKED_PROVIDER_SWITCH_HELD, undefined, runClientKey)) {
+        this._titleBlockedThread(threadStore, taskText);
+      }
+      this._lastRunNotice = 'run_blocked';
+      return PROVIDER_SWITCH_HELD;
     }
 
     // Check persistent daily/monthly budget before running

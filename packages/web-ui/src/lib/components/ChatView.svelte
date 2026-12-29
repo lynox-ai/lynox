@@ -2760,12 +2760,14 @@
 	<!-- A message the content check did not send: its note carries the engine's sentence,
 	     the words the chat showed live, so that sentence is the body, not a debug line. -->
 	{@const refusedSentence = note.code === 'content_refused' && note.detail ? note.detail : undefined}
-	{@const noteBody = refusedSentence ?? (t(noteKey) === noteKey ? t('chat.note.generic') : t(noteKey))}
+	<!-- Held until the owner decides on the switch to Anthropic: the owner reads where to decide, anyone
+	     else that the owner decides first. -->
+	{@const noteBody = refusedSentence ?? (note.code === 'provider_switch_held' ? t(isOwnerSession() ? 'chat.note.provider_switch_held' : 'llm.provider_switch.member') : t(noteKey) === noteKey ? t('chat.note.generic') : t(noteKey))}
 	<!-- A message the spending cap blocked: why, when it opens again, and who can change it. -->
 	{@const budgetLines = note.code === 'run_blocked' && note.budget ? budgetNoteLines(note.budget, getBudgetAudience(), isInstanceSelfHosted(), new Date(), getLocale()) : undefined}
 	{@const titleKey = `chat.note.${note.code}.title`}
 	{@const noteTitle = t(titleKey) === titleKey ? t('chat.note.title') : t(titleKey)}
-	{@const isInfoNote = note.code === 'context_compacted' || note.code === 'run_interrupted' || note.code === 'tool_loop_break' || note.code === 'continuation_loop' || note.code === 'thinking_loop' || note.code === 'tool_call_imitation' || note.code === 'turn_limit' || note.code === 'cost_budget' || note.code === 'input_required' || note.code === 'approval_sent' || note.code === 'hold_exhausted' || note.code === 'content_refused' || note.code === 'run_blocked'}
+	{@const isInfoNote = note.code === 'context_compacted' || note.code === 'run_interrupted' || note.code === 'tool_loop_break' || note.code === 'continuation_loop' || note.code === 'thinking_loop' || note.code === 'tool_call_imitation' || note.code === 'turn_limit' || note.code === 'cost_budget' || note.code === 'input_required' || note.code === 'approval_sent' || note.code === 'hold_exhausted' || note.code === 'provider_switch_held' || note.code === 'content_refused' || note.code === 'run_blocked'}
 	<div class="flex items-start gap-2 text-[13px] md:text-[12px] border-l-2 {isInfoNote ? 'border-border' : 'border-danger/40'} pl-3 py-1 my-1" role="status">
 		{#if isInfoNote}
 			<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 md:h-3.5 md:w-3.5 shrink-0 text-text-subtle mt-px" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" /></svg>
@@ -2799,14 +2801,14 @@
 				</div>
 			{/if}
 			<!-- A hold_exhausted note's code carries the whole sentence; its detail is the engine's English copy of it. -->
-			{#if note.detail && note.code !== 'hold_exhausted' && refusedSentence === undefined && budgetLines}
+			{#if note.detail && note.code !== 'hold_exhausted' && note.code !== 'provider_switch_held' && refusedSentence === undefined && budgetLines}
 				<!-- A capped message's note says it in the reader's words; the engine's sentence
 				     names the amounts again and waits behind Details. -->
 				<details class="mt-1" data-budget-details>
 					<summary class="cursor-pointer text-[11px] text-text-subtle/80">{t('chat.note.budget.details')}</summary>
 					<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{note.detail}</div>
 				</details>
-			{:else if note.detail && note.code !== 'hold_exhausted' && refusedSentence === undefined}
+			{:else if note.detail && note.code !== 'hold_exhausted' && note.code !== 'provider_switch_held' && refusedSentence === undefined}
 				<!-- A blocked run's reason is the engine's sentence, in the instance's language. -->
 				<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{note.detail}</div>
 			{/if}

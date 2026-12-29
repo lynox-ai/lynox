@@ -329,7 +329,7 @@ export type EngineNoticeCode = typeof CONTENT_REFUSED_NOTE | 'run_blocked';
 /** The note a kept refused turn carries. Wider than `EngineNoticeCode`: a run refused because
  *  nothing of the AI budget is free is a `run_blocked` notice, but the live chat shows it as a
  *  `hold_exhausted` note, so that is the note a reload shows too. */
-export type RefusedTurnNoteCode = EngineNoticeCode | 'hold_exhausted';
+export type RefusedTurnNoteCode = EngineNoticeCode | 'hold_exhausted' | 'provider_switch_held';
 
 /** What `Agent.getLastStop()` reports, narrowed to what the note decision needs. */
 export interface CapStopLike {

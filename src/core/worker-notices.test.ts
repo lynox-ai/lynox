@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { noticeLanguage } from './notice-language.js';
 import {
-  EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
+  EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_PROVIDER_SWITCH_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
   MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, SAID_WORKFLOW_ID_MAX, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventModeRefusedReason, inQuotes, firstRunUnconfirmedReason,
   MEMBER_ENDS, memberEndOfStatus, type WorkerNotices, watchChangedSeed,
 } from './worker-notices.js';
@@ -463,7 +463,7 @@ describe('the notice tables', () => {
     // new constant, call or literal there fails here until the table says it (refuter 05.11.: two
     // receiver reasons and the mode drop reached a German owner in English).
     const said: Record<string, string> = {
-      EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, MANDATE_UNSTAMPED_RESULT, PLAN_ENDED_RESULT, SHOP_MISMATCH_REASON, QUEUE_FULL_REASON,
+      EVENT_PROVIDER_SWITCH_NOT_STARTED, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, MANDATE_UNSTAMPED_RESULT, PLAN_ENDED_RESULT, SHOP_MISMATCH_REASON, QUEUE_FULL_REASON,
       'firstRunUnconfirmedReason(planned.id)': firstRunUnconfirmedReason('wf-1'),
       'eventModeRefusedReason(planned.id, planned.mode)': eventModeRefusedReason('wf-1', 'interactive'),
       'WEBHOOK_AWAITS_STAMP_REASON(planned.id)': WEBHOOK_AWAITS_STAMP_REASON('wf-1'),

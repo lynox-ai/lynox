@@ -60,6 +60,12 @@ export const EVENT_HOLD_NOT_STARTED = 'none of the AI budget was free. lynox doe
 export const EVENT_CAP_NOT_STARTED = 'the daily or monthly AI budget was used up. lynox does not make up for it. Make any change by hand or in a chat. Later events run again the next day or the next month.';
 /** As {@link EVENT_HOLD_NOT_STARTED}, for a run a check before the start did not let begin. */
 export const EVENT_HOOK_NOT_STARTED = 'a check before the start did not let the run begin. lynox does not make up for it. Make any change by hand or in a chat.';
+/**
+ * As {@link EVENT_HOLD_NOT_STARTED}, for an event that came while model calls are held until the owner
+ * decides on the switch to Anthropic (`providerSwitchHeld`). Not told by the drain: the hold's one push
+ * tells it for every plan.
+ */
+export const EVENT_PROVIDER_SWITCH_NOT_STARTED = 'the owner of this instance has not yet decided whether lynox switches to Anthropic for Shopify. lynox does not make up missed runs.';
 /** The reasons a webhook event's workflow run did not start for; the drain tells them grouped. */
 export const EVENT_NOT_STARTED_REASONS: ReadonlySet<string> = new Set([EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED]);
 /** The fixed result of a mandate's start by hand of a plan that acts for another mandate. */
@@ -534,6 +540,16 @@ export interface WorkerNotices {
   /** Nothing of the AI budget was free for the run: the chat's note without its lead, its second
    *  sentence for a run in the background, where the owner does not continue anything. */
   readonly holdExhausted: string;
+  /** Model calls are held until the owner decides on the switch to Anthropic (`providerSwitchHeld`). */
+  readonly providerSwitchHeld: string;
+  /** What becomes of a scheduled run, a watch's check or an event the hold stopped: it is not made up. */
+  readonly providerSwitchMissed: string;
+  /** What becomes of a one-shot the hold stopped: it stays due. */
+  readonly providerSwitchOnce: string;
+  /** The hold's one push to the owner, once per hold, whatever the number of plans it stops. */
+  readonly providerSwitchPush: string;
+  /** Its title: it names no plan, the hold stops them all. */
+  readonly providerSwitchPushTitle: string;
   /**
    * What becomes of the trigger: it stays due (until the budget allows, or a start is possible
    * after a check before the run or the content check), its next time runs, or a watch's next check.
@@ -824,6 +840,11 @@ const EN: WorkerNotices = Object.freeze({
     at.day === 'today' ? `today at ${at.time}` : at.day === 'tomorrow' ? `tomorrow at ${at.time}` : `on ${at.date} at ${at.time}`}.`,
   capUnverifiable: 'lynox can\'t check spending right now, so it starts no run.',
   holdExhausted: 'Nothing is left of the AI budget for this run right now. If another task is running, some may be free again once it has finished; otherwise buy a credit pack or wait for your next billing period.',
+  providerSwitchHeld: 'You have not yet decided whether lynox switches to Anthropic for Shopify. The card for it is in the chat above the input field.',
+  providerSwitchMissed: 'lynox does not make up missed runs.',
+  providerSwitchOnce: 'It starts once lynox has switched to Anthropic.',
+  providerSwitchPush: 'Scheduled runs do not start until you decide whether lynox switches to Anthropic for Shopify. The card for it is in the chat above the input field.',
+  providerSwitchPushTitle: 'Scheduled runs are on hold',
   capNextSelf: 'You can change the limit under Settings → Limits.',
   ownCapReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `Your own daily budget of ${limit} is reached; today ${spent}.`
@@ -912,6 +933,7 @@ function deEventReasonTable(): Readonly<Record<string, string>> {
     [EVENT_HOLD_NOT_STARTED]: 'Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.',
     [EVENT_CAP_NOT_STARTED]: 'Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.',
     [EVENT_HOOK_NOT_STARTED]: 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.',
+    [EVENT_PROVIDER_SWITCH_NOT_STARTED]: 'Der Inhaber dieser Instanz hat noch nicht entschieden, ob lynox für Shopify zu Anthropic wechselt. Versäumte Läufe holt lynox nicht nach.',
     [WEBHOOK_ASKS_RESULT]: 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
     [ACCESS_ENDED_RESULT]: 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
     [MANDATE_UNSTAMPED_RESULT]: DE_MANDATE_UNSTAMPED,
@@ -1074,6 +1096,11 @@ const DE: WorkerNotices = Object.freeze({
     at.day === 'today' ? `Heute um ${at.time}` : at.day === 'tomorrow' ? `Morgen um ${at.time}` : `Am ${at.date} um ${at.time}`} beginnt ein neuer ${cap === 'daily' ? 'Tag' : 'Monat'}.`,
   capUnverifiable: 'lynox kann die Ausgaben gerade nicht prüfen und startet deshalb keinen Lauf.',
   holdExhausted: 'Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft gerade eine andere Aufgabe, kann nach ihrem Ende wieder etwas frei sein; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
+  providerSwitchHeld: 'Du hast noch nicht entschieden, ob lynox für Shopify zu Anthropic wechselt. Die Karte dazu steht im Chat über dem Eingabefeld.',
+  providerSwitchMissed: 'Versäumte Läufe holt lynox nicht nach.',
+  providerSwitchOnce: 'Er startet, sobald lynox zu Anthropic gewechselt hat.',
+  providerSwitchPush: 'Geplante Läufe starten nicht, bis du entscheidest, ob lynox für Shopify zu Anthropic wechselt. Die Karte dazu steht im Chat über dem Eingabefeld.',
+  providerSwitchPushTitle: 'Geplante Läufe angehalten',
   capNextSelf: 'Du kannst das Limit unter Einstellungen → Limits ändern.',
   ownCapReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `Dein eigenes Tagesbudget von ${limit} ist erreicht, heute ${spent}.`
@@ -1279,6 +1306,8 @@ export type NotRunCause =
   | { readonly kind: 'waiting'; readonly since: Date }
   | { readonly kind: 'hook' }
   | { readonly kind: 'hold' }
+  /** `once`: a one-shot, which stays due; anything else is not made up. */
+  | { readonly kind: 'provider_switch'; readonly once: boolean }
   | { readonly kind: 'content' };
 
 /**
@@ -1296,6 +1325,7 @@ export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotR
   switch (cause.kind) {
     case 'hook': return n.hookBlocked(ctx.managed);
     case 'hold': return n.holdExhausted;
+    case 'provider_switch': return n.providerSwitchHeld;
     // The check's reason is in the instance's log, which only a self-hosted owner reads.
     case 'content': return `${n.contentRefused} ${ctx.watch === true ? n.contentNextWatch : n.contentNextTask}${ctx.selfHosted ? ` ${n.logNamesReason}` : ''}`;
     case 'waiting': return `${n.waitingForOthers(sinceWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;

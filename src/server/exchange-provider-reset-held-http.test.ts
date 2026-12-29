@@ -116,7 +116,25 @@ describe('the Shopify exchange on an instance that picked Mistral, before the ow
       body: JSON.stringify({ provider: 'anthropic' }),
     });
     expect(res.status).toBe(409);
-    expect(((await res.json()) as Record<string, unknown>)['error']).toBe(PROVIDER_SWITCH_HELD);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body['error']).toBe(PROVIDER_SWITCH_HELD);
+    // The page words it for its reader by the code.
+    expect(body['code']).toBe('provider_switch_held');
+  });
+
+  it('refuses a chat turn before the model, with a code the chat words for its reader, and keeps it with the turn', async () => {
+    const engine = (api as unknown as { engine: { createSession: (o: object) => { sessionId: string; run: (t: string) => Promise<string> }; getThreadStore: () => { getMessages: (id: string) => Array<{ role: string; display_only: number; content_json: string }> } | null } }).engine;
+    const events: Array<Record<string, unknown>> = [];
+    const session = engine.createSession({ onStream: (e: Record<string, unknown>) => { events.push(e); } });
+    const said = await session.run('Hallo');
+    expect(said).toBe(PROVIDER_SWITCH_HELD);
+    expect(events.filter((e) => e['type'] === 'warning')).toEqual([expect.objectContaining({ code: 'run_blocked', reason: 'provider_switch_held', detail: PROVIDER_SWITCH_HELD })]);
+    // The turn and its note, display only: nothing of it goes to a model later.
+    const kept = engine.getThreadStore()?.getMessages(session.sessionId) ?? [];
+    expect(kept.map((m) => [m.role, m.display_only, JSON.parse(m.content_json) as unknown])).toEqual([
+      ['user', 1, 'Hallo'],
+      ['assistant', 1, { _lynox_note: { code: 'provider_switch_held', detail: PROVIDER_SWITCH_HELD } }],
+    ]);
   });
 
   it('a person with access cannot decide', async () => {

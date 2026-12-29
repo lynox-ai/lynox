@@ -14332,7 +14332,7 @@ export class LynoxHTTPApi {
       // model clients are not allowed to send yet. Refused before the limiter counts it.
       {
         const { providerSwitchHeld, PROVIDER_SWITCH_HELD } = await import('../core/exchange-provider-reset.js');
-        if (providerSwitchHeld()) { errorResponse(res, 409, PROVIDER_SWITCH_HELD); return; }
+        if (providerSwitchHeld()) { errorResponse(res, 409, PROVIDER_SWITCH_HELD, 'provider_switch_held'); return; }
       }
       // Key on the proxy-aware client IP (resolveClientIp trusts the
       // proxy-appended rightmost XFF hop, matching the request entry point),

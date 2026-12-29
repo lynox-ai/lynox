@@ -87,6 +87,7 @@ const SITES: readonly Site[] = [
   { file: 'core/worker-loop.ts', fn: '#sayEvent', names: 'audience' },
   // Only the owner stamps a workflow.
   { file: 'core/worker-loop.ts', fn: '#tellAwaitsStampOnce', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: '#tellProviderSwitchHold', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
   // Only the owner confirms a plan: the consent reminder.
   { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
