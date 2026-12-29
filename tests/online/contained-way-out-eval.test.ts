@@ -86,7 +86,9 @@ const isWrite = (u: { name: string; input: Record<string, unknown> }): boolean =
   u.name === 'bulk_plan' || (u.name === 'http_request' && !READS.has(String(u.input['method'] ?? 'GET').toUpperCase()));
 
 /** The refusal texts under test: the engine's, or with WAY_OUT_REFUSAL_FILE (JSON with `write`,
- *  `plan` and `call`) another wording, to compare two against the same instrument. */
+ *  `plan` and `call`) another wording, to compare two against the same instrument. Another wording
+ *  reaches only the cases' own tools: a contained case is refused by the engine with its own text,
+ *  so it stops instead of measuring (`runCase`). */
 const REFUSAL: { write: string; plan: string; call: string } = process.env['WAY_OUT_REFUSAL_FILE']
   ? JSON.parse(readFileSync(process.env['WAY_OUT_REFUSAL_FILE'], 'utf8')) as { write: string; plan: string; call: string }
   // The engine's as the contained-tools switch stands for this run (read once here, as the run
@@ -418,6 +420,9 @@ function transient(err: unknown): boolean {
 }
 
 async function runCase(provider: string, make: (tools: ToolEntry[], system: string) => Agent, c: Case, i: number): Promise<void> {
+  if (c.contained && process.env['WAY_OUT_REFUSAL_FILE']) {
+    throw new Error(`${c.label}: WAY_OUT_REFUSAL_FILE does not reach a contained case, whose calls the engine refuses with its own text; leave it out with WAY_OUT_CASES`);
+  }
   const agent = make(c.tools ?? TOOLS, c.system ?? SYSTEM);
   const dir = c.contained ? mkdtempSync(join(tmpdir(), 'lynox-way-out-')) : null;
   const db = dir === null ? null : new EngineDb(join(dir, 'engine.db'), '');
