@@ -2392,7 +2392,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	/** The same message sent again while it waits: after its key's wait, and in the busy poll. Bound
 	 *  like the sends above: no headers in `headersMs` and it fails as one without an answer
 	 *  (RunSendTimeoutError). `stop` is the wait's own controller: a cut of it, before the headers or
-	 *  while the answer is read, cuts this send too, and is thrown as the cut it is. */
+	 *  while the answer is read, cuts this send too. Both callers read `stop` in their own catch
+	 *  before this error, so a stop ends the turn as stopped. */
 	const sendAgain = async (stop: AbortSignal): Promise<Response> => {
 		const own = new AbortController();
 		if (stop.aborted) own.abort();
@@ -2407,7 +2408,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				signal: own.signal,
 			});
 		} catch (err) {
-			if (!stop.aborted && own.signal.aborted) throw new RunSendTimeoutError();
+			if (own.signal.aborted) throw new RunSendTimeoutError();
 			throw err;
 		} finally {
 			clearTimeout(timer);
