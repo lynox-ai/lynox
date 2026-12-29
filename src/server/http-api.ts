@@ -19783,7 +19783,7 @@ export class LynoxHTTPApi {
         } finally {
           crypto.zeroize(transferKey);
         }
-        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, stampedLeftOut: exportStampedLeftOut, plain: exportPlain } = exported;
+        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, stampedLeftOut: exportStampedLeftOut, containedLeftOut: exportContainedLeftOut, plain: exportPlain } = exported;
         // From here one deadline holds for the whole transfer, from the bundle's size, on top of each
         // request's own: it ends a request still waiting, and no request starts once it has passed.
         const transferMs = transferDeadlineMs(chunks.reduce((n, c) => n + c.data.length, 0));
@@ -19898,6 +19898,8 @@ export class LynoxHTTPApi {
           ...(exportWorkspace !== undefined ? { workspace: exportWorkspace } : {}),
           // Stamped data the bundle left out (collections and keyword cards), named in the done step.
           ...(exportStampedLeftOut !== undefined ? { stamped_left_out: exportStampedLeftOut } : {}),
+          // What the bundle left out of contained chats and bulk runs (counts only), named in the done step too.
+          ...(exportContainedLeftOut !== undefined ? { contained_left_out: exportContainedLeftOut } : {}),
           // Per store the path it took and why a store took the raw path, for the report.
           ...(exportPlain !== undefined ? { plain: exportPlain } : {}),
         });

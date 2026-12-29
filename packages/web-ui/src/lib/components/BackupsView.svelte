@@ -5,7 +5,7 @@
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { addToast } from '../stores/toast.svelte.js';
 	import { pickBackupConfig, fetchBackupConfig, fetchRestorePreview, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
-	import { backupCoverageNotice, stampedLeftOutLine, type BackupCoverageFields } from '../backup-coverage.js';
+	import { backupCoverageNotice, containedLeftOutLine, stampedLeftOutLine, type BackupCoverageFields } from '../backup-coverage.js';
 	import { BACKUP_PLANS, readBackupPlan, planLabelKey, planConfirmKey, planConfirmVars, type BackupPlan, type BackupPlanView } from '../backup-plan.js';
 	import { isManaged, managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
@@ -57,6 +57,8 @@
 	let skippedNotice = $state<string[] | null>(null);
 	/** After a restore of a backup that left stamped data out: the line saying so. */
 	let restoredStampedLine = $state<string | null>(null);
+	/** After a restore of a backup that left contained content out: the line saying so. */
+	let restoredContainedLine = $state<string | null>(null);
 	/** A restore refused by a lock holder the engine cannot check: it names a file to remove on the host, so it stays until closed or the next restore starts. */
 	let lockNotice = $state(false);
 	/** The lock file the notice names, as the engine calls it. */
@@ -223,6 +225,9 @@
 	async function restoreBackup(backupId: string, allowUnverified = false) {
 		restoring = backupId;
 		lockNotice = false;
+		// What an earlier restore left out belongs to that backup: a new attempt, whatever it comes to, does not keep it.
+		restoredStampedLine = null;
+		restoredContainedLine = null;
 		try {
 			const outcome = await requestRestore(getApiBase(), backupId, allowUnverified);
 			unverified = null;
@@ -230,6 +235,7 @@
 				// What the backup left out of stamped data: a muted line of its own, not part of the
 				// warning about skipped entries, in the tone the list uses.
 				restoredStampedLine = outcome.stampedLeftOut !== undefined ? stampedLeftOutLine(outcome.stampedLeftOut, 'backup', tf) : null;
+				restoredContainedLine = outcome.containedLeftOut !== undefined ? containedLeftOutLine(outcome.containedLeftOut, 'restore', tf) : null;
 				if (outcome.skipped.length > 0) {
 					// A list of paths is not read in a toast's six seconds: it stays in the view instead.
 					const encrypted = backups.find((b) => b.backup_id === backupId)?.encrypted === true;
@@ -309,10 +315,11 @@
 		</div>
 	{/if}
 
-	{#if restoredStampedLine}
+	{#if restoredStampedLine || restoredContainedLine}
 		<div class="rounded-[var(--radius-md)] border border-border px-4 py-3 text-xs text-text-muted mb-4" role="status" data-testid="restore-stamped-left-out">
-			<p class="mb-1">{restoredStampedLine}</p>
-			<button onclick={() => restoredStampedLine = null}
+			{#if restoredStampedLine}<p class="mb-1">{restoredStampedLine}</p>{/if}
+			{#if restoredContainedLine}<p class="mb-1" data-testid="restore-contained-lost">{restoredContainedLine}</p>{/if}
+			<button onclick={() => { restoredStampedLine = null; restoredContainedLine = null; }}
 				class="mt-1 rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs hover:bg-bg-subtle">
 				{t('common.dismiss')}
 			</button>
@@ -357,6 +364,9 @@
 					{/if}
 					{#if coverage?.stamped}
 						<p data-testid="backup-stamped-left-out" class="mt-1.5 text-xs text-text-muted">{stampedLeftOutLine(coverage.stamped, 'backup', tf)}</p>
+					{/if}
+					{#if coverage?.contained}
+						<p data-testid="backup-contained-left-out" class="mt-1.5 text-xs text-text-muted">{containedLeftOutLine(coverage.contained, 'backup', tf)}</p>
 					{/if}
 					<!-- Wraps: the restore's confirmation takes a line of its own, full width. -->
 					<div class="flex flex-wrap items-center justify-between gap-y-1.5 mt-1.5">

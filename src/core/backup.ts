@@ -21,7 +21,9 @@ import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
 import { erasureOpenInFile, storeErasureRestoreRefusal } from './containment-erasure.js';
 import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
+import { stampedArtifactsDir } from './stamped-paths.js';
 import { stampedLeftOutOf, stripStampedFromCopy, type StampedCopyStore, type StampedLeftOut } from './stamped-copy.js';
+import { containedLeftOutAny, containedLeftOutOf, ledgersInDir, NO_CONTAINED_LEFT_OUT, reportIdsInDir, stripContainedFromCopies, type ContainedLeftOut } from './contained-copy.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 import { oneLineForLog } from './profile-value-shape.js';
 
@@ -252,8 +254,11 @@ export interface BackupManifest {
    * `stamped_left_out`: how many stamped collections (`tables`) and keyword cards (`cards`), what a
    * chat wrote after reading through a store connection, the backup left out of its copies of
    * `datastore.db` and `engine.db` (`stamped-copy.ts`). Written only when either is above 0.
+   *
+   * `contained_left_out`: what the backup left out of its copies of what the contained sinks erase
+   * for a contained chat or bulk run (`contained-copy.ts`), counts only. Written only when any is above 0.
    */
-  coverage?: { workspace?: typeof OMITTED_SIDECAR | undefined; stamped_left_out?: StampedLeftOut | undefined } | undefined;
+  coverage?: { workspace?: typeof OMITTED_SIDECAR | undefined; stamped_left_out?: StampedLeftOut | undefined; contained_left_out?: ContainedLeftOut | undefined } | undefined;
   /**
    * Proof of origin: an HMAC over the rest of the manifest, keyed from the vault key. Written by
    * every engine that has a vault key, encrypted backup or not. The manifest carries every file's
@@ -351,6 +356,8 @@ export interface BackupResult {
   workspace?: typeof OMITTED_SIDECAR | undefined;
   /** Set when stamped data was left out of the copies; the manifest's `coverage` says the same. */
   stamped_left_out?: StampedLeftOut | undefined;
+  /** Set when what the contained sinks erase was left out of the copies; the manifest's `coverage` says the same. */
+  contained_left_out?: ContainedLeftOut | undefined;
 }
 
 export interface RestoreResult {
@@ -381,6 +388,8 @@ export interface RestoreResult {
   skipped_reasons?: Record<string, string> | undefined;
   /** What the restored backup's manifest says it left out of stamped data (`coverage.stamped_left_out`), when it says so. */
   stamped_left_out?: StampedLeftOut | undefined;
+  /** What the restored backup's manifest says it left out of contained chats and bulk runs (`coverage.contained_left_out`), when it says so. */
+  contained_left_out?: ContainedLeftOut | undefined;
 }
 
 export interface BackupConfig {
@@ -1023,6 +1032,15 @@ export class BackupManager {
     const skipped: string[] = [];
     let workspace: typeof OMITTED_SIDECAR | undefined;
     const stampedLeftOut: StampedLeftOut = { tables: 0, cards: 0 };
+    let containedLeftOut: ContainedLeftOut = { ...NO_CONTAINED_LEFT_OUT };
+    // The entries of the files the contained strip may change: their size and checksum are taken
+    // only after it ran, in the order the files were copied.
+    const owed = new Set<BackupFileEntry>();
+    const later = (path: string, type: 'sqlite' | 'file'): void => {
+      const entry: BackupFileEntry = { path, size_bytes: 0, checksum_sha256: '', type };
+      files.push(entry);
+      owed.add(entry);
+    };
 
     try {
       mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
@@ -1041,7 +1059,7 @@ export class BackupManager {
           stampedLeftOut.tables += left.tables;
           stampedLeftOut.cards += left.cards;
         }
-        files.push(this.fileEntry(tmpDir, dbName, 'sqlite'));
+        later(dbName, 'sqlite');
       }
 
       // 2. Memory + Sessions — recursive copy
@@ -1060,7 +1078,7 @@ export class BackupManager {
         files.push({ path: dirName, size_bytes: 0, checksum_sha256: '', type: 'directory' });
         for (const entry of this.walkDir(destDir)) {
           const relPath = `${dirName}/${relative(destDir, entry)}`;
-          files.push(this.fileEntry(tmpDir, relPath, 'file'));
+          later(relPath, 'file');
         }
       }
 
@@ -1069,7 +1087,22 @@ export class BackupManager {
         const srcFile = join(this.lynoxDir, fileName);
         if (!existsSync(srcFile)) continue;
         copyFileSync(srcFile, join(tmpDir, fileName));
-        files.push(this.fileEntry(tmpDir, fileName, 'file'));
+        later(fileName, 'file');
+      }
+
+      // 4b. After the last copy, before any checksum, the manifest, the encryption and the upload:
+      // what the contained sinks erase leaves every copy (`contained-copy.ts`). A throw fails the
+      // backup; the temp dir goes below. Then each entry is taken from its file as it is now, and
+      // the entry of a file the strip left out goes.
+      containedLeftOut = this.stripContainedCopies(tmpDir);
+      for (let i = files.length - 1; i >= 0; i--) {
+        const entry = files[i]!;
+        if (!owed.has(entry)) continue;
+        if (entry.type !== 'sqlite' && !existsSync(join(tmpDir, entry.path))) {
+          files.splice(i, 1);
+          continue;
+        }
+        Object.assign(entry, this.fileEntry(tmpDir, entry.path, entry.type === 'sqlite' ? 'sqlite' : 'file'));
       }
 
       // 5. Encryption (optional)
@@ -1109,6 +1142,7 @@ export class BackupManager {
 
       // 7. Build manifest
       const stampedAny = stampedLeftOut.tables + stampedLeftOut.cards > 0;
+      const containedAny = containedLeftOutAny(containedLeftOut);
       const checksum = computeManifestChecksum(files.filter(f => f.type !== 'directory'));
       const manifest: BackupManifest = {
         version,
@@ -1117,10 +1151,11 @@ export class BackupManager {
         encrypted: this.encrypt,
         files,
         checksum,
-        ...(workspace !== undefined || stampedAny ? {
+        ...(workspace !== undefined || stampedAny || containedAny ? {
           coverage: {
             ...(workspace !== undefined ? { workspace } : {}),
             ...(stampedAny ? { stamped_left_out: { ...stampedLeftOut } } : {}),
+            ...(containedAny ? { contained_left_out: { ...containedLeftOut } } : {}),
           },
         } : {}),
       };
@@ -1256,6 +1291,7 @@ export class BackupManager {
         ...(skipped.length > 0 ? { skipped } : {}),
         ...(workspace !== undefined ? { workspace } : {}),
         ...(manifest.coverage?.stamped_left_out !== undefined ? { stamped_left_out: { ...manifest.coverage.stamped_left_out } } : {}),
+        ...(manifest.coverage?.contained_left_out !== undefined ? { contained_left_out: { ...manifest.coverage.contained_left_out } } : {}),
       };
     } catch (err: unknown) {
       // Cleanup temp dir on failure
@@ -1668,6 +1704,7 @@ export class BackupManager {
       // What the backup left out of stamped data, as its manifest says: shown with the restore's result,
       // and, as in the list, only from a manifest whose origin was verified (the MAC covers `coverage`).
       const stampedLeft = provenance === 'verified' ? stampedLeftOutOf((manifest as { coverage?: unknown }).coverage) : null;
+      const containedLeft = provenance === 'verified' ? containedLeftOutOf((manifest as { coverage?: unknown }).coverage) : null;
       // The view shows these once; a reload loses them, so they are also in the log.
       if (skipped.length > 0) {
         process.stderr.write(`[lynox:backup] restore did not write back ${String(skipped.length)} of the backup's entries (no current area matches their name; they stay in the backup): ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', …' : ''}\n`);
@@ -1680,6 +1717,7 @@ export class BackupManager {
         skipped,
         ...(Object.keys(skippedReasons).length > 0 ? { skipped_reasons: skippedReasons } : {}),
         ...(stampedLeft !== null ? { stamped_left_out: stampedLeft } : {}),
+        ...(containedLeft !== null ? { contained_left_out: containedLeft } : {}),
       };
     } catch (err: unknown) {
       return {
@@ -2196,6 +2234,23 @@ export class BackupManager {
   /** Leaves stamped data out of a copy just made (`stamped-copy.ts`); a seam for tests of backups made before it did. */
   protected stripStampedCopy(copyPath: string, store: StampedCopyStore): StampedLeftOut {
     return stripStampedFromCopy(copyPath, store);
+  }
+
+  /**
+   * Leaves what the contained sinks erase out of the copies in `tmpDir` (`contained-copy.ts`), by the
+   * containers the live stores in the data dir record now. Every backup goes through it once, after
+   * the last copy; a test reads that it ran.
+   */
+  protected stripContainedCopies(tmpDir: string): ContainedLeftOut {
+    const at = (name: string): string => join(tmpDir, name);
+    return stripContainedFromCopies(
+      {
+        engine: at('engine.db'), history: at('history.db'), agentMemory: at('agent-memory.db'), datastore: at('datastore.db'), sweeps: ledgersInDir(at('sweeps')),
+        // The clean reports this backup carries: its own copy of artifacts/.
+        carriedReports: reportIdsInDir(at('artifacts')),
+      },
+      { engine: join(this.lynoxDir, 'engine.db'), history: join(this.lynoxDir, 'history.db'), vaultKey: this.vaultKey, stampedArtifacts: stampedArtifactsDir(join(this.lynoxDir, 'artifacts')) },
+    );
   }
 
   /** Recursive directory copy preserving structure. */
