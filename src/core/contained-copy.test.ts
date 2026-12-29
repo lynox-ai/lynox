@@ -310,6 +310,38 @@ describe('a backup carries nothing of a contained chat or bulk run', () => {
     expect(readFileSync(join(result.path, 'history.db')).includes(`${GONE}late-title`)).toBe(false);
   });
 
+  it('a chat only the copy of engine.db still records as contained is left out of every copy', async () => {
+    const src = seededDir();
+    // A third chat, contained when engine.db is copied, with an entry in engine.db.
+    const h = new RunHistory(join(src, 'history.db'));
+    new ThreadStore(h.getDb()).createThread('chat-copy-only', { title: `${GONE}copy-only-title` });
+    h.close();
+    const e = new EngineDb(join(src, 'engine.db'), '');
+    put(e.getDb(), 'knowledge_entries', { id: 'k-copy-only', text: `${GONE}copy-only-fact`, source_thread_id: 'chat-copy-only' });
+    put(e.getDb(), 'contained', { container_kind: 'thread', container_id: 'chat-copy-only', kind: 'api', connection_id: 'shop-2', first_at: '2026-12-01' });
+    e.close();
+    class LiveForgets extends BackupManager {
+      protected override stripStampedCopy(copyPath: string, store: 'datastore.db' | 'engine.db'): ReturnType<BackupManager['stripStampedCopy']> {
+        const left = super.stripStampedCopy(copyPath, store);
+        if (store === 'engine.db') {
+          // After the copy, the live engine.db no longer records the chat; history.db never did.
+          const liveEngine = new Database(join(src, 'engine.db'));
+          liveEngine.prepare("DELETE FROM contained WHERE container_id = 'chat-copy-only'").run();
+          liveEngine.close();
+        }
+        return left;
+      }
+    }
+    const result = await new LiveForgets(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
+    expect(result.success).toBe(true);
+    const engineCopy = readFileSync(join(result.path, 'engine.db'));
+    // Copied before the live record went: the copy still names the chat as contained.
+    const ec = new Database(engineCopy);
+    try { expect(count(ec, "SELECT COUNT(*) AS n FROM contained WHERE container_id = 'chat-copy-only'")).toBe(1); } finally { ec.close(); }
+    expect(engineCopy.includes(`${GONE}copy-only-fact`)).toBe(false);
+    expect(readFileSync(join(result.path, 'history.db')).includes(`${GONE}copy-only-title`)).toBe(false);
+  });
+
   it('a run the live history.db loses after the copy is still left out of the copy', async () => {
     const src = seededDir();
     // A store copied after history.db, to reach the moment between.
@@ -363,11 +395,14 @@ describe('a backup carries nothing of a contained chat or bulk run', () => {
     expect(readdirSync(backupDir)).toEqual([]);
   });
 
-  // Not JSON, or JSON that is a list where the record is an object: neither reads as an empty record.
+  // Not JSON, JSON that is a list where the record is an object, or a list of ids that holds a
+  // value other than a string: none of them reads as a record.
   for (const [what, record] of [
     ['not JSON', { containers_json: 'not json' }],
     ['a list for the containers', { containers_json: '[]', derived_json: '{}' }],
     ['a list for the derived ids', { containers_json: '{}', derived_json: '["run-x"]' }],
+    ['a number among the contained chats', { containers_json: '{"threads":["chat-old",7]}', derived_json: '{}' }],
+    ['a null among the derived runs', { containers_json: '{}', derived_json: '{"runs":[null]}' }],
   ] as const) {
     it(`fails, and keeps no backup, when the live record of an erasure does not read (${what})`, async () => {
       const src = seededDir();
