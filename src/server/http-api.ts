@@ -699,9 +699,9 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
-/** Whether a reader who may not read the plan's chat keeps the reason: only one that says nothing of
- *  what the plan's run read or wrote. A refused page leaves in either form, with or without its hosts,
- *  as a held overwrite leaves. A kind this list does not name leaves with the plan's words. */
+/** Reasons kept for a reader who may not read the plan's chat: watch_deny_all, watch_https, watch_fetch,
+ *  not_run. Dropped: watch_allow_list, read_refused, overwrite_held, and a kind this list does not name.
+ *  For a plan they may read, blockedReasonOf decides per kind what a reader who is not the owner gets. */
 const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
   watch_allow_list: false, read_refused: false, overwrite_held: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
 };
@@ -711,9 +711,8 @@ const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
  * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
  * instruction, its parameters, its last result, the page a watch reads (`watch_config`: its address,
  * what it looks for there and its summary of what it last found), the host a bulk plan's run works on (`bulk_host`) and its workflow's
- * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). A
- * watch the network policy holds keeps no reason either, nor does a run that was refused a page, in
- * either form: that a page needed a yes is about what the plan's run read.
+ * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). Of
+ * `blocked_reason` it keeps only the kinds `REASON_WITHOUT_HOST` marks true.
  * `chat_unreadable` tells the view to say so in place of the title.
  */
 export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason' | 'hosts_unconfirmed' | 'last_run_link'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
