@@ -90,7 +90,7 @@ export async function sweepBackupAge(
     const checks = manager.checksHeld(at);
     if (past > 0) {
       log(checks
-        ? `[lynox:backup] ${String(past)} backup(s) past their age limit are still there, at least one because it or a newer one could not be checked or shown usable, next attempt in an hour\n`
+        ? `[lynox:backup] ${String(past)} backup(s) past their age limit are still there: a removal failed, or a backup stays because it or a newer one could not be checked or shown usable, next attempt in an hour\n`
         : `[lynox:backup] ${String(past)} backup(s) past their age limit could not be removed, next attempt in an hour\n`);
       return 'failed';
     }

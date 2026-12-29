@@ -2256,7 +2256,8 @@ export class BackupManager {
   verifyBackup(backupPath: string): VerifyResult {
     const manifestPath = join(backupPath, 'manifest.json');
     try {
-      statSync(manifestPath);
+      // Not following a link: one is refused below, as the restore refuses it.
+      lstatSync(manifestPath);
     } catch (err) {
       // Only a manifest that is not there is missing; one that could not be asked is not checked.
       const code = (err as NodeJS.ErrnoException).code;
