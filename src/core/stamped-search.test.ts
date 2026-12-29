@@ -211,7 +211,7 @@ describe('the owner\'s search over stamped data', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"M\\u00fcller","who":"Otto"}' }], stamp: ROW }, SHOP);
     const r = search('Müller');
-    expect(r.tables.map((t) => t.recordIds)).toEqual([[1]]);
+    expect(r.tables.map((t) => t.recordIds)).toEqual(Array.of([1]));
     expect(r.complete).toBe(true);
   });
 
