@@ -173,6 +173,8 @@ describe('a scheduled workflow that held an overwrite', () => {
     expect(t.pushed.map((m) => m.body)).toEqual([n.workflowOverwriteHeld]);
     const [report] = t.reports;
     expect(report).toContain(n.workflowOverwriteHeld);
+    // No spending limit stopped this run: the report says nothing of one.
+    expect(report).not.toContain(n.workflowOverwriteHeldLimitStopped);
     // A device shows the first 240 characters of the body: the reason fits whole.
     expect(n.workflowOverwriteHeld.length).toBeLessThanOrEqual(240);
   });

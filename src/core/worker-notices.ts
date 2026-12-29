@@ -435,6 +435,9 @@ export interface WorkerNotices {
   /** Why a workflow failed that held an overwrite of existing table rows, as no one could be asked.
    *  Names no table: it goes to devices; the Triggers view names them. */
   workflowOverwriteHeld: string;
+  /** Added after `workflowOverwriteHeld` in the thread when a spending limit also stopped the run: the
+   *  held overwrite is the cause it names, and without this the owner would take the other steps for run. */
+  workflowOverwriteHeldLimitStopped: string;
   /** Why a scheduled task of its own failed that was refused a page, in the owner's push, which leaves the run's
    *  own text out (it may repeat the refused page's host): the reason, and that the answer is in the chat, so
    *  the push is not a sentence without a result. Names no host. Fits a web push whole (its body is cut at 240).
@@ -791,6 +794,7 @@ const EN: WorkerNotices = Object.freeze({
     + (chatAsks ? ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.' : '')
     + (only ? '' : '\n\nThe run also reported a failure, which can be about this page or about something else.'),
   workflowOverwriteHeld: 'A step did not overwrite existing table rows. That needed your yes, and this run could not ask you. The tables are listed under Automation → Triggers.',
+  workflowOverwriteHeldLimitStopped: 'A spending limit also stopped the run. lynox does not make up the remaining steps. You can change the limits under Settings → Limits.',
   workflowReadRefusedReply: (ref: string) => `Reply here if you want to change the workflow, for example so that it leaves this page out. I have this run loaded${ref ? ` ${ref}` : ''}.`,
   taskReadRefusedOwnerReport: 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. That is why only the owner of this instance gets this run\'s report.',
   taskReadRefusedNoAnswer: (ownerAsked: boolean) => ownerAsked
@@ -1044,6 +1048,7 @@ const DE: WorkerNotices = Object.freeze({
     + (chatAsks ? ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.' : '')
     + (only ? '' : '\n\nDer Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'),
   workflowOverwriteHeld: 'Ein Schritt hat bestehende Tabellenzeilen nicht überschrieben. Dafür war dein Ja nötig, und dieser Lauf konnte dich nicht fragen. Welche Tabellen es sind, steht unter Automation → Trigger.',
+  workflowOverwriteHeldLimitStopped: 'Ausserdem hat ein Ausgabenlimit den Lauf angehalten. Die übrigen Schritte holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits.',
   workflowReadRefusedReply: (ref: string) => `Antworte hier, wenn du den Workflow ändern willst, etwa so, dass er diese Seite auslässt. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   taskReadRefusedOwnerReport: 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Den Bericht dieses Laufs bekommt deshalb nur der Inhaber dieser Instanz.',
   taskReadRefusedNoAnswer: (ownerAsked: boolean) => ownerAsked

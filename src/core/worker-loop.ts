@@ -5620,13 +5620,14 @@ export class WorkerLoop {
     const refused = readRefused === null ? undefined
       : { only: result.readsRefusedOnly === true, scheduled: Boolean(task.schedule_cron) && this.#freshRecord(task).enabled !== 0, chatAsks: this.#chatStartAsksOwner(runHistory, planned.id) };
     // A held overwrite where no page was refused (`overwriteHeld`), with whether it is all the run failed on.
-    const held = overwriteHeld !== null ? { only: heldOnly } : undefined;
+    // And whether a spending limit also stopped it: the thread says so after the held overwrite.
+    const held = overwriteHeld !== null ? { only: heldOnly, ...(result.limitStop !== undefined ? { limitStopped: true as const } : {}) } : undefined;
     this.#escalateEnd(task.id, () => ({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
       opener: notices.reportOpener,
       body: othersPlan
-        ? `${notices.helperWorkflowIncomplete(endedAs)}\n\n${refused !== undefined ? `${notices.workflowReadRefused(refused)}\n\n` : held !== undefined ? `${notices.workflowOverwriteHeld}\n\n` : ''}${refused?.only === true ? notices.workflowReadRefusedReply(ref) : notices.workflowReply(ref)}`
+        ? `${notices.helperWorkflowIncomplete(endedAs)}\n\n${refused !== undefined ? `${notices.workflowReadRefused(refused)}\n\n` : held !== undefined ? `${notices.workflowOverwriteHeld}\n\n${held.limitStopped === true ? `${notices.workflowOverwriteHeldLimitStopped}\n\n` : ''}` : ''}${refused?.only === true ? notices.workflowReadRefusedReply(ref) : notices.workflowReply(ref)}`
         : failedRunBody(notices, { title: task.title, status: endedAs, run: result, grantLines, ref, positionOf, refused, held }),
       // A device shows the first 200 characters: the reason, without the frame the title already gives.
       ...(refused !== undefined ? { pushBody: notices.workflowReadRefused(refused) } : held !== undefined ? { pushBody: notices.workflowOverwriteHeld } : {}),

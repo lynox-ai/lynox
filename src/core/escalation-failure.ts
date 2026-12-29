@@ -122,7 +122,7 @@ export function failureAccount(run: FailedRun, notices: WorkerNotices, positionO
  *  writes to read, and the ids the reply needs (`ref`). */
 export function failedRunBody(
   notices: WorkerNotices,
-  at: { title: string; status: string | undefined; run: FailedRun; grantLines: readonly string[]; ref: string; positionOf?: (id: string) => number | undefined; refused?: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean } | undefined; held?: { readonly only: boolean } | undefined },
+  at: { title: string; status: string | undefined; run: FailedRun; grantLines: readonly string[]; ref: string; positionOf?: (id: string) => number | undefined; refused?: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean } | undefined; held?: { readonly only: boolean; readonly limitStopped?: true } | undefined },
 ): string {
   const failure = failureAccount(at.run, notices, at.positionOf);
   // A held overwrite is the cause where no page was refused (`overwrite_held`); where it is all the run
@@ -131,7 +131,8 @@ export function failedRunBody(
   const only = at.refused?.only === true || held?.only === true;
   return `${notices.workflowIncomplete(at.title, at.status)}\n\n` +
     (at.refused !== undefined ? `${notices.workflowReadRefused(at.refused)}\n\n` : '') +
-    (held !== undefined ? `${notices.workflowOverwriteHeld}\n\n` : '') +
+    // A spending limit that also stopped the run is said after it: the held overwrite is the cause named.
+    (held !== undefined ? `${notices.workflowOverwriteHeld}\n\n${held.limitStopped === true ? `${notices.workflowOverwriteHeldLimitStopped}\n\n` : ''}` : '') +
     // The sentence above is the error where it is all the run failed on: nothing more to ask for.
     (failure.runError !== undefined && !only ? `${notices.errorLabel} ${failure.runError}\n\n` : '') +
     // A list as Markdown reads it, and as plain text does (Telegram): a blank line after the label (U-201).
