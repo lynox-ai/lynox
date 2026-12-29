@@ -38,7 +38,6 @@ import { copyOut } from './workspace-fd.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR } from './sidecar-refusals.js';
 import { stripStampedFromCopy, type StampedCopyStore, type StampedLeftOut } from './stamped-copy.js';
-import { stampedArtifactsDir } from './stamped-paths.js';
 import { containedLeftOutAny, ledgersInMap, NO_CONTAINED_LEFT_OUT, stripContainedFromCopies, type ContainedCopies, type ContainedLeftOut } from './contained-copy.js';
 import type { SecretScope } from '../types/index.js';
 import { deriveEngineEncKey } from './engine-db.js';
@@ -370,8 +369,8 @@ export class MigrationExporter {
 
       // 3. Artifacts
       onProgress?.({ phase: 'collecting', currentChunk: plaintextChunks.length, totalChunks: 0, currentName: 'artifacts' });
-      const artifactChunk = this.collectArtifacts();
-      if (artifactChunk) plaintextChunks.push(artifactChunk);
+      const artifacts = this.collectArtifacts();
+      if (artifacts.chunk) plaintextChunks.push(artifacts.chunk);
 
       // 4. Memory — the flat-file store the memory_* tools actually read
       onProgress?.({ phase: 'collecting', currentChunk: plaintextChunks.length, totalChunks: 0, currentName: 'memory' });
@@ -387,6 +386,8 @@ export class MigrationExporter {
       const containedLeft = this.stripContainedCopies({
         engine: tempOf('engine.db'), history: tempOf('history.db'), agentMemory: tempOf('agent-memory.db'), datastore: tempOf('datastore.db'),
         sweeps: ledgerFiles === null ? null : ledgersInMap(ledgerFiles),
+        // The reports the bundle carries, as the collector put them in: every other report's note goes.
+        carriedReports: artifacts.ids,
       });
       this.containedLeftOut = containedLeft;
       if (ledgerFiles !== null && Object.keys(ledgerFiles).length === 0) ledgerFiles = null;
@@ -945,18 +946,23 @@ export class MigrationExporter {
    * after the last store is copied; a test reads that it ran.
    */
   protected stripContainedCopies(copies: ContainedCopies): ContainedLeftOut {
-    return stripContainedFromCopies(copies, { engine: join(this.lynoxDir, 'engine.db'), history: join(this.lynoxDir, 'history.db'), vaultKey: this.vaultKey, stampedArtifacts: stampedArtifactsDir(join(this.lynoxDir, 'artifacts')) });
+    return stripContainedFromCopies(copies, { engine: join(this.lynoxDir, 'engine.db'), history: join(this.lynoxDir, 'history.db'), vaultKey: this.vaultKey });
   }
 
-  private collectArtifacts(): PlaintextChunk | null {
+  /**
+   * The artifacts chunk, and the ids of the reports it carries (the entries of the index it holds),
+   * which the contained strip keeps the run notes of. No chunk carries no report.
+   */
+  private collectArtifacts(): { chunk: PlaintextChunk | null; ids: string[] } {
+    const none = { chunk: null, ids: [] };
     const artifactsDir = join(this.lynoxDir, 'artifacts');
     const indexPath = join(artifactsDir, 'index.json');
-    if (!existsSync(indexPath)) return null;
+    if (!existsSync(indexPath)) return none;
 
     try {
       const indexData = readFileSync(indexPath, 'utf-8');
       const index = JSON.parse(indexData) as Array<{ id: string; [key: string]: unknown }>;
-      if (index.length === 0) return null;
+      if (index.length === 0) return none;
 
       // Bundle index + all content files into a single JSON payload
       const bundle: { index: unknown[]; files: Record<string, string> } = {
@@ -974,19 +980,24 @@ export class MigrationExporter {
       }
 
       const data = Buffer.from(JSON.stringify(bundle), 'utf-8');
+      // The restore writes the index whole, so every entry with an id is a report the bundle carries.
+      const ids = index.flatMap((e) => (typeof e === 'object' && e !== null && typeof e.id === 'string' && e.id !== '' ? [e.id] : []));
 
       return {
-        meta: {
-          seq: 0,
-          type: 'artifacts',
-          name: 'artifacts',
-          originalSize: data.length,
-          checksum: sha256(data),
+        chunk: {
+          meta: {
+            seq: 0,
+            type: 'artifacts',
+            name: 'artifacts',
+            originalSize: data.length,
+            checksum: sha256(data),
+          },
+          data,
         },
-        data,
+        ids,
       };
     } catch {
-      return null;
+      return none;
     }
   }
 

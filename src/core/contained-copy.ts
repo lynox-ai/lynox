@@ -104,7 +104,7 @@ export const CONTAINED_COPY_TABLE: Readonly<Record<string, ContainedCopyEntry>> 
   'datastore-stamped': { mode: 'covered-by-stamped-strip', how: 'every stamped collection is left out of the copy of datastore.db' },
   'artifacts-stamped': {
     mode: 'excluded-by-inventory-and-delete',
-    how: 'the stamped reports are files in artifacts-contained; the notes of which run saved them (artifact_run_refs) are deleted from the copy of history.db, by the ids the live stamped index and directory hold',
+    how: 'the stamped reports are files in artifacts-contained; in the copy of history.db every note of which run saved a report (artifact_run_refs) is deleted unless the copy carries that report clean (the copy of artifacts/ in a backup, the artifacts a bundle carries), with or without contained containers',
     inventory: ['artifacts-contained'],
   },
   'keyword-cards': { mode: 'covered-by-stamped-strip', how: 'every keyword card is left out of the copy of engine.db' },
@@ -218,6 +218,12 @@ export interface ContainedCopies {
   /** Read only, to ask whether a table row still links a subject. */
   readonly datastore?: string | null | undefined;
   readonly sweeps?: CopyLedgers | null | undefined;
+  /**
+   * The ids of the clean reports the copy carries: for a backup the reports in its copy of
+   * `artifacts/` ({@link reportIdsInDir}), for a bundle the artifacts it carries. Every other
+   * report's note goes from the copy of history.db.
+   */
+  readonly carriedReports: readonly string[];
 }
 
 /** The live stores the containers are read from, by path. Opened read-only. */
@@ -226,8 +232,6 @@ export interface ContainedLive {
   readonly history: string;
   /** The vault key the live engine.db is encrypted with (`LYNOX_VAULT_KEY`); null or empty: none. */
   readonly vaultKey: string | null;
-  /** The live directory of stamped reports (`<data>/artifacts-contained`), read for their ids. */
-  readonly stampedArtifacts: string;
 }
 
 /** A report's file and a version's file in a directory of reports, as `ArtifactRoot.strayIds` names them. */
@@ -235,40 +239,64 @@ const REPORT_FILE = /^([a-f0-9-]{8})\.html$/;
 const VERSION_FILE = /^([a-f0-9-]{8})\.v\d+\.html$/;
 
 /**
- * The ids of every stamped report: the entries of the live stamped index and every report file
- * of the stamped directory, as the erasure of stamped reports reaches them
- * (`ArtifactStore.eraseStampedFor`). None when the directory is not there. An index that does not
- * read, or does not have the shape the store writes, throws: which notes belong to a stamped
- * report cannot be told then.
+ * The ids of the clean reports a copy of `artifacts/` carries: the entries of its index and every
+ * report and version file in it. None when the folder is not there. Each path is read with `lstat`:
+ * absent is absent, and a folder, an index or a `versions/` folder that is not of its kind (a link
+ * included) throws, as an index that does not parse or is not a list does. An entry without an id
+ * names no report; the notes of reports the copy does not carry go, so leaving one out only deletes.
  */
-export function stampedReportIds(dir: string): string[] {
-  if (!existsSync(dir)) return [];
+export function reportIdsInDir(dir: string): string[] {
+  const kindOf = (path: string): 'absent' | 'file' | 'dir' | 'other' => {
+    const st = lstatSync(path, { throwIfNoEntry: false });
+    if (st === undefined) return 'absent';
+    return st.isFile() ? 'file' : st.isDirectory() ? 'dir' : 'other';
+  };
+  const top = kindOf(dir);
+  if (top === 'absent') return [];
+  if (top !== 'dir') throw new Error('The copy of artifacts/ is not a directory.');
   const ids = new Set<string>();
   const indexPath = join(dir, 'index.json');
-  if (existsSync(indexPath)) {
-    if (!lstatSync(indexPath).isFile()) throw new Error('The index of stamped reports is not a plain file.');
-    let index: unknown;
+  const index = kindOf(indexPath);
+  if (index !== 'absent') {
+    if (index !== 'file') throw new Error('The index of the copied reports is not a plain file.');
+    let entries: unknown;
     try {
-      index = JSON.parse(readFileSync(indexPath, 'utf8'));
+      entries = JSON.parse(readFileSync(indexPath, 'utf8'));
     } catch {
-      throw new Error('The index of stamped reports does not read.');
+      throw new Error('The index of the copied reports does not read.');
     }
-    if (!Array.isArray(index)) throw new Error('The index of stamped reports does not read.');
-    for (const e of index as unknown[]) {
+    if (!Array.isArray(entries)) throw new Error('The index of the copied reports does not read.');
+    for (const e of entries as unknown[]) {
       const id = typeof e === 'object' && e !== null && !Array.isArray(e) ? (e as { id?: unknown }).id : undefined;
-      if (typeof id !== 'string' || id === '') throw new Error('The index of stamped reports does not read.');
-      ids.add(id);
+      if (typeof id === 'string' && id !== '') ids.add(id);
     }
   }
   for (const [sub, pattern] of [['', REPORT_FILE], ['versions', VERSION_FILE]] as const) {
     const at = join(dir, sub);
-    if (!existsSync(at)) continue;
+    if (sub !== '') {
+      const kind = kindOf(at);
+      if (kind === 'absent') continue;
+      if (kind !== 'dir') throw new Error('The versions of the copied reports are not a directory.');
+    }
     for (const name of readdirSync(at)) {
       const m = pattern.exec(name);
       if (m?.[1] !== undefined) ids.add(m[1]);
     }
   }
   return [...ids];
+}
+
+/**
+ * Deletes from a copy of history.db every note of which run saved a report (`artifact_run_refs`)
+ * whose report the copy does not carry clean (`carried`). A stamped report is never carried, so its
+ * note goes, whether or not the live stamped index still names it; a note of a deleted report goes
+ * too. Returns how many went.
+ */
+function dropUncarriedReportNotes(history: OpenCopy, carried: readonly string[]): number {
+  if (!hasTable(history.db, 'artifact_run_refs')) return 0;
+  const n = history.db.prepare('DELETE FROM artifact_run_refs WHERE artifact_id NOT IN (SELECT value FROM json_each(?))').run(JSON.stringify(carried)).changes;
+  if (n > 0) history.changed = true;
+  return n;
 }
 
 /** Whether `db` holds a plain table of this name. Throws when the name is taken by anything else. */
@@ -523,19 +551,18 @@ export function stripContainedFromCopies(copies: ContainedCopies, live: Containe
     // Read first in the copies too: a record the copy holds that the live file no longer does is
     // still a container (the set is a superset, never a subset).
     const containers = unionIds(liveIds, containedIn(engine?.db ?? null, history?.db ?? null));
+    // The notes of reports the copy does not carry, contained containers or not: a stamped report
+    // is never carried, and its note holds its run and the hash of its text.
+    const notes = history !== null ? dropUncarriedReportNotes(history, copies.carriedReports) : 0;
     if (containers.threads.length === 0 && containers.bulkRuns.length === 0) {
       failed = false;
-      return { ...NO_CONTAINED_LEFT_OUT };
+      return { ...NO_CONTAINED_LEFT_OUT, rows: notes };
     }
     const agentMemory = open(copies.agentMemory);
     const datastore = open(copies.datastore);
     const ids = unionIds(containers, reachedIn(history?.db ?? null, containers.threads));
-    const stamped = history !== null ? stampedReportIds(live.stampedArtifacts) : [];
     const left = strip(ids, history, engine, agentMemory, datastore, copies.sweeps ?? null, engineTextCodec(live.vaultKey));
-    // The notes of which run saved a stamped report: the report is not in the copy, its hash and run are.
-    if (history !== null && stamped.length > 0 && hasTable(history.db, 'artifact_run_refs')) {
-      left.rows += deleteIn(history.db, (m) => `DELETE FROM artifact_run_refs WHERE artifact_id IN (${m})`, stamped);
-    }
+    left.rows += notes;
     failed = false;
     return left;
   } finally {

@@ -6,7 +6,7 @@
  * that the containers were contained.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -38,7 +38,7 @@ import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
 import type { LynoxConfig } from '../types/index.js';
 import {
-  CONTAINED_COPY_TABLE, containedCopyGaps, containedLeftOutOf, copyEngine, stripContainedFromCopies, ledgersInDir, stampedReportIds, type ContainedCopies,
+  CONTAINED_COPY_TABLE, containedCopyGaps, containedLeftOutOf, copyEngine, stripContainedFromCopies, ledgersInDir, reportIdsInDir, type ContainedCopies,
 } from './contained-copy.js';
 
 /** Every value of a contained container carries this; no copy may hold it. */
@@ -548,13 +548,18 @@ describe('an encrypted engine.db: the seeded profile line of a contained chat is
   });
 });
 
-describe('the notes of which run saved a stamped report are not in the copy of history.db', () => {
+describe('a copy of history.db keeps the run notes of the clean reports it carries only', { timeout: 30_000 }, () => {
   const STAMPED = 'aaaa1111';
   const CLEAN = 'bbbb2222';
+  const BUNDLE_KEY = Buffer.alloc(32, 5);
 
-  /** The seeded dir, with a stamped report saved by a run without a chat (no chat reaches it) and a clean report's note. */
-  function withReportNotes(index: string | null = JSON.stringify([{ id: STAMPED, title: 't', type: 'markdown', version: 1 }])): string {
-    const src = seededDir();
+  /**
+   * A data dir (seeded with contained containers, or with none) where a run without a chat saved a
+   * stamped report and a clean one: the stamped one in artifacts-contained, the clean one in artifacts/.
+   */
+  function withReportNotes(opts: { contained: boolean }): string {
+    const src = opts.contained ? seededDir() : join(dir, 'src');
+    mkdirSync(src, { recursive: true });
     const h = new RunHistory(join(src, 'history.db'));
     try {
       h.recordArtifactRun(STAMPED, 1, 'run-without-chat', `${GONE}stamped report`);
@@ -562,44 +567,119 @@ describe('the notes of which run saved a stamped report are not in the copy of h
     } finally {
       h.close();
     }
-    if (index !== null) {
-      mkdirSync(join(src, 'artifacts-contained'), { recursive: true });
-      writeFileSync(join(src, 'artifacts-contained', 'index.json'), index);
-    }
+    if (!opts.contained) new EngineDb(join(src, 'engine.db'), '').close();
+    mkdirSync(join(src, 'artifacts-contained'), { recursive: true });
+    writeFileSync(join(src, 'artifacts-contained', 'index.json'), JSON.stringify([{ id: STAMPED, title: 't', type: 'markdown', version: 1 }]));
+    mkdirSync(join(src, 'artifacts'), { recursive: true });
+    writeFileSync(join(src, 'artifacts', 'index.json'), JSON.stringify([{ id: CLEAN, title: 'c', type: 'markdown', version: 1 }]));
+    writeFileSync(join(src, 'artifacts', `${CLEAN}.html`), `${KEPT}clean report`);
     return src;
   }
+  const notesOf = (db: Database.Database): string[] => (db.prepare('SELECT artifact_id AS id FROM artifact_run_refs ORDER BY artifact_id').all() as Array<{ id: string }>).map((r) => r.id);
   const notesIn = (path: string): string[] => {
     const db = new Database(path, { readonly: true });
-    try { return (db.prepare('SELECT artifact_id AS id FROM artifact_run_refs ORDER BY artifact_id').all() as Array<{ id: string }>).map((r) => r.id); } finally { db.close(); }
+    try { return notesOf(db); } finally { db.close(); }
   };
+  const notesInImage = (image: Buffer): string[] => {
+    const db = new Database(image);
+    try { return notesOf(db); } finally { db.close(); }
+  };
+  function historyImage(result: ReturnType<MigrationExporter['export']>): Buffer {
+    const parts = result.manifest.chunks
+      .filter((c) => c.name === 'history.db' || c.name.startsWith('history.db:part'))
+      .sort((a, b) => a.seq - b.seq)
+      .map((c) => decryptChunk(result.chunks.find((x) => x.seq === c.seq)!, BUNDLE_KEY, result.manifest.manifestHash));
+    return Buffer.concat(parts);
+  }
 
-  it('backup: the stamped report\'s note is left out, the clean one stays, the live one is untouched', async () => {
-    const src = withReportNotes();
-    const result = await new BackupManager(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
+  for (const contained of [true, false]) {
+    const where = contained ? 'with contained containers' : 'without any contained container';
+    it(`backup, ${where}: the stamped report's note is left out, the clean report's note stays, the live notes are untouched`, async () => {
+      const src = withReportNotes({ contained });
+      const result = await new BackupManager(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
+      expect(result.error).toBeUndefined();
+      expect(notesIn(join(result.path, 'history.db'))).toEqual([CLEAN]);
+      expect(notesIn(join(src, 'history.db'))).toEqual([STAMPED, CLEAN]);
+      // The manifest describes the file as it is now.
+      const entry = result.manifest.files.find((f) => f.path === 'history.db');
+      expect(entry?.checksum_sha256).toBe(computeFileChecksum(join(result.path, 'history.db')));
+    });
+
+    it(`bundle, ${where}: the stamped report's note is left out, the clean report's note stays`, () => {
+      const src = withReportNotes({ contained });
+      const result = new MigrationExporter({ lynoxDir: src, vaultKey: 'a-src-vault-key-for-the-report-notes' }).export(BUNDLE_KEY);
+      expect(notesInImage(historyImage(result))).toEqual([CLEAN]);
+    });
+  }
+
+  it('a stamped report the live stamped index loses between the copy of history.db and the strip is still left out', async () => {
+    const src = withReportNotes({ contained: true });
+    class Between extends BackupManager {
+      protected override stripStampedCopy(copyPath: string, store: 'datastore.db' | 'engine.db'): ReturnType<BackupManager['stripStampedCopy']> {
+        // After history.db is copied: the live erasure of the connection takes the report out of its index.
+        writeFileSync(join(src, 'artifacts-contained', 'index.json'), '[]');
+        return super.stripStampedCopy(copyPath, store);
+      }
+    }
+    const result = await new Between(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
     expect(result.error).toBeUndefined();
     expect(notesIn(join(result.path, 'history.db'))).toEqual([CLEAN]);
-    expect(notesIn(join(src, 'history.db'))).toEqual([STAMPED, CLEAN]);
   });
 
-  it('a stamped report file without an index entry counts as stamped too', async () => {
-    const src = withReportNotes(null);
-    mkdirSync(join(src, 'artifacts-contained', 'versions'), { recursive: true });
-    writeFileSync(join(src, 'artifacts-contained', 'versions', `${STAMPED}.v1.html`), 'x');
-    expect(stampedReportIds(join(src, 'artifacts-contained'))).toEqual([STAMPED]);
-    const result = await new BackupManager(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
-    expect(notesIn(join(result.path, 'history.db'))).toEqual([CLEAN]);
+  it('a data dir without contained containers and without a note to leave out is copied byte for byte', async () => {
+    const src = join(dir, 'src');
+    mkdirSync(join(src, 'artifacts'), { recursive: true });
+    const h = new RunHistory(join(src, 'history.db'));
+    try { h.recordArtifactRun(CLEAN, 1, 'run-without-chat', `${KEPT}clean report`); } finally { h.close(); }
+    new EngineDb(join(src, 'engine.db'), '').close();
+    writeFileSync(join(src, 'artifacts', 'index.json'), JSON.stringify([{ id: CLEAN, title: 'c', type: 'markdown', version: 1 }]));
+    class Unstripped extends BackupManager {
+      copied: Buffer | null = null;
+      protected override stripContainedCopies(tmpDir: string): ReturnType<BackupManager['stripContainedCopies']> {
+        this.copied = readFileSync(join(tmpDir, 'history.db'));
+        return super.stripContainedCopies(tmpDir);
+      }
+    }
+    const manager = new Unstripped(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null);
+    const result = await manager.createBackup();
+    expect(result.error).toBeUndefined();
+    expect(result.contained_left_out).toBeUndefined();
+    expect(manager.copied).not.toBeNull();
+    expect(readFileSync(join(result.path, 'history.db')).equals(manager.copied!)).toBe(true);
   });
 
-  for (const [what, index] of [['does not read', '{not json'], ['is not a list', JSON.stringify({ id: STAMPED })], ['holds an entry without an id', JSON.stringify([{ title: 't' }])]] as const) {
-    it(`fails, and keeps no backup, when the stamped index ${what}`, async () => {
-      const src = withReportNotes(index);
+  for (const [what, index] of [['does not read', '{not json'], ['is not a list', JSON.stringify({ id: CLEAN })]] as const) {
+    it(`fails, and keeps no backup, when the index of the copied reports ${what}`, async () => {
+      const src = withReportNotes({ contained: false });
+      writeFileSync(join(src, 'artifacts', 'index.json'), index);
       const backupDir = join(dir, 'backups');
       const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
       expect(result.success).toBe(false);
-      expect(result.error).toMatch(/index of stamped reports/);
+      expect(result.error).toMatch(/index of the copied reports/);
       expect(readdirSync(backupDir)).toEqual([]);
     });
   }
+
+  it('reads the copied reports with lstat: a link where the folder, the index or the versions are throws, absent is absent', () => {
+    const at = join(dir, 'reports');
+    expect(reportIdsInDir(at)).toEqual([]);
+    mkdirSync(join(at, 'versions'), { recursive: true });
+    writeFileSync(join(at, `${CLEAN}.html`), 'x');
+    writeFileSync(join(at, 'versions', `${STAMPED}.v2.html`), 'x');
+    expect(reportIdsInDir(at).sort()).toEqual([STAMPED, CLEAN].sort());
+    // A dangling link as the index.
+    symlinkSync(join(dir, 'nowhere.json'), join(at, 'index.json'));
+    expect(() => reportIdsInDir(at)).toThrow(/index of the copied reports is not a plain file/);
+    rmSync(join(at, 'index.json'));
+    // A link to a folder as versions/.
+    rmSync(join(at, 'versions'), { recursive: true });
+    mkdirSync(join(dir, 'elsewhere'));
+    symlinkSync(join(dir, 'elsewhere'), join(at, 'versions'));
+    expect(() => reportIdsInDir(at)).toThrow(/versions of the copied reports are not a directory/);
+    // A link to a folder as the folder itself.
+    symlinkSync(at, join(dir, 'reports-link'));
+    expect(() => reportIdsInDir(join(dir, 'reports-link'))).toThrow(/copy of artifacts\/ is not a directory/);
+  });
 
   it('the table names both parts for the sink', () => {
     expect(CONTAINED_COPY_TABLE['artifacts-stamped']?.mode).toBe('excluded-by-inventory-and-delete');
@@ -607,7 +687,7 @@ describe('the notes of which run saved a stamped report are not in the copy of h
   });
 });
 
-describe('the owner is told what a backup left out of contained data', { timeout: 30_000 }, () => {
+describe('the restore result and the migration answer carry what a backup left out of contained data', { timeout: 30_000 }, () => {
   const VAULT = 'a-vault-key-for-the-contained-restore-test';
   async function backupAndRestore(restoreKey: string): Promise<{ created: Awaited<ReturnType<BackupManager['createBackup']>>; restored: Awaited<ReturnType<BackupManager['restoreBackup']>>; backupDir: string }> {
     const src = seededDir();
@@ -656,7 +736,7 @@ describe('the owner is told what a backup left out of contained data', { timeout
   });
 });
 
-describe('the stores on a copy reach only the members of EngineDb the copy provides', () => {
+describe('copyEngine throws with the name of a member it does not provide', () => {
   it('a member the copy does not provide throws with its name, the provided ones work', () => {
     const db = new Database(':memory:');
     try {
@@ -687,8 +767,8 @@ describe('S3: per sink, what the sink erases live is not in the copy', () => {
     mkdirSync(join(copies, 'sweeps'), { recursive: true });
     for (const store of ['engine.db', 'history.db', 'agent-memory.db']) snapshotSqlite(join(src, store), join(copies, store));
     for (const name of readdirSync(join(src, 'sweeps'))) writeFileSync(join(copies, 'sweeps', name), readFileSync(join(src, 'sweeps', name)));
-    const live = { engine: join(src, 'engine.db'), history: join(src, 'history.db'), vaultKey: null, stampedArtifacts: join(src, 'artifacts-contained') };
-    const at: ContainedCopies = { engine: join(copies, 'engine.db'), history: join(copies, 'history.db'), agentMemory: join(copies, 'agent-memory.db'), sweeps: ledgersInDir(join(copies, 'sweeps')) };
+    const live = { engine: join(src, 'engine.db'), history: join(src, 'history.db'), vaultKey: null };
+    const at: ContainedCopies = { engine: join(copies, 'engine.db'), history: join(copies, 'history.db'), agentMemory: join(copies, 'agent-memory.db'), sweeps: ledgersInDir(join(copies, 'sweeps')), carriedReports: [] };
     stripContainedFromCopies(at, live);
 
     // The live erasure, through the sinks as the engine registers them, on the same stores.

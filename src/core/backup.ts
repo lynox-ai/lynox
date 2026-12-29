@@ -21,9 +21,8 @@ import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
 import { erasureOpenInFile, storeErasureRestoreRefusal } from './containment-erasure.js';
 import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
-import { stampedArtifactsDir } from './stamped-paths.js';
 import { stampedLeftOutOf, stripStampedFromCopy, type StampedCopyStore, type StampedLeftOut } from './stamped-copy.js';
-import { containedLeftOutAny, containedLeftOutOf, ledgersInDir, NO_CONTAINED_LEFT_OUT, stripContainedFromCopies, type ContainedLeftOut } from './contained-copy.js';
+import { containedLeftOutAny, containedLeftOutOf, ledgersInDir, NO_CONTAINED_LEFT_OUT, reportIdsInDir, stripContainedFromCopies, type ContainedLeftOut } from './contained-copy.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 import { oneLineForLog } from './profile-value-shape.js';
 
@@ -2065,8 +2064,12 @@ export class BackupManager {
   protected stripContainedCopies(tmpDir: string): ContainedLeftOut {
     const at = (name: string): string => join(tmpDir, name);
     return stripContainedFromCopies(
-      { engine: at('engine.db'), history: at('history.db'), agentMemory: at('agent-memory.db'), datastore: at('datastore.db'), sweeps: ledgersInDir(at('sweeps')) },
-      { engine: join(this.lynoxDir, 'engine.db'), history: join(this.lynoxDir, 'history.db'), vaultKey: this.vaultKey, stampedArtifacts: stampedArtifactsDir(join(this.lynoxDir, 'artifacts')) },
+      {
+        engine: at('engine.db'), history: at('history.db'), agentMemory: at('agent-memory.db'), datastore: at('datastore.db'), sweeps: ledgersInDir(at('sweeps')),
+        // The clean reports this backup carries: its own copy of artifacts/.
+        carriedReports: reportIdsInDir(at('artifacts')),
+      },
+      { engine: join(this.lynoxDir, 'engine.db'), history: join(this.lynoxDir, 'history.db'), vaultKey: this.vaultKey },
     );
   }
 
