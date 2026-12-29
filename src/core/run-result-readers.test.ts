@@ -248,8 +248,9 @@ describe("a run's end with member lines, by reader", () => {
     expect(byOwner).toContain(`• ${LINE}`);
   });
   it('v112 marks, by end, only a result v80 left that may hold lines; the owner reads it as stored, a mandate the sentence; a second start changes nothing', () => {
-    // A v111 database: the current schema with v112's version taken back out, results as a run end
-    // stored them before the lines had their own column.
+    // A v111 database: the current schema with the versions from v112 on taken back out and v114's
+    // image columns dropped (so v114 can add them again), results as a run end stored them before the
+    // lines had their own column.
     const path = join(dir, 'v111.db');
     new EngineDb(path, '').close();
     const raw = new Database(path);
