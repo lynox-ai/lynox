@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
@@ -631,15 +631,17 @@ describe('a backup while a store connection\'s erasure is open', () => {
     expect(readdirSync(backupDir)).toEqual([]);
   });
 
-  it.skipIf(process.getuid?.() === 0)('a copy an erasure began under that cannot be removed is neither listed nor restored, also by a new process', async () => {
+  it.skipIf(process.getuid?.() === 0)('a copy an erasure began under is marked broken before its removal is tried, so a removal that fails leaves it broken', async () => {
     const { BackupManager } = await import('./backup.js');
     const backupDir = join(dir, 'backups');
+    let copy = '';
     class MarkedMidway extends BackupManager {
       asked = 0;
       protected override storeErasureSeen(): string | null {
         if (++this.asked === 1) return 'none';
-        // The folder the copy sits in can no longer be written: the copy cannot be removed.
-        chmodSync(backupDir, 0o500);
+        // The copy's own folder can no longer be written: the first removal throws, nothing is deleted.
+        copy = join(backupDir, readdirSync(backupDir)[0]!);
+        chmodSync(copy, 0o500);
         return null;
       }
     }
@@ -650,14 +652,12 @@ describe('a backup while a store connection\'s erasure is open', () => {
       expect(await backups.createBackup()).toMatchObject({ success: false, code: 'store_erasure_open' });
       log.mockRestore();
       expect(lines.join('')).toContain('could not be removed');
-      const [left] = readdirSync(backupDir);
-      expect(left).toBeDefined();
-      expect(backups.listBackups()).toEqual([]);
-      const fresh = new BackupManager(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
-      expect(fresh.listBackups()).toEqual([]);
-      expect(await fresh.restoreBackup(join(backupDir, left!))).toMatchObject({ success: false });
+      // The whole copy is still there, manifest included: only the broken mark keeps it from being used.
+      expect(existsSync(join(copy, 'manifest.json'))).toBe(true);
+      const state = (backups as unknown as { checkState(name: string): string }).checkState(basename(copy));
+      expect(state).toBe('broken');
     } finally {
-      chmodSync(backupDir, 0o700);
+      if (copy !== '') chmodSync(copy, 0o700);
     }
   });
 
