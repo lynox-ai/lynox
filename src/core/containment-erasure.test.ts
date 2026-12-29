@@ -559,6 +559,34 @@ describe('a backup while a store connection\'s erasure is open', () => {
     expect(existsSync(backupDir)).toBe(false);
   });
 
+  it('is refused too when engine.db cannot be read: an erasure mark cannot be shown absent', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const root = mkdtempSync(join(tmpdir(), 'lynox-backup-unreadable-'));
+    try {
+      writeFileSync(join(root, 'engine.db'), 'x'.repeat(5000));
+      const backups = new BackupManager(root, { backupDir: join(root, 'backups'), retentionDays: 30, encrypt: false }, null);
+      expect(await backups.createBackup()).toMatchObject({ success: false, code: 'store_erasure_open' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refused at the hourly fresh copy reads as disturbed, not as a failed copy', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    class Unmarked extends BackupManager { protected override storeErasureOpen(): boolean { return false; } }
+    await new Unmarked(dir, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+    erasureWith().begin(X);
+    vi.useFakeTimers({ now: Date.now() + 40 * 24 * 60 * 60_000, toFake: ['Date'] });
+    try {
+      const backups = new BackupManager(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+      // Asked only by the caller's own look, which does not see the mark: the refusal comes from the backup.
+      expect(await backups.refreshNewest(() => true)).toEqual({ status: 'disturbed' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('that begins while the copy is made is not kept: the copy is removed and the answer is the same refusal', async () => {
     const { BackupManager } = await import('./backup.js');
     const backupDir = join(dir, 'backups');

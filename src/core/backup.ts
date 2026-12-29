@@ -2178,11 +2178,11 @@ export class BackupManager {
     }
   }
 
-  /** A new file, never through a link; one already there counts when it is a plain file. */
+  /** A new file, which never goes through a link (`O_EXCL`); one already there counts when it is a plain file. */
   private writeFreshOwed(): void {
     const path = join(this.lynoxDir, FRESH_BACKUP_OWED);
     try {
-      closeSync(openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600));
+      closeSync(openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || !lstatSync(path).isFile()) throw err;
     }

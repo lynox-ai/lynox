@@ -213,6 +213,22 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(existsSync(join(lynoxDir, FRESH_BACKUP_OWED))).toBe(false);
   });
 
+  it('with the folder in use empty, the last backup in a former folder is the one the word warns of', async () => {
+    const s = setup();
+    await made(s.manager);
+    openErasure(s.lynoxDir);
+    const moved = join(s.lynoxDir, '..', 'moved');
+    const there = new Manager(s.lynoxDir, { backupDir: moved, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [s.backupDir] }, null);
+    const lines: string[] = [];
+    forward(24 * DAY);
+    // A fresh one is due in the empty folder, and the erasure holds it back: nothing to warn of yet.
+    expect(await sweepBackupAge(there, s.lynoxDir, (l) => lines.push(l))).toBe('waited');
+    expect(lines).toEqual([]);
+    forward(DAY);
+    expect(await sweepBackupAge(there, s.lynoxDir, (l) => lines.push(l))).toBe('failed');
+    expect(lines.at(-1)).toContain('The last backup goes at its age limit on 2026-01-30');
+  });
+
   it('with the erasure closed, the newest stays past the bound beside nothing else, as before', async () => {
     const { manager, backupDir, lynoxDir, sweep } = setup();
     const last = await made(manager);
