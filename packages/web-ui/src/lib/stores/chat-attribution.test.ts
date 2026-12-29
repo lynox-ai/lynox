@@ -660,17 +660,49 @@ describe('foldToolRows', () => {
 		expect(rows.map((r) => r.action)).toEqual(['read_file', 'bash', 'read_file']);
 	});
 
-	it('lets one error or one running call dominate the row it folded into', () => {
-		// A folded row must not report `done` while a member is still running or
-		// failed — that is the whole reason the status is ranked rather than
-		// last-write-wins. Both orderings, so a reducer that only escalates forward
-		// fails the second case.
-		const errLast = foldToolRows([call('read_file'), call('read_file', 'error')], labelBy(['a', 'b']));
-		expect(errLast[0]!.status).toBe('error');
-		const errFirst = foldToolRows([call('read_file', 'error'), call('read_file')], labelBy(['a', 'b']));
-		expect(errFirst[0]!.status).toBe('error');
-		const running = foldToolRows([call('read_file'), call('read_file', 'running')], labelBy(['a', 'b']));
-		expect(running[0]!.status).toBe('running');
+	it('lets one running call keep the row it folded into running', () => {
+		// A folded row must not report `done` while a member is still running. Both
+		// orderings, so a reducer that only escalates forward fails the second case.
+		const runLast = foldToolRows([call('read_file'), call('read_file', 'running')], labelBy(['a', 'b']));
+		expect(runLast).toHaveLength(1);
+		expect(runLast[0]!.status).toBe('running');
+		const runFirst = foldToolRows([call('read_file', 'running'), call('read_file')], labelBy(['a', 'b']));
+		expect(runFirst).toHaveLength(1);
+		expect(runFirst[0]!.status).toBe('running');
+	});
+
+	it('keeps a failed call and a finished call of the same action on two rows, each with its own status', () => {
+		// The row this exists for: a write that failed and the retry that worked, on the same
+		// file. Folded, the worst status won and the finished write read as failed.
+		const errFirst = foldToolRows([call('write_file', 'error'), call('write_file')], labelBy(['a.txt', 'a.txt']));
+		expect(errFirst.map((r) => [r.subjects, r.status])).toEqual([[['a.txt'], 'error'], [['a.txt'], 'done']]);
+		const errLast = foldToolRows([call('write_file'), call('write_file', 'error')], labelBy(['a.txt', 'a.txt']));
+		expect(errLast.map((r) => r.status)).toEqual(['done', 'error']);
+		const running = foldToolRows([call('write_file', 'error'), call('write_file', 'running')], labelBy(['a', 'b']));
+		expect(running.map((r) => r.status)).toEqual(['error', 'running']);
+	});
+
+	it('still folds failed calls with each other', () => {
+		const rows = foldToolRows([call('read_file', 'error'), call('read_file', 'error')], labelBy(['a', 'b']));
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ subjects: ['a', 'b'], status: 'error', outcome: 'error' });
+	});
+
+	it('keeps a call that came back without success apart from one that succeeded', () => {
+		const soft: ToolCallInfo = { ...call('read_file'), unsuccessful: true };
+		const rows = foldToolRows([call('read_file'), soft, { ...soft }], labelBy(['a', 'b', 'c']));
+		expect(rows.map((r) => [r.subjects, r.outcome])).toEqual([[['a'], 'ok'], [['b', 'c'], 'unsuccessful']]);
+	});
+
+	it('gives a call without a subject its own row instead of losing it in a row with subjects', () => {
+		// api_setup list (no subject) then view (a profile id): folded, the list left no trace.
+		const after = foldToolRows([call('api_setup'), call('api_setup')], labelBy(['', 'shop']));
+		expect(after.map((r) => r.subjects)).toEqual([[], ['shop']]);
+		const before = foldToolRows([call('api_setup'), call('api_setup')], labelBy(['shop', '']));
+		expect(before.map((r) => r.subjects)).toEqual([['shop'], []]);
+		// Two calls without a subject still fold: there is nothing that one could hide.
+		const none = foldToolRows([call('memory_update'), call('memory_update')], labelBy(['', '']));
+		expect(none).toHaveLength(1);
 	});
 
 	it('folds across a hidden call rather than being split by it', () => {
