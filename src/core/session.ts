@@ -509,7 +509,7 @@ export function applyPluginToolGate(entries: ToolEntry[], pluginManager: PluginM
  * the sidecar. Elsewhere every such write is refused (`stamp-write-rule.ts`, `no_isolation`), so
  * the prompt does not say a chat that read a store can keep what it finds.
  */
-export function keepsStoreData(engine: Engine): boolean {
+export function keepsStoreData(engine: Pick<Engine, 'getToolContext'>): boolean {
   return engine.getToolContext().shellIsolation.kind === 'sidecar';
 }
 
@@ -525,15 +525,29 @@ export function chatBulkPlanLocked(
   profile: import('../types/index.js').ModelProfile | null,
   backgroundSlot: import('../types/index.js').TierSlot | null,
 ): boolean {
+  return bulkPlanLockedFor(engine.getBulkLedger() !== null, chatEndpoint(engine, tier, profile, backgroundSlot));
+}
+
+/**
+ * The endpoint the client of an agent on `tier` sends to: a hybrid slot's own where the tier runs
+ * on another provider, else the profile's or the config's. Read by the bulk-plan lock and by the
+ * config answer's Mistral line, so both see the endpoint the chat's client really gets.
+ */
+export function chatEndpoint(
+  engine: { getUserConfig(): import('../types/index.js').LynoxUserConfig },
+  tier: ModelTier,
+  profile: import('../types/index.js').ModelProfile | null,
+  backgroundSlot: import('../types/index.js').TierSlot | null,
+): string | undefined {
   const baseProvider = getActiveProvider();
   const slotCfg = profile
     ? { crossProviderSlot: false as const }
     : hybridSlotClientConfig(resolveAgentModel({
       tier, baseProvider, profile, configProvider: engine.getUserConfig().provider, backgroundSlot,
     }).tierSnap, baseProvider);
-  return bulkPlanLockedFor(engine.getBulkLedger() !== null, slotCfg.crossProviderSlot
+  return slotCfg.crossProviderSlot
     ? slotCfg.apiBaseURL
-    : (profile?.api_base_url ?? engine.getUserConfig().api_base_url));
+    : (profile?.api_base_url ?? engine.getUserConfig().api_base_url);
 }
 
 /**

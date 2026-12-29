@@ -162,7 +162,7 @@ export function planLockLineShown(ok: boolean, data: unknown): boolean {
 
 /** The keys whose sentence names where the chat model is switched, filled in from these labels so
  *  the path reads as the settings pages name it. */
-const PLAN_LOCK_KEYS: ReadonlySet<string> = new Set(['contained.plan_lock_line', 'contained.origin_line_locked']);
+const PLAN_LOCK_KEYS: ReadonlySet<string> = new Set(['contained.plan_lock_line', 'contained.origin_line_locked', 'contained.mistral_store_line', 'contained.mistral_store_line_mandate']);
 export const MODEL_SWITCH_PATH_KEYS: readonly string[] = ['settings.title', 'settings.config', 'llm.main_model.heading'];
 
 /** A contained line's text: the plan-lock sentences get the path to the model switch. */

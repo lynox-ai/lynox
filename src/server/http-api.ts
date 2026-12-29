@@ -9930,6 +9930,9 @@ export class LynoxHTTPApi {
           // stays offered.
           plan_locked: chatBulkPlanLocked(engine, sessionInitialTier(engine, undefined), null, null),
         };
+        // A chat that read a store, as the engine runs it now (`core/contained-config.ts`): which
+        // texts its bar and notice say, and whether the composer names Mistral's refusal.
+        redacted['contained'] = (await import('../core/contained-config.js')).containedConfigView(engine);
       }
       // model-presets W4: the per-preset "Modell-Strategie" signal the settings
       // cards + header picker render from. Availability reuses the loader
