@@ -224,6 +224,7 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
       let partial = false;
       try {
         let afterId: number | undefined;
+        // run-group-starter: a synchronous paging loop that ends inside the call and bills nothing to a run group
         for (;;) {
           const page = ds.listRecordsForExport({ collection: info.name, afterId, limit: RECORD_EXPORT_PAGE_MAX, reader: owner });
           for (const row of page) {
