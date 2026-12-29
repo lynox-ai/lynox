@@ -72,10 +72,10 @@ export type CatalogRefusal =
 export type CatalogScopesBeyond = { readonly named: readonly string[]; readonly others: boolean } | null;
 
 /**
- * `partly`: a page the store answered was refused after at least one page of the catalog was read,
- * so a text may not say that nothing was read. Absent when the first page was refused, and on the
- * ends that are not a page's answer (a throttle past the deadline, `timeout`, `aborted`): their
- * texts do not say that nothing was read.
+ * `partly`: a later page was refused, after at least one page of the catalog was read, so a text
+ * may not say that nothing was read. A page counts as refused for any refusal its read returns,
+ * also one the store never saw (a refused attach, a failed request). Absent when the first page was
+ * refused, and on the ends that come between pages or around them (a throttle, `timeout`, `aborted`).
  */
 export type CatalogMatchResult =
   | { readonly ok: true; readonly match: CatalogMatch }
