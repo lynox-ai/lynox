@@ -5523,8 +5523,14 @@ export class WorkerLoop {
     if (inAnyTestRun()) return;
     const endedAs = readRefused !== null || overwriteHeld !== null ? 'failed' : result.status;
     // The schedule as it is now: the owner can have paused it while the run went on.
+    const chatAsks = readRefused === null ? false : this.#chatStartAsksOwner(runHistory, planned.id);
+    // The release of a saved connection is named only in the owner's own run, of a workflow and a
+    // trigger no other person made or changed: a release also lets another person's runs read
+    // without asking. Whom the run was for is read as `#runAs` reads it.
+    const ranFor = this.#runSlotOf(task.id);
+    const release = chatAsks && !othersPlan && isOwnerPrincipal(ranFor?.planOf ?? ranFor?.starter ?? OWNER_PRINCIPAL);
     const refused = readRefused === null ? undefined
-      : { only: result.readsRefusedOnly === true, scheduled: Boolean(task.schedule_cron) && this.#freshRecord(task).enabled !== 0, chatAsks: this.#chatStartAsksOwner(runHistory, planned.id) };
+      : { only: result.readsRefusedOnly === true, scheduled: Boolean(task.schedule_cron) && this.#freshRecord(task).enabled !== 0, chatAsks, release };
     // A held overwrite where no page was refused (`overwriteHeld`), with whether it is all the run failed on.
     const held = overwriteHeld !== null ? { only: heldOnly } : undefined;
     this.#escalateEnd(task.id, () => ({

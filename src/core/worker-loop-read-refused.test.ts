@@ -128,7 +128,9 @@ describe('a scheduled workflow whose step was refused a page', () => {
     expect(row['next_run_at']).not.toBe(PAST);
     const chat = t.chat();
     const n = WORKER_NOTICES[lang];
-    for (const part of n.workflowReadRefused({ only: true, scheduled: true, chatAsks: true }).split('\n\n')) expect(chat).toContain(part);
+    for (const part of n.workflowReadRefused({ only: true, scheduled: true, chatAsks: true, release: true }).split('\n\n')) expect(chat).toContain(part);
+    // The owner's own run of the owner's workflow names the release of a saved connection.
+    expect(chat).toContain(lang === 'de' ? '„Lesen ohne Rückfrage erlauben“ freigeben' : '“Allow reading without asking”. Later runs');
     expect(chat).toContain(n.workflowReadRefusedReply('').slice(0, 40));
     expect(chat).not.toContain(n.workflowReply('').slice(0, 25));
     expect(t.pushed).toHaveLength(1);
@@ -229,6 +231,8 @@ describe('what the report promises', () => {
     const t = boot({ mandate: true });
     await t.run(refusedRun());
     expect(t.chat()).toContain(IN_CHAT);
+    // But no release of a saved connection: it would let that person's scheduled runs read without asking.
+    expect(t.chat()).not.toMatch(/Allow reading without asking|or lynox may read it/);
   });
 });
 

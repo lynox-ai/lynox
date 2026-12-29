@@ -39,16 +39,18 @@ const TEXT = {
 
 const BOOLS = [true, false] as const;
 
-// The release of a saved connection is named only where the workflow runs for the owner (chatAsks): a
-// release would let the runs of a workflow a member made read without asking too.
+// The release of a saved connection is named only in the owner's own run (chatAsks and release): a
+// release would let another person's runs read without asking too. Left out, release counts as false.
 describe('the notice of a workflow refused a page names the way out through a saved connection', () => {
   for (const lang of ['en', 'de'] as const) {
     const w = TEXT[lang];
-    for (const chatAsks of BOOLS) for (const scheduled of BOOLS) for (const only of BOOLS) {
-      it(`${lang}: chatAsks ${String(chatAsks)}, scheduled ${String(scheduled)}, only ${String(only)}`, () => {
-        const expected = (chatAsks ? w.asks : w.notAsked) + (scheduled ? (chatAsks ? w.scheduledAsks : w.scheduledNotAsked) : '') + (chatAsks ? w.release : '')
+    for (const chatAsks of BOOLS) for (const scheduled of BOOLS) for (const only of BOOLS) for (const release of [true, false, undefined] as const) {
+      it(`${lang}: chatAsks ${String(chatAsks)}, scheduled ${String(scheduled)}, only ${String(only)}, release ${String(release)}`, () => {
+        const named = chatAsks && release === true;
+        const expected = (chatAsks ? w.asks : w.notAsked) + (scheduled ? (named ? w.scheduledAsks : w.scheduledNotAsked) : '') + (named ? w.release : '')
           + (chatAsks ? w.inChat : '') + (only ? '' : w.failure);
-        expect(WORKER_NOTICES[lang].workflowReadRefused({ only, scheduled, chatAsks })).toBe(expected);
+        const at = release === undefined ? { only, scheduled, chatAsks } : { only, scheduled, chatAsks, release };
+        expect(WORKER_NOTICES[lang].workflowReadRefused(at)).toBe(expected);
       });
     }
   }
