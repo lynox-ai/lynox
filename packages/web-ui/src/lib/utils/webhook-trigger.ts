@@ -81,7 +81,7 @@ const REFUSAL_KEYS: Readonly<Record<string, string>> = {
 	origin_not_public: 'triggers.webhook.refusal.self_host',
 	invalid: 'triggers.webhook.refusal.invalid',
 	workflow_needs_person: 'triggers.webhook.refusal.workflow_needs_person',
-	topic:'triggers.webhook.refusal.topic',
+	topic: 'triggers.webhook.refusal.topic',
 	connection_not_found: 'triggers.webhook.refusal.connection_not_found',
 	mandate_connection: 'triggers.webhook.refusal.mandate_connection',
 	not_shopify: 'triggers.webhook.refusal.not_shopify',

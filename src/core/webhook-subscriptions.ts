@@ -327,7 +327,7 @@ function preparedRefusal(err: unknown): WebhookTriggerRefused {
 }
 
 function topicTaken(topic: WebhookTopic): WebhookTriggerRefused {
-  return new WebhookTriggerRefused(409, 'topic_taken', `A webhook trigger for ${topic} on this connection exists already. Change that one or delete it first.`);
+  return new WebhookTriggerRefused(409, 'topic_taken', `This connection already has a webhook trigger for ${topic}. If the event should start another workflow, delete the existing trigger first.`);
 }
 
 function subscriptionFailed(): WebhookTriggerRefused {
