@@ -166,6 +166,26 @@ describe('the waiting-facts line in a live turn', () => {
 		await turn; await settle();
 	});
 
+	it('keeps the count it has when asking again fails during the turn', async () => {
+		const run = sseStream();
+		let down = false;
+		serve(run, async () => { if (down) throw new TypeError('network down'); return 1; });
+		await store.resumeThread('t1');
+		await settle();
+		await mount();
+		expect(pendingLine()).toBe(t('chat.knowledge.thread_pending_one'));
+		const turn = store.sendMessage('remember one more');
+		await settle();
+		down = true;
+		run.send('knowledge_write', queued('k2'));
+		await settle();
+		svelte.flushSync();
+		expect(pendingLine()).toBe(t('chat.knowledge.thread_pending_one'));
+		run.send('done', { agent: 'lynox' });
+		run.close();
+		await turn; await settle();
+	});
+
 	it('drops a count that answers after the chat was left', async () => {
 		const run = sseStream();
 		const answers: Array<(n: number) => void> = [];

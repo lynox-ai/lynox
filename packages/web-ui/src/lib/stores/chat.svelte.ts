@@ -5376,13 +5376,15 @@ export async function refreshThreadPendingCount(): Promise<void> {
 	// queued in one turn ask twice). Either older answer is the wrong thing to show.
 	const set = (n: number): void => { if (asked === threadPendingAsked && sessionId === sid) threadPending = n; };
 	if (!sid) { set(0); return; }
+	// A request that fails leaves the count as it is. Opening a chat resets it before asking,
+	// so a failure there still shows nothing; during a turn it keeps the count the line had.
 	try {
 		const res = await fetch(`${getApiBase()}/knowledge/queue/count?thread=${encodeURIComponent(sid)}`);
-		if (!res.ok) { set(0); return; }
+		if (!res.ok) return;
 		const body = (await res.json()) as { pendingCount?: number };
 		set(typeof body.pendingCount === 'number' ? body.pendingCount : 0);
 	} catch {
-		set(0);
+		// Kept as it is; see above.
 	}
 }
 
