@@ -152,25 +152,31 @@ describe('shouldRenderArtifactCard', () => {
 });
 
 describe('savedCardType', () => {
-	it('takes the type the store holds when the gallery knows the artifact', () => {
-		expect(savedCardType({ stored: 'markdown', asked: 'html', contained: false })).toBe('markdown');
+	it('in a store chat, takes the type the gallery lists when a report of such a chat can have it', () => {
 		expect(savedCardType({ stored: 'text', asked: undefined, contained: true })).toBe('text');
+		expect(savedCardType({ stored: 'mermaid', asked: 'markdown', contained: true })).toBe('mermaid');
+	});
+
+	it('in a store chat, does not take a listed type a report of such a chat cannot have', () => {
+		expect(savedCardType({ stored: 'html', asked: undefined, contained: true })).toBe('markdown');
+		expect(savedCardType({ stored: 'svg', asked: 'html', contained: true })).toBe('text');
 	});
 
 	it('in a store chat, a save without a type is markdown, never html', () => {
 		expect(savedCardType({ stored: undefined, asked: undefined, contained: true })).toBe('markdown');
 	});
 
-	it('in a store chat, a type outside markdown and mermaid reads as text, as the store reads it back', () => {
+	it('in a store chat, an asked type outside markdown and mermaid shows as text', () => {
 		expect(savedCardType({ stored: undefined, asked: 'html', contained: true })).toBe('text');
 		expect(savedCardType({ stored: undefined, asked: 'svg', contained: true })).toBe('text');
 		expect(savedCardType({ stored: undefined, asked: 'mermaid', contained: true })).toBe('mermaid');
 		expect(savedCardType({ stored: undefined, asked: 'markdown', contained: true })).toBe('markdown');
 	});
 
-	it('elsewhere, the asked type, html for a save without one', () => {
+	it('elsewhere, the asked type, html for a save without one, whatever the gallery lists', () => {
 		expect(savedCardType({ stored: undefined, asked: undefined, contained: false })).toBe('html');
-		expect(savedCardType({ stored: undefined, asked: 'csv', contained: false })).toBe('csv');
+		expect(savedCardType({ stored: 'markdown', asked: undefined, contained: false })).toBe('html');
+		expect(savedCardType({ stored: 'markdown', asked: 'csv', contained: false })).toBe('csv');
 		expect(savedCardType({ stored: undefined, asked: 7, contained: false })).toBe('html');
 	});
 });

@@ -665,9 +665,9 @@
 						// inline card LINKS to that existing entry instead of re-saving on
 						// pin/open — the re-save added a duplicate gallery row per click.
 						const id = parseArtifactIdFromResult(tc.result);
-						// The type the store holds, not the one the call asked for: in a store chat
-						// a save without a type is kept as markdown, and the card must not show it
-						// as a page or offer it as an html download.
+						// In a store chat, the type the store keeps, not the html fallback: a save
+						// without a type is kept as markdown, and the card must not show it as a
+						// page or offer it as an html download.
 						const artifactType = savedCardType({
 							stored: id !== '' ? getArtifacts().find((a) => a.id === id)?.type : undefined,
 							asked: inp?.['type'],
