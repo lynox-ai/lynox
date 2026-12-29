@@ -3055,7 +3055,8 @@ export class Engine {
           const at = new Date();
           const pruned = this._backupManager.pruneBackups();
           if (pruned > 0) process.stderr.write(`[lynox] Removed ${String(pruned)} backup(s) older than the retention period\n`);
-          failed = this._backupManager.pastBound(at) > 0;
+          // As the hourly check: a backup near the bound that a check which could not run holds fails too.
+          failed = this._backupManager.pastBound(at) > 0 || this._backupManager.checksHeld(at);
         } catch {
           // A prune that fails leaves the backups as they were; the hourly check tries again.
         }

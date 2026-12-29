@@ -23,7 +23,10 @@ export const BACKUP_AGE_FIRST_SWEEP_MS = 5 * 60_000;
 /** Without a sweep that ran through for this long the health word is `stalled`, whatever kept it. */
 export const BACKUP_AGE_STALL_MS = 3 * BACKUP_AGE_SWEEP_MS;
 
-/** `ok`: ran through. `failed`: a fresh backup was due and was not made, or a backup past the bound is still there. `waited`: something else held the data. */
+/**
+ * `ok`: ran through. `failed`: a fresh backup was due and was not made, a backup past the bound is
+ * still there, or one near it stays because a check could not run. `waited`: something else held the data.
+ */
 export type BackupAgeSweepOutcome = 'ok' | 'failed' | 'waited';
 
 export interface BackupAgeSweepState {
@@ -49,7 +52,7 @@ function replaced(dataDir: string): boolean {
 
 /** One round. Never throws. */
 export async function sweepBackupAge(
-  manager: Pick<BackupManager, 'busy' | 'refreshNewest' | 'pruneBackups' | 'pastBound'>,
+  manager: Pick<BackupManager, 'busy' | 'refreshNewest' | 'pruneBackups' | 'pastBound' | 'checksHeld'>,
   dataDir: string,
   log: (line: string) => void,
 ): Promise<BackupAgeSweepOutcome> {
@@ -82,8 +85,17 @@ export async function sweepBackupAge(
     }
     if (refreshed.status === 'disturbed') return 'waited';
     const past = manager.pastBound(at);
+    // A backup the prune keeps on purpose, because it or a newer one could not be checked or shown
+    // usable, is counted past the bound too: the line then names that cause beside a removal that failed.
+    const checks = manager.checksHeld(at);
     if (past > 0) {
-      log(`[lynox:backup] ${String(past)} backup(s) past their age limit could not be removed, next attempt in an hour\n`);
+      log(checks
+        ? `[lynox:backup] ${String(past)} backup(s) past their age limit are still there: a removal failed, or a backup stays because it or a newer one could not be checked or shown usable, next attempt in an hour\n`
+        : `[lynox:backup] ${String(past)} backup(s) past their age limit could not be removed, next attempt in an hour\n`);
+      return 'failed';
+    }
+    if (checks) {
+      log('[lynox:backup] A backup close to its age limit stays because it or a newer one could not be checked or shown usable, and stays while that holds, next attempt in an hour\n');
       return 'failed';
     }
     return 'ok';

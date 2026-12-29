@@ -25,7 +25,25 @@ export type NotRunCause =
   | { readonly kind: 'waiting'; readonly sinceMs: number }
   | { readonly kind: 'hook' }
   | { readonly kind: 'hold' }
-  | { readonly kind: 'content'; readonly watch: boolean };
+  | { readonly kind: 'content'; readonly watch: boolean }
+  | { readonly kind: 'run_limit'; readonly limitUSD: number; readonly needUSD: number };
+
+/**
+ * A workflow run a spending limit stopped after some of its steps, as the engine stored it with the
+ * run (`LimitStopRunCause`): which limit, its amount, what the run cost, the steps done and the
+ * workflow's steps; the daily and monthly budget with the moment their period starts anew.
+ */
+export interface LimitStopCause {
+  readonly kind: 'limit_stop';
+  readonly limit: 'run' | 'daily' | 'monthly';
+  readonly capUSD: number;
+  readonly spentUSD: number;
+  readonly stepsDone: number;
+  readonly stepsTotal: number;
+  readonly own: boolean;
+  readonly selfHosted: boolean;
+  readonly resetAtMs?: number;
+}
 
 /** What became of a one-shot that never started inside its run: due again at a moment, or ended. */
 export type NotRunNext =
@@ -38,9 +56,10 @@ export type BlockedReason =
   | { kind: 'not_run'; cause: NotRunCause; managed: boolean; selfHosted: boolean; next?: NotRunNext }
   // The hosts of the pages a scheduled workflow was refused; `more`: how many it does not name.
   | { kind: 'read_refused'; hosts: readonly string[]; more?: number; only?: true; asks?: true }
+  | LimitStopCause
   // The tables in which a run held an overwrite of existing rows, as no one could be asked, and how
   // many existing rows it would have overwritten; `more`: how many tables it does not name.
-  | { kind: 'overwrite_held'; tables: readonly string[]; more?: number; rows: number; only?: true; asks?: true };
+  | { kind: 'overwrite_held'; tables: readonly string[]; more?: number; rows: number; only?: true; asks?: true; limitStopped?: true };
 
 type PolicyKind = 'watch_allow_list' | 'watch_deny_all' | 'watch_https';
 
@@ -70,7 +89,10 @@ export type BlockedReasonKey =
   | 'triggers.not_run.waiting' | 'triggers.not_run.waiting_next'
   | 'triggers.not_run.content' | 'triggers.not_run.content_task' | 'triggers.not_run.content_watch'
   | 'triggers.not_run.retry_at' | 'triggers.not_run.from_today' | 'triggers.not_run.from_tomorrow' | 'triggers.not_run.from_on'
-  | 'triggers.not_run.ends_answer' | 'triggers.not_run.ends_content';
+  | 'triggers.not_run.ends_answer' | 'triggers.not_run.ends_content'
+  | 'triggers.not_run.run_limit' | 'triggers.amount_below_cent'
+  | 'triggers.limit_stop.lead_run' | 'triggers.limit_stop.lead_daily' | 'triggers.limit_stop.lead_monthly'
+  | 'triggers.limit_stop.kept' | 'triggers.limit_stop.run_next';
 
 const KEYS: Readonly<Record<PolicyKind, BlockedReasonKey>> = {
   watch_allow_list: 'triggers.blocked_reason.watch_allow_list',
@@ -155,12 +177,14 @@ function wellFormed(cause: NotRunCause): boolean {
     case 'cap': return cause.cap === 'unknown' || (isCap(cause.cap) && isAmount(cause.limitUSD) && isAmount(cause.spentUSD) && isAmount(cause.resetAtMs));
     case 'too_small': return isCap(cause.cap) && isAmount(cause.limitUSD) && isAmount(cause.spentUSD) && isAmount(cause.needUSD) && isAmount(cause.resetAtMs);
     case 'waiting': return isAmount(cause.sinceMs);
+    case 'run_limit': return isAmount(cause.limitUSD) && isAmount(cause.needUSD);
     default: return true;
   }
 }
 
-function usd(amount: number): string {
-  return `$${amount.toFixed(2)}`;
+/** An amount as the engine's notice says it (`usd`): two decimals, or that it is below a cent. */
+function usd(amount: number, t: (key: BlockedReasonKey) => string): string {
+  return amount > 0 && amount < 0.01 ? t('triggers.amount_below_cent') : `$${amount.toFixed(2)}`;
 }
 
 /** Where the moment is said: at the sentence's start, or after "since" (English takes no "on" there). */
@@ -200,23 +224,50 @@ export function notRunReason(reason: { readonly cause: NotRunCause; readonly man
   switch (cause.kind) {
     case 'hook': return managed ? `${t('triggers.not_run.hook')} ${t('triggers.not_run.support')}` : `${t('triggers.not_run.hook')} ${t('triggers.not_run.log')}`;
     case 'hold': return t('triggers.not_run.hold');
+    case 'run_limit': return fill(t('triggers.not_run.run_limit'), { limit: usd(cause.limitUSD, t), need: usd(cause.needUSD, t) });
     case 'content': return `${t('triggers.not_run.content')} ${t(cause.watch ? 'triggers.not_run.content_watch' : 'triggers.not_run.content_task')}${selfHosted ? ` ${t('triggers.not_run.log')}` : ''}`;
     case 'waiting':
       return `${fill(t('triggers.not_run.waiting'), { since: moment(new Date(cause.sinceMs), clock.now, clock.lang, clock.timeZone, t, 'since') })} ${t('triggers.not_run.waiting_next')}`;
     case 'too_small': {
-      const vars = { limit: usd(cause.limitUSD), left: usd(Math.max(0, cause.limitUSD - cause.spentUSD)), need: `${t(cause.atLeast ? 'triggers.not_run.at_least' : 'triggers.not_run.up_to')} ${usd(cause.needUSD)}` };
+      const vars = { limit: usd(cause.limitUSD, t), left: usd(Math.max(0, cause.limitUSD - cause.spentUSD), t), need: `${t(cause.atLeast ? 'triggers.not_run.at_least' : 'triggers.not_run.up_to')} ${usd(cause.needUSD, t)}` };
       if (passed(cause.resetAtMs)) return `${fill(t(`triggers.not_run.was_small_${cause.cap}`), vars)} ${t(`triggers.not_run.since_${cause.cap}`)}`;
       return `${fill(t(`triggers.not_run.small_${cause.cap}`), vars)}${starts(cause.cap, cause.resetAtMs)}${cause.own ? ownStep : step}`;
     }
     case 'cap': {
       if (cause.cap === 'unknown') return `${t('triggers.not_run.unverifiable')} ${ifStays}`;
-      const vars = { limit: usd(cause.limitUSD), spent: usd(cause.spentUSD) };
+      const vars = { limit: usd(cause.limitUSD, t), spent: usd(cause.spentUSD, t) };
       const which = cause.own ? 'own' : 'cap';
       if (passed(cause.resetAtMs)) return `${fill(t(`triggers.not_run.was_${which}_${cause.cap}`), vars)} ${t(`triggers.not_run.since_${cause.cap}`)}`;
       return `${fill(t(`triggers.not_run.${which}_${cause.cap}`), vars)}${starts(cause.cap, cause.resetAtMs)}${cause.own ? ownStep : step}`;
     }
     default: return '';
   }
+}
+
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+
+/**
+ * A workflow run a spending limit stopped, as the engine's card says it (`limitStopCard`): after
+ * which step of how many, at which limit, what it cost, what is kept, the way out. The moment a
+ * budget's period starts anew is said in the reader's zone and left out once it has passed.
+ */
+export function limitStopReason(stop: LimitStopCause, t: (key: BlockedReasonKey) => string, clock: ReasonClock): string {
+  if (!isAmount(stop.capUSD) || !isAmount(stop.spentUSD) || !isCount(stop.stepsDone) || !isCount(stop.stepsTotal)) return '';
+  if (stop.limit !== 'run' && stop.limit !== 'daily' && stop.limit !== 'monthly') return '';
+  const steps = { n: String(stop.stepsDone), total: String(stop.stepsTotal) };
+  const lead = fill(t(`triggers.limit_stop.lead_${stop.limit}`), { ...steps, cap: usd(stop.capUSD, t) });
+  const kept = fill(t('triggers.limit_stop.kept'), { n: steps.n, spent: usd(stop.spentUSD, t) });
+  return [lead, kept, limitStopWayOut(stop, t, clock)].filter((part) => part !== '').join(' ');
+}
+
+/** The way out of such a run: the field of the limit per run, or when the budget starts anew and where to change it. */
+function limitStopWayOut(stop: LimitStopCause, t: (key: BlockedReasonKey) => string, clock: ReasonClock): string {
+  if (stop.limit === 'run') return t('triggers.limit_stop.run_next');
+  const cap = stop.limit;
+  const starts = isAmount(stop.resetAtMs) && stop.resetAtMs! > clock.now.getTime()
+    ? fill(t(`triggers.not_run.starts_${cap}`), { at: moment(new Date(stop.resetAtMs!), clock.now, clock.lang, clock.timeZone, t, 'lead') }) : '';
+  const step = stop.own ? t('triggers.not_run.own_next') : stop.selfHosted ? t('triggers.not_run.next_self') : '';
+  return [starts, step].filter((part) => part !== '').join(' ');
 }
 
 /**
@@ -250,7 +301,7 @@ export function notRunNext(next: NotRunNext | undefined, t: (key: BlockedReasonK
  * read nothing. A cause the last run stored does not; the next run may read the page, or start.
  */
 export function holdsNextRun(reason: BlockedReason | undefined): boolean {
-  return reason !== undefined && reason.kind !== 'watch_fetch' && reason.kind !== 'not_run' && reason.kind !== 'read_refused' && reason.kind !== 'overwrite_held';
+  return reason !== undefined && reason.kind !== 'watch_fetch' && reason.kind !== 'not_run' && reason.kind !== 'read_refused' && reason.kind !== 'overwrite_held' && reason.kind !== 'limit_stop';
 }
 
 /** The sentence around the values; `hosts` is empty where the sentence names none, all empty for a kind this view does not know. */
@@ -261,6 +312,7 @@ export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReason
     const next = before === '' ? '' : notRunNext(reason.next, t, clock);
     return { before: next === '' ? before : `${before} ${next}`, hosts: [], after: '' };
   }
+  if (reason.kind === 'limit_stop') return { before: limitStopReason(reason, t, clock), hosts: [], after: '' };
   if (reason.kind === 'read_refused') {
     // Where the status already says the page was not read (`only`), the line does not say it again (U-845).
     const [before = '', after = ''] = t(reason.only === true ? 'triggers.run_cause.read_refused_only' : 'triggers.run_cause.read_refused').split('{hosts}');

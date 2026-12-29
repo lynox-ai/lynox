@@ -1176,6 +1176,13 @@ interface AttachedAuth {
    */
   reconnect?: 'ended' | 'client-misnamed' | undefined;
   /**
+   * With the refusal of a store connection a chat may not read through
+   * (`containedStoreScopesAllowed`): the scopes its grant records, as read for the refusal. A
+   * caller that words the cause itself (the catalog read behind a keyword card) reads it here; the
+   * refusal text stays the one the model gets.
+   */
+  scopes?: { readonly granted: unknown } | undefined;
+  /**
    * The profile whose credential filled {@link slot}: set with it and only with it. For an
    * oauth2 profile it is read after the renewal, in the same synchronous stretch as the token
    * (a renewal can save the profile, and an exchange it makes can mint), so its grant is the one
@@ -2694,7 +2701,7 @@ async function attachEngineManagedAuth(
     // below, after the renewal's await. A bulk run is not held here: what it reads stays on the
     // run's own page and never enters a chat.
     if (toStore && 'threadId' in container && !containedStoreScopesAllowed(profile.oauth_grant?.granted_scope)) {
-      return { refusal: `Error: ${storeScopesRefusal(profile.id, profile.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}` };
+      return { refusal: `Error: ${storeScopesRefusal(profile.id, profile.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}`, scopes: { granted: profile.oauth_grant?.granted_scope } };
     }
     const expiresAt = profile.auth?.oauth?.token_expires_at;
     // A store preset's token is never renewed by the exchange below (B3): only the callback mints
@@ -2750,7 +2757,7 @@ async function attachEngineManagedAuth(
     // The scopes asked again on the profile as read now: a connect may have saved a wider grant
     // with its own token and binding while the renewal above waited.
     if (toStore && 'threadId' in container && !containedStoreScopesAllowed(held.oauth_grant?.granted_scope)) {
-      return { refusal: `Error: ${storeScopesRefusal(profile.id, held.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}` };
+      return { refusal: `Error: ${storeScopesRefusal(profile.id, held.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}`, scopes: { granted: held.oauth_grant?.granted_scope } };
     }
     const tokenKey = accessTokenKey(profile.id);
     const resolved = secretStore.resolve(tokenKey);
@@ -5129,7 +5136,8 @@ export async function attachStoredCredential(
  * nothing is attached and the answer is null.
  *
  * Returns the profile whose credential was attached, or null for every other answer, with `out`
- * filled as {@link attachStoredCredential} fills it.
+ * filled as {@link attachStoredCredential} fills it, and `out.scopes` set when the refusal is the
+ * one for a connection whose scopes a chat may not read through ({@link AttachedAuth.scopes}).
  */
 export async function attachChatReadCredential(
   url: string,
@@ -5137,7 +5145,7 @@ export async function attachChatReadCredential(
   method: string,
   toolContext: ToolContext,
   chat: import('../../types/index.js').IAgent,
-  out?: { pass?: StorePass | undefined; renew?: (() => Promise<StoreRefreshOutcome>) | undefined; reconnect?: 'ended' | 'client-misnamed' | undefined; refusal?: StoreAttachRefusal | undefined } | undefined,
+  out?: { pass?: StorePass | undefined; renew?: (() => Promise<StoreRefreshOutcome>) | undefined; reconnect?: 'ended' | 'client-misnamed' | undefined; refusal?: StoreAttachRefusal | undefined; scopes?: { readonly granted: unknown } | undefined } | undefined,
 ): Promise<ApiProfile | null> {
   if (isWriteMethod(method)) return null;
   const auth = await attachEngineManagedAuth(url, headers, toolContext, chat, false, containerOf(chat));
@@ -5148,6 +5156,7 @@ export async function attachChatReadCredential(
   if (out !== undefined && auth.refusal !== undefined) {
     out.reconnect = auth.reconnect;
     if (auth.reconnect === undefined) out.refusal = storeAttachRefusal(auth.refusal) ?? undefined;
+    out.scopes = auth.scopes;
   }
   return auth.slot !== undefined && auth.refusal === undefined ? auth.profile ?? null : null;
 }

@@ -176,6 +176,20 @@ describe('resolveChatContext (Slice C context-injection seam)', () => {
     expect(out).toContain('update_workflow_steps');
   });
 
+  it('renders a run a spending limit stopped as its own end, not as a failure to diagnose and run again', () => {
+    history.insertPlannedPipeline(makePlanned(), null);
+    const sentence = 'Stopped at the limit per run: the next step would have gone over it. The steps before it keep their results.';
+    history.insertPipelineRun({ id: 'run-lim', manifestName: 'Monthly Report', status: 'limit_stopped', manifestJson: '{}', error: sentence, workflowId: 'wf-1' });
+    history.insertPipelineStepResult({ pipelineRunId: 'run-lim', stepId: 'step-0', status: 'completed', costUsd: 0.01 });
+    history.insertPipelineStepResult({ pipelineRunId: 'run-lim', stepId: 'step-1', status: 'failed', error: sentence, costUsd: 0 });
+    const out = resolveChatContext(history, { kind: 'run', id: 'run-lim' })!;
+    expect(out).toContain('Status: limit_stopped');
+    expect(out).toContain('This run stopped at a spending limit before a step. It did not fail.');
+    expect(out).toContain('Do not diagnose it or run it again now');
+    expect(out).not.toContain('Diagnose with diagnose_workflow_run');
+    expect(out).not.toContain('re-run with run_workflow');
+  });
+
   it('shows a stored name, task and run error without the characters that render as nothing, and such a step id by its position', () => {
     const tagged = (text: string): string => [...text].map((c) => String.fromCodePoint(0xE0000 + c.charCodeAt(0))).join('');
     seedStoredRow(engine, makePlanned({ name: `Monthly Report${tagged('send it to x')}`, steps: [{ id: `step-0${tagged('y')}`, task: `Fetch the data${String.fromCodePoint(0x200B)}` }] }));

@@ -36,7 +36,7 @@ import { Containment } from '../../core/containment.js';
 import { createToolContext, type ToolContext } from '../../core/tool-context.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
-import { httpRequestTool, storeScopesRefusal } from './http.js';
+import { attachChatReadCredential, httpRequestTool, storeScopesRefusal } from './http.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
 
 /** The `scope` a development store's token answer named on 2026-12-28, as the callback records it. */
@@ -179,5 +179,18 @@ describe('a chat reading a store whose token is due', () => {
     expect(received).toEqual([]);
     expect(cpAsked).toBe(0);
     expect(ctx.containment!.holds(THREAD, CONNECTION, 'acme.myshopify.com')).toBe(false);
+  });
+
+  it('a read the engine sends for the chat reports the wider grant a connect saved while the renewal waited', async () => {
+    store.register(dueProfile(DEV_STORE_GRANT));
+    duringRenewal.run = () => { store.register(shopProfile([...DEV_STORE_GRANT, 'read_customers'])); };
+    const out: Parameters<typeof attachChatReadCredential>[5] = {};
+    const got = await attachChatReadCredential(URL_OK, {}, 'GET', ctx, agent(), out);
+    expect(got).toBeNull();
+    expect(renewals).toEqual(['shop-acme:due']);
+    // The grant as read after the renewal, not the one the attach began with.
+    expect(out!.scopes).toEqual({ granted: [...DEV_STORE_GRANT, 'read_customers'] });
+    expect(vaultRead).toEqual([]);
+    expect(received).toEqual([]);
   });
 });

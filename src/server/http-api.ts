@@ -83,7 +83,7 @@ import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } fr
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
-import { KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
+import { KEYWORD_TYPED_PARTLY_TEXT, KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
 import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
@@ -730,6 +730,8 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
  *  list does not name leaves with the plan's words. */
 const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
   watch_allow_list: false, read_refused: false, overwrite_held: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
+  // Amounts and step counts only.
+  limit_stop: true,
 };
 
 /**
@@ -8806,6 +8808,17 @@ export class LynoxHTTPApi {
       }
       if (!out.ok) {
         const [status, message] = KEYWORD_TYPED_REFUSALS[out.refusal];
+        // `partly`: the catalog was read in part before the refusal, so the card does not say nothing was read.
+        const partly = out.partly === true ? { partly: true } : {};
+        if (out.refusal === 'connection_scopes') {
+          // The owner's own connection: the card names the scopes to remove in the store's app.
+          errorResponse(res, status, out.partly === true ? KEYWORD_TYPED_PARTLY_TEXT.connection_scopes : message, out.refusal, { scopes: out.beyond === null ? null : { named: out.beyond.named, others: out.beyond.others }, ...partly });
+          return;
+        }
+        if (out.refusal === 'erasing' && out.partly === true) {
+          errorResponse(res, status, KEYWORD_TYPED_PARTLY_TEXT.erasing, out.refusal, partly);
+          return;
+        }
         errorResponse(res, status, out.problem === undefined ? message : TYPED_TERMS_PROBLEM_TEXT[out.problem], out.refusal);
         return;
       }
@@ -11840,7 +11853,7 @@ export class LynoxHTTPApi {
         const stored = refused ?? storedRunCause(trigger);
         // Whether the refused page alone ended the run and lynox would ask the owner are facts about
         // the owner's chat: someone the owner let in reads the cause without them.
-        // So are those of a held overwrite.
+        // So are those of a held overwrite, and whether a spending limit also stopped it.
         const reason = stored === null || isOwnerPrincipal(principal) ? stored
           : stored.kind === 'read_refused' ? { kind: stored.kind, hosts: stored.hosts, ...(stored.more === undefined ? {} : { more: stored.more }) }
           : stored.kind === 'overwrite_held' ? { kind: stored.kind, tables: stored.tables, rows: stored.rows, ...(stored.more === undefined ? {} : { more: stored.more }) }
@@ -19910,7 +19923,7 @@ export class LynoxHTTPApi {
         } finally {
           crypto.zeroize(transferKey);
         }
-        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, stampedLeftOut: exportStampedLeftOut, plain: exportPlain } = exported;
+        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, stampedLeftOut: exportStampedLeftOut, containedLeftOut: exportContainedLeftOut, plain: exportPlain } = exported;
         // From here one deadline holds for the whole transfer, from the bundle's size, on top of each
         // request's own: it ends a request still waiting, and no request starts once it has passed.
         const transferMs = transferDeadlineMs(chunks.reduce((n, c) => n + c.data.length, 0));
@@ -20025,6 +20038,8 @@ export class LynoxHTTPApi {
           ...(exportWorkspace !== undefined ? { workspace: exportWorkspace } : {}),
           // Stamped data the bundle left out (collections and keyword cards), named in the done step.
           ...(exportStampedLeftOut !== undefined ? { stamped_left_out: exportStampedLeftOut } : {}),
+          // What the bundle left out of contained chats and bulk runs (counts only), named in the done step too.
+          ...(exportContainedLeftOut !== undefined ? { contained_left_out: exportContainedLeftOut } : {}),
           // Per store the path it took and why a store took the raw path, for the report.
           ...(exportPlain !== undefined ? { plain: exportPlain } : {}),
         });
