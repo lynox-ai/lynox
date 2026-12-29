@@ -704,6 +704,8 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
  *  list does not name leaves with the plan's words. */
 const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
   watch_allow_list: false, read_refused: false, overwrite_held: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
+  // Amounts and step counts only.
+  limit_stop: true,
 };
 
 /**
@@ -11784,7 +11786,7 @@ export class LynoxHTTPApi {
         const stored = refused ?? storedRunCause(trigger);
         // Whether the refused page alone ended the run and lynox would ask the owner are facts about
         // the owner's chat: someone the owner let in reads the cause without them.
-        // So are those of a held overwrite.
+        // So are those of a held overwrite, and whether a spending limit also stopped it.
         const reason = stored === null || isOwnerPrincipal(principal) ? stored
           : stored.kind === 'read_refused' ? { kind: stored.kind, hosts: stored.hosts, ...(stored.more === undefined ? {} : { more: stored.more }) }
           : stored.kind === 'overwrite_held' ? { kind: stored.kind, tables: stored.tables, rows: stored.rows, ...(stored.more === undefined ? {} : { more: stored.more }) }

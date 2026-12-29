@@ -45,7 +45,7 @@ import { stripHidden } from './hidden-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
 import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
-import { parseNotRunNext, parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
+import { parseLimitStopRunCause, parseNotRunNext, parseStoredNotRunCause, type LimitStopRunCause, type NotRunRunCause } from './not-run-cause.js';
 import { parseReadRefusedReason, type ReadRefusedReason } from './read-refused-cause.js';
 import { parseOverwriteHeldReason, type OverwriteHeldReason } from './overwrite-held-cause.js';
 
@@ -1372,6 +1372,11 @@ export class TaskManager {
    * says so. A ONE-SHOT keeps its schedule, as `keepSchedule` does, and is due again at
    * `opts.retryAt` when the caller names one (when the cap opens): due at once, the same cause
    * would stop it again at every tick.
+   *
+   * `'limit_stopped'` is a workflow run a spending limit stopped after at least one of its steps:
+   * the steps before it did their work, the rest did not run. Not a failure, so no retry — the
+   * same occurrence would meet the same limit — and a cron keeps its status; a cron or a watch
+   * goes on to its next time, and a ONE-SHOT is written `completed`, as after a halt.
    */
   /**
    * @param opts.noRetry No retry for this run, whatever the trigger's retries say: a run a
@@ -1399,7 +1404,7 @@ export class TaskManager {
    *   and its failures were reported nowhere).
    */
   recordTaskRun(
-    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
+    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped',
     opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // A run a store connection's erasure overlapped (`TriggerStore.erasureOverlapsRun`, from the
@@ -1418,7 +1423,7 @@ export class TaskManager {
   }
 
   #bookTaskRun(
-    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
+    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped',
     opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
@@ -1436,7 +1441,7 @@ export class TaskManager {
     return this.#recordTaskRun(id, result, status, opts);
   }
 
-  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; scheduleFrom?: string | undefined }): boolean {
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; scheduleFrom?: string | undefined }): boolean {
     // Written with the status on every run end, cleared when this run has none: a cause is never
     // older than the status it explains.
     const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
@@ -1459,7 +1464,9 @@ export class TaskManager {
     // A stop withholds the status for the reason given above; a parked trigger
     // withholds it because its wait is still open. Two causes, one mechanism.
     // A run that never started says nothing about the schedule either (`'not_run'` above).
-    const mayWriteStatus = task.status !== 'waiting' && status !== 'stopped' && status !== 'halted' && status !== 'not_run';
+    // Nor does a run a spending limit stopped (`'limit_stopped'`): the steps before the limit did
+    // their work and nothing broke, so a cron keeps its status as after a run that never started.
+    const mayWriteStatus = task.status !== 'waiting' && status !== 'stopped' && status !== 'halted' && status !== 'not_run' && status !== 'limit_stopped';
     // A one-shot that did not start keeps its time and stays due; a cron or a watch moves on below.
     const oneShotNotRun = status === 'not_run' && !task.schedule_cron && !task.watch_config;
 
@@ -1557,7 +1564,7 @@ export class TaskManager {
       // 'timeout') for the UI.
       if (mayWriteStatus) {
         this.history.updateTrigger(id, { status: 'failed' });
-      } else if ((status === 'stopped' || status === 'halted') && task.status !== 'waiting' && task.status !== 'completed') {
+      } else if ((status === 'stopped' || status === 'halted' || status === 'limit_stopped') && task.status !== 'waiting' && task.status !== 'completed') {
         // Terminal, for the reason in the docstring: this row has no next run and
         // nothing will give it one, so leaving it `open` is a lie the model acts on.
         //
@@ -1608,7 +1615,7 @@ const MAX_RUN_RESULT_CHARS = 10_000;
  * text. Its only strings are the hosts of `read_refused`, each checked for a host's form, and the
  * tables of `overwrite_held`, each checked for a table name's form.
  */
-export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause | ReadRefusedReason | OverwriteHeldReason;
+export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause | ReadRefusedReason | OverwriteHeldReason | LimitStopRunCause;
 
 /**
  * Why a trigger's run does not do its work, for the Triggers view (`blocked_reason` in
@@ -1619,7 +1626,7 @@ export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunR
 export type BlockedReason = { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | RunCause;
 
 /** The run status each kind of stored cause explains; after any other it is not shown. */
-const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run', read_refused: 'failed', overwrite_held: 'failed' };
+const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run', read_refused: 'failed', overwrite_held: 'failed', limit_stop: 'limit_stopped' };
 
 /**
  * The stored cause of a trigger's last run, or null: none stored, the last run ended in another
@@ -1653,6 +1660,9 @@ export function storedRunCause(trigger: { readonly last_run_status?: string | un
   }
   if (v['kind'] === 'overwrite_held') {
     return trigger.last_run_status === CAUSE_SHOWN_AFTER.overwrite_held ? parseOverwriteHeldReason(v) : null;
+  }
+  if (v['kind'] === 'limit_stop') {
+    return trigger.last_run_status === CAUSE_SHOWN_AFTER.limit_stop ? parseLimitStopRunCause(v) : null;
   }
   return null;
 }

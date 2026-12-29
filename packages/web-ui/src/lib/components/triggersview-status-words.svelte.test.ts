@@ -218,6 +218,26 @@ describe('a run that held an overwrite', () => {
 		expect(ways[0]?.closest('.group')?.textContent).toContain('Asks');
 	});
 
+	it.each([
+		['en', 'A spending limit also stopped the run. lynox does not make up the remaining steps. You can change the limits under Settings → Limits.'],
+		['de', 'Ausserdem hat ein Ausgabenlimit den Lauf angehalten. Die übrigen Schritte holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits.'],
+	] as const)('%s: says a spending limit also stopped the run, after the cause and before the way, only where it did', async (locale, sentence) => {
+		viewer = 'owner';
+		rows = [
+			{ ...RUN, id: 'both', title: 'Both', blocked_reason: { ...HELD, asks: true, limitStopped: true } },
+			{ ...RUN, id: 'held', title: 'Held', blocked_reason: { ...HELD, asks: true } },
+		];
+		await render(locale);
+		const lines = [...target.querySelectorAll<HTMLElement>('[data-overwrite-held-limit-stopped]')];
+		expect(lines.map((e) => line(e))).toEqual([sentence]);
+		const card = lines[0]!.closest('.group')!;
+		expect(card.textContent).toContain('Both');
+		const cause = card.querySelector('[data-blocked-reason="overwrite_held"]')!;
+		const way = card.querySelector('[data-overwrite-held-way]')!;
+		expect(cause.compareDocumentPosition(lines[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(lines[0]!.compareDocumentPosition(way) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
 	it('does not name the way to someone the owner let in', async () => {
 		viewer = 'mandate';
 		rows = [{ ...RUN, id: 'asks', title: 'Asks', blocked_reason: { ...HELD, only: true, asks: true } }];
@@ -243,6 +263,7 @@ describe('a run that held an overwrite', () => {
 			"'tasks.run_rows_not_written': { de: 'Zeilen nicht geschrieben', en: 'rows not written' },",
 			"'triggers.run_cause.overwrite_held_more': { de: 'und {n} weiteren', en: 'and {n} more' },",
 			"'triggers.run_cause.overwrite_held_way': { de: 'Soll geschrieben werden, bitte lynox im Chat darum, dann fragt lynox dich vor dem Überschreiben.', en: 'If it should be written, ask lynox in the chat, and lynox will ask you before overwriting.' },",
+			"'triggers.run_cause.overwrite_held_limit_stopped': { de: 'Ausserdem hat ein Ausgabenlimit den Lauf angehalten. Die übrigen Schritte holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits.', en: 'A spending limit also stopped the run. lynox does not make up the remaining steps. You can change the limits under Settings → Limits.' },",
 		]) expect(src).toContain(l);
 	});
 });
@@ -302,5 +323,23 @@ describe('a next run whose time has passed', () => {
 		rows = [{ ...BASE, id: 'bad', title: 'Bad', next_run_at: 'not a date' }];
 		await render();
 		expect(target.querySelector<HTMLElement>('[data-next-run]')?.dataset['nextRun']).toBe('next');
+	});
+});
+
+describe('a workflow run a spending limit stopped', () => {
+	const STOP = { kind: 'limit_stop', limit: 'run', capUSD: 0.1205, spentUSD: 0.0035, stepsDone: 1, stepsTotal: 2, own: false, selfHosted: true };
+
+	it.each([
+		['en', 'stopped at the limit', 'Stopped after step 1 of 2: the next step would have gone over the limit per run of $0.12. Up to then the run cost less than $0.01. The result of step 1 is kept, lynox does not catch up on the other steps. You can change it under Settings → Limits, in the field “Per conversation or run”.'],
+		['de', 'am Limit angehalten', 'Nach Schritt 1 von 2 angehalten: Der nächste Schritt hätte die Grenze pro Lauf von $0.12 überschritten. Bis dahin hat der Lauf unter $0.01 gekostet. Das Ergebnis von Schritt 1 bleibt erhalten, die übrigen Schritte holt lynox nicht nach. Ändern lässt sie sich unter Einstellungen → Limits, im Feld „Pro Gespräch oder Lauf“.'],
+	] as const)('%s: shows its own state in amber, with its word and its card', async (locale, word, card) => {
+		rows = [{ ...BASE, effect: 'run_workflow', id: 'p', title: 'Weekly report', last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'limit_stopped', blocked_reason: STOP }];
+		await render(locale);
+		const span = target.querySelector<HTMLElement>('[data-run-status="limit_stopped"]');
+		expect(span?.dataset['runShown']).toBe('limit_stopped');
+		expect(span?.className).toBe('text-warning');
+		expect((span?.textContent ?? '').replace(/\s+/g, ' ').trim()).toMatch(new RegExp(`· ${word}$`));
+		const reason = target.querySelector<HTMLElement>('[data-blocked-reason="limit_stop"]');
+		expect((reason?.textContent ?? '').trim()).toBe(card);
 	});
 });

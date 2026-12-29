@@ -321,6 +321,8 @@ function planEndStatus(outcome: string | undefined): TrailStatus {
     case 'halted': return 'halted';
     // The spending cap or a check before the run kept it from starting: nothing of it ran.
     case 'not_run': return 'refused';
+    // A spending limit stopped it after some of its steps: it ended, it did not fail.
+    case 'limit_stopped': return 'ended';
     // `interrupted`, `unrecorded` (the end is known to have come, not how) and anything else.
     default: return 'interrupted';
   }
