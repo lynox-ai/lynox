@@ -46,18 +46,19 @@ export function containedTextKeys(slot: ContainedSlot, unknown: ContainedUnknown
 /**
  * The engine's `contained` answer in `GET /api/config` (`core/contained-config.ts`), with whose
  * session asks. A config that could not be read, or a value the engine did not send, reads as off:
- * the page then keeps its read-only texts, which promise less.
+ * the page then keeps its read-only texts. They promise less about what the chat keeps, not about
+ * what goes out: with the DataForSEO way open they leave out that search terms the owner approves
+ * on a card are sent there.
  */
 export interface ContainedView {
 	readonly keeps: boolean;
 	readonly keywordWay: boolean;
 	readonly erasure: boolean;
-	readonly mistralStore: boolean;
 	/** A mandate's session: the texts name the owner of this instance and its store. */
 	readonly mandate: boolean;
 }
 
-export const CONTAINED_VIEW_OFF: ContainedView = Object.freeze({ keeps: false, keywordWay: false, erasure: false, mistralStore: false, mandate: false });
+export const CONTAINED_VIEW_OFF: ContainedView = Object.freeze({ keeps: false, keywordWay: false, erasure: false, mandate: false });
 
 export function readContainedView(ok: boolean, data: unknown): ContainedView {
 	const cfg = ok && typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : null;
@@ -68,7 +69,6 @@ export function readContainedView(ok: boolean, data: unknown): ContainedView {
 		keeps: c['keeps'] === true,
 		keywordWay: c['keyword_way'] === true,
 		erasure: c['erasure'] === true,
-		mistralStore: c['mistral_store'] === true,
 		mandate: cfg !== null && cfg['viewer'] === 'mandate',
 	};
 }
@@ -86,10 +86,4 @@ export function containedNoticeKeys(view: ContainedView): { title: string; body:
 	const body = [`contained.notice_body_kept${view.keywordWay ? '_keywords' : ''}${who}`, 'contained.notice_kept_tables'];
 	if (view.erasure) body.push('contained.notice_kept_erased');
 	return { title: `contained.notice_title_kept${who}`, body };
-}
-
-/** The line under the composer of a chat whose model the provider list refuses, or null. */
-export function mistralStoreLineKey(view: ContainedView): string | null {
-	if (!view.mistralStore) return null;
-	return view.mandate ? 'contained.mistral_store_line_mandate' : 'contained.mistral_store_line';
 }

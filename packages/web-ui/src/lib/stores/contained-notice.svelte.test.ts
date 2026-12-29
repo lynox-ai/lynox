@@ -1,9 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { tIn, tfIn } from '../i18n.svelte.js';
+import { tIn } from '../i18n.svelte.js';
 import {
-	CONTAINED_VIEW_OFF, containedNoticeKeys, containedTextKeys, mistralStoreLineKey, readContainedView, type ContainedView,
+	CONTAINED_VIEW_OFF, containedNoticeKeys, containedTextKeys, readContainedView, type ContainedView,
 } from './contained-text.js';
-import { containedLineText } from './contained-way-out.js';
 
 type Locale = 'de' | 'en';
 const view = (over: Partial<ContainedView>): ContainedView => ({ ...CONTAINED_VIEW_OFF, ...over });
@@ -13,8 +12,6 @@ const notice = (v: ContainedView, l: Locale): string => {
 };
 const bar = (keeps: boolean, unknown: 'provisioned' | null, l: Locale): string =>
 	containedTextKeys('bar', unknown, keeps).map((k) => tIn(l, k)).join(' ');
-const line = (key: string, l: Locale): string =>
-	containedLineText(key, (k) => tIn(l, k), (k, vars) => tfIn(l, k, vars));
 
 const OFF_NOTICE = {
 	de: 'Dieser Chat liest ab jetzt nur noch. Er hat Daten aus deinem Shop gelesen. Solche Daten können versteckte Anweisungen enthalten. Darum ändert dieser Chat nichts mehr und schickt nichts nach draussen. Lesen und erklären geht weiter.',
@@ -68,27 +65,14 @@ describe('a chat that read a store, with tables and reports open to it', () => {
 	});
 });
 
-describe('a chat whose model may not read the store', () => {
-	it('names Mistral and where to pick another provider, for the owner and for a mandate', () => {
-		expect(line(mistralStoreLineKey(view({ mistralStore: true }))!, 'de')).toBe('Shop-Daten gibt lynox bisher nicht an Mistral weiter. Mit Mistral als Chat-Modell liest dieser Chat darum nichts aus dem Shop. Soll er den Shop lesen, wähle unter Einstellungen → Konfiguration → Haupt-Chat-Modell einen anderen Anbieter.');
-		expect(line(mistralStoreLineKey(view({ mistralStore: true }))!, 'en')).toBe('lynox does not pass store data to Mistral so far. With Mistral as the chat model, this chat therefore reads nothing from the store. For it to read the store, pick another provider under Settings → Configuration → Main chat model.');
-		expect(line(mistralStoreLineKey(view({ mistralStore: true, mandate: true }))!, 'de')).toBe('Shop-Daten gibt lynox bisher nicht an Mistral weiter. Mit Mistral als Chat-Modell liest dieser Chat darum nichts aus dem Shop. Soll er den Shop lesen, muss der Inhaber dieser Instanz unter Einstellungen → Konfiguration → Haupt-Chat-Modell einen anderen Anbieter wählen.');
-		expect(line(mistralStoreLineKey(view({ mistralStore: true, mandate: true }))!, 'en')).toBe('lynox does not pass store data to Mistral so far. With Mistral as the chat model, this chat therefore reads nothing from the store. For it to read the store, the owner of this instance has to pick another provider under Settings → Configuration → Main chat model.');
-	});
-
-	it('says nothing where the engine does not refuse the model', () => {
-		expect(mistralStoreLineKey(view({ keeps: true, keywordWay: true, erasure: true, mandate: true }))).toBeNull();
-	});
-});
-
 describe('what the page reads from the config', () => {
 	const cfg = (contained: unknown, viewer?: string): unknown => ({ contained, ...(viewer === undefined ? {} : { viewer }) });
 
 	it('takes each value only when the engine sends true', () => {
-		expect(readContainedView(true, cfg({ keeps: true, keyword_way: true, erasure: true, mistral_store: true }, 'mandate')))
-			.toEqual({ keeps: true, keywordWay: true, erasure: true, mistralStore: true, mandate: true });
+		expect(readContainedView(true, cfg({ keeps: true, keyword_way: true, erasure: true }, 'mandate')))
+			.toEqual({ keeps: true, keywordWay: true, erasure: true, mandate: true });
 		expect(readContainedView(true, cfg({ keeps: true }, 'owner'))).toEqual(view({ keeps: true }));
-		expect(readContainedView(true, cfg({ keeps: 'true', keyword_way: 1, erasure: null, mistral_store: 'yes' }, 'mandate')))
+		expect(readContainedView(true, cfg({ keeps: 'true', keyword_way: 1, erasure: null }, 'mandate')))
 			.toEqual(view({ mandate: true }));
 	});
 

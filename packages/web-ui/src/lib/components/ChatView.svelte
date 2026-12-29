@@ -104,7 +104,7 @@
 	import { containedLineText, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget } from '../stores/contained-way-out.js';
 	import { getThreads } from '../stores/threads.svelte.js';
 	import { configEpoch } from '../stores/config-epoch.svelte.js';
-	import { containedNoticeKeys, containedTextKeys, CONTAINED_VIEW_OFF, mistralStoreLineKey, readContainedView, type ContainedView } from '../stores/contained-text.js';
+	import { containedNoticeKeys, containedTextKeys, CONTAINED_VIEW_OFF, readContainedView, type ContainedView } from '../stores/contained-text.js';
 	import { formatCost } from '../format.js';
 	import { knowledgeCauseKey } from '../stores/knowledge-chip.js';
 
@@ -2004,8 +2004,7 @@
 	});
 
 	/** What the engine runs for a chat that read a store (`readContainedView`): the bar's and the
-	 *  notice's texts, and whether the composer names that the chat model may not read the store.
-	 *  Read in every chat, contained or not, and again after this tab saved the config. */
+	 *  notice's texts. Read again after this tab saved the config. */
 	let containedView = $state<ContainedView>(CONTAINED_VIEW_OFF);
 	let containedViewRead = 0;
 	$effect(() => {
@@ -2017,7 +2016,6 @@
 			.catch(() => { keep(CONTAINED_VIEW_OFF); });
 	});
 	const containedNotice = $derived(containedNoticeKeys(containedView));
-	const mistralStoreLine = $derived(mistralStoreLineKey(containedView));
 
 	/** "Plan in a new chat": the store opens the chat; the composer takes the user's words,
 	 *  unsent, for the user to read and change first. */
@@ -4409,11 +4407,6 @@
 				{#if inputText !== '' && inputText === getContainedPrefill()}<p data-contained-input-note>{t('contained.new_chat_input_note')}</p>{/if}
 				{#if containedOrigin.removedHidden}<p data-contained-removed-hidden>{t('contained.removed_hidden')}</p>{/if}
 			</div>
-		{/if}
-		{#if mistralStoreLine !== null && !threadContained}
-			<!-- The chat model runs on Mistral, which a chat on a store instance may not send store data
-			     to: said before the first message, where the plan-lock line stands in a read-only chat. -->
-			<p class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 text-[13px] md:text-xs text-text-muted" role="status" data-mistral-store-line>{containedLineText(mistralStoreLine, t, tf)}</p>
 		{/if}
 		{#if wayBackShown}
 			<!-- A chat opened with "Plan in a new chat", after its first answer: what it found can go

@@ -229,7 +229,7 @@ describe('the run route takes a contained-origin context (real engine)', () => {
       return (await res.json()) as unknown;
     };
     const off = await contained();
-    expect((off as Record<string, unknown>)['contained']).toEqual({ keeps: false, keyword_way: false, erasure: false, mistral_store: false });
+    expect((off as Record<string, unknown>)['contained']).toEqual({ keeps: false, keyword_way: false, erasure: false });
     expect(containedNoticeKeys(readContainedView(true, off))).toEqual({ title: 'contained.notice_title', body: ['contained.notice_body'] });
     const restore = setContainmentErasureForTests(true);
     try {
