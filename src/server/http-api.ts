@@ -83,7 +83,7 @@ import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } fr
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
-import { KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
+import { KEYWORD_TYPED_PARTLY_TEXT, KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
 import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
@@ -8742,6 +8742,17 @@ export class LynoxHTTPApi {
       }
       if (!out.ok) {
         const [status, message] = KEYWORD_TYPED_REFUSALS[out.refusal];
+        // `partly`: the catalog was read in part before the refusal, so the card does not say nothing was read.
+        const partly = out.partly === true ? { partly: true } : {};
+        if (out.refusal === 'connection_scopes') {
+          // The owner's own connection: the card names the scopes to remove in the store's app.
+          errorResponse(res, status, out.partly === true ? KEYWORD_TYPED_PARTLY_TEXT.connection_scopes : message, out.refusal, { scopes: out.beyond === null ? null : { named: out.beyond.named, others: out.beyond.others }, ...partly });
+          return;
+        }
+        if (out.refusal === 'erasing' && out.partly === true) {
+          errorResponse(res, status, KEYWORD_TYPED_PARTLY_TEXT.erasing, out.refusal, partly);
+          return;
+        }
         errorResponse(res, status, out.problem === undefined ? message : TYPED_TERMS_PROBLEM_TEXT[out.problem], out.refusal);
         return;
       }
