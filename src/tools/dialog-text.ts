@@ -375,9 +375,19 @@ export interface HttpDialog {
   /** That the write is asked every time, after `noteUnread` when nothing else says so. */
   readonly noteEveryTime: PromptText;
   readonly noteConnected: PromptText;
+  /**
+   * A GraphQL request to a connected account whose body lynox read as a query only, asked as a write
+   * all the same. `why` names the one form difference that holds it, when exactly one
+   * does; otherwise the general reason. Only where the body was read (never with `bodyUnreadable`
+   * or `bodyTooLarge`); the closing sentence only where it is shown below (not with `bodySecret`).
+   */
+  readonly noteQueryOnly: (why: QueryOnlyReason | undefined, bodyShown: boolean) => PromptText;
   readonly noteSession: PromptText;
   readonly sentNote: (method: string, names: string) => PromptText;
 }
+
+/** The one form difference that holds a query-only GraphQL request to a connected store for a question (`noteQueryOnly`). */
+export type QueryOnlyReason = 'address' | 'person';
 
 export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
   en: {
@@ -399,6 +409,7 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteUnread: pv` Its body may name another method, which lynox cannot read, so the request counts as the strongest write.`,
     noteEveryTime: pv` It is asked every time.`,
     noteConnected: pv` A write to a connected account is asked every time.`,
+    noteQueryOnly: (why, bodyShown) => pv` As far as lynox can read the body, this is a query only and changes nothing. lynox asks anyway because ${why === 'address' ? pv`it does not go to the address lynox reads the shop through` : why === 'person' ? pv`it comes from another person's run` : pv`the request does not come in the form lynox lets through without asking`}.${bodyShown ? pv` What it sends is shown below.` : pv``}`,
     noteSession: pv` In this session every write is asked.`,
     sentNote: (method, names) => pv` It is sent as a ${method} that also names ${names}; a server may run any of these.`,
   },
@@ -421,6 +432,7 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteUnread: pv` Der Body der Anfrage kann eine andere Methode nennen, die lynox nicht lesen kann. Darum zählt die Anfrage als stärkster Schreibzugriff.`,
     noteEveryTime: pv` lynox fragt jedes Mal.`,
     noteConnected: pv` Beim Schreiben in ein verbundenes Konto fragt lynox jedes Mal.`,
+    noteQueryOnly: (why, bodyShown) => pv` Soweit lynox den Body lesen kann, ist es eine reine Abfrage, die nichts ändert. lynox fragt trotzdem, weil ${why === 'address' ? pv`sie nicht an die Adresse geht, über die lynox den Shop liest` : why === 'person' ? pv`sie aus dem Lauf einer anderen Person kommt` : pv`die Anfrage nicht in der Form kommt, die lynox ohne Rückfrage durchlässt`}.${bodyShown ? pv` Was sie mitschickt, steht darunter.` : pv``}`,
     noteSession: pv` In dieser Sitzung fragt lynox bei jedem Schreiben.`,
     sentNote: (method, names) => pv` Sie geht als ${method} hinaus und nennt dabei auch ${names}; ein Server kann jede davon ausführen.`,
   },

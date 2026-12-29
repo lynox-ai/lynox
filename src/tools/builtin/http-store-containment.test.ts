@@ -50,6 +50,8 @@ import { attachStoredCredential, httpRequestTool, shopifyGraphqlRead, SHOPIFY_TR
 import { SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION } from '../../core/shopify-host.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
 import { shopifyAdminApiVersion } from '../../core/shopify-graphql.js';
+import { flattenPrompt } from '../../core/prompt-value.js';
+import { HTTP_DIALOG } from '../dialog-text.js';
 
 const ORIGIN = 'https://acme.myshopify.com';
 const URL_OK = `${ORIGIN}/admin/api/2025-10/shop.json`;
@@ -833,5 +835,102 @@ describe('the owner\'s GraphQL read of a connected store asks nothing', () => {
     expect(shopifyGraphqlRead({ url: 'https://api.example.com/admin/api/2025-10/graphql.json', method: 'POST', headers: json, body: READ })).toBe(false);
     expect(shopifyGraphqlRead({ url: GRAPHQL, method: 'POST', headers: { ...json, ' accept': 'application/json' }, body: READ })).toBe(false);
     expect(shopifyGraphqlRead({ url: GRAPHQL, method: 'POST', headers: json })).toBe(false);
+  });
+});
+
+describe('a read of the connected store on another API version, and a query asked as a write', () => {
+  const PINNED = shopifyAdminApiVersion()!;
+  const GRAPHQL = `${ORIGIN}/admin/api/${PINNED}/graphql.json`;
+  const OLD = `${ORIGIN}/admin/api/2024-01/graphql.json`;
+  const json = { 'Content-Type': 'application/json' };
+  const READ = JSON.stringify({ query: '{ products(first: 10) { edges { node { id title seo { title description } } } } }' });
+  const WRITE = JSON.stringify({ query: 'mutation { productUpdate(input: {id: "gid://shopify/Product/1", title: "x"}) { product { id } } }' });
+  let questions: string[];
+  beforeEach(() => { questions = []; });
+
+  function caller(principal: RequestPrincipal = OWNER_PRINCIPAL, lang?: 'de' | 'en'): never {
+    const a = agent({ current: 'thread-3' }) as unknown as Record<string, unknown>;
+    return {
+      ...a, principal, dialogLanguage: lang,
+      promptUser: async (q: unknown) => { questions.push(flattenPrompt(q as never)); return 'deny'; },
+      secretStore: { ...(a['secretStore'] as object), containsSecretAsHost: () => false },
+    } as never;
+  }
+
+  async function send(a: never, input: { url: string; method: string; headers?: Record<string, string>; body?: string }): Promise<string> {
+    try {
+      return await httpRequestTool.handler(input, a);
+    } catch (err) {
+      if (err instanceof ToolSoftFailure) return err.agentVisibleResult;
+      return `thrown: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  const refuses = (input: { url: string; method: string; headers?: Record<string, string>; body?: string }, store: ToolContext['apiStore'] = ctx.apiStore): string | null =>
+    httpRequestTool.refusesUnasked!(input, { ...ctx, apiStore: store }, { autonomy: undefined });
+
+  it('a query on another version is refused before any question, naming the pinned endpoint', () => {
+    const out = refuses({ url: OLD, method: 'POST', headers: json, body: READ });
+    expect(out).toBe(`Not sent: the connected store acme.myshopify.com is read at Admin API version ${PINNED}, the one this engine's own requests use, and this request names another. Send the same query to ${GRAPHQL}; you do not need to ask the user which version to use.`);
+    expect(out).not.toContain('2024-01');
+  });
+
+  it('the same query on a host with no stored Shopify connection is not refused by this check', () => {
+    expect(refuses({ url: OLD, method: 'POST', headers: json, body: READ }, new ApiStore())).toBeNull();
+    const other = new ApiStore();
+    other.register({ ...shopProfile(), auth: { type: 'bearer', token_key: 'T' } } as ApiProfile);
+    expect(refuses({ url: OLD, method: 'POST', headers: json, body: READ }, other)).toBeNull();
+    expect(refuses({ url: 'https://evil.myshopify.com/admin/api/2024-01/graphql.json', method: 'POST', headers: json, body: READ })).toBeNull();
+  });
+
+  it.each([
+    ['the pinned version', { url: GRAPHQL, body: READ }],
+    ['a mutation on another version', { url: OLD, body: WRITE }],
+    ['another header on another version', { url: OLD, body: READ, headers: { ...json, 'X-Extra': '1' } }],
+    ['a query string on another version', { url: `${OLD}?x=1`, body: READ }],
+    ['another path', { url: `${ORIGIN}/admin/api/2024-01/products.json`, body: READ }],
+    ['a version that is no release month', { url: `${ORIGIN}/admin/api/latest/graphql.json`, body: READ }],
+  ] as [string, { url: string; body: string; headers?: Record<string, string> }][])('%s is left to the checks after it', (_label, req) => {
+    expect(refuses({ url: req.url, method: 'POST', headers: req.headers ?? json, body: req.body })).toBeNull();
+  });
+
+  it('another person\'s same query names their run as the reason', async () => {
+    const helper = { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'm-1' } as RequestPrincipal;
+    await send(caller(helper, 'en'), { url: GRAPHQL, method: 'POST', headers: json, body: READ });
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).toContain(' As far as lynox can read the body, this is a query only and changes nothing. lynox asks anyway because it comes from another person\'s run. What it sends is shown below.');
+  });
+
+  it('a query held by two differences gets the general reason', async () => {
+    // The handler alone (the refusal before it is the agent's): another person's run on another
+    // version, neither of which mended alone makes it a read.
+    const helper = { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'm-1' } as RequestPrincipal;
+    await send(caller(helper, 'en'), { url: OLD, method: 'POST', headers: json, body: READ });
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).toContain(' lynox asks anyway because the request does not come in the form lynox lets through without asking. What it sends is shown below.');
+  });
+
+  it('the owner\'s query on another address alone names the address', async () => {
+    await send(caller(OWNER_PRINCIPAL, 'en'), { url: OLD, method: 'POST', headers: json, body: READ });
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).toContain(' lynox asks anyway because it does not go to the address lynox reads the shop through. What it sends is shown below.');
+  });
+
+  it('a mutation keeps the sentence on writing to a connected account', async () => {
+    await send(caller(OWNER_PRINCIPAL, 'de'), { url: GRAPHQL, method: 'POST', headers: json, body: WRITE });
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).toContain('Beim Schreiben in ein verbundenes Konto fragt lynox jedes Mal.');
+    expect(questions[0]).not.toContain('reine Abfrage');
+  });
+
+  it('the closing sentence stands only where the body is shown below', () => {
+    expect(flattenPrompt(HTTP_DIALOG.de.noteQueryOnly(undefined, false))).toBe(' Soweit lynox den Body lesen kann, ist es eine reine Abfrage, die nichts ändert. lynox fragt trotzdem, weil die Anfrage nicht in der Form kommt, die lynox ohne Rückfrage durchlässt.');
+    expect(flattenPrompt(HTTP_DIALOG.en.noteQueryOnly('address', false))).toBe(' As far as lynox can read the body, this is a query only and changes nothing. lynox asks anyway because it does not go to the address lynox reads the shop through.');
+  });
+
+  it('a body too large to show is never called a query', async () => {
+    const big = JSON.stringify({ query: `{ shop { name } } # ${'x'.repeat(70_000)}` });
+    const out = await send(caller(OWNER_PRINCIPAL, 'de'), { url: OLD, method: 'POST', headers: json, body: big });
+    expect(questions.some((q) => q.includes('reine Abfrage')), out).toBe(false);
   });
 });
