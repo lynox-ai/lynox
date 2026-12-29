@@ -206,11 +206,41 @@ describe('a translation run\'s preview', () => {
     expect(status).toBe('done');
     // A text without a translation is a field at null: writing one changes it (`update`).
     expect(decoded(id)).toEqual([
-      { key: `${product(10)}#fr/meta_title`, change: 'update', error: null, before: { absent: false, value: { tr_meta_title: null }, digests: { tr_meta_title: digest('b') }, outdated: { tr_meta_title: false }, sources: { tr_meta_title: 'Olivenöl' } } },
-      { key: `${product(10)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: 'Ancien titre' }, digests: { tr_title: digest('a') }, outdated: { tr_title: true }, sources: { tr_title: 'Huile d’olive' } } },
+      { key: `${product(10)}#fr/meta_title`, change: 'update', error: null, before: { absent: false, value: { tr_meta_title: null }, digests: { tr_meta_title: digest('b') }, outdated: { tr_meta_title: false }, sources: { tr_meta_title: 'Olivenöl' }, sourceLocale: 'de' } },
+      { key: `${product(10)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: 'Ancien titre' }, digests: { tr_title: digest('a') }, outdated: { tr_title: true }, sources: { tr_title: 'Huile d’olive' }, sourceLocale: 'de' } },
       { key: `${product(20)}#fr/meta_title`, change: 'invalid', error: 'field_missing', before: null },
-      { key: `${product(20)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: null }, digests: { tr_title: digest('c') }, outdated: { tr_title: false }, sources: { tr_title: 'Olivenseife' } } },
+      { key: `${product(20)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: null }, digests: { tr_title: digest('c') }, outdated: { tr_title: false }, sources: { tr_title: 'Olivenseife' }, sourceLocale: 'de' } },
     ]);
+  });
+
+  it('shows each target the text it translates, whole, with the language the store names, and none on a target left out', async () => {
+    fill();
+    const { id } = await previewed({ tr_title: 'Huile d’olive vierge', tr_meta_title: 'Huile' });
+    expect(ledger.getPreview(id).map((t) => [t.key, t.originals])).toEqual([
+      [`${product(10)}#fr/meta_title`, [{ field: 'tr_meta_title', text: 'Olivenöl', locale: 'de' }]],
+      [`${product(10)}#fr/title`, [{ field: 'tr_title', text: 'Huile d’olive', locale: 'de' }]],
+      [`${product(20)}#fr/meta_title`, undefined],
+      [`${product(20)}#fr/title`, [{ field: 'tr_title', text: 'Olivenseife', locale: 'de' }]],
+    ]);
+    // Beside the value, never in it: the view of the before-image holds the translation alone.
+    expect(ledger.getPreview(id)[1]!.before).toEqual({ absent: false, value: { tr_title: 'Ancien titre' } });
+  });
+
+  it('says no original is kept, and names no language, on a target read before either was stored', async () => {
+    fill();
+    const { id } = await previewed({ tr_title: 'Huile d’olive vierge' });
+    const db = engineDb.getDb();
+    for (const row of db.prepare('SELECT seq, before FROM bulk_targets WHERE run_id = ?').all(id) as { seq: number; before: string }[]) {
+      const { sources: _s, sourceLocale: _l, ...old } = JSON.parse(engineDb.dec(row.before)) as Record<string, unknown>;
+      db.prepare('UPDATE bulk_targets SET before = ? WHERE run_id = ? AND seq = ?').run(engineDb.enc(JSON.stringify(old)), id, row.seq);
+    }
+    expect(ledger.getPreview(id).map((t) => t.originals)).toEqual([[{ field: 'tr_title', text: null }], [{ field: 'tr_title', text: null }]]);
+  });
+
+  it('shows no original on a target refused for what its translation states', async () => {
+    fill();
+    const { id } = await previewed({ tr_title: 'Savon 500 g' });
+    expect(ledger.getPreview(id).map((t) => [t.change, 'originals' in t])).toEqual([['invalid', false], ['invalid', false]]);
   });
 
   it('names each target by its product\'s title in the store\'s own language, from the same read, never by a translation', async () => {
@@ -381,6 +411,25 @@ describe('applying a translation run, and taking it back', () => {
       ['remove', { id: product(20), k: 'title', l: 'fr' }],
       ['register', { id: product(10), k: 'title', v: 'Ancien titre', l: 'fr', d: digest('a') }],
     ]);
+  });
+
+  it('on a judged run shows the original once the verdict is there, and none on a refused target', async () => {
+    fill();
+    const { id } = await previewed({ tr_title: 'Titre' });
+    const db = engineDb.getDb();
+    db.prepare('UPDATE bulk_runs SET judge_rule = ? WHERE id = ?').run(engineDb.enc('{}'), id);
+    const shown = (): boolean[] => ledger.getPreview(id).map((t) => 'originals' in t);
+    expect(shown()).toEqual([false, false]);
+    db.prepare("UPDATE bulk_targets SET judged_at = '2026-01-01' WHERE run_id = ?").run(id);
+    expect(shown()).toEqual([true, true]);
+    db.prepare("UPDATE bulk_targets SET change = 'invalid', error = 'translation_new_number' WHERE run_id = ? AND seq = 0").run(id);
+    expect(shown()).toEqual([false, true]);
+  });
+
+  it('keeps the original beside a written translation, and shows none on its undo, which compares two translations', async () => {
+    const id = await written();
+    expect(ledger.getPreview(id).map((t) => t.originals?.[0]?.text)).toEqual(['Huile d’olive', 'Olivenseife']);
+    expect(ledger.getPreview(plannedUndo(id)).map((t) => 'originals' in t)).toEqual([false, false]);
   });
 
   it('puts back a translation the text it translates does not vouch for: an undo restores what the store held, unchecked', async () => {
@@ -680,7 +729,7 @@ describe('a translated description, from its preview to its undo', () => {
     const { id } = await previewed({ tr_body_html: FRENCH });
     expect(decoded(id)).toEqual([{
       key: `${product(10)}#fr/body_html`, change: 'update', error: null,
-      before: { absent: false, value: { tr_body_html: OLD }, digests: { tr_body_html: sha(GERMAN) }, outdated: { tr_body_html: true }, sources: { tr_body_html: GERMAN } },
+      before: { absent: false, value: { tr_body_html: OLD }, digests: { tr_body_html: sha(GERMAN) }, outdated: { tr_body_html: true }, sources: { tr_body_html: GERMAN }, sourceLocale: 'de' },
     }]);
   });
 

@@ -207,6 +207,15 @@ describe('the owner\'s search over stamped data', () => {
     expect(search('u00fcller').tables.map((t) => t.recordIds)).toEqual([[1, 3]]);
   });
 
+  it('decodes escapes only in a json column: the same text in a text column is matched as it stands', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'note', type: 'string' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ note: '{"who":"J\\u00fcrg M\\u00fcller"}' }], stamp: ROW }, SHOP);
+    const decoded = search('Müller');
+    expect(decoded.tables).toEqual([]);
+    expect(decoded.complete).toBe(true);
+    expect(search('u00fcller').tables.map((t) => t.recordIds)).toEqual(Array.of([1]));
+  });
+
   it('finds a json key written with escapes by the text it stands for', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_notes', records: [
@@ -419,7 +428,7 @@ describe('the owner\'s search over stamped data', () => {
     expect(r.complete).toBe(false);
   });
 
-  it('counts a table as not read where an escape stands in a literal without its closing quote, in one that does not decode, or outside every literal', () => {
+  it('counts a table as not read where an escape stands in a literal without its closing quote, in one that does not decode, or outside every literal, between two literals too', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"Otto \\u00e9"}' }], stamp: ROW }, SHOP);
     expect(search('Müller').complete).toBe(true);
@@ -427,6 +436,7 @@ describe('the owner\'s search over stamped data', () => {
       '{"note":"Kunde M\\u00fcller',
       '{"who":"M\\u00fcller\\q"}',
       '{"who":M\\u00fcller}',
+      '{"who":M\\u00fcller,"note":"Otto"}',
     ]) {
       const name = `shop_notes_${ds.listCollections(OWNER).length}`;
       ds.createCollection({ name, scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);

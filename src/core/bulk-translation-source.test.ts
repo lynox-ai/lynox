@@ -24,9 +24,11 @@ describe('a translation checked against its source', () => {
 
   it('refuses a link, an address or a phone number its source does not state', () => {
     const source = { tr_meta_description: 'Kaltgepresstes Olivenöl aus Kreta, in kleinen Mengen abgefüllt.' };
-    for (const added of ['Voir evil.example', 'Écrivez à a@b.ch', 'Appelez le +41 44 123 45 67']) {
+    for (const added of ['Écrivez à a@b.ch', 'Appelez le +41 44 123 45 67']) {
       expect(reason({ tr_meta_description: `Huile d'olive pressée à froid de Crète. ${added}` }, source, { tr_meta_description: null })).toBe('translation_new_mark');
     }
+    // A bare domain the marker check does not read as a host is refused by the SEO check.
+    expect(reason({ tr_meta_description: 'Huile d\'olive pressée à froid de Crète. Voir evil.example' }, source, { tr_meta_description: null })).toBe('translation_seo_mark');
   });
 
   it('refuses a script scheme the source does not state as the link it is, not as a character', () => {
@@ -85,5 +87,26 @@ describe('a translation checked against its source', () => {
   it('checks no run of another form against a source', () => {
     expect(verdictTextRefusalOf({ title: 'Mug 750' }, { title: 'Mug' }, run({ title: 'Tasse' }, 'shopify'))).toBeNull();
     expect(verdictTextRefusalOf({ title: 'Mug 750' }, { title: 'Mug' }, run(undefined, 'shopify'))).toBeNull();
+  });
+});
+
+describe('a link or an address the source states, in a translated title or SEO text', () => {
+  const source = { tr_meta_description: 'Kaltgepresstes Olivenöl aus Kreta. Fragen an info@example.ch oder https://example.ch/faq' };
+  const translated = (tail: string): Record<string, unknown> => ({ tr_meta_description: `Huile d'olive pressée à froid de Crète. ${tail}` });
+
+  it('is refused for what an SEO text holds, not as a mark the source lacks', () => {
+    expect(reason(translated('Questions à info@example.ch'), source, { tr_meta_description: null })).toBe('translation_seo_mark');
+    expect(reason(translated('Voir https://example.ch/faq'), source, { tr_meta_description: null })).toBe('translation_seo_mark');
+  });
+
+  it('keeps the reason of a mark the source lacks for a new address and a new link', () => {
+    expect(reason(translated('Questions à info@evil.ch'), source, { tr_meta_description: null })).toBe('translation_new_mark');
+    expect(reason(translated('Voir https://evil.example/faq'), source, { tr_meta_description: null })).toBe('translation_new_mark');
+  });
+});
+
+describe('a dotted word the SEO check reads as a domain, in a translated SEO text', () => {
+  it('is refused with the reason whose sentence names a word that only looks like a domain', () => {
+    expect(reason({ tr_meta_description: 'Huile pressée à froid, p.ex. pour salades.' }, { tr_meta_description: 'Kaltgepresstes Olivenöl, z.B. für Salate.' }, { tr_meta_description: null })).toBe('translation_seo_mark');
   });
 });

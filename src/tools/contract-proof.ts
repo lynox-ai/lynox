@@ -14,7 +14,10 @@
  * - `engine_read`: a bulk run's stored contract with every write verb taken out, which carries
  *   only the reads the engine builds for that run (`bulk-ledger.ts`);
  * - `catalog_read`: the contract a chat's catalog page is read with, built inside the guard
- *   from the store host alone (`permission-guard.ts`).
+ *   from the store host alone (`permission-guard.ts`);
+ * - `webhook_subscription`: the contract the instance creates, lists or deletes one of its own
+ *   webhook subscriptions with, built inside the guard from the store host and the instance's
+ *   own callback address (`permission-guard.ts`).
  *
  * A brand sits on one object. A copy of it (a spread, JSON, `structuredClone`) carries none and is
  * refused wherever a brand is asked for, which fails closed. Every branded contract is a deep
@@ -23,12 +26,13 @@
  */
 import type { CapabilityContract } from '../types/capability-contract.js';
 
-/** What a brand stands for. A person accepted `workflow` and `bulk`; the engine built the reads of the other two. */
+/** What a brand stands for. A person accepted `workflow` and `bulk`; the engine built the requests of the others. */
 export type ContractBrand =
   | { readonly kind: 'workflow'; readonly grantId: string }
   | { readonly kind: 'bulk'; readonly runId: string }
   | { readonly kind: 'engine_read'; readonly runId: string }
-  | { readonly kind: 'catalog_read' };
+  | { readonly kind: 'catalog_read' }
+  | { readonly kind: 'webhook_subscription' };
 
 const BRANDS = new WeakMap<CapabilityContract, ContractBrand>();
 
@@ -80,6 +84,11 @@ export function issueEngineReadBrand(contract: CapabilityContract, runId: string
 /** The contract a chat's catalog page is read with, built by the guard from the store host. */
 export function issueCatalogReadBrand(contract: CapabilityContract): CapabilityContract {
   return issue(contract, { kind: 'catalog_read' });
+}
+
+/** The contract a webhook subscription is created, listed or deleted with, built by the guard. */
+export function issueWebhookSubscriptionBrand(contract: CapabilityContract): CapabilityContract {
+  return issue(contract, { kind: 'webhook_subscription' });
 }
 
 /**

@@ -37,7 +37,7 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { normalizeHostForMatch } from './shopify-host.js';
+import { isShopifyAdminHost, normalizeHostForMatch } from './shopify-host.js';
 import { isRetargetingHeaderName, readsAsContentEncoding, readsAsContentType } from './outbound-write.js';
 
 /** Headers that carry a credential, any of which a pass must account for. */
@@ -237,6 +237,61 @@ const TRANSLATION_WRITE_WORD = /(?:translations|marketLocalizations)(?:Register|
  */
 export function translationWriteReading(body: string): LayerReading {
   return readLayers(body, TRANSLATION_WRITE_WORD);
+}
+
+/**
+ * Every Admin API field that creates, changes, deletes or reads a webhook subscription
+ * (`webhookSubscriptionCreate`, `…Update`, `…Delete`, `eventBridgeWebhookSubscriptionCreate`,
+ * `pubSubWebhookSubscriptionCreate`, `webhookSubscriptions`, `webhookSubscriptionsCount`): all of
+ * them name it. Matched anywhere, as {@link TRANSLATION_WRITE_WORD} is.
+ */
+const WEBHOOK_SUBSCRIPTION_WORD = /webhookSubscription/i;
+
+/**
+ * What a request body to a store shows of a webhook subscription field in its layers
+ * ({@link readLayers}). A subscription decides where the store sends its events, and its address
+ * carries a trigger's route token, so only the instance's own grant sends one
+ * (`withShopifyWebhookSubscription`), never an agent's request.
+ */
+export function webhookSubscriptionReading(body: string): LayerReading {
+  return readLayers(body, WEBHOOK_SUBSCRIPTION_WORD);
+}
+
+/** How often an address is percent-decoded before it counts as one that does not settle. */
+const WEBHOOK_URL_DECODE_LAYERS = 8;
+
+/**
+ * Whether a request to a Shopify store names a webhook: in its address or in its body's layers
+ * ({@link webhookSubscriptionReading}). The address is read as the transport sends it (`new URL`'s
+ * form), then percent-decoded again and again until it settles, as a path or a query a server
+ * decodes; a tab or a line break the parser or a server drops is dropped from each layer before
+ * it is read. A store address that cannot be decoded, or that has not settled after
+ * {@link WEBHOOK_URL_DECODE_LAYERS} passes, counts as naming one; one that cannot be parsed is
+ * not a store address. Used by the agent's request
+ * (`http.ts`) and by every bulk request (`bulk-external.ts`).
+ */
+export function namesShopifyWebhook(url: string, body: unknown): boolean {
+  let parsed: URL;
+  // An address that cannot be parsed is not sent: the request is refused further on as an
+  // invalid address, so it is not told that it names a webhook.
+  try { parsed = new URL(url); } catch { return false; }
+  if (!isShopifyAdminHost(parsed.hostname)) return false;
+  let layer = parsed.href;
+  let settled = false;
+  for (let i = 0; i < WEBHOOK_URL_DECODE_LAYERS; i++) {
+    const read = layer.replace(/[\t\r\n]/g, '');
+    if (/webhook/i.test(read)) return true;
+    let next: string;
+    try { next = decodeURIComponent(read); } catch { return true; }
+    if (next === read) { settled = true; break; }
+    layer = next;
+  }
+  if (!settled) return true;
+  if (body === undefined || body === null) return false;
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  // A body whose layers cannot be read to their end is left to the caller's own checks, which
+  // refuse such a write to the store; a subscription's address is in the path or the body.
+  return webhookSubscriptionReading(text) === 'names';
 }
 
 /** The `Content-Type` values a credential request may send, as `http.ts` lets a connected write send them. */

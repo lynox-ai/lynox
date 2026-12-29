@@ -1242,9 +1242,9 @@ export async function spawnViaAgent(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut, stoppedCallUsd(agent));
     }
-    throw err;
+    throw withStepSpend(err, tokensIn, tokensOut, stoppedCallUsd(agent));
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
@@ -1852,15 +1852,59 @@ export async function spawnInline(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut, stoppedCallUsd(agent));
     }
-    throw err;
+    throw withStepSpend(err, tokensIn, tokensOut, stoppedCallUsd(agent));
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
     // Deregister + backstop fold — see spawnViaAgent's finally.
     taintWiring.release(agent);
   }
+}
+
+/** What a step's agent had spent when its spawn threw, by the error it threw. */
+interface SpendOnThrow {
+  /** Tokens of the turns that answered in full (the turn-end events the spawn counted). */
+  tokensIn: number;
+  tokensOut: number;
+  /** The upper bound of a call cut off mid-stream before its turn end was counted (the agent's
+   *  stopped-call booking), already priced; 0 when no such call was cut. */
+  stoppedCallUsd: number;
+}
+const spentWhenThrown = new WeakMap<object, SpendOnThrow>();
+
+/**
+ * What the agent booked to its caps for calls it cut off mid-stream (a timeout, the owner's stop, a
+ * provider error after the provider answered) and whose turn end the spawn never counted: their
+ * upper bound. A call cut off after its turn end is in the spawn's tokens already and adds nothing.
+ * 0 when it cannot be read.
+ */
+function stoppedCallUsd(agent: { getStoppedCallUncountedCostUsd?: () => number }): number {
+  try {
+    const usd = typeof agent.getStoppedCallUncountedCostUsd === 'function' ? agent.getStoppedCallUncountedCostUsd() : 0;
+    return Number.isFinite(usd) && usd > 0 ? usd : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Mark `err` with what a step's agent had spent when its spawn ended in a throw (a timeout, the
+ * owner's stop, a provider error after some turns answered): the tokens of the turns that answered,
+ * and the upper bound of a call cut off mid-stream. Returns `err` unchanged, so the runner can still
+ * stamp and book what the step cost; the error keeps its type and message.
+ */
+export function withStepSpend<E>(err: E, tokensIn: number, tokensOut: number, stoppedCallUsdValue = 0): E {
+  if (typeof err === 'object' && err !== null && (tokensIn > 0 || tokensOut > 0 || stoppedCallUsdValue > 0)) {
+    spentWhenThrown.set(err, { tokensIn, tokensOut, stoppedCallUsd: stoppedCallUsdValue });
+  }
+  return err;
+}
+
+/** What {@link withStepSpend} marked on `err`, or `undefined` when it carries nothing. */
+export function stepSpendOnThrow(err: unknown): SpendOnThrow | undefined {
+  return typeof err === 'object' && err !== null ? spentWhenThrown.get(err) : undefined;
 }
 
 /**
