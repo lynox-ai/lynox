@@ -413,6 +413,7 @@ describe('the DataStore source', () => {
     // Reads of the store's own upkeep, whose answer reaches no reader: each with why.
     const UPKEEP: Readonly<Record<string, string>> = {
       dropStampedFor: 'the erasure of a connection drops the tables stamped with it',
+      eraseStampedCollection: 'the owner\'s erasure drops one stamped table; it reads no field of it',
       collectionIdOf: 'a table\'s id for the instance trail, no field of it',
       ensureCollectionIds: 'boot: gives every table an id',
       ensureSourceColumns: 'boot: adds the columns the store writes itself',

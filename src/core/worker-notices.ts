@@ -223,6 +223,21 @@ export function memberEndOfStatus(status: string | null | undefined): MemberEnd 
   }
 }
 
+/**
+ * What anyone but the owner reads in place of a last run's result that has member-connection lines,
+ * or the mark that it may hold some (`lastRunResultFor`). With lines the sentence says a connection
+ * was refused; with only the mark it does not. The mark has two sources: the v112 migration, where
+ * the result may hold a list of its own in the same form (a failed workflow's grant notes, a bulk
+ * halt's counts) and no refusal at all; and a store erasure that took the lines (`clearTriggers`),
+ * where a refusal was certain. Both read the sentence that only says the result is the owner's: for
+ * the second it says less than it could, never something false, and the mark carries nothing to
+ * tell the two apart.
+ */
+export function endForMandates(n: WorkerNotices, t: { last_run_status?: string | null | undefined; last_run_member_notes?: readonly string[] | undefined }): string {
+  const end = memberEndOfStatus(t.last_run_status);
+  return (t.last_run_member_notes ?? []).length > 0 ? n.memberEndForMandates(end) : n.runEndForMandates(end);
+}
+
 /** A moment as a notice says it ({@link resetAt}): today, tomorrow or on a date, at a time with its zone. */
 export type ResetAt =
   | { readonly day: 'today'; readonly time: string }
@@ -277,7 +292,8 @@ export interface WorkerNotices {
   /**
    * Every grant's push of a run's end without member-connection lines: the same fixed beginning
    * (`MemberEnd`) in place of the run's result, which the model words after what the run read, and
-   * that only the owner's devices read.
+   * that only the owner's devices read. Also what a grant reads in the listing and on the trigger
+   * routes in place of a result with only the mark that it may hold such lines (`endForMandates`).
    */
   runEndForMandates(end: MemberEnd): string;
   /**
@@ -428,8 +444,14 @@ export interface WorkerNotices {
    *  is all the run failed on, as far as it can tell; else the notice says there was another failure.
    *  `scheduled`: its schedule is on, so it runs again and is told again. `chatAsks`: started in the
    *  owner's chat, the workflow runs for them, so they can be asked; one another person made or changed
-   *  runs for that person there too, and asks no one. */
-  workflowReadRefused(at: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }): string;
+   *  runs for that person there too, and asks no one. `release`: the run was the owner's own, for a
+   *  workflow and a trigger no other person made or changed; only then does the notice name the release
+   *  of a saved connection, since a release also lets another person's runs read without asking. Left
+   *  out, it is not named. */
+  workflowReadRefused(at: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: boolean }): string;
+  /** The push of {@link workflowReadRefused}: a push is cut at 200 characters (`PUSH_BODY_MAX`,
+   *  escalation.ts), so it says only that a page was not read and where the way out is, the notice in lynox. */
+  workflowReadRefusedPush(at: { readonly only: boolean; readonly chatAsks: boolean }): string;
   /** In place of `workflowReply` where that is all the run failed on. */
   workflowReadRefusedReply(ref: string): string;
   /** Why a workflow failed that held an overwrite of existing table rows, as no one could be asked.
@@ -787,12 +809,19 @@ const EN: WorkerNotices = Object.freeze({
   workflowRef: (runId: string | undefined, workflowId: string | undefined) => runId
     ? `(run ${runId}${workflowId ? ` · workflow ${workflowId}` : ''})`
     : (workflowId ? `(workflow ${workflowId})` : ''),
-  workflowReadRefused: ({ only, scheduled, chatAsks }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }) => (chatAsks
+  workflowReadRefused: ({ only, scheduled, chatAsks, release }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: boolean }) => (chatAsks
     ? 'A step did not read a page. lynox needed your yes for that, and this run could not ask you. lynox asks like this when a workflow, or the chat it was made in, has read content from outside, even if the address is in the workflow.\n\nWhich website the page is on is shown under Automation › Triggers.'
     : 'A step did not read a page. lynox left it out because the workflow, or the chat it was made in, has read content from outside. This also applies if the address is in the workflow. For this workflow lynox does not ask, not even in the chat.\n\nWhich website the page is on is shown under Automation › Triggers.')
-    + (scheduled ? ' There you can also pause the schedule. Until the workflow leaves the page out, you get this message after every such run.' : '')
+    + (scheduled ? ` There you can also pause the schedule. Until the workflow leaves the page out${chatAsks && release === true ? ' or lynox may read it' : ''}, you get this message after every such run.` : '')
+    // Only in the owner's own run: a release lets another person's runs read without asking too.
+    + (chatAsks && release === true ? '\n\nIf the step reads through a saved API connection you set up, you can release that connection under Settings → API connections with “Allow reading without asking”. Later runs then read through it without asking.' : '')
     + (chatAsks ? ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.' : '')
     + (only ? '' : '\n\nThe run also reported a failure, which can be about this page or about something else.'),
+  workflowReadRefusedPush: ({ only, chatAsks }: { readonly only: boolean; readonly chatAsks: boolean }) => (chatAsks
+    ? 'A step did not read a page: lynox needed your yes, and this run could not ask you.'
+    : 'A step did not read a page. lynox left it out.')
+    + (only ? '' : ' There was also an error.')
+    + ' What you can do is in the notice in lynox.',
   workflowOverwriteHeld: 'A step did not overwrite existing table rows. That needed your yes, and this run could not ask you. The tables are listed under Automation → Triggers.',
   workflowOverwriteHeldLimitStopped: 'A spending limit also stopped the run. lynox does not make up the remaining steps. You can change the limits under Settings → Limits.',
   workflowReadRefusedReply: (ref: string) => `Reply here if you want to change the workflow, for example so that it leaves this page out. I have this run loaded${ref ? ` ${ref}` : ''}.`,
@@ -1041,12 +1070,19 @@ const DE: WorkerNotices = Object.freeze({
   workflowRef: (runId: string | undefined, workflowId: string | undefined) => runId
     ? `(Lauf ${runId}${workflowId ? ` · Workflow ${workflowId}` : ''})`
     : (workflowId ? `(Workflow ${workflowId})` : ''),
-  workflowReadRefused: ({ only, scheduled, chatAsks }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }) => (chatAsks
+  workflowReadRefused: ({ only, scheduled, chatAsks, release }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean; readonly release?: boolean }) => (chatAsks
     ? 'Ein Schritt hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen. lynox fragt so, wenn ein Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat, auch wenn die Adresse im Workflow steht.\n\nVon welcher Website die Seite ist, steht unter Automation → Trigger.'
     : 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen, weil der Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat. Das gilt auch, wenn die Adresse im Workflow steht. Bei diesem Workflow fragt lynox nicht nach, auch nicht im Chat.\n\nVon welcher Website die Seite ist, steht unter Automation → Trigger.')
-    + (scheduled ? ' Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt, kommt diese Meldung nach jedem solchen Lauf.' : '')
+    + (scheduled ? ` Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt${chatAsks && release === true ? ' oder lynox sie lesen darf' : ''}, kommt diese Meldung nach jedem solchen Lauf.` : '')
+    // Only in the owner's own run: a release lets another person's runs read without asking too.
+    + (chatAsks && release === true ? '\n\nLiest der Schritt über eine gespeicherte API-Verbindung, die du eingerichtet hast, kannst du diese Verbindung unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.' : '')
     + (chatAsks ? ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.' : '')
     + (only ? '' : '\n\nDer Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'),
+  workflowReadRefusedPush: ({ only, chatAsks }: { readonly only: boolean; readonly chatAsks: boolean }) => (chatAsks
+    ? 'Ein Schritt hat eine Seite nicht gelesen: Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen.'
+    : 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen.')
+    + (only ? '' : ' Dazu kam ein Fehler.')
+    + ' Was du tun kannst, steht in der Meldung in lynox.',
   workflowOverwriteHeld: 'Ein Schritt hat bestehende Tabellenzeilen nicht überschrieben. Dafür war dein Ja nötig, und dieser Lauf konnte dich nicht fragen. Welche Tabellen es sind, steht unter Automation → Trigger.',
   workflowOverwriteHeldLimitStopped: 'Ausserdem hat ein Ausgabenlimit den Lauf angehalten. Die übrigen Schritte holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits.',
   workflowReadRefusedReply: (ref: string) => `Antworte hier, wenn du den Workflow ändern willst, etwa so, dass er diese Seite auslässt. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,

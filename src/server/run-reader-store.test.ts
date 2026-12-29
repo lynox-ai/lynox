@@ -231,4 +231,41 @@ describe('workflow runs and their records, read by a person with access (real st
     expect(await seen(EVA)).toEqual([403, false]);
     expect(await seen(OWNER_PRINCIPAL)).toEqual([200, true]);
   }, 60_000);
+
+  it('GET /api/history/runs names the outermost workflow run a sub-agent of a step ran in, only to a reader who may read that run', async () => {
+    const history = engine().getRunHistory()!;
+    // As the runner records a step (its workflow run as chat and parent) and spawn_agent a sub-agent
+    // (the chat it ran for, or none, and the run that spawned it as parent).
+    const step = (run: string): string => history.insertRun({ sessionId: run, taskText: 'a step', modelTier: 'balanced', modelId: 'm', runType: 'pipeline_step', spawnParentId: run });
+    const sub = (chat: string, parent: string, task: string, depth = 1): string => history.insertRun({ sessionId: chat, taskText: task, modelTier: 'balanced', modelId: 'm', spawnParentId: parent, spawnDepth: depth });
+    const schedStepRow = step(SCHED_RUN);
+    const nestedStepRow = step(NESTED_RUN);
+    const openStepRow = step(OPEN_RUN);
+    const headless = sub('', schedStepRow, 'Check the rates, lapwing');
+    const ofSub = sub('', headless, 'Check one rate, lapwing', 2);
+    const nested = sub('', nestedStepRow, 'Check the rates, plover');
+    const inOpenChat = sub('t-open', openStepRow, 'Sum the rates, dunlin');
+    const openChatHiddenRun = sub('t-open', schedStepRow, 'Sum the rates, curlew');
+    const plain = history.insertRun({ sessionId: 't-open', taskText: 'Plain question, curlew', modelTier: 'balanced', modelId: 'm' });
+    const SHOP = { id: SCHED_RUN, name: 'Offer for Jane' };
+    const WEEKLY = { id: OPEN_RUN, name: 'Weekly report' };
+    const listed = (p: RequestPrincipal, query = 'limit=500'): Promise<Map<string, unknown>> => as(p, async () =>
+      new Map(((await get(`/api/history/runs?${query}`)).body['runs'] as Array<{ id: string; workflow_run?: unknown }>).map((r) => [r.id, r.workflow_run])));
+
+    const owner = await listed(OWNER_PRINCIPAL);
+    expect([headless, ofSub, nested, inOpenChat, openChatHiddenRun, plain].map((id) => owner.get(id)))
+      .toEqual([SHOP, SHOP, SHOP, WEEKLY, SHOP, undefined]);
+    expect(owner.has(schedStepRow)).toBe(false);
+
+    // A sub-agent that names no chat is not listed for a person with access; one of a chat they may
+    // read is, with its run named only when they may read that run too.
+    const eva = await listed(EVA);
+    expect([headless, ofSub, nested].map((id) => eva.has(id))).toEqual([false, false, false]);
+    expect([inOpenChat, openChatHiddenRun, plain].map((id) => [eva.has(id), eva.get(id)]))
+      .toEqual([[true, WEEKLY], [true, undefined], [true, undefined]]);
+
+    // A search names the run too.
+    expect((await listed(OWNER_PRINCIPAL, 'q=lapwing')).get(headless)).toEqual(SHOP);
+    expect((await listed(EVA, 'q=curlew')).get(openChatHiddenRun)).toBeUndefined();
+  }, 60_000);
 });
