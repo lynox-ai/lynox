@@ -26,6 +26,7 @@ import { ContainmentErasure, containersOfAllConnections } from './containment-er
 import { ContainmentMirror } from './history-markers.js';
 import { threadErasureIds } from './thread-erasure.js';
 import { ThreadStore } from './thread-store.js';
+import { AgentMemoryDb } from './agent-memory-db.js';
 import { _setFreeBytesForTesting, EXPORT_STAGING_DIR, ExportSpaceError, GUARD_READ_CAP_BYTES, guardContent } from './workspace-export.js';
 import { isNoSpace } from '../scripts/export-archive.js';
 
@@ -755,15 +756,16 @@ describe('prepareArchive', () => {
   });
 
   /** The chat deleted by its owner and the list job pruned; the runs and the audit rows stay. */
-  function leaveRunsAndAudit(root: string, f: { thread: string; bulk: string }, erasure: 'done' | 'failed' | null): void {
+  function leaveRunsAndAudit(root: string, f: { thread: string; bulk: string }, erasure: 'done' | 'failed' | null, frozen?: string): void {
     const engine = new EngineDb(join(root, 'engine.db'));
     const db = engine.getDb();
     db.prepare('DELETE FROM bulk_runs WHERE id = ?').run(f.bulk);
     db.prepare(`INSERT INTO audit_log (ts, actor_kind, action, target, phase, correlation_id, run_id) VALUES (datetime('now'), 'agent', 'bulk.read', 'acme.example', 'done', 'c', ?)`).run(f.bulk);
     if (erasure !== null) {
-      db.prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, released_at, deadline, done_at)
-        VALUES ('e1', 'api', 'c1', 'owner_remove', 'done', 9, ?, datetime('now', '+1 minute'), datetime('now', '+1 minute'), datetime('now', '+1 day'), ?)`)
-        .run(erasure, erasure === 'done' ? new Date(Date.now() + 60_000).toISOString() : null);
+      // As the mark stamps it: the containers it froze, unless a test hands in another list.
+      db.prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, released_at, deadline, done_at, containers_json)
+        VALUES ('e1', 'api', 'c1', 'owner_remove', 'done', 9, ?, datetime('now', '+1 minute'), datetime('now', '+1 minute'), datetime('now', '+1 day'), ?, ?)`)
+        .run(erasure, erasure === 'done' ? new Date(Date.now() + 60_000).toISOString() : null, frozen ?? JSON.stringify({ threads: [f.thread], bulkRuns: [f.bulk] }));
     }
     engine.close();
     const history = new RunHistory(join(root, 'history.db'), null);
@@ -833,7 +835,84 @@ describe('prepareArchive', () => {
     engine.close();
     const taken = acquireSlot(dir, 'export', 'http');
     if (!taken.ok) throw new Error('fixture');
-    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers?.threads).toEqual(['later-chat', f.thread]);
+    // Only the chat contained since: the erased one keeps blanked runs, which hold no store data.
+    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers?.threads).toEqual(['later-chat']);
+  });
+
+  it('names a chat contained in the same second the erasure of its connection finished', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-same-second-'));
+    const f = containedFixture(dir);
+    leaveRunsAndAudit(dir, f, 'done');
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    const db = engine.getDb();
+    const doneAt = (db.prepare("SELECT done_at FROM containment_erasures WHERE id = 'e1'").get() as { done_at: string }).done_at;
+    db.prepare(`INSERT INTO threads (id, title) VALUES ('same-second-chat', 'x')`).run();
+    db.prepare(`INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('thread', 'same-second-chat', 'api', 'c1', ?)`).run(`${doneAt.slice(0, 19)}Z`);
+    engine.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers?.threads).toEqual(['same-second-chat']);
+  });
+
+  it.each([
+    ['a list the mark never stamped', '{}'],
+    ['a list without its list jobs', JSON.stringify({ threads: ['shop-chat'] })],
+    ['a list with an id that is not a string', JSON.stringify({ threads: ['shop-chat', 7], bulkRuns: ['shop-bulk'] })],
+    ['a list that is not JSON', '{threads'],
+  ])('still names the containers of a finished erasure with %s', async (_what, frozen) => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-unstamped-'));
+    const f = containedFixture(dir);
+    leaveRunsAndAudit(dir, f, 'done', frozen);
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const containers = (await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers;
+    expect(containers?.threads).toEqual([f.thread]);
+    expect(containers?.bulk_runs).toEqual([f.bulk]);
+  });
+
+  it('takes off only what a finished erasure froze: an explicit empty list leaves both named', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-empty-list-'));
+    const f = containedFixture(dir);
+    leaveRunsAndAudit(dir, f, 'done', JSON.stringify({ threads: [], bulkRuns: [] }));
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const containers = (await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers;
+    expect(containers?.threads).toEqual([f.thread]);
+    expect(containers?.bulk_runs).toEqual([f.bulk]);
+  });
+
+  it('still names a pruned list job while a host it probed is carried', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-probe-'));
+    const f = containedFixture(dir);
+    leaveRunsAndAudit(dir, f, null);
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    const db = engine.getDb();
+    db.prepare('DELETE FROM audit_log WHERE run_id = ?').run(f.bulk);
+    db.prepare(`INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_by, confirmed_at) VALUES ('shop.example.invalid', 'PUT', 'products', ?, 'owner', datetime('now'))`).run(f.bulk);
+    engine.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    expect(prepared.manifest.store_connection_data?.containers?.bulk_runs).toEqual([f.bulk]);
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/bulk_host_probes.jsonl'], { encoding: 'utf8' }).stdout).toContain(f.bulk);
+  });
+
+  it('still names a deleted chat whose runs are gone while a memory it left is carried', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-memory-'));
+    const f = containedFixture(dir);
+    leaveRunsAndAudit(dir, f, null);
+    const history = new RunHistory(join(dir, 'history.db'), null);
+    history.getDb().prepare('DELETE FROM runs WHERE session_id = ?').run(f.thread);
+    history.close();
+    new AgentMemoryDb(join(dir, 'agent-memory.db')).close();
+    const memory = new Database(join(dir, 'agent-memory.db'));
+    memory.prepare(`INSERT INTO memories (id, text, namespace, scope_type, scope_id, source_thread_id, created_at, updated_at) VALUES ('m1', 'prefers invoices by mail', 'knowledge', 'global', 'global', ?, datetime('now'), datetime('now'))`).run(f.thread);
+    memory.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    expect(prepared.manifest.store_connection_data?.containers?.threads).toEqual([f.thread]);
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/agent-memory.db/memories.jsonl'], { encoding: 'utf8' }).stdout).toContain(f.thread);
   });
 
   it('fails closed: when the containers cannot be read, it says any chat may hold such data', async () => {

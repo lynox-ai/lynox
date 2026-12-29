@@ -562,12 +562,73 @@ function storeConnectionData(
 type ContainedForArchive = { readonly containers: StoreConnectionContainers | null } | { readonly unknown: true };
 
 /**
- * The containers of every store connection, read from the snapshots the archive was made from,
- * through the functions the erasure reads (`containersOfAllConnections`, `threadErasureIds`), so
- * the two can never name different sets. `containers: null` when there are none. Fails closed:
- * a snapshot that cannot be read this way (a table missing, a read that throws) answers `unknown`,
- * never an empty set. A store that is not there is read as holding none.
+ * Every exported column that holds the id of a chat or of a list job, per store and table: what
+ * "the archive still carries rows of it" is read from. The erasure takes rows keyed by a chat or a
+ * list job in more tables than its threads, runs and audit rows, so a container stays named while
+ * any of them is carried. `export-archive-container-keys.test.ts` reads the real schemas and fails
+ * on an id column that is neither here nor declared as holding something else.
  */
+export const CONTAINER_KEYS: Readonly<Record<string, Readonly<Record<string, { readonly thread?: readonly string[]; readonly bulk_run?: readonly string[] }>>>> = {
+  'engine.db': {
+    threads: { thread: ['id'] },
+    thread_messages: { thread: ['thread_id'] },
+    knowledge_entries: { thread: ['source_thread_id'] },
+    entry_sources: { thread: ['thread_id'] },
+    memories: { thread: ['source_thread_id'] },
+    subject_mints: { thread: ['thread_id'] },
+    artifacts: { thread: ['thread_id'] },
+    triggers: { thread: ['last_escalation_thread_id'] },
+    content_chats: { thread: ['thread_id'] },
+    planner_origin: { thread: ['thread_id', 'origin_thread_id'] },
+    pending_prompts: { thread: ['session_id'] },
+    keyword_cards: { thread: ['thread_id'] },
+    bulk_runs: { bulk_run: ['id'], thread: ['planning_thread_id'] },
+    bulk_targets: { bulk_run: ['run_id'] },
+    bulk_host_probes: { bulk_run: ['run_id'] },
+    audit_log: { bulk_run: ['run_id'] },
+  },
+  'history.db': {
+    threads: { thread: ['id'] },
+    thread_messages: { thread: ['thread_id'] },
+    runs: { thread: ['session_id'] },
+    compaction_events: { thread: ['session_id'] },
+    pending_prompts: { thread: ['session_id'] },
+    conversation_grants: { thread: ['thread_id'] },
+    thread_typed_text: { thread: ['thread_id'] },
+    thread_read_files: { thread: ['thread_id'] },
+    thread_read_host_yes: { thread: ['thread_id'] },
+    thread_connection_host_yes: { thread: ['thread_id'] },
+    pipeline_runs: { thread: ['origin_thread_id'] },
+  },
+  'agent-memory.db': {
+    memories: { thread: ['source_thread_id'] },
+  },
+};
+
+/** The chat and list job ids a store's snapshot carries rows of, through {@link CONTAINER_KEYS}. */
+export interface CarriedIds { readonly threads: Set<string>; readonly bulkRuns: Set<string> }
+
+/**
+ * Add what one store's snapshot carries to `into`. A table that is not in the snapshot carries
+ * nothing; a read that fails throws, and the caller names nothing it cannot vouch for.
+ */
+export function addCarriedIds(db: Database.Database, store: string, into: CarriedIds): void {
+  const keys = CONTAINER_KEYS[store];
+  if (keys === undefined) return;
+  const present = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((r) => r.name));
+  for (const [table, cols] of Object.entries(keys)) {
+    if (!present.has(table)) continue;
+    for (const [list, names] of [[into.threads, cols.thread ?? []], [into.bulkRuns, cols.bulk_run ?? []]] as const) {
+      for (const col of names) {
+        for (const r of db.prepare(`SELECT DISTINCT "${col}" AS id FROM "${table}" WHERE "${col}" IS NOT NULL`).raw().iterate() as Iterable<[unknown]>) list.add(String(r[0]));
+      }
+    }
+  }
+}
+
+/** The containers of every store connection before they are kept to what the archive carries. */
+type ContainersFound = { readonly found: StoreConnectionContainers } | { readonly unknown: true };
+
 /**
  * What containedForArchive reads of engine.db, copied into memory so the snapshot can go before
  * history.db is exported: ids and the erasure records, no content. Throws if a table is missing.
@@ -577,12 +638,8 @@ export function engineIdsForArchive(engineSnap: string): Database.Database {
   const mem = new Database(':memory:');
   try {
     const copy: Array<[string, string, string]> = [
-      ['contained', 'container_kind, container_id, kind, connection_id, first_at', 'SELECT container_kind, container_id, kind, connection_id, first_at FROM contained'],
-      ['containment_erasures', 'kind, connection_id, state, done_at', 'SELECT kind, connection_id, state, done_at FROM containment_erasures'],
-      ['threads', 'id', 'SELECT id FROM threads'],
-      ['thread_messages', 'thread_id', 'SELECT DISTINCT thread_id FROM thread_messages'],
-      ['bulk_runs', 'id', 'SELECT id FROM bulk_runs'],
-      ['audit_log', 'run_id', 'SELECT DISTINCT run_id FROM audit_log WHERE run_id IS NOT NULL'],
+      ['contained', 'container_kind, container_id, kind, connection_id', 'SELECT container_kind, container_id, kind, connection_id FROM contained'],
+      ['containment_erasures', 'kind, connection_id, state, containers_json', 'SELECT kind, connection_id, state, containers_json FROM containment_erasures'],
     ];
     for (const [table, cols, select] of copy) {
       const names = cols.split(', ');
@@ -600,18 +657,18 @@ export function engineIdsForArchive(engineSnap: string): Database.Database {
   }
 }
 
-async function containedFrom(engineIds: Database.Database | 'unreadable' | null, historySnap: string | null): Promise<ContainedForArchive> {
-  if (engineIds === 'unreadable') return { unknown: true };
-  // containedForArchive closes only what it opened; the in-memory copy stays the caller's.
-  return containedForArchive(engineIds, historySnap);
-}
-
-export async function containedForArchive(engineSnap: string | Database.Database | null, historySnap: string | null): Promise<ContainedForArchive> {
-  if (engineSnap === null && historySnap === null) return { containers: null };
+/**
+ * The containers of every store connection, read from the snapshots the archive was made from,
+ * through the functions the erasure reads (`containersOfAllConnections`, `threadErasureIds`), so
+ * the two can never name different sets, without what a finished erasure froze and took. Fails
+ * closed: a snapshot that cannot be read this way (a table missing, a read that throws) answers
+ * `unknown`, never an empty set. A store that is not there is read as holding none.
+ */
+async function containersFound(engineSnap: string | Database.Database | null, historySnap: string | null): Promise<ContainersFound> {
   let engine: Database.Database | null = null;
   let history: Database.Database | null = null;
   try {
-    const { containersOfAllConnections } = await import('./containment-erasure.js');
+    const { containersOfAllConnections, finishedErasureContainers } = await import('./containment-erasure.js');
     const { ContainmentMirror } = await import('./history-markers.js');
     const { threadErasureIds } = await import('./thread-erasure.js');
     if (engineSnap !== null) {
@@ -623,50 +680,26 @@ export async function containedForArchive(engineSnap: string | Database.Database
     }
     history = historySnap === null ? null : new Database(historySnap, { readonly: true });
     const mirror = history === null ? null : new ContainmentMirror(history);
-    // A connection whose erasure is done, and that nothing was contained for since, is gone: what
-    // stays of it (its chats' runs, blanked, and `contained`, written once) holds no store data.
-    // A running or failed erasure may have left data, so its connection is still named.
-    const erased = new Set(engineSnap === null ? [] : (engine.prepare(`SELECT e.kind, e.connection_id FROM containment_erasures e
-      WHERE e.state = 'done' AND NOT EXISTS (SELECT 1 FROM contained c WHERE c.kind = e.kind AND c.connection_id = e.connection_id
-        AND datetime(c.first_at) > datetime(e.done_at))`).all() as Array<{ kind: string; connection_id: string }>).map((r) => JSON.stringify([r.kind, r.connection_id])));
-    const found = containersOfAllConnections(engine, mirror, (kind, connectionId) => erased.has(JSON.stringify([kind, connectionId])));
+    // A finished erasure took the containers it froze at its mark: what stays of them (their
+    // runs, blanked, and `contained`, written once) holds no store data. Anything contained for
+    // the connection since is not in that list and is named. A running or failed erasure may have
+    // left data, so it takes nothing off.
+    const erased = engineSnap === null ? undefined : finishedErasureContainers(engine);
+    const found = containersOfAllConnections(engine, mirror, erased);
     // Without engine.db a contained chat's runs may still be in history.db: say so, never guess.
     if (engineSnap === null && found.threads.length > 0) return { unknown: true };
-    // Derived over everything the erasure would take, then each list kept to what this archive
-    // carries of it: a chat the owner deleted is still named while its runs are here (their audit
-    // rows name the store), a pruned list job while its audit rows are.
-    const carried = (db: Database.Database | null, sql: string, params: readonly string[] = []): Set<string> =>
-      db === null ? new Set() : new Set((db.prepare(sql).all(...params) as Array<{ id: unknown }>).map((r) => String(r.id)));
     const ids = history === null
       ? { threads: found.threads, bulkRuns: found.bulkRuns, runs: [], pipelines: [], workflows: [] }
       : threadErasureIds(history, found.threads, found.bulkRuns);
-    const marks = (n: number): string => Array.from({ length: n }, () => '?').join(',');
-    const within = (db: Database.Database | null, sql: (m: string) => string, list: readonly string[]): Set<string> =>
-      list.length === 0 ? new Set() : carried(db, sql(marks(list.length)), list);
-    // Live chats are in history.db (the thread store runs on it); engine.db's spine joins once the
-    // chats move there.
-    const chatHeld = new Set<string>();
-    for (const db of [engineSnap === null ? null : engine, history]) {
-      for (const t of within(db, (m) => `SELECT id FROM threads WHERE id IN (${m})`, found.threads)) chatHeld.add(t);
-      for (const t of within(db, (m) => `SELECT DISTINCT thread_id AS id FROM thread_messages WHERE thread_id IN (${m})`, found.threads)) chatHeld.add(t);
-    }
-    for (const t of within(history, (m) => `SELECT DISTINCT session_id AS id FROM runs WHERE session_id IN (${m})`, found.threads)) chatHeld.add(t);
-    const engineDb = engineSnap === null ? null : engine;
-    const bulkHeld = new Set([
-      ...within(engineDb, (m) => `SELECT id FROM bulk_runs WHERE id IN (${m})`, found.bulkRuns),
-      ...within(engineDb, (m) => `SELECT DISTINCT run_id AS id FROM audit_log WHERE run_id IN (${m})`, found.bulkRuns),
-    ]);
-    const threads = ids.threads.filter((t) => chatHeld.has(t));
-    const bulkRuns = ids.bulkRuns.filter((b) => bulkHeld.has(b));
-    const containers: StoreConnectionContainers = {
-      threads: [...threads].sort(),
-      bulk_runs: [...bulkRuns].sort(),
-      runs: [...ids.runs].sort(),
-      workflow_runs: [...ids.pipelines].sort(),
-      workflows: [...ids.workflows].sort(),
+    return {
+      found: {
+        threads: [...ids.threads].sort(),
+        bulk_runs: [...ids.bulkRuns].sort(),
+        runs: [...ids.runs].sort(),
+        workflow_runs: [...ids.pipelines].sort(),
+        workflows: [...ids.workflows].sort(),
+      },
     };
-    const any = Object.values(containers).some((list) => list.length > 0);
-    return { containers: any ? containers : null };
   } catch {
     return { unknown: true };
   } finally {
@@ -674,6 +707,50 @@ export async function containedForArchive(engineSnap: string | Database.Database
     if (typeof engineSnap !== 'object' || engineSnap === null) engine?.close();
     history?.close();
   }
+}
+
+/** {@link containersFound} on engine.db's in-memory copy, which stays the caller's to close. */
+async function containersFrom(engineIds: Database.Database | 'unreadable' | null, historySnap: string | null): Promise<ContainersFound> {
+  if (engineIds === 'unreadable') return { unknown: true };
+  if (engineIds === null && historySnap === null) return { found: { threads: [], bulk_runs: [], runs: [], workflow_runs: [], workflows: [] } };
+  return containersFound(engineIds, historySnap);
+}
+
+/**
+ * Derived over everything the erasure would take, then the chats and list jobs kept to what this
+ * archive carries of them: a chat the owner deleted is still named while any row keyed by it is
+ * here (its runs, a memory it left, a question it asked), a pruned list job while any of its rows
+ * is (an audit row, a host it probed).
+ */
+function keptToCarried(found: ContainersFound, carried: CarriedIds | 'unknown'): ContainedForArchive {
+  if ('unknown' in found || carried === 'unknown') return { unknown: true };
+  const containers: StoreConnectionContainers = {
+    ...found.found,
+    threads: found.found.threads.filter((t) => carried.threads.has(t)),
+    bulk_runs: found.found.bulk_runs.filter((b) => carried.bulkRuns.has(b)),
+  };
+  const any = Object.values(containers).some((list) => list.length > 0);
+  return { containers: any ? containers : null };
+}
+
+/** The archive's answer from two snapshots (or in-memory copies) and what the stores carry. */
+export async function containedForArchive(engineSnap: string | Database.Database | null, historySnap: string | null, carried?: CarriedIds | 'unknown'): Promise<ContainedForArchive> {
+  if (engineSnap === null && historySnap === null) return { containers: null };
+  let held = carried;
+  if (held === undefined) {
+    const into: CarriedIds = { threads: new Set(), bulkRuns: new Set() };
+    try {
+      for (const [store, snap] of [['engine.db', engineSnap], ['history.db', historySnap]] as const) {
+        if (snap === null) continue;
+        const db = typeof snap === 'string' ? new Database(snap, { readonly: true }) : snap;
+        try { addCarriedIds(db, store, into); } finally { if (typeof snap === 'string') db.close(); }
+      }
+      held = into;
+    } catch {
+      held = 'unknown';
+    }
+  }
+  return keptToCarried(await containersFound(engineSnap, historySnap), held);
 }
 
 /** Each included directory in plain words, for the README. */
@@ -778,27 +855,39 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       // The containers of the store connections are read from the same snapshots the carried rows
       // come from, never the live files: engine.db's ids are copied into memory before its snapshot
       // goes, and read with history.db's snapshot before that one goes, so no later store's space
-      // check sees either.
+      // check sees either. What each store carries of a chat or list job is read from its own
+      // snapshot as it passes, and the containers are kept to that once every store is written.
       let engineIds: Database.Database | 'unreadable' | null = null;
-      let contained: ContainedForArchive | null = null;
+      let found: ContainersFound | null = null;
+      let carried: CarriedIds | 'unknown' = { threads: new Set(), bulkRuns: new Set() };
+      const carry = (snap: string, store: string): void => {
+        if (carried === 'unknown') return;
+        try {
+          const db = new Database(snap, { readonly: true });
+          try { addCarriedIds(db, store, carried); } finally { db.close(); }
+        } catch { carried = 'unknown'; }
+      };
       try {
         for (const store of INCLUDED_STORES) {
           const read = store === 'engine.db'
             ? async (snap: string): Promise<void> => {
               try { engineIds = engineIdsForArchive(snap); } catch { engineIds = 'unreadable'; }
+              carry(snap, store);
             }
             : store === 'history.db'
-              ? async (snap: string): Promise<void> => { contained = await containedFrom(engineIds, snap); }
-              : undefined;
+              ? async (snap: string): Promise<void> => { found = await containersFrom(engineIds, snap); carry(snap, store); }
+              : CONTAINER_KEYS[store] !== undefined
+                ? async (snap: string): Promise<void> => { carry(snap, store); }
+                : undefined;
           stores.push(await exportStore(tar, dataDir, dir, store, opts, mtime, read));
         }
         // history.db absent (its snapshot was never read): engine.db's ids alone.
-        if (contained === null) contained = await containedFrom(engineIds, null);
+        if (found === null) found = await containersFrom(engineIds, null);
       } finally {
         if (engineIds !== null && engineIds !== 'unreadable') (engineIds as Database.Database).close();
       }
       // Both stores are in INCLUDED_STORES, so this ran; if not, say so rather than name nothing.
-      contained ??= { unknown: true };
+      const contained = keptToCarried(found ?? { unknown: true }, carried);
       const secrets = secretInodes(dataDir);
       const directories: DirectoryPart[] = [];
       // A stamped directory holds reports when a report's file is there (`<id>.html`, or a prior

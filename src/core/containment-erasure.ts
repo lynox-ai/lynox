@@ -226,10 +226,11 @@ export function containersFor(db: Database.Database, mirror: Pick<ContainmentMir
 
 /**
  * The containers of every connection either record names, for the owner's archive: each
- * connection of engine.db's `contained` and of history.db's copy, through {@link containersFor}.
- * Throws when either cannot be read.
+ * connection of engine.db's `contained` and of history.db's copy, through {@link containersFor},
+ * without the containers `erased` says a finished erasure of that connection took. Throws when
+ * either cannot be read.
  */
-export function containersOfAllConnections(db: Database.Database, mirror: Pick<ContainmentMirror, 'threadsFor' | 'allRows'> | null, skip: (kind: string, connectionId: string) => boolean = () => false): ErasureContainers {
+export function containersOfAllConnections(db: Database.Database, mirror: Pick<ContainmentMirror, 'threadsFor' | 'allRows'> | null, erased: (kind: string, connectionId: string) => ErasureContainers = () => NO_CONTAINERS): ErasureContainers {
   const connections = new Map<string, { kind: string; connectionId: string }>();
   const add = (kind: string, connectionId: string): void => { connections.set(JSON.stringify([kind, connectionId]), { kind, connectionId }); };
   for (const r of db.prepare('SELECT DISTINCT kind, connection_id FROM contained').all() as Array<{ kind: string; connection_id: string }>) add(r.kind, r.connection_id);
@@ -237,12 +238,55 @@ export function containersOfAllConnections(db: Database.Database, mirror: Pick<C
   const threads = new Set<string>();
   const bulkRuns = new Set<string>();
   for (const c of connections.values()) {
-    if (skip(c.kind, c.connectionId)) continue;
     const one = containersFor(db, mirror, c.kind, c.connectionId);
-    for (const t of one.threads) threads.add(t);
-    for (const b of one.bulkRuns) bulkRuns.add(b);
+    const gone = erased(c.kind, c.connectionId);
+    // Per container, not per connection: a chat contained again after the erasure is still named.
+    for (const t of one.threads) if (!gone.threads.includes(t)) threads.add(t);
+    for (const b of one.bulkRuns) if (!gone.bulkRuns.includes(b)) bulkRuns.add(b);
   }
   return { threads: [...threads].sort(), bulkRuns: [...bulkRuns].sort() };
+}
+
+const NO_CONTAINERS: ErasureContainers = Object.freeze({ threads: [], bulkRuns: [] });
+
+/**
+ * The containers one erasure froze at its mark, read strictly: both lists present and every id a
+ * string, or null. The column's default `{}` is a row the mark never stamped, so it is null too;
+ * only an explicit pair of lists is a stamp, empty lists included.
+ */
+export function frozenContainersOf(containersJson: string | null): ErasureContainers | null {
+  if (containersJson === null) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(containersJson); } catch { return null; }
+  if (!isRecord(parsed)) return null;
+  const ids = (v: unknown): string[] | null => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v as string[] : null);
+  const threads = ids(parsed['threads']);
+  const bulkRuns = ids(parsed['bulkRuns']);
+  return threads === null || bulkRuns === null ? null : { threads, bulkRuns };
+}
+
+/**
+ * For the owner's archive: per connection, the containers its finished erasures froze. A
+ * finished erasure is the only one that took them all; a running or failed one may have left
+ * data, so it takes nothing off here. A finished erasure whose list cannot be read takes nothing
+ * off either: its containers are named again rather than left unnamed.
+ */
+export function finishedErasureContainers(db: Database.Database): (kind: string, connectionId: string) => ErasureContainers {
+  const byConnection = new Map<string, { threads: Set<string>; bulkRuns: Set<string> }>();
+  const rows = db.prepare("SELECT kind, connection_id, containers_json FROM containment_erasures WHERE state = 'done'").all() as Array<{ kind: string; connection_id: string; containers_json: string | null }>;
+  for (const r of rows) {
+    const frozen = frozenContainersOf(r.containers_json);
+    if (frozen === null) continue;
+    const key = JSON.stringify([r.kind, r.connection_id]);
+    const into = byConnection.get(key) ?? { threads: new Set<string>(), bulkRuns: new Set<string>() };
+    for (const t of frozen.threads) into.threads.add(t);
+    for (const b of frozen.bulkRuns) into.bulkRuns.add(b);
+    byConnection.set(key, into);
+  }
+  return (kind, connectionId) => {
+    const one = byConnection.get(JSON.stringify([kind, connectionId]));
+    return one === undefined ? NO_CONTAINERS : { threads: [...one.threads], bulkRuns: [...one.bulkRuns] };
+  };
 }
 
 /** A run's row, as this module reads it. */
