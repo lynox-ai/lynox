@@ -15,7 +15,7 @@ import { TriggerStore } from '../core/trigger-store.js';
 import { WEBHOOK_ALARM_WINDOW_MS, WebhookDeliveryCounts } from '../core/webhook-alarm.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
 import { OWNER_PRINCIPAL, principalTag } from '../core/request-principal.js';
-import { EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, firstRunUnconfirmedReason } from '../core/worker-notices.js';
+import { EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventLimitStopped, firstRunUnconfirmedReason } from '../core/worker-notices.js';
 
 /**
  * What the trigger page reads of a webhook trigger, on a real engine: the switch in the config,
@@ -234,6 +234,18 @@ describe('webhook trigger view routes (real engine)', () => {
     expect(reasons.get(ownFailure)).toBe(EVENT_READ_REFUSED);
     expect(reasons.get(notStarted)).toBe(EVENT_HOLD_NOT_STARTED);
     expect(text).not.toContain('call the number');
+  });
+
+  it('a run a spending limit stopped shows its own sentence, with the step it stopped after', async () => {
+    const t = trigger('products/update');
+    const afterStep = event(t.id, 'failed', eventLimitStopped(3));
+    const noStep = event(t.id, 'failed', eventLimitStopped());
+    const res = await request('session', 'GET', `/api/triggers/webhook/${t.id}/events`);
+    const text = await res.text();
+    expect(res.status, text).toBe(200);
+    const reasons = new Map((JSON.parse(text) as { events: Array<{ id: string; reason: string | null }> }).events.map((e) => [e.id, e.reason]));
+    expect(reasons.get(afterStep)).toBe(eventLimitStopped(3));
+    expect(reasons.get(noStep)).toBe(eventLimitStopped());
   });
 
   it('the events route refuses a token and a person with access, and answers with the switch off', async () => {

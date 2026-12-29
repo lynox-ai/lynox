@@ -997,6 +997,8 @@ export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'drop
   }
   // A failed run: only the fixed set, since a run's error can be shaped like any pattern sentence.
   if (OWN_FAILURE_REASONS.has(stored)) return notices.eventReason(stored);
+  // A spending limit's stop after a numbered step: the parser takes only the exact sentence with a number.
+  if (eventLimitStoppedStep(stored) !== undefined) return notices.eventReason(stored);
   if (stored.startsWith(EVENT_MAPPING_REFUSED)) return notices.eventReason(EVENT_MAPPING_REFUSED);
   return notices.eventReason(EVENT_RUN_FAILED_EN);
 }
