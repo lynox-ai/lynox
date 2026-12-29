@@ -319,20 +319,24 @@ function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): numbe
     // but the owner still reads a fixed sentence in place of it (`lastRunResultFor`): the one for a
     // mark, which no longer says a connection was refused (`endForMandates`); the mark names no host.
     // No result left: nothing to read, so no mark either, also where the mark stood before.
-    const linesGo = r.last_run_member_notes !== null && mentionsHost(r.last_run_member_notes, hosts);
+    // Whether the lines go is read off the lines alone: the refused steps stored beside them
+    // (`memberNotesColumn`) are judged on their own below.
+    const form = r.last_run_member_notes !== null ? refusedFormOf(r.last_run_member_notes) : undefined;
+    const linesGo = r.last_run_member_notes !== null && mentionsHost(form !== undefined ? JSON.stringify(form.lines) : r.last_run_member_notes, hosts);
     const markGoes = r.last_run_member_notes === MEMBER_LINES_WITHHELD && resultGoes;
+    const resultStays = r.last_run_result !== null && !resultGoes;
     if (linesGo || markGoes) {
-      const kept = r.last_run_result !== null && !resultGoes ? MEMBER_LINES_WITHHELD : null;
+      const kept = resultStays ? MEMBER_LINES_WITHHELD : null;
       db.prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(kept, r.id);
       changed = true;
-    } else if (resultGoes && r.last_run_member_notes !== null) {
-      // The refused steps stand for the owner's block in the result (`memberNotesColumn`): with the
-      // result gone they stand for nothing, and only the lines stay.
-      const form = refusedFormOf(r.last_run_member_notes);
-      if (form !== undefined) {
-        db.prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(memberNotesColumn(form.lines, undefined), r.id);
-        changed = true;
-      }
+    } else if (form !== undefined && (resultGoes || mentionsHost(r.last_run_member_notes ?? '', hosts))) {
+      // The refused steps stand for the owner's block in the result: with the result gone they stand
+      // for nothing, and naming the shop they go as the lines would. The lines stay. A result that
+      // stays with no line left keeps the mark, so anyone but the owner still reads a fixed sentence
+      // in place of the block it holds.
+      const kept = form.lines.length > 0 ? memberNotesColumn(form.lines, undefined) : resultStays ? MEMBER_LINES_WITHHELD : null;
+      db.prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(kept, r.id);
+      changed = true;
     }
     // A schedule's values, bound to its workflow's grant: a value that names the shop goes.
     const params = parsed(r.params_json);

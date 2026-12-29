@@ -91,14 +91,16 @@ export function hasMemberEnd(row: { last_run_member_notes?: readonly string[] | 
 
 /**
  * `triggers.last_run_member_notes` for a run end: its lines as an array, or, with refused steps, an
- * object that holds both (`{"lines": […], "owner": …, "named": …, "hidden": …, "read": true}`); null
- * for neither. No migration: an engine from before reads any object without `withheld` or `migrated`
- * as the mark (`memberNotesOf`), so its owner reads the result as stored and anyone else the
- * sentence. That is fail-closed, and the object is read whole only by an engine that knows it.
+ * object that holds both (`{"lines": […], "owner": …, "named": …, "hidden": …, "read": true,
+ * "forMandate": …}`); null for neither. No migration. The object is read whole only by an engine that
+ * knows it. With lines it also holds them joined as `migrated`, the key every engine from before
+ * reads as lines (`memberNotesOf`): a release without the mark reads any other object as no line, so
+ * after a rollback anyone but the owner would read the result whole, the owner's block included;
+ * with the lines read, they read the sentence.
  */
 export function memberNotesColumn(lines: readonly string[], refused: RunRefusedLines | undefined): string | null {
   if (refused !== undefined) {
-    return JSON.stringify({ lines, owner: refused.owner, named: refused.named, hidden: refused.hidden, ...(refused.read === true ? { read: true } : {}), ...(refused.forMandate !== undefined ? { forMandate: refused.forMandate } : {}) });
+    return JSON.stringify({ lines, ...(lines.length > 0 ? { migrated: lines.join('\n\u2022 ') } : {}), owner: refused.owner, named: refused.named, hidden: refused.hidden, ...(refused.read === true ? { read: true } : {}), ...(refused.forMandate !== undefined ? { forMandate: refused.forMandate } : {}) });
   }
   return lines.length > 0 ? JSON.stringify(lines) : null;
 }

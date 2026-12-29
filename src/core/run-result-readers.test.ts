@@ -10,7 +10,7 @@ import { taskListTool, taskUpdateTool } from '../tools/builtin/task.js';
 import type { IAgent } from '../types/index.js';
 import { createToolContext } from './tool-context.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
-import { MEMBER_LINES_WITHHELD, lastRunResultFor, memberNotesRepeat } from './member-connection-notes.js';
+import { MEMBER_LINES_WITHHELD, lastRunResultFor, memberNotesRepeat, withMemberNotes } from './member-connection-notes.js';
 import { WORKER_NOTICES, endForMandates, type MemberEnd } from './worker-notices.js';
 import { grantRunNotice, originRunNotice, type OriginRefusal } from './origin-notices.js';
 import { noticeLanguage } from './notice-language.js';
@@ -344,7 +344,8 @@ describe("a run's end with member lines, by reader", () => {
     const withLines = `${REPLY}\n• ${LINE}`;
     // The refused steps' form read only whole: any part missing or of another type is the mark.
     const malformed = ['{"owner":1,"lines":[],"named":null,"hidden":null}', '{"owner":"x","named":null,"hidden":null}', '{"owner":"x","lines":[1],"named":null,"hidden":null}',
-      '{"owner":"x","lines":[],"named":5,"hidden":null}', '{"owner":"x","lines":[],"named":null}', '{"owner":"x","lines":[],"named":null,"hidden":null,"read":1}', '{"owner":"","lines":[],"named":null,"hidden":null}'];
+      '{"owner":"x","lines":[],"named":5,"hidden":null}', '{"owner":"x","lines":[],"named":null}', '{"owner":"x","lines":[],"named":null,"hidden":null,"read":1}', '{"owner":"","lines":[],"named":null,"hidden":null}',
+      '{"owner":"x","lines":[],"named":null,"hidden":null,"forMandate":""}', '{"owner":"x","lines":[],"named":null,"hidden":null,"forMandate":5}'];
     for (const [i, raw] of ['not json', '[]', '{}', '[1]', '{"withheld":1}', '{"migrated":1}', ...malformed].entries()) {
       const id = `odd-${i}`;
       seed(id);
@@ -561,7 +562,7 @@ describe("a run's end with refused steps, by reader", () => {
     expect(history.getTrigger('a')!.last_run_member_notes).toEqual([LINE]);
   });
 
-  it('the stored form is an object with neither the mark\'s nor the migrated entry\'s key', () => {
+  it('the stored form without lines is an object with neither the mark\'s nor the migrated entry\'s key', () => {
     const block = owner([SEND]);
     tm.recordTaskRun('a', `${block}\n\nDone.`, 'success', { refused: { owner: block, named: null, hidden: null } });
     const raw: unknown = JSON.parse(column()!);
@@ -587,6 +588,52 @@ describe("a run's end with refused steps, by reader", () => {
     expect(column()).toBeNull();
     expect(route(FOR)).toBeUndefined();
   });
+
+  it('a store erasure keeps the lines when only the refused steps name the shop, and keeps the mark where only they name it and the result stays', () => {
+    const host = 'acme.myshopify.com';
+    const shopBlock = `The trigger "Plan a" did not write to ${host}.`;
+    // Positive control: the lines name no shop, the block does.
+    expect(LINE).not.toContain(host);
+    tm.recordTaskRun('a', `${shopBlock}\n\n${REPLY}`, 'halted', { memberNotes: [LINE], refused: { owner: shopBlock, named: null, hidden: null } });
+    clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
+    expect(column()).toBe(JSON.stringify([LINE]));
+    expect(route(FOR)).toBe(forMandatesOf('ended'));
+    // The lines a person with access reads name the shop, the result does not: the result stays,
+    // and the mark stands in for the block it holds.
+    const block = owner([SEND]);
+    tm.recordTaskRun('a', `${block}\n\nDone.`, 'success', { refused: { owner: block, named: `Not sent to ${host}.`, hidden: null } });
+    clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
+    expect(column()).toBe(MEMBER_LINES_WITHHELD);
+    expect(route(FOR)).toBe(markedOf('finished'));
+    expect(route(OWNER_PRINCIPAL)).toBe(`${block}\n\nDone.`);
+  });
+
+  it('an engine from before reads the lines of a run end with refused steps, so after a rollback anyone but the owner still reads the sentence', () => {
+    // How a release without the mark reads the column and a run's end (v2.25.3: `memberNotesOf` in
+    // trigger-store.ts, `lastRunResultFor`), copied here because no engine of that age runs in a test.
+    const linesBefore = (raw: string): string[] => {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        const migrated = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { migrated?: unknown }).migrated : undefined;
+        return typeof migrated === 'string' ? migrated.split('\n\u2022 ')
+          : Array.isArray(parsed) ? parsed.filter((l): l is string => typeof l === 'string') : [];
+      } catch { return []; }
+    };
+    const endBefore = (result: string, notes: readonly string[], asOwner: boolean, forMandates: string): string =>
+      notes.length === 0 ? result : asOwner ? withMemberNotes(result, 'other', notes).result : forMandates;
+    const block = owner([SEND]);
+    const second = 'Connection not used: CRM (profile crm-jo) was connected by jo@kanzlei.example.';
+    const stored = `${block}\n\n${REPLY}`;
+    tm.recordTaskRun('a', stored, 'halted', { memberNotes: [LINE, second], refused: { owner: block, named: null, hidden: null } });
+    const raw = column()!;
+    expect(linesBefore(raw)).toEqual([LINE, second]);
+    expect(endBefore(stored, linesBefore(raw), false, 'S')).toBe('S');
+    expect(endBefore(stored, linesBefore(raw), true, 'S')).toBe(withMemberNotes(stored, 'other', [LINE, second]).result);
+    // This engine reads the same column as before: the lines once, the refused steps whole.
+    expect(history.getTrigger('a')!.last_run_member_notes).toEqual([LINE, second]);
+    expect(history.getTrigger('a')!.last_run_refused).toEqual({ owner: block, named: null, hidden: null });
+  });
 });
 
 const forMandatesOf = (end: MemberEnd): string => WORKER_NOTICES[noticeLanguage(loadConfig().language)].memberEndForMandates(end);
+const markedOf = (end: MemberEnd): string => WORKER_NOTICES[noticeLanguage(loadConfig().language)].runEndForMandates(end);
