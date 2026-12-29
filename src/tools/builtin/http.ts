@@ -31,7 +31,7 @@ import type { EgressCall, HostPolicyContext } from '../../core/network-guard.js'
 import { contractGrants } from '../permission-guard.js';
 import { WRITE_POSSIBLY_LANDED_PREFIX, effectHeldNote, hostShowsStoredValue, refusedReviewedHeaders, ungrantedWriteNote, urlForNote, writeFollowedAsReadNote, writeForNote, writeForShortNote } from '../../core/write-notes.js';
 import { isEndpointAcked, isVettedEgressHost } from '../../core/llm/endpoint-allowlist.js';
-import { engineEnvSecretHeldAsHost, isProtectedSecretWrite, maskEngineEnvSecrets, SECRET_SHAPES } from '../../core/secret-store.js';
+import { engineEnvSecretHeldAsHost, extractSecretRefNames, isProtectedSecretWrite, maskEngineEnvSecrets, SECRET_SHAPES } from '../../core/secret-store.js';
 import type { SecretShape, SecretShapeKind } from '../../core/secret-store.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import {
@@ -3443,15 +3443,17 @@ const SHOPIFY_PATH_VERSION = /^(?:[0-9]{4}-[0-9]{2}|unstable)$/;
  */
 export function storeReadVersionRefusal(input: HttpRequestInput, apiStore: ToolContext['apiStore'] | undefined): string | null {
   if (apiStore === undefined || apiStore === null) return null;
+  // Read before `secret:` references are resolved: a request that holds one is sent as another
+  // value than the one read here, so it is left to the checks after it (`refusesUnasked`).
+  if (extractSecretRefNames(input).length > 0) return null;
   try {
     const parsed = new URL(input.url);
     const host = parsed.hostname;
     const endpoint = shopifyGraphqlEndpoint(host);
     if (endpoint === null) return null;
-    const segments = parsed.pathname.split('/');
-    // ['', 'admin', 'api', '<version>', 'graphql.json'] and nothing around it.
-    if (segments.length !== 5 || segments[1] !== 'admin' || segments[2] !== 'api' || segments[4] !== 'graphql.json') return null;
-    const named = segments[3] ?? '';
+    // The version as the fourth path segment; the comparison below holds the rest of the URL to
+    // the endpoint's form, byte for byte.
+    const named = parsed.pathname.split('/')[3] ?? '';
     if (!SHOPIFY_PATH_VERSION.test(named)) return null;
     if (input.url !== `https://${host}/admin/api/${named}/graphql.json` || input.url === endpoint) return null;
     if (!shopifyGraphqlRead({ ...input, url: endpoint })) return null;
@@ -3463,8 +3465,10 @@ export function storeReadVersionRefusal(input: HttpRequestInput, apiStore: ToolC
 }
 
 /**
- * The one form difference that holds a query-only GraphQL request to a connected Shopify store for a
- * question, or `undefined` when neither named one is it alone (a reason is
+ * The note for a query-only GraphQL request to a connected account: `undefined` unless a profile on
+ * the built-in Shopify provider is stored for the host (another provider has no form that is read
+ * without a question, so it keeps its note), else the one form difference that holds the request for
+ * a question, `why: undefined` when neither named one is it alone (a reason is
  * named only where exactly it applies; otherwise the general sentence stands). Each is tested by
  * mending only that difference and asking {@link shopifyGraphqlRead} again: another person's run (the
  * request itself would pass for the owner), the address (it would pass sent to the pinned
@@ -3472,9 +3476,9 @@ export function storeReadVersionRefusal(input: HttpRequestInput, apiStore: ToolC
  * `accept` before the question. Only on a host where a profile on the built-in Shopify provider is
  * stored, as for the owner's read in the handler.
  */
-export function queryOnlyReason(input: HttpRequestInput, presetOnHost: readonly ApiProfile[], owner: boolean): QueryOnlyReason | undefined {
+export function queryOnlyNote(input: HttpRequestInput, presetOnHost: readonly ApiProfile[], owner: boolean): { why: QueryOnlyReason | undefined } | undefined {
+  if (!presetOnHost.some((p) => p.auth?.oauth?.preset_id === 'shopify')) return undefined;
   try {
-    if (!presetOnHost.some((p) => p.auth?.oauth?.preset_id === 'shopify')) return undefined;
     const mended: QueryOnlyReason[] = [];
     if (!owner) {
       if (shopifyGraphqlRead(input)) mended.push('person');
@@ -3482,9 +3486,9 @@ export function queryOnlyReason(input: HttpRequestInput, presetOnHost: readonly 
       const endpoint = shopifyGraphqlEndpoint(new URL(input.url).hostname);
       if (endpoint !== null && input.url !== endpoint && shopifyGraphqlRead({ ...input, url: endpoint })) mended.push('address');
     }
-    return mended.length === 1 ? mended[0] : undefined;
+    return { why: mended.length === 1 ? mended[0] : undefined };
   } catch {
-    return undefined;
+    return { why: undefined };
   }
 }
 
@@ -4245,13 +4249,13 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         const bodySize = bodyGoesOut ? sentBytes(sentBody) : 0;
         const contentType = Object.entries(headers).filter(([k]) => readsAsContentType(k)).map(([, v]) => v).join(', ');
         const shown = bodyGoesOut && bodySize <= SHOWN_BODY_MAX_BYTES ? bodyForQuestion(sentBody, mask, contentType) : undefined;
-        // A GraphQL request to a connected account whose body was read as a query only (no mutation:
-        // `graphqlMutates`) is still asked as a write, but its note does not say it writes.
-        // Only where the body was read whole: not too large and not unreadable. Its closing sentence
-        // points at the body below, so it stands only where the body is shown.
+        // A GraphQL request to a connected Shopify store whose body was read as a query only (no
+        // mutation: `graphqlMutates`) is still asked as a write, but its note does not say it writes.
+        // Only on a store host, where a form exists that is read without a question (`ownerStoreRead`);
+        // another provider keeps its note. A body that is not shown whole never reaches the question
+        // on a connected account (refused below), so the note's pointer to the body below holds.
         const queryOnly = connectedAccount && graphqlEndpoint && isWriteMethod(gatedMethod) && !graphqlMutates
-          && shown !== undefined && !('unshowable' in shown && shown.unshowable === 'unreadable')
-          ? { why: queryOnlyReason(input, presetOnHost, isOwnerPrincipal(agent.principal)), bodyShown: 'text' in shown }
+          ? queryOnlyNote(input, presetOnHost, isOwnerPrincipal(agent.principal))
           : undefined;
         // One gate for body, query, headers, path and host, on what is sent, not on whether the question
         // could show it. In a mandate's session no stored secret goes out in any of them, written
@@ -4380,7 +4384,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               ? (twins === 1 ? said.noteOnce : said.noteTwins(String(twins)))
               : outboundEffect ? effectNote
                 : gatedMethod === 'DELETE' ? said.noteDelete
-                  : connectedAccount ? (queryOnly !== undefined ? said.noteQueryOnly(queryOnly.why, queryOnly.bodyShown) : said.noteConnected)
+                  : connectedAccount ? (queryOnly !== undefined ? said.noteQueryOnly(queryOnly.why) : said.noteConnected)
                   : said.noteSession;
             // What goes on the wire when an override names other methods: a server may run any of
             // them, so the question names them all.

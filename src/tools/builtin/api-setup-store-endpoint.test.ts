@@ -17,7 +17,7 @@ describe('storeEndpointNote', () => {
   it('names the store\'s GraphQL endpoint at the pinned version', () => {
     const endpoint = `https://acme.myshopify.com/admin/api/${shopifyAdminApiVersion()!}/graphql.json`;
     expect(shopifyGraphqlEndpoint('acme.myshopify.com')).toBe(endpoint);
-    expect(storeEndpointNote(store('https://acme.myshopify.com'))).toBe(`\n\nReading this store: send POST to ${endpoint} with one GraphQL query as {"query": "…"} in the body and no header but Content-Type and Accept; the engine attaches the access token. A query on another API version is refused before it is sent.`);
+    expect(storeEndpointNote(store('https://acme.myshopify.com'))).toBe(`\n\nReading this store: send POST to ${endpoint} with one GraphQL query as {"query": "…"} in the body and no header but Content-Type and Accept; the engine attaches the access token. Use this version: it is the one the engine's own requests to the store use.`);
     expect(storeEndpointNote(store('https://acme.myshopify.com/admin/api/2026-10'))).toContain(endpoint);
   });
 

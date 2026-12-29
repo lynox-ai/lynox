@@ -2131,7 +2131,7 @@ export function storeEndpointNote(profile: ApiProfile): string {
   const host = profileReadHost(profile);
   const endpoint = host === null ? null : shopifyGraphqlEndpoint(host);
   if (endpoint === null) return '';
-  return `\n\nReading this store: send POST to ${endpoint} with one GraphQL query as {"query": "…"} in the body and no header but Content-Type and Accept; the engine attaches the access token. A query on another API version is refused before it is sent.`;
+  return `\n\nReading this store: send POST to ${endpoint} with one GraphQL query as {"query": "…"} in the body and no header but Content-Type and Accept; the engine attaches the access token. Use this version: it is the one the engine's own requests to the store use.`;
 }
 
 /** What connect and the token exchange answer where `mayConnectAs` says no. */

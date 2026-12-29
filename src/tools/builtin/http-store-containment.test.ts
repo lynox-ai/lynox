@@ -46,7 +46,7 @@ import type { ContainmentMirror } from '../../core/history-markers.js';
 import { createToolContext, type ToolContext } from '../../core/tool-context.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
-import { attachStoredCredential, httpRequestTool, shopifyGraphqlRead, SHOPIFY_TRANSLATION_WRITE_REFUSAL, storeAttachRefusal } from './http.js';
+import { attachStoredCredential, httpRequestTool, queryOnlyNote, shopifyGraphqlRead, SHOPIFY_TRANSLATION_WRITE_REFUSAL, storeAttachRefusal } from './http.js';
 import { SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION } from '../../core/shopify-host.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
 import { shopifyAdminApiVersion } from '../../core/shopify-graphql.js';
@@ -881,6 +881,24 @@ describe('a read of the connected store on another API version, and a query aske
     other.register({ ...shopProfile(), auth: { type: 'bearer', token_key: 'T' } } as ApiProfile);
     expect(refuses({ url: OLD, method: 'POST', headers: json, body: READ }, other)).toBeNull();
     expect(refuses({ url: 'https://evil.myshopify.com/admin/api/2024-01/graphql.json', method: 'POST', headers: json, body: READ })).toBeNull();
+    // A connection on the host through another provider is no Shopify connection.
+    const otherPreset = new ApiStore();
+    otherPreset.register({ ...shopProfile(), auth: { type: 'oauth2', oauth: { preset_id: 'woocommerce', preset_params: {}, client_id_key: 'W_CID', client_secret_key: 'W_CSECRET' } } } as ApiProfile);
+    expect(refuses({ url: OLD, method: 'POST', headers: json, body: READ }, otherPreset)).toBeNull();
+  });
+
+  it('the reason is named only where mending that one difference makes the request the owner\'s read', () => {
+    const shop = [shopProfile()];
+    const raw = { url: OLD, method: 'POST', headers: { 'Content-Type': 'application/graphql' }, body: '{ shop { name } }' };
+    expect(queryOnlyNote({ url: OLD, method: 'POST', headers: json, body: READ }, shop, true)).toEqual({ why: 'address' });
+    expect(queryOnlyNote({ url: GRAPHQL, method: 'POST', headers: json, body: READ }, shop, false)).toEqual({ why: 'person' });
+    // Another address and a body that is no JSON request: neither alone, so the general reason.
+    expect(queryOnlyNote(raw, shop, true)).toEqual({ why: undefined });
+    expect(queryOnlyNote({ url: OLD, method: 'POST', headers: json, body: READ }, shop, false)).toEqual({ why: undefined });
+    // A host whose connection is no Shopify one gets no note of its own: no form passes unasked there.
+    const woo = [{ ...shopProfile(), auth: { type: 'oauth2', oauth: { preset_id: 'woocommerce', preset_params: {}, client_id_key: 'W_CID', client_secret_key: 'W_CSECRET' } } } as ApiProfile];
+    expect(queryOnlyNote({ url: GRAPHQL, method: 'POST', headers: json, body: READ }, woo, false)).toBeUndefined();
+    expect(queryOnlyNote({ url: OLD, method: 'POST', headers: json, body: READ }, woo, true)).toBeUndefined();
   });
 
   it.each([
@@ -923,14 +941,15 @@ describe('a read of the connected store on another API version, and a query aske
     expect(questions[0]).not.toContain('reine Abfrage');
   });
 
-  it('the closing sentence stands only where the body is shown below', () => {
-    expect(flattenPrompt(HTTP_DIALOG.de.noteQueryOnly(undefined, false))).toBe(' Soweit lynox den Body lesen kann, ist es eine reine Abfrage, die nichts ändert. lynox fragt trotzdem, weil die Anfrage nicht in der Form kommt, die lynox ohne Rückfrage durchlässt.');
-    expect(flattenPrompt(HTTP_DIALOG.en.noteQueryOnly('address', false))).toBe(' As far as lynox can read the body, this is a query only and changes nothing. lynox asks anyway because it does not go to the address lynox reads the shop through.');
+  it('the note on a connected store says the same in both languages, ending at the body shown below', () => {
+    expect(flattenPrompt(HTTP_DIALOG.de.noteQueryOnly(undefined))).toBe(' Soweit lynox den Body lesen kann, ist es eine reine Abfrage, die nichts ändert. lynox fragt trotzdem, weil die Anfrage nicht in der Form kommt, die lynox ohne Rückfrage durchlässt. Was sie mitschickt, steht darunter.');
+    expect(flattenPrompt(HTTP_DIALOG.en.noteQueryOnly('address'))).toBe(' As far as lynox can read the body, this is a query only and changes nothing. lynox asks anyway because it does not go to the address lynox reads the shop through. What it sends is shown below.');
   });
 
-  it('a body too large to show is never called a query', async () => {
-    const big = JSON.stringify({ query: `{ shop { name } } # ${'x'.repeat(70_000)}` });
-    const out = await send(caller(OWNER_PRINCIPAL, 'de'), { url: OLD, method: 'POST', headers: json, body: big });
-    expect(questions.some((q) => q.includes('reine Abfrage')), out).toBe(false);
+  it('a body holding a secret: reference is left to the checks after the refusal', () => {
+    // The same body with a plain value is refused: only the reference keeps it from the refusal.
+    expect(refuses({ url: OLD, method: 'POST', headers: json, body: JSON.stringify({ query: '{ shop { name } }', variables: { k: 'STORE_KEY' } }) })).not.toBeNull();
+    expect(refuses({ url: OLD, method: 'POST', headers: json, body: JSON.stringify({ query: '{ shop { name } }', variables: { k: 'secret:STORE_KEY' } }) })).toBeNull();
   });
+
 });
