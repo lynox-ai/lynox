@@ -520,13 +520,12 @@ export function workflowUnderRunCeiling(capUsd: number): string {
  * Debit the aggregated cost of an IN-SESSION `run_workflow` execution.
  *
  * Workflow steps run as sub-agents whose token streams are never seen by the
- * parent agent's onAfterRun, and every step is written as a `pipeline_step` row
- * that all cost queries EXCLUDE (getCostByDay / getCostByModel — the sources of
- * the daily/monthly persistent-budget cap AND the managed-billing debit). So
- * without this, in-session workflow spend on the shared pool key was unbilled and
- * escaped the persistent cap entirely. `reportMeteredCost` fires the onAfterRun
- * hook that debits the tenant's managed balance + persistent cap — the axis the
- * pipeline_step exclusion left uncovered.
+ * parent agent's onAfterRun, so without this, in-session workflow spend on the
+ * shared pool key was unbilled. `reportMeteredCost` fires the onAfterRun hook that
+ * debits the tenant's managed balance — the managed axis only. The daily and
+ * monthly limits are a different axis: each step books its spend for them itself
+ * (runner.ts `executeStep` → `RunHistory.recordStepSpend`), on every path, and the
+ * local spend queries are never what the managed balance is debited from.
  *
  * CP-only (`reportMeteredCost`, NOT `debitInRunHelperCost`) — exactly spawn.ts's
  * choice, for the same reason: the LOCAL per-session $-cap is ALREADY charged for
