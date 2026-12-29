@@ -358,7 +358,7 @@ Never send the user to the Shopify admin's app development section ("Apps → Ap
 
 ## Changing a Shopify store
 
-A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.${storeDataKept && isFeatureEnabled('contained-tools') ? STORE_TOOLS_KEPT : ''}${bulkRunsOn ? planWayFor('shopify-change', planLocked) : ''} Say these sentences in the user's language, in your own words only where the meaning stays the same:${bulkRunsOn ? planWayFor('shopify-plan-steps', planLocked) : storeReadStepBulkOff()}
+A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.${storeDataKept && isFeatureEnabled('contained-tools') ? STORE_TOOLS_KEPT : ''}${bulkRunsOn ? planWayFor('shopify-change', planLocked) : ''} Say these sentences in the user's language, in your own words only where the meaning stays the same:${bulkRunsOn ? planWayFor('shopify-plan-steps', planLocked) + planWayFor('contained-turn', planLocked) : storeReadStepBulkOff()}
 - The user asks to change collections, pages, or metafields of anything but products: before you read, say "lynox cannot change collections, pages, or metafields outside products in Shopify for you. I can read them and tell you what to enter where. You then make the change in Shopify yourself."
 - The user asks what a planned bulk run writes for a product: do not read the store to find out. Say "You see the text for each product in the run's preview. You can also deselect single products there."`;
 }
@@ -678,18 +678,32 @@ function formatLocalTime(d: Date, tz: string): string | null {
  */
 const WRITTEN_IN: Record<MessageLanguage, string> = { de: 'German', en: 'English' };
 
+/**
+ * The marker's note that the chat has read a store and only reads it from then on
+ * (`containment.ts › chatIsContained`), so the model knows it from the turn's first word and not only
+ * from a refusal after it offered a change. A fixed text, no content of the chat; it sits in the user
+ * message with the rest of the marker, outside the cached system prompt. What the model does with it is
+ * the Shopify prompt's step (`planWayFor('contained-turn')`), which quotes it. With the contained-tools
+ * switch such a chat keeps what it finds in tables and reports, so it says what the chat does not do.
+ */
+export function containedMarkerClause(): string {
+  return isFeatureEnabled('contained-tools') ? 'this chat changes nothing in the store' : 'this chat only reads the store';
+}
+
 export function withCurrentTimePrefix(
   userMessage: string | unknown[],
   userTimezone?: string | undefined,
   writtenIn?: MessageLanguage | null | undefined,
+  contained = false,
 ): string | unknown[] {
   const now = new Date();
   const isoNow = now.toISOString();
   const local = userTimezone ? formatLocalTime(now, userTimezone) : null;
   const language = writtenIn ? `; message written in ${WRITTEN_IN[writtenIn]}` : '';
+  const containedNote = contained ? `; ${containedMarkerClause()}` : '';
   const marker = local
-    ? `${NOW_MARKER_PREFIX} ${isoNow}; user local ${local} ${userTimezone}${language}]`
-    : `${NOW_MARKER_PREFIX} ${isoNow}${language}]`;
+    ? `${NOW_MARKER_PREFIX} ${isoNow}; user local ${local} ${userTimezone}${language}${containedNote}]`
+    : `${NOW_MARKER_PREFIX} ${isoNow}${language}${containedNote}]`;
   if (typeof userMessage === 'string') {
     if (userMessage.startsWith(NOW_MARKER_PREFIX)) return userMessage;
     return `${marker}\n\n${userMessage}`;

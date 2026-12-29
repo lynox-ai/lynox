@@ -1289,6 +1289,16 @@ const CONTAINED_WRITE_HEAD =
 export const CONTAINED_WRITE_REFUSAL = CONTAINED_WRITE_HEAD + planWayFor('write-refusal', false);
 
 /**
+ * Put after the result of the call that contained its own chat (the agent appends it): the marker of
+ * the next message says so (`prompts.ts › containedMarkerClause`), but the model may go on in this
+ * same turn and offer the change the user asked for. A fixed text, no content of the chat.
+ */
+export function containedNowNote(): string {
+  const state = isFeatureEnabled('contained-tools') ? 'it changes nothing in the store' : 'it only reads the store';
+  return `[This call has made this chat read a store: from now on ${state} and plans no bulk run. Do not offer to plan a bulk run or ask whether to plan one; for a change, follow the step in "Changing a Shopify store" for a chat that only reads the store.]`;
+}
+
+/**
  * Put before the refusal when the chat became contained while a call waited for the user's
  * answer: the user may have said yes, and nothing was done all the same.
  */

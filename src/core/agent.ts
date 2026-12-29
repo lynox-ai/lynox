@@ -49,7 +49,7 @@ import { appendUntrustedCauseLog } from './untrusted-cause-log.js';
 import { channels, measureTool } from './observability.js';
 import { appendCaptureTelemetry } from './capture-telemetry.js';
 import type { CaptureSuppressedReason } from './capture-telemetry.js';
-import { chatContainedBeyond, chatIsContained, containedCallRefusal, CONTAINED_AFTER_ANSWER, type ContainedRefusal } from './containment.js';
+import { chatContainedBeyond, chatIsContained, containedCallRefusal, containedNowNote, CONTAINED_AFTER_ANSWER, type ContainedRefusal } from './containment.js';
 import { isDangerousDetailed, pathFieldsRead, SENDS_OR_KEEPS_BASH } from '../tools/permission-guard.js';
 import { renderDiffHunks } from '../cli/diff.js';
 import { createLLMClient, getActiveProvider, clientForTierSnapshot } from './llm-client.js';
@@ -6769,6 +6769,8 @@ export class Agent implements IAgent {
 
     const timer = measureTool(tc.name);
     channels.toolStart.publish({ name: tc.name, agent: this.name });
+    // Read before the call: a call that contains its own chat gets a note after its result (below).
+    const containedBefore = chatIsContained(this);
 
     let toolTimer: ReturnType<typeof setTimeout> | undefined;
     let trailWatched = false;
@@ -6862,6 +6864,10 @@ export class Agent implements IAgent {
         result = annotateNonRetryable(callSlot.heldWithoutQuestion === true ? held.text : `${CONTAINED_AFTER_ANSWER} ${held.text}`);
         softFailureReason = held.text;
         thrownSoftFailure = true;
+      } else if (!containedBefore && (callSlot.ownContainment?.length ?? 0) > 0 && chatIsContained(this)) {
+        // This call made the chat read a store: the model is told now, in this turn, and not only by
+        // the next message's marker or by a refusal after it offered the change (`containedNowNote`).
+        result = `${result}\n\n${containedNowNote()}`;
       }
       // A tool that answers a call it did not carry out with a plain string says so through
       // `failureOf`: the same soft failure as a thrown one, read from the answer it returned. The

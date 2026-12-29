@@ -89,7 +89,7 @@ describe('with the contained-tools switch on', () => {
       vi.stubEnv(FLAG, '1');
       if (on !== off) changed.push(`${source}${locked ? ' locked' : ''}`);
     }
-    expect(changed).toEqual(['shopify-plan-steps', 'write-refusal', 'write-refusal locked', 'plan-refusal', 'plan-refusal locked']);
+    expect(changed).toEqual(['shopify-plan-steps', 'contained-turn', 'write-refusal', 'write-refusal locked', 'plan-refusal', 'plan-refusal locked']);
   });
 });
 
@@ -105,8 +105,9 @@ describe('with the contained-tools switch unset or off, every text is the one be
       // Frozen as hashes of the texts on the base this branch started from.
       // The Shopify suffix's hash moves on purpose with the bullet for changing many products
       // (plan first, ask back and read only by exception, a notice of its own with bulk runs
-      // off); prompts.test.ts says what the bullet reads.
-      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('a621189a5dc647b7c0a2267aa42b116bf8525f4d924c33067d45c71a4182fa43');
+      // off), and with the bullet for a chat that has read the store (its time line names that, and the
+      // copy block carries only the user's words and a rule); prompts.test.ts says what the bullets read.
+      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('655262ace920a2efb15c54f68b39b27cb403b47620af2a37678aa5aa8d5ed5a5');
       expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
       expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
       expect(sha(CONTAINED_OTHER_SERVICE_REFUSAL)).toBe(OTHER_SERVICE_SHA);
