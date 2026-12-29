@@ -60,11 +60,15 @@ describe('webhook trigger view routes (real engine)', () => {
     return { id: made.trigger.id, subscriptionId, token: route.token };
   }
 
-  /** One recorded event of `triggerId`, ended as `end`. */
+  /**
+   * One recorded event of `triggerId`, ended as `end`. Each event is received at least a millisecond
+   * after the one before: two events in the same millisecond have no order, and the list sorts by time.
+   */
   function event(triggerId: string, end: 'received' | 'failed' | 'dropped' | 'failed_no_values', reason = 'The workflow run did not complete.'): string {
     const l = ledger();
     const key = `k-${String(dedup++)}`;
-    l.record({ triggerId, dedupKey: key, headers: { 'x-shopify-topic': 'products/update' }, state: end === 'dropped' ? 'dropped' : 'received', reason: end === 'dropped' ? reason : undefined, values: { title: 'Secret value of a third party' } });
+    const now = new Date(Date.now() + dedup).toISOString();
+    l.record({ triggerId, dedupKey: key, now, headers: { 'x-shopify-topic': 'products/update' }, state: end === 'dropped' ? 'dropped' : 'received', reason: end === 'dropped' ? reason : undefined, values: { title: 'Secret value of a third party' } });
     const id = l.listByTrigger(triggerId).find((e) => e.dedupKey === key)!.id;
     if (end === 'failed' || end === 'failed_no_values') {
       expect(l.begin(id, 'a-1')).toBe(true);
