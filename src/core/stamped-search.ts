@@ -163,6 +163,7 @@ export function searchStamped(deps: StampedSearchDeps, term: string, opts: Stamp
       let truncated = false;
       try {
         let afterId: number | undefined;
+        // run-group-starter: a synchronous paging loop that ends inside the call and reports no spend
         for (;;) {
           const page = ds.listRecordsForExport({ collection: info.name, afterId, limit: RECORD_EXPORT_PAGE_MAX, reader: owner });
           for (const row of page) {
