@@ -105,6 +105,9 @@ describe('ChatView tool rows after a reload', () => {
 		const word = [...soft.querySelectorAll('span:not(.sr-only)')].find((el) => el.textContent === t('chat.tool.unsuccessful'))!;
 		expect(word.previousElementSibling?.textContent).toBe('·');
 		expect(word.previousElementSibling?.className).toContain('hidden md:inline');
+		expect(word.previousElementSibling?.getAttribute('aria-hidden'), 'not read out').toBe('true');
+		expect(hard.textContent, 'an error row has no separator').not.toContain('·');
+		expect(done.textContent, 'a done row has none either').not.toContain('·');
 		expect(soft.textContent).not.toContain('✓');
 		expect(soft.textContent).not.toContain('✗');
 		expect(soft.className).not.toContain('border-danger');
@@ -133,6 +136,8 @@ describe('ChatView tool rows after a reload', () => {
 		// still differ there.
 		expect(rows[1]!.querySelector('.sr-only')?.textContent).toBe(t('chat.tool.unsuccessful'));
 		expect([...rows[1]!.querySelectorAll('span:not(.sr-only)')].some((el) => el.textContent === t('chat.tool.unsuccessful'))).toBe(false);
+		// Nor a separator: it would stand alone at the row's end.
+		expect(rows[1]!.textContent).not.toContain('·');
 		expect(rows[1]!.textContent).not.toContain('✓');
 	});
 
