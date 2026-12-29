@@ -407,6 +407,27 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
       }
     });
 
+    it.skipIf(process.getuid?.() === 0)('a check that could not run makes nothing due while nothing it keeps is near the bound', async () => {
+      const { manager, backupDir, lynoxDir } = setup();
+      const oldest = await made(manager);
+      forward(24 * DAY);
+      const kept = await made(manager);
+      forward(DAY);
+      const newest = await made(manager);
+      const file = join(backupDir, newest, 'memory', 'facts.md');
+      chmodSync(file, 0o000);
+      const m = new Manager(lynoxDir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS }, null);
+      m.free = 0;
+      try {
+        forward(HOUR);
+        // The oldest is 25 days old and goes at the bound beside the usable one after it, which is a day old.
+        expect(await sweepBackupAge(m, lynoxDir, () => undefined), 'no fresh one due, so no failure without room').toBe('ok');
+        expect(names(backupDir)).toEqual([oldest, kept, newest]);
+      } finally {
+        chmodSync(file, 0o600);
+      }
+    });
+
     it.skipIf(process.getuid?.() === 0)('a backup whose manifest cannot be read stays past the bound, and from day 25 the check fails with a line', async () => {
       const { manager, backupDir, lynoxDir } = setup();
       const older = await made(manager);

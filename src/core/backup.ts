@@ -1937,10 +1937,19 @@ export class BackupManager {
     return new Date(this.boundAt(at).getTime() + BACKUP_HOLD_WARN_MS);
   }
 
-  /** Whether, at `at`, a check that could not run keeps a backup within {@link BACKUP_HOLD_WARN_MS} of the bound, or past it. */
+  /**
+   * Whether, at `at`, a check that could not run keeps a backup within {@link BACKUP_HOLD_WARN_MS} of
+   * the bound, or past it: one that could not be checked is that old, or the one kept in place of
+   * the newest is, while one after it could not be checked.
+   */
   private heldByChecks(at: Date): boolean {
-    const keeper = this.keeper(this.warnAt(at));
-    return keeper.kind === 'hold' || (keeper.kind !== 'newest' && keeper.unchecked.length > 0);
+    const warn = this.warnAt(at);
+    const keeper = this.keeper(warn);
+    if (keeper.kind === 'hold') return true;
+    if (keeper.kind === 'newest' || keeper.unchecked.length === 0) return false;
+    const { backups } = this.scanFolder(this.backupDir, false);
+    const kept = keeper.kind === 'older' ? keeper.name : backups[backups.length - 1]?.name;
+    return backups.some((b) => (b.name === kept || keeper.unchecked.includes(b.name)) && b.createdAt < warn);
   }
 
   /**
