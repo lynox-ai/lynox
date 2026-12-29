@@ -17,6 +17,8 @@ import { OpenAIAdapter, fetchFollowingSameOrigin, type ApiKeyProvider } from './
 import { createVertexOAuthProvider } from './vertex-oauth.js';
 import { withWireRules } from './llm-wire-rules.js';
 import { providerListApplies, refusedProviderClass, refusingClient } from './contained-providers.js';
+import { PROVIDER_SWITCH_HELD, providerSwitchHeld } from './exchange-provider-reset.js';
+import { FixedTextError } from './error-egress.js';
 import { countModelCalls, markModelCallsOnUse } from './model-call-count.js';
 import { anthropicClientKeyRefused } from './llm/anthropic-key-shape.js';
 
@@ -116,6 +118,10 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
   // model client is built; the Anthropic wire is checked below on the client itself, whose
   // base URL and key are the ones it will use (the SDK reads ANTHROPIC_BASE_URL itself).
   const listApplies = providerListApplies();
+  // Held until the owner decides on the switch from Mistral to Anthropic (`providerSwitchHeld`,
+  // exchange-provider-reset.ts): every client, on every wire, sends nothing. Here, where every
+  // model client is built, so a chat, a scheduled run, a workflow and a helper call are all held.
+  if (listApplies && providerSwitchHeld()) return { client: heldClient(opts), counted: false };
 
   if (wireClient === 'openai') {
     if (listApplies && refusedProviderClass({
@@ -192,6 +198,40 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
     return { client: refusingClient(STORED_KEY_NOT_ANTHROPIC), counted: false };
   }
   return { client, counted: true };
+}
+
+/**
+ * A client built while the instance is held (`providerSwitchHeld`): every request asks again
+ * whether the hold stands. While it does, the request throws the hold's text and sends nothing.
+ * Once the owner has decided, the first request builds the client these options name, once, and
+ * every later request goes to it, so a client a caller keeps from boot (the inbox classifier)
+ * works without a restart.
+ */
+function heldClient(opts: LLMClientOptions): Anthropic {
+  let built: Anthropic | undefined;
+  const target = (): Anthropic => {
+    if (providerSwitchHeld()) throw new FixedTextError(PROVIDER_SWITCH_HELD, PROVIDER_SWITCH_HELD);
+    built ??= createLLMClient(opts);
+    return built;
+  };
+  type Fn = (...args: unknown[]) => unknown;
+  const on = (path: (c: Anthropic) => Record<string, unknown>, name: string) => (...args: unknown[]): unknown => {
+    const holder = path(target());
+    return (holder[name] as Fn).apply(holder, args);
+  };
+  const plain = (c: Anthropic): Record<string, unknown> => c.messages as unknown as Record<string, unknown>;
+  const beta = (c: Anthropic): Record<string, unknown> => c.beta.messages as unknown as Record<string, unknown>;
+  const plainBatches = (c: Anthropic): Record<string, unknown> => c.messages.batches as unknown as Record<string, unknown>;
+  const betaBatches = (c: Anthropic): Record<string, unknown> => c.beta.messages.batches as unknown as Record<string, unknown>;
+  const messages = {
+    create: on(plain, 'create'), stream: on(plain, 'stream'), countTokens: on(plain, 'countTokens'),
+    batches: { create: on(plainBatches, 'create') },
+  };
+  const betaMessages = {
+    create: on(beta, 'create'), stream: on(beta, 'stream'), countTokens: on(beta, 'countTokens'),
+    batches: { create: on(betaBatches, 'create') },
+  };
+  return { messages, beta: { messages: betaMessages } } as unknown as Anthropic;
 }
 
 /** What a request says when its key was refused for not being an Anthropic key. */

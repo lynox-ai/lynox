@@ -145,6 +145,7 @@
 	import OnboardingBasics from './OnboardingBasics.svelte';
 	import { canChooseModel, isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ProviderResetLine from './ProviderResetLine.svelte';
+	import ProviderSwitchCard from './ProviderSwitchCard.svelte';
 	import { t, tf, tIn, tfIn, getLocale, type Locale } from '../i18n.svelte.js';
 	import { VALUE_BOX_CLASS } from '../utils/value-box.js';
 	import { tierName } from '../utils/tier-words.js';
@@ -4469,6 +4470,10 @@
 		<!-- The engine put the provider back on Anthropic while the Shopify exchange is on. -->
 		<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto empty:hidden mb-2">
 			<ProviderResetLine />
+		</div>
+		<!-- Held until the owner decides on the switch from Mistral to Anthropic. -->
+		<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto empty:hidden mb-2">
+			<ProviderSwitchCard />
 		</div>
 		{#if currentSessionId === null}
 			<div class="sm:hidden">

@@ -101,6 +101,7 @@ export const PERSON_ERASURE_REACH: Readonly<Record<string, ReadonlyArray<'covere
   'untrusted-cause.jsonl': ['measurement_logs'],
   'config.json': { none: 'the instance settings' },
   'provider-reset.json': { none: 'which provider the engine moved this instance off, and when' },
+  'provider-consent.json': { none: 'when the owner decided to switch this instance from Mistral to Anthropic' },
   'vault.db': { none: 'the instance credentials' },
   'secrets.json': { none: 'the instance credentials' },
   'push-subscriptions.db': { none: 'the devices that receive this instance\'s notifications' },

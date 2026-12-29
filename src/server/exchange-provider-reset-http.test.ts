@@ -7,7 +7,8 @@ import type { Server } from 'node:http';
 
 /**
  * The provider reset through the HTTP API of a booted engine: a managed
- * instance that picked Mistral boots with the Shopify exchange on. The engine has put the pick back
+ * instance that picked Mistral boots with the Shopify exchange on, after the owner decided on the
+ * switch. The engine has put the pick back
  * on Anthropic, `GET /api/config` names the change for the line the page shows and locks the
  * Mistral tile, `PUT /api/config` refuses Mistral, and "Got it" or a provider pick ends the line.
  */
@@ -67,6 +68,9 @@ describe('the Shopify exchange on an instance that picked Mistral (real engine)'
     // A mandate is let in only with durable knowledge on, as on the fleet.
     process.env['LYNOX_DURABLE_MEMORY_ENABLED'] = 'true';
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ provider: 'openai', api_base_url: 'https://api.eu.mistral.ai/v1', openai_model_id: 'mistral-large-2512' }));
+    // The owner decided on the switch before this boot (exchange-provider-reset-held-http.test.ts
+    // covers the boot before the decision), so the boot moves the pick.
+    writeFileSync(join(dir, 'provider-consent.json'), JSON.stringify({ at: '2026-12-29T18:00:00.000Z', by: 'owner' }));
     reloadConfig();
     api = new LynoxHTTPApi();
     await api.init();

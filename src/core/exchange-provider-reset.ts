@@ -94,15 +94,20 @@ export function configPicksMistral(config: PickFields): boolean {
  */
 export function resetProviderOffList(now: Date = new Date()): ProviderResetNotice | null {
   // The exchange is off (again): a notice from an earlier boot would say Mistral is unavailable
-  // while its tile works, so it goes.
+  // while its tile works, so it goes. So does the owner's consent: it was given for this turn-on,
+  // and a Mistral pick made while the exchange is off is asked about again when it comes back on.
   if (!providerListApplies()) {
     clearProviderResetNotice();
+    clearProviderSwitchConsent();
     return null;
   }
   const anthropicKey = process.env['ANTHROPIC_API_KEY'];
   if (!poolSuppliesLLMKeys() || anthropicKey === undefined || anthropicKey === '') return null;
   const file = readUserConfig();
   if (!configPicksMistral(file)) return null;
+  // The pick moves only once the owner has agreed (`providerSwitchHeld`): until then it stays, and
+  // every model client is built as one that sends nothing (llm-client.ts).
+  if (!providerSwitchConsented()) return null;
 
   const next: LynoxUserConfig = { ...file };
   const baseReset = picksMistral(file);
@@ -182,3 +187,61 @@ export function readProviderResetNotice(): ProviderResetNotice | null {
 export function clearProviderResetNotice(): void {
   rmSync(noticePath(), { force: true });
 }
+
+const CONSENT_FILENAME = 'provider-consent.json';
+
+function consentPath(): string {
+  return join(getLynoxDir(), CONSENT_FILENAME);
+}
+
+/**
+ * Whether the owner instructed the engine to move a Mistral pick to Anthropic for the Shopify
+ * exchange. Only a stamp with a time and an actor counts: a missing, unreadable or malformed file
+ * is none, so the instance stays held.
+ */
+export function providerSwitchConsented(): boolean {
+  const path = consentPath();
+  if (!existsSync(path)) return false;
+  try {
+    const v: unknown = JSON.parse(readFileSync(path, 'utf-8'));
+    if (typeof v !== 'object' || v === null) return false;
+    const o = v as Record<string, unknown>;
+    return typeof o['at'] === 'string' && o['at'] !== '' && typeof o['by'] === 'string' && o['by'] !== '';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stamps the owner's instruction to switch, with when and by whom (`by`: the principal who clicked).
+ * A stamp already there is kept as it is, with its first time and actor.
+ */
+export function recordProviderSwitchConsent(by: string, now: Date = new Date()): void {
+  if (providerSwitchConsented()) return;
+  writeFileAtomicSync(consentPath(), JSON.stringify({ at: now.toISOString(), by }) + '\n');
+}
+
+/** Ends the consent: the exchange is off, so a later turn-on asks again. */
+export function clearProviderSwitchConsent(): void {
+  rmSync(consentPath(), { force: true });
+}
+
+/**
+ * Whether this instance is held: the exchange is on, the control plane supplies its keys, an
+ * Anthropic key is there to run on, the owner's configuration picks Mistral somewhere the exchange
+ * cannot run it, and the owner has not agreed to the switch. While held, every model client is
+ * built as one that sends nothing (llm-client.ts), the boot leaves the pick as it is, and
+ * `/api/health` answers `degraded`, which is the operator's alert.
+ */
+export function providerSwitchHeld(): boolean {
+  if (!providerListApplies() || !poolSuppliesLLMKeys()) return false;
+  const anthropicKey = process.env['ANTHROPIC_API_KEY'];
+  if (anthropicKey === undefined || anthropicKey === '') return false;
+  if (!configPicksMistral(readUserConfig())) return false;
+  return !providerSwitchConsented();
+}
+
+/** What a model request says while the instance is held. */
+export const PROVIDER_SWITCH_HELD =
+  'Nothing was sent to a model: Shopify is set up on this instance, which needs everything lynox has been '
+  + 'sending to Mistral to go to Anthropic, and the owner of this instance has not decided yet.';

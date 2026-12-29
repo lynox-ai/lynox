@@ -3093,6 +3093,16 @@ export class LynoxHTTPApi {
     // values (`_checkKeyless`), so new data in them lands in plain. Which state, and why, stays in the
     // boot log and in the owner's status field; `unknown` does not set it.
     const keylessOverCiphertext = this._keyless?.state === 'missing_over_encrypted_data';
+    // A third: the Shopify exchange is on over an owner's Mistral pick, and the owner has not decided
+    // on the switch to Anthropic (`providerSwitchHeld`), so no model call goes out. The control
+    // plane alerts the operator on a second degraded round; the boot log names the state.
+    let providerHeld = false;
+    try {
+      const { providerSwitchHeld } = await import('../core/exchange-provider-reset.js');
+      providerHeld = providerSwitchHeld();
+    } catch {
+      // A configuration that cannot be read holds nothing here; the engine's own load reports it.
+    }
     // Whether the instance log keeps its retention (audit-retention.ts), one word for the control
     // plane's monitor. A store that cannot answer cannot be keeping it either.
     let auditRetention: AuditRetentionState | undefined;
@@ -3114,7 +3124,7 @@ export class LynoxHTTPApi {
     // non-null garbage SHA and force every rollout into the rollback path.
     const buildSha = (process.env['BUILD_SHA'] ?? '').trim();
     const data: HealthBody = {
-      status: bootStoreMissing || keylessOverCiphertext ? 'degraded' : 'ok',
+      status: bootStoreMissing || keylessOverCiphertext || providerHeld ? 'degraded' : 'ok',
       version: PKG_VERSION,
       build_sha: buildSha.length > 0 ? buildSha : null,
       uptime_s: Math.floor(process.uptime()),
@@ -10035,6 +10045,10 @@ export class LynoxHTTPApi {
         // Only while the exchange is on: turned off again, Mistral is available and the line would be false.
         const notice = listApplies ? readProviderResetNotice() : null;
         redacted['provider_reset'] = notice === null ? null : { from: notice.from };
+        // Held until the owner decides on the switch from Mistral to Anthropic: the page shows the
+        // owner the choice and anyone else the sentence that the owner decides first.
+        const { providerSwitchHeld } = await import('../core/exchange-provider-reset.js');
+        redacted['provider_switch_held'] = providerSwitchHeld();
       }
       redacted['locks'] = locks;
       // Settings v3 Item 6 (model-aware context-window radios): resolve the
@@ -10684,6 +10698,26 @@ export class LynoxHTTPApi {
       clearProviderResetNotice();
       jsonResponse(res, 200, { ok: true });
     }, ownerOnly('dismiss this notice'));
+
+    // The owner's decision to switch from Mistral to Anthropic for the Shopify exchange
+    // (`exchange-provider-reset.ts`): stamps it with its time and actor, moves the pick and reloads
+    // the configuration, so the next model call goes out. Answered the same way when it was already
+    // given or when nothing is held, so a second click changes nothing. No line about the change
+    // follows: the owner made it.
+    this.addStatic('user', 'POST /api/config/provider-switch/consent', async (req, res) => {
+      const { providerSwitchHeld, recordProviderSwitchConsent, resetProviderOffList, clearProviderResetNotice } =
+        await import('../core/exchange-provider-reset.js');
+      if (providerSwitchHeld()) {
+        recordProviderSwitchConsent(principalTag(this._principalOf(req)));
+        if (resetProviderOffList() !== null) clearProviderResetNotice();
+        const { reloadConfig } = await import('../core/config.js');
+        reloadConfig();
+        await engine.reloadUserConfig();
+        // `/api/health` keeps its answer for ten seconds; the held word ends now.
+        this.healthCache = null;
+      }
+      jsonResponse(res, 200, { ok: true, held: providerSwitchHeld() });
+    }, ownerOnly('decide on the switch to Anthropic'));
 
     // ── History ──
     this.addStatic('user', 'GET /api/history/runs', async (req, res) => {
@@ -14293,6 +14327,13 @@ export class LynoxHTTPApi {
       }
     }, LLM_TEST_WINDOW_MS).unref();
     this.addStatic('user', 'POST /api/llm/test', async (req, res, _params, body) => {
+      // Held until the owner decides on the switch from Mistral to Anthropic
+      // (`exchange-provider-reset.ts`): a probe would send a request, with the pool's key, that the
+      // model clients are not allowed to send yet. Refused before the limiter counts it.
+      {
+        const { providerSwitchHeld, PROVIDER_SWITCH_HELD } = await import('../core/exchange-provider-reset.js');
+        if (providerSwitchHeld()) { errorResponse(res, 409, PROVIDER_SWITCH_HELD); return; }
+      }
       // Key on the proxy-aware client IP (resolveClientIp trusts the
       // proxy-appended rightmost XFF hop, matching the request entry point),
       // not the raw socket — behind Traefik / a managed CP every user shares

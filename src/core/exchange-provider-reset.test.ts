@@ -3,7 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'no
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setDataDir, reloadConfig, loadConfig } from './config.js';
-import { resetProviderOffList, readProviderResetNotice, clearProviderResetNotice } from './exchange-provider-reset.js';
+import {
+  resetProviderOffList, readProviderResetNotice, clearProviderResetNotice,
+  recordProviderSwitchConsent, clearProviderSwitchConsent, providerSwitchConsented, providerSwitchHeld,
+} from './exchange-provider-reset.js';
 import { refusedProviderClass } from './contained-providers.js';
 
 // No preset the engine ships pins Mistral today; a test one stands for the next that would.
@@ -18,8 +21,10 @@ vi.mock('./tier-presets.js', async (importOriginal) => {
 });
 
 // An instance that picked Mistral in Settings gets the Shopify exchange. Left alone, no model call
-// goes out and the page asks a managed customer for an Anthropic key of their own. The engine now
-// puts the pick back on Anthropic at boot and keeps a notice of it for the line the page shows.
+// goes out and the page asks a managed customer for an Anthropic key of their own. The engine puts
+// the pick back on Anthropic at boot once the owner has decided on the switch, and keeps a notice of
+// it for the line the page shows. Most blocks below are about that move, so the setup stamps the
+// owner's decision; the block "held until the owner decides" takes it away again.
 
 const MISTRAL = { provider: 'openai', api_base_url: 'https://api.eu.mistral.ai/v1', openai_model_id: 'mistral-large-2512' };
 const POOL_KEY = 'sk-ant-pool-test';
@@ -41,6 +46,7 @@ beforeEach(() => {
   vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
   vi.stubEnv('ANTHROPIC_API_KEY', POOL_KEY);
   vi.stubEnv('MISTRAL_API_KEY', '');
+  recordProviderSwitchConsent('owner');
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -248,5 +254,69 @@ describe('the notice', () => {
       writeFileSync(join(dir, 'provider-reset.json'), raw);
       expect(readProviderResetNotice(), raw).toBeNull();
     }
+  });
+});
+
+describe('held until the owner decides', () => {
+  beforeEach(() => clearProviderSwitchConsent());
+
+  it('leaves the pick, writes no notice and holds the instance while the owner has not decided', () => {
+    writeConfig(MISTRAL);
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual(MISTRAL);
+    expect(readProviderResetNotice()).toBeNull();
+    expect(providerSwitchHeld()).toBe(true);
+  });
+
+  it('holds a tier slot on Mistral too', () => {
+    writeConfig({ provider: 'anthropic', tier_set: { fast: { provider: 'mistral', model_id: 'mistral-small-2603' } } });
+    expect(providerSwitchHeld()).toBe(true);
+    expect(resetProviderOffList()).toBeNull();
+  });
+
+  it('moves the pick once the decision is stamped, and only once', () => {
+    writeConfig(MISTRAL);
+    recordProviderSwitchConsent('owner', new Date('2026-12-29T18:00:00Z'));
+    expect(providerSwitchHeld()).toBe(false);
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic' });
+    clearProviderResetNotice();
+    // The next boot finds no Mistral pick: nothing moves again, no line comes back.
+    expect(resetProviderOffList()).toBeNull();
+    expect(readProviderResetNotice()).toBeNull();
+  });
+
+  it('keeps the stamp on disk, with its first time and actor, across a reload', () => {
+    recordProviderSwitchConsent('owner', new Date('2026-12-29T18:00:00Z'));
+    recordProviderSwitchConsent('someone-else', new Date('2026-12-30T09:00:00Z'));
+    reloadConfig();
+    expect(providerSwitchConsented()).toBe(true);
+    expect(JSON.parse(readFileSync(join(dir, 'provider-consent.json'), 'utf-8'))).toEqual({ at: '2026-12-29T18:00:00.000Z', by: 'owner' });
+  });
+
+  it('ends the decision when the exchange is off, so a later turn-on asks again', () => {
+    recordProviderSwitchConsent('owner');
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '');
+    expect(resetProviderOffList()).toBeNull();
+    expect(providerSwitchConsented()).toBe(false);
+    expect(existsSync(join(dir, 'provider-consent.json'))).toBe(false);
+  });
+
+  it('reads anything but a stamp with a time and an actor as no decision', () => {
+    for (const raw of ['not json', 'null', '{}', '{"at":""}', '{"at":"2026-12-29T18:00:00.000Z"}', '{"at":"2026-12-29T18:00:00.000Z","by":""}', '{"at":3,"by":"owner"}']) {
+      writeFileSync(join(dir, 'provider-consent.json'), raw);
+      expect(providerSwitchConsented(), raw).toBe(false);
+    }
+  });
+
+  it('holds nothing where the exchange cannot run Anthropic for the owner or nothing picks Mistral', () => {
+    writeConfig({ provider: 'anthropic' });
+    expect(providerSwitchHeld(), 'no Mistral pick').toBe(false);
+    writeConfig(MISTRAL);
+    vi.stubEnv('ANTHROPIC_API_KEY', '');
+    expect(providerSwitchHeld(), 'no Anthropic key').toBe(false);
+    vi.stubEnv('ANTHROPIC_API_KEY', POOL_KEY);
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '');
+    expect(providerSwitchHeld(), 'exchange off').toBe(false);
   });
 });

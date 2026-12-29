@@ -28,6 +28,12 @@ let providerLocked = $state<boolean | null>(null);
  * until the owner dismisses it or picks a provider.
  */
 let providerResetFrom = $state<string | null>(null);
+/**
+ * Whether the instance is held until the owner decides on the switch from Mistral to Anthropic
+ * (`provider_switch_held`): the chat and the LLM settings show the owner the choice and anyone
+ * else the sentence that the owner decides first.
+ */
+let providerSwitchHeldState = $state(false);
 let pending: Promise<void> | null = null;
 
 /**
@@ -96,6 +102,30 @@ export function viewerNote(): (body: unknown) => boolean {
 		noteSettingsViewer(body, askedAt === changes);
 		return true;
 	};
+}
+
+/** Whether the instance is held until the owner decides on the switch to Anthropic. */
+export function providerSwitchHeld(): boolean {
+	return providerSwitchHeldState;
+}
+
+/**
+ * The owner's "Switch to Anthropic": the server stamps the decision, moves the pick and lifts the
+ * hold. It returns whether the hold ended; it stays when the server refused or gave no answer, so
+ * the card is never gone only here.
+ */
+export async function decideProviderSwitch(): Promise<boolean> {
+	try {
+		const res = await fetch(`${getApiBase()}/config/provider-switch/consent`, { method: 'POST' });
+		if (!res.ok) return false;
+		const body: unknown = await res.json();
+		if (body === null || typeof body !== 'object' || (body as { held?: unknown }).held !== false) return false;
+	} catch {
+		return false;
+	}
+	changes++;
+	providerSwitchHeldState = false;
+	return true;
 }
 
 /** The provider the engine moved the pick away from, or null when there is no line to show. */
@@ -167,6 +197,7 @@ export function noteSettingsViewer(body: unknown, readReset = true): void {
 	const reset = (body as { provider_reset?: unknown }).provider_reset;
 	const from = reset !== null && typeof reset === 'object' ? (reset as { from?: unknown }).from : undefined;
 	providerResetFrom = typeof from === 'string' && from !== '' ? from : null;
+	providerSwitchHeldState = (body as { provider_switch_held?: unknown }).provider_switch_held === true;
 }
 
 /** Reads `viewer` once per page load; later calls share the first. */
@@ -211,6 +242,7 @@ export function resetSettingsViewer(): void {
 	// `providerLocked` needs no reset: every body that sets `viewer` also sets it.
 	viewer = null;
 	providerResetFrom = null;
+	providerSwitchHeldState = false;
 	// A request still out belongs to the session before; the next refresh asks anew.
 	refreshing = null;
 	known = false;
