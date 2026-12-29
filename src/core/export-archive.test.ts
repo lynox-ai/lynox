@@ -927,6 +927,18 @@ describe('prepareArchive', () => {
     expect(data).toEqual({ note: STORE_CONNECTION_EXPORT_NOTE, tables: [], directories: [], containers_unknown: CONTAINERS_UNKNOWN });
   });
 
+  it('fails closed when a later store cannot say which chats it carries rows of', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-carry-unread-'));
+    containedFixture(dir);
+    // A memories table without the column a chat's id is read from: the read fails.
+    const memory = new Database(join(dir, 'agent-memory.db'));
+    memory.exec('CREATE TABLE memories (id TEXT PRIMARY KEY, text TEXT)');
+    memory.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers_unknown).toBe(CONTAINERS_UNKNOWN);
+  });
+
   it('fails closed without engine.db when history.db records a contained chat', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-noengine-'));
     const history = new RunHistory(join(dir, 'history.db'), null);

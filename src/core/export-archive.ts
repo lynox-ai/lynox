@@ -566,9 +566,14 @@ type ContainedForArchive = { readonly containers: StoreConnectionContainers | nu
  * "the archive still carries rows of it" is read from. The erasure takes rows keyed by a chat or a
  * list job in more tables than its threads, runs and audit rows, so a container stays named while
  * any of them is carried. `export-archive-container-keys.test.ts` reads the real schemas and fails
- * on an id column that is neither here nor declared as holding something else.
+ * on an id column that is neither here nor declared as holding something else. It finds such a
+ * column by its name (and the neutral names this schema uses for one, `*_by` and `key`), not by
+ * its values: an id kept under another name, or inside a JSON value, has to be added here by hand.
  */
-export const CONTAINER_KEYS: Readonly<Record<string, Readonly<Record<string, { readonly thread?: readonly string[]; readonly bulk_run?: readonly string[] }>>>> = {
+/** A column that holds an id as it is, or behind a fixed prefix (`thread:<id>`). */
+export type ContainerKeyColumn = string | { readonly column: string; readonly prefix: string };
+
+export const CONTAINER_KEYS: Readonly<Record<string, Readonly<Record<string, { readonly thread?: readonly ContainerKeyColumn[]; readonly bulk_run?: readonly ContainerKeyColumn[] }>>>> = {
   'engine.db': {
     threads: { thread: ['id'] },
     thread_messages: { thread: ['thread_id'] },
@@ -582,7 +587,9 @@ export const CONTAINER_KEYS: Readonly<Record<string, Readonly<Record<string, { r
     planner_origin: { thread: ['thread_id', 'origin_thread_id'] },
     pending_prompts: { thread: ['session_id'] },
     keyword_cards: { thread: ['thread_id'] },
-    bulk_runs: { bulk_run: ['id'], thread: ['planning_thread_id'] },
+    // `created_by` is the chat that planned the job; `source_run_id` the job an undo takes back,
+    // `superseded_by` the job that took a judged one's place.
+    bulk_runs: { bulk_run: ['id', 'source_run_id', 'superseded_by'], thread: ['planning_thread_id', 'created_by'] },
     bulk_targets: { bulk_run: ['run_id'] },
     bulk_host_probes: { bulk_run: ['run_id'] },
     audit_log: { bulk_run: ['run_id'] },
@@ -599,6 +606,7 @@ export const CONTAINER_KEYS: Readonly<Record<string, Readonly<Record<string, { r
     thread_read_host_yes: { thread: ['thread_id'] },
     thread_connection_host_yes: { thread: ['thread_id'] },
     pipeline_runs: { thread: ['origin_thread_id'] },
+    allowed_link_targets: { thread: [{ column: 'key', prefix: 'thread:' }] },
   },
   'agent-memory.db': {
     memories: { thread: ['source_thread_id'] },
@@ -612,15 +620,22 @@ export interface CarriedIds { readonly threads: Set<string>; readonly bulkRuns: 
  * Add what one store's snapshot carries to `into`. A table that is not in the snapshot carries
  * nothing; a read that fails throws, and the caller names nothing it cannot vouch for.
  */
-export function addCarriedIds(db: Database.Database, store: string, into: CarriedIds): void {
+export async function addCarriedIds(db: Database.Database, store: string, into: CarriedIds): Promise<void> {
   const keys = CONTAINER_KEYS[store];
   if (keys === undefined) return;
   const present = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((r) => r.name));
   for (const [table, cols] of Object.entries(keys)) {
     if (!present.has(table)) continue;
     for (const [list, names] of [[into.threads, cols.thread ?? []], [into.bulkRuns, cols.bulk_run ?? []]] as const) {
-      for (const col of names) {
-        for (const r of db.prepare(`SELECT DISTINCT "${col}" AS id FROM "${table}" WHERE "${col}" IS NOT NULL`).raw().iterate() as Iterable<[unknown]>) list.add(String(r[0]));
+      for (const key of names) {
+        const col = typeof key === 'string' ? key : key.column;
+        const prefix = typeof key === 'string' ? '' : key.prefix;
+        const rows = db.prepare(`SELECT DISTINCT substr("${col}", ?) AS id FROM "${table}" WHERE "${col}" IS NOT NULL AND substr("${col}", 1, ?) = ?`)
+          .raw().iterate(prefix.length + 1, prefix.length, prefix) as Iterable<[unknown]>;
+        let n = 0;
+        // Each read is a scan of a table that may be large: let the event loop through, as the
+        // export of a table does.
+        for (const r of rows) { list.add(String(r[0])); if (++n % 1000 === 0) await turn(); }
       }
     }
   }
@@ -630,7 +645,7 @@ export function addCarriedIds(db: Database.Database, store: string, into: Carrie
 type ContainersFound = { readonly found: StoreConnectionContainers } | { readonly unknown: true };
 
 /**
- * What containedForArchive reads of engine.db, copied into memory so the snapshot can go before
+ * What containersFound reads of engine.db, copied into memory so the snapshot can go before
  * history.db is exported: ids and the erasure records, no content. Throws if a table is missing.
  */
 export function engineIdsForArchive(engineSnap: string): Database.Database {
@@ -733,25 +748,6 @@ function keptToCarried(found: ContainersFound, carried: CarriedIds | 'unknown'):
   return { containers: any ? containers : null };
 }
 
-/** The archive's answer from two snapshots (or in-memory copies) and what the stores carry. */
-export async function containedForArchive(engineSnap: string | Database.Database | null, historySnap: string | null, carried?: CarriedIds | 'unknown'): Promise<ContainedForArchive> {
-  if (engineSnap === null && historySnap === null) return { containers: null };
-  let held = carried;
-  if (held === undefined) {
-    const into: CarriedIds = { threads: new Set(), bulkRuns: new Set() };
-    try {
-      for (const [store, snap] of [['engine.db', engineSnap], ['history.db', historySnap]] as const) {
-        if (snap === null) continue;
-        const db = typeof snap === 'string' ? new Database(snap, { readonly: true }) : snap;
-        try { addCarriedIds(db, store, into); } finally { if (typeof snap === 'string') db.close(); }
-      }
-      held = into;
-    } catch {
-      held = 'unknown';
-    }
-  }
-  return keptToCarried(await containersFound(engineSnap, historySnap), held);
-}
 
 /** Each included directory in plain words, for the README. */
 const DIR_ABOUT: Readonly<Record<string, string>> = {
@@ -860,11 +856,12 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       let engineIds: Database.Database | 'unreadable' | null = null;
       let found: ContainersFound | null = null;
       let carried: CarriedIds | 'unknown' = { threads: new Set(), bulkRuns: new Set() };
-      const carry = (snap: string, store: string): void => {
+      const carry = async (snap: string, store: string): Promise<void> => {
         if (carried === 'unknown') return;
+        const into = carried;
         try {
           const db = new Database(snap, { readonly: true });
-          try { addCarriedIds(db, store, carried); } finally { db.close(); }
+          try { await addCarriedIds(db, store, into); } finally { db.close(); }
         } catch { carried = 'unknown'; }
       };
       try {
@@ -872,12 +869,12 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
           const read = store === 'engine.db'
             ? async (snap: string): Promise<void> => {
               try { engineIds = engineIdsForArchive(snap); } catch { engineIds = 'unreadable'; }
-              carry(snap, store);
+              await carry(snap, store);
             }
             : store === 'history.db'
-              ? async (snap: string): Promise<void> => { found = await containersFrom(engineIds, snap); carry(snap, store); }
+              ? async (snap: string): Promise<void> => { found = await containersFrom(engineIds, snap); await carry(snap, store); }
               : CONTAINER_KEYS[store] !== undefined
-                ? async (snap: string): Promise<void> => { carry(snap, store); }
+                ? async (snap: string): Promise<void> => { await carry(snap, store); }
                 : undefined;
           stores.push(await exportStore(tar, dataDir, dir, store, opts, mtime, read));
         }
