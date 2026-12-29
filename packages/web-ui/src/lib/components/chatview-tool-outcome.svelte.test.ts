@@ -100,6 +100,11 @@ describe('ChatView tool rows after a reload', () => {
 		// A noun says nothing either way, so the soft failure's row shows the words.
 		expect(rowText(soft)).toBe(`${t('tool.api_profiles')}: shop`);
 		expect([...soft.querySelectorAll('span:not(.sr-only)')].some((el) => el.textContent === t('chat.tool.unsuccessful'))).toBe(true);
+		// Where the words follow the subject (md and up) a separator stands before them; on a narrow
+		// screen they sit at the row's end and need none.
+		const word = [...soft.querySelectorAll('span:not(.sr-only)')].find((el) => el.textContent === t('chat.tool.unsuccessful'))!;
+		expect(word.previousElementSibling?.textContent).toBe('·');
+		expect(word.previousElementSibling?.className).toContain('hidden md:inline');
 		expect(soft.textContent).not.toContain('✓');
 		expect(soft.textContent).not.toContain('✗');
 		expect(soft.className).not.toContain('border-danger');

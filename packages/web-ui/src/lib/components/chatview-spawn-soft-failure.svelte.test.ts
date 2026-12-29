@@ -123,7 +123,11 @@ describe('ChatView sub-agent panel with a call that came back without success', 
 		// The fold keeps them apart by outcome: two rows of the same noun.
 		expect(rows.map((r) => shown(r)[1])).toEqual([noun, noun]);
 		expect(text(rows[0])).not.toContain(words);
-		expect(text(rows[1]!.querySelector('[data-testid="spawn-row-unsuccessful"]'))).toBe(words);
+		const word = rows[1]!.querySelector('[data-testid="spawn-row-unsuccessful"]');
+		expect(text(word)).toBe(words);
+		// After the panel's separator: without it "shop unsuccessful" read as a connection's name.
+		expect(text(word!.previousElementSibling)).toBe('·');
+		expect(word!.previousElementSibling!.getAttribute('aria-hidden')).toBe('true');
 		expect(rows[1]!.querySelector('.sr-only')).toBeNull();
 	});
 
@@ -136,5 +140,7 @@ describe('ChatView sub-agent panel with a call that came back without success', 
 		expect(shown(row!)[1]).toBe(failedRow);
 		expect(row!.querySelector('[data-testid="spawn-row-unsuccessful"]')).toBeNull();
 		expect(text(row!.querySelector('.sr-only'))).toBe(words);
+		// No separator either: it would stand alone at the row's end. The one "·" is the row's mark.
+		expect(shown(row!).filter((s) => s === '·')).toHaveLength(1);
 	});
 });
