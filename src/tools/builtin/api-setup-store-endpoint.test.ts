@@ -3,10 +3,21 @@
  * Shopify provider (`storeEndpointNote`): the GraphQL endpoint at the pinned version, built from the
  * stored host. Without it the model guessed an older version, and its read was asked as a send.
  */
-import { describe, it, expect } from 'vitest';
-import type { ApiProfile } from '../../core/api-store.js';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
+import { ApiStore, type ApiProfile } from '../../core/api-store.js';
 import { shopifyAdminApiVersion, shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
-import { storeEndpointNote } from './api-setup.js';
+import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
+import { apiSetupTool, storeEndpointNote } from './api-setup.js';
+
+let mockLynoxDir: string;
+vi.mock('../../core/config.js', () => ({ getLynoxDir: () => mockLynoxDir }));
+
+beforeEach(() => { mockLynoxDir = mkdtempSync(join(tmpdir(), 'lynox-store-endpoint-')); });
+afterEach(() => { rmSync(mockLynoxDir, { recursive: true, force: true }); });
 
 const store = (base_url: string, preset_id = 'shopify'): ApiProfile => ({
   id: 'shop-acme', name: 'Acme', base_url, description: 'stub',
@@ -25,5 +36,22 @@ describe('storeEndpointNote', () => {
     expect(storeEndpointNote(store('https://acme.myshopify.com', 'google'))).toBe('');
     expect(storeEndpointNote({ ...store('https://acme.myshopify.com'), auth: { type: 'bearer', token_key: 'T' } } as ApiProfile)).toBe('');
     expect(storeEndpointNote(store('https://api.example.com'))).toBe('');
+  });
+});
+
+describe('api_setup view on a connected store', () => {
+  it('carries the endpoint note', async () => {
+    const apiStore = new ApiStore();
+    const profile = store('https://acme.myshopify.com');
+    apiStore.register(profile);
+    const agent = {
+      principal: OWNER_PRINCIPAL,
+      sessionCounters: { httpRequests: 0 },
+      secretStore: undefined,
+      toolContext: { vaultNameBindings: bindingsAsMigrated(apiStore), apiStore, dataStore: null, taskManager: null, knowledgeLayer: null, runHistory: null, userConfig: {}, tools: [], streamHandler: null, networkPolicy: undefined, allowedHosts: undefined, allowedWildcards: [], rateLimitProvider: null, hourlyRateLimit: Infinity, dailyRateLimit: Infinity, isolationEnvOverride: undefined, isolationMinimalEnv: false },
+    } as never;
+    const out = await apiSetupTool.handler({ action: 'view', id: profile.id }, agent) as string;
+    expect(storeEndpointNote(profile)).not.toBe('');
+    expect(out).toContain(storeEndpointNote(profile));
   });
 });
