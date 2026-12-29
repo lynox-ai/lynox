@@ -217,7 +217,7 @@ export interface PersonErasureResult {
 }
 
 /** Forms shorter than this are not searched in text: two letters match nearly everything. */
-const MIN_FORM_LENGTH = 3;
+export const MIN_FORM_LENGTH = 3;
 
 function parseAliases(raw: string): string[] {
   try {

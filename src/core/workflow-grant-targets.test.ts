@@ -8,6 +8,7 @@ import type { WorkflowGrantRow } from './workflow-store.js';
 import type { WorkflowGrantLookup } from './run-history.js';
 import type { CapabilityContract, ReviewedGrantStamp } from '../types/capability-contract.js';
 import type { PlannedPipeline, InlinePipelineStep } from '../types/pipeline.js';
+import { acceptedWorkflowContract, approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 /**
  * Fixed files and calendars in the reviewed grant of a saved workflow (`CapabilityContract.targets`):
@@ -112,7 +113,8 @@ describe('the fixed targets a grant may name', () => {
 });
 
 describe('a grant that names only targets lifts no request', () => {
-  const contract: CapabilityContract = { version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {}, targets: { documents: [SHEET], calendars: [CAL] } };
+  // Accepted, so what refuses is that it grants no request.
+  const contract = acceptedWorkflowContract({ version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {}, targets: { documents: [SHEET], calendars: [CAL] } });
   it('grants no http write, and the guard still blocks one unattended', () => {
     const post = { method: 'POST', url: 'https://sheets.googleapis.com/v4/spreadsheets/x' };
     expect(contractGrants('http_request', post, contract)).toBe(false);
@@ -241,7 +243,7 @@ describe('what a run hands on', () => {
     expect(d.contract!.pathPatterns).toEqual([]);
     expect(d.contract!.targets).toEqual({ documents: [SHEET], calendars: [], sheets: { [SHEET]: GID } });
     expect(grantIdOf(d.contract)).toBeDefined();
-    expect(contractGrants('http_request', { method: 'POST', url: 'https://api.example.com/v1/reports' }, d.contract!)).toBe(false);
+    expect(contractGrants('http_request', { method: 'POST', url: 'https://api.example.com/v1/reports' }, approvedRunContract(d.contract!))).toBe(false);
     // The owner's run report says why, as for every other withdrawal.
     expect(d.note).toBe('Ran without its request grant: granting unattended requests is switched off on this instance.');
   });

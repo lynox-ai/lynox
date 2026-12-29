@@ -2060,11 +2060,12 @@ describe('runManifest — A2 step-recording (pipeline_step rows + billing isolat
     }
   });
 
-  it('those pipeline_step rows do NOT pollute getStats / getUsageSummary (billing isolation, end-to-end)', async () => {
+  it('those pipeline_step rows themselves move no run count or spend in getStats / getUsageSummary', async () => {
     const { h, cleanup } = tmpHistory();
     try {
       await runManifest(MANIFEST, CONFIG, { source: { kind: 'adhoc' as const }, mockResponses: new Map([['agent-a', 'ra'], ['agent-b', 'rb']]), runHistory: h });
-      // Only pipeline_step rows exist → every spend/stats aggregate must read zero.
+      // Only pipeline_step rows exist, and mock steps spend nothing → every aggregate reads zero.
+      // A step that spends is counted once, through its booking (runner-step-spend.test.ts).
       const stats = h.getStats();
       expect(stats.total_cost_usd).toBe(0);
       expect(stats.user_turn_runs).toBe(0);
@@ -2653,6 +2654,18 @@ describe('runManifest — the end of the run that started it', () => {
     expect(state.status).toBe('failed');
     expect(state.error).toBe(WORKFLOW_CALLER_ENDED_ERROR);
     expect(state.outputs.has('step-1')).toBe(true);
+    expect(state.outputs.has('step-2')).toBe(false);
+  });
+
+  it('ends it with the sentence handed for that end, where one is, and not as the owner\'s stop', async () => {
+    const mockResponses = new Map([['agent-a', 'result-a'], ['agent-b', 'result-b']]);
+    const end = new AbortController();
+    const state = await runManifest(MANIFEST, CONFIG, { source: { kind: 'adhoc' as const },
+      mockResponses, endSignal: end.signal, endError: 'Ended for a reason of its own.', stopSignal: new AbortController().signal,
+      hooks: { onStepComplete: (o) => { if (o.stepId === 'step-1') end.abort(); } },
+    });
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('Ended for a reason of its own.');
     expect(state.outputs.has('step-2')).toBe(false);
   });
 

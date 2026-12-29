@@ -516,7 +516,9 @@ function buildConfig(userConfig: LynoxUserConfig | null, projectConfig: LynoxUse
   // Both are user-config decisions by the line this allowlist draws itself.
   // See the comment on `LYNOX_SECRET_FILES` in `tools/permission-guard.ts`
   // for why the location of those copies is load-bearing.
-  'backup_schedule',
+  // `backup_schedule` is not here either: the plan is the trigger the
+  // Backups page writes (`backup-schedule.ts`), and nothing reads the key;
+  // a working directory still must not be able to name one.
     'experience',
   ]);
 

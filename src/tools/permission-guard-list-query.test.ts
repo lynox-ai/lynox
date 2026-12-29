@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { contractGrants, reviewableQuery, withListQuery, type ListQueryConstraints } from './permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
-import { engineReadContract } from '../../tests/helpers/contract-brands.js';
+import { approvedRunContract, engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 const LIST = 'https://shop.example.com/wp-json/wc/v3/products';
 const base: CapabilityContract = {
@@ -52,8 +52,9 @@ describe('withListQuery', () => {
   });
 
   it('grants the query on a GET only, whatever else the contract grants', () => {
-    const plain: CapabilityContract = { ...base, httpMethods: ['GET', 'POST'] };
-    const readAndPost = withListQuery(engineReadContract(plain), constraints);
+    // An approved run's contract, which does grant its POST: a run's read contract holds no write verb.
+    const plain = approvedRunContract({ ...base, httpMethods: ['GET', 'POST'] });
+    const readAndPost = withListQuery(plain, constraints);
     expect(contractGrants('http_request', { method: 'POST', url: PAGE }, readAndPost)).toBe(false);
     expect(contractGrants('http_request', { method: 'GET', url: PAGE }, readAndPost)).toBe(true);
     // The copy grants list reads and nothing else; the contract it was made from keeps its own grant.

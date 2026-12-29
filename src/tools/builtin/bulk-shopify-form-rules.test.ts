@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } 
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bulkPlanTool, bulkPlanAnswer, connectionsPlace } from './bulk.js';
+import { bulkPlanTool, bulkPlanAnswer, connectionsPlace, BulkPlanRefusal } from './bulk.js';
 import { reloadConfig } from '../../core/config.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
@@ -144,6 +144,55 @@ describe('a refused bulk_plan in a Shopify form', () => {
     // With the read off, both forms are refused anyway: no hint that points there.
     vi.stubEnv(FLAG, '0');
     expect(await plan({ source_file: 'products.json' })).not.toContain('target_host is a Shopify store');
+  });
+
+  // The hint and the image note of the form rules read the store's connection in the refusal path.
+  // A failure there must not replace the refusal: it goes out as it is, without the note and
+  // without the failure's text, and the log names only the error's class.
+  describe('on a store whose connection cannot be read', () => {
+    const failing = { getByHostname: () => { throw new Error('api store read failed: STORE-FAILURE-TEXT'); } };
+    const failingAgent = (): IAgent => ({ toolContext: { bulkLedger: ledger, apiStore: failing }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL }) as unknown as IAgent;
+    const refusalOf = (input: Record<string, unknown>): Promise<unknown> =>
+      bulkPlanTool.handler({ target_system: 'http', target_host: HOST, ...input } as Parameters<typeof bulkPlanTool.handler>[0], failingAgent()).then(() => null, (err: unknown) => err);
+    let stderr: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => { stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true); });
+    afterEach(() => { stderr.mockRestore(); });
+    const logged = (): string => stderr.mock.calls.map((c) => String(c[0])).join('');
+
+    it('a refused plan from a file keeps its refusal, without the Shopify hint or the read failure', async () => {
+      const refusal = await refusalOf({ source_file: 'products.json' });
+      expect(refusal).toBeInstanceOf(BulkPlanRefusal);
+      const text = (refusal as BulkPlanRefusal).message;
+      expect(text.startsWith('Error: The source file'), text).toBe(true);
+      expect(text).not.toContain('STORE-FAILURE-TEXT');
+      expect(text).not.toContain('target_host is a Shopify store');
+      expect(logged()).toContain('[lynox] bulk_plan: the store connection could not be read for the Shopify hint of a refusal (Error); the note was left out');
+      expect(logged()).not.toContain('STORE-FAILURE-TEXT');
+      expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
+    });
+
+    it('a refused plan in form shopify keeps its refusal and the form rules, without the image note or the read failure', async () => {
+      const refusal = await refusalOf({ atomic: true, source_list: { form: 'shopify', after: { title: 'x' } } });
+      expect(refusal).toBeInstanceOf(BulkPlanRefusal);
+      const text = (refusal as BulkPlanRefusal).message;
+      expect(text.startsWith('Error: target_system "http" cannot be atomic'), text).toBe(true);
+      expect(text.endsWith(` ${PRODUCT_RULES.slice(0, PRODUCT_RULES.indexOf(' For the images of the products'))}`), text).toBe(true);
+      expect(text).not.toContain('STORE-FAILURE-TEXT');
+      expect(logged()).toContain('[lynox] bulk_plan: the store connection could not be read for the image note of the form rules of a refusal (Error); the note was left out');
+      expect(logged()).not.toContain('STORE-FAILURE-TEXT');
+      expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
+    });
+
+    // Only form shopify carries the image note, so only it reads the connection for one.
+    it('a refused plan in form shopify_media keeps its refusal and its rules, and does not read the connection for a note', async () => {
+      const refusal = await refusalOf({ atomic: true, source_list: { form: 'shopify_media', after: { alt: 'x' } } });
+      expect(refusal).toBeInstanceOf(BulkPlanRefusal);
+      const text = (refusal as BulkPlanRefusal).message;
+      expect(text.startsWith('Error: target_system "http" cannot be atomic'), text).toBe(true);
+      expect(text.endsWith(` ${IMAGE_RULES}`), text).toBe(true);
+      expect(logged()).not.toContain('[lynox] bulk_plan:');
+      expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
+    });
   });
 
   it('a refused plan in another form gets no Shopify rules', async () => {

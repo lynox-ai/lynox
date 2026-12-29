@@ -135,6 +135,8 @@ import { createInboxReadTool } from '../integrations/mail/tools/inbox-read.js';
 import { currentCallTwins, noteCallConnection, runInCallSlot, type CallSlot } from './call-connection.js';
 import { readRunStop, withRunStop } from './run-stop.js';
 import { ownerNamed } from '../../tests/helpers/owner-named.js';
+import { BULK_TARGET_UNAVAILABLE, closeLoadedContext, resolveChatContext } from './chat-context.js';
+import { ApprovalStore } from './approval-store.js';
 
 function endTurnResponse(text: string) {
   return {
@@ -2694,6 +2696,65 @@ describe('Agent', () => {
       await agent.send('send it');
       expect(tool.handler).not.toHaveBeenCalled();
       expect(store.resolveSecretRefs).not.toHaveBeenCalled();
+    });
+
+    // `ToolEntry.admitCall` (a replaying workflow step's hold, 2051) is asked on the call as the
+    // model wrote it, before any gate: a refused call reaches no consent dialog, no vault, no handler.
+    it('a tool\'s own admitCall refuses the call as written, before consent, the vault and the handler', async () => {
+      const store = makeSecretStore({ hasConsent: vi.fn().mockReturnValue(true) });
+      const promptUser = vi.fn().mockResolvedValue('allow');
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn().mockReturnValue('Not run: not the recorded call.') };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_a', name: 'http_request', input: { url: 'https://api.example.org/?k=secret:MY_KEY' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser, secretStore: store });
+      await agent.send('call it');
+      expect(tool.admitCall).toHaveBeenCalledWith({ url: 'https://api.example.org/?k=secret:MY_KEY' });
+      expect(tool.handler).not.toHaveBeenCalled();
+      expect(promptUser).not.toHaveBeenCalled();
+      expect(store.resolveSecretRefs).not.toHaveBeenCalled();
+      expect(store.hasConsent).not.toHaveBeenCalled();
+      expect(toolResultFor(agent, 'tu_a')).toMatchObject({ content: 'Not run: not the recorded call.', is_error: true });
+    });
+
+    it('a call its admitCall lets through runs on as before, its reference resolved for the handler', async () => {
+      const store = makeSecretStore({ hasConsent: vi.fn().mockReturnValue(true) });
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn().mockReturnValue(null) };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_b', name: 'http_request', input: { url: 'https://api.example.org/?k=secret:MY_KEY' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser: vi.fn().mockResolvedValue('allow'), secretStore: store });
+      await agent.send('call it');
+      expect(tool.admitCall).toHaveBeenCalledWith({ url: 'https://api.example.org/?k=secret:MY_KEY' });
+      expect(tool.handler).toHaveBeenCalledWith({ url: 'https://api.example.org/?k=actual-secret-val' }, agent);
+    });
+
+    it('a call its admitCall refuses is streamed, so a workflow step records the attempt with its answer', async () => {
+      const recordToolCall = vi.fn();
+      const onStream = createStepStreamHandler({ onTokens: () => {}, recordToolCall });
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn().mockReturnValue('Not run: not the recorded call.') };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_r', name: 'http_request', input: { url: 'https://elsewhere.example.org/' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser: vi.fn().mockResolvedValue('allow'), onStream });
+      await agent.send('call it');
+      expect(tool.handler).not.toHaveBeenCalled();
+      expect(recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
+        toolName: 'http_request', toolUseId: 'tu_r', isError: true, outputJson: 'Not run: not the recorded call.',
+      }));
+    });
+
+    it('a check that throws refuses the call', async () => {
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn(() => { throw new Error('boom secret-value'); }) };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_c', name: 'http_request', input: { url: 'https://api.example.org/' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser: vi.fn().mockResolvedValue('allow') });
+      await agent.send('call it');
+      expect(tool.handler).not.toHaveBeenCalled();
+      const result = toolResultFor(agent, 'tu_c');
+      expect(result.is_error).toBe(true);
+      expect(result.content).not.toContain('secret-value');
     });
 
     // A write approval names how many calls of the batch are the same call, counted on the input as
@@ -6751,6 +6812,58 @@ describe('Agent — untrusted-data run latch (Wave 1.2)', () => {
     const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6' });
     await agent.send(wrapUntrustedData('some fetched page text', 'web'));
     expect(agent.sawUntrustedData).toBe(true);
+  });
+
+  it('a chat opened on a bulk target arms it, as the route composes the first message', async () => {
+    // The target's name and the judge's line are outside content: the turn that loads them marks
+    // the conversation, so a write proposed after it is filed as following outside content.
+    mockProcess.mockResolvedValueOnce(endTurnResponse('ok'));
+    const preamble = resolveChatContext(null, { kind: 'bulk-target', runId: 'run-a', seq: 1 }, null, undefined, null, {
+      chatTargetOf: () => ({ seq: 1, name: 'Teekanne', why: 'no_data', fields: ['title'], missing: 'No material.', claims: 0 }),
+    })!;
+    const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6' });
+    await agent.send(`${closeLoadedContext(preamble)}Lass uns einen Wert finden.`);
+    expect(agent.sawUntrustedData).toBe(true);
+    expect(agent.conversationSawUntrusted).toBe(true);
+  });
+
+  it('a write the run files after a bulk target loaded is marked as following outside content', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-bulk-chat-filing-'));
+    const db = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+    const prev = process.env['LYNOX_FEATURE_APPROVAL_QUEUE'];
+    process.env['LYNOX_FEATURE_APPROVAL_QUEUE'] = '1';
+    try {
+      const store = new ApprovalStore(db);
+      const preamble = resolveChatContext(null, { kind: 'bulk-target', runId: 'run-a', seq: 1 }, null, undefined, null, {
+        chatTargetOf: () => ({ seq: 1, name: 'Teekanne', why: 'no_data', fields: ['title'], missing: 'No material.', claims: 0 }),
+      })!;
+      const filed = async (first: string, triggerId: string): Promise<boolean | undefined> => {
+        mockProcess.mockResolvedValueOnce(endTurnResponse('ok'));
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', autonomy: 'autonomous', currentRunId: `run-${triggerId}`,
+          approvalFiling: { source: 'task', triggerId, store, createdBy: 'owner', mandateId: null } });
+        await agent.send(first);
+        const r = runInCallSlot({ filing: true }, () => agent.fileApproval({ kind: 'mail_send', payload: {
+          accountId: 'acc-1', fromAddress: 'owner@example.com', to: [{ address: 'bob@example.com' }], cc: [], bcc: [],
+          subject: `Neuer Titel ${triggerId}`, bodyText: 'Vorschlag', trackFollowup: null } }));
+        if (!r.ok) throw new Error(r.message);
+        return store.get(r.id)!.origin!.afterUntrusted;
+      };
+      expect(await filed(`${closeLoadedContext(preamble)}Lass uns einen Wert finden.`, 'trg-bulk')).toBe(true);
+      // Control: the same filing after a plain first message is not marked.
+      expect(await filed('Lass uns einen Wert finden.', 'trg-plain')).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env['LYNOX_FEATURE_APPROVAL_QUEUE'];
+      else process.env['LYNOX_FEATURE_APPROVAL_QUEUE'] = prev;
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a bulk target that does not load arms nothing: the fixed text holds no outside content', async () => {
+    mockProcess.mockResolvedValueOnce(endTurnResponse('ok'));
+    const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6' });
+    await agent.send(`${closeLoadedContext(BULK_TARGET_UNAVAILABLE)}Lass uns einen Wert finden.`);
+    expect(agent.sawUntrustedData).toBe(false);
   });
 
   it('noteUntrustedData() latches the flag (spawn propagates a shared-Memory child\'s taint here)', () => {

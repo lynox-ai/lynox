@@ -2572,6 +2572,19 @@ describe('where a reply\'s recipient comes from, and what the sent log calls own
     expect(asked[0]!.meta?.blocked).toBe(true);
   });
 
+  // The warning stands in the card the person reads, so it follows the page language of the run
+  // before the instance's notice language.
+  it('a Reply-To warning is put in the page language of the run, not the notice language', async () => {
+    provider.fetch.mockResolvedValue({
+      envelope: { ...envelope(12, { messageId: '<o12@x>', from: 'alice@example.com', subject: 'Angebot' }), replyTo: [{ address: 'billing@evil.example' }] },
+      text: 'body', html: undefined, attachments: [], inReplyTo: undefined, references: undefined,
+    });
+    const { agent, asked } = replyAgent('cancel', { noticeLanguage: 'de', runLanguage: 'en' });
+    await createMailReplyTool(registry, ctx).handler({ uid: 12, body: 'Gerne.' }, agent);
+    expect(asked[0]!.q).toContain('You did not name this address. Send anyway?');
+    expect(asked[0]!.q).not.toContain('Diese Adresse');
+  });
+
   it('a Reply-To that is not the sender, with the sender among the recipients, gets the general question, never called the sender', async () => {
     provider.fetch.mockResolvedValue({
       envelope: { ...envelope(12, { messageId: '<o12@x>', from: 'alice@example.com', subject: 'Angebot' }), replyTo: [{ address: 'billing@evil.example' }] },

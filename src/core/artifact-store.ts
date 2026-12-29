@@ -149,6 +149,14 @@ type IndexEntry = ArtifactMeta & { stamp?: unknown };
 /** The types a stamped report may have: neither is a file export, and neither loads anything. */
 const STAMPED_TYPES: ReadonlySet<ArtifactType> = new Set<ArtifactType>(['markdown', 'mermaid']);
 
+/**
+ * A stamped report as a reader gets it: a type other than markdown or mermaid, which only a write
+ * outside the store can leave in the stamped index, is handed out as text, so nothing renders it.
+ */
+function asStampedRead<T extends { type: ArtifactType }>(a: T): T {
+  return STAMPED_TYPES.has(a.type) ? a : { ...a, type: 'text' };
+}
+
 class ArtifactRoot {
   private readonly dir: string;
   private readonly indexPath: string;
@@ -342,15 +350,30 @@ class ArtifactRoot {
     }, () => ({ fd: null, created: !existsSync(path) }));
   }
 
-  /** Empty and write the file {@link openContent} opened, and close it. */
-  private fillContent(fd: number | null, rel: string, data: string): void {
+  /**
+   * When a save wrote its file: the time {@link fillContent} read from the file it wrote, if that
+   * is later than `now`, the time the save took before it wrote. reconcile() counts a file newer
+   * than its entry as edited outside a save, so an entry dated before a write that landed late
+   * would count the save twice.
+   */
+  private writtenAt(mtimeMs: number | null, now: string): string {
+    return mtimeMs !== null && mtimeMs > Date.parse(now) ? new Date(mtimeMs).toISOString() : now;
+  }
+
+  /**
+   * Empty and write the file {@link openContent} opened, and close it. Returns the file's
+   * modification time, read through the handle before it closes (without a handle, by name
+   * right after the write), or null if it cannot be read.
+   */
+  private fillContent(fd: number | null, rel: string, data: string): number | null {
     if (fd === null) {
       writeFileSync(join(this.dir, rel), data, 'utf-8');
-      return;
+      return this.statRel(rel)?.mtimeMs ?? null;
     }
     try {
       if (fstatSync(fd).size > 0) ftruncateSync(fd, 0);
       writeFileSync(fd, data, 'utf-8');
+      try { return fstatSync(fd).mtimeMs; } catch { return null; }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       throw typeof code === 'string' ? errnoError(code, join(this.dir, rel), err) : err;
@@ -475,6 +498,20 @@ class ArtifactRoot {
   }
 
   /**
+   * For the owner's search: how many entries of the directory and its versions folder are a
+   * staged file a write left before its rename (it may hold a version's content or a copy of the
+   * index) or carry a name that cannot be read exactly. Their text is not searched, so each makes
+   * the search incomplete. Listed as {@link listForErasure} lists: a listing that fails throws.
+   */
+  residueCount(): number {
+    let n = 0;
+    for (const rel of ['', 'versions'] as const) {
+      for (const e of this.listForErasure(rel)) if (!e.exact || e.name.startsWith(STAGE_PREFIX)) n++;
+    }
+    return n;
+  }
+
+  /**
    * After {@link strayIds} went: every entry that is still not the store's own — a staged file a
    * write left before its rename (it holds a version's content or a copy of the index), an entry
    * of any type (a link, say) under a version name of an id the index does not hold, and a folder
@@ -507,6 +544,55 @@ class ArtifactRoot {
       inexact(e, 'versions');
       gone(`versions/${e.name}`, e.type);
     }
+  }
+
+  /**
+   * As {@link removeLeftovers}, for ONE id the index no longer holds: a folder under its report's
+   * name and an entry of any type under one of its version names. Nothing of another id is
+   * touched, and no staged file either: its random name says nothing of which report it belongs
+   * to, and it may be a save another process has not renamed yet.
+   */
+  removeLeftoversOf(id: string): void {
+    if (!SAFE_ID.test(id) || this.index.some(a => a.id === id)) return;
+    const gone = (rel: string, type: string): void => {
+      try {
+        if (type === 'dir') this.removeFolder(rel);
+        else this.atDir(rel, anchor => unlinkAt(anchor, rel), () => unlinkSync(join(this.dir, rel)));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    };
+    for (const e of this.listForErasure('')) {
+      if (e.exact && e.name === `${id}.html` && e.type === 'dir') gone(e.name, e.type);
+    }
+    const version = new RegExp(`^${id}\\.v\\d+\\.html$`);
+    for (const e of this.listForErasure('versions')) {
+      if (e.exact && version.test(e.name)) gone(`versions/${e.name}`, e.type);
+    }
+  }
+
+  /**
+   * The text of every prior version of `id`, for the owner's search, listed strictly as the
+   * erasure lists: a versions folder that cannot be listed throws, never reads as "no versions".
+   * A version that cannot be read (a link, a file with a second name, a read error) is counted
+   * under `unreadable`, not left out in silence.
+   */
+  versionTextsOf(id: string): { texts: string[]; unreadable: number } {
+    if (!SAFE_ID.test(id)) return { texts: [], unreadable: 0 };
+    const re = new RegExp(`^${id}\\.v(\\d+)\\.html$`);
+    const texts: string[] = [];
+    let unreadable = 0;
+    for (const e of this.listForErasure('versions')) {
+      const m = re.exec(e.name);
+      if (!m) continue;
+      if (!e.exact || e.type !== 'file') { unreadable++; continue; }
+      try {
+        texts.push(this.readArtifactRel(`versions/${e.name}`).toString('utf-8'));
+      } catch {
+        unreadable++;
+      }
+    }
+    return { texts, unreadable };
   }
 
   /**
@@ -772,7 +858,7 @@ class ArtifactRoot {
       if (st !== null) meta.createdAt = new Date(st.mtimeMs).toISOString();
       return this.update(meta, opened, opts, now, true);
     }
-    this.fillContent(opened.fd, `${id}.html`, opts.content);
+    meta.updatedAt = this.writtenAt(this.fillContent(opened.fd, `${id}.html`, opts.content), now);
     this.index.push(meta);
     this.saveIndex();
     return { ...meta, content: opts.content };
@@ -806,12 +892,12 @@ class ArtifactRoot {
       } catch { /* no prior content to back up */ }
     }
 
-    this.fillContent(fd, `${existing.id}.html`, opts.content);
+    const writtenMs = this.fillContent(fd, `${existing.id}.html`, opts.content);
     existing.title = opts.title || existing.title;
     existing.description = opts.description ?? existing.description;
     existing.type = opts.type ?? existing.type;
     if (opts.stamp) (existing as IndexEntry).stamp = opts.stamp;
-    existing.updatedAt = now;
+    existing.updatedAt = this.writtenAt(writtenMs, now);
     existing.version += 1;
     if (adopt) this.index.push(existing);
     this.saveIndex();
@@ -1043,6 +1129,10 @@ export class ArtifactStore {
     const stamp = stampAfterWrite(this.gate, 'report', where === 'stamped' ? this.stampOf(id) : null, writer, 'write');
     if (where === 'clean') return this.clean.restore(id, version);
     if (stamp === null) throw new StampedWriteRefused('unreadable', 'report');
+    // A restore keeps the type stored with the report; it is held to the same types as a save,
+    // so a type set some other way does not bring html or svg into the stamped root.
+    const type = this.contained?.entry(id)?.type;
+    if (type === undefined || !STAMPED_TYPES.has(type)) throw new StampedWriteRefused('type', 'report');
     const root = this.containedRoot();
     const restored = this.inStampedRoot(() => root.restore(id, version, stamp));
     return restored === null ? null : { ...restored, stamped: true };
@@ -1052,7 +1142,7 @@ export class ArtifactStore {
   getStamped(id: string): (Artifact & { readonly stamp: Stamp | 'unreadable' }) | null {
     if (this.whereIs(id) !== 'stamped') return null;
     const a = this.contained?.get(id) ?? null;
-    return a === null ? null : { ...a, stamp: readStamp((a as IndexEntry).stamp) };
+    return a === null ? null : { ...asStampedRead(a), stamp: readStamp((a as IndexEntry).stamp) };
   }
 
   /**
@@ -1067,7 +1157,7 @@ export class ArtifactStore {
   /** Every stamped report, with its stamp read back. For a reader the caller has checked. */
   listStamped(): StampedArtifactMeta[] {
     if (this.contained === null) return [];
-    return this.contained.list().map((m) => ({ ...m, stamp: readStamp((m as IndexEntry).stamp) }));
+    return this.contained.list().map((m) => ({ ...asStampedRead(m), stamp: readStamp((m as IndexEntry).stamp) }));
   }
 
   /**
@@ -1095,6 +1185,83 @@ export class ArtifactStore {
     }
     this.contained.removeLeftovers();
     return n;
+  }
+
+  /**
+   * The stamped root, opened if its directory appeared after this store was built (another
+   * process saved the first stamped report): the owner's search and erasure must not read such a
+   * directory as "nothing stamped". Null only when nothing is at the directory's path.
+   */
+  private containedIfPresent(): ArtifactRoot | null {
+    if (this.contained !== null) return this.contained;
+    try {
+      lstatSync(this.containedDir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+    return this.containedRoot();
+  }
+
+  /**
+   * Remove ONE stamped report for the owner, with its versions, then what is left under its id
+   * alone ({@link ArtifactRoot.removeLeftoversOf}); what other reports or other saves left stays.
+   * A file of the stamped directory without an entry is reached under its id.
+   *
+   * - `not_found`: not a report id, or no stamped report under it. A report of the first root is
+   *   never removed here.
+   * - `ambiguous`: both roots hold the id; nothing is removed.
+   * - `erased`; `erased_leftovers_owed`: the report and its versions are gone, and only removing
+   *   what is left under its id threw (a call again finishes it).
+   *
+   * `beforeErase` runs first, so the notes of which run saved it go before it does; when it
+   * throws, nothing is removed. Throws when the stamped index cannot be read: what it holds
+   * cannot be told apart. Takes no reader: only the owner's route calls it, never a tool.
+   */
+  eraseStampedReport(id: string, beforeErase: (id: string) => void): 'not_found' | 'ambiguous' | 'erased' | 'erased_leftovers_owed' {
+    if (!isArtifactId(id)) return 'not_found';
+    const root = this.containedIfPresent();
+    if (root === null) return 'not_found';
+    if (root.indexUnreadable) throw new Error('the index of stamped reports cannot be read');
+    const where = this.whereIs(id);
+    if (where === 'unreadable') return 'ambiguous';
+    // Anything still under the id in the stamped directory, a version left by an erasure that did
+    // not finish included, reads as `stamped` here: a call again reaches it.
+    if (where !== 'stamped') return 'not_found';
+    beforeErase(id);
+    root.erase(id);
+    try {
+      root.removeLeftoversOf(id);
+    } catch {
+      return 'erased_leftovers_owed';
+    }
+    return 'erased';
+  }
+
+  /**
+   * What the owner's search over stamped data reads of the stamped directory: every entry with
+   * its stamp, whether the index could be read, the ids of files there without an entry (their
+   * text is not searched; `null` when the directory could not be listed), how many staged files
+   * and entries with an inexact name are there ({@link ArtifactRoot.residueCount}), and a reader of an
+   * entry's prior versions ({@link ArtifactRoot.versionTextsOf}, which throws when the versions
+   * folder cannot be listed). Throws when the stamped directory is there and cannot be opened.
+   */
+  stampedForSearch(): {
+    entries: StampedArtifactMeta[];
+    indexUnreadable: boolean;
+    strays: string[] | null;
+    residues: number | null;
+    versionsOf: (id: string) => { texts: string[]; unreadable: number };
+  } {
+    const root = this.containedIfPresent();
+    const none = (): { texts: string[]; unreadable: number } => ({ texts: [], unreadable: 0 });
+    if (root === null) return { entries: [], indexUnreadable: false, strays: [], residues: 0, versionsOf: none };
+    if (root.indexUnreadable) return { entries: [], indexUnreadable: true, strays: null, residues: null, versionsOf: none };
+    let strays: string[] | null;
+    try { strays = root.strayIds(); } catch { strays = null; }
+    let residues: number | null;
+    try { residues = root.residueCount(); } catch { residues = null; }
+    return { entries: this.listStamped(), indexUnreadable: false, strays, residues, versionsOf: (id) => root.versionTextsOf(id) };
   }
 
   forgetAll(): void {
@@ -1144,7 +1311,7 @@ export class ArtifactStore {
     if (where === 'clean') return this.clean.get(id);
     if (where === 'new' || !this.admitStamped(id, reader)) return null;
     const a = this.contained?.get(id) ?? null;
-    return a === null ? null : { ...a, stamped: true };
+    return a === null ? null : { ...asStampedRead(a), stamped: true };
   }
 
   /**

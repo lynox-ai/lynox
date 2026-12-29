@@ -316,10 +316,14 @@ export function verifyBackup(backupDir: string, files: BackupFileEntry[], checkD
       try {
         statSync(fullPath);
       } catch (err) {
-        errors.push(`Missing directory: ${entry.path}`);
         // Only a folder that is not there is shown missing; one that could not be asked is not checked.
         const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') found = true;
+        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') {
+          errors.push(`Missing directory: ${entry.path}`);
+          found = true;
+        } else {
+          errors.push(`${entry.path} could not be checked inside the backup (${typeof code === 'string' ? code : 'unknown error'})`);
+        }
       }
       filesChecked++;
       continue;

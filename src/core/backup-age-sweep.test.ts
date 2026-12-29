@@ -459,8 +459,12 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
       writeFileSync(file(older), 'changed since');
       chmodSync(file(newest), 0o000);
       try {
-        expect(fresh().pruneBackups()).toBe(1);
+        const m = fresh();
+        expect(m.pruneBackups()).toBe(1);
         expect(names(backupDir)).toEqual([oldest, newest]);
+        // Not checked, not broken: a newest found broken would keep the oldest past the bound as well,
+        // but nothing the oldest's stay hangs on would be a check that could not run.
+        expect(m.checksHeld(new Date()), 'the newest counts as not checked').toBe(true);
       } finally {
         chmodSync(file(newest), 0o600);
       }
@@ -611,10 +615,14 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
         expect(await round(), 'day 24: not yet').toBe('ok');
         forward(DAY);
         expect(await round(), 'day 25').toBe('failed');
-        expect(lines.join('')).toContain('could not be checked');
+        expect(lines.join('')).toContain('A backup close to its age limit stays because it or a newer one could not be checked or shown usable, and stays while that holds');
         forward(10 * DAY);
+        lines.length = 0;
         expect(await round(), 'past the bound').toBe('failed');
         expect(names(backupDir)).toContain(older);
+        // Kept on purpose: the line names that cause beside a failed removal, not a failed removal alone.
+        expect(lines.join('')).toContain('1 backup(s) past their age limit are still there: a removal failed, or a backup stays because it or a newer one could not be checked or shown usable');
+        expect(lines.join('')).not.toContain('could not be removed');
       } finally {
         chmodSync(manifest, 0o600);
       }

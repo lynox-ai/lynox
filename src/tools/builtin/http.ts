@@ -3,6 +3,7 @@ import { consentMeta, consentOptions, consentRefusal, decideConsent, type Consen
 import { HTTP_DIALOG, effectSaysIn, exfilWarning as exfilWarningText } from '../dialog-text.js';
 import { DEFAULT_MAX_TOOL_RESULT_CHARS } from '../../types/index.js';
 import { urlScanForms } from '../../core/url-scan-forms.js';
+import { ADDRESS_PART_MAX_CHARS, BASE64_RUN, hasBase64ShapedRun } from '../../core/url-data.js';
 import { shellIsolation } from '../../core/shell-isolation.js';
 import { applyShape } from '../../core/api-shape.js';
 import type { ResponseShape } from '../../core/api-store.js';
@@ -41,14 +42,14 @@ import {
   MIN_USEFUL_EXTRACT_CHARS,
 } from '../../core/html-extract.js';
 import type { HtmlExtractResult } from '../../core/html-extract.js';
-import { joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
+import { afterBlocks, joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
 import { PRESET_WRITE_CONTEXT, WriteContextRefused, type PresetRead } from '../../core/preset-write-context.js';
 import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, currentCallHeldByContainment, type CallApiCost } from '../../core/call-connection.js';
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
-import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
+import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, goesThroughPluginDoor, NO_PLUGIN_DOOR_ALLOWS, pluginDoorAllowSnapshot, pluginDoorOffer, PLUGIN_DOOR_WAY, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
 import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
@@ -56,7 +57,7 @@ import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShop
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
 import { bulkPlanLockedFor, planWayFor } from '../../core/bulk-plan-model-lock.js';
-import { chatIsContained, containedCallRefusal, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
+import { chatIsContained, containedCallRefusal, containedStoreScopesAllowed, containedStoreWrite, containerOf, scopesBeyondContained, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -1083,14 +1084,13 @@ export function detectSecretInContent(content: string): string | null {
   return null;
 }
 
-/** The two shapes of a GET query the exfiltration check flags; exported so a measurement can use the same values. */
-export const GET_QUERY_MAX_CHARS = 500;
-export const BASE64_RUN = /[A-Za-z0-9+/=]{64,}/;
-
-/** A run of 64+ base64 characters that mixes upper case, lower case and digits. */
-function hasBase64ShapedRun(text: string): boolean {
-  return (text.match(/[A-Za-z0-9+/=]{64,}/g) ?? []).some((run) => /[A-Z]/.test(run) && /[a-z]/.test(run) && /[0-9]/.test(run));
-}
+/**
+ * The two shapes of a GET query the exfiltration check flags; exported so a measurement can use the
+ * same values. Defined with the read origin check's data shapes (`url-data.ts`), which apply them to
+ * the path as well, so the two cannot drift apart.
+ */
+export const GET_QUERY_MAX_CHARS = ADDRESS_PART_MAX_CHARS;
+export { BASE64_RUN };
 
 /**
  * Detect GET-based data exfiltration via suspiciously long query strings
@@ -1113,7 +1113,7 @@ function detectGetExfiltration(url: string): string | null {
     // as the same path sent unencoded, but over a larger set of inputs, since it now also hits
     // when the path is encoded. Measured on sample queries in `http.test.ts` (GET_QUERY_SAMPLES).
     const [asSent, ...decoded] = urlScanForms(parsed.search);
-    if (BASE64_RUN.test(asSent!) || decoded.some(hasBase64ShapedRun)) {
+    if (BASE64_RUN.test(asSent!) || decoded.some((form) => hasBase64ShapedRun(form))) {
       return 'base64-like data in URL parameters (possible data exfiltration)';
     }
   } catch {
@@ -2326,6 +2326,28 @@ async function mintStorePassFor(
 
 const CONTAINMENT_UNWRITABLE = 'this engine could not record that this chat or run reads the store, so nothing was sent to the store. Try again later.';
 
+/**
+ * The refusal a chat gets for a store connection granted a scope outside the list
+ * (`containedStoreScopesAllowed`), naming those scopes, or one whose grant names no scopes.
+ * The way out is in its order: the app in Shopify decides what the token holds, so it is limited
+ * first, and only then is the store connected again; a connect alone gets the same scopes back. The
+ * owner does both; a person with access is told that the owner has to.
+ */
+export function storeScopesRefusal(profileId: string, granted: unknown, owner: boolean): string {
+  const beyond = scopesBeyondContained(granted);
+  const head = beyond === null
+    ? `the Shopify store connection of api_profile "${profileId}" was connected before lynox recorded what a connection may read, so a chat reads nothing through it and nothing was sent to the store. `
+    : `the Shopify store connection of api_profile "${profileId}" was granted more than a chat may read through (${beyondList(beyond)}), so a chat reads nothing through it and nothing was sent to the store. `;
+  return head + (owner
+    ? 'Tell the user to limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then connect the store again with api_setup action "connect".'
+    : 'Tell the user that the owner of this lynox instance has to limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then connect the store again.');
+}
+
+function beyondList(beyond: { named: readonly string[]; others: boolean }): string {
+  if (beyond.named.length === 0) return 'scopes this engine does not name';
+  return beyond.others ? `${beyond.named.join(', ')} and others` : beyond.named.join(', ');
+}
+
 /** The store refusals a bulk run halts on by name, keyed by their text (each one constant). */
 const STORE_ATTACH_REFUSALS: ReadonlyMap<string, StoreAttachRefusal> = new Map<string, StoreAttachRefusal>([
   [SHOPIFY_SELF_HOSTED, 'shopifySelfHosted'],
@@ -2653,6 +2675,14 @@ async function attachEngineManagedAuth(
     // the refresh token, and only then does it return. Each resolve publishes a
     // `secretAccess` audit event in the real store, so the swap buys three vault
     // reads of a credential on a request that was never going to be sent.
+    // A chat reads a store only through a connection whose token cannot read customers, orders or
+    // deliveries (`containedStoreScopesAllowed`). Asked before the renewal and the access token is
+    // read, so a refused request renews nothing, contains nothing and sends nothing; asked again
+    // below, after the renewal's await. A bulk run is not held here: what it reads stays on the
+    // run's own page and never enters a chat.
+    if (toStore && 'threadId' in container && !containedStoreScopesAllowed(profile.oauth_grant?.granted_scope)) {
+      return { refusal: `Error: ${storeScopesRefusal(profile.id, profile.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}` };
+    }
     const expiresAt = profile.auth?.oauth?.token_expires_at;
     // A store preset's token is never renewed by the exchange below (B3): only the callback mints
     // it, and it binds it to the store there. A store whose tokens expire is refreshed in the
@@ -2704,6 +2734,11 @@ async function attachEngineManagedAuth(
     // await between this and the token read below, so the grant reported with the slot is the one
     // the token was stored under. A profile removed meanwhile keeps the one this attach began with.
     held = apiStore.get(profile.id) ?? profile;
+    // The scopes asked again on the profile as read now: a connect may have saved a wider grant
+    // with its own token and binding while the renewal above waited.
+    if (toStore && 'threadId' in container && !containedStoreScopesAllowed(held.oauth_grant?.granted_scope)) {
+      return { refusal: `Error: ${storeScopesRefusal(profile.id, held.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}` };
+    }
     const tokenKey = accessTokenKey(profile.id);
     const resolved = secretStore.resolve(tokenKey);
     if (!resolved) {
@@ -3444,6 +3479,13 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
   sendIsOwnerRead: (input) => shopifyGraphqlRead(input),
   // Only a read reaches this (a write declares its own `sendTargets`), with or without headers.
   readCarriesAddress: (input) => carriesAddress(input.url),
+  // The origin check reads the path for data. In an owner's run that can ask them, the query is checked
+  // by the handler, for every GET and HEAD on every host, with its own question (`detectGetExfiltration`),
+  // so it is not asked about twice; in a run of someone else, or one that cannot ask, the origin check
+  // reads the query too.
+  readUrl: (input) => input.url,
+  readQueryCheckedByHandler: true,
+  readHeaders: (input) => input.headers ?? null,
   readAddress: (input) => (httpOutwardWrite(input) === null && Object.keys(input.headers ?? {}).length === 0 && (input.body ?? '') === '' ? input.url : null),
   // The same method read the other way round: a GET or HEAD reads at the URL, host and path.
   outwardRead: (input) => {
@@ -4045,12 +4087,20 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // A field whose value sets off such an effect (a WooCommerce order's status, a product's stock)
     // counts the same, on a host with or without a connected account: the same table a bulk run
     // holds back from (`OUTBOUND_EFFECT_FIELDS`), read from the query and from the body as sent.
+    // The plugin doors the owner lets be treated like other writes, read once for this call: every
+    // reading below takes the same snapshot (`pluginDoorAllowSnapshot`), a hop's included. They are
+    // the owner's yes for the owner's calls: a call a mandate makes sees none, and its write through
+    // a plugin's door is held as before.
+    const doorAllows = isOwnerPrincipal(agent.principal) ? pluginDoorAllowSnapshot() : NO_PLUGIN_DOOR_ALLOWS;
     const outboundEffect = isOutboundEffectWrite(input.url, gatedMethod) ||
-      outboundEffectOfWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers) !== null;
+      outboundEffectOfWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers, doorAllows) !== null;
     // Why the field table holds it, for the owner's question and for the model when it is refused
     // (`outboundEffectReasons`): display only, the decision above stays the table's.
-    const effectReasons = outboundEffectReasons(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers);
+    const effectReasons = outboundEffectReasons(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers, doorAllows);
     const effectHeld = effectReasons.map((says) => ` ${effectHeldNote(says)}`).join('');
+    // A write through a plugin's door, which a run with no one to ask cannot make: the way out,
+    // whichever reason it is held by.
+    const doorWay = goesThroughPluginDoor(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers, doorAllows) ? ` ${PLUGIN_DOOR_WAY}` : '';
     // A write to an account connected through a built-in provider (a profile with `preset_id`)
     // is asked every time, and no contract grants one: one scope of such a provider can cover
     // creating, changing, cancelling, booking a payment, issuing and sending, and a provider
@@ -4068,13 +4118,22 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       // can parse where the one the model wrote does not.
       named.every((m) => contractGrants('http_request', { ...input, body: repairedBody?.body ?? input.body, method: m }, contract));
     // The one place where a grant lets an unattended write through, so the one place that
-    // marks the call with it (`noteGrantLift`). A contract that names no accepted grant
-    // (handed in through `AgentConfig` by an embedder or a test) leaves no mark: the write
-    // still passes on the contract, only the record has nothing to name.
+    // marks the call with it (`noteGrantLift`). A contract nobody accepted grants no write
+    // (`contractGrants`), so it never gets here; an approved bulk run's contract does, and
+    // names no workflow grant, so it leaves no mark.
     const liftedBy = contractGrantsWrite ? grantIdOf(contract) : undefined;
     if (liftedBy !== undefined) noteGrantLift({ grantId: liftedBy, entry: 'v1' });
     const approvalHost = normalizeApprovalHost(new URL(input.url).hostname);
     const remembers = isWriteMethod(gatedMethod) && gatedMethod !== 'DELETE' && !graphqlMutates && !outboundEffect && !connectedAccount && isOwnerPrincipal(agent.principal);
+    // A write held by a plugin's door alone, in the owner's session, may offer a second yes: this
+    // door on this shop treated like other writes from now on (`guard-door`). Only where that door
+    // is all that holds it (`pluginDoorOffer`), and nothing the tool holds besides: a connected
+    // account, a GraphQL mutation, a delete. The door offered is the one read here, and the reply
+    // route stores that one, never one the answer names.
+    const doorOffer = outboundEffect && isWriteMethod(gatedMethod) && gatedMethod !== 'DELETE' && !graphqlMutates && !connectedAccount && isOwnerPrincipal(agent.principal)
+      ? pluginDoorOffer(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers)
+      : null;
+    const consentKind = doorOffer !== null ? 'guard-door' as const : 'guard' as const;
     // The approval key of a GraphQL read carries a marker in its method part.
     const approvalMethod = (m: string): string => (graphqlEndpoint ? `${m}:GRAPHQL` : m);
     // The service the question names and the approval is for: the host, and its scheme and port
@@ -4121,9 +4180,11 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       };
       while (!takeTicket()) {
         if (!agent.promptUser) {
+          // The run's report names the grant's way only from this fact (`RunTaint.unrecordedWithheld`).
+          if (governing?.withheld === 'untrusted' && governing.unrecordedOrigin === true) agent.noteUnrecordedWithheld?.();
           blockedVerbatim(
-            `Blocked: outbound ${refusedAs} to ${service()} requires user consent but no interactive prompt is available (autonomous/background mode).${effectHeld}` +
-            `\n${ungrantedWriteNote(writeForShortNote(sentMethod, gatedMethod, shownNamed, unreadBody), input.url, governing?.withheld === 'untrusted', refusedReviewedHeaders(input, contract), hostHoldsSecret(), mask)}`,
+            `Blocked: outbound ${refusedAs} to ${service()} requires user consent but no interactive prompt is available (autonomous/background mode).${effectHeld}${doorWay}` +
+            `\n${ungrantedWriteNote(writeForShortNote(sentMethod, gatedMethod, shownNamed, unreadBody), input.url, governing?.withheld === 'untrusted' ? (governing.unrecordedOrigin === true ? 'unrecorded' : true) : false, refusedReviewedHeaders(input, contract), hostHoldsSecret(), mask)}`,
           );
         }
         const promptUser = agent.promptUser;
@@ -4140,7 +4201,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         const queryBlock = sentQuery === '' ? pv``
           : query === undefined ? said.queryTooLarge(querySize)
             : query.unreadable ? said.queryUnreadable
-              : pv`${onBoxBlock(query.text)}${query.secret ? said.querySecret : pv``}`;
+              : afterBlocks([onBoxBlock(query.text), query.secret ? said.querySecret : pv``]);
         const fields = bodyFieldNames(repairedBody?.body ?? input.body, mask);
         // N12-4 (2026-10-09): the question shows the body's VALUES where it is answered on
         // the instance, masked; the copy that leaves the box (notification, mail) keeps the field
@@ -4290,11 +4351,13 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             const sentNote = alsoNamed.length === 0 ? pv``
               : said.sentNote(sentMethod, alsoNamed.join(', '));
             const answer = await promptUser(
-              HTTP_DIALOG[agent.dialogLanguage ?? 'en'].outbound(toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), shownMethod, hostname, path, fields, pv`${note}${sentNote}${contextBlock}${queryBlock}${headersBlock}${bodyBlock}`),
-              consentOptions('guard'),
-              consentMeta('guard'),
+              HTTP_DIALOG[agent.dialogLanguage ?? 'en'].outbound(toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), shownMethod, hostname, path, fields, afterBlocks([note, sentNote, contextBlock, queryBlock, headersBlock, bodyBlock])),
+              consentOptions(consentKind),
+              consentMeta(consentKind, doorOffer !== null ? { consentDoor: doorOffer } : undefined),
             );
-            const outcome = decideConsent('guard', answer);
+            const outcome = decideConsent(consentKind, answer);
+            // A door question is never remembered (`remembers` excludes what the table holds), so the
+            // door's yes needs no ticket here: it allows this call below.
             const allowed = outcome === 'allow';
             if (remembers && allowed && batch !== undefined) {
               let tickets = approvedInBatch.get(batch);
@@ -4317,7 +4380,8 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
           if (shareKey !== undefined) pendingMap?.set(shareKey, pending);
         }
         const outcome = await pending;
-        if (outcome !== 'allow') {
+        // The door's yes allows this write as the plain yes does; the door itself the reply route stored.
+        if (outcome !== 'allow' && outcome !== 'allow-door') {
           // A no the chat's containment made, not the user: this call is refused for that, with its
           // reason, also when it only awaited a twin's question.
           refuseIfContainedAtSend(input, method, headers, repairedBody?.body ?? input.body, bulkPlanLockedFor(agent));
@@ -4440,7 +4504,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               contractGrants('http_request', { url: nextUrl, method: hop }, contract) &&
               writeMethodsNamed(redirectMethod, headers, nextUrl, hopBody).every((m) => contractGrants('http_request', { url: nextUrl, method: m }, contract)) &&
               !isOutboundEffectWrite(nextUrl, hop) &&
-              !isOutboundEffectFieldWrite(nextUrl, hop, hopBody, headers) &&
+              !isOutboundEffectFieldWrite(nextUrl, hop, hopBody, headers, doorAllows) &&
               // No contract grants a write to a connected account, on a hop either.
               (!isWriteMethod(hop) || (presetProfilesOnHost(nextUrl, toolContext).length === 0 && hostClaimant(nextUrl) === undefined));
           }

@@ -94,6 +94,9 @@ const INSTANCE: Readonly<Record<string, string>> = {
 const FIXED: Readonly<Record<string, string>> = {
 	'store:token_refresh': 'store_token_renewed',
 	'plan:answer': 'question_answered',
+	// The owner's yes at a door question, and its take-back when the question could not be answered then.
+	'plugin-door:allow': 'plugin_door_allowed',
+	'plugin-door:take-back': 'plugin_door_taken_back',
 };
 
 /** E: changes through a route, by `<METHOD> <route>`. */
@@ -132,6 +135,7 @@ const ROUTES: Readonly<Record<string, string>> = {
 	'GET /api/oauth/callback': 'oauth_callback',
 	'POST /api/mail/autodiscover': 'mail_server_looked_up',
 	'POST /api/mail/accounts/test': 'mail_sign_in_tested',
+	'DELETE /api/plugin-door-allows/:host/:door/:name': 'plugin_door_removed',
 };
 
 /** The participle of an instance verb, for the fallback of group C. */

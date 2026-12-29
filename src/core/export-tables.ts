@@ -121,6 +121,8 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       secret_release_requests: ACCESS,
       vault_name_bindings: ACCESS,
       mandate_ends: ACCESS,
+      // Which plugin doors on which shop the owner lets be treated like other writes; host-keyed.
+      plugin_door_allow: ACCESS,
       owner_sessions: OPERATING,
       // Each row names an end in `mandate_ends`, which stays here too: on another instance no
       // warning was sent, and a pause there says so.
@@ -169,6 +171,8 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       thread_typed_text: { about: 'the words you typed in each message, apart from what was loaded around them' },
       allowed_link_targets: { about: 'addresses a search listed or a read opened, which answers may show as links' },
       thread_read_files: { about: 'which Google files each conversation read, by their ID, so a write to one of them is asked about' },
+      thread_read_host_yes: { about: 'which hosts you allowed lynox to read further pages from in a conversation, with the button of its question' },
+      thread_connection_host_yes: { about: 'which hosts of your saved connections you allowed lynox to read from further in a conversation, with the button of its question, and which connections read from them then' },
       artifact_run_refs: { about: 'which multi-step job saved each version of an artifact, so it may show that job\'s links' },
       tasks: { about: 'older copy of your tasks' },
       triggers: { about: 'older copy of your schedules' },

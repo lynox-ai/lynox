@@ -538,7 +538,7 @@ describe('a backup restore', () => {
 });
 
 describe('a backup while a store connection\'s erasure is open', () => {
-  it('is refused, whoever asks, and nothing is written; the pre-update one does not hold up the update', async () => {
+  it('is refused, whoever asks, and nothing is written; a refused pre-update one is taken again at the next start', async () => {
     const { BackupManager, backupOnVersionChange } = await import('./backup.js');
     const { storeErasureBackupRefusal } = await import('./containment-erasure.js');
     const backupDir = join(dir, 'backups');
@@ -554,8 +554,9 @@ describe('a backup while a store connection\'s erasure is open', () => {
     writeFileSync(versionFile, '1.0.0');
     const lines: string[] = [];
     await backupOnVersionChange(backups, versionFile, '1.1.0', (l) => lines.push(l));
-    expect(lines.join('')).toContain(`Pre-update backup failed: ${storeErasureBackupRefusal()}`);
-    expect(readFileSync(versionFile, 'utf8')).toBe('1.1.0');
+    expect(lines.join('')).toContain(`Pre-update backup failed: ${storeErasureBackupRefusal()}; the next start tries again`);
+    // As any failed pre-update backup: the version stays, so the next start asks again, after the erasure too.
+    expect(readFileSync(versionFile, 'utf8')).toBe('1.0.0');
     expect(existsSync(backupDir)).toBe(false);
   });
 

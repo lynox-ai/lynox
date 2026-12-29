@@ -438,3 +438,29 @@ describe('adopt_connection compares against the profile as it was asked about', 
     expect(store.get('crm-api')?.oauth_grant?.connected_by).toBe(TAG);
   });
 });
+
+describe('adopt_connection binding question for an infrastructure name', () => {
+  // A stored profile is not checked again on adoption, so a name the save would refuse can still
+  // reach the binding question. Whether the vault holds such a name is never told: the question
+  // reads as before, not "not stored yet".
+  const secondQuestion = async (secret: string): Promise<string | undefined> => {
+    const profile = crmProfile({ auth: { type: 'oauth2', vault_keys: ['CRM_CLIENT_ID', secret], oauth: { token_url: 'https://api.crm.example/oauth/token', grant_type: 'refresh_token', client_id_key: 'CRM_CLIENT_ID', client_secret_key: secret } } });
+    const questions: string[] = [];
+    const agent = {
+      ...(agentWith(storeWith(profile), { promptUser: async (q) => { questions.push(flattenPrompt(q as never)); return 'allow'; } }) as object),
+      secretStore: { resolve: (): string | null => null, listNames: (): string[] => [], listVaultNames: (): string[] => [], holds: (): boolean => false },
+    } as never;
+    await adopt(agent);
+    return questions.find((q) => q.startsWith(`${secret} `));
+  };
+
+  it('control: an ordinary name the vault holds no value for is asked about as not stored yet', async () => {
+    expect(await secondQuestion('CRM_CLIENT_SECRET')).toMatch(/^CRM_CLIENT_SECRET is not stored yet\./);
+  });
+
+  it('an infrastructure name keeps the question as it was, never "not stored yet"', async () => {
+    const q = await secondQuestion('LYNOX_CRM_SECRET');
+    expect(q).toMatch(/^LYNOX_CRM_SECRET is stored in your vault and is not yet limited to any address\./);
+    expect(q).not.toContain('not stored yet');
+  });
+});

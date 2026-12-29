@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { type KeywordSettingsRead, keywordCardRefusalKey, keywordToggleLabel, keywordLanguageName, keywordLocationName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readKeywordSettings } from './keyword-cards.js';
+import { type KeywordSettingsRead, keywordCardRefusalKey, readTypedTermsResult, splitTypedTerms, typedMissCount, typedResultKeys, typedTermsRefusalKey, keywordToggleLabel, keywordLanguageName, keywordLocationName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readKeywordSettings } from './keyword-cards.js';
 
 const CARD = {
 	id: 'k1', state: 'proposed', version: 3, accepted: [{ input: 'Lampe — Rot', term: 'lampe rot' }],
@@ -121,5 +121,65 @@ describe('keywordToggleLabel', () => {
 
 	it('keeps a text without an arrow and an arrow inside the term as they are', () => {
 		expect(keywordToggleLabel('Show whole term', 'a \u2193 b')).toBe('Show whole term: a \u2193 b');
+	});
+});
+
+/** The refusal codes of `POST …/typed` (`src/server/keyword-card-typed.ts`). */
+const TYPED_CODES = ['bad_request', 'not_found', 'stale', 'terms_invalid', 'unavailable', 'no_isolation', 'not_one_connection', 'erasing', 'chat_deleted', 'busy', 'rate_limited', 'store_changed', 'too_many', 'host_unknown', 'connection_refused', 'read_failed', 'timeout', 'aborted'] as const;
+
+describe('own terms typed on a list', () => {
+	it('splits by line and comma, drops blanks and sends one spelling once', () => {
+		expect(splitTypedTerms(' Kerze ,fenster\n\n,kerze\r\nKerze')).toEqual(['Kerze', 'fenster', 'kerze']);
+		expect(splitTypedTerms(' \n , ')).toEqual([]);
+	});
+
+	it('reads the card and the counts of what the check added, and nothing of another shape', () => {
+		const added = { found: 2, missing: 0, alreadyFound: 1, alreadyMissing: 0, dropped: 0 };
+		const out = readTypedTermsResult({ card: CARD, typed: { found: [], notInCatalog: [] }, added });
+		expect(out).toEqual({ card: readKeywordCards({ cards: [CARD] })[0], added });
+		expect(readTypedTermsResult({ card: CARD })).toBeNull();
+		expect(readTypedTermsResult({ card: CARD, added: { ...added, found: -1 } })).toBeNull();
+		expect(readTypedTermsResult({ card: CARD, added: { ...added, missing: '0' } })).toBeNull();
+		expect(readTypedTermsResult({ card: CARD, added: { found: 2, missing: 0, alreadyFound: 1, alreadyMissing: 0 } })).toBeNull();
+		expect(readTypedTermsResult({ card: { id: 'k1' }, added })).toBeNull();
+	});
+
+	it('picks the result line by what was added, and says the rest was there only when something was added', () => {
+		const k = (found: number, missing: number, alreadyFound = 0, alreadyMissing = 0, dropped = 0) => typedResultKeys({ found, missing, alreadyFound, alreadyMissing, dropped });
+		const R = 'keyword_card.typed.';
+		expect(k(2, 1)).toEqual({ line: `${R}result_both`, rest: null });
+		expect(k(2, 0)).toEqual({ line: `${R}result_found`, rest: null });
+		expect(k(0, 3)).toEqual({ line: `${R}result_none`, rest: null });
+		// Nothing added: all of them were there; no second sentence.
+		expect(k(0, 0)).toEqual({ line: `${R}result_already`, rest: null });
+		expect(k(0, 0, 2, 1)).toEqual({ line: `${R}result_already`, rest: null });
+		// A miss a full list did not take is a new miss: never "all there", and "none found" only when no
+		// typed term was a catalog form the card had; the rest sentence is left out then.
+		expect(k(0, 0, 0, 0, 2)).toEqual({ line: `${R}result_none`, rest: null });
+		expect(k(0, 0, 1, 1, 2)).toEqual({ line: `${R}result_missing`, rest: null });
+		expect(k(1, 0, 0, 0, 3)).toEqual({ line: `${R}result_both`, rest: null });
+		expect(k(1, 0, 1, 0, 2)).toEqual({ line: `${R}result_both`, rest: null });
+		expect(k(0, 1, 0, 1, 2)).toEqual({ line: `${R}result_none`, rest: null });
+		expect(k(0, 1, 1, 0, 2)).toEqual({ line: `${R}result_missing`, rest: null });
+		// Only misses added, but a typed term was a form the card had: not "none found".
+		expect(k(0, 3, 1)).toEqual({ line: `${R}result_missing`, rest: `${R}result_rest` });
+		// Only misses added, and only misses were there: none was found.
+		expect(k(0, 3, 0, 1)).toEqual({ line: `${R}result_none`, rest: `${R}result_rest` });
+		expect(k(2, 1, 0, 1)).toEqual({ line: `${R}result_both`, rest: `${R}result_rest` });
+		expect(k(2, 0, 1)).toEqual({ line: `${R}result_found`, rest: `${R}result_rest` });
+	});
+
+	it('counts the misses a full list did not take with the listed ones', () => {
+		const m = (missing: number, dropped: number) => typedMissCount({ found: 1, missing, alreadyFound: 0, alreadyMissing: 0, dropped });
+		expect(m(0, 0)).toBe(0);
+		expect(m(1, 0)).toBe(1);
+		expect(m(0, 2)).toBe(2);
+		expect(m(1, 2)).toBe(3);
+	});
+
+	it('gives every refusal code the route sends a key of its own', () => {
+		for (const code of TYPED_CODES) expect(typedTermsRefusalKey(409, code), code).not.toBe('keyword_card.typed.refusal.other');
+		expect(typedTermsRefusalKey(403, 'forbidden')).toBe('keyword_card.typed.owner_only');
+		expect(typedTermsRefusalKey(500, undefined)).toBe('keyword_card.typed.refusal.other');
 	});
 });

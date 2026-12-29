@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -107,6 +107,50 @@ describe('a check that fails: broken, or not checked', () => {
         expect(manager().verifyBackup(backup)).toEqual({ valid: false, errors: ['Invalid manifest.json'], files_checked: 0, inconclusive: true });
       } finally {
         chmodSync(path, 0o600);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('a backup folder this process cannot search is not checked, not missing its manifest', () => {
+      writeFileSync(join(backup, 'manifest.json'), JSON.stringify({ files: [] }));
+      chmodSync(backup, 0o600);
+      try {
+        expect(manager().verifyBackup(backup)).toEqual({
+          valid: false,
+          errors: ['manifest.json could not be checked inside the backup (EACCES)'],
+          files_checked: 0,
+          inconclusive: true,
+        });
+      } finally {
+        chmodSync(backup, 0o700);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('a manifest that is a link is refused as one, also when its target cannot be asked', () => {
+      const away = join(root, 'away');
+      mkdirSync(away);
+      writeFileSync(join(away, 'manifest.json'), JSON.stringify({ files: [] }));
+      symlinkSync(join(away, 'manifest.json'), join(backup, 'manifest.json'));
+      chmodSync(away, 0o600);
+      try {
+        expect(manager().verifyBackup(backup)).toEqual({ valid: false, errors: ['manifest.json is a link inside the backup'], files_checked: 0 });
+      } finally {
+        chmodSync(away, 0o700);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('a folder the manifest names that cannot be asked is not checked, and not called missing', () => {
+      const folder = join(backup, 'outer');
+      mkdirSync(join(folder, 'inner'), { recursive: true });
+      chmodSync(folder, 0o600);
+      try {
+        expect(verifyBackup(backup, [{ path: 'outer/inner', size_bytes: 0, checksum_sha256: '', type: 'directory' }])).toEqual({
+          valid: false,
+          errors: ['outer/inner could not be checked inside the backup (EACCES)'],
+          files_checked: 1,
+          inconclusive: true,
+        });
+      } finally {
+        chmodSync(folder, 0o700);
       }
     });
 

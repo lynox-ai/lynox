@@ -22,6 +22,7 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
+	import { isConsentDoor, type ConsentDoor } from '../contract/prompt.js';
 
 	interface ApiEndpoint { method: string; path: string; description: string; }
 	interface ApiProfile { id: string; name: string; base_url: string; description: string; /** Who set it up (`owner` or `mandate:<address>`). */ created_by?: string; auth?: { type: string; oauth?: { preset_id?: string } }; endpoints?: ApiEndpoint[]; guidelines?: string[]; oauth_grant?: OAuthGrantView & { state?: unknown; revoked_at?: unknown };
@@ -39,7 +40,11 @@
 		built_in_provider?: string | null;
 		/** On a profile whose connect ends at the store exchange: why the engine would refuse that
 		 *  connect after the sign-in whatever it carries (`storeConnectOff`), so the page offers none. */
-		connect_off?: 'self_hosted' | 'switched_off'; }
+		connect_off?: 'self_hosted' | 'switched_off';
+		/** The host the owner released this connection for, in every run (`owner_clean_host` in the engine). */
+		owner_clean_host?: string;
+		/** Set when the owner adopted a connection a person with access set up: its token endpoint is theirs. */
+		endpoint_from_mandate?: boolean; }
 
 	// A connect the engine would refuse after the sign-in: a self-hosted instance, or the store exchange switched off.
 	function connectOff(p: ApiProfile): boolean {
@@ -131,6 +136,7 @@
 	let loading = $state(true);
 	let expanded = $state<string | null>(null);
 	let deleting = $state<string | null>(null);
+	let releasing = $state<string | null>(null);
 	let error = $state('');
 	// What the last delete left in the vault, one sentence per kind (see `apiDeleteNotice`).
 	let left = $state<string[]>([]);
@@ -226,6 +232,41 @@
 		deleting = null;
 	}
 
+	// The owner releases a saved connection for all runs: reads from its host then count as the
+	// owner's choice after outside content too. The owner's browser session only; never for a
+	// connection a person with access set up. The host shown is sent along, so the engine releases
+	// the address the owner saw.
+	function releasable(p: ApiProfile): boolean {
+		return isOwnerSession() && !setUpByMember(p) && p.endpoint_from_mandate !== true && releaseHost(p) !== '';
+	}
+	// The host as the engine stamps it: without a dot at the end.
+	function releaseHost(p: ApiProfile): string {
+		return hostOf(p.base_url).replace(/\.+$/, '');
+	}
+	function released(p: ApiProfile): boolean {
+		return releaseHost(p) !== '' && p.owner_clean_host === releaseHost(p);
+	}
+	async function releaseForRuns(profile: ApiProfile): Promise<void> {
+		const host = releaseHost(profile);
+		if (host === '' || !confirm(tf('apis.release_confirm', { host }))) return;
+		releasing = profile.id;
+		error = '';
+		try {
+			const res = await fetch(`${getApiBase()}/api-profiles/${encodeURIComponent(profile.id)}/release`, {
+				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expect: host }),
+			});
+			if (!res.ok) {
+				const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
+				error = t(body?.code === 'host_changed' ? 'apis.release_host_changed' : 'apis.release_failed');
+			} else {
+				profiles = profiles.map((p) => p.id === profile.id ? { ...p, owner_clean_host: host } : p);
+			}
+		} catch {
+			error = t('apis.release_failed');
+		}
+		releasing = null;
+	}
+
 	// API integrations are set up + managed by talking to the agent (api_setup,
 	// with secrets collected out-of-band via ask_secret so they never enter the
 	// chat) — not a bespoke form. "New API" opens a fresh chat to bootstrap one;
@@ -245,6 +286,47 @@
 		void sendMessage(`${t('apis.manage_in_chat_prompt')} ${name} (id: ${id}).`);
 		void goto('/app');
 	}
+
+	// The plugin doors the owner lets be treated like other writes, one row each, with the way to take
+	// one back. Set only at the door question in the chat; the server keeps the list and takes a row
+	// back only in the owner's browser session. A mandate's session neither loads nor shows it.
+	interface DoorAllow extends ConsentDoor { route: string }
+	let doorAllows = $state<DoorAllow[]>([]);
+	let doorsFailed = $state<string | null>(null);
+	let doorRemoving = $state(false);
+
+	async function loadDoors(): Promise<void> {
+		try {
+			const res = ensureOk(await fetch(`${getApiBase()}/plugin-door-allows`));
+			const body = (await res.json()) as { allows?: unknown };
+			const rows = Array.isArray(body.allows) ? body.allows : [];
+			doorAllows = rows.flatMap((row: unknown) => {
+				const r = row as Record<string, unknown> | null;
+				return r !== null && isConsentDoor(r) && typeof r['route'] === 'string' ? [{ host: r.host, door: r.door, name: r.name, route: r['route'] }] : [];
+			});
+			doorsFailed = null;
+		} catch (err: unknown) {
+			doorsFailed = loadFailedText(err);
+		}
+	}
+
+	async function removeDoor(allow: DoorAllow): Promise<void> {
+		doorRemoving = true;
+		let refused = false;
+		try {
+			const res = await fetch(`${getApiBase()}/plugin-door-allows/${encodeURIComponent(allow.host)}/${encodeURIComponent(allow.door)}/${encodeURIComponent(allow.name)}`, { method: 'DELETE' });
+			// Gone already (404) is what was asked for; any other refusal keeps the row and says so.
+			refused = !res.ok && res.status !== 404;
+		} catch {
+			refused = true;
+		} finally {
+			doorRemoving = false;
+		}
+		await loadDoors();
+		if (refused) doorsFailed = t('apis.plugin_doors.not_removed');
+	}
+
+	$effect(() => { if (isOwnerSession()) void loadDoors(); /* catches and sets its error */ });
 
 	$effect(() => { void loadProfiles(); /* catches and sets its error */ void loadNotices(); void loadSettingsViewer(); void loadManagedStatus(); /* never rejects; picks the sentence of a refused store delete */ });
 </script>
@@ -339,6 +421,16 @@
 							<Icon name="chat" size="xs" />
 							<span>{t('apis.manage_in_chat')}</span>
 						</button>
+						{#if released(profile)}
+						<span class="text-xs text-text-muted" data-testid="api-released-for-runs">{t('apis.released_for_runs')}</span>
+						{:else if releasable(profile)}
+						<button onclick={() => releaseForRuns(profile)}
+							disabled={releasing === profile.id}
+							data-testid="api-release-for-runs"
+							class="rounded-[var(--radius-sm)] px-2 py-1 text-xs text-text-muted hover:text-text hover:bg-bg-muted transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+							{t('apis.release_for_runs')}
+						</button>
+						{/if}
 						{#if isOwnerSession()}
 						<button onclick={() => deleteProfile(profile)}
 							disabled={deleting === profile.id}
@@ -497,5 +589,28 @@
 				</div>
 			{/each}
 		</div>
+	{/if}
+
+	<!-- The plugin doors treated like other writes: the owner's alone, so a mandate's session does not show them. -->
+	<!-- Only with entries: a list that could not be loaded is left out, as one with none. -->
+	{#if isOwnerSession() && doorAllows.length > 0}
+		<section class="mt-8 space-y-2" data-testid="plugin-door-allows">
+			<h2 class="text-sm font-medium">{t('apis.plugin_doors.title')}</h2>
+			<p class="text-xs text-text-subtle" data-plugin-doors-intro>{t('apis.plugin_doors.intro')}</p>
+			{#if doorsFailed !== null}
+				<p class="text-sm text-danger" role="alert">{doorsFailed}</p>
+			{/if}
+			{#each doorAllows as allow (`${allow.host} ${allow.door} ${allow.name}`)}
+				<div class="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-border p-3" data-plugin-door>
+					<span class="text-sm break-words">{tf('apis.plugin_doors.row', { route: allow.route, host: allow.host })}</span>
+					<button
+						type="button"
+						class="text-xs text-text-subtle hover:text-danger transition-colors shrink-0"
+						disabled={doorRemoving}
+						onclick={() => void removeDoor(allow)}
+					>{t('common.remove')}</button>
+				</div>
+			{/each}
+		</section>
 	{/if}
 </div>

@@ -60,6 +60,9 @@ const PINNED: Readonly<Record<string, string>> = {
   // Raw on purpose: any token in a slot, a member's included, keeps the "not connected" line out;
   // read through the view, a member's connection would read as not connected to the owner.
   'tools/builtin/api-setup.ts|if (slots.some((name) => store.holds!(name))) return \'\';': 'view: existence of a token decides whether "not connected" is said',
+  // Raw on purpose: only the owner is asked the binding question, and a value hidden from the
+  // profile is still stored, so it must not be called "not stored yet".
+  'tools/builtin/api-setup.ts|if (store.holds(name)) return true; // heldForQuestion: owner-only binding question': 'owner-only binding question: existence picks a fixed sentence, no value read',
   'core/api-store.ts|return secretStore?.resolve(k) ?? null;': 'delete purge: fingerprint compare',
   'core/api-store.ts|value = secretStore?.resolve(w.name) ?? null;': 'delete refusal: fingerprint compare',
   "core/api-store.ts|return secretStore.fingerprint === undefined ? 'untold' : is(secretStore.fingerprint(w.name, tokenFingerprint) === w.fp);": 'delete refusal: fingerprint compare of a withheld name, a yes or no only',
@@ -107,6 +110,8 @@ const PINNED: Readonly<Record<string, string>> = {
   "core/engine.ts|principal: OWNER_PRINCIPAL, action: 'connection.erasure.run-history',": 'audit actor of the connection erasure sweep, no attach',
   "core/plan-takeover.ts|principal: OWNER_PRINCIPAL, action: 'plan.takeover', phase: 'done', correlationId: newCorrelationId(),": 'audit actor of the owner\'s takeover of a paused plan, no attach',
   "core/workflow-takeover.ts|principal: OWNER_PRINCIPAL, action: 'workflow.takeover', phase: 'done', correlationId: newCorrelationId(),": 'audit actor of the owner\'s takeover of a workflow, no attach',
+  "server/http-api.ts|log.record({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target, phase: 'attempt', correlationId });": 'audit actor of the owner\'s release of a saved connection for all runs, no attach',
+  "server/http-api.ts|log.record({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target, phase: saved.ok ? 'done' : 'failed', correlationId });": 'audit actor of the outcome of that release, no attach',
   "core/session-store.ts|const summarySession = engine.createSession({ model: 'fast', principal: OWNER_PRINCIPAL });": 'the thread summary\'s session, built for the owner without tools, no attach',
   'core/migration-export.ts|const allSecrets = vault.getAll();': 'admin migration export, refused to a mandate before dispatch',
   'core/secret-vault.ts|const entries = oldVault.getAll();': 'vault re-key',

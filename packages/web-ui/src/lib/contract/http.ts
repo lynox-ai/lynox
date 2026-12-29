@@ -374,17 +374,38 @@ export interface UsageSummaryPeriod {
  */
 export interface UsageSummaryResponse {
   managed: boolean;
-  /** Raw stored tier (not normalized) — same tolerance as UsageStatusResponse.tier. */
+  /** Raw stored tier (not normalized) — same tolerance as UsageStatusResponse.tier. The current plan; after a mid-period upgrade `budget_cents` is still that of the plan the period started on, see `plan_switch_credit`. */
   tier?: string | undefined;
-  /** Included (subscription) budget this period. */
+  /** Included (subscription) budget this period: of the plan the period started on (see `plan_switch_credit`). */
   budget_cents?: number | undefined;
   /** Genuine top-ups (credit packs) granted this period. */
   topup_cents?: number | undefined;
-  /** included budget + top-ups — the denominator the dashboard sizes against. */
+  /** included budget + top-ups (+ a plan-switch credit) — the denominator the dashboard sizes against. */
   available_cents?: number | undefined;
   used_cents?: number | undefined;
   balance_cents?: number | undefined;
   period?: UsageSummaryPeriod | null | undefined;
+  /**
+   * Present only for the rest of a period in which the plan was upgraded: `budget_cents`
+   * stays the budget of the plan the period started on, and the upgrades' prorated
+   * credits count in `available_cents`. After more than one upgrade in a period, `credit_cents`
+   * is their sum, and both `tier` fields and `full_budget_cents` name the current plan. Absent or `null`
+   * otherwise; older clients ignore it. The sums are the producer's; the type does not
+   * enforce them.
+   */
+  plan_switch_credit?: UsagePlanSwitchCredit | null | undefined;
+}
+
+/** The prorated credit of the period's mid-period upgrade(s), and when the new plan's full budget applies. */
+export interface UsagePlanSwitchCredit {
+  /** Sum of the period's upgrade credits. */
+  credit_cents: number;
+  /** Raw stored tier upgraded to (not normalized). */
+  tier: string;
+  /** The new plan's full included budget. */
+  full_budget_cents: number;
+  /** When `full_budget_cents` applies: the start of the next period. */
+  full_from_iso: string;
 }
 
 // === Health — GET /api/health (CP ← engine) ===
@@ -446,7 +467,8 @@ export interface HealthBody {
      * Whether web search still returns useful results, from a fixed query the engine runs itself
      * every few hours: `ok`; `degraded` when it came back empty, with a link that names no host,
      * with no hit on the expected site, or when fewer than two web engines of the search sidecar
-     * answered;
+     * answered; `limited` when the instance's daily bound on a shared search key was spent before
+     * the probe's call, so no call went out (not an outage; the next UTC day probes again);
      * `pending` before the first run; `unconfigured` without a search backend of its own. One word,
      * no provider and no counts: this route answers without auth. Absent from older engines.
      */
@@ -482,7 +504,7 @@ export type AuditRetentionState = 'ok' | 'stalled';
 export type BackupRetentionState = 'ok' | 'stalled';
 
 /** The `engine.search` word of {@link HealthBody}. */
-export type SearchProbeState = 'ok' | 'degraded' | 'unconfigured' | 'pending';
+export type SearchProbeState = 'ok' | 'degraded' | 'limited' | 'unconfigured' | 'pending';
 
 // === Magic-link verify — POST /internal/auth/verify-magic (engine → CP) ===
 
@@ -1216,4 +1238,22 @@ export interface ChatRunConflictBody {
   code: ChatRunConflictCode;
   runId?: string | undefined;
   retryAfterMs?: number | undefined;
+}
+
+// === Owner's export — GET /api/export (control plane → engine) ===
+
+/**
+ * The control plane's own id for one export it runs for the owner, sent once per attempt as this
+ * header (lower case, as both sides read it). It is the id of the control plane's record of that
+ * attempt, so the engine's access trail can name which export it was. It is a reference, not proof
+ * of the owner's consent: whoever holds the admin secret can send a well-formed one.
+ */
+export const CP_EXPORT_REQUEST_HEADER = 'x-lynox-cp-request';
+
+/** The id's form: 32 lower-case hex characters (16 random bytes). */
+export const CP_EXPORT_REQUEST_ID_PATTERN = /^[0-9a-f]{32}$/;
+
+/** Whether a header value is a control-plane export id. A repeated header (an array) is not. */
+export function isCpExportRequestId(value: unknown): value is string {
+  return typeof value === 'string' && CP_EXPORT_REQUEST_ID_PATTERN.test(value);
 }
