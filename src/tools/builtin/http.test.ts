@@ -1513,6 +1513,20 @@ describe('httpRequestTool', () => {
           expect(fetchMock).toHaveBeenCalledTimes(1);
         });
 
+        it('a sentence after a shown block starts on a line of its own, so the block closes', async () => {
+          await withProfile(undefined);
+          mockDnsPublic();
+          vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' })));
+          const promptUser = vi.fn().mockResolvedValue('allow');
+          await handler({ ...post, url: 'https://example.com/v1/report?amount=900%25', headers: { 'X-Note': 'pay 900' } }, makeAgent({ promptUser }));
+          const text = flattenPrompt(promptUser.mock.calls[0]![0]);
+          expect(text, 'positive control: the query block and the headers sentence are both asked').toMatch(/amount = 900%[\s\S]*It sets the headers/u);
+          // Every closing fence stands alone on its line: a word after it would keep the block open.
+          const fences = text.split('\n').filter((line) => line.includes('```'));
+          expect(fences.length, 'positive control: three blocks (query, headers, body), each opened and closed').toBe(6);
+          for (const line of fences) expect(line).toBe('```');
+        });
+
         // A profile saved before api_setup refused one, or loaded from a file: the request is
         // where it is held. Before the question, and for a read as well.
         describe('a profile on the bexio API that does not go through the provider', () => {
@@ -8365,14 +8379,15 @@ describe('write approvals for the write the question showed (270)', () => {
   });
 
   it('(3r) a stored secret in the query is shown masked, and the question says one is sent; none, no such sentence', async () => {
-    const SAYS = ' A stored secret is sent in this query; it is shown masked (***).';
+    const SAYS = 'A stored secret is sent in this query; it is shown masked (***).';
     const mask = (t: string) => t.replaceAll('sk-live-canary', '***nary');
     const { agent, prompt } = agent270({ mask });
     await visible({ url: 'https://h.example/a?key=sk-live-canary&page=2', method: 'POST', body: '{}' }, agent);
     const q = question(prompt, 0);
     expect(q).toContain('key = ***nary\npage = 2');
     expect(q).not.toContain('sk-live-canary');
-    expect(q).toContain(SAYS);
+    // After the query's block, on a line of its own: on the fence's line it would keep the block open.
+    expect(q).toContain('page = 2\n```\n' + SAYS);
     const plain = agent270({ mask });
     await visible({ url: 'https://h.example/a?page=2', method: 'POST', body: '{}' }, plain.agent);
     expect(question(plain.prompt, 0)).toContain('page = 2');
@@ -9740,7 +9755,7 @@ describe('write approvals for the write the question showed (270)', () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' })));
         const { agent, prompt } = agent270({ answer: 'Deny' });
         await visible({ url: 'https://h.example/a', method: 'POST', headers: FORM, body: slowForm }, agent);
-        expect(question(prompt, 0)).toContain(' The body has too many percent-encoded characters to check for a stored secret, so it is not shown here. If you do not know what this write sends, decline it.');
+        expect(question(prompt, 0)).toContain('```\nThe body has too many percent-encoded characters to check for a stored secret, so it is not shown here. If you do not know what this write sends, decline it.');
       });
 
       // The headers are read under one budget, each bounded, their number not: past it they are
