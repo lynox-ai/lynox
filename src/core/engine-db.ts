@@ -2246,6 +2246,21 @@ const MIGRATIONS: string[] = [
    UPDATE triggers SET last_run_member_notes = '{"withheld":true}'
    WHERE last_run_member_notes IS NULL AND instr(last_run_result, char(10) || '• ') > 0
      AND (last_run_status IS NULL OR last_run_status <> 'success');`,
+  // v113: the failure alarm of a webhook trigger (`webhook-alarm.ts`): per trigger and hour, the
+  // deliveries that failed verification, the verified new ones and the verified duplicates, and
+  // when the owner was told about the window. Counts only, never a delivery's content. No foreign
+  // key: a trigger's windows outlive it until the sweep, and the receiver writes them unread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (113);
+   CREATE TABLE IF NOT EXISTS webhook_delivery_windows (
+     trigger_id   TEXT NOT NULL,
+     window_start TEXT NOT NULL,
+     failures     INTEGER NOT NULL DEFAULT 0,
+     successes    INTEGER NOT NULL DEFAULT 0,
+     duplicates   INTEGER NOT NULL DEFAULT 0,
+     alarmed_at   TEXT,
+     PRIMARY KEY (trigger_id, window_start)
+   ) WITHOUT ROWID;
+   CREATE INDEX IF NOT EXISTS idx_webhook_delivery_windows_start ON webhook_delivery_windows(window_start);`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

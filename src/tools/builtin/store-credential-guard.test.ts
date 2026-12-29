@@ -343,7 +343,7 @@ describe('every request that carries a store credential contains the chat; no ot
     const restoreErasure = setContainmentErasureForTests(true);
     try {
       const begun: string[] = [];
-      ctx.containmentErasure = { begin: (id: string): ErasureBegin => { begun.push(id); return { kind: 'started', id: 'e-1' }; } } as never;
+      ctx.containmentErasure = { wouldStart: () => true, begin: (id: string): ErasureBegin => { begun.push(id); return { kind: 'started', id: 'e-1' }; } } as never;
       const out = await setup({ action: 'delete', id: 'shop-acme' });
       expect(asked, out).toHaveLength(1);
       expect(asked[0]).toContain('shop-acme');
@@ -351,6 +351,36 @@ describe('every request that carries a store credential contains the chat; no ot
       expect(out).toContain('(erasure e-1)');
       expect(sent, out).toEqual([]);
       expectNoCredentialPath(out);
+    } finally {
+      restoreErasure();
+    }
+  });
+
+  it('api_setup delete of the store connection deletes its webhook triggers\' subscriptions only for an erasure that starts, before it begins', async () => {
+    const restoreErasure = setContainmentErasureForTests(true);
+    try {
+      const order: string[] = [];
+      const kept = vi.fn();
+      ctx.beforeConnectionRemoved = async (id: string) => { order.push(`subscriptions ${id}`); return { kept }; };
+      let starts = true;
+      let answer: ErasureBegin = { kind: 'started', id: 'e-1' };
+      ctx.containmentErasure = { wouldStart: () => starts, begin: (id: string): ErasureBegin => { order.push(`begin ${id}`); return answer; } } as never;
+      await setup({ action: 'delete', id: 'shop-acme' });
+      expect(order).toEqual(['subscriptions shop-acme', 'begin shop-acme']);
+      expect(kept).not.toHaveBeenCalled();
+      // Refused: nothing is deleted at the store, and the triggers are left as they are.
+      order.length = 0;
+      starts = false;
+      answer = { kind: 'refused', text: 'a token would stay' };
+      expect(await setup({ action: 'delete', id: 'shop-acme' })).toContain('a token would stay');
+      expect(order).toEqual(['begin shop-acme']);
+      // Begun by another call in between: the triggers whose subscription went are told.
+      order.length = 0;
+      starts = true;
+      answer = { kind: 'existing', id: 'e-0' };
+      await setup({ action: 'delete', id: 'shop-acme' });
+      expect(order).toEqual(['subscriptions shop-acme', 'begin shop-acme']);
+      expect(kept).toHaveBeenCalledTimes(1);
     } finally {
       restoreErasure();
     }

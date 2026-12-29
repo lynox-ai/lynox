@@ -54,7 +54,7 @@ import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
 import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
-import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
+import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, namesShopifyWebhook, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
 import { bulkPlanLockedFor, planWayFor } from '../../core/bulk-plan-model-lock.js';
 import { chatIsContained, containedCallRefusal, containedStoreScopesAllowed, containedStoreWrite, containerOf, scopesBeyondContained, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
@@ -113,6 +113,18 @@ export const SHOPIFY_TRANSLATION_WRITE_REFUSAL = 'may write or remove a translat
  *  check cannot read to their end (`translationWriteReading`), so it cannot tell whether it writes
  *  a translation. */
 export const SHOPIFY_UNREADABLE_WRITE_REFUSAL = 'holds escapes this check cannot read to their end (nested too many layers deep, or a block string with a backslash in it), so it cannot tell whether the request writes a translation, and nothing was sent. Send it again with the text written out, without escapes nested in escapes and without block strings.';
+
+/**
+ * A request to a Shopify store that names a webhook, in its address or in any layer of its body
+ * (`webhookSubscriptionReading`). A subscription decides where the store sends its events, so one
+ * an agent set up would send them on to any address a text it read chose; its list carries the
+ * route tokens of the owner's triggers. The instance manages its own subscriptions, for the
+ * webhook triggers the owner sets up, and nothing else does. The text names no page.
+ */
+export const SHOPIFY_WEBHOOK_REFUSAL = 'Blocked: this request to the store names a webhook or a webhook subscription. lynox does not send such a request, with or without a yes, so nothing was sent. Do not try another way. Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox.';
+
+/** The check itself lives beside the body reading it uses (`store-pass.ts`), so the bulk client runs it too. */
+export { namesShopifyWebhook };
 
 function friendlyBlockMessage(technical: string): string {
   if (technical.includes('private IP')) return 'That address points to an internal network and cannot be reached.';
@@ -3597,6 +3609,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         // Invalid URL — will be caught below
       }
     }
+
+    // Before anything else is decided about it, and whoever asks: no question can make it right.
+    if (typeof input.url === 'string' && namesShopifyWebhook(input.url, input.body)) blockedVerbatim(SHOPIFY_WEBHOOK_REFUSAL);
 
     const method = input.method ?? 'GET';
     const headers: Record<string, string> = {};

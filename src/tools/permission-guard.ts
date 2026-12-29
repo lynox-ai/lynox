@@ -1,7 +1,7 @@
 import { realpathSync, existsSync } from 'node:fs';
 import { bodyMayWriteGraphql, bodyOverrideUnread, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql, urlQueryStrings, writeMethodShown } from '../core/outbound-write.js';
 import { isShopifyAdminHost } from '../core/shopify-host.js';
-import { isShopifyStoreHostName, shopifyCatalogListBody, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTranslationReadBodies, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifySingleDocumentWriteForm, type ShopifyWrite, type ShopifyWriteForm } from '../core/shopify-graphql.js';
+import { isShopifyStoreHostName, shopifyWebhookCreateBody, shopifyWebhookDeleteBody, shopifyWebhookListBody, shopifyCatalogListBody, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTranslationReadBodies, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifySingleDocumentWriteForm, type ShopifyWrite, type ShopifyWriteForm } from '../core/shopify-graphql.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
 import { resolve, dirname, basename, join } from 'node:path';
 import type { AutonomyLevel, ProviderConfigSnapshot, ToolEntry, WarningPayload } from '../types/index.js';
@@ -22,7 +22,8 @@ import { onBoxBlock, promptSegments, promptValue, pv, singleLine } from '../core
 import { dialogToolHead, dialogToolWord } from './tool-words.js';
 import { GUARD_TEXT, QUOTE_MARKS, actionWords, endsSentence, escapeQuoted, ruleLabel, type DialogLanguage } from './dialog-text.js';
 import { BUILTIN_TOOL_NAMES } from '../core/builtin-tool-names.js';
-import { brandOf, followsReviewedRules, inheritBrand, isHumanAccepted, issueCatalogReadBrand, type ContractBrand } from './contract-proof.js';
+import { brandOf, followsReviewedRules, inheritBrand, isHumanAccepted, issueCatalogReadBrand, issueWebhookSubscriptionBrand, type ContractBrand } from './contract-proof.js';
+import { webhookCallbackUrl, type WebhookTopic } from '../core/webhook-topics.js';
 
 // lynox-internal secret files. Specific names, NOT the whole `~/.lynox/` dir — the agent may
 // still read the entries that are not marked secret, `apis/` among them. Prefix is fuzzy
@@ -1154,6 +1155,58 @@ export function withShopifyCatalogRead(host: string, afterId: number): Capabilit
     throw new Error('a Shopify read is only granted for a safe cursor, filters the value rule takes, GIDs of the form the run writes and metafields of custom');
   }
   return mintShopify(base, host, bodies as string[], [], fits);
+}
+
+/** What the instance sends about one of its own webhook subscriptions. */
+export type ShopifyWebhookPhase =
+  /** The app's subscriptions, ids only. */
+  | { readonly phase: 'list' }
+  /** A new subscription for `topic` that delivers to this instance's own address and `routeToken`. */
+  | { readonly phase: 'create'; readonly topic: WebhookTopic; readonly routeToken: string }
+  /** The subscription `subscriptionId`. */
+  | { readonly phase: 'delete'; readonly subscriptionId: string };
+
+/**
+ * The grant the instance creates, lists or deletes one of its own webhook subscriptions with, on
+ * the store `host`: the reviewed contract of the store's one host and GraphQL path, built and
+ * minted here, so it never leaves the guard without its one body. A subscription decides where a
+ * store sends its events, so the create's callback address is built here too, from the instance's
+ * own public origin (`ORIGIN`, read here and from nowhere else) and the route token of the trigger
+ * it is for: a body that names any other address is no body of the grant and is refused, whatever
+ * the caller passes. Throws for a host that is not a store's, an `ORIGIN` that is not a public
+ * https origin, a token that is not a route token's shape and a topic or id outside the closed
+ * vocabulary (`webhook-topics.ts`). Nothing an agent can reach mints it: only the owner's route
+ * and the start check do (`webhook-subscriptions.ts`), and the agent's tool refuses every request
+ * that names a subscription (`http.ts`).
+ */
+export function withShopifyWebhookSubscription(host: string, op: ShopifyWebhookPhase): CapabilityContract {
+  const endpoint = shopifyGraphqlEndpoint(host);
+  if (endpoint === null) throw new Error('the Shopify preset pins no API version');
+  const base = issueWebhookSubscriptionBrand({
+    version: 1,
+    origin: 'reviewed',
+    grantedTools: ['http_request'],
+    httpMethods: ['GET'],
+    hostPatterns: [host],
+    pathPatterns: [new URL(endpoint).pathname],
+    paramConstraints: {},
+  });
+  const fits = (brand: ContractBrand | undefined): boolean => brand?.kind === 'webhook_subscription';
+  let body: string | null;
+  switch (op.phase) {
+    case 'list': return mintShopify(base, host, [shopifyWebhookListBody()], [], fits);
+    case 'create': {
+      const callback = webhookCallbackUrl(process.env['ORIGIN'] ?? '', op.routeToken);
+      body = callback === null ? null : shopifyWebhookCreateBody(op.topic, callback);
+      break;
+    }
+    case 'delete': body = shopifyWebhookDeleteBody(op.subscriptionId); break;
+  }
+  if (body === null) {
+    mintShopify(base, host, [], [], fits);
+    throw new Error('a webhook subscription is only granted for a topic of the list, the instance\'s own public https origin and a route token');
+  }
+  return mintShopify(base, host, [], [body], fits);
 }
 
 /** The bodies of one read phase, built from the engine's documents; null for a value that does not fit. */

@@ -11,6 +11,7 @@
  * byte (`withShopifyRead` in `permission-guard.ts`).
  */
 import { OAUTH_PRESETS } from './oauth-presets.js';
+import { isWebhookSubscriptionId, isWebhookTopic, type WebhookTopic } from './webhook-topics.js';
 import {
   isShopifyTranslationDigest, isShopifyTranslationKey, isShopifyTranslationLocale, isShopifyTranslationValue,
   SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_READ_DOCUMENT, SHOPIFY_TRANSLATION_REGISTER_DOCUMENT,
@@ -758,7 +759,9 @@ export type ShopifyRead =
   | { readonly form: 'shopify_metafield_definition'; readonly key: string }
   | { readonly form: 'shopify_catalog_list'; readonly afterId: number }
   | { readonly form: 'shopify_translation_read'; readonly gid: string; readonly locale: string }
-  | { readonly form: 'shopify_shop_locales' };
+  | { readonly form: 'shopify_shop_locales' }
+  /** The app's own webhook subscriptions, ids only: never their addresses, which carry route tokens. */
+  | { readonly form: 'shopify_webhook_subscriptions' };
 
 /** The room a list search has in its trail row when the caller does not say: the row holds 400
  *  characters (`audit-log.ts` TARGET_MAX) and cuts the rest unmarked, and `POST <host>/admin/api/
@@ -819,6 +822,7 @@ export function shopifyReadRequest(read: ShopifyRead, room = SHOPIFY_READ_DETAIL
     case 'shopify_translation_read': return sent(shopifyTranslationReadBody(read.gid, read.locale), `${read.gid} ${read.locale}`);
     case 'shopify_shop_locales': return sent(shopifyShopLocalesReadBody(), 'shopLocales');
     case 'shopify_catalog_list': return sent(shopifyCatalogListBody(read.afterId), `id:>${String(read.afterId)}`);
+    case 'shopify_webhook_subscriptions': return sent(shopifyWebhookListBody(), `first:${String(SHOPIFY_WEBHOOK_LIST_PAGE_SIZE)}`);
   }
   return unknownForm(read);
 }
@@ -870,8 +874,62 @@ export type ShopifyWrite =
     readonly locale: string;
   };
 
+/** Every write the engine's GraphQL client sends: a bulk run's, or one about the instance's own subscriptions. */
+export type ShopifyGraphqlWrite = ShopifyWrite | ShopifyWebhookWrite;
+
+/**
+ * A webhook subscription the instance creates for one of its triggers, or deletes. Not a bulk
+ * run's write: only the subscription grant (`withShopifyWebhookSubscription`) admits these bodies,
+ * and only with the callback address it built itself.
+ */
+export type ShopifyWebhookWrite =
+  | { readonly form: 'shopify_webhook_subscription'; readonly op: 'create'; readonly topic: WebhookTopic; readonly callbackUrl: string }
+  | { readonly form: 'shopify_webhook_subscription'; readonly op: 'delete'; readonly gid: string };
+
+/**
+ * The subscription documents. One operation each, no fragment; only scalars are variables. The
+ * create selects the new subscription's id and never its address; the list selects ids only, so
+ * an answer never carries a callback URL (and with it a route token) into the engine.
+ */
+export const SHOPIFY_WEBHOOK_DOCUMENTS = Object.freeze({
+  create: 'mutation($topic: WebhookSubscriptionTopic!, $uri: String!) { webhookSubscriptionCreate(topic: $topic, webhookSubscription: {uri: $uri}) { webhookSubscription { id } userErrors { field message } } }',
+  delete: 'mutation($id: ID!) { webhookSubscriptionDelete(id: $id) { deletedWebhookSubscriptionId userErrors { field message } } }',
+  list: 'query($n: Int!) { webhookSubscriptions(first: $n) { nodes { id } pageInfo { hasNextPage } } }',
+});
+
+/** Subscriptions read in one list call: Shopify's maximum for `first`. A store with more is not read to its end. */
+export const SHOPIFY_WEBHOOK_LIST_PAGE_SIZE = 250;
+
+/** A topic as the Admin API's `WebhookSubscriptionTopic` enum names it. */
+export function shopifyWebhookTopicEnum(topic: WebhookTopic): string {
+  return topic.replace('/', '_').toUpperCase();
+}
+
+/** The create body, or null for a topic outside the list or an address that is not https. */
+export function shopifyWebhookCreateBody(topic: WebhookTopic, callbackUrl: string): string | null {
+  if (!isWebhookTopic(topic) || !/^https:\/\/[^\s"\\]+$/.test(callbackUrl)) return null;
+  return JSON.stringify({ query: SHOPIFY_WEBHOOK_DOCUMENTS.create, variables: { topic: shopifyWebhookTopicEnum(topic), uri: callbackUrl } });
+}
+
+/** The delete body, or null for an id that is not a subscription's. */
+export function shopifyWebhookDeleteBody(gid: string): string | null {
+  if (!isWebhookSubscriptionId(gid)) return null;
+  return JSON.stringify({ query: SHOPIFY_WEBHOOK_DOCUMENTS.delete, variables: { id: gid } });
+}
+
+/** The list body: ids only. */
+export function shopifyWebhookListBody(): string {
+  return JSON.stringify({ query: SHOPIFY_WEBHOOK_DOCUMENTS.list, variables: { n: SHOPIFY_WEBHOOK_LIST_PAGE_SIZE } });
+}
+
+/** What a write's trail line names: its form and target, never a body or an address. */
+export function shopifyWriteDetail(write: ShopifyGraphqlWrite): string {
+  if (write.form === 'shopify_webhook_subscription') return write.op === 'create' ? `${write.form} create ${write.topic}` : `${write.form} delete ${write.gid}`;
+  return `${write.form} ${write.gid}`;
+}
+
 /** The body a write sends, built here from the form, the target and its after-state; null when they do not fit. */
-export function shopifyWriteRequest(write: ShopifyWrite): string | null {
+export function shopifyWriteRequest(write: ShopifyGraphqlWrite): string | null {
   switch (write.form) {
     case 'shopify_media_alt': return shopifyMediaAltWriteBody(write.gid, write.after);
     case 'shopify_product': return shopifyProductWriteBody(write.gid, write.after);
@@ -883,6 +941,8 @@ export function shopifyWriteRequest(write: ShopifyWrite): string | null {
       return write.op === 'register'
         ? shopifyTranslationRegisterBody(write.gid, write.after, write.locale, write.digests)
         : shopifyTranslationRemoveBody(write.gid, write.after, write.locale);
+    case 'shopify_webhook_subscription':
+      return write.op === 'create' ? shopifyWebhookCreateBody(write.topic, write.callbackUrl) : shopifyWebhookDeleteBody(write.gid);
   }
   return unknownForm(write);
 }
