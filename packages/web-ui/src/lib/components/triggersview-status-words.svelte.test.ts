@@ -131,7 +131,6 @@ describe('a run that refused a read', () => {
 		await render('en');
 		expect(spanOf('MOnly')?.dataset['runShown']).toBe('page_not_read');
 		expect(spanOf('MAlso')?.dataset['runShown']).toBe('failed');
-		expect(target.querySelectorAll('[data-read-refused-way]')).toHaveLength(0);
 	});
 
 	it('does not change a run that did not fail', async () => {

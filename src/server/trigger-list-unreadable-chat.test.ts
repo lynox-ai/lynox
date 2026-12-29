@@ -215,6 +215,8 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       const closed = mandate.get('p-scheduled')!;
       hidden(closed);
       expect(JSON.stringify(closed)).not.toContain('read.example');
+      // Not even the cause without hosts, on a plan whose chat they may not read.
+      expect(closed).not.toHaveProperty('blocked_reason');
     } finally {
       end('success', null);
     }
