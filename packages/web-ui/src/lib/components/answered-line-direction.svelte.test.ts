@@ -68,3 +68,30 @@ describe('a line break inside a value of the folded line', () => {
 		expect(whole?.textContent).toContain('rm -rf a\nrm -rf b');
 	});
 });
+
+describe('the opened text and the value box', () => {
+	it('the opened text is a region named by the answer, reached by the keyboard, and a value stands in its box', async () => {
+		app = mount(AnsweredLine, { target: host, props: {
+			question: 'Send to a@x.test?',
+			segments: [{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: '?' }],
+			state: 'denied',
+		} });
+		flushSync();
+		await tick();
+		const state = host.querySelector('[data-answered]')?.textContent ?? '';
+		expect(state, 'positive control: the answer is named').not.toBe('');
+		const whole = host.querySelector('[data-answered-whole]');
+		// It scrolls, so it takes the focus: without a pointer it could not be read to its end.
+		expect(whole?.getAttribute('role')).toBe('region');
+		expect(whole?.getAttribute('tabindex')).toBe('0');
+		expect(whole?.getAttribute('aria-label')).toBe(state);
+		// A value has an edge of its own in both readings, so lynox's words and the value never run together.
+		const boxes = [...host.querySelectorAll('[data-prompt-value]')];
+		expect(boxes.length, 'positive control: the value in the line and in the opened text').toBe(2);
+		for (const box of boxes) {
+			expect(box.textContent).toBe('a@x.test');
+			expect(box.classList.contains('border')).toBe(true);
+			expect(box.classList.contains('font-mono')).toBe(true);
+		}
+	});
+});

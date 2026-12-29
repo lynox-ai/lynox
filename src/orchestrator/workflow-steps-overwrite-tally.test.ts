@@ -87,6 +87,29 @@ describe('a workflow run counts the rows its steps overwrite into one tally', ()
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('started in the chat, the step over the threshold asks the owner and writes on a yes', async () => {
+    const asked: unknown[] = [];
+    const p = parent() as unknown as Record<string, unknown>;
+    p['promptUser'] = vi.fn(async (q: unknown) => { asked.push(q); return 'allow'; });
+    mockProcess
+      .mockImplementationOnce(() => Promise.resolve(toolUse('tu-a', 'data_store_insert', { collection: 'products', records: rows(0, 60) })))
+      .mockImplementationOnce(() => Promise.resolve(endTurn('A done.')))
+      .mockImplementationOnce(() => Promise.resolve(toolUse('tu-b', 'data_store_insert', { collection: 'products', records: rows(60, 120) })))
+      .mockImplementationOnce(() => Promise.resolve(endTurn('B done.')));
+    await runWorkflowTool.handler({
+      name: 'overwrite-probe',
+      steps: [
+        { id: 'a', task: 'Update the first rows.', tools: ['data_store_insert'] },
+        { id: 'b', task: 'Update the next rows.', tools: ['data_store_insert'], input_from: ['a'] },
+      ],
+    } as never, p as unknown as IAgent);
+    expect(asked).toHaveLength(1);
+    expect(JSON.stringify(asked[0])).toContain('This would overwrite 60 existing rows in the table ');
+    expect(JSON.stringify(asked[0])).toContain('This run has already overwritten 60 existing rows.');
+    expect(results[1]).toContain('updated 60');
+    expect(ds.queryRecords({ collection: 'products', filter: { status: 'new' }, limit: 1000, reader: { kind: 'owner' } }).total).toBe(120);
+  });
+
   it('two steps of 60 each: the second is held', async () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     mockProcess

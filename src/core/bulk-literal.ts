@@ -130,17 +130,31 @@ const JSON_ESCAPES: Readonly<Record<string, string>> = { '"': '"', '\\': '\\', '
 /**
  * The string values of a JSON text that does not parse, mostly one cut to its limit: each string
  * that is not a key (no `:` follows it), its escapes resolved. A string the cut ends in loses its
- * last, cut word, as a cut plain text does. No full parse: a string with an escape it cannot read,
- * or a word outside a string, makes the whole text `null`, and the caller reads it raw.
+ * last, cut word, as a cut plain text does. Where the text ends in or right after a string, nothing
+ * follows to show its role, so it counts as a value only where what precedes it shows one (a `:`,
+ * or a list around it); otherwise it is left out. No full parse: a string with an escape it cannot
+ * read, or a word outside a string, makes the whole text `null`, and the caller reads it raw.
  */
 function cutJsonStrings(text: string): string[] | null {
   const plain = text.replace(/\p{Cf}/gu, '');
   const body = plain.endsWith(CONTEXT_CUT) ? plain.slice(0, -CONTEXT_CUT.length) : plain;
   const out: string[] = [];
   let outside = '';
+  // What precedes a string: the last sign outside one, and the records and lists it stands in.
+  let lastSign = '';
+  const open: string[] = [];
+  const isValueByWhatPrecedes = (): boolean => lastSign === ':' || open[open.length - 1] === '[';
   let i = 0;
   while (i < body.length) {
-    if (body[i] !== '"') { outside += body[i]; i += 1; continue; }
+    if (body[i] !== '"') {
+      const c = body[i]!;
+      outside += c;
+      if (c === '{' || c === '[') open.push(c);
+      else if (c === '}' || c === ']') open.pop();
+      if (!/\s/u.test(c)) lastSign = c;
+      i += 1;
+      continue;
+    }
     let value = '';
     let j = i + 1;
     let closed = false;
@@ -165,12 +179,12 @@ function cutJsonStrings(text: string): string[] | null {
     }
     if (!closed) {
       // The cut: the value ends in a word that may be cut.
-      out.push(value.trimEnd().replace(/\S*$/u, ''));
+      if (isValueByWhatPrecedes()) out.push(value.trimEnd().replace(/\S*$/u, ''));
       break;
     }
     let k = j + 1;
     while (k < body.length && /\s/u.test(body[k]!)) k += 1;
-    if (body[k] !== ':') out.push(value);
+    if (k < body.length ? body[k] !== ':' : isValueByWhatPrecedes()) out.push(value);
     i = j + 1;
   }
   // A word outside a string (other than true, false, null): no JSON, so no reading of it is sure.

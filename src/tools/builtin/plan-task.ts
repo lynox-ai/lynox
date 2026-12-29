@@ -10,7 +10,7 @@ import { inferPipelineMode } from '../../orchestrator/human-in-the-loop.js';
 import { assertPlannedPipelineIsValid } from '../../orchestrator/validate.js';
 import { turnIsLocked } from '../../core/mandate-tool-lock.js';
 import type { PromptText } from '../../types/index.js';
-import { pv, joinPrompts } from '../../core/prompt-value.js';
+import { pv, joinPrompts, promptFrame } from '../../core/prompt-value.js';
 import { PLAN_NOT_ANSWERED } from './ask-user.js';
 import { consentMeta, consentOptions, decideConsent } from '../../core/consent-ask.js';
 import { PLAN_DIALOG, type DialogLanguage } from '../dialog-text.js';
@@ -159,7 +159,8 @@ export function phasesToPipelineSteps(phases: PlanPhase[]): InlinePipelineStep[]
 function quoteLines(value: string, indent = ''): PromptText[] {
   return value
     .split(/\r\n|[\r\n\u2028\u2029]/)
-    .map((line) => (line === '' ? pv`>` : pv`> ${indent}${line}`));
+    // The indent is this code's own text (a list mark), so frame: as a value it stood in a box of its own.
+    .map((line) => (line === '' ? pv`>` : pv`${promptFrame(`> ${indent}`)}${line}`));
 }
 function formatPresentation(input: PlanTaskInput, estimatedCostUsd: number | undefined, language: DialogLanguage): PromptText {
   const said = PLAN_DIALOG[language];

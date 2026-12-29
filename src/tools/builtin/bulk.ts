@@ -172,7 +172,9 @@ export function formatStatus(s: BulkRunStatus): string {
   }
   if (s.sentUnknown > 0) {
     lines.push(`Unclear: ${String(s.sentUnknown)} ${s.sentUnknown === 1 ? 'target' : 'targets'} got a send without a clear answer; ` +
-      'the change may have arrived, so the run does not send to them again. Only the provider can tell; a new plan reads them afresh.');
+      'the change may have arrived, so the run does not send to them again. Only the provider can tell; ' +
+      // After a finished undo the user meant the change gone: one that still lands is taken back, not planned again.
+      (s.undoFinished === true ? 'an undo of this run has finished, so a change that still arrives is taken back by another undo, started by the user from this run\'s page.' : 'a new plan reads them afresh.'));
   }
   // A cause for the owner's surfaces only (`bulkHaltOwnerOnly`): the model reads its fixed line.
   const ownerOnlyLine = bulkHaltForModel(s.haltReason, 'status', 'en');

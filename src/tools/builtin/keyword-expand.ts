@@ -27,7 +27,7 @@ import { hostPolicyOf } from '../../core/tool-context.js';
 import type { IAgent, ToolEntry } from '../../types/index.js';
 import { attachToolCredential } from './http.js';
 import {
-  bindChatToCard, containedBeyond, hostAdmitted, KEYWORD_LOOKUP_DEADLINE_MS, NO_ACCESS, NOT_ADMITTED, profileFits,
+  bindChatToCard, containedBeyond, hostAdmitted, KEYWORD_LOOKUP_DEADLINE_MS, NO_ACCESS, NOT_ADMITTED, accessRefusal,
   REFUSALS, refuseIfContained, sendOne,
 } from './keyword-lookup.js';
 
@@ -105,7 +105,8 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
       if (fanoutRoundCents(card.fanout.endpoint, firstForms) > card.fanout.capCents) return CAP_TOO_LOW;
       const policy = hostPolicyOf(agent.toolContext);
       if (!hostAdmitted(pre.posts[0]!.url, policy)) return NOT_ADMITTED;
-      if (!profileFits(agent.toolContext)) return NO_ACCESS;
+      const noAccess = await accessRefusal(pre.posts[0]!.url, agent, attach);
+      if (noAccess !== null) return noAccess;
       const headers: Record<string, string> = {};
       const cred = await attach(pre.posts[0]!.url, headers, agent.toolContext, agent);
       if (!cred.ok) return cred.refusal ?? NO_ACCESS;

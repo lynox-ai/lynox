@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -6,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { Engine } from '../core/engine.js';
+import { _resetVaultKeySource } from '../core/vault-key-source.js';
 
 /**
  * `/api/health` after a boot in which engine.db or history.db could not be opened.
@@ -41,16 +43,32 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true });
   }
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  _resetVaultKeySource();
   reloadConfig(); // and leak none of it into the next test
 });
 
-async function bootAndProbe(broken: 'engine.db' | 'history.db' | null, durable?: 'true' | 'false'): Promise<{ body: Record<string, unknown>; text: string; status: number }> {
+async function bootAndProbe(broken: 'engine.db' | 'history.db' | null, durable?: 'true' | 'false', hosted = false): Promise<{ body: Record<string, unknown>; text: string; status: number }> {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-health-degraded-'));
   if (broken !== null) mkdirSync(join(dir, broken));
   vi.stubEnv('LYNOX_DATA_DIR', dir);
   vi.stubEnv('LYNOX_HTTP_SECRET', SECRET);
   vi.stubEnv('LYNOX_ALLOW_PLAIN_HTTP', 'true');
   vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', undefined);
+  vi.stubEnv('LYNOX_BILLING_TIER', undefined);
+  if (hosted) {
+    // A hosted instance does not start without a vault key and a control plane.
+    vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-1');
+    vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+    vi.stubEnv('LYNOX_MANAGED_CONTROL_PLANE_URL', 'https://cp.test');
+    vi.stubEnv('LYNOX_VAULT_KEY', randomBytes(32).toString('hex'));
+    vi.stubEnv('LYNOX_VAULT_KEY_SOURCE', 'env');
+    _resetVaultKeySource();
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) => String(url).startsWith('https://cp.test')
+      ? Response.json({ allowed: true, balance_cents: 100, spend_gate: 'balance' })
+      : real(url, init)));
+  }
   vi.stubEnv('LYNOX_DURABLE_MEMORY_ENABLED', durable);
   reloadConfig(); // loadConfig() memoizes: read the env just set
 
@@ -138,6 +156,34 @@ describe('/api/health names whether the instance log keeps its retention', () =>
     const r = await bootAndProbe('engine.db');
     expect(r.body['engine']).not.toHaveProperty('audit_retention');
     expect(r.text).not.toMatch(/audit_log|retention sweep|SQLITE_/i);
+  }, 60_000);
+});
+
+/**
+ * `engine.backup_retention`: the word the control plane's monitor reads to tell its operator that
+ * local backups stay past their age limit. Only where the hosting set one.
+ */
+describe('/api/health names whether local backups keep their age limit', () => {
+  const word = (body: Record<string, unknown>): unknown => (body['engine'] as Record<string, unknown>)['backup_retention'];
+
+  it('leaves the word out on a self-hosted instance', async () => {
+    expect((await bootAndProbe(null)).body['engine']).not.toHaveProperty('backup_retention');
+  }, 60_000);
+
+  it('says ok on a hosted instance after a boot', async () => {
+    expect(word((await bootAndProbe(null, undefined, true)).body)).toBe('ok');
+  }, 60_000);
+
+  it('says stalled and nothing more', async () => {
+    const spy = vi.spyOn(Engine.prototype, 'getBackupRetentionState').mockReturnValue('stalled');
+    try {
+      const r = await bootAndProbe(null, undefined, true);
+      expect(word(r.body)).toBe('stalled');
+      expect(r.body['status']).toBe('ok');
+      expect(Object.keys(r.body).sort()).toEqual(CONTRACT_KEYS);
+    } finally {
+      spy.mockRestore();
+    }
   }, 60_000);
 });
 
