@@ -148,7 +148,7 @@ function manifestOverBound(bytes: number, max: number): string {
  * A backup's `manifest.json`, read without following a link: it is read before any entry, and by
  * the list, whose answer carries its fields — a link would lead that read to a file of this machine.
  */
-type ManifestRead = { ok: true; raw: Buffer } | { ok: false; why: 'missing' | 'link' | 'too-large' | 'unreadable' };
+type ManifestRead = { ok: true; raw: Buffer } | { ok: false; why: 'missing' | 'link' | 'too-large' | 'not-file' | 'unreadable' };
 function readManifestFile(manifestPath: string, max: number): ManifestRead {
   let fd: number;
   try {
@@ -161,7 +161,7 @@ function readManifestFile(manifestPath: string, max: number): ManifestRead {
   }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) return { ok: false, why: 'unreadable' };
+    if (!st.isFile()) return { ok: false, why: 'not-file' };
     // Refused by the size at the open, before a buffer of that size exists: a sparse file would
     // otherwise allocate its whole size in memory. `createBackup` holds the same bound.
     if (st.size > max) return { ok: false, why: 'too-large' };
@@ -177,7 +177,7 @@ function readManifestFile(manifestPath: string, max: number): ManifestRead {
 }
 
 /** What the restore and the verify say about a `manifest.json` they could not take. */
-function manifestRefusal(why: 'missing' | 'link' | 'too-large' | 'unreadable', max: number): string {
+function manifestRefusal(why: 'missing' | 'link' | 'too-large' | 'not-file' | 'unreadable', max: number): string {
   if (why === 'link') return 'manifest.json is a link inside the backup';
   if (why === 'too-large') return `manifest.json is larger than ${String(max)} bytes`;
   return 'Invalid manifest.json';
@@ -453,6 +453,21 @@ export const PROVISIONED_BACKUP_MAX_AGE_DAYS = 30;
  * leave room for one round that waits.
  */
 export const BACKUP_BOUND_MARGIN_MS = 2 * 60 * 60_000;
+
+/**
+ * How long before the bound {@link BackupManager.checksHeld} says that a check which could not run
+ * keeps backups past it: five days, so on day 25 of 30 there is time to make the check possible,
+ * take a fresh backup and remove the surplus by hand.
+ */
+export const BACKUP_HOLD_WARN_MS = 5 * 24 * 60 * 60_000;
+
+/**
+ * Which backup a prune under the bound keeps past it, from {@link BackupManager.keeper}: `newest`,
+ * the newest, because it is usable or nothing is past the bound; `older`, the newest usable one,
+ * named, because the ones after it are found broken; `none`, the newest, because every one is
+ * found broken; `hold`, none goes, because a check it depends on could not run.
+ */
+type Keeper = { kind: 'newest' } | { kind: 'older'; name: string } | { kind: 'none' } | { kind: 'hold' };
 
 // DERIVED, not restated. These three lists and the migration set used to be maintained
 // independently and drifted: on 2026-08-20 the merge ledger was in neither, `artifacts/`
@@ -896,6 +911,8 @@ export class BackupManager {
 
   /** Names of backups in the folder in use that passed their check in this process. */
   private readonly _whole = new Set<string>();
+  /** Names of backups in the folder in use found broken in this process; a backup is never written again. */
+  private readonly _broken = new Set<string>();
 
   private _uploading = 0;
   private _uploadsPaused = 0;
@@ -1786,11 +1803,13 @@ export class BackupManager {
     const now = new Date();
     const cutoff = this.cutoffAt(now, asked);
     const maxCutoff = this.boundAt(now);
-    // Under a bound the older ones go only beside a newest that is shown to be whole: a copy whose
-    // check never ran or failed must not send the last good one away.
-    if (max !== undefined && !this.newestCarries(cutoff)) return 0;
+    // Under a bound the older ones go only beside a backup that is shown to be whole, the newest
+    // such one, and what comes after it only when it is found broken: a copy whose check could not
+    // run must not send the last good one away, nor itself.
+    const keeper: Keeper = max === undefined ? { kind: 'newest' } : this.keeper(cutoff);
+    if (keeper.kind === 'hold') return 0;
 
-    const inUse = this.pruneFolder(this.backupDir, cutoff, maxCutoff, keepVersions, false, true);
+    const inUse = this.pruneFolder(this.backupDir, cutoff, maxCutoff, keepVersions, false, true, keeper.kind === 'older' ? keeper.name : undefined);
     let pruned = inUse.pruned;
     if (max !== undefined) {
       for (const dir of this.formerBackupDirs) {
@@ -1821,29 +1840,70 @@ export class BackupManager {
   }
 
   /**
-   * Whether the older backups may go: none is past `cutoff`, or the newest is shown to be whole, by
-   * its proof of origin where there is a vault key and by the check of its files. The check runs
-   * only when something would go, and once per backup and process.
+   * Which backup stays past the bound in the folder in use when the prune removes what is past
+   * `cutoff` ({@link Keeper}). The newest is checked first and then each one before it, until one is
+   * usable; one that is found broken is passed over, one whose check could not run ends the search
+   * with `hold`. So does a former folder with a backup past `cutoff` while none here is usable: that
+   * one may be. The checks run only when something would go.
    */
-  private newestCarries(cutoff: Date): boolean {
+  private keeper(cutoff: Date): Keeper {
     const { backups } = this.scanFolder(this.backupDir, false);
-    const newest = backups.pop();
-    if (newest === undefined || this._whole.has(newest.name)) return true;
+    const newest = backups[backups.length - 1];
+    if (newest === undefined || this._whole.has(newest.name)) return { kind: 'newest' };
     const former = this.formerBackupDirs.filter((dir) => !sameBackupFolder(dir, this.backupDir));
-    if (!backups.some((b) => b.createdAt < cutoff) && !former.some((dir) => {
+    const formerPast = former.some((dir) => {
       try { return this.scanFolder(dir, true).backups.some((b) => b.createdAt < cutoff); } catch { return false; }
-    })) return true;
-    const path = join(this.backupDir, newest.name);
+    });
+    if (!formerPast && !backups.slice(0, -1).some((b) => b.createdAt < cutoff)) return { kind: 'newest' };
+    for (let i = backups.length - 1; i >= 0; i--) {
+      const state = this.checkState(backups[i]!.name);
+      if (state === 'unknown') return { kind: 'hold' };
+      if (state === 'usable') return i === backups.length - 1 ? { kind: 'newest' } : { kind: 'older', name: backups[i]!.name };
+    }
+    return formerPast ? { kind: 'hold' } : { kind: 'none' };
+  }
+
+  /**
+   * What the check of a backup in the folder in use finds: `usable`, shown whole, by its proof of
+   * origin where there is a vault key and by the check of its files; `broken`, something in it is
+   * shown broken or not of this instance; `unknown`, the check could not run. Asked once per backup
+   * and process, but for `unknown`.
+   */
+  private checkState(name: string): 'usable' | 'broken' | 'unknown' {
+    if (this._whole.has(name)) return 'usable';
+    if (this._broken.has(name)) return 'broken';
+    const path = join(this.backupDir, name);
+    let state: 'usable' | 'broken' | 'unknown';
     try {
       const read = readManifestFile(join(path, 'manifest.json'), this.manifestMax);
-      if (!read.ok) return false;
-      const origin = this.provenanceOf(JSON.parse(read.raw.toString('utf-8')) as BackupManifest);
-      if (origin === 'none' || origin === 'mismatch' || !this.verifyBackup(path).valid) return false;
-    } catch {
-      return false;
+      if (!read.ok) {
+        state = read.why === 'unreadable' ? 'unknown' : 'broken';
+      } else {
+        const origin = this.provenanceOf(JSON.parse(read.raw.toString('utf-8')) as BackupManifest);
+        if (origin === 'none' || origin === 'mismatch') {
+          state = 'broken';
+        } else {
+          const verified = this.verifyBackup(path);
+          state = verified.valid ? 'usable' : verified.inconclusive === true ? 'unknown' : 'broken';
+        }
+      }
+    } catch (err) {
+      // A manifest that is no JSON is broken; anything else stopped the check.
+      state = err instanceof SyntaxError ? 'broken' : 'unknown';
     }
-    this._whole.add(newest.name);
-    return true;
+    if (state === 'usable') this._whole.add(name);
+    if (state === 'broken') this._broken.add(name);
+    return state;
+  }
+
+  /**
+   * Whether, at `at`, a backup is within {@link BACKUP_HOLD_WARN_MS} of the bound or past it while a
+   * check that could not run keeps the prune from removing it: the prune then removes nothing, so
+   * the term is kept by hand, and the caller says so early enough for that.
+   */
+  checksHeld(at: Date): boolean {
+    if (this.maxAgeDays === undefined) return false;
+    return this.keeper(new Date(this.boundAt(at).getTime() + BACKUP_HOLD_WARN_MS)).kind === 'hold';
   }
 
   /** One folder's backups, oldest first, and the folders with a backup's name that cannot be read as one. */
@@ -1895,7 +1955,7 @@ export class BackupManager {
    * a fresh one, so the prune that follows may remove the old one at the bound. The newest never
    * goes otherwise. A folder without a readable backup but with something a backup left, there or in a
    * former folder, counts as due: that goes only beside a backup that can be read. So does a newest that is not shown to be whole
-   * while an older one waits to go. No backup at all is not due.
+   * while an older one waits to go ({@link BackupManager.keeper}). No backup at all is not due.
    *
    * It does not write when the disk has no room for the data twice: a run every hour that fills the
    * disk before it fails would harm the instance. `undisturbed` is asked before the copy
@@ -1909,7 +1969,7 @@ export class BackupManager {
     const newest = backups[backups.length - 1];
     if (newest !== undefined) {
       const young = Date.now() - newest.createdAt.getTime() < Math.max(max - 1, max / 2) * 24 * 60 * 60_000;
-      if (young && this.newestCarries(this.cutoffAt(new Date(), this.retentionDays))) return { status: 'not_due' };
+      if (young && this.keeper(this.cutoffAt(new Date(), this.retentionDays)).kind === 'newest') return { status: 'not_due' };
     } else if (unread.length === 0 && !this.formerBackupDirs.some((dir) => {
       const former = this.scanFolder(dir, true);
       return former.backups.length > 0 || former.unread.length > 0;
@@ -1987,9 +2047,10 @@ export class BackupManager {
   /**
    * One folder's part of {@link pruneBackups}. `namedOnly`: only folders with a backup's name are
    * touched, for a folder that is not the one in use and may hold other things. `keepNewest`: the
-   * folder's newest outlives the bound. `hasBackup`: the folder held a backup it could read.
+   * folder's newest outlives the bound, or `stays` in its place, a usable one before a newest that
+   * is found broken. `hasBackup`: the folder held a backup it could read.
    */
-  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean, keepNewest: boolean): { pruned: number; hasBackup: boolean } {
+  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean, keepNewest: boolean, stays?: string): { pruned: number; hasBackup: boolean } {
     const max = this.maxAgeDays;
     if (!existsSync(dir)) return { pruned: 0, hasBackup: false };
     const { backups, unread } = this.scanFolder(dir, namedOnly);
@@ -1998,6 +2059,8 @@ export class BackupManager {
     // Never delete the most recent backup.
     const newest = backups[backups.length - 1];
     if (newest) keep.add(newest.name);
+    const outlives = stays ?? newest?.name;
+    if (outlives !== undefined) keep.add(outlives);
     if (keepVersions !== undefined) {
       // The one before the newest, and every backup one of those versions took.
       const beforeNewest = backups[backups.length - 2];
@@ -2016,8 +2079,9 @@ export class BackupManager {
     }
     let pruned = 0;
     for (const backup of backups) {
-      // Under a bound only the newest outlives it; the way back across a version change holds within it.
-      const kept = keep.has(backup.name) && (max === undefined || (backup === newest && keepNewest) || !(backup.createdAt < maxCutoff));
+      // Under a bound only the newest outlives it, or the usable one before a broken newest; the way
+      // back across a version change holds within it.
+      const kept = keep.has(backup.name) && (max === undefined || (backup.name === outlives && keepNewest) || !(backup.createdAt < maxCutoff));
       if (kept || !(backup.createdAt < cutoff)) continue;
       try {
         rmSync(join(dir, backup.name), { recursive: true, force: true });
@@ -2053,7 +2117,9 @@ export class BackupManager {
       return { valid: false, errors: ['Missing manifest.json'], files_checked: 0 };
     }
     const read = readManifestFile(manifestPath, this.manifestMax);
-    if (!read.ok) return { valid: false, errors: [manifestRefusal(read.why, this.manifestMax)], files_checked: 0 };
+    if (!read.ok) {
+      return { valid: false, errors: [manifestRefusal(read.why, this.manifestMax)], files_checked: 0, ...(read.why === 'unreadable' ? { inconclusive: true as const } : {}) };
+    }
     try {
       const manifest = JSON.parse(read.raw.toString('utf-8')) as BackupManifest;
       const unrestorable = unrestorableEntry(manifest.files);
@@ -2072,7 +2138,8 @@ export class BackupManager {
         : verifiableFiles;
       return verifyBackup(backupPath, checkFiles, this.checkDir);
     } catch (err: unknown) {
-      return { valid: false, errors: [err instanceof Error ? err.message : String(err)], files_checked: 0 };
+      // A manifest that is no JSON is broken; anything else stopped the check.
+      return { valid: false, errors: [err instanceof Error ? err.message : String(err)], files_checked: 0, ...(err instanceof SyntaxError ? {} : { inconclusive: true as const }) };
     }
   }
 

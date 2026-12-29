@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -251,6 +251,74 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(create).toHaveBeenCalledTimes(2);
     expect(names(backupDir)).not.toContain(good);
     expect(names(backupDir)).toHaveLength(1);
+  });
+
+  describe('under the bound, a newest that is not usable', () => {
+    /**
+     * Three backups 40, 35 and 20 days old: the two older ones are past the bound. Made by the
+     * setup's manager; `fresh` is another one on the same folders, which has checked none of them.
+     */
+    async function three(): Promise<{ backupDir: string; lynoxDir: string; oldest: string; older: string; newest: string; fresh: () => Manager; file: (name: string) => string }> {
+      const { manager, backupDir, lynoxDir } = setup();
+      const oldest = await made(manager);
+      forward(5 * DAY);
+      const older = await made(manager);
+      forward(15 * DAY);
+      const newest = await made(manager);
+      forward(20 * DAY);
+      const fresh = (): Manager => new Manager(lynoxDir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS }, null);
+      return { backupDir, lynoxDir, oldest, older, newest, fresh, file: (name) => join(backupDir, name, 'memory', 'facts.md') };
+    }
+
+    it('a newest found broken keeps the newest usable one before it past the bound, and nothing else', async () => {
+      const { backupDir, oldest, older, newest, fresh, file } = await three();
+      writeFileSync(file(newest), 'changed since');
+      expect(fresh().pruneBackups()).toBe(1);
+      expect(names(backupDir)).toEqual([older, newest]);
+      expect(names(backupDir)).not.toContain(oldest);
+    });
+
+    it('with none usable only the newest stays', async () => {
+      const { backupDir, oldest, older, newest, fresh, file } = await three();
+      for (const name of [oldest, older, newest]) writeFileSync(file(name), 'changed since');
+      expect(fresh().pruneBackups()).toBe(2);
+      expect(names(backupDir)).toEqual([newest]);
+    });
+
+    it.skipIf(process.getuid?.() === 0)('a check that could not run removes nothing, itself included', async () => {
+      const { backupDir, oldest, older, newest, fresh, file } = await three();
+      writeFileSync(file(older), 'changed since');
+      chmodSync(file(newest), 0o000);
+      try {
+        expect(fresh().pruneBackups()).toBe(0);
+        expect(names(backupDir)).toEqual([oldest, older, newest]);
+      } finally {
+        chmodSync(file(newest), 0o600);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('by day 25 the hourly check fails with a line when a check that could not run would keep a backup past the bound', async () => {
+      const { manager, backupDir, lynoxDir } = setup();
+      const older = await made(manager);
+      forward(10 * DAY);
+      const newest = await made(manager);
+      const file = join(backupDir, newest, 'memory', 'facts.md');
+      chmodSync(file, 0o000);
+      const lines: string[] = [];
+      const round = (): Promise<BackupAgeSweepOutcome> => sweepBackupAge(new Manager(lynoxDir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS }, null), lynoxDir, (l) => lines.push(l));
+      try {
+        forward(14 * DAY);
+        expect(await round(), 'day 24: not yet').toBe('ok');
+        forward(DAY);
+        expect(await round(), 'day 25').toBe('failed');
+        expect(lines.join('')).toContain('a newer one could not be checked');
+        expect(names(backupDir)).toEqual([older, newest]);
+        chmodSync(file, 0o600);
+        expect(await round(), 'once the check runs again').toBe('ok');
+      } finally {
+        chmodSync(file, 0o600);
+      }
+    });
   });
 
   it('a newest backup that is whole lets the older ones go without a fresh one', async () => {
