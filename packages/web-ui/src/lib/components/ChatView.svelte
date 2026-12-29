@@ -2621,6 +2621,16 @@
 										aria-hidden="true"
 									>{row.status === 'running' ? '…' : row.status === 'error' ? '✗' : '·'}</span>
 									<span class="truncate">{row.action}{row.subjects.length > 0 ? ': ' + row.subjects.join(', ') : ''}</span>
+									<!-- A call that came back without success, as the transcript's row says it: a failed form
+									     says it already, so the words are for a screen reader only; a noun or a raw name
+									     says nothing either way, so its row shows them. -->
+									{#if row.status === 'done' && row.outcome === 'unsuccessful'}
+										{#if row.failedWord}
+											<span class="sr-only">{t('chat.tool.unsuccessful')}</span>
+										{:else}
+											<span class="shrink-0" data-testid="spawn-row-unsuccessful">{t('chat.tool.unsuccessful')}</span>
+										{/if}
+									{/if}
 								</li>
 							{/each}
 						</ul>
