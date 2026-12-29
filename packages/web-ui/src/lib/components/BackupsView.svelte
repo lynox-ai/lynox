@@ -225,6 +225,9 @@
 	async function restoreBackup(backupId: string, allowUnverified = false) {
 		restoring = backupId;
 		lockNotice = false;
+		// What an earlier restore left out belongs to that backup: a new attempt, whatever it comes to, does not keep it.
+		restoredStampedLine = null;
+		restoredContainedLine = null;
 		try {
 			const outcome = await requestRestore(getApiBase(), backupId, allowUnverified);
 			unverified = null;

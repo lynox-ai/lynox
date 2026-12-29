@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
 import { backupCoverageNotice, containedLeftOutLine, containedLeftOutOf } from '../backup-coverage.js';
-import { reset, setTarget, startMigration, getStep } from '../stores/migration.svelte.js';
+import { reset, setTarget, startMigration, getStep, getDoneContainedLeftOut } from '../stores/migration.svelte.js';
 import { _resetManagedStatus } from '../stores/integrations/managed.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 import { getToasts, dismissToast } from '../stores/toast.svelte.js';
@@ -203,6 +203,19 @@ describe('the views', () => {
 		expect(target.querySelector('[data-testid="restore-stamped-left-out"]')).toBeNull();
 	});
 
+	it('a later restore attempt that does not succeed drops the lines of the earlier one', async () => {
+		await restoreWith({ success: true, skipped: [], stamped_left_out: { tables: 1, cards: 0 }, contained_left_out: counts(1, 0) });
+		expect(text('restore-contained-lost')).toBe('Not restored: the content of 1 chat ' + EN_RESTORE_TAIL);
+		const earlier = answer;
+		answer = (u) => (u.split('?')[0]!.endsWith('/restore') ? { success: false, error: 'Restore failed' } : earlier(u));
+		button(t('backups.restore')).click();
+		await settle();
+		button(t('backups.restore')).click();
+		await settle();
+		expect(target.querySelector('[data-testid="restore-contained-lost"]')).toBeNull();
+		expect(target.querySelector('[data-testid="restore-stamped-left-out"]')).toBeNull();
+	});
+
 	it('after a restore without counts, no contained line', async () => {
 		await restoreWith({ success: true, skipped: [] });
 		expect(target.querySelector('[data-testid="restore-contained-lost"]')).toBeNull();
@@ -224,6 +237,25 @@ describe('the views', () => {
 
 	it('the migration done step shows the line when the export counted some', async () => {
 		expect(await migrate({ success: true, verification: VERIFICATION, contained_left_out: counts(2, 1) })).toBe('Not moved with this migration: the content of 2 chats and 1 bulk run ' + EN_MIGRATION_TAIL);
+	});
+
+	it('a new start and a reset each drop the counts of the migration before', async () => {
+		await migrate({ success: true, verification: VERIFICATION, contained_left_out: counts(2, 0) });
+		expect(getDoneContainedLeftOut()).toEqual(counts(2, 0));
+		// A second start whose result does not read: the done step is never reached, the earlier counts must not stay.
+		answer = (u) => (u.endsWith('/migration/export') ? { success: false } : { secrets: 1, databases: ['engine.db'], artifacts: 0, hasConfig: true });
+		setTarget('https://target.example.com', 'a'.repeat(64));
+		await startMigration();
+		await settle();
+		expect(getStep()).not.toBe('done');
+		expect(getDoneContainedLeftOut()).toBeNull();
+		unmount(component!);
+		component = undefined;
+		target.replaceChildren();
+		reset();
+		await migrate({ success: true, verification: VERIFICATION, contained_left_out: counts(0, 1) });
+		reset();
+		expect(getDoneContainedLeftOut()).toBeNull();
 	});
 
 	it('the migration done step shows no line without counts', async () => {
