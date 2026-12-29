@@ -108,6 +108,8 @@ function boot(o: Opts = {}) {
     /** One due run that ends as `result`. */
     run: async (result: Record<string, unknown>) => { runner.result = result; await ended(async () => { db.prepare("UPDATE triggers SET next_run_at = ? WHERE id = 'trg'").run(PAST); await loop.tick(); }); },
     byHand: async (result: Record<string, unknown>) => { runner.result = result; await ended(() => loop.runTriggerNow('trg')); },
+    /** One run a person with access started by hand through "Run now". */
+    byMember: async (result: Record<string, unknown>) => { runner.result = result; await ended(() => loop.runTriggerNow('trg', loop.claimHandRunMinter()('trg', { kind: 'mandate', email: 'eva@example.com', mandateId: 'M-1' }))); },
     pause: () => { db.prepare("UPDATE triggers SET enabled = 0 WHERE id = 'trg'").run(); },
     owner: () => pushed.filter((m) => m.audience === 'owner').length,
     chat: () => { const id = (history.getDb().prepare('SELECT id FROM threads').all() as Array<{ id: string }>)[0]?.id; return id === undefined ? '' : JSON.stringify(threads.getMessages(id)); },
@@ -225,6 +227,22 @@ describe('what the report promises', () => {
     expect(storedRunCause({ last_run_status: 'failed', last_run_cause: t.row()['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], only: true });
     // The owner can still change it.
     expect(body).toContain(WORKER_NOTICES[lang].workflowReadRefusedReply('').slice(0, 40));
+  });
+
+  // The owner's workflow on the owner's trigger, started by a person with access: the run is theirs,
+  // and a release would let their runs read without asking too.
+  it('names no release of a saved connection in a run a person with access started by hand', async () => {
+    const t = boot();
+    await t.byMember(refusedRun());
+    expect(t.row()['last_run_status']).toBe('failed');
+    expect(t.chat()).toContain('A step did not read a page.');
+    expect(t.chat()).not.toMatch(/Allow reading without asking|or lynox may read it/);
+  });
+
+  it('CONTROL: names it when the owner starts the same run by hand', async () => {
+    const t = boot();
+    await t.byHand(refusedRun());
+    expect(t.chat()).toContain('“Allow reading without asking”. Later runs');
   });
 
   it('CONTROL: a question in the chat for the owner\'s workflow on another person\'s schedule', async () => {
