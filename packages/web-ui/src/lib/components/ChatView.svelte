@@ -122,7 +122,7 @@
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import { promptExpiry } from '../utils/time.js';
 	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS, type ToolOutcome } from '../utils/tool-call-label.js';
-	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
+	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader, savedCardType } from '../utils/artifact-inline.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
 	import { contentBottomOf, contentLeftBelow, linesLeftBelow, readOnStep, splitPromptHead } from '../utils/prompt-head.js';
@@ -616,7 +616,7 @@
 	// is one.
 
 	/** Group consecutive tool calls with same action, extract plan + step blocks */
-	function groupedToolCalls(blocks: import('../stores/chat.svelte.js').ContentBlock[], toolCalls: ToolCallInfo[]): GroupedBlock[] {
+	function groupedToolCalls(blocks: import('../stores/chat.svelte.js').ContentBlock[], toolCalls: ToolCallInfo[], contained: boolean): GroupedBlock[] {
 		const result: GroupedBlock[] = [];
 
 		// Prose text the agent wrote inline — used to skip rendering an artifact
@@ -660,12 +660,19 @@
 					// inline, so its updated card still renders.
 					if (shouldRenderArtifactCard(tc, content, artifactTextBlocks)) {
 						const title = String(inp?.['title'] ?? 'Artifact');
-						const artifactType = typeof inp?.['type'] === 'string' ? inp['type'] as string : 'html';
 						// artifact_save persists to the gallery server-side and returns
 						// the id in its result string. Thread it into the fence so the
 						// inline card LINKS to that existing entry instead of re-saving on
 						// pin/open — the re-save added a duplicate gallery row per click.
 						const id = parseArtifactIdFromResult(tc.result);
+						// In a store chat, the type the store keeps, not the html fallback: a save
+						// without a type is kept as markdown, and the card must not show it as a
+						// page or offer it as an html download.
+						const artifactType = savedCardType({
+							stored: id !== '' ? getArtifacts().find((a) => a.id === id)?.type : undefined,
+							asked: inp?.['type'],
+							contained,
+						});
 						const header = artifactFenceHeader({
 							title,
 							type: artifactType,
@@ -3310,7 +3317,7 @@
 					     front and only rendering the badge in the loop when
 					     gIdx === firstTextIdx places the disclosure where the
 					     reader's eye actually lands on the model's words. -->
-					{@const grouped = msg.blocks?.length ? groupedToolCalls(msg.blocks, msg.toolCalls ?? []) : []}
+					{@const grouped = msg.blocks?.length ? groupedToolCalls(msg.blocks, msg.toolCalls ?? [], threadContained || msg.frames === 'contained') : []}
 					{@const firstTextIdx = grouped.findIndex((b) => b.type === 'text' && !!b.text)}
 					<!-- A reply that holds only lynox's own sentence is not the model's: no AI mark, and
 					     not declared AI-generated. -->
@@ -3417,7 +3424,7 @@
 							     prose. The prose text group is skipped in the loop below
 							     (it renders once via msg.content). -->
 							{@const legacyBlocks = [...(msg.content ? [{ type: 'text' as const, text: msg.content }] : []), ...(msg.toolCalls ?? []).map((_, i) => ({ type: 'tool_call' as const, index: i }))]}
-							{@const legacyGroups = groupedToolCalls(legacyBlocks, msg.toolCalls ?? [])}
+							{@const legacyGroups = groupedToolCalls(legacyBlocks, msg.toolCalls ?? [], threadContained || msg.frames === 'contained')}
 							{#each legacyGroups as lg}
 								{#if lg.type === 'tools'}
 									{@const lgDef = getToolIcon(lg.toolName)}
