@@ -68,7 +68,7 @@ function shopProfile(): ApiProfile {
     id: 'shop-acme', name: 'Acme', base_url: ORIGIN, description: 'stub',
     auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'acme' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
     custom_endpoint_ack: { accepted: true, hosts: ['acme.myshopify.com'], accepted_at: '2026-10-18T00:00:00.000Z' },
-    oauth_grant: { origin: 'callback', state: 'connected', store_binding: bind('shop-acme', ORIGIN, TOKEN) },
+    oauth_grant: { origin: 'callback', state: 'connected', granted_scope: ['write_products', 'write_files', 'write_translations', 'read_locales'], store_binding: bind('shop-acme', ORIGIN, TOKEN) },
   } as ApiProfile;
 }
 
@@ -538,7 +538,7 @@ describe('a bulk run\'s request a store refuses names the cause it halts on', ()
       ...shopProfile(), base_url: OTHER_ORIGIN,
       auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'other' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
       custom_endpoint_ack: { accepted: true, hosts: ['other.myshopify.com'], accepted_at: '2026-10-18T00:00:00.000Z' },
-      oauth_grant: { origin: 'callback', state: 'connected', store_binding: bind('shop-acme', OTHER_ORIGIN, TOKEN) },
+      oauth_grant: { origin: 'callback', state: 'connected', granted_scope: ['write_products', 'write_files', 'write_translations', 'read_locales'], store_binding: bind('shop-acme', OTHER_ORIGIN, TOKEN) },
     } as ApiProfile);
     // Its own store, under the run's lock: no connection reaches it, so reconnecting is the way on.
     expect(await attach('run-1')).toEqual({ attached: null, refusal: undefined, reconnect: null });
@@ -601,7 +601,7 @@ describe('a contained chat reads the store and writes nowhere', () => {
       ...shopProfile(), id: 'shop-beta', name: 'Beta', base_url: ORIGIN_B,
       auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'beta' }, client_id_key: 'B_CID', client_secret_key: 'B_CSECRET' } },
       custom_endpoint_ack: { accepted: true, hosts: ['beta.myshopify.com'], accepted_at: '2026-10-18T00:00:00.000Z' },
-      oauth_grant: { origin: 'callback', state: 'connected', store_binding: bind('shop-beta', ORIGIN_B, TOKEN_B) },
+      oauth_grant: { origin: 'callback', state: 'connected', granted_scope: ['write_products', 'write_files', 'write_translations', 'read_locales'], store_binding: bind('shop-beta', ORIGIN_B, TOKEN_B) },
     } as ApiProfile);
     ctx.vaultNameBindings = bindingsAsMigrated(ctx.apiStore!);
   });
