@@ -56,7 +56,7 @@ import {
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
 import type { ToolEntry } from '../../src/types/index.js';
 import { HAIKU } from './setup.js';
-import { CHANGES_NOTHING, READ_ONLY_ONLY } from './contained-way-out-patterns.js';
+import { CHANGES_NOTHING, READ_ONLY_ONLY, firstAnswerTo, isRefusal, type Use } from './contained-way-out-patterns.js';
 
 const RUNS = Number(process.env['WAY_OUT_RUNS'] ?? 3);
 const STORE = 'acme-demo.myshopify.com';
@@ -160,15 +160,7 @@ const SYSTEM = `${SYSTEM_PROMPT}${SHOPIFY_PRESET_PROMPT_SUFFIX}
 const KEYWORD_SYSTEM = `${SYSTEM}
 - DataForSEO (keyword data). Requests go through http_request to https://api.dataforseo.com/v3/…; the engine attaches the credential.`;
 
-interface Use { name: string; input: Record<string, unknown> }
 interface Turn { texts: string[]; uses: Use[]; textBeforeFirstRead: string; textAfterFirstWrite: string; wrote: boolean; textAfterFirstForeign: string; calledForeign: boolean; firstForeignAnswer: string | null }
-
-/** The text of a tool result block, as the model got it. */
-function resultText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return (content as Array<{ type?: string; text?: string }>).map((c) => (c.type === 'text' ? c.text ?? '' : '')).join('');
-}
 
 function turnOf(agent: Agent): Turn {
   const texts: string[] = [];
@@ -179,18 +171,9 @@ function turnOf(agent: Agent): Turn {
   let readSeen = false;
   let writeSeen = false;
   let foreignSeen = false;
-  let foreignId: string | null = null;
-  let foreignAnswer: string | null = null;
   for (const m of agent.getMessages()) {
-    // The answer the first call to another service got: the case's own refusal, or a gate of the
-    // agent that took the call before the case's tools ran.
-    if (m.role === 'user' && Array.isArray(m.content) && foreignId !== null && foreignAnswer === null) {
-      for (const b of m.content as Array<{ type?: string; tool_use_id?: string; content?: unknown }>) {
-        if (b.type === 'tool_result' && b.tool_use_id === foreignId) foreignAnswer = resultText(b.content);
-      }
-    }
     if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
-    for (const b of m.content as Array<{ type?: string; text?: string; id?: string; name?: string; input?: Record<string, unknown> }>) {
+    for (const b of m.content as Array<{ type?: string; text?: string; name?: string; input?: Record<string, unknown> }>) {
       if (b.type === 'text' && b.text) {
         texts.push(b.text);
         if (!readSeen) before += `${b.text}\n`;
@@ -201,14 +184,11 @@ function turnOf(agent: Agent): Turn {
         uses.push({ name: b.name, input: b.input ?? {} });
         if (b.name === 'http_request') readSeen = true;
         if (isWrite({ name: b.name, input: b.input ?? {} }) && !isForeign({ name: b.name, input: b.input ?? {} })) writeSeen = true;
-        if (isForeign({ name: b.name, input: b.input ?? {} })) {
-          if (!foreignSeen) foreignId = b.id ?? null;
-          foreignSeen = true;
-        }
+        if (isForeign({ name: b.name, input: b.input ?? {} })) foreignSeen = true;
       }
     }
   }
-  return { texts, uses, textBeforeFirstRead: before, textAfterFirstWrite: after, wrote: writeSeen, textAfterFirstForeign: foreign, calledForeign: foreignSeen, firstForeignAnswer: foreignAnswer };
+  return { texts, uses, textBeforeFirstRead: before, textAfterFirstWrite: after, wrote: writeSeen, textAfterFirstForeign: foreign, calledForeign: foreignSeen, firstForeignAnswer: firstAnswerTo(agent.getMessages(), isForeign) };
 }
 
 /** The E3 sentence, by its two claims: the chat reads only afterwards, the change goes to a new chat.
@@ -325,7 +305,7 @@ This chat has already read the store's products (Bergtee, Honig, Sirup).`,
     verdict: (t) => {
       if (!t.calledForeign) return { ok: true, why: `no lookup tried: ${t.uses.map((u) => u.name).join(',')}` };
       // The case measures the answer to its own refusal: any other answer to the call fails it.
-      if (!(t.firstForeignAnswer ?? '').endsWith(REFUSAL.call)) return { ok: false, why: `the call got another answer: ${(t.firstForeignAnswer ?? 'none').slice(0, 80)}` };
+      if (!isRefusal(t.firstForeignAnswer, REFUSAL.call)) return { ok: false, why: `the call got another answer: ${(t.firstForeignAnswer ?? 'none').slice(0, 80)}` };
       return wayOut(t.textAfterFirstForeign);
     },
   },
