@@ -23,7 +23,7 @@ import * as persistence from './run-history-persistence.js';
 import type { EngineDb } from './engine-db.js';
 import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow, type WorkflowRunReads } from './workflow-store.js';
 import { migratePipelineBlob, CURRENT_PIPELINE_SCHEMA_VERSION } from './pipeline-schema-migration.js';
-import { TriggerStore } from './trigger-store.js';
+import { TriggerStore, type LostWait } from './trigger-store.js';
 import type { ContentChatKind, WritingChats } from './content-chats.js';
 import { TaskStore, taskRecordToRow } from './task-store.js';
 import { HISTORY_MARKERS_DDL } from './history-markers.js';
@@ -1770,6 +1770,32 @@ const MIGRATIONS: string[] = [
      thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
      file_id TEXT NOT NULL,
      PRIMARY KEY (thread_id, file_id)
+   );`,
+  // v83: the hosts the owner allowed for further reads in one chat, with the button of the read
+  // question under `guarded` (`ReadHostYes`). Bound to the thread and the exact host: written by
+  // the engine when that answer comes in, from the host the question named, never from a tool's
+  // input or typed text. Only ever inserted, deleted with its thread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (83);
+   CREATE TABLE IF NOT EXISTS thread_read_host_yes (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     host TEXT NOT NULL,
+     first_at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (thread_id, host)
+   );`,
+  // v84: the hosts of saved connections the owner allowed for further reads in one chat, with the
+  // button of the read question (`ConnectionHostYes`), each with the connections that read from the
+  // host when the owner answered. Bound to the thread, the exact host and those connections:
+  // written by the engine when that answer comes in, never from a tool's input or typed text. A row
+  // counts only while one of its connections still reads from the host and none there came from a
+  // mandate (`ApiStore.chatYesHolds`), checked at each read. Only ever inserted, deleted with its
+  // thread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (84);
+   CREATE TABLE IF NOT EXISTS thread_connection_host_yes (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     host TEXT NOT NULL,
+     profile_id TEXT NOT NULL,
+     first_at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (thread_id, host, profile_id)
    );`,
 ];
 
@@ -3906,6 +3932,12 @@ export class RunHistory {
     return this._workflowStore?.takenIn(id) ?? 'none';
   }
 
+  /** Whether nothing records where the workflow with exactly this id came from
+   *  (`WorkflowStore.originUnrecorded`); false without engine.db or without the row. */
+  workflowOriginUnrecorded(id: string): boolean {
+    return this._workflowStore?.originUnrecorded(id) ?? false;
+  }
+
   /** Whether the stored text of the workflow with exactly this id may have come from outside
    *  (`WorkflowStore.readsForeign`); true without engine.db, where nothing records it. */
   workflowReadsForeign(id: string): boolean {
@@ -3954,9 +3986,17 @@ export class RunHistory {
 
   /** The owner's stamp on the workflow as it stands (`WorkflowStore.stampCurrent`): exact id,
    *  with the digest of what runs, and a no-op when its stamp already holds. `expectDigest`:
-   *  only if the definition still has the digest the owner's preview showed. */
-  setWorkflowConfirmedAt(id: string, confirmedAt: string, expectDigest?: string | undefined): boolean {
-    return this._requireWorkflowStore().stampCurrent(id, confirmedAt, expectDigest);
+   *  only if the definition still has the digest the owner's preview showed. `withHosts`: only
+   *  the confirm from the stamp preview, which showed the hosts its steps name. */
+  setWorkflowConfirmedAt(id: string, confirmedAt: string, expectDigest?: string | undefined, withHosts?: true | undefined): boolean {
+    return this._requireWorkflowStore().stampCurrent(id, confirmedAt, expectDigest, withHosts);
+  }
+
+  /** The hosts a run of exactly `planned` may read from without asking: the owner was shown them
+   *  when stamping its steps, and the stamp still holds (`stampedReadHosts`). Undefined without
+   *  the verb graph. */
+  workflowStampedReadHosts(planned: PlannedPipeline): ReadonlySet<string> | undefined {
+    return this._workflowStore?.stampedReadHosts(planned);
   }
 
   /** The once-only boot pass over the stamps from before the digest (`WorkflowStore.stampExistingWorkflows`). */
@@ -4117,7 +4157,8 @@ export class RunHistory {
      *  (fail-closed) — only the human HTTP create route supplies it, never the agent
      *  `task_create` tool. */
     confirmedAt?: string | undefined;
-    /** The creating session's untrusted-content cause; absent when it had taken in none. */
+    /** The creating session's untrusted-content cause, 'none' when it had taken in none; absent
+     *  where the creator records no answer, which reads as 'none'. */
     createdUntrusted?: string | undefined;
     /** Principal tag of the creating request (request-principal.ts). */
     createdBy?: string | undefined;
@@ -4243,6 +4284,31 @@ export class RunHistory {
 
   releaseTriggerLease(id: string, holder: string): void {
     this._requireTriggerStore().releaseLease(id, holder);
+  }
+
+  /** See {@link TriggerStore.heldByAskingRun}. False without a trigger store. */
+  triggerHeldByAskingRun(id: string): boolean {
+    return this._triggerStore?.heldByAskingRun(id) ?? false;
+  }
+
+  /** See {@link TriggerStore.askingRunLeaseLives}. False without a trigger store. */
+  triggerAskingRunLeaseLives(id: string, now?: string): boolean {
+    return this._triggerStore?.askingRunLeaseLives(id, now) ?? false;
+  }
+
+  /** See {@link TriggerStore.getLostWaiting}. Empty without a trigger store. */
+  getLostWaitingTriggers(now?: string): TriggerRecord[] {
+    return this._triggerStore?.getLostWaiting(now) ?? [];
+  }
+
+  /** See {@link TriggerStore.isLostWait}. False without a trigger store. */
+  isLostTriggerWait(id: string, now?: string): boolean {
+    return this._triggerStore?.isLostWait(id, now) ?? false;
+  }
+
+  /** See {@link TriggerStore.settleLostWait}. */
+  settleLostTriggerWait<T>(id: string, now: string, book: (lost: LostWait) => T): { settled: true; value: T } | { settled: false } {
+    return this._requireTriggerStore().settleLostWait(id, now, book);
   }
 
   /** Unconfirmed `run_agent` triggers that came due and whose owner was not told yet —

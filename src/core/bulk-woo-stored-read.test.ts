@@ -21,6 +21,7 @@ import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import { setPinnedTransportForTests, type PinnedTransportInput } from './network-guard.js';
 import { createToolContext } from './tool-context.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 /**
  * A WooCommerce product's text is read as the shop stores it, never as a page shows it: in the
@@ -93,7 +94,7 @@ function serve(s: Shop): () => void {
 
 function client(): ExternalClient {
   return externalClient({
-    contract: mintBulkContract(HOST, [at(PRODUCT), at(REVIEW), at(VARIATION)]),
+    contract: approvedRunContract(mintBulkContract(HOST, [at(PRODUCT), at(REVIEW), at(VARIATION)])),
     hostPolicy: createToolContext({}),
     ackHosts: undefined,
     attach: async (_u, headers) => { headers['authorization'] = 'Bearer not-a-real-token-only-a-fixture'; return { id: 'fixture', grantId: 'grant-1' }; },

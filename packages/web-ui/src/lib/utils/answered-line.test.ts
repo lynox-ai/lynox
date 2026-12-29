@@ -109,3 +109,51 @@ describe('the sentence an open confirmation asks, in the bar', () => {
 		expect(asked(f('Befehl „'), v('a\nb'), f('“ ausführen?'))).toBeUndefined();
 	});
 });
+
+// A sentence the engine marks (`shortLinePrompt`): a fact that stands after the first line.
+describe('the sentence the engine keeps in the line', () => {
+	const k = (s: BarSegment): BarSegment => ({ ...s, shortLine: true });
+
+	it('follows the line where the line names every other value', () => {
+		expect(shown(f('Seite auf „'), v('a.ch'), f('“ lesen? '), k(f('In dieser Adresse steckt eine weitere Adresse (ein „http:“ oder „https:“ im Pfad oder nach dem „?“).')), f(' Der Dienst kann weiterschicken. Ein Ja gilt nur für dieses eine Lesen.')))
+			.toBe('Seite auf [a.ch] lesen · In dieser Adresse steckt eine weitere Adresse (ein „http:“ oder „https:“ im Pfad oder nach dem „?“).');
+	});
+
+	it('comes first where the whole question is read, so a long mail cannot push it out', () => {
+		const line = shown(
+			f('**Antwort senden?**\n\n**An:** '), v('billing@evil.example'), f('\n\n> '), v('Guten Tag\nlanger Text\nnoch mehr'),
+			f('\n\nAntwort auf Mail: '), k(f('Die Antwort geht an "')), k(v('billing@evil.example')), k(f('", nicht an den Absender "')), k(v('alice@example.com')), k(f('".')),
+			f(' "'), v('billing@evil.example'), f('" steht in der gelesenen Mail als Antwortadresse. Trotzdem senden?'),
+		);
+		expect(line.startsWith('Die Antwort geht an [billing@evil.example], nicht an den Absender [alice@example.com]. · Antwort senden?')).toBe(true);
+		// Said once: the marked sentence is not repeated in the rest.
+		expect(line.split('nicht an den Absender').length).toBe(2);
+	});
+
+	it('a calendar change that removes every guest says so', () => {
+		expect(shown(f('Termin '), v('evt_1'), f(' ändern\nDiese Felder ändern sich:\n'), k(f('Gäste: keine — alle bisherigen Gäste werden entfernt'))))
+			.toBe('Termin [evt_1] ändern · Gäste: keine — alle bisherigen Gäste werden entfernt');
+	});
+
+	it('a request whose body holds a stored secret says so', () => {
+		expect(shown(f('⚠ '), v('http_request'), f(': '), v('POST'), f(' an '), v('api.x.ch'), f(' '), v('/v1'), f(' ('), v('2 Felder'), f(') — Daten nach aussen senden?'), k(f(' Der Body enthält ein gespeichertes Geheimnis und wird nicht angezeigt.'))))
+			.toBe('[http_request]: [POST] an [api.x.ch] [/v1] ([2 Felder]) · Der Body enthält ein gespeichertes Geheimnis und wird nicht angezeigt.');
+	});
+
+	it('a marked run of a value only keeps its box', () => {
+		expect(shown(f('Termin '), v('evt_1'), f(' ändern\nGäste:\n'), k(v('alle entfernt')))).toBe('Termin [evt_1] ändern · [alle entfernt]');
+	});
+
+	it('a value the kept sentence names counts as named for the short line', () => {
+		expect(shown(f('Senden? '), k(f('Geht an ')), k(v('b@x')), f(' "'), v('b@x'), f('" steht als Antwortadresse.')))
+			.toBe('Senden · Geht an [b@x]');
+	});
+
+	it('two kept sentences apart from each other are joined by one space', () => {
+		expect(shown(f('Senden? '), k(f('Erstens.')), f(' Mitte '), k(f('Zweitens.')))).toBe('Senden · Erstens. Zweitens.');
+	});
+
+	it('without a mark the line is as before', () => {
+		expect(shown(f('Termin '), v('evt_1'), f(' ändern\nDiese Felder ändern sich:\nGäste: keine — alle bisherigen Gäste werden entfernt'))).toBe('Termin [evt_1] ändern');
+	});
+});

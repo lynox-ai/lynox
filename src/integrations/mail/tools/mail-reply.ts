@@ -31,7 +31,7 @@ import { isInputRequired } from '../../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../../core/audit-log.js';
 import { currentCallFiling, currentCallOwnerKnownFor, currentCallTargetOrigin } from '../../../core/call-connection.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../../core/prompt-store.js';
-import { noticeLanguage } from '../../../core/notice-language.js';
+import { questionLanguage } from '../../../core/notice-language.js';
 import { wrapUntrustedData } from '../../../core/data-boundary.js';
 import { heldTargets, originAsk, originDenied, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originUnreadable, type OriginTargets, type SendOrigin } from '../../../core/origin-notices.js';
 import { normalizeMailTarget } from '../../../core/send-target.js';
@@ -148,7 +148,7 @@ export function createMailReplyTool(registry: MailRegistry, ctx?: MailContext): 
         if (unnamed.length > 0 && agent.principal.kind !== 'owner') {
           return refused(withSender(originRefusedMandate(targets, shownOrigin, 'mail')));
         }
-        const lang = agent.noticeLanguage ?? noticeLanguage(undefined);
+        const lang = questionLanguage(agent);
         // A reply whose one unnamed recipient is the address it goes to by default says so in its
         // own words, and only where those words are true:
         //  - that address is the mail's sender: the sender's sentence;

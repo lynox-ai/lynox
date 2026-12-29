@@ -13,6 +13,7 @@ import {
   mayFallBackToStoredKey,
   enrichTierSetCreds,
   migrateLegacyEndpointKey,
+  resetWithheldNoticeForTests,
 } from './provider-keys.js';
 import type { TierSet } from '../../types/config.js';
 import { ANTHROPIC_KEY_PREFIX } from './anthropic-key-shape.js';
@@ -585,6 +586,71 @@ describe('resolveProviderApiKey', () => {
       secretStore: null,
     });
     expect(result).toBe('sk-ant-env-only');
+  });
+});
+
+describe('resolveProviderApiKey — a config without provider', () => {
+  // A key saved from the empty chat goes only to the vault; config.json may name no provider.
+  const vault = (value: string) => ({ resolve: (n: string) => (n === 'ANTHROPIC_API_KEY' ? value : null) });
+
+  beforeEach(() => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '');
+    vi.stubEnv('ANTHROPIC_BASE_URL', '');
+    vi.stubEnv('LYNOX_BILLING_TIER', '');
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('finds the stored Anthropic key on the way to api.anthropic.com', () => {
+    expect(resolveProviderApiKey({ provider: undefined, secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBe(VAULT_ANTHROPIC_KEY);
+    expect(resolveProviderApiKey({ provider: undefined, apiBaseURL: 'https://api.anthropic.com', secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBe(VAULT_ANTHROPIC_KEY);
+  });
+
+  it('gives the stored key to no other base URL', () => {
+    expect(resolveProviderApiKey({ provider: undefined, apiBaseURL: 'https://proxy.example.com/v1', secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBeUndefined();
+  });
+
+  it.each([
+    ['plain http', 'http://api.anthropic.com'],
+    ['another port', 'https://api.anthropic.com:8443'],
+    ['a user part', 'https://user@api.anthropic.com'],
+    ['a longer host', 'https://api.anthropic.com.example.com'],
+    ['a scheme and a one-word host', 'http:api'],
+    ['a URL that does not parse', 'https://'],
+  ])('gives the stored key to no base URL with %s', (_what, apiBaseURL) => {
+    expect(resolveProviderApiKey({ provider: undefined, apiBaseURL, secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBeUndefined();
+  });
+
+  it('CONTROL: the same host with a trailing dot and the default port is api.anthropic.com', () => {
+    expect(resolveProviderApiKey({ provider: undefined, apiBaseURL: 'https://API.anthropic.com.:443/', secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBe(VAULT_ANTHROPIC_KEY);
+  });
+
+  it('does not lend the legacy config.api_key', () => {
+    expect(resolveProviderApiKey({ provider: undefined, secretStore: vault(''), userConfig: { api_key: LEGACY_ANTHROPIC_KEY } }))
+      .toBeUndefined();
+  });
+
+  it('gives the stored key to no base URL set in the environment', () => {
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://proxy.example.com/v1');
+    expect(resolveProviderApiKey({ provider: undefined, secretStore: vault(VAULT_ANTHROPIC_KEY), userConfig: {} }))
+      .toBeUndefined();
+  });
+
+  it('still withholds a stored value that is not an Anthropic key', () => {
+    resetWithheldNoticeForTests();
+    const notice = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    expect(resolveProviderApiKey({ provider: undefined, secretStore: vault('not-an-anthropic-key-0123456789'), userConfig: {} }))
+      .toBeUndefined();
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining('does not hold an Anthropic key'));
   });
 });
 

@@ -104,12 +104,14 @@ describe('update_workflow_steps (Slice C edit-via-chat tool)', () => {
     expect(history.workflowTakenIn('wf-1')).not.toBe('none');
   });
 
-  it('a workflow saved before the mark existed marks the chat it is echoed into, but its edit does not mark the workflow, so its runs start as before', async () => {
+  it('a workflow saved before the mark existed marks the chat it is echoed into, and its edit does not vouch for it, so its runs start as before', async () => {
     history.insertPlannedPipeline(makePlanned(), null);
     const owner = chat();
     expect(await edit(owner, 'Write it')).toContain('✓ Updated workflow');
     expect(owner.conversationSawUntrusted).toBe(true);
-    expect(history.workflowTakenIn('wf-1')).toBe('none');
+    // Its runs read it as after outside content, as its edit does, before and after this edit.
+    expect(history.workflowTakenIn('wf-1')).toBe('conversation');
+    expect(history.workflowOriginUnrecorded('wf-1')).toBe(true);
     expect(history.workflowReadsForeign('wf-1')).toBe(true);
   });
 

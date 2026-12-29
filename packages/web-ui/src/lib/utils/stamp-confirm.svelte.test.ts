@@ -50,6 +50,7 @@ describe('stampable and usesConnections', () => {
 		expect(stampable({ effect: 'run_agent' })).toBe(true);
 		expect(stampable({ effect: 'run_agent', paused: true })).toBe(false);
 		expect(stampable({ effect: 'bulk_write' })).toBe(false);
+		expect(stampable({ effect: 'backup' })).toBe(false);
 	});
 	it('offers the check only where a run can use a connection', () => {
 		expect(['run_agent', 'run_workflow', 'backup', 'notify', 'bulk_apply', undefined].map((effect) => usesConnections({ effect }))).toEqual([true, true, false, false, false, false]);

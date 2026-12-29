@@ -399,6 +399,17 @@ describe('stopping a running background task', () => {
     expect(t.last_run_result).toMatch(/^The trigger "Long report" did not send to "x@evil\.example": .*\n\n/s);
   });
 
+  it('a run stopped after a refused page is recorded stopped, without the page\'s cause', async () => {
+    const h = makeHarness({ originRefusals: [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }] });
+    await h.running;
+    expect(h.loop.stopTask('trg-stop')).toEqual({ kind: 'requested', via: 'session' });
+    await h.tick;
+    await waitUntil('the run to be recorded as finished', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+    const t = h.history.getTrigger('trg-stop')! as unknown as { last_run_status: string; last_run_cause?: string | null };
+    expect(t.last_run_status).toBe('stopped');
+    expect(t.last_run_cause ?? null).toBeNull();
+  });
+
   it('does not falsify the trigger, and does not re-fire it as a retry', async () => {
     const h = makeHarness();
     await h.running;

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { ConnectionStore } from './connection-store.js';
-import { ApiStore, purgeRecordedTokens, type ApiProfile } from './api-store.js';
+import { ApiStore, askAboutHolder, purgeRecordedTokens, type ApiProfile } from './api-store.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
 
 /**
@@ -51,8 +51,17 @@ describe('ApiStore — one profile per host', () => {
     const store = new ApiStore();
     store.save(profile('crm-a', 'https://api.crm.example/v1'));
     const second = store.save(profile('crm-b', 'https://api.crm.example/v2'));
-    expect(second.ok ? '' : second.reason).toContain('Ask the user whether "crm-a" should be updated instead.');
+    expect(second.ok ? '' : second.reason).toContain('Ask the user whether the existing connection with id "crm-a" should be updated instead. To tell the user which connection that is, look it up with action view and call it by its name.');
     expect(second.ok ? '' : second.reason).not.toContain('delete');
+  });
+
+  it('asks about the holder by its id and shows none of its stored name', () => {
+    const store = new ApiStore();
+    store.save(profile('store-3f9a1c0b7e42', 'https://acme-goods.myshopify.com/admin/api', { name: 'Acme Goods' }));
+    const second = store.save(profile('acme-goods', 'https://acme-goods.myshopify.com/admin/api/2'));
+    const reason = second.ok ? '' : second.reason;
+    expect(reason.endsWith('Nothing was saved. Ask the user whether the existing connection with id "store-3f9a1c0b7e42" should be updated instead. To tell the user which connection that is, look it up with action view and call it by its name.')).toBe(true);
+    expect(reason).not.toContain('Acme Goods');
   });
 
   it('lets a profile the boot left on a shared host save in place, but no third one join', () => {
@@ -480,5 +489,11 @@ describe('ApiStore — grant record projections', () => {
     store.setConnectionStore(cs);
     store.save(oauthProfile({ oauth_grant: { written: [{ name: 'CRM_CUSTOM_TOKEN', fp: tokenFingerprint('v') }] } }));
     expect(cs.get('crm-api')?.vaultKeys).toContain('CRM_CUSTOM_TOKEN');
+  });
+});
+
+describe('askAboutHolder', () => {
+  it('names the id and sends the model to view for the name, and shows no stored name', () => {
+    expect(askAboutHolder('crm-a')).toBe('Ask the user whether the existing connection with id "crm-a" should be updated instead. To tell the user which connection that is, look it up with action view and call it by its name.');
   });
 });

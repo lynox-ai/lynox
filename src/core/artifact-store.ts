@@ -149,6 +149,14 @@ type IndexEntry = ArtifactMeta & { stamp?: unknown };
 /** The types a stamped report may have: neither is a file export, and neither loads anything. */
 const STAMPED_TYPES: ReadonlySet<ArtifactType> = new Set<ArtifactType>(['markdown', 'mermaid']);
 
+/**
+ * A stamped report as a reader gets it: a type other than markdown or mermaid, which only a write
+ * outside the store can leave in the stamped index, is handed out as text, so nothing renders it.
+ */
+function asStampedRead<T extends { type: ArtifactType }>(a: T): T {
+  return STAMPED_TYPES.has(a.type) ? a : { ...a, type: 'text' };
+}
+
 class ArtifactRoot {
   private readonly dir: string;
   private readonly indexPath: string;
@@ -342,15 +350,30 @@ class ArtifactRoot {
     }, () => ({ fd: null, created: !existsSync(path) }));
   }
 
-  /** Empty and write the file {@link openContent} opened, and close it. */
-  private fillContent(fd: number | null, rel: string, data: string): void {
+  /**
+   * When a save wrote its file: the time {@link fillContent} read from the file it wrote, if that
+   * is later than `now`, the time the save took before it wrote. reconcile() counts a file newer
+   * than its entry as edited outside a save, so an entry dated before a write that landed late
+   * would count the save twice.
+   */
+  private writtenAt(mtimeMs: number | null, now: string): string {
+    return mtimeMs !== null && mtimeMs > Date.parse(now) ? new Date(mtimeMs).toISOString() : now;
+  }
+
+  /**
+   * Empty and write the file {@link openContent} opened, and close it. Returns the file's
+   * modification time, read through the handle before it closes (without a handle, by name
+   * right after the write), or null if it cannot be read.
+   */
+  private fillContent(fd: number | null, rel: string, data: string): number | null {
     if (fd === null) {
       writeFileSync(join(this.dir, rel), data, 'utf-8');
-      return;
+      return this.statRel(rel)?.mtimeMs ?? null;
     }
     try {
       if (fstatSync(fd).size > 0) ftruncateSync(fd, 0);
       writeFileSync(fd, data, 'utf-8');
+      try { return fstatSync(fd).mtimeMs; } catch { return null; }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       throw typeof code === 'string' ? errnoError(code, join(this.dir, rel), err) : err;
@@ -772,7 +795,7 @@ class ArtifactRoot {
       if (st !== null) meta.createdAt = new Date(st.mtimeMs).toISOString();
       return this.update(meta, opened, opts, now, true);
     }
-    this.fillContent(opened.fd, `${id}.html`, opts.content);
+    meta.updatedAt = this.writtenAt(this.fillContent(opened.fd, `${id}.html`, opts.content), now);
     this.index.push(meta);
     this.saveIndex();
     return { ...meta, content: opts.content };
@@ -806,12 +829,12 @@ class ArtifactRoot {
       } catch { /* no prior content to back up */ }
     }
 
-    this.fillContent(fd, `${existing.id}.html`, opts.content);
+    const writtenMs = this.fillContent(fd, `${existing.id}.html`, opts.content);
     existing.title = opts.title || existing.title;
     existing.description = opts.description ?? existing.description;
     existing.type = opts.type ?? existing.type;
     if (opts.stamp) (existing as IndexEntry).stamp = opts.stamp;
-    existing.updatedAt = now;
+    existing.updatedAt = this.writtenAt(writtenMs, now);
     existing.version += 1;
     if (adopt) this.index.push(existing);
     this.saveIndex();
@@ -1043,6 +1066,10 @@ export class ArtifactStore {
     const stamp = stampAfterWrite(this.gate, 'report', where === 'stamped' ? this.stampOf(id) : null, writer, 'write');
     if (where === 'clean') return this.clean.restore(id, version);
     if (stamp === null) throw new StampedWriteRefused('unreadable', 'report');
+    // A restore keeps the type stored with the report; it is held to the same types as a save,
+    // so a type set some other way does not bring html or svg into the stamped root.
+    const type = this.contained?.entry(id)?.type;
+    if (type === undefined || !STAMPED_TYPES.has(type)) throw new StampedWriteRefused('type', 'report');
     const root = this.containedRoot();
     const restored = this.inStampedRoot(() => root.restore(id, version, stamp));
     return restored === null ? null : { ...restored, stamped: true };
@@ -1052,7 +1079,7 @@ export class ArtifactStore {
   getStamped(id: string): (Artifact & { readonly stamp: Stamp | 'unreadable' }) | null {
     if (this.whereIs(id) !== 'stamped') return null;
     const a = this.contained?.get(id) ?? null;
-    return a === null ? null : { ...a, stamp: readStamp((a as IndexEntry).stamp) };
+    return a === null ? null : { ...asStampedRead(a), stamp: readStamp((a as IndexEntry).stamp) };
   }
 
   /**
@@ -1067,7 +1094,7 @@ export class ArtifactStore {
   /** Every stamped report, with its stamp read back. For a reader the caller has checked. */
   listStamped(): StampedArtifactMeta[] {
     if (this.contained === null) return [];
-    return this.contained.list().map((m) => ({ ...m, stamp: readStamp((m as IndexEntry).stamp) }));
+    return this.contained.list().map((m) => ({ ...asStampedRead(m), stamp: readStamp((m as IndexEntry).stamp) }));
   }
 
   /**
@@ -1144,7 +1171,7 @@ export class ArtifactStore {
     if (where === 'clean') return this.clean.get(id);
     if (where === 'new' || !this.admitStamped(id, reader)) return null;
     const a = this.contained?.get(id) ?? null;
-    return a === null ? null : { ...a, stamped: true };
+    return a === null ? null : { ...asStampedRead(a), stamped: true };
   }
 
   /**

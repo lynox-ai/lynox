@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { collectWriteNotes } from '../tools/builtin/pipeline.js';
-import { UNGRANTED_WRITE_PREFIX, hostShowsStoredValue, ungrantedWriteNote, writeForShortNote } from './write-notes.js';
+import { UNGRANTED_WRITE_PREFIX, hostShowsStoredValue, ungrantedWriteNote, writeFollowedAsReadNote, writeForShortNote } from './write-notes.js';
 
 const METHODS = ['POST', 'PUT', 'PATCH', 'DELETE', ...Array.from({ length: 22 }, (_, i) => `X${String.fromCharCode(65 + i)}`)];
 const UNTRUSTED = 'The run read external content before this call, and its grant does not cover writes after that.';
@@ -283,5 +283,23 @@ describe('the line a run report keeps of a refused write', () => {
     // Header names of 64 characters leave the URL no room: it keeps scheme, host and its `/`.
     const line = ungrantedWriteNote('POST', `https://api.example.com/${'x'.repeat(200)}`, true, Array.from({ length: 4 }, (_, i) => `X-${String(i)}${'a'.repeat(61)}`));
     expect(line).toMatch(/^Not granted for an unattended run: POST https:\/\/api\.example\.com\/…\./);
+  });
+});
+
+describe('the note on a write whose redirect to another origin was followed as a GET', () => {
+  const SENT = 'POST https://h.example/items was sent';
+  const HOP = 'https://other.example/done';
+  const LEAD = `Write possibly landed: ${SENT} and answered with a redirect to ${HOP}, another origin, where it was followed as a GET without the body: `;
+  const ACTED = 'which a server there may have acted on as a write, and the response below answers the last GET, not the first write.';
+
+  it('says the write was not sent there, unless a GET from there on carried a write', () => {
+    expect(writeFollowedAsReadNote(SENT, HOP)).toContain(`${LEAD}the write was not sent there, and the response below answers that GET, not the write.`);
+  });
+
+  it('names the write the GET carried, and where a later redirect carried it', () => {
+    expect(writeFollowedAsReadNote(SENT, HOP, { method: 'PATCH', url: HOP })).toContain(`${LEAD}that GET carried PATCH as a method override, ${ACTED}`);
+    const later = writeFollowedAsReadNote(SENT, HOP, { method: 'DELETE', url: 'https://other.example/next?_method=DELETE' });
+    expect(later).toContain(`${LEAD}a redirect after it carried, to https://other.example/next, DELETE as a method override, ${ACTED}`);
+    expect(later).not.toContain('not sent there');
   });
 });

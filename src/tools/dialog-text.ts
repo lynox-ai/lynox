@@ -15,7 +15,7 @@
 import type { ConsentAction, ConsentKey, ConsentKind } from '../contract/prompt.js';
 import type { NoticeLanguage } from '../core/notice-language.js';
 import type { SendRoleKind, SendSlot } from '../core/profile-secret-view.js';
-import { promptFrame, pv, singleLine } from '../core/prompt-value.js';
+import { joinPrompts, promptFrame, pv, shortLinePrompt, singleLine } from '../core/prompt-value.js';
 import { PROMPT_TEXT_BRAND, type PromptText } from '../types/agent.js';
 
 /** The language a confirmation dialog is asked in. */
@@ -385,10 +385,10 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     outbound: (word, method, host, path, fields, tail) => pv`⚠ ${word}: ${method} to ${host} ${path} (${fields}) — Allow outbound data?${tail}`,
     queryTooLarge: (bytes) => pv` The query (${bytes} bytes) is too large to show; the path above names its keys, cut short where it is long.`,
     queryUnreadable: pv` The query has too many percent-encoded characters to check for a stored secret, so it is not shown here; the path above names its keys.`,
-    querySecret: pv` A stored secret is sent in this query; it is shown masked (***).`,
+    querySecret: shortLinePrompt(pv` A stored secret is sent in this query; it is shown masked (***).`),
     headers: (names, block) => pv` It sets the headers ${names}.${block}`,
     bodyUnreadable: pv` The body has too many percent-encoded characters to check for a stored secret, so it is not shown here. If you do not know what this write sends, decline it.`,
-    bodySecret: pv` The body holds a stored secret and is not shown.`,
+    bodySecret: shortLinePrompt(pv` The body holds a stored secret and is not shown.`),
     bodyTooLarge: (bytes) => pv` The body (${bytes} bytes) is too large to show; its field names are listed.`,
     noteOnce: pv` Allowing sends this request once, now; it will ask again next time.`,
     noteTwins: (twins) => pv` This step makes the same request ${twins} times; allowing sends all ${twins} now, and it will ask again next time.`,
@@ -407,10 +407,10 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     outbound: (word, method, host, path, fields, tail) => pv`⚠ ${word}: ${method} an ${host} ${path} (${fields}) — Daten nach aussen senden?${tail}`,
     queryTooLarge: (bytes) => pv` Die Query (${bytes} Bytes) ist zu gross zum Anzeigen; der Pfad oben nennt ihre Schlüssel, lange gekürzt.`,
     queryUnreadable: pv` Die Query hat zu viele prozentkodierte Zeichen, um sie auf ein gespeichertes Geheimnis zu prüfen, darum wird sie hier nicht angezeigt; der Pfad oben nennt ihre Schlüssel.`,
-    querySecret: pv` In dieser Query steht ein gespeichertes Geheimnis; es ist maskiert (***).`,
+    querySecret: shortLinePrompt(pv` In dieser Query steht ein gespeichertes Geheimnis; es ist maskiert (***).`),
     headers: (names, block) => pv` Sie setzt die Header ${names}.${block}`,
     bodyUnreadable: pv` Der Body hat zu viele prozentkodierte Zeichen, um ihn auf ein gespeichertes Geheimnis zu prüfen, darum wird er hier nicht angezeigt. Wenn du nicht weisst, was diese Anfrage sendet, lehne sie ab.`,
-    bodySecret: pv` Der Body enthält ein gespeichertes Geheimnis und wird nicht angezeigt.`,
+    bodySecret: shortLinePrompt(pv` Der Body enthält ein gespeichertes Geheimnis und wird nicht angezeigt.`),
     bodyTooLarge: (bytes) => pv` Der Body (${bytes} Bytes) ist zu gross zum Anzeigen; seine Feldnamen sind aufgeführt.`,
     noteOnce: pv` Erlauben sendet diese Anfrage einmal, jetzt; beim nächsten Mal fragt lynox wieder.`,
     noteTwins: (twins) => pv` Dieser Schritt macht dieselbe Anfrage ${twins}-mal; Erlauben sendet jetzt alle ${twins}, beim nächsten Mal fragt lynox wieder.`,
@@ -519,6 +519,12 @@ export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
     'Ein Schreibzugriff auf Jetpack kann die Website mit WordPress.com verbinden oder ändern, unter wessen Konto die Verbindung läuft, und WordPress.com kann dann mit den Rechten dieses Benutzers auf der Website handeln',
   ['WooCommerce\'s store checkout can place an order and take its payment with the payment method the request names, and the customer and the shop then get the order by email']:
     'Über den Checkout des Shops kann WooCommerce eine Bestellung anlegen und die Zahlung mit der Zahlungsart der Anfrage einziehen, und der Kunde und der Shop erhalten die Bestellung dann per E-Mail',
+  ['WooCommerce plugins can place orders and take payments through their own wc-ajax actions, and lynox does not tell which ones do']:
+    'WooCommerce-Plugins können über eigene wc-ajax-Aktionen Bestellungen anlegen und Zahlungen einziehen, und lynox erkennt nicht, welche das tun',
+  ['Plugins on a WooCommerce shop can place orders and take payments through their own admin-ajax actions, and lynox does not tell which ones do']:
+    'Plugins in einem WooCommerce-Shop können über eigene admin-ajax-Aktionen Bestellungen anlegen und Zahlungen einziehen, und lynox erkennt nicht, welche das tun',
+  ['Plugins on a WooCommerce shop can place orders and take payments through REST routes of their own, and lynox does not tell which ones do']:
+    'Plugins in einem WooCommerce-Shop können über eigene REST-Routen Bestellungen anlegen und Zahlungen einziehen, und lynox erkennt nicht, welche das tun',
   ['WooCommerce creates a payment at PayPal for an order, or takes a message as PayPal\'s word that a payment was approved or completed and then completes the order\'s payment and emails the customer']:
     'WooCommerce legt für eine Bestellung eine Zahlung bei PayPal an, oder es wertet eine Nachricht als Bestätigung von PayPal, dass eine Zahlung freigegeben oder abgeschlossen ist, und schliesst dann die Zahlung der Bestellung ab und schickt dem Kunden eine E-Mail',
   ['WooCommerce runs a system tool, which can reset the shop\'s user roles and their rights, delete its tax rates or sessions, or run a tool a plugin added']:
@@ -626,6 +632,46 @@ export const BINDING_DIALOG: Readonly<Record<DialogLanguage, BindingDialog>> = {
   },
 };
 
+/** What the owner is shown before a run overwrites more existing rows of a data table than it may
+ *  without a yes (`data_store_insert`). Every table name, column name and key value is its own value. */
+export interface OverwriteDialog {
+  readonly tableRows: (q: {
+    readonly table: string;
+    readonly count: number;
+    /** Rows the run overwrote before this call, in any table. */
+    readonly before: number;
+    /** How many existing rows a run overwrites without a yes. */
+    readonly threshold: number;
+    readonly named: readonly string[];
+    readonly emptied: readonly string[];
+    /** Some of the rows by their key; all of them when as many as `count`. */
+    readonly keys: readonly string[];
+  }) => PromptText;
+}
+
+const each = (values: readonly string[], separator: string): PromptText => joinPrompts(values.map((v) => pv`${v}`), separator);
+
+export const OVERWRITE_DIALOG: Readonly<Record<DialogLanguage, OverwriteDialog>> = {
+  en: {
+    tableRows: ({ table, count, before, threshold, named, emptied, keys }) => {
+      const f = promptFrame;
+      const rowsOf = (n: number): string => `${n} existing ${n === 1 ? 'row' : 'rows'}`;
+      const which = count === 1 ? 'The row' : keys.length >= count ? 'The rows' : 'Among them';
+      // The columns it empties come first after the count: at 390 px the box folds after about ten
+      // lines, and that is the sentence the owner must not miss (a design review asked so).
+      return pv`This would overwrite ${f(rowsOf(count))} in the table ${table}.${before > 0 ? f(` This run has already overwritten ${rowsOf(before)}.`) : f('')}${emptied.length > 0 ? pv`\n\nIn these rows it empties the columns: ${each(emptied, ', ')}.` : f('')}${named.length > 0 ? pv`\n\nIt writes the columns: ${each(named, ', ')}.` : f('')}${keys.length > 0 ? pv`\n\n${f(which)}: ${each(keys, ', ')}.` : f('')}\n\n${f(`lynox overwrites more than ${threshold} existing rows in one run only if you allow it. ${count === 1 ? 'Overwrite it?' : 'Overwrite them?'}`)}`;
+    },
+  },
+  de: {
+    tableRows: ({ table, count, before, threshold, named, emptied, keys }) => {
+      const f = promptFrame;
+      const rowsOf = (n: number): string => `${n} bestehende ${n === 1 ? 'Zeile' : 'Zeilen'}`;
+      const which = count === 1 ? 'Die Zeile' : keys.length >= count ? 'Die Zeilen' : 'Darunter';
+      return pv`Das würde in der Tabelle ${table} ${f(rowsOf(count))} überschreiben.${before > 0 ? f(` Dieser Lauf hat schon ${rowsOf(before)} überschrieben.`) : f('')}${emptied.length > 0 ? pv`\n\nIn diesen Zeilen leert es die Spalten: ${each(emptied, ', ')}.` : f('')}${named.length > 0 ? pv`\n\nEs schreibt die Spalten: ${each(named, ', ')}.` : f('')}${keys.length > 0 ? pv`\n\n${f(which)}: ${each(keys, ', ')}.` : f('')}\n\n${f(`Mehr als ${threshold} bestehende Zeilen in einem Lauf überschreibt lynox nur, wenn du es erlaubst. Überschreiben?`)}`;
+    },
+  },
+};
+
 /** Why `api_setup` could not name a provider's sign-in address, in each language. */
 export interface PresetNote {
   readonly unknownProvider: (known: string) => string;
@@ -667,7 +713,9 @@ export function presetParamDescribe(describe: string, language: DialogLanguage):
 export interface ApiSetupDialog {
   /** `changes`: what the save changes, one line each (`securityChanges`, in this language); `disclosure` may be empty. */
   /** `listsAll`: a new profile whose secrets may already go to its addresses; `changes` is then everything it may do. */
-  readonly save: (word: PromptText, name: string, changes: readonly PromptText[], disclosure: string, listsAll?: boolean) => PromptText;
+  /** `bound`: when the save is not from the owner's clean batch and the acceptance covers the host of the profile's `base_url`, so it counts for a read after foreign content only where `after_foreign_thread` says: the host of the
+   *  profile's `base_url`, and whether the save runs in a chat, where it counts, or outside any, where it counts in none. */
+  readonly save: (word: PromptText, name: string, changes: readonly PromptText[], disclosure: string, listsAll?: boolean, bound?: { host: string; inChat: boolean }) => PromptText;
   readonly redirect: (hosts: string[]) => string;
   /** The sentence before the acceptance of each host outside the listed sub-processors; `disclosures` (the acceptances, English, binding text) as given. */
   readonly outsideSubProcessors: (oauth: boolean, hosts: readonly string[], disclosures: string) => string;
@@ -724,13 +772,17 @@ function roleText(language: DialogLanguage, slots: readonly SendSlot[]): string 
 
 export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> = {
   en: {
-    save: (word, name, changes, disclosure, listsAll = false) => {
+    save: (word, name, changes, disclosure, listsAll = false, bound) => {
       const changeList = changes.reduce<PromptText | undefined>((acc, c) => acc === undefined ? pv`\n- ${c}` : pv`${acc}\n- ${c}`, undefined);
       const changeBlock = changeList === undefined ? pv``
         : listsAll ? pv`This connection is new, but its secrets may already be sent to these addresses. That is why everything it may do with them is listed:${changeList}\n\n`
         : pv`This save changes:${changeList}\n\n`;
       const disclosureBlock = disclosure === '' ? pv`` : pv`${disclosure}\n\n`;
-      return pv`⚠ ${word}: saving “${shownName(name)}” needs your acceptance.\n\n${changeBlock}${disclosureBlock}Accept and save this connection?`;
+      const chatOnlyBlock = bound === undefined ? pv``
+        : bound.inChat
+          ? pv`Your acceptance counts only in this chat. In other chats that have read content from outside lynox, lynox asks you before it reads from ${bound.host}, and scheduled runs that read such content, or were set up in a chat that did, leave that read out.\n\n`
+          : pv`Accepting saves this connection, but it lets no chat read from ${bound.host} without asking once that chat has read content from outside lynox. lynox then asks you each time, and scheduled runs that read such content, or were set up in a chat that did, leave that read out.\n\n`;
+      return pv`⚠ ${word}: saving “${shownName(name)}” needs your acceptance.\n\n${changeBlock}${disclosureBlock}${chatOnlyBlock}Accept and save this connection?`;
     },
     outsideSubProcessors: (oauth, _hosts, disclosures) => `This engine will send data${oauth ? ' — and, for its OAuth token, the managed access_token —' : ''} to host(s) outside lynox's listed sub-processors:\n\n${disclosures}`,
     redirect: (hosts) => `You will be sent to ${hosts.join(' and ')} in your own browser to authorize this connection. You sign in there, to that provider — not to lynox — and what comes back is stored here for this connection.`,
@@ -759,13 +811,17 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
     },
   },
   de: {
-    save: (word, name, changes, disclosure, listsAll = false) => {
+    save: (word, name, changes, disclosure, listsAll = false, bound) => {
       const changeList = changes.reduce<PromptText | undefined>((acc, c) => acc === undefined ? pv`\n- ${c}` : pv`${acc}\n- ${c}`, undefined);
       const changeBlock = changeList === undefined ? pv``
         : listsAll ? pv`Die Verbindung ist neu, aber ihre Secrets dürfen schon an diese Adressen gehen. Darum steht hier alles, was sie damit tun darf:${changeList}\n\n`
         : pv`Das Speichern ändert:${changeList}\n\n`;
       const disclosureBlock = disclosure === '' ? pv`` : pv`${disclosure}\n\n`;
-      return pv`⚠ ${word}: Zum Speichern von „${shownName(name)}“ braucht es deine Zustimmung.\n\n${changeBlock}${disclosureBlock}Diese Verbindung annehmen und speichern?`;
+      const chatOnlyBlock = bound === undefined ? pv``
+        : bound.inChat
+          ? pv`Deine Annahme gilt nur in diesem Chat. In anderen Chats, die Inhalt von aussen gelesen haben, fragt lynox dich, bevor es von ${bound.host} liest, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\n`
+          : pv`Annehmen speichert diese Verbindung, erlaubt aber keinem Chat, ohne Rückfrage von ${bound.host} zu lesen, sobald er Inhalt von aussen gelesen hat. lynox fragt dich dann jedes Mal, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\n`;
+      return pv`⚠ ${word}: Zum Speichern von „${shownName(name)}“ braucht es deine Zustimmung.\n\n${changeBlock}${disclosureBlock}${chatOnlyBlock}Diese Verbindung annehmen und speichern?`;
     },
     outsideSubProcessors: (oauth, hosts, disclosures) => `lynox sendet Daten${oauth ? ' – und für das OAuth-Token das verwaltete access_token –' : ''} an Hosts ausserhalb der aufgeführten Unterauftragsverarbeiter von lynox: ${hosts.join(', ')}.\n\n${disclosures}`,
     redirect: (hosts) => `Zur Freigabe dieser Verbindung öffnet sich ${hosts.join(' und ')} in deinem eigenen Browser. Du meldest dich dort beim Anbieter an, nicht bei lynox, und was zurückkommt, wird hier für diese Verbindung gespeichert.`,
@@ -927,8 +983,8 @@ export const SECURITY_CHANGE_WORDS: Readonly<Record<DialogLanguage, SecurityChan
  * equal. The keys themselves are the wire (`src/contract/prompt.ts`).
  */
 export const CONSENT_LABELS: Readonly<Record<DialogLanguage, Readonly<Record<ConsentKey, string>>>> = {
-  en: { allow: 'Allow', deny: 'Deny', deep: 'Allow Deep', balanced: 'Run on Balanced', cancel: 'Cancel', send: 'Send', confirm: 'Confirm', merge: 'Merge', apply: 'Apply', retire: 'Retire', proceed: 'Run', adjust: 'Adjust', 'as-text': 'Write as text', 'as-formulas': 'Write as formulas' },
-  de: { allow: 'Erlauben', deny: 'Ablehnen', deep: 'Stufe Tief erlauben', balanced: 'Mit Ausgewogen ausführen', cancel: 'Abbrechen', send: 'Senden', confirm: 'Bestätigen', merge: 'Zusammenführen', apply: 'Übernehmen', retire: 'Zurückziehen', proceed: 'Ausführen', adjust: 'Anpassen', 'as-text': 'Als Text schreiben', 'as-formulas': 'Als Formeln schreiben' },
+  en: { allow: 'Allow', 'allow-host': 'Allow in this chat', 'allow-door': 'Treat {route} on this shop like other writes', deny: 'Deny', deep: 'Allow Deep', balanced: 'Run on Balanced', cancel: 'Cancel', send: 'Send', confirm: 'Confirm', merge: 'Merge', apply: 'Apply', retire: 'Retire', proceed: 'Run', adjust: 'Adjust', 'as-text': 'Write as text', 'as-formulas': 'Write as formulas' },
+  de: { allow: 'Erlauben', 'allow-host': 'In diesem Gespräch erlauben', 'allow-door': '{route} in diesem Shop wie andere Schreibzugriffe behandeln', deny: 'Ablehnen', deep: 'Stufe Tief erlauben', balanced: 'Mit Ausgewogen ausführen', cancel: 'Abbrechen', send: 'Senden', confirm: 'Bestätigen', merge: 'Zusammenführen', apply: 'Übernehmen', retire: 'Zurückziehen', proceed: 'Ausführen', adjust: 'Anpassen', 'as-text': 'Als Text schreiben', 'as-formulas': 'Als Formeln schreiben' },
 };
 
 /**
@@ -1093,7 +1149,7 @@ export const GOOGLE_DIALOG: Readonly<Record<DialogLanguage, GoogleDialog>> = {
     updateEvent: (event, calendar) => pv`Update event ${event}${calendar}`,
     nothingChanges: (head) => pv`${head}\nNothing changes.`,
     fieldsChange: (head) => pv`${head}\nThese fields change:`,
-    guestsNone: pv`Guests: none — every current guest is removed`,
+    guestsNone: shortLinePrompt(pv`Guests: none — every current guest is removed`),
     guestsReplace: (list) => pv`Guests (replace the current list): ${list}`,
     field: (key, value) => pv`${key}: ${value}`,
     deleteEvent: (event, calendar) => pv`Delete event ${event}${calendar}\nThis cannot be undone.`,
@@ -1121,7 +1177,7 @@ export const GOOGLE_DIALOG: Readonly<Record<DialogLanguage, GoogleDialog>> = {
     updateEvent: (event, calendar) => pv`Termin ${event} ändern${calendar}`,
     nothingChanges: (head) => pv`${head}\nEs ändert sich nichts.`,
     fieldsChange: (head) => pv`${head}\nDiese Felder ändern sich:`,
-    guestsNone: pv`Gäste: keine — alle bisherigen Gäste werden entfernt`,
+    guestsNone: shortLinePrompt(pv`Gäste: keine — alle bisherigen Gäste werden entfernt`),
     guestsReplace: (list) => pv`Gäste (ersetzt die bisherige Liste): ${list}`,
     field: (key, value) => pv`${key}: ${value}`,
     deleteEvent: (event, calendar) => pv`Termin ${event} löschen${calendar}\nDas lässt sich nicht rückgängig machen.`,

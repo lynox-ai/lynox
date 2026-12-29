@@ -124,12 +124,13 @@ describe('withShopifyRead — what it refuses', () => {
     expect(contractGrants('http_request', write, grant)).toBe(false);
     methods.push('POST');
     expect(contractGrants('http_request', write, grant)).toBe(false);
-    // The same widened list on a contract without the grant does grant it: the refusal above is the grant's.
-    expect(contractGrants('http_request', write, open)).toBe(true);
+    // The same widened list on an approved run's contract without the grant does grant it: the refusal above is the grant's.
+    expect(contractGrants('http_request', write, approvedRunContract(open))).toBe(true);
   });
 
   it('a contract without the grant, a stored copy included, grants none of it', () => {
-    expect(post({ ...base, httpMethods: ['POST'], pathPatterns: ['/admin/api/2026-10/graphql.json'] }, READ_P1)).toBe(false);
+    // Approved, so the GraphQL endpoint is what refuses it.
+    expect(post(approvedRunContract({ ...base, httpMethods: ['POST'], pathPatterns: ['/admin/api/2026-10/graphql.json'] }), READ_P1)).toBe(false);
     expect(post(JSON.parse(JSON.stringify(preview)) as CapabilityContract, READ_P1)).toBe(false);
     expect(post({ ...preview }, READ_P1)).toBe(false);
   });

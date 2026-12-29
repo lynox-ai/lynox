@@ -337,8 +337,9 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   // A run held by a locked tier: it names the tier.
   'slotLocked',
   // A workflow that was refused a page: said in its report and push, never stored as a result. The
-  // first puts in nothing, the second the run and the workflow.
-  'workflowReadRefused', 'workflowReadRefusedReply',
+  // first puts in nothing, the second the run and the workflow. A scheduled task refused a page: said
+  // in its push only, never stored.
+  'workflowReadRefused', 'workflowReadRefusedReply', 'taskReadRefusedNoAnswer', 'taskReadRefusedOwnerReport',
 ]);
 
 /**
@@ -357,10 +358,12 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
 export const FRAGMENT_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
   'capUnverifiable', 'holdExhausted', 'capNextSelf', 'capRestart', 'capSupportIfStays',
   'notRunWaits', 'notRunWaitsCheck', 'notRunSkipped', 'notRunWatchNext', 'notRunWatchFirst',
-  'notRunByHand', 'notRunEventNotAgain', 'waitingNext', 'contentRefused', 'contentNextTask',
+  'notRunByHand', 'notRunEventNotAgain', 'notRunEndsAnswer', 'notRunEndsContent', 'waitingNext', 'contentRefused', 'contentNextTask',
   'contentNextWatch', 'logNamesReason',
   // Stored only after the locked-tier notice of a one-shot it switched off.
   'slotLockedSwitchedOff',
+  // Said in a push only, never stored: a run's own text that reads like it is not lynox's.
+  'taskReadRefusedOwnerReport',
 ]);
 
 let engineResults: ReadonlySet<string> | undefined;
@@ -672,6 +675,37 @@ function createdNote(task: object, byOwner: boolean): string {
 }
 
 /**
+ * Where someone the owner let in reads what they get when a plan runs: the plan's card, which says it
+ * per kind in fixed words (`triggers.grant_end.*`, TriggersView), never the model's retelling of it
+ * (U-837, U-853). The report only points there, in their dialog language.
+ */
+export const GRANT_END_POINTER: Readonly<Record<'de' | 'en', string>> = Object.freeze({
+  en: 'What you get when it runs is shown on its card under Automation › Triggers.',
+  de: 'Was du bekommst, wenn er läuft, steht auf seiner Karte unter Automation › Trigger.',
+});
+
+/**
+ * The line a created trigger's report ends with in the session of someone the owner let in. None in
+ * the owner's, and none for a row whose card shows no such line (only a run or a workflow has one),
+ * so the pointer never sends the person to a card that says nothing (U-853).
+ */
+function grantEndNote(agent: IAgent, task: object): string {
+  if (isOwnerPrincipal(agent.principal)) return '';
+  const effect = (task as { effect?: unknown }).effect;
+  if (effect !== 'run_agent' && effect !== 'run_workflow') return '';
+  return `\nTell the person in this chat: ${GRANT_END_POINTER[agent.dialogLanguage ?? 'en']}`;
+}
+
+/**
+ * A row someone the owner let in set up waits for the owner's stamp: it runs once the owner confirms,
+ * whenever that is, so its report names no run time (the time it would have run reads as a promise;
+ * U-837). The owner confirms their own row, so their report keeps the time.
+ */
+function waitsForOwner(task: object, byOwner: boolean): boolean {
+  return !byOwner && pendingConsent(task, false) !== '';
+}
+
+/**
  * The page a `task_create` call sets up a watch on, or `null`: the handler takes `workflow_id`
  * first, then `schedule`, and only then `watch_url`, so a call with one of those creates no watch.
  */
@@ -717,6 +751,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
     return url !== null && carriesAddress(url);
   },
   readAddress: (input) => watchedUrl(input),
+  readUrl: (input) => watchedUrl(input),
   definition: {
     name: 'task_create',
     description: 'Create a task for a concrete deliverable with a deadline or assignee. Not for general notes (use memory_store with status namespace). Only create tasks when the user requests it or a clear action item emerges.',
@@ -841,7 +876,9 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         ...(isOwnerPrincipal(agent.principal)
           ? { createdBy: agent.writeAuthor === principalTag(OWNER_PRINCIPAL) ? principalTag(OWNER_PRINCIPAL) : runTagOf(agent) }
           : { createdBy: principalTag(agent.principal), createdMandateId: mandateIdOf(agent.principal) }),
-        ...(createdUntrusted !== 'none' ? { createdUntrusted } : {}),
+        // 'none' too, written out: a trigger whose turn read nothing says so, and stays apart from
+        // one whose record carries no answer.
+        createdUntrusted,
         // The model formulates the title and description here, whoever's turn asked for them: a
         // turn the owner or a mandate typed still has the model write the words.
         textBy: MODEL_TEXT_AUTHOR,
@@ -892,32 +929,35 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         // confirmed (see below). The library route creates the task as
         // part of confirming, so the refusal says not to create it here again.
         // Only the id is echoed: this tool's result is not scanned, and the
-        // stored name is free text written by someone else. A workflow this
-        // cannot find is left, for the owner, to the manager, which stores the
-        // task, and the worker, which reports the missing target at its tick.
+        // stored name is free text written by someone else.
         const { getPipeline } = await import('./pipeline.js');
         const planned = getPipeline(input.workflow_id, agent.toolContext.runHistory, agent.principal);
-        // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
-        // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`). A
-        // workflow this cannot find has no author to check, so a mandate's schedule on it is refused:
-        // as missing when no row has the id, as unreadable when one does (its definition did not parse).
-        if (!isOwnerPrincipal(agent.principal)) {
-          const { foreignWorkflowScheduleRefusal, MISSING_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL } = await import('../../core/plan-stamp.js');
+        // A workflow this cannot find is refused for every caller, the owner included: a task stored
+        // for it would do nothing until its first tick and then report the workflow as gone. As
+        // missing when no row has the id, as unreadable when one does (its definition did not parse).
+        if (!planned) {
+          const { MISSING_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_OWN_WORKFLOW_SCHEDULE_REFUSAL } = await import('../../core/plan-stamp.js');
           const asked = input.workflow_id;
-          const stored = (): boolean => {
-            try { return agent.toolContext.runHistory?.getWorkflowAuthorship(asked) !== undefined; } catch { return true; }
-          };
+          let stored: boolean;
+          try { stored = agent.toolContext.runHistory?.getWorkflowAuthorship(asked) !== undefined; } catch { stored = true; }
+          const refusal = !stored
+            ? MISSING_WORKFLOW_SCHEDULE_REFUSAL
+            : isOwnerPrincipal(agent.principal) ? UNREADABLE_OWN_WORKFLOW_SCHEDULE_REFUSAL : UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL;
+          return `Error: workflow ${asked}: ${refusal}`;
+        }
+        // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
+        // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`).
+        if (!isOwnerPrincipal(agent.principal)) {
+          const { foreignWorkflowScheduleRefusal } = await import('../../core/plan-stamp.js');
           // A workflow written in a chat they may not read is not theirs to plan on either, as at
           // `POST /api/tasks` (`workflowHiddenFromReader`); before the rest, so nothing of it is read out.
-          if (planned && workflowHiddenFromReader(agent.principal, { history: agent.toolContext.runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
+          if (workflowHiddenFromReader(agent.principal, { history: agent.toolContext.runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
             return `Error: ${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
           }
-          const refusal = planned
-            ? foreignWorkflowScheduleRefusal(agent.principal, planned.id, agent.toolContext.runHistory)
-            : stored() ? UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL : MISSING_WORKFLOW_SCHEDULE_REFUSAL;
-          if (refusal !== null) return `Error: workflow ${planned?.id ?? input.workflow_id}: ${refusal}`;
+          const refusal = foreignWorkflowScheduleRefusal(agent.principal, planned.id, agent.toolContext.runHistory);
+          if (refusal !== null) return `Error: workflow ${planned.id}: ${refusal}`;
         }
-        if (planned) {
+        {
           const stampState = agent.toolContext.runHistory?.workflowStampState(planned) ?? workflowStampState(null, planned, undefined);
           // What the workflow is decides first, by the rule every create path asks (`newPlanRefusalKind`):
           // the chat refuses a workflow that waits for the owner's stamp to anyone.
@@ -940,22 +980,21 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
                 : null;
           if (unschedulable !== null) return `Error: workflow ${planned.id} ${unschedulable}`;
         }
-        const plannedId = planned?.id;
-        const workflowId = input.workflow_id;
+        const plannedId = planned.id;
         return withInstanceWrite(agent, { site: 'task_create#workflow', kind: 'create', store: 'tasks', target: () => [['type', 'workflow'], ['workflow', plannedId]], main: ['create'] }, (w) => {
           const task = w.run('create', () => managerRef.createPipelineTask({
             ...forTrigger(),
             // The workflow checked above: a prefix the store resolves on its own may name another.
-            pipelineId: plannedId ?? workflowId,
+            pipelineId: plannedId,
             scheduleCron: input.schedule,
             ...(pipelineParams !== undefined ? { pipelineParams } : {}),
             // `createdUntrusted` rides in `baseParams`: the run this task starts has no session of
             // its own, it inherits what this one had taken in.
           }), ifReturned);
           w.created('create', task.id);
-          const nextRun = task.next_run_at ? ` — next run: ${task.next_run_at}` : '';
+          const nextRun = task.next_run_at && !waitsForOwner(task, byOwner) ? ` — next run: ${task.next_run_at}` : '';
           const scheduleInfo = input.schedule ? ` (schedule: ${input.schedule})` : '';
-          return `Workflow task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${scheduleInfo}${createdNote(task, byOwner)}`)}`;
+          return `Workflow task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${scheduleInfo}${createdNote(task, byOwner)}`)}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -967,8 +1006,8 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
             scheduleCron,
           }), ifReturned);
           w.created('create', task.id);
-          const nextRun = task.next_run_at ? ` — next run: ${task.next_run_at}` : '';
-          return `Scheduled task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${createdNote(task, byOwner)}`)}`;
+          const nextRun = task.next_run_at && !waitsForOwner(task, byOwner) ? ` — next run: ${task.next_run_at}` : '';
+          return `Scheduled task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${createdNote(task, byOwner)}`)}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -988,7 +1027,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
             watchIntervalMinutes: intervalMinutes,
           }), ifReturned);
           w.created('create', task.id);
-          return `Watch task created: ${formatTaskLine(task, taskReaderOf(agent), ` — it checks ${input.watch_url} every ${String(intervalMinutes)}min${createdNote(task, byOwner)}`)}`;
+          return `Watch task created: ${formatTaskLine(task, taskReaderOf(agent), ` — it checks ${input.watch_url} every ${String(intervalMinutes)}min${createdNote(task, byOwner)}`)}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -999,7 +1038,9 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         return withInstanceWrite(agent, { site: 'task_create#one-shot', kind: 'create', store: 'tasks', target: () => [['type', 'one-shot']], main: ['create'] }, (w) => {
           const task = w.run('create', () => managerRef.create({ ...forTrigger(), nextRunAt: input.run_at }), ifReturned);
           w.created('create', task.id);
-          return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}`;
+          // Waiting for the owner, it runs once they confirm, whenever that is: no time is named.
+          if (waitsForOwner(task, byOwner)) return `One-shot task created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent, task)}`;
+          return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent, task)}`;
         });
       }
 
@@ -1008,7 +1049,8 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       return withInstanceWrite(agent, { site: 'task_create#todo', kind: 'create', store: 'tasks', target: () => [['type', 'todo']], main: ['create'] }, (w) => {
         const task = w.run('create', () => managerRef.create(createsTrigger(baseParams) ? forTrigger() : baseParams), ifReturned);
         w.created('create', task.id);
-        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}`;
+        // A to-do assigned to lynox is a trigger that runs on its own (`createsTrigger`), as a run.
+        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${grantEndNote(agent, task)}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_create', e);
@@ -1032,6 +1074,7 @@ export const TASK_CREATED_BEGINNINGS = [
   'Scheduled task created: ',
   'Watch task created: ',
   'Task scheduled for ',
+  'One-shot task created: ',
   'Created: ',
 ] as const;
 
@@ -1180,7 +1223,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         // string, which the LLM is already trained to read back).
         // Only a trigger (TriggerRecord) carries a schedule — narrow via `in`
         // since the v42 split removed these columns from the TODO (TaskRecord).
-        const scheduleNote = 'next_run_at' in task && task.next_run_at
+        const scheduleNote = 'next_run_at' in task && task.next_run_at && !waitsForOwner(task, isOwnerPrincipal(agent.principal))
           ? ` — next run: ${task.next_run_at}`
           : 'schedule_cron' in task && task.schedule_cron
             ? ` — schedule: ${task.schedule_cron}`

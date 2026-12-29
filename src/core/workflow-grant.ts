@@ -456,7 +456,7 @@ export interface GrantAcceptStores {
     deleteTrigger(id: string): boolean;
   };
   taskManager: {
-    createPipelineTask(params: { title: string; pipelineId: string; scheduleCron: string; pipelineParams: string }): { id: string };
+    createPipelineTask(params: { title: string; pipelineId: string; scheduleCron: string; pipelineParams: string; createdUntrusted: 'none' }): { id: string };
   };
   hasher: GrantHasher;
 }
@@ -482,7 +482,7 @@ export function acceptWorkflowGrant<T extends { id: string }>(
   planned: PlannedPipeline,
   req: WorkflowGrantRequest & { checksum: unknown; name: unknown; title: string },
   by: string,
-  stores: Omit<GrantAcceptStores, 'taskManager'> & { taskManager: { createPipelineTask(params: { title: string; pipelineId: string; scheduleCron: string; pipelineParams: string }): T } },
+  stores: Omit<GrantAcceptStores, 'taskManager'> & { taskManager: { createPipelineTask(params: { title: string; pipelineId: string; scheduleCron: string; pipelineParams: string; createdUntrusted: 'none' }): T } },
 ): GrantAcceptResult<T> {
   const prepared = prepareWorkflowGrant(planned, req, stores.hasher);
   if (!prepared.ok) return { ok: false, status: 400, error: prepared.error };
@@ -494,6 +494,9 @@ export function acceptWorkflowGrant<T extends { id: string }>(
     pipelineId: planned.id,
     scheduleCron: req.cron,
     pipelineParams: JSON.stringify(prepared.boundParams),
+    // Accepted in the owner's browser session (the route refuses a token), nothing from outside:
+    // 'none', written out, as on every trigger the owner creates.
+    createdUntrusted: 'none',
   });
   const now = new Date().toISOString();
   const name = grantName(req.name);

@@ -2207,6 +2207,29 @@ const MIGRATIONS: string[] = [
      WHERE connection_kind = 'api' AND cause = 'owner_delete' AND kind IN ('erasure', 'closing')
        AND connection_id NOT IN (SELECT id FROM connections WHERE kind = 'api')
      GROUP BY connection_id;`,
+  // v110: the judge a judged run's start was shown and judges with (`judge_model`, bulk-ledger.ts):
+  // `<provider>:<model id>`; the judge halts as `judgeModelChanged` instead of calling another
+  // one. No secret, plain like `judge_started_at`. NULL where no judge was started yet. A run still judging from
+  // before gets '' — no model — so it halts at its next judge call, and the owner's next start
+  // sets it: which model it was shown is not known.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (110);
+   ALTER TABLE bulk_runs ADD COLUMN judge_model TEXT;
+   UPDATE bulk_runs SET judge_model = '' WHERE judge_rule IS NOT NULL AND judge_started_at IS NOT NULL AND phase = 'planned';`,
+  // v111: the plugin doors the owner lets be treated like any other write, each on one shop
+  // (`plugin-door-allow.ts`): the service as an approval names it, the kind of door and its name, as
+  // the engine read them from the request. Rows are only added and removed; the trigger refuses any
+  // change to one. No row is written here.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (111);
+   CREATE TABLE IF NOT EXISTS plugin_door_allow (
+     host       TEXT NOT NULL CHECK (host <> ''),
+     door       TEXT NOT NULL CHECK (door IN ('wc_ajax', 'admin_ajax', 'rest')),
+     name       TEXT NOT NULL CHECK (name <> ''),
+     created_at TEXT NOT NULL,
+     created_by TEXT NOT NULL,
+     PRIMARY KEY (host, door, name)
+   ) WITHOUT ROWID;
+   CREATE TRIGGER IF NOT EXISTS plugin_door_allow_unchanged BEFORE UPDATE ON plugin_door_allow
+   BEGIN SELECT RAISE(ABORT, 'a plugin door is only added or removed'); END;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

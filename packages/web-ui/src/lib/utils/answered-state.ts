@@ -6,11 +6,12 @@ import { consentAnswer, type ConsentKind } from '../contract/prompt.js';
  * keys has a state, and a skip (`__dismissed__`) has one for any question. Any other answer (a
  * question the model wrote, typed text, an adjust to a plan) has none and is shown as given.
  */
-export type AnsweredState = 'allowed' | 'denied' | 'deep-allowed' | 'balanced' | 'as-text' | 'as-formulas' | 'skipped';
+export type AnsweredState = 'allowed' | 'allowed-in-chat' | 'denied' | 'deep-allowed' | 'balanced' | 'as-text' | 'as-formulas' | 'skipped';
 
 /** The words of each state (`i18n.svelte.ts`). */
 export const ANSWERED_STATE_KEY: Readonly<Record<AnsweredState, string>> = {
 	allowed: 'chat.answered_allowed',
+	'allowed-in-chat': 'chat.answered_allowed_in_chat',
 	denied: 'chat.answered_denied',
 	'deep-allowed': 'chat.answered_deep_allowed',
 	balanced: 'chat.answered_run_balanced',
@@ -25,7 +26,7 @@ export type RunningState = Exclude<AnsweredState, 'skipped'>;
 /** The acknowledgement between a click and the run's next output: the same state as the bar,
  *  with what the run does next, so the two never say different things. */
 export const ANSWERED_RUNNING_KEY: Readonly<Record<RunningState, string>> = {
-	allowed: 'chat.permission_running', denied: 'chat.permission_denied_running',
+	allowed: 'chat.permission_running', 'allowed-in-chat': 'chat.running_allowed_in_chat', denied: 'chat.permission_denied_running',
 	'deep-allowed': 'chat.running_deep_allowed', balanced: 'chat.running_balanced',
 	'as-text': 'chat.running_as_text', 'as-formulas': 'chat.running_as_formulas',
 };
@@ -56,6 +57,9 @@ export function answeredState(consent: ConsentKind | undefined, answer: string):
 			return 'as-text';
 		case 'as-formulas':
 			return 'as-formulas';
+		// A yes for further reads of the host in this chat says so: it holds past this one read.
+		case 'allow-host':
+			return 'allowed-in-chat';
 		default:
 			return 'allowed';
 	}

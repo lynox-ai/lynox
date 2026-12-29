@@ -635,7 +635,7 @@ describe('going on from a run that halted', () => {
 		for (const k of none.filter((key) => key !== 'shopifySelfHosted' && key !== 'shopifyNoApiVersion' && key !== 'connectionErasing' && key !== 'containedTarget')) {
 			expect(bulkRestartNoneNote(k), k).toBe(asksInChat(k) ? null : 'bulk.restart.none');
 		}
-		expect(none.filter(asksInChat)).toEqual(['listTooLarge']);
+		expect(none.filter(asksInChat)).toEqual(['idle', 'listTooLarge']);
 	});
 
 	// Over the engine's own set, not a list: every halt an atomic run ends in has its sentence.
@@ -747,6 +747,30 @@ describe('going on from a run that halted', () => {
 		expect(bulkSentUnknownText({ ...done, kind: 'apply', sentUnknown: 1 }, DE)).toBe(DE.t('bulk.sent_unknown.one'));
 		expect(bulkSentUnknownText({ ...done, kind: 'apply', sentUnknown: 1 }, DE)).toMatch(/im Chat/);
 		expect(bulkSentUnknownText({ phase: 'done', haltKey: null, haltReason: null, sentUnknown: 1 }, DE)).toBe(DE.t('bulk.sent_unknown.one'));
+	});
+
+	it('says a write\'s unclear sends after a finished undo with the way back, another undo, never a new plan', () => {
+		const undone = { phase: 'done', haltKey: null, haltReason: null, kind: 'apply', undoFinished: true } as const;
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 1 }, DE)).toBe('Bei einem Ziel ist offen, ob die Änderung beim Anbieter angekommen ist. Die Sendung blieb ohne klare Antwort. lynox sendet sie nicht noch einmal, sonst könnte die Änderung doppelt ankommen. Die Rücknahme dieses Laufs ist fertig, die Änderung kann aber noch ankommen. Sieh beim Anbieter nach. Steht sie dort, nimm den Lauf noch einmal zurück.');
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 3 }, DE)).toBe('Bei 3 Zielen ist offen, ob die Änderung beim Anbieter angekommen ist. Die Sendungen blieben ohne klare Antwort. lynox sendet sie nicht noch einmal, sonst könnten Änderungen doppelt ankommen. Die Rücknahme dieses Laufs ist fertig, die Änderungen können aber noch ankommen. Sieh beim Anbieter nach. Steht eine dort, nimm den Lauf noch einmal zurück.');
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 1 }, EN)).toBe('For one target it is unclear whether the change reached the provider. The send got no clear answer. lynox does not send it again, or the change could arrive twice. The undo of this run has finished, but the change may still arrive. Check at the provider. If it is there, undo the run again.');
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 3 }, EN)).toBe('For 3 targets it is unclear whether the change reached the provider. The sends got no clear answer. lynox does not send them again, or changes could arrive twice. The undo of this run has finished, but the changes may still arrive. Check at the provider. If one is there, undo the run again.');
+		// A mandate reads that only the owner undoes the run again.
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 1 }, bulkMandateI18n(DE))).toMatch(/Steht sie dort, kann nur der Inhaber dieser Instanz den Lauf noch einmal zurücknehmen\. Bitte den Inhaber darum\.$/);
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 3 }, bulkMandateI18n(EN))).toMatch(/If one is there, only the owner of this instance can undo the run again\. Ask the owner to do so\.$/);
+		// Every new mandate sentence of this way back ends on its own sentence, no semicolon.
+		for (const tr of [bulkMandateI18n(DE), bulkMandateI18n(EN)]) {
+			for (const k of ['bulk.sent_unknown.one_after_undo', 'bulk.sent_unknown.many_after_undo', 'bulk.target_error.write_failed_undo_unchanged', 'bulk.target_error.redirect_undo_unchanged', 'bulk.target_error.sent_unknown_undo_unchanged']) {
+				const text = tr.t(k);
+				expect(text).not.toContain(';');
+				expect(text).toMatch(/(?:zurücknehmen\. Bitte den Inhaber darum|undo the run again\. Ask the owner to do so)\.$/);
+			}
+		}
+		for (const s of [bulkSentUnknownText({ ...undone, sentUnknown: 1 }, DE)!, bulkSentUnknownText({ ...undone, sentUnknown: 3 }, bulkMandateI18n(DE))!]) expect(s).not.toMatch(/im Chat/);
+		// An undo has its own words, the mark or not; no undo finished keeps the chat.
+		expect(bulkSentUnknownText({ ...undone, kind: 'undo', sentUnknown: 1 }, DE)).toBe(bulkSentUnknownText({ ...undone, kind: 'undo', undoFinished: undefined, sentUnknown: 1 }, DE));
+		expect(bulkSentUnknownText({ ...undone, undoFinished: undefined, sentUnknown: 1 }, DE)).toBe(DE.t('bulk.sent_unknown.one'));
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 0 }, DE)).toBeNull();
 	});
 
 	it('says the same about targets an earlier send left unclear on every halt, a finished run and every size', () => {
@@ -974,6 +998,29 @@ describe('going on from a run that halted', () => {
 		expect(bulkHaltText(at('judgeProvider'), true, DE, true)).toEqual({ cause: de['bulk.start.no_judge_model'], before: null });
 		expect(bulkHaltText(at('expired'), true, DE, true)).toBeNull();
 		expect(bulkHaltText(at('awaitingStart'), true, DE, true)).toBeNull();
+	});
+
+	// U-826: both models, as the start names them.
+	it('names the model at the start and the model now on a halt for a changed model, and the start\'s own sentence where none judges now', () => {
+		const now = { judgeServedBy: { provider: 'fireworks', label: 'Nemotron 3 Ultra' } };
+		const atStart = { judgeServedAtStart: { provider: 'anthropic', label: 'Claude Haiku 4.5' } };
+		expect(bulkHaltText({ ...at('judgeModelChanged', now), ...atStart }, true, DE, true)).toEqual({
+			cause: 'lynox hat den Lauf angehalten, weil sich das Modell für die Urteile geändert hat: Beim Start war es Anthropic · Claude Haiku 4.5, jetzt ist es Fireworks · Nemotron 3 Ultra. Die bisherigen Urteile bleiben. Setzt du fort, beurteilt Fireworks · Nemotron 3 Ultra die übrigen Ziele.',
+			before: null,
+		});
+		expect(bulkHaltText({ ...at('judgeModelChanged', now), ...atStart }, true, EN, true)?.cause).toBe(
+			'lynox stopped the run because the model for the verdicts has changed: at the start it was Anthropic · Claude Haiku 4.5, now it is Fireworks · Nemotron 3 Ultra. The verdicts so far are kept. If you go on, Fireworks · Nemotron 3 Ultra judges the remaining targets.',
+		);
+		// Started before the model was kept: the page does not name one it does not know.
+		const unknown = bulkHaltText(at('judgeModelChanged', now), true, DE, true)!.cause;
+		expect(unknown).toContain('Jetzt ist es Fireworks · Nemotron 3 Ultra.');
+		expect(unknown).not.toMatch(/Beim Start war es|geändert|\{/);
+		expect(unknown.startsWith('lynox hat den Lauf angehalten, weil es nicht prüfen kann,')).toBe(true);
+		expect(bulkHaltText({ ...at('judgeModelChanged'), ...atStart }, true, DE, true)).toEqual({ cause: de['bulk.start.no_judge_model'], before: null });
+		// A mandate reads that the owner goes on, never that it can.
+		const forMandate = bulkHaltText({ ...at('judgeModelChanged', now), ...atStart }, true, bulkMandateI18n(DE), true)!.cause;
+		expect(forMandate).toContain('Setzt der Inhaber fort, beurteilt Fireworks · Nemotron 3 Ultra die übrigen Ziele.');
+		expect(bulkHaltText(at('judgeModelChanged', now), true, bulkMandateI18n(EN), true)!.cause).toContain('If the owner goes on,');
 	});
 
 	it('shows a small spend, not nothing', () => {
@@ -1261,7 +1308,7 @@ describe('going on from a run that halted', () => {
 	});
 
 	it('places every halt the engine names for a write run', () => {
-		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider',
+		const PLANNING_ONLY = ['awaitingStart', 'idle', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider', 'judgeModelChanged',
 			// Neither clears by going on, so a write run halted on one is offered no resume: an
 			// instance that lost its control plane after approval is not set up again by resuming.
 			'shopifySelfHosted', 'shopifyNoApiVersion'];
@@ -2349,11 +2396,18 @@ describe('what the preview says about a target lynox leaves out', () => {
 		// One the page was not told: the sentence that names none.
 		expect(bulkInvalidText('new_link_domain', true, true, own, { ...judged, linkDomain: undefined })).toBe('drop it, or by hand in Shopify');
 		expect(bulkInvalidText('url_scheme', true, true, own, judged)).toBe('not a link, by hand in Shopify');
+		// A field lynox could not read says so, by name where it may, on a judged run as on any (U-807).
+		table['bulk.invalid.new_link_domain_unread'] = 'not checked, by hand {where}';
+		table['bulk.invalid.new_link_domain_unread_named'] = 'not checked {domain}, by hand {where}';
+		expect(bulkInvalidText('new_link_domain_unread', true, true, own, judged)).toBe('not checked video.example, by hand in Shopify');
+		expect(bulkInvalidText('new_link_domain_unread', false, true, own, { ...ctx, linkDomain: undefined })).toBe('not checked, by hand where you manage them');
 	});
 	it('holds the released link sentences word for word, in both languages', () => {
 		const released: [string, string, string][] = [
 			["new_link_domain", "Der neue Text verweist auf eine Domain, auf die dieses Produkt bisher nicht verweist: als Link, als Adresse allein auf einer Zeile oder in einem Shortcode, etwa für ein Video. Auch ein Dateiname wie „video.mp4“ in einem Shortcode zählt als Domain. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand {where}.", "The new text points to a domain this product did not point to before: in a link, as an address on a line of its own or in a shortcode, such as a video. A file name like “video.mp4” in a shortcode also counts as a domain. lynox does not write the text. Ask lynox in the chat to plan the run again without it. If it belongs there as it is, write the text by hand {where}."],
 			["new_link_domain_judged", "Der neue Text verweist auf eine Domain, auf die dieses Produkt bisher nicht verweist und die nicht unter den erlaubten Link-Domains des Laufs steht: als Link, als Adresse allein auf einer Zeile oder in einem Shortcode, etwa für ein Video. Auch ein Dateiname wie „video.mp4“ in einem Shortcode zählt als Domain. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf neu zu planen: ohne diesen Verweis, oder, wenn er so hineingehört, mit der Domain unter „Erlaubte Link-Domains“, die du beim Start der Beurteilung einträgst. Du kannst den Text auch von Hand schreiben {where}.", "The new text points to a domain this product did not point to before and that is not among the run's allowed link domains: in a link, as an address on a line of its own or in a shortcode, such as a video. A file name like “video.mp4” in a shortcode also counts as a domain. lynox does not write the text. Ask lynox in the chat to plan the run again: without it, or, if it belongs there as it is, with the domain added under “Allowed link domains” when you start judging. You can also write the text by hand {where}."],
+			["new_link_domain_unread", "Der neue Text verweist auf eine Domain. Ob dieses Produkt schon darauf verweist, konnte lynox nicht prüfen, weil es den bisherigen Text nicht ganz lesen konnte. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand {where}.", "The new text points to a domain. lynox could not check whether this product already points to it, because it could not read all of the current text. lynox does not write the text. Ask lynox in the chat to plan the run again without this reference. If it belongs there, write the text by hand {where}."],
+			["new_link_domain_unread_named", "Der neue Text verweist auf „{domain}“. Ob dieses Produkt schon darauf verweist, konnte lynox nicht prüfen, weil es den bisherigen Text nicht ganz lesen konnte. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand {where}.", "The new text points to “{domain}”. lynox could not check whether this product already points to it, because it could not read all of the current text. lynox does not write the text. Ask lynox in the chat to plan the run again without this reference. If it belongs there, write the text by hand {where}."],
 			["url_scheme", "Der neue Text enthält eine Adresse, die kein gewöhnlicher Web- oder Mail-Link ist, etwa „javascript:“, oder in einem Shortcode einen Wert mit Doppelpunkt wie „a:b“. lynox schreibt ihn nicht. Bitte lynox im Chat, den Lauf ohne diese Adresse neu zu planen. Gehört der Wert so in den Shortcode, schreib den Text von Hand {where}.", "The new text contains an address that is not a plain web or mail link, such as “javascript:”, or a value with a colon in a shortcode, such as “a:b”. lynox does not write it. Ask lynox in the chat to plan the run again without this address. If the value belongs in the shortcode as it is, write the text by hand {where}."],
 			["url_control_char", "Der neue Text enthält in einer Adresse oder einem Shortcode-Wert unsichtbare Steuerzeichen, das Ersatzzeichen � oder einen Backslash \\, oder eine Mail-Adresse mit Leerzeichen. lynox schreibt ihn nicht. Bitte lynox im Chat, den Lauf neu zu planen, und sag dazu, dass Adressen und Shortcode-Werte keine solchen Zeichen und Mail-Adressen keine Leerzeichen enthalten sollen.", "The new text contains invisible control characters, the replacement character � or a backslash \\ in an address or a shortcode value, or a mail address with a space. lynox does not write it. Ask lynox in the chat to plan the run again and say that addresses and shortcode values must not contain such characters, and mail addresses no spaces."],
 		];

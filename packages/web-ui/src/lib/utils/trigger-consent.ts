@@ -20,7 +20,9 @@ export function awaitsConfirmation(trigger: {
 	effect?: string | undefined;
 	confirmed_at?: string | null | undefined;
 }): boolean {
-	return trigger.effect === 'run_agent' && !trigger.confirmed_at;
+	// An agent run nobody confirmed, or a backup plan no save of the Backups page stamped
+	// (`ACCEPTS_SQL` in the engine's trigger-store.ts).
+	return (trigger.effect === 'run_agent' || trigger.effect === 'backup') && !trigger.confirmed_at;
 }
 
 /**
@@ -39,7 +41,9 @@ export function showsInstruction(trigger: {
 	source?: string | undefined;
 	confirmed_at?: string | null | undefined;
 }): boolean {
-	return awaitsConfirmation(trigger) && trigger.source !== 'watch';
+	// A backup run carries out no text either: it waits for the Backups page's save, not for a
+	// consent to an instruction.
+	return awaitsConfirmation(trigger) && trigger.source !== 'watch' && trigger.effect !== 'backup';
 }
 
 /**

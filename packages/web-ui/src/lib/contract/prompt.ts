@@ -16,11 +16,23 @@
  */
 
 /** Which of the engine's own confirmations a question is. */
-export type ConsentKind = 'guard' | 'deep' | 'send' | 'google' | 'merge' | 'apply' | 'retire' | 'plan' | 'formula' | 'formula-text';
+export type ConsentKind = 'guard' | 'guard-read' | 'guard-door' | 'deep' | 'send' | 'google' | 'merge' | 'apply' | 'retire' | 'plan' | 'formula' | 'formula-text';
 
 /** The fixed keys each kind offers, in the order they are shown. */
 export const CONSENT_KEYS = {
   guard: ['allow', 'deny'],
+  /**
+   * The guard's question for a read under `guarded` after content from outside: besides a yes
+   * for this one read, a yes for further reads of this host in this chat (`ReadHostYes`).
+   */
+  'guard-read': ['allow', 'allow-host', 'deny'],
+  /**
+   * The guard's question for a write through a plugin's own door on a shop (`ConsentDoor`):
+   * besides a yes for this one write, a yes that from now on treats this door on this shop like
+   * any other write. Only the owner's browser session can give that one; the door it sets is the
+   * one the engine stored with the question, never one the answer names.
+   */
+  'guard-door': ['allow', 'allow-door', 'deny'],
   deep: ['deep', 'balanced', 'cancel'],
   /** A mail to send or a reply. */
   send: ['send', 'cancel'],
@@ -46,7 +58,7 @@ export const CONSENT_KEYS = {
 
 export type ConsentKey = (typeof CONSENT_KEYS)[ConsentKind][number];
 
-const CONSENT_KINDS: readonly ConsentKind[] = ['guard', 'deep', 'send', 'google', 'merge', 'apply', 'retire', 'plan', 'formula', 'formula-text'];
+const CONSENT_KINDS: readonly ConsentKind[] = ['guard', 'guard-read', 'guard-door', 'deep', 'send', 'google', 'merge', 'apply', 'retire', 'plan', 'formula', 'formula-text'];
 
 /** The code the reply route answers with when a consent got an answer that is none of its keys. */
 export const CONSENT_UNRECOGNISED = 'unrecognised_answer';
@@ -81,3 +93,36 @@ const CONSENT_ACTIONS: readonly ConsentAction[] = ['upload', 'create', 'move', '
 export function isConsentAction(value: unknown): value is ConsentAction {
   return typeof value === 'string' && (CONSENT_ACTIONS as readonly string[]).includes(value);
 }
+
+/** A door of a plugin of its own on a shop, as the guard reads it from a write. */
+export type ConsentDoorKind = 'wc_ajax' | 'admin_ajax' | 'rest';
+
+/**
+ * The door a `guard-door` question offers to treat like any other write: the shop (`host`, the
+ * approval's service: the host, with scheme and port where they are not https on the default
+ * port), the kind of door, and its name (a REST namespace such as `acme-pay/v1`, or the action of
+ * a `wc-ajax` or admin-ajax request). The engine reads it from the request; it is never taken
+ * from an answer.
+ */
+export interface ConsentDoor {
+  readonly host: string;
+  readonly door: ConsentDoorKind;
+  readonly name: string;
+}
+
+const CONSENT_DOOR_KINDS: readonly ConsentDoorKind[] = ['wc_ajax', 'admin_ajax', 'rest'];
+
+export function isConsentDoor(value: unknown): value is ConsentDoor {
+  if (typeof value !== 'object' || value === null) return false;
+  const { host, door, name } = value as { host?: unknown; door?: unknown; name?: unknown };
+  return typeof host === 'string' && host !== '' && typeof name === 'string' && name !== ''
+    && typeof door === 'string' && (CONSENT_DOOR_KINDS as readonly string[]).includes(door);
+}
+
+/** A door as the owner reads it: `acme-pay/v1`, `wc-ajax=acme_x`, `admin-ajax action=acme_x`. */
+export function consentDoorRoute(door: Pick<ConsentDoor, 'door' | 'name'>): string {
+  return door.door === 'rest' ? door.name : door.door === 'wc_ajax' ? `wc-ajax=${door.name}` : `admin-ajax action=${door.name}`;
+}
+
+/** The code the reply route answers with when the door a `guard-door` yes sets could not be stored. */
+export const CONSENT_DOOR_UNSAVED = 'door_unsaved';
