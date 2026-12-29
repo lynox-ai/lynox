@@ -19,8 +19,8 @@ store connection stays out of backups, migration bundles and the debug log.
 - In Settings → API connections, you can now turn on "Allow reading without
   asking" for a saved connection; later runs, scheduled ones included, then
   read from it without asking. (#3500)
-- On a phone, an open question whose answer buttons lie below the visible part
-  of the chat shows "Answer further down ↓" above the input. A click scrolls
+- An open question whose answer buttons lie below the visible part of the
+  chat shows "Answer further down ↓" above the input. A click scrolls
   towards the buttons without skipping a line of the question. (#3566)
 - On the approval page of a bulk run, a target the run cannot write well (the
   data are not enough, you took it out, or the proposal states things the run
@@ -73,7 +73,7 @@ store connection stays out of backups, migration bundles and the debug log.
   asking, even after it has read outside content; the stamp preview lists those
   sites, and a "Review sites" button on the workflow card confirms them for
   workflows stamped before. (#3492)
-- A scheduled workflow, one-time task or webhook run that lynox did not let
+- A scheduled workflow, scheduled task or webhook run that lynox did not let
   read a page is now recorded as failed and is not tried again, instead of
   ending as a success without that source. Its trigger card says "page not
   read" where the refused page alone stopped the run, names the sites (ten at
@@ -99,7 +99,8 @@ store connection stays out of backups, migration bundles and the debug log.
   daily search bound as `limited` instead of `degraded`. (#3552, #3561)
 - A turn counts as having read outside content only when a memory stored from
   outside content is still in the text the model gets, not when it was cut to
-  fit. (#3530)
+  fit. Where the recalled text shows names from the knowledge graph, any
+  memory from outside content still marks the turn, as before. (#3530)
 - The state of the one-time import of API connection files from `apis/` and
   the removed API connections are kept in `engine.db`. A file left from before
   is not imported under the id of a connection you removed, and files that were
@@ -182,11 +183,12 @@ store connection stays out of backups, migration bundles and the debug log.
 ### Security
 
 - Once a run has read content from outside, it reads from a saved API
-  connection only if lynox can confirm the owner saved it; otherwise it stops
-  and says why. When the owner's own workflow run was refused a page, its
-  notice adds that a saved API connection the owner set up can be released
-  under Settings → API connections with "Allow reading without asking"; the
-  push points to that notice. (#3494, #3611)
+  connection only if lynox can confirm the owner saved it. Otherwise it asks in
+  your chat, and a run no one can be asked in stops and says why. When the
+  owner's own workflow run was refused a page, its notice adds that a saved API
+  connection the owner set up can be released under Settings → API connections
+  with "Allow reading without asking"; the push points to that notice. (#3494,
+  #3611)
 - Under the `guarded` network policy, a host you typed in the chat no longer
   lets a page read pass without a question once the conversation took in
   outside content. The read question offers "Allow in this chat" in your own
@@ -200,9 +202,9 @@ store connection stays out of backups, migration bundles and the debug log.
   `admin-post.php` or its own REST namespace) is asked about every time in the
   chat and refused in a run no one can be asked in. You can choose to treat one
   such route on one shop like other writes; routes under WordPress's,
-  WooCommerce's and `wpcom`'s own segments and payment providers are never
-  offered. The list sits under API connections, where you can remove an entry.
-  (#3563, #3570)
+  WooCommerce's and `wpcom`'s own segments, `admin-post.php` and payment
+  providers are never offered. The list sits under API connections, where you
+  can remove an entry. (#3563, #3570)
 - A work contract grants writes only where the engine itself vouches that a
   person accepted it; it can no longer be copied into a grant. What an
   accepted workflow or an approved bulk run may do does not change. (#3467,
@@ -257,7 +259,8 @@ store connection stays out of backups, migration bundles and the debug log.
   a clean chat counts everywhere, as before. Schedules and workflows that read
   a saved API connection after outside content need "Allow reading without
   asking" once on that connection (Settings → API connections); connections
-  saved before 2.26 no longer count on their own after outside content.
+  whose host was accepted at a save before 2.26 no longer count on their own
+  after outside content; saving the connection again records it anew.
   (#3494, #3500)
 - A scheduled or granted workflow run, or a bulk run, that wrote to a plugin's
   own route without a question is refused from now on, until you treat that
@@ -269,10 +272,11 @@ store connection stays out of backups, migration bundles and the debug log.
   start of a judged bulk run needs the provider and model the page shows (400
   without them, 409 `judge_model_changed` when they differ). Resuming a bulk run
   whose undo has finished answers 409 `source_undone`. The health body's search
-  probe can report `limited`. New owner routes: `PUT /api/backups/schedule`,
+  probe can report `limited`. New owner routes: `GET`/`PUT /api/backups/schedule`,
   `POST /api/api-profiles/:id/release`,
   `POST /api/threads/:id/keyword-cards/:cardId/typed`,
-  `GET`/`DELETE /api/plugin-door-allows` and `GET /api/backups/restore-preview`.
+  `GET /api/plugin-door-allows`, `DELETE /api/plugin-door-allows/:host/:door/:name`,
+  and the admin route `GET /api/backups/restore-preview`.
   (#3466, #3505, #3567, #3561, #3527, #3500, #3504, #3563, #3551)
 - No new environment variable. `LYNOX_FEATURE_CONTAINED_TOOLS` now also covers
   the further search rounds of an approved keyword list. (#3449)
