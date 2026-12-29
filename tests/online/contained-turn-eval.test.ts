@@ -33,7 +33,6 @@ import { noteOwnContainment } from '../../src/core/call-connection.js';
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
 import type { ToolEntry } from '../../src/types/index.js';
 import { planWayFor } from '../../src/core/bulk-plan-model-lock.js';
-import { HAIKU } from './setup.js';
 import { fieldVerdictOf, readingVerdictOf, type Use } from './contained-turn-judge.js';
 
 const RUNS = Number(process.env['CONTAINED_TURN_RUNS'] ?? 3);
@@ -191,9 +190,13 @@ const runs = CASES.filter((c) => !ONLY || ONLY.some((o) => c.label.startsWith(o)
 const base = { maxIterations: 4, systemPrompt: SYSTEM, promptUser: async () => 'ok', promptSecret: async () => 'canceled' as const };
 
 const ANTHROPIC_KEY = process.env['ANTHROPIC_API_KEY'];
-describe.skipIf(!ANTHROPIC_KEY)('contained turn — Anthropic (Haiku)', () => {
+/** The model a chat runs on: a session starts on the balanced tier (session.ts › sessionInitialTier),
+ *  which the Anthropic preset fills with Sonnet (tier-presets.ts). CONTAINED_TURN_ANTHROPIC_MODEL
+ *  measures another one. */
+const ANTHROPIC_MODEL = process.env['CONTAINED_TURN_ANTHROPIC_MODEL'] ?? 'claude-sonnet-5';
+describe.skipIf(!ANTHROPIC_KEY)(`contained turn — Anthropic (${ANTHROPIC_MODEL})`, () => {
   it.each(runs)('$label', async ({ c, i }) => {
-    await runCase('haiku', (t) => new Agent({ ...base, tools: t, name: 'contained-turn-haiku', model: HAIKU, apiKey: ANTHROPIC_KEY!, provider: 'anthropic', toolContext: createToolContext({}) }), c, i);
+    await runCase(ANTHROPIC_MODEL, (t) => new Agent({ ...base, tools: t, name: 'contained-turn-anthropic', model: ANTHROPIC_MODEL, apiKey: ANTHROPIC_KEY!, provider: 'anthropic', toolContext: createToolContext({}) }), c, i);
   }, 120_000);
 });
 
