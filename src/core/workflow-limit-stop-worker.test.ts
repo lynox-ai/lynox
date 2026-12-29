@@ -200,6 +200,21 @@ describe('a scheduled workflow a spending limit stopped after step 1', () => {
     await vi.waitFor(() => { expect(p.notify).toHaveBeenCalledTimes(2); }, { timeout: 5000 });
   });
 
+  it('a run that also held an overwrite keeps that failure: it says more about what the run did not do', async () => {
+    const p = boot();
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    runner.run = () => Promise.resolve({ ok: true, status: 'failed', runId: 'run-1', error: LIMIT_STOP_ERRORS.run, limitStop: STOP_RUN, costUsd: 0.0035, overwritesHeld: [{ table: 'products', rows: 120 }] });
+    await p.loop.tick();
+    await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+    const r = row(p);
+    expect(r.last_run_status).toBe('failed');
+    expect(storedRunCause({ last_run_status: r.last_run_status ?? undefined, last_run_cause: r.last_run_cause ?? undefined })).toMatchObject({ kind: 'overwrite_held', tables: ['products'], rows: 120 });
+    // Not the limit's card nor its push.
+    const en = WORKER_NOTICES.en;
+    expect(r.last_run_result ?? '').not.toContain(en.limitStopLead('run', 1, 2, '$0.12'));
+    expect(JSON.stringify(p.notify.mock.calls)).not.toContain(en.limitStopLead('run', 1, 2, '$0.12'));
+  });
+
   it('a run that ended otherwise in between makes the next same stop told again', async () => {
     const p = boot();
     vi.spyOn(process.stderr, 'write').mockReturnValue(true);
