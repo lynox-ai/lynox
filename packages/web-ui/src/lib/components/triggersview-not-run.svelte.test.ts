@@ -152,3 +152,36 @@ describe('a trigger whose last run never started', () => {
 		expect(await render('de', undefined, { last_run_status: 'success' })).toBeNull();
 	});
 });
+
+describe('a trigger that did not start while model calls are held until the owner decides', () => {
+	// The list says who reads it (`viewer`); the owner reads where to decide, a person with access
+	// that the owner decides first.
+	function listFor(viewer: 'owner' | 'mandate'): void {
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+			const u = String(url);
+			if (u.endsWith('/triggers')) return json(200, { triggers: rows, viewer });
+			if (u.endsWith('/triggers/paused-count')) return json(200, { viewer, count: 0 });
+			if (u.endsWith('/secrets/status')) return json(200, { managed: 'managed' });
+			return json(200, {});
+		}));
+	}
+	const HELD = (once: boolean) => ({ kind: 'not_run', cause: { kind: 'provider_switch', once }, managed: true, selfHosted: false });
+
+	it('the owner reads where to decide, and that missed runs are not made up', async () => {
+		listFor('owner');
+		const line = await render('de', HELD(false));
+		expect(line!.textContent).toBe('Nicht gestartet: Du hast noch nicht entschieden, ob lynox für Shopify zu Anthropic wechselt. Die Karte dazu steht im Chat über dem Eingabefeld. Versäumte Läufe holt lynox nicht nach.');
+	});
+
+	it('a one-shot reads that it starts once lynox has switched', async () => {
+		listFor('owner');
+		const line = await render('en', HELD(true), { schedule_cron: undefined });
+		expect(line!.textContent).toBe('Not started yet: you have not yet decided whether lynox switches to Anthropic for Shopify. The card for it is in the chat above the input field. It starts once lynox has switched to Anthropic.');
+	});
+
+	it('a person with access reads that the owner decides, without the card', async () => {
+		listFor('mandate');
+		const line = await render('de', HELD(false));
+		expect(line!.textContent).toBe('Nicht gestartet: Der Inhaber dieser Instanz hat noch nicht entschieden, ob lynox für Shopify zu Anthropic wechselt. Versäumte Läufe holt lynox nicht nach.');
+	});
+});
