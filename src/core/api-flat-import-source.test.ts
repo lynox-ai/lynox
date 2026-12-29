@@ -69,7 +69,7 @@ function iface(path: string, name: string): string {
 }
 
 describe('the markers in apis/ are read once, at the boot, and never written', () => {
-  it('each marker name stands only in its constant in api-store.ts, and the constants are read only inside mapFlatImportState', () => {
+  it('each marker name stands only in its constant in api-store.ts, and the constants are read only inside mapFlatImportState and classifyFlatFiles', () => {
     for (const marker of ['.import-pending', '.imported-to-connections']) {
       expect(namedIn(marker), marker).toEqual([{ file: 'core/api-store.ts', in: null }]);
     }
@@ -78,12 +78,21 @@ describe('the markers in apis/ are read once, at the boot, and never written', (
       // The declaration, then every read inside the mapping.
       expect(uses[0], constant).toEqual({ file: 'core/api-store.ts', in: null });
       expect(uses.slice(1).length, constant).toBeGreaterThan(0);
-      expect(uses.slice(1).every((u) => u.file === 'core/api-store.ts' && u.in === 'mapFlatImportState'), constant).toBe(true);
+      // The export's per-file judgement reads a marker too, never writes one.
+      expect(uses.slice(1).every((u) => u.file === 'core/api-store.ts' && (u.in === 'mapFlatImportState' || u.in === 'classifyFlatFiles')), constant).toBe(true);
+      expect(uses.slice(1).some((u) => u.in === 'mapFlatImportState'), constant).toBe(true);
     }
   });
 
   it('mapFlatImportState writes, renames and removes no file', () => {
     expect(body(at('core/api-store.ts'), 'mapFlatImportState')).not.toMatch(/\b(writeFileSync|appendFileSync|renameSync|unlinkSync|rmSync|rmdirSync|openSync|mkdirSync)\b/);
+  });
+
+  it('classifyFlatFiles, the other reader of the markers, writes, renames and removes no file', () => {
+    // Its reads go through readFlatEntry, outside this body, which opens O_RDONLY.
+    const judged = body(at('core/api-store.ts'), 'classifyFlatFiles');
+    expect(judged).toMatch(/\breadFlatEntry\b/);
+    expect(judged).not.toMatch(/\b(writeFileSync|appendFileSync|renameSync|unlinkSync|rmSync|rmdirSync|openSync|mkdirSync|copyFileSync|truncateSync|chmodSync|linkSync|symlinkSync)\b/);
   });
 
   it('mapFlatImportState is called only from the boot\'s persistence phase', () => {

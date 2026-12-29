@@ -373,6 +373,13 @@ describe('what a reminder says (consentReminderMessages)', () => {
     expect(m!.body).toContain('It was set up after reading content from outside.');
   });
 
+  it.each([['records the clean cause', { created_untrusted: 'none' }], ['carries no answer', {}]] as const)('says nothing of outside content for a trigger whose record %s', (_label, over) => {
+    const [m] = consentReminderMessages([rec(over)]);
+    expect(m!.body).not.toContain('outside');
+    // The same body as one asked with a clean creator.
+    expect(m!.body).toBe(consentReminderMessages([rec()])[0]!.body);
+  });
+
   it('puts the title on one line, cut, inside quotes — never in the headline', () => {
     const long = `Line one\n\nline two ${'x'.repeat(200)}`;
     const [m] = consentReminderMessages([rec({ title: long })]);

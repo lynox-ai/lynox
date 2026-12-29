@@ -23,12 +23,16 @@
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
 		BULK_STEPS, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkReplanIdle, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
-		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
+		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkUndoHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkProbeNameAfterParts, bulkProbeNameFloor, bulkWooProductId, bulkWooVariationIds, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
+	import { bulkDiscussName } from './bulk-runs.js';
+	import { bulkNoDataMissing, bulkNoDataCountText, bulkNoDataFilteredText, bulkDiscussable } from './bulk-runs.js';
+	import { goto } from '$app/navigation';
+	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import { bulkShownAsChange, bulkUnwrittenReasonKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause } from './bulk-runs.js';
 
@@ -545,6 +549,7 @@
 		start_domains_frozen: 'bulk.start_domains.frozen',
 		shopify_off: 'bulk.resume.refused.shopify_off',
 		undo_stale: 'bulk.resume.refused.undo_stale',
+		source_undone: 'bulk.resume.refused.source_undone',
 		// Wherever the engine asks for the confirmation of an unmeasured form, the page asks for it
 		// above the button (`resumeConfirmAsked`): never the engine's English.
 		unmeasured_unconfirmed: 'bulk.resume.refused.unmeasured_unconfirmed',
@@ -553,6 +558,7 @@
 		sample_unseen: 'bulk.approve.refused.sample_unseen',
 		unsourced_unseen: 'bulk.approve.refused.unsourced_unseen',
 		outliers_unknown: 'bulk.approve.refused.outliers_unknown',
+		judge_model_changed: 'bulk.start.judge_model_changed',
 	};
 	/** After the refusal of a run while Shopify bulk changes are off, the way to turn them on —
 	 *  unless the run halted on that switch, whose halt already says it above. A preview is
@@ -737,7 +743,7 @@
 	 *  empty error, so the run is not reloaded). The button that was pressed goes off under the focus,
 	 *  so the focus moves to the cause. */
 	async function reachHopeless(id: string, r: { ok: boolean; body: PostBody }): Promise<boolean> {
-		if (r.ok || !(bulkReachHopeless(r.body.code) || r.body.code === 'undo_stale')) return false;
+		if (r.ok || !(bulkReachHopeless(r.body.code) || bulkUndoHopeless(r.body.code))) return false;
 		// The page moved to another run while the approval was out: neither its state nor its focus.
 		if (runId !== id) return true;
 		hopeless = { id, code: r.body.code! };
@@ -790,9 +796,10 @@
 			} else if (kind === 'judge') {
 				const cap = bulkCostCap(capInput);
 				if (cap === null) return t('bulk.start.cap_invalid');
-				if (!run.judgeRuleHash) return loadFailedText();
+				if (!run.judgeRuleHash || !run.judgeModel || !run.judgeServedBy) return loadFailedText();
 				body = {
-					judgeRuleHash: run.judgeRuleHash, costCapUsd: cap,
+					// The judge the page shows: the engine starts only while it would call that one (U-826).
+					judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, judgeProvider: run.judgeServedBy.provider, costCapUsd: cap,
 					// Sent only when the owner gave some: without a list the run has none, as before.
 					...(bulkTakesStartDomains(run) && startDomains.length > 0 ? { startDomains } : {}),
 					...(supersedes !== undefined ? { supersedes } : {}),
@@ -839,8 +846,8 @@
 				if (!run.listStartChecksum) return loadFailedText();
 				body = { listChecksum: run.listStartChecksum };
 			} else if (kind === 'judge' || kind === 'judge_cap') {
-				if (!run.judgeRuleHash) return loadFailedText();
-				body = { judgeRuleHash: run.judgeRuleHash, ...(supersedes !== undefined ? { supersedes } : {}) };
+				if (!run.judgeRuleHash || !run.judgeModel || !run.judgeServedBy) return loadFailedText();
+				body = { judgeRuleHash: run.judgeRuleHash, judgeModel: run.judgeModel, judgeProvider: run.judgeServedBy.provider, ...(supersedes !== undefined ? { supersedes } : {}) };
 				if (kind === 'judge_cap') {
 					const cap = bulkRestartCap(capInput, run.costCapUsd);
 					if (cap === null) return tf('bulk.restart.cap_low', { cap: bulkUsd(run.costCapUsd ?? 0) });
@@ -1115,7 +1122,20 @@
 	let unsourcedOnlyFor = $state<string | null>(null);
 	const unsourcedOnly = $derived(approving && run !== null && unsourcedOnlyFor === run.id);
 	const spreadTargets = $derived(spreadSeqs === null ? unfolded : unfolded.filter((x) => spreadSeqs.has(x.seq)));
-	const shownTargets = $derived(unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets);
+	// Only the targets the judge gave no new value because the data were not enough (U-543), for this run only.
+	let noDataOnlyFor = $state<string | null>(null);
+	const noDataOnly = $derived(approving && run !== null && noDataOnlyFor === run.id);
+	// The chat for a target without enough data, one the owner took out, or one with claims without a source (U-543): a fresh chat that carries only a reference
+	// to the target and a fixed line; the server loads the target and frames its data.
+	function discussInChat(target: BulkTarget): void {
+		if (run === null) return;
+		newChat();
+		void sendMessage(t('bulk.discuss.prompt'), undefined, undefined, { context: { kind: 'bulk-target', runId: run.id, seq: target.seq }, reference: bulkDiscussName(run.targetSystem, target, i18n, getLocale()) });
+		void goto('/app');
+	}
+	// The two filters exclude each other: a target without enough data holds no new claim to be unsourced.
+	const shownTargets = $derived(noDataOnly ? spreadTargets.filter((x) => bulkNoDataMissing(x) !== null)
+		: unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets);
 	function toggleSpread(kind: BulkMarkerKind): void {
 		if (run === null) return;
 		spreadShown = spreadKind === kind ? null : { run: run.id, kind };
@@ -1178,6 +1198,7 @@
 	// screen it has nothing left to say.
 	const unsourcedRefusalLive = $derived(run?.unsourced && run.unsourced.targets > 0 && (run.unsourced.seen ?? 0) < run.unsourced.targets ? bulkUnsourcedRefusedText(run.unsourced, view) : null);
 	const unsourcedSeen = $derived(run && approving ? bulkUnsourcedSeenText(run.unsourced, view) : null);
+	const noDataCount = $derived(run && approving ? bulkNoDataCountText(run.judge?.noData ?? 0, run.judge?.judged ?? 0, view) : null);
 	const unsourcedMany = $derived(run && approving ? bulkUnsourcedManyText(run.unsourced, view) : null);
 	// Every marked target out at once, where the owner takes targets out on this page (U-638).
 	const unsourcedDeselect = $derived(run && approving && takesOut && ownerActs ? bulkUnsourcedDeselectText(run.unsourced, view) : null);
@@ -1641,11 +1662,20 @@
 					{/if}
 					{#if approving && run !== null && (run.unsourced?.targets ?? 0) > 0}
 						<label class="mb-2 flex items-center gap-2 text-sm" data-testid="bulk-unsourced-filter">
-							<input type="checkbox" checked={unsourcedOnly} onchange={(e) => { unsourcedOnlyFor = e.currentTarget.checked ? run!.id : null; }} />
+							<input type="checkbox" checked={unsourcedOnly} onchange={(e) => { unsourcedOnlyFor = e.currentTarget.checked ? run!.id : null; if (e.currentTarget.checked) noDataOnlyFor = null; }} />
 							{t('bulk.unsourced.filter')}
 						</label>
 						{#if unsourcedOnly}
 							<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-unsourced-filtered">{bulkUnsourcedFilteredText(shownTargets.length, view)}</p>
+						{/if}
+					{/if}
+					{#if approving && run !== null && (run.judge?.noData ?? 0) > 0}
+						<label class="mb-2 flex items-center gap-2 text-sm" data-testid="bulk-no-data-filter">
+							<input type="checkbox" checked={noDataOnly} onchange={(e) => { noDataOnlyFor = e.currentTarget.checked ? run!.id : null; if (e.currentTarget.checked) unsourcedOnlyFor = null; }} />
+							{t('bulk.no_data.filter')}
+						</label>
+						{#if noDataOnly}
+							<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-no-data-filtered">{bulkNoDataFilteredText(shownTargets.length, view)}</p>
 						{/if}
 					{/if}
 					<!-- Said over the table itself: on a phone the box above is out of sight, and a reader in the table
@@ -1676,8 +1706,8 @@
 										<tr class="border-b border-border" data-testid="bulk-sample-rest"><td colspan="2" class="py-1 text-xs font-medium text-text-subtle">{sampleRest}</td></tr>
 									{/if}
 									<!-- svelte-ignore a11y_no_redundant_roles -->
-									<tr role="row" class="block sm:table-row border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-row" data-seq={target.seq}>
-										<td role="cell" class="block sm:table-cell pt-1.5 sm:pb-1.5 pr-3" data-testid="bulk-target-cell">
+									<tr role="row" class="block sm:table-row border-b border-border align-top" data-testid="bulk-target-row" data-seq={target.seq}>
+										<td role="cell" class="block sm:table-cell pt-1.5 sm:pb-1.5 pr-3{target.deselected ? ' opacity-60' : ''}" data-testid="bulk-target-cell">
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="start" use:seenMark></span>
 											{@render targetName(target)}
 											{#if undoApproving && target.undoOpen && !target.deselected}
@@ -1692,6 +1722,10 @@
 											{/if}
 											{#if approving && bulkUnsourcedChip(target, view)}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-unsourced-chip">{bulkUnsourcedChip(target, view)}</span>
+											{/if}
+											{#if bulkNoDataMissing(target) !== null}
+												<!-- Neutral: nothing is written (U-543). -->
+												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-bg-muted border border-border text-text-muted')}" data-testid="bulk-no-data-chip">{t('bulk.no_data.chip')}</span>
 											{/if}
 											{#if (target.seoEntityFields?.length ?? 0) > 0}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-seo-entity">{t('bulk.target.seo_entity')}</span>
@@ -1714,7 +1748,7 @@
 											{/if}
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="name-end" use:seenMark></span>
 										</td>
-										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5" data-testid="bulk-values-cell">
+										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5{target.deselected ? ' [&>*:not([data-row-way])]:opacity-60' : ''}" data-testid="bulk-values-cell">
 											<!-- The column's head by the values on a narrow screen, in an undo and in the preview: only over a row that shows a pair of values. -->
 											{#if target.diff.kind === 'fields' || target.diff.kind === 'text'}<div class="sm:hidden text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
 											{#if target.diff.kind === 'fields'}
@@ -1772,14 +1806,17 @@
 												{/if}
 											{/if}
 											{#if target.deselected || (takesOut && writes(target))}
-												<div class="mt-1 flex flex-wrap items-center gap-2 text-xs">
+												<div class="mt-1 flex flex-wrap items-center gap-2 text-xs" data-row-way>
 													{#if target.deselected}<span class="text-text-subtle">{view.t('bulk.deselect.taken_out')}</span>{/if}
 													{#if takesOut && ownerActs}
 														<button type="button" class="{btnPlain} text-xs" disabled={busy} onclick={() => toggleSelected(target)}>{t(target.deselected ? 'bulk.deselect.on' : 'bulk.deselect.off')}</button>
 													{/if}
 												</div>
 											{/if}
-											{#if target.unwritten && target.unwritten.length > 0}
+											{#if bulkNoDataMissing(target) !== null}
+												<!-- The data were not enough (U-543): the value the target holds stays; the judge's line, as text. -->
+												<p class="mt-1 text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-no-data-line">{tf('bulk.no_data.missing', { missing: bulkVisibleText(bulkNoDataMissing(target) ?? '') })}</p>
+											{:else if target.unwritten && target.unwritten.length > 0}
 												<!-- The fields the verdict left unwritten, each with why (U-785): the value the target holds stays. -->
 												<div class="mt-1 text-xs text-text-subtle [overflow-wrap:anywhere]" data-testid="bulk-unwritten">
 													<div>{t('bulk.preview.unwritten')}</div>
@@ -1792,6 +1829,9 @@
 											{/if}
 											{#if target.sentUnchanged && target.sentUnchanged.length > 0}
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged, wooOf(target.key))}</div>
+											{/if}
+											{#if approving && ownerActs && bulkDiscussable(target)}
+												<button type="button" class="{btnPlain} text-xs mt-1 block sm:inline-block" data-row-way data-testid="bulk-discuss" onclick={() => discussInChat(target)}>{t('bulk.discuss.button')}</button>
 											{/if}
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="values-end" use:seenMark></span>
 										</td>
@@ -1926,7 +1966,7 @@
 					{:else if restartKind === 'judge_own_key'}
 						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">{t('bulk.start.judge_own_key')}</p>
 					{:else if restartKind === 'no_judge'}
-						{#if run.haltKey !== 'judgeModel' && run.haltKey !== 'judgeProvider'}
+						{#if run.haltKey !== 'judgeModel' && run.haltKey !== 'judgeProvider' && run.haltKey !== 'judgeModelChanged'}
 							<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">{t('bulk.start.no_judge_model')}</p>
 						{/if}
 					{:else}
@@ -2110,6 +2150,10 @@
 						{#if unsourcedDeselect}
 							<button type="button" class="self-start text-sm rounded-[var(--radius-sm)] border border-border px-3 py-1.5 hover:bg-bg-muted disabled:opacity-50" disabled={busy} onclick={() => void deselectUnsourced()} data-testid="bulk-unsourced-deselect">{unsourcedDeselect}</button>
 						{/if}
+					{/if}
+					{#if noDataCount}
+						<!-- Under the U-532 line: these are not counted as written (U-543). -->
+						<p class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-no-data-count">{noDataCount}</p>
 					{/if}
 					{#if uncheckedCount}
 						<p class="text-sm" data-testid="bulk-unchecked-count">{uncheckedCount}</p>

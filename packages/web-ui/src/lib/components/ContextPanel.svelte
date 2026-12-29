@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getContext, isPinned, togglePin, closePanel } from '../stores/context-panel.svelte.js';
-	import { t } from '../i18n.svelte.js';
+	import { t, tf } from '../i18n.svelte.js';
 	import { getToolIcon } from '../utils/tool-icons.js';
 	import { toolCallLabel } from '../utils/tool-call-label.js';
 
@@ -63,6 +63,7 @@
 				{@const agents = ctx.spawnAgents ?? []}
 				{@const running = ctx.spawnRunning ?? []}
 				{@const done = ctx.spawnDone ?? []}
+				{@const refused = done.filter((d) => d.refused === true)}
 				{@const lastTool = ctx.spawnLastTool ?? {}}
 				{@const elapsed = ctx.spawnElapsedS ?? 0}
 				<div class="flex items-center gap-2 text-xs text-text-muted" role="status" aria-live="polite">
@@ -70,11 +71,19 @@
 					{#if running.length > 0}
 						<span class="inline-block h-1.5 w-1.5 rounded-full bg-warning animate-pulse" aria-hidden="true"></span>
 						<span>{running.length} {t('spawn.active')}</span>
+					{:else if refused.length > 0}
+						<!-- A refused child did none of its work: not "done", see ChatView. -->
+						<span class="inline-block h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true"></span>
+						<span data-testid="spawn-refused-sum">{tf('spawn.done_with_refused', {
+							done: String(agents.length - refused.length),
+							total: String(agents.length),
+							refused: String(refused.length),
+						})}</span>
 					{:else}
 						<span class="inline-block h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true"></span>
 						<span>{t('spawn.done')}</span>
 					{/if}
-					{#if agents.length > 0}
+					{#if agents.length > 0 && (running.length > 0 || refused.length === 0)}
 						<span class="text-text-subtle">·</span>
 						<span>{done.length}/{agents.length}</span>
 					{/if}
@@ -108,8 +117,15 @@
 						<ul class="divide-y divide-border">
 							{#each done as d}
 								<li class="px-3 py-2 flex items-center gap-2">
-									<span class={d.ok ? 'text-success' : 'text-danger'} aria-label={d.ok ? t('spawn.status_ok') : t('spawn.status_fail')}>{d.ok ? '✓' : '✗'}</span>
+									{#if d.refused === true}
+										<span class="text-warning" aria-hidden="true">✗</span>
+									{:else}
+										<span class={d.ok ? 'text-success' : 'text-danger'} aria-label={d.ok ? t('spawn.status_ok') : t('spawn.status_fail')}>{d.ok ? '✓' : '✗'}</span>
+									{/if}
 									<span class="text-xs font-mono text-text-muted truncate flex-1">{d.name}</span>
+									{#if d.refused === true}
+										<span class="text-[10px] text-warning shrink-0">{t('spawn.status_refused')}</span>
+									{/if}
 									<span class="text-[10px] font-mono text-text-subtle shrink-0">{d.elapsedS}s</span>
 								</li>
 							{/each}

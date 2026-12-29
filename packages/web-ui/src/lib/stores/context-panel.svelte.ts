@@ -3,6 +3,8 @@ export type ContextType = 'tool' | 'entity' | 'file' | 'spawn' | 'none';
 export interface SpawnChildResult {
 	name: string;
 	ok: boolean;
+	/** Every tool call it made was refused because the chat read data through a store connection. */
+	refused?: boolean | undefined;
 	elapsedS: number;
 }
 

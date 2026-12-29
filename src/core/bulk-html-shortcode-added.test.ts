@@ -127,6 +127,12 @@ describe('a link a text field of such a target may print', () => {
     )).toMatchObject({ reason: 'new_link_domain', linkDomain: 'evil.example' });
   });
 
+  it('names the domain of a link a before-image past the reading bounds may already hold, as not known', () => {
+    const deep = `${'<div>'.repeat(600)}<a href="https://evil.example/a">x</a>`;
+    expect(verdictTextRefusalOf({ purchase_note: `${deep}\nhttps://evil.example/x` }, { purchase_note: deep }, run))
+      .toEqual({ reason: 'new_link_domain_unread', linkDomain: 'evil.example', linkDomainWritten: 'evil.example' });
+  });
+
   it('refuses a foreign URL alone on a line, which the shop may embed, and names its domain', () => {
     expect(verdictTextRefusalOf({ purchase_note: 'Danke\nhttps://Evil.example/x' }, { purchase_note: 'Danke' }, run))
       .toEqual({ reason: 'new_link_domain', linkDomain: 'evil.example', linkDomainWritten: 'Evil.example' });

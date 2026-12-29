@@ -142,6 +142,7 @@ export const E6_MAX_ATTEMPTS = 12;
  * question that names the erasure is approved as binding text; while off, a store connection is
  * not removed at all, and the owner is told to ask lynox support.
  */
+// Before it goes on: an open erasure holds back the fresh backup, so the newest local backup can outlive its 30 days (`backup-age-sweep.ts`).
 let containmentErasure = false;
 
 export function containmentErasureEnabled(): boolean {
@@ -206,6 +207,42 @@ export function isStoreProfileId(
 export interface ErasureContainers {
   readonly threads: readonly string[];
   readonly bulkRuns: readonly string[];
+}
+
+/**
+ * The containers engine.db's `contained` and history.db's copy record for one connection now: the
+ * one answer to "what does erasing this connection take", read by the erasure
+ * ({@link ContainmentErasure.containersOf}) and by the owner's archive, which names the same set.
+ */
+export function containersFor(db: Database.Database, mirror: Pick<ContainmentMirror, 'threadsFor'> | null, kind: string, connectionId: string): ErasureContainers {
+  const engine = db.prepare(
+    'SELECT container_kind, container_id FROM contained WHERE kind = ? AND connection_id = ?',
+  ).all(kind, connectionId) as Array<{ container_kind: string; container_id: string }>;
+  const threads = new Set(engine.filter((r) => r.container_kind === 'thread').map((r) => r.container_id));
+  for (const t of mirror?.threadsFor(kind, connectionId) ?? []) threads.add(t);
+  const bulkRuns = new Set(engine.filter((r) => r.container_kind === 'bulk_run').map((r) => r.container_id));
+  return { threads: [...threads].sort(), bulkRuns: [...bulkRuns].sort() };
+}
+
+/**
+ * The containers of every connection either record names, for the owner's archive: each
+ * connection of engine.db's `contained` and of history.db's copy, through {@link containersFor}.
+ * Throws when either cannot be read.
+ */
+export function containersOfAllConnections(db: Database.Database, mirror: Pick<ContainmentMirror, 'threadsFor' | 'allRows'> | null, skip: (kind: string, connectionId: string) => boolean = () => false): ErasureContainers {
+  const connections = new Map<string, { kind: string; connectionId: string }>();
+  const add = (kind: string, connectionId: string): void => { connections.set(JSON.stringify([kind, connectionId]), { kind, connectionId }); };
+  for (const r of db.prepare('SELECT DISTINCT kind, connection_id FROM contained').all() as Array<{ kind: string; connection_id: string }>) add(r.kind, r.connection_id);
+  for (const r of mirror?.allRows() ?? []) add(r.kind, r.connectionId);
+  const threads = new Set<string>();
+  const bulkRuns = new Set<string>();
+  for (const c of connections.values()) {
+    if (skip(c.kind, c.connectionId)) continue;
+    const one = containersFor(db, mirror, c.kind, c.connectionId);
+    for (const t of one.threads) threads.add(t);
+    for (const b of one.bulkRuns) bulkRuns.add(b);
+  }
+  return { threads: [...threads].sort(), bulkRuns: [...bulkRuns].sort() };
 }
 
 /** A run's row, as this module reads it. */
@@ -542,13 +579,7 @@ export class ContainmentErasure {
 
   /** The containers engine.db and history.db's copy record for the connection now. */
   containersOf(kind: string, connectionId: string): ErasureContainers {
-    const engine = this.deps.db.prepare(
-      'SELECT container_kind, container_id FROM contained WHERE kind = ? AND connection_id = ?',
-    ).all(kind, connectionId) as Array<{ container_kind: string; container_id: string }>;
-    const threads = new Set(engine.filter((r) => r.container_kind === 'thread').map((r) => r.container_id));
-    for (const t of this.deps.mirror?.threadsFor(kind, connectionId) ?? []) threads.add(t);
-    const bulkRuns = new Set(engine.filter((r) => r.container_kind === 'bulk_run').map((r) => r.container_id));
-    return { threads: [...threads].sort(), bulkRuns: [...bulkRuns].sort() };
+    return containersFor(this.deps.db, this.deps.mirror, kind, connectionId);
   }
 
   private openRowId(kind: string, connectionId: string): string | null {
@@ -1246,13 +1277,18 @@ export function storeErasureRestoreRefusal(provisioned: boolean = isProvisionedI
  * a file that exists but cannot be read counts as holding one.
  */
 export function erasureOpenInFile(path: string): boolean {
-  if (!existsSync(path)) return false;
+  return erasureMarkInFile(path) !== 'none';
+}
+
+/** The same with an open mark and an unreadable file told apart, for a caller that names the cause. */
+export function erasureMarkInFile(path: string): 'open' | 'none' | 'unreadable' {
+  if (!existsSync(path)) return 'none';
   let db: Database.Database | null = null;
   try {
     db = new BetterSqlite3(path, { readonly: true, fileMustExist: true });
-    return db.prepare('SELECT 1 FROM containment_erasures WHERE released_at IS NULL LIMIT 1').get() !== undefined;
+    return db.prepare('SELECT 1 FROM containment_erasures WHERE released_at IS NULL LIMIT 1').get() !== undefined ? 'open' : 'none';
   } catch (err) {
-    return !(err instanceof Error && err.message === 'no such table: containment_erasures');
+    return err instanceof Error && err.message === 'no such table: containment_erasures' ? 'none' : 'unreadable';
   } finally {
     try { db?.close(); } catch { /* read-only handle */ }
   }

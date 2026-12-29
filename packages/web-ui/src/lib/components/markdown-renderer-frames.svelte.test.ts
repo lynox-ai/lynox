@@ -84,7 +84,7 @@ async function settle(ms = 0): Promise<void> {
 /** Past the 400 ms debounce of the frame blocks. */
 const DEBOUNCE = 500;
 
-async function render(props: { content: string }): Promise<void> {
+async function render(props: { content: string; stamped?: boolean; containedChat?: boolean; framesHeld?: 'loading' | 'reload' | 'code' | 'history' | false; streaming?: boolean }): Promise<void> {
 	const { default: MarkdownRenderer } = await import('./MarkdownRenderer.svelte');
 	// Added to the caller's own (reactive) object, so a later change of its content still reaches the component.
 	Object.assign(props, { links: { links: 'checked', allowed: new Set<string>() } });
@@ -318,5 +318,107 @@ describe('an artifact card the chat marks as lost', () => {
 		expect(notices(), 'no notice').toHaveLength(0);
 		expect(frames(), 'its frame').toHaveLength(1);
 		expect(documentOf(frames()[0]!), 'with its document').toContain('Changelog');
+	});
+});
+
+describe('a stamped report and a chat that read a store', () => {
+	const open = '<!' + '-- ';
+	const htmlCard = '```artifact\n' + open + 'type: html -->\n<p>card-doc</p><script>parent.x=1</script>\n```';
+	const mdCard = '```artifact\n' + open + 'type: markdown -->\n' + open + 'title: Notes -->\n# md-card\n```';
+	const content = [A, htmlCard, mdCard].join('\n\n');
+
+	it.each([
+		['stamped', { stamped: true }],
+		['containedChat', { containedChat: true }],
+		['framesHeld loading', { framesHeld: 'loading' }],
+		['framesHeld reload', { framesHeld: 'reload' }],
+		['framesHeld code', { framesHeld: 'code' }],
+		['framesHeld history', { framesHeld: 'history' }],
+	] as const)('show a document and an html artifact as code, with no frame, when %s', async (_name, flag) => {
+		await render({ content, ...flag });
+		expect(target.querySelectorAll('iframe'), 'no frame at all').toHaveLength(0);
+		expect(target.querySelectorAll('.artifact-container[data-artifact-type="html"]'), 'no html card').toHaveLength(0);
+		const code = Array.from(target.querySelectorAll('pre code')).map((c) => c.textContent ?? '').join('\n');
+		expect(code, 'the document as code').toContain('alpha');
+		expect(code, 'the html artifact as code').toContain('card-doc');
+		// The markdown card loads nothing and stays a card.
+		expect(target.querySelectorAll('.artifact-container[data-artifact-type="markdown"]'), 'the markdown card').toHaveLength(1);
+	});
+
+	it.each([
+		['stamped', { stamped: true }, 'markdown.as_code_report'],
+		['containedChat', { containedChat: true }, 'markdown.as_code_chat'],
+		['framesHeld history', { framesHeld: 'history' }, 'markdown.as_code_history'],
+	] as const)('say above each document shown as code why, when %s', async (_name, flag, key) => {
+		await render({ content, ...flag });
+		const notes = Array.from(target.querySelectorAll('p.as-code-note')).map((p) => p.textContent);
+		expect(notes, 'one per document and html artifact').toEqual([t(key), t(key)]);
+	});
+
+	it('name svg for an svg artifact', async () => {
+		const svgCard = '```artifact\n' + open + 'type: svg -->\n<svg xmlns="http://www.w3.org/2000/svg"></svg>\n```';
+		await render({ content: svgCard, containedChat: true });
+		expect(Array.from(target.querySelectorAll('p.as-code-note')).map((p) => p.textContent)).toEqual([t('markdown.as_code_chat_svg')]);
+	});
+
+	it.each([
+		['loading', 'markdown.preview_loading'],
+		['reload', 'markdown.preview_after_reload'],
+	] as const)('put a placeholder with its code behind "Show code" where no answer allowed a frame yet: %s', async (held, key) => {
+		await render({ content, framesHeld: held });
+		const holders = Array.from(target.querySelectorAll('.frame-held'));
+		expect(holders, 'one per document and html artifact').toHaveLength(2);
+		expect(holders.map((h) => h.querySelector('.frame-held-text')?.textContent)).toEqual([t(key), t(key)]);
+		expect(holders.map((h) => h.querySelector('details > summary')?.textContent)).toEqual([t('markdown.show_code'), t('markdown.show_code')]);
+		expect(holders[0]!.querySelector('details pre code')?.textContent, 'the code behind it').toContain('alpha');
+		// It is not known that the chat read a store: no word of it.
+		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
+		expect(target.querySelectorAll('iframe')).toHaveLength(0);
+	});
+
+	it('say the history\'s line, the same one, above an svg artifact in a run\'s answer', async () => {
+		const svgCard = '```artifact\n' + open + 'type: svg -->\n<svg xmlns="http://www.w3.org/2000/svg"></svg>\n```';
+		await render({ content: svgCard, framesHeld: 'history' });
+		expect(Array.from(target.querySelectorAll('p.as-code-note')).map((p) => p.textContent)).toEqual([t('markdown.as_code_history')]);
+		expect(target.querySelectorAll('iframe')).toHaveLength(0);
+	});
+
+	it('say nothing above plain code in a run\'s answer: an html snippet without a document, a ts snippet', async () => {
+		await render({ content: '```html\n<p>snippet</p>\n```\n\n```ts\nconst a = 1;\n```', framesHeld: 'history' });
+		const code = Array.from(target.querySelectorAll('pre code')).map((c) => c.textContent ?? '').join('\n');
+		expect(code, 'the html snippet as code').toContain('snippet');
+		expect(code, 'the ts snippet as code').toContain('const a = 1');
+		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
+	});
+
+	it('CONTROL: a run\'s answer in the history with only a diagram says nothing and holds no placeholder', async () => {
+		await render({ content: '```mermaid\ngraph TD; A-->B\n```', framesHeld: 'history' });
+		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
+		expect(target.querySelectorAll('.frame-held')).toHaveLength(0);
+	});
+
+	it('show code, no placeholder and no note, for a thread the engine writes from runs', async () => {
+		await render({ content, framesHeld: 'code' });
+		expect(target.querySelectorAll('.frame-held')).toHaveLength(0);
+		expect(target.querySelectorAll('p.as-code-note')).toHaveLength(0);
+		expect(target.querySelectorAll('iframe')).toHaveLength(0);
+	});
+
+	it.each(['loading', 'reload'] as const)('show the creating placeholder while the message streams, as before, and no code: %s', async (held) => {
+		await render({ content, framesHeld: held, streaming: true });
+		expect(target.querySelectorAll('.frame-held')).toHaveLength(0);
+		expect(target.querySelectorAll('iframe')).toHaveLength(0);
+		const placeholders = Array.from(target.querySelectorAll('.artifact-placeholder'));
+		expect(placeholders.map((p) => p.textContent), 'one per document and html artifact').toEqual([t('tool.artifact_creating'), t('tool.artifact_creating')]);
+		const code = Array.from(target.querySelectorAll('pre code')).map((c) => c.textContent ?? '').join('\n');
+		expect(code).not.toContain('alpha');
+		expect(code).not.toContain('card-doc');
+	});
+
+	it('CONTROL: the same text elsewhere frames both', async () => {
+		await render({ content });
+		expect(frames(), 'a frame per document and html artifact').toHaveLength(2);
+		expect(target.querySelectorAll('p.as-code-note'), 'no note').toHaveLength(0);
+		expect(target.querySelectorAll('.artifact-container[data-artifact-type="markdown"]'), 'the markdown card').toHaveLength(1);
 	});
 });

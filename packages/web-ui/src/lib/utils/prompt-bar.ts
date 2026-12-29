@@ -23,6 +23,8 @@ import { boxedSegments, promptValueShown, type BoxedSegment } from './value-box.
 export interface BarSegment {
 	kind: 'frame' | 'value';
 	text: string;
+	/** Part of a sentence the folded line of the answered question keeps (`answeredLine`). */
+	shortLine?: true;
 }
 
 /** Where a value stood inside a block: left out of the bar. A private-use code point, like `VALUE_SLOT`. */
