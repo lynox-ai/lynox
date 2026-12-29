@@ -1525,6 +1525,10 @@ const MIGRATIONS: string[] = [
   // engine.db. `created_at` is a timestamp, not a day, so the day is bucketed in the reader's
   // timezone like every run. No foreign key to the bulk run (another database): a pruned or
   // superseded run does not take its spend out of the day.
+  // The same table holds what each workflow step spent (`recordStepSpend`, from the runner's
+  // `executeStep`), for the same reason: a step's `pipeline_step` run carries its cost only for the
+  // run-detail view and stays out of every aggregate, so this row is the one the limits count it
+  // from. The name and the column set are the judge's; nothing here tells the two apart.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (62);
    CREATE TABLE IF NOT EXISTS bulk_cost_days (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2731,6 +2735,8 @@ export class RunHistory {
       GROUP BY model_id ORDER BY cost_usd DESC
     `).all() as ModelBreakdownEntry[];
 
+    // Spend without a run of its own (v62: the bulk judge's calls, workflow steps): cost and
+    // tokens, never a run or a turn.
     const judge = this.db.prepare(
       `SELECT COALESCE(SUM(cost_usd), 0) AS cost_usd, COALESCE(SUM(tokens_in), 0) AS tokens_in, COALESCE(SUM(tokens_out), 0) AS tokens_out FROM bulk_cost_days`,
     ).get() as { cost_usd: number; tokens_in: number; tokens_out: number };
@@ -2755,6 +2761,18 @@ export class RunHistory {
     ).run(entry.runId, entry.modelId, entry.tokensIn, entry.tokensOut, entry.costUsd).lastInsertRowid);
   }
 
+  /**
+   * Book what one workflow step spent (runner.ts `executeStep`, once per step that spent, on every
+   * way the step ends). The step's `pipeline_step` run keeps its cost for the run-detail view and is
+   * excluded from every aggregate; this row is what the spend aggregates — and with them the daily
+   * and monthly limits — count it from, as for the judge. Never counted as a run or a turn.
+   */
+  recordStepSpend(entry: { runId: string; modelId: string; tokensIn: number; tokensOut: number; costUsd: number }): void {
+    this.db.prepare(
+      'INSERT INTO bulk_cost_days (run_id, model_id, tokens_in, tokens_out, cost_usd) VALUES (?, ?, ?, ?, ?)',
+    ).run(entry.runId, entry.modelId, entry.tokensIn, entry.tokensOut, entry.costUsd);
+  }
+
   /** Replace a call's provisional row (its worst case, booked before the call) by what the call
    *  cost; a call that was never paid for settles at 0. The row keeps its day. */
   settleBulkJudgeCost(id: number, entry: { tokensIn: number; tokensOut: number; costUsd: number }): void {
@@ -2762,7 +2780,8 @@ export class RunHistory {
       .run(entry.tokensIn, entry.tokensOut, entry.costUsd, id);
   }
 
-  /** `byModel` with the judge's spend added per model; its calls add no run. */
+  /** `byModel` with the spend without a run of its own (v62: the judge's calls, workflow steps)
+   *  added per model; it adds no run. */
   private withJudgeSpendByModel(byModel: ModelBreakdownEntry[]): ModelBreakdownEntry[] {
     const judge = this.db.prepare(
       `SELECT model_id, COALESCE(SUM(cost_usd), 0) AS cost_usd, COALESCE(SUM(tokens_in), 0) AS tokens_in,
@@ -2817,8 +2836,8 @@ export class RunHistory {
         AND run_type != 'pipeline_step' -- A2 overlay, excluded from spend
       GROUP BY date(created_at, ?) ORDER BY day DESC
     `).all(mod, `-${days} days`, mod) as Array<{ day: string; cost_usd: number; run_count: number; user_turns: number }>;
-    // The bulk judge's calls (v62), bucketed by the same shifted clock and window. They add
-    // spend to a day, never a run or a turn.
+    // Spend without a run of its own (v62: the bulk judge's calls and each workflow step's spend),
+    // bucketed by the same shifted clock and window. It adds spend to a day, never a run or a turn.
     const judge = this.db.prepare(`
       SELECT date(created_at, ?) as day, COALESCE(SUM(cost_usd), 0) as cost_usd FROM bulk_cost_days
       WHERE created_at >= datetime('now', ?) GROUP BY date(created_at, ?)
@@ -3074,7 +3093,7 @@ export class RunHistory {
 
     const dailyMap = new Map(dailyRaw.map(r => [r.day, r.cost_usd]));
 
-    // The bulk judge's spend (v62): model calls without a run of their own. It counts in the
+    // Spend without a run of its own (v62: the bulk judge's calls, workflow steps). It counts in the
     // same window as a run, so the dashboard sees what the daily and monthly limits see
     // (`getCostByDay`) — as cost and tokens, never as a run.
     const judgeRows = this.db.prepare(`

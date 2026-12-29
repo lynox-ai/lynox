@@ -98,7 +98,7 @@
 	import { formatCompactionDelta } from '../stores/compaction-result.js';
 	import { shownFollowUps as chipsAsShown, taskPreview } from '../stores/follow-ups.js';
 	import { bulkRunHref, followUpsWithoutRun } from '../stores/planned-bulk-run.js';
-	import { batchTotals, foldToolRows, worstStatus } from '../stores/chat-attribution.js';
+	import { batchTotals, foldToolRows, joinsToolRow, toolOutcome, worstStatus } from '../stores/chat-attribution.js';
 	import { approvalNoteLines } from './approvals.js';
 	import { getApprovalsViewer } from '../stores/approvals.svelte.js';
 	import { containedLineText, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget } from '../stores/contained-way-out.js';
@@ -121,7 +121,7 @@
 	import { getToolIcon } from '../utils/tool-icons.js';
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import { promptExpiry } from '../utils/time.js';
-	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS } from '../utils/tool-call-label.js';
+	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS, type ToolOutcome } from '../utils/tool-call-label.js';
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
@@ -559,15 +559,15 @@
 	/** Tool call label: returns { action, subject } or null if hidden.
 	 *  Logic lives in `utils/tool-call-label.ts` so the per-tool rules
 	 *  (the subject each tool shows, and the bounds on it) are unit-tested
-	 *  outside this component. */
-	function toolCallLabel(tc: ToolCallInfo): { action: string; subject: string } | null {
-		return resolveToolCallLabel(tc.name, tc.input, t);
+	 *  outside this component. A call that did not succeed reads its failed form. */
+	function toolCallLabel(tc: ToolCallInfo): { action: string; subject: string; failed?: true } | null {
+		return resolveToolCallLabel(tc.name, tc.input, t, toolOutcome(tc));
 	}
 
 	type GroupedBlock =
 		| { type: 'text'; text: string }
 		| { type: 'thinking'; text: string; startedAt?: number | undefined; live: boolean }
-		| { type: 'tools'; action: string; subjects: string[]; toolName: string; status: ToolCallInfo['status']; unsuccessful: boolean }
+		| { type: 'tools'; action: string; subjects: string[]; toolName: string; status: ToolCallInfo['status']; outcome: ToolOutcome; failedWord: boolean }
 		| { type: 'plan'; summary: string; phases: Array<{ name: string; steps: string[] }> }
 		| { type: 'spawn'; spawnId: string }
 		| { type: 'notice'; code: string; text: string; budget?: BudgetNoteRef };
@@ -610,10 +610,10 @@
 		return `${parsed.toLocaleDateString(locale, { day: 'numeric', month: 'short' })} ${time}`;
 	}
 
-	// `worstStatus` and the rank table it reads now live in `chat-attribution.ts`,
-	// beside `foldToolRows`. It is the ONLY thing the transcript's fold below and
-	// the sub-agent panel's share — the two loops are separate implementations.
-	// Two copies of "which status wins" was one copy too many.
+	// `joinsToolRow` (which call folds into the row before it) and `worstStatus` live in
+	// `chat-attribution.ts`, beside `foldToolRows`. They are what the transcript's fold below
+	// and the sub-agent panel's share — the two loops are separate implementations, the rule
+	// is one.
 
 	/** Group consecutive tool calls with same action, extract plan + step blocks */
 	function groupedToolCalls(blocks: import('../stores/chat.svelte.js').ContentBlock[], toolCalls: ToolCallInfo[]): GroupedBlock[] {
@@ -700,19 +700,19 @@
 					continue;
 				}
 
-				// Regular tool call — group by action, dedup subjects. Track the
-				// "worst" status across the group so a single still-running call
-				// keeps the row in the running state while the rest are done.
+				// Regular tool call — group by action and outcome, dedup subjects. Track
+				// the "worst" status across the group so a single still-running call
+				// keeps the row in the running state while the rest are done. A failed
+				// call never folds with one that worked (`joinsToolRow`).
 				const label = toolCallLabel(tc);
 				if (!label) continue;
+				const outcome = toolOutcome(tc);
 				const last = result[result.length - 1];
-				if (last && last.type === 'tools' && last.action === label.action) {
+				if (last && last.type === 'tools' && joinsToolRow(last, label, outcome)) {
 					if (label.subject && !last.subjects.includes(label.subject)) last.subjects.push(label.subject);
 					last.status = worstStatus(last.status, tc.status);
-					// One member that did not succeed makes the row say so, as one error makes it ✗.
-					if (tc.unsuccessful === true) last.unsuccessful = true;
 				} else {
-					result.push({ type: 'tools', action: label.action, subjects: label.subject ? [label.subject] : [], toolName: tc.name, status: tc.status, unsuccessful: tc.unsuccessful === true });
+					result.push({ type: 'tools', action: label.action, subjects: label.subject ? [label.subject] : [], toolName: tc.name, status: tc.status, outcome, failedWord: label.failed === true });
 				}
 			}
 		}
@@ -2534,7 +2534,7 @@
 				     with merged subjects. A SECOND implementation of the transcript's
 				     inline fold, not a shared one — `groupedToolCalls` above keeps its
 				     own loop (it interleaves `plan_task` / `artifact_save` and emits a
-				     richer row), and the two share only `worstStatus`. They can drift.
+				     richer row); the two share `joinsToolRow` and `worstStatus`.
 				     Before the fold, a child that read forty files rendered forty rows
 				     here, where the identical forty fold into one in the parent's
 				     list. -->
@@ -3364,10 +3364,16 @@
 									<span>{gBlock.action}{gBlock.subjects.length > 0 ? ': ' + gBlock.subjects.join(', ') : ''}</span>
 									{#if isError}
 										<span aria-hidden="true" class="ml-auto md:ml-1 text-[11px] md:text-[10px] text-danger">✗</span><span class="sr-only">{t('chat.tool.status_error')}</span>
-									{:else if !isRunning && gBlock.unsuccessful}
-										<!-- A call that returned without doing what was asked: muted, in the row's own colour,
-										     not danger. The model reads the failure and usually deals with it in its answer. -->
-										<span class="ml-auto md:ml-1 text-[11px] md:text-[10px]">{t('chat.tool.unsuccessful')}</span>
+									{:else if !isRunning && gBlock.outcome === 'unsuccessful'}
+										<!-- A call that returned without doing what was asked: no mark, not danger. A row
+										     that reads its failed form says it already, so the words are for a screen reader
+										     only and soft and hard still differ there; a noun says nothing either way, so
+										     its row shows them. The model usually deals with it in its answer. -->
+										{#if gBlock.failedWord}
+											<span class="sr-only">{t('chat.tool.unsuccessful')}</span>
+										{:else}
+											<span class="ml-auto md:ml-1 text-[11px] md:text-[10px]">{t('chat.tool.unsuccessful')}</span>
+										{/if}
 									{:else if !isRunning}
 										<span aria-hidden="true" class="ml-auto md:ml-1 text-[11px] md:text-[10px] text-success">✓</span><span class="sr-only">{t('chat.tool.status_done')}</span>
 									{/if}

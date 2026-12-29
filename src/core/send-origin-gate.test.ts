@@ -21,7 +21,7 @@ import { Agent } from './agent.js';
 import { RunHistory } from './run-history.js';
 import { PromptStore, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import { OwnerKnownTargets } from './owner-known-targets.js';
-import { flattenPrompt } from './prompt-value.js';
+import { flattenPrompt, promptSegments } from './prompt-value.js';
 import { mailTargets, hostTargets } from './send-target.js';
 import { currentCallOwnerKnownFor, currentCallTargetOrigin, type CallTargetOrigin } from './call-connection.js';
 import type { SendOrigin } from './origin-notices.js';
@@ -496,6 +496,18 @@ describe('bash: no target to compare, a sentence on the network question once ou
     expect(ask.asked).toHaveLength(1);
     expect(ask.asked[0]!.question).toContain('This conversation has already read outside content (a mail, page or file). The command could send data from it.');
     expect(tool.calls).toEqual([]);
+  });
+
+  it('the sentence is lynox\'s own text: frame, not a value, so it stands in no value box', async () => {
+    const raw: (string | PromptText)[] = [];
+    const agent = agentOf({ tools: [bash()], promptUser: async (q: string | PromptText) => { raw.push(q); return 'deny'; } });
+    agent.noteUntrustedData();
+    await call(agent, 'bash', { command: SENDS });
+    expect(raw, 'positive control: the command is asked about').toHaveLength(1);
+    const segments = promptSegments(raw[0]!);
+    const with_ = segments.filter((s) => s.text.includes('already read outside content (a mail, page or file)'));
+    expect(with_, 'positive control: the sentence is in the question').toHaveLength(1);
+    expect(with_[0]!.kind).toBe('frame');
   });
 
   it('CONTROL: the same question without outside content has no sentence; a command that sends nothing has none either', async () => {

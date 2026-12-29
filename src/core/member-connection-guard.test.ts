@@ -60,6 +60,9 @@ const PINNED: Readonly<Record<string, string>> = {
   // Raw on purpose: any token in a slot, a member's included, keeps the "not connected" line out;
   // read through the view, a member's connection would read as not connected to the owner.
   'tools/builtin/api-setup.ts|if (slots.some((name) => store.holds!(name))) return \'\';': 'view: existence of a token decides whether "not connected" is said',
+  // Raw on purpose: only the owner is asked the binding question, and a value hidden from the
+  // profile is still stored, so it must not be called "not stored yet".
+  'tools/builtin/api-setup.ts|if (store.holds(name)) return true; // heldForQuestion: owner-only binding question': 'owner-only binding question: existence picks a fixed sentence, no value read',
   'core/api-store.ts|return secretStore?.resolve(k) ?? null;': 'delete purge: fingerprint compare',
   'core/api-store.ts|value = secretStore?.resolve(w.name) ?? null;': 'delete refusal: fingerprint compare',
   "core/api-store.ts|return secretStore.fingerprint === undefined ? 'untold' : is(secretStore.fingerprint(w.name, tokenFingerprint) === w.fp);": 'delete refusal: fingerprint compare of a withheld name, a yes or no only',

@@ -125,6 +125,17 @@ describe('the shape of a reviewed grant on a saved workflow', () => {
     expect('contract' in rest).toBe(true);
   });
 
+  // The dispatch rule would refuse every request to such a path, so the grant is refused before
+  // anyone accepts it.
+  it.each(['/v1/items%3Fprice=0', '/v1/items%253Fprice=0', '/v1/items%3F'])('refuses a path that decodes to a query (%s) in the entry; CONTROL: an escape that decodes no query is granted, and grants its request', (path) => {
+    const built = buildReviewedContract({ method: 'POST', host: 'api.example.com', paths: [path] }, [], {});
+    expect(built).toEqual({ error: 'The path contains an encoded question mark (such as %3F). A grant does not cover a query, and the address would read as one. Name the path without it, or run the request from the chat, where lynox asks before any request that changes something.' });
+    // The way out it names is one the chat takes (http.test.ts, 'in the chat a write to a path that decodes to a query').
+    const plain = buildReviewedContract({ method: 'POST', host: 'api.example.com', paths: ['/v1/items%20x'] }, [], {});
+    if (!('contract' in plain)) throw new Error(plain.error);
+    expect(contractGrants('http_request', { url: 'https://api.example.com/v1/items%20x', method: 'POST' }, acceptedWorkflowContract(plain.contract))).toBe(true);
+  });
+
   it('refuses a mailbox API spelled with trailing dots in the entry', () => {
     const built = buildReviewedContract({ method: 'POST', host: 'api.fastmail.com..', paths: ['/jmap/api/'] }, [], {});
     expect(built).toEqual({ error: expect.stringContaining("mail provider's API") });

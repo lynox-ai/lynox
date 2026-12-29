@@ -2084,11 +2084,12 @@ describe('runManifest — A2 step-recording (pipeline_step rows + billing isolat
     }
   });
 
-  it('those pipeline_step rows do NOT pollute getStats / getUsageSummary (billing isolation, end-to-end)', async () => {
+  it('those pipeline_step rows themselves move no run count or spend in getStats / getUsageSummary', async () => {
     const { h, cleanup } = tmpHistory();
     try {
       await runManifest(MANIFEST, CONFIG, { source: { kind: 'adhoc' as const }, mockResponses: new Map([['agent-a', 'ra'], ['agent-b', 'rb']]), runHistory: h });
-      // Only pipeline_step rows exist → every spend/stats aggregate must read zero.
+      // Only pipeline_step rows exist, and mock steps spend nothing → every aggregate reads zero.
+      // A step that spends is counted once, through its booking (runner-step-spend.test.ts).
       const stats = h.getStats();
       expect(stats.total_cost_usd).toBe(0);
       expect(stats.user_turn_runs).toBe(0);

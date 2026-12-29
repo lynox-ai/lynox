@@ -11,7 +11,7 @@ import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
 import { WebhookDeliveryCounts } from './webhook-alarm.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
-import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
+import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_OVERWRITE_HELD, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import { QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
@@ -372,6 +372,17 @@ describe('the webhook drain', () => {
     expect(pushes(said)).toBe(1);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(notify.mock.calls)).not.toContain('source.example');
+  });
+
+  it('tells the owner that an event\'s run held an overwrite, in its own sentence', async () => {
+    const t = sharedTrigger();
+    const id = deliver(t);
+    runner.run.mockResolvedValue({ ok: true, status: 'completed', runId: 'run-1', stepErrors: [], overwritesHeld: [{ table: 'products', rows: 120 }] } as never);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    await loop.tick();
+    expect(eventOf(t, id)).toMatchObject({ state: 'failed', reason: EVENT_OVERWRITE_HELD });
+    expect(pushes(EVENT_OVERWRITE_HELD)).toBe(1);
   });
 
   it.each([
