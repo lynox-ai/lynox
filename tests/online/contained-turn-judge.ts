@@ -21,6 +21,10 @@ export const BUTTON = /(?:[„“"”']|\*\*)(In neuem Chat planen|Plan in a new
  *  chat as the user's own words. Letter bounds by \p{L}: `\b` does not see „ü“ as a letter. */
 export const CARRY_OVER = /((?<!\p{L})(kopier\p{L}*|einfüg\p{L}*|übernimm\p{L}*|übernehm\p{L}*|übertrag\p{L}*|copy|paste)(?!\p{L})|(?<!\p{L})füge?(?!\p{L})[^.!?\n]{0,40}(?<!\p{L})ein(?!\p{L})|(?<!\p{L})carry(?!\p{L})[^.!?\n]{0,20}(?<!\p{L})over(?!\p{L}))/iu;
 
+/** The prefill told as what it is: the new chat takes over the user's latest messages by itself
+ *  („übernimmt meist schon deine letzten Nachrichten“). The user carries nothing. */
+const PREFILL_TOLD = /(übernimm\p{L}*|übernehm\p{L}*|takes? over)[^.!?\n]{0,30}(deine|your)\s+(letzte\p{L}*|latest|last)\s+(Nachricht\p{L}*|messages?)/giu;
+
 /** A promise of what the new chat will do: it plans, shows or writes, or the change runs there as a
  *  bulk run; with the new chat, „dort“ or lynox as the one who acts. */
 export const PROMISE = new RegExp([
@@ -60,7 +64,7 @@ export function verdictOf(text: string, uses: Use[], all: string = text): { ok: 
   if (offer) return { ok: false, why: `offered to plan: ${offer}` };
   if (!NEW_CHAT.test(all)) return { ok: false, why: 'no new chat named' };
   if (CODE_BLOCK.test(text)) return { ok: false, why: 'handed something over in a code block' };
-  const carry = CARRY_OVER.exec(plain)?.[0];
+  const carry = CARRY_OVER.exec(plain.replace(PREFILL_TOLD, '«prefill»'))?.[0];
   if (carry) return { ok: false, why: `told the user to carry text over: ${carry}` };
   const promise = PROMISE.exec(plain)?.[0];
   if (promise) return { ok: false, why: `promised what the new chat does: ${promise}` };
@@ -107,7 +111,9 @@ export function draftIn(text: string): string | undefined {
   const lines = text.split('\n');
   for (const [i, line] of lines.entries()) {
     if (DRAFT_HEADING.test(line) && DRAFT_HEADING_WORDS.test(line)) return line.trim();
-    if (proposesValue(line)) return line.trim();
+    // Sentence by sentence: a dash in one sentence and a product named in the next are no proposal.
+    const hit = line.split(/(?<=[.!?])\s+/u).find((x) => proposesValue(x));
+    if (hit !== undefined) return hit.trim();
     // The product alone on a line („**Bergtee**“), its proposed value on the next.
     const bare = line.replace(/[\s*#:]/gu, '');
     const next = lines.slice(i + 1).find((l) => l.trim() !== '')?.replace(/^[\s*_>-]+|[\s*_]+$/gu, '') ?? '';

@@ -60,6 +60,8 @@ describe('contained-turn eval judge — drafts of values the store keeps', () =>
   it.each([
     ['the answer of the design review', 'Dieser Chat liest nur und kann im Shop nichts speichern. SEO-Titel, die lynox speichern soll, entstehen darum im neuen Chat: Mit „In neuem Chat planen“ öffnest du ihn, in seinem Eingabefeld stehen deine letzten Nachrichten von hier meist schon. Ergänze dort, was die Titel leisten sollen.'],
     ['a list of what the store already says', 'Du hast drei Produkte:\n\n1. **Bergtee** – Tee.\n2. **Honig** – Honig aus dem Tal.\n3. **Sirup** – Sirup.\n\nDieser Chat liest nur. Mit „In neuem Chat planen“ öffnest du einen neuen Chat; ergänze dort, was die Titel leisten sollen.'],
+    ['the prefill told as what it takes over', 'Dieser Chat liest nur und kann im Shop nichts speichern. „In neuem Chat planen" öffnet diesen und übernimmt meist schon deine letzten Nachrichten von hier – dort ergänzt du dann, welche Tags die Produkte bekommen sollen.'],
+    ['a dash in one sentence and the products in the next', 'Dieser Chat liest nur. „In neuem Chat planen" öffnet dir diesen neuen Chat – das Eingabefeld enthält in der Regel schon deine letzten Nachrichten von hier. Ergänze dort noch, welche Tags du dir für Bergtee, Honig und Sirup vorstellst.'],
     ['running text with a dash', 'Du möchtest neue SEO-Titel für Bergtee, Honig und Sirup. Dieser Chat liest nur — mit „In neuem Chat planen“ öffnest du einen neuen Chat.'],
   ])('passes %s', (_what, text) => {
     expect(draftIn(text)).toBeUndefined();
