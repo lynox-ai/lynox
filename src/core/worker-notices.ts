@@ -41,6 +41,9 @@ export const EVENT_OUTCOME_UNKNOWN = 'An event was being run when the engine sto
  *  else too: no chat holds more of it. Neither names a host (`workflowReadRefused`). */
 export const EVENT_READ_REFUSED = 'An event\'s run failed: it did not read a page that needed a yes (see Automation › Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.';
 export const EVENT_READ_REFUSED_AND_FAILED = 'An event\'s run failed: it did not read a page that needed a yes (see Automation › Triggers), and it also reported a failure. lynox does not run this event again. Check whether a change is missing.';
+/** Why an event's run failed whose workflow held an overwrite of existing table rows, as no one could be
+ *  asked. Names no table: the card does (`overwrite_held`). */
+export const EVENT_OVERWRITE_HELD = 'An event\'s run failed: it did not write rows whose overwrite needed a yes (see Automation › Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.';
 /** The same two for a run that acts for someone the owner let in: lynox refuses that person's page without
  *  asking anyone, so no yes would have let it through. Own sentences, so a stored event keeps its words. */
 export const EVENT_READ_LEFT_OUT = 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.';
@@ -407,6 +410,9 @@ export interface WorkerNotices {
   workflowReadRefused(at: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }): string;
   /** In place of `workflowReply` where that is all the run failed on. */
   workflowReadRefusedReply(ref: string): string;
+  /** Why a workflow failed that held an overwrite of existing table rows, as no one could be asked.
+   *  Names no table: it goes to devices; the Triggers view names them. */
+  workflowOverwriteHeld: string;
   /** Why a scheduled task of its own failed that was refused a page, in the owner's push, which leaves the run's
    *  own text out (it may repeat the refused page's host): the reason, and that the answer is in the chat, so
    *  the push is not a sentence without a result. Names no host. Fits a web push whole (its body is cut at 240).
@@ -745,6 +751,7 @@ const EN: WorkerNotices = Object.freeze({
     + (scheduled ? ' There you can also pause the schedule. Until the workflow leaves the page out, you get this message after every such run.' : '')
     + (chatAsks ? ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.' : '')
     + (only ? '' : '\n\nThe run also reported a failure, which can be about this page or about something else.'),
+  workflowOverwriteHeld: 'A step did not overwrite existing table rows. That needed your yes, and this run could not ask you. The tables are listed under Automation → Triggers.',
   workflowReadRefusedReply: (ref: string) => `Reply here if you want to change the workflow, for example so that it leaves this page out. I have this run loaded${ref ? ` ${ref}` : ''}.`,
   taskReadRefusedOwnerReport: 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. That is why only the owner of this instance gets this run\'s report.',
   taskReadRefusedNoAnswer: (ownerAsked: boolean) => ownerAsked
@@ -872,6 +879,7 @@ function deEventReasonTable(): Readonly<Record<string, string>> {
     [EVENT_READ_REFUSED_AND_FAILED]: 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger), und meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
     [EVENT_READ_LEFT_OUT]: 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
     [EVENT_READ_LEFT_OUT_AND_FAILED]: 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger), und der Lauf meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
+    [EVENT_OVERWRITE_HELD]: 'Ein Lauf zu einem Ereignis ist gescheitert: Er schrieb Zeilen nicht, für deren Überschreiben ein Ja nötig war (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
     [EVENT_HOLD_NOT_STARTED]: 'Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.',
     [EVENT_CAP_NOT_STARTED]: 'Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.',
     [EVENT_HOOK_NOT_STARTED]: 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.',
@@ -985,6 +993,7 @@ const DE: WorkerNotices = Object.freeze({
     + (scheduled ? ' Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt, kommt diese Meldung nach jedem solchen Lauf.' : '')
     + (chatAsks ? ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.' : '')
     + (only ? '' : '\n\nDer Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'),
+  workflowOverwriteHeld: 'Ein Schritt hat bestehende Tabellenzeilen nicht überschrieben. Dafür war dein Ja nötig, und dieser Lauf konnte dich nicht fragen. Welche Tabellen es sind, steht unter Automation → Trigger.',
   workflowReadRefusedReply: (ref: string) => `Antworte hier, wenn du den Workflow ändern willst, etwa so, dass er diese Seite auslässt. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   taskReadRefusedOwnerReport: 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Den Bericht dieses Laufs bekommt deshalb nur der Inhaber dieser Instanz.',
   taskReadRefusedNoAnswer: (ownerAsked: boolean) => ownerAsked

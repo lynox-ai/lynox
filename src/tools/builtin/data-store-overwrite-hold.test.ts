@@ -74,6 +74,17 @@ describe('data_store_insert holds a run that would overwrite more existing rows 
     expect(lines[0]).not.toContain('products');
   });
 
+  it('records each held call in the run\'s tally, and whether its keys could be shown to the owner', async () => {
+    seed(150);
+    for (let i = 0; i < 120; i++) ds.insertRecords({ collection: 'products', records: [{ sku: `k\u200B${i}`, status: 'old', price: 1 }], stamp: STAMP }, { kind: 'headless' });
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const counters: SessionCounters = { httpRequests: 0, writeBytes: 0, costUSD: 0 };
+    const agent = agentOf({ autonomy: 'autonomous', counters });
+    await dataStoreInsertTool.handler({ collection: 'products', records: rows(0, 101) }, agent);
+    await dataStoreInsertTool.handler({ collection: 'products', records: Array.from({ length: 120 }, (_, i) => ({ sku: `k\u200B${i}`, status: 'new', price: 2 })) }, agent);
+    expect(counters.dataStoreOverwrites?.held).toEqual([{ table: 'products', rows: 101 }, { table: 'products', rows: 120, unshowable: true }]);
+  });
+
   it('holds a run without a way to ask (no prompt) the same as an autonomous one', async () => {
     seed(150);
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
