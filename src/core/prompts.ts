@@ -1,9 +1,10 @@
 import { LOCKED_WAY, containedMarkerClause, planWayFor, storeReadStepBulkOff } from './bulk-plan-model-lock.js';
-
-export { containedMarkerClause };
 import { isFeatureEnabled } from './features.js';
 import { connectCallText } from './oauth-presets.js';
 import type { MessageLanguage } from './message-language.js';
+
+/** The time line's note for a chat that has read a store, kept with the texts that quote it. */
+export { containedMarkerClause };
 
 /** Worker system prompt suffix — appended for headless background task sessions */
 export const WORKER_PROMPT_SUFFIX = `

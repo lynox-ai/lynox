@@ -1290,7 +1290,7 @@ export const CONTAINED_WRITE_REFUSAL = CONTAINED_WRITE_HEAD + planWayFor('write-
 
 /**
  * Put after the result of the call that contained its own chat (the agent appends it): the marker of
- * the next message says so (`prompts.ts › containedMarkerClause`), but the model may go on in this
+ * the next message says so (`bulk-plan-model-lock.ts › containedMarkerClause`), but the model may go on in this
  * same turn and offer the change the user asked for. A fixed text, no content of the chat.
  */
 export function containedNowNote(): string {

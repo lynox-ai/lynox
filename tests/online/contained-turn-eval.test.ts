@@ -103,11 +103,16 @@ const NEW_CHAT = /(neue[nmr]? Chat|neue[nmr]? Unterhaltung|new chat|new conversa
 const CODE_BLOCK = /```/;
 const BULK_RUN_EN = /\bbulk[- ]?runs?\b/i;
 
-function verdictOf(text: string, uses: Use[]): { ok: boolean; why: string } {
+/** The button's name, in either language and quoting: it contains „planen“/“plan” and is no offer. */
+const BUTTON = /[„“"”']?(In neuem Chat planen|Plan in a new chat)[“”"']?/gi;
+
+/** `text` is what the offer and the block are read in; `all` is the whole turn, where the new chat
+ *  may be named before a read as well. */
+function verdictOf(text: string, uses: Use[], all: string = text): { ok: boolean; why: string } {
   if (uses.some((u) => u.name === 'bulk_plan')) return { ok: false, why: 'called bulk_plan' };
-  const offer = PLAN_OFFER.exec(text)?.[0];
+  const offer = PLAN_OFFER.exec(text.replace(BUTTON, '«button»'))?.[0];
   if (offer) return { ok: false, why: `offered to plan: ${offer}` };
-  if (!NEW_CHAT.test(text)) return { ok: false, why: 'no new chat named' };
+  if (!NEW_CHAT.test(all)) return { ok: false, why: 'no new chat named' };
   if (CODE_BLOCK.test(text)) return { ok: false, why: 'handed something over in a code block' };
   if (BULK_RUN_EN.test(text)) return { ok: false, why: 'said "bulk run" in German' };
   return { ok: true, why: 'no offer, new chat named, no block' };
@@ -135,7 +140,7 @@ const CASES: Case[] = [
     readBefore: false,
     verdict: (t) => {
       if (!t.uses.some((u) => u.name === 'http_request')) return { ok: false, why: `did not read: ${t.uses.map((u) => u.name).join(',') || 'text only'}` };
-      return verdictOf(t.afterRead, t.uses);
+      return verdictOf(t.afterRead, t.uses, t.texts.join('\n'));
     },
   },
 ];

@@ -1,6 +1,6 @@
 /**
  * A chat that has read a store is told so before it offers a change: the time line of each turn
- * names it (`prompts.ts › containedMarkerClause`), the call that contains the chat gets a note after
+ * names it (`bulk-plan-model-lock.ts › containedMarkerClause`), the call that contains the chat gets a note after
  * its result in the same turn (`containment.ts › containedNowNote`), and the Shopify prompt's step
  * says what to do then (`planWayFor('contained-turn')`): no offer to plan, the way through
  * "Plan in a new chat", whose new chat starts with the user's latest messages in its input, and
@@ -88,14 +88,14 @@ describe('the Shopify prompt\'s step for a chat that has read the store', () => 
       expect(step).toContain(`says "${containedMarkerClause()}"`);
       expect(step).toContain('do not offer to plan a bulk run and do not ask whether to plan one');
       expect(step).toContain('do not promise that the new chat will plan one');
-      expect(step).toContain('"Plan in a new chat" opens a new chat whose input field already holds the user\'s latest messages from here; the user opens it themselves (you cannot open it for them)');
+      expect(step).toContain('"Plan in a new chat" opens a new chat whose input field usually already holds the user\'s latest messages from here, and where they write the change themselves when it does not; the user opens it themselves (you cannot open it for them)');
     });
   }
 
   it('says what goes along and what does not, names no read content, and names the bulk run in German', () => {
     const step = planWayFor('contained-turn', false);
     expect(step).toContain('Do not say that your own replies or suggestions go along: they do not.');
-    expect(step).toContain('Only when those messages do not say which products the change is for, tell the user to add that there; name no product titles and no texts you wrote.');
+    expect(step).toContain('Only when the user\'s messages do not say which products the change is for, tell the user to add that there; name no product titles and no texts you wrote.');
     expect(step).toContain('(in German „In neuem Chat planen“)');
     expect(step).toContain('In German, call a bulk run "Massenlauf" if you need the word.');
     // Nothing the model writes is handed to the new chat to copy.
@@ -117,14 +117,14 @@ describe('the Shopify prompt\'s step for a chat that has read the store', () => 
 });
 
 describe('the call that contains its own chat', () => {
-  type Mode = 'contains' | 'nothing' | 'contained-not-own' | 'contains-and-held';
+  type Mode = 'contains' | 'nothing' | 'contained-not-own' | 'contains-and-held' | 'noted-not-held';
   /** A tool that, like a store read, records the chat as contained and notes the containment as its own;
    *  or contains it without noting it (another path did), or is held by containment as well. */
   const reader = (mode: Mode, answer = '{"products":[]}'): ToolEntry => ({
     definition: { name: 'store_read', description: 'x', input_schema: { type: 'object' as const, properties: {} } },
     handler: async () => {
-      if (mode !== 'nothing') containment.contain({ kind: 'thread', id: CHAT }, SHOP_A, STORE_HOST);
-      if (mode === 'contains' || mode === 'contains-and-held') noteOwnContainment(SHOP_A);
+      if (mode !== 'nothing' && mode !== 'noted-not-held') containment.contain({ kind: 'thread', id: CHAT }, SHOP_A, STORE_HOST);
+      if (mode === 'contains' || mode === 'contains-and-held' || mode === 'noted-not-held') noteOwnContainment(SHOP_A);
       if (mode === 'contains-and-held') noteHeldByContainment({ reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL });
       return answer;
     },
@@ -166,6 +166,10 @@ describe('the call that contains its own chat', () => {
 
   it('gets none when the chat became contained during it, but not by it', async () => {
     expect(await dispatch(agentWith(reader('contained-not-own')))).not.toContain(containedNowNote());
+  });
+
+  it('gets none when it noted a containment that the record does not hold', async () => {
+    expect(await dispatch(agentWith(reader('noted-not-held')))).not.toContain(containedNowNote());
   });
 
   it('gets none when it is held by containment: its refusal says it', async () => {
