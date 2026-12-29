@@ -132,10 +132,10 @@ describe('a scheduled workflow whose step was refused a page', () => {
     expect(chat).toContain(n.workflowReadRefusedReply('').slice(0, 40));
     expect(chat).not.toContain(n.workflowReply('').slice(0, 25));
     expect(t.pushed).toHaveLength(1);
-    // The reason stands first: a device shows the first 200 characters.
-    expect(t.pushed[0]!.body.startsWith(lang === 'de'
-      ? 'Ein Schritt hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen.'
-      : 'A step did not read a page. lynox needed your yes for that, and this run could not ask you.')).toBe(true);
+    // The push is its own short text: a web push cuts at 240 characters, so it says where the way out is.
+    expect(t.pushed[0]!.body).toBe(lang === 'de'
+      ? 'Ein Schritt hat eine Seite nicht gelesen: Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen. Was du tun kannst, steht in der Meldung in lynox.'
+      : 'A step did not read a page: lynox needed your yes, and this run could not ask you. What you can do is in the notice in lynox.');
     // The reason is the error: no second line that offers to look it up.
     expect(chat).not.toContain(n.errorLabel);
     expect(chat).not.toContain(n.errorWhere);
@@ -203,15 +203,17 @@ describe('what the report promises', () => {
 
   // The whole text, word for word: a run of this workflow asks the owner nowhere.
   const NOT_ASKED = {
-    en: 'A step did not read a page. lynox left it out because the workflow, or the chat it was made in, has read content from outside. This also applies if the address is in the workflow. For this workflow lynox does not ask, not even in the chat.\\n\\nWhich website the page is on is shown under Automation › Triggers. There you can also pause the schedule. Until the workflow leaves the page out, you get this message after every such run.\\n\\n',
-    de: 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen, weil der Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat. Das gilt auch, wenn die Adresse im Workflow steht. Bei diesem Workflow fragt lynox nicht nach, auch nicht im Chat.\\n\\nVon welcher Website die Seite ist, steht unter Automation → Trigger. Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt, kommt diese Meldung nach jedem solchen Lauf.\\n\\n',
+    en: 'A step did not read a page. lynox left it out because the workflow, or the chat it was made in, has read content from outside. This also applies if the address is in the workflow. For this workflow lynox does not ask, not even in the chat.\\n\\nWhich website the page is on is shown under Automation › Triggers. There you can also pause the schedule. Until the workflow leaves the page out or lynox may read it, you get this message after every such run.\\n\\nIf the step reads through a saved API connection you set up, you can release that connection under Settings → API connections with “Allow reading without asking”. Later runs then read through it without asking.\\n\\n',
+    de: 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen, weil der Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat. Das gilt auch, wenn die Adresse im Workflow steht. Bei diesem Workflow fragt lynox nicht nach, auch nicht im Chat.\\n\\nVon welcher Website die Seite ist, steht unter Automation → Trigger. Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt oder lynox sie lesen darf, kommt diese Meldung nach jedem solchen Lauf.\\n\\nLiest der Schritt über eine gespeicherte API-Verbindung, die du eingerichtet hast, kannst du diese Verbindung unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.\\n\\n',
   };
   it.each(['en', 'de'] as const)('no question for a workflow another person made: it runs for them in the chat too (%s)', async (lang) => {
     const t = boot({ byMandate: true, lang });
     await t.run(refusedRun());
     const body = (JSON.parse(t.chat()) as Array<{ content_json: string }>).map((m) => m.content_json).join('\n');
     expect(body).toContain(NOT_ASKED[lang]);
-    expect(t.pushed[0]!.body.startsWith(NOT_ASKED[lang].slice(0, 130))).toBe(true);
+    expect(t.pushed[0]!.body).toBe(lang === 'de'
+      ? 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen. Was du tun kannst, steht in der Meldung in lynox.'
+      : 'A step did not read a page. lynox left it out. What you can do is in the notice in lynox.');
     expect(`${body}${JSON.stringify(t.pushed)}`).not.toMatch(/needed your yes|dein Ja|source\.example/);
     // Its cause promises no question either.
     expect(storedRunCause({ last_run_status: 'failed', last_run_cause: t.row()['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], only: true });

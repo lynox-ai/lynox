@@ -5535,7 +5535,7 @@ export class WorkerLoop {
         ? `${notices.helperWorkflowIncomplete(endedAs)}\n\n${refused !== undefined ? `${notices.workflowReadRefused(refused)}\n\n` : held !== undefined ? `${notices.workflowOverwriteHeld}\n\n` : ''}${refused?.only === true ? notices.workflowReadRefusedReply(ref) : notices.workflowReply(ref)}`
         : failedRunBody(notices, { title: task.title, status: endedAs, run: result, grantLines, ref, positionOf, refused, held }),
       // A device shows the first 200 characters: the reason, without the frame the title already gives.
-      ...(refused !== undefined ? { pushBody: notices.workflowReadRefused(refused) } : held !== undefined ? { pushBody: notices.workflowOverwriteHeld } : {}),
+      ...(refused !== undefined ? { pushBody: notices.workflowReadRefusedPush(refused) } : held !== undefined ? { pushBody: notices.workflowOverwriteHeld } : {}),
       data: { taskId: task.id, ...(result.runId ? { runId: result.runId } : {}) },
       onReported: this.#recordEscalation(task.id),
     }));

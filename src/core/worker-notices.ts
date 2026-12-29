@@ -408,6 +408,9 @@ export interface WorkerNotices {
    *  owner's chat, the workflow runs for them, so they can be asked; one another person made or changed
    *  runs for that person there too, and asks no one. */
   workflowReadRefused(at: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }): string;
+  /** The push of {@link workflowReadRefused}: a web push cuts a body at 240 characters, so the push
+   *  says only that a page was not read and where the way out is, the notice in lynox. */
+  workflowReadRefusedPush(at: { readonly only: boolean; readonly chatAsks: boolean }): string;
   /** In place of `workflowReply` where that is all the run failed on. */
   workflowReadRefusedReply(ref: string): string;
   /** Why a workflow failed that held an overwrite of existing table rows, as no one could be asked.
@@ -748,9 +751,15 @@ const EN: WorkerNotices = Object.freeze({
   workflowReadRefused: ({ only, scheduled, chatAsks }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }) => (chatAsks
     ? 'A step did not read a page. lynox needed your yes for that, and this run could not ask you. lynox asks like this when a workflow, or the chat it was made in, has read content from outside, even if the address is in the workflow.\n\nWhich website the page is on is shown under Automation › Triggers.'
     : 'A step did not read a page. lynox left it out because the workflow, or the chat it was made in, has read content from outside. This also applies if the address is in the workflow. For this workflow lynox does not ask, not even in the chat.\n\nWhich website the page is on is shown under Automation › Triggers.')
-    + (scheduled ? ' There you can also pause the schedule. Until the workflow leaves the page out, you get this message after every such run.' : '')
+    + (scheduled ? ' There you can also pause the schedule. Until the workflow leaves the page out or lynox may read it, you get this message after every such run.' : '')
+    + '\n\nIf the step reads through a saved API connection you set up, you can release that connection under Settings → API connections with “Allow reading without asking”. Later runs then read through it without asking.'
     + (chatAsks ? ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.' : '')
     + (only ? '' : '\n\nThe run also reported a failure, which can be about this page or about something else.'),
+  workflowReadRefusedPush: ({ only, chatAsks }: { readonly only: boolean; readonly chatAsks: boolean }) => (chatAsks
+    ? 'A step did not read a page: lynox needed your yes, and this run could not ask you.'
+    : 'A step did not read a page. lynox left it out.')
+    + (only ? '' : ' The run also reported an error.')
+    + ' What you can do is in the notice in lynox.',
   workflowOverwriteHeld: 'A step did not overwrite existing table rows. That needed your yes, and this run could not ask you. The tables are listed under Automation → Triggers.',
   workflowReadRefusedReply: (ref: string) => `Reply here if you want to change the workflow, for example so that it leaves this page out. I have this run loaded${ref ? ` ${ref}` : ''}.`,
   taskReadRefusedOwnerReport: 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. That is why only the owner of this instance gets this run\'s report.',
@@ -990,9 +999,15 @@ const DE: WorkerNotices = Object.freeze({
   workflowReadRefused: ({ only, scheduled, chatAsks }: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean }) => (chatAsks
     ? 'Ein Schritt hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen. lynox fragt so, wenn ein Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat, auch wenn die Adresse im Workflow steht.\n\nVon welcher Website die Seite ist, steht unter Automation → Trigger.'
     : 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen, weil der Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat. Das gilt auch, wenn die Adresse im Workflow steht. Bei diesem Workflow fragt lynox nicht nach, auch nicht im Chat.\n\nVon welcher Website die Seite ist, steht unter Automation → Trigger.')
-    + (scheduled ? ' Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt, kommt diese Meldung nach jedem solchen Lauf.' : '')
+    + (scheduled ? ' Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt oder lynox sie lesen darf, kommt diese Meldung nach jedem solchen Lauf.' : '')
+    + '\n\nLiest der Schritt über eine gespeicherte API-Verbindung, die du eingerichtet hast, kannst du diese Verbindung unter Einstellungen → API-Verbindungen mit „Lesen ohne Rückfrage erlauben“ freigeben. Dann lesen spätere Läufe über sie ohne Rückfrage.'
     + (chatAsks ? ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.' : '')
     + (only ? '' : '\n\nDer Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'),
+  workflowReadRefusedPush: ({ only, chatAsks }: { readonly only: boolean; readonly chatAsks: boolean }) => (chatAsks
+    ? 'Ein Schritt hat eine Seite nicht gelesen: Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen.'
+    : 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen.')
+    + (only ? '' : ' Der Lauf hat ausserdem einen Fehler gemeldet.')
+    + ' Was du tun kannst, steht in der Meldung in lynox.',
   workflowOverwriteHeld: 'Ein Schritt hat bestehende Tabellenzeilen nicht überschrieben. Dafür war dein Ja nötig, und dieser Lauf konnte dich nicht fragen. Welche Tabellen es sind, steht unter Automation → Trigger.',
   workflowReadRefusedReply: (ref: string) => `Antworte hier, wenn du den Workflow ändern willst, etwa so, dass er diese Seite auslässt. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   taskReadRefusedOwnerReport: 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Den Bericht dieses Laufs bekommt deshalb nur der Inhaber dieser Instanz.',
