@@ -802,6 +802,9 @@ export interface RunSavedWorkflowResult {
   /** The sends its steps refused because a target was not one the owner named, for the run's
    *  result: a run with no calling conversation has nobody else to tell. */
   originRefusals?: import('../../core/origin-notices.js').OriginRefusal[] | undefined;
+  /** The calls of the run that held an overwrite of existing table rows, as no one could be asked:
+   *  the run's cause (`overwriteHeldCause`). Kept also when the run then throws. */
+  overwritesHeld?: NonNullable<import('../../types/index.js').OverwriteTally['held']> | undefined;
   /** Pages its steps were refused are all the run failed on (`failedOnlyOnRefusedReads`). */
   readsRefusedOnly?: true | undefined;
   /** A step failed because it did not make its recorded call (`RunState.replayRefused`): a retry
@@ -1187,6 +1190,10 @@ export async function runSavedWorkflow(
   // The sends its steps refuse for a target the owner did not name: kept for the run's result,
   // also when the run then throws.
   const originRefusals: import('../../core/origin-notices.js').OriginRefusal[] = [];
+  // The run's one tally of overwritten table rows, handed to every step (`runner.ts`), read here for
+  // the calls it held.
+  const overwrites: import('../../types/index.js').OverwriteTally = { count: 0 };
+  const heldOf = (): { overwritesHeld?: NonNullable<import('../../types/index.js').OverwriteTally['held']> } => (overwrites.held !== undefined && overwrites.held.length > 0 ? { overwritesHeld: overwrites.held } : {});
 
   // A step id the run's context already uses, or a reference no run resolves (`template-refs.ts`),
   // here before the runner refuses it, so the caller can tell the owner which step and why in fixed
@@ -1244,6 +1251,8 @@ export async function runSavedWorkflow(
       parentToolContext: runtime?.toolContext,
       principal: runtime.principal,
       parentMemory: runtime?.memory ?? null,
+      // Fresh, as the runner would make them, but with the tally this function reads.
+      parentSessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, dataStoreOverwrites: overwrites },
       // The decided contract — never the stored one directly — authorises this
       // headless run's declared outbound writes (enforced per-tool-call at
       // isDangerous); the DoS bounds (wall-clock/iterations/spend, with headless
@@ -1304,12 +1313,14 @@ export async function runSavedWorkflow(
       ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : withheldForUnrecorded ? { grantNote: UNRECORDED_GRANT_NOTE, grantWithheldUnrecorded: true as const } : {}),
       ...(writeNotes.size > 0 ? { writeNotes: [...writeNotes] } : {}),
       ...(originRefusals.length > 0 ? { originRefusals } : {}),
+      ...heldOf(),
     };
   } catch (err: unknown) {
     // A refusal before the run (validation, the graph, a role) quotes the stored step id and name.
     return {
       ok: false, error: `Workflow execution failed: ${stripHidden(getErrorMessage(err))}`,
       ...(originRefusals.length > 0 ? { originRefusals } : {}),
+      ...heldOf(),
     };
   }
 }

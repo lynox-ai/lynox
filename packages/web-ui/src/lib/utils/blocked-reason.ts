@@ -56,13 +56,19 @@ export type BlockedReason =
   | { kind: 'not_run'; cause: NotRunCause; managed: boolean; selfHosted: boolean; next?: NotRunNext }
   // The hosts of the pages a scheduled workflow was refused; `more`: how many it does not name.
   | { kind: 'read_refused'; hosts: readonly string[]; more?: number; only?: true; asks?: true }
-  | LimitStopCause;
+  | LimitStopCause
+  // The tables in which a run held an overwrite of existing rows, as no one could be asked, and how
+  // many existing rows it would have overwritten; `more`: how many tables it does not name.
+  | { kind: 'overwrite_held'; tables: readonly string[]; more?: number; rows: number; only?: true; asks?: true };
 
 type PolicyKind = 'watch_allow_list' | 'watch_deny_all' | 'watch_https';
 
 export type BlockedReasonKey =
   | 'triggers.blocked_reason.watch_allow_list' | 'triggers.blocked_reason.watch_deny_all' | 'triggers.blocked_reason.watch_https'
   | 'triggers.run_cause.read_refused' | 'triggers.run_cause.read_refused_only' | 'triggers.run_cause.read_refused_more'
+  | 'triggers.run_cause.overwrite_held_one' | 'triggers.run_cause.overwrite_held_many' | 'triggers.run_cause.overwrite_held_only_one'
+  | 'triggers.run_cause.overwrite_held_only_many' | 'triggers.run_cause.overwrite_held_more' | 'triggers.run_cause.overwrite_rows'
+  | 'triggers.run_cause.overwrite_row'
   | 'triggers.run_cause.watch.blocked' | 'triggers.run_cause.watch.refused' | 'triggers.run_cause.watch.unresolved'
   | 'triggers.run_cause.watch.unreachable' | 'triggers.run_cause.watch.tls' | 'triggers.run_cause.watch.other'
   | 'triggers.run_cause.watch.timeout' | 'triggers.run_cause.watch.http' | 'triggers.run_cause.watch.http_word'
@@ -295,7 +301,7 @@ export function notRunNext(next: NotRunNext | undefined, t: (key: BlockedReasonK
  * read nothing. A cause the last run stored does not; the next run may read the page, or start.
  */
 export function holdsNextRun(reason: BlockedReason | undefined): boolean {
-  return reason !== undefined && reason.kind !== 'watch_fetch' && reason.kind !== 'not_run' && reason.kind !== 'read_refused' && reason.kind !== 'limit_stop';
+  return reason !== undefined && reason.kind !== 'watch_fetch' && reason.kind !== 'not_run' && reason.kind !== 'read_refused' && reason.kind !== 'overwrite_held' && reason.kind !== 'limit_stop';
 }
 
 /** The sentence around the values; `hosts` is empty where the sentence names none, all empty for a kind this view does not know. */
@@ -311,6 +317,20 @@ export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReason
     // Where the status already says the page was not read (`only`), the line does not say it again (U-845).
     const [before = '', after = ''] = t(reason.only === true ? 'triggers.run_cause.read_refused_only' : 'triggers.run_cause.read_refused').split('{hosts}');
     return { before, hosts: reason.hosts, after: `${reason.more === undefined ? '' : ` ${t('triggers.run_cause.read_refused_more').replace('{n}', String(reason.more))}`}${after}` };
+  }
+  if (reason.kind === 'overwrite_held') {
+    // Without a table to name the sentence would name none before "and 1 more"; the engine does not
+    // store such a cause (`parseOverwriteHeldReason`), and the line says nothing of one.
+    if (reason.tables.length === 0) return { before: '', hosts: [], after: '' };
+    // As for a refused read, where the status already says the rows were not written (`only`), the
+    // line does not say it again. Several tables, named or counted, take the plural sentence.
+    const many = reason.tables.length + (reason.more ?? 0) > 1;
+    const key = reason.only === true
+      ? (many ? 'triggers.run_cause.overwrite_held_only_many' : 'triggers.run_cause.overwrite_held_only_one')
+      : (many ? 'triggers.run_cause.overwrite_held_many' : 'triggers.run_cause.overwrite_held_one');
+    const rows = reason.rows === 1 ? t('triggers.run_cause.overwrite_row') : fill(t('triggers.run_cause.overwrite_rows'), { n: String(reason.rows) });
+    const [before = '', after = ''] = fill(t(key), { rows }).split('{tables}');
+    return { before, hosts: reason.tables, after: `${reason.more === undefined ? '' : ` ${fill(t('triggers.run_cause.overwrite_held_more'), { n: String(reason.more) })}`}${after}` };
   }
   // A kind this view does not know says nothing, rather than a key or "undefined".
   if (!Object.hasOwn(KEYS, reason.kind)) return { before: '', hosts: [], after: '' };

@@ -3988,6 +3988,9 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const chip = projectKnowledgeWrite(
 				[...allKnowledgeWrites(messages), ...(msg.knowledgeWrites ?? [])], data);
 			if (chip) addKnowledgeChips(msg, [chip]);
+			// A write queued for review in this turn waits here too: the line under the chat
+			// asks the server again rather than adding one, so the count stays the server's.
+			if (chip?.status === 'pending_review') void refreshThreadPendingCount();
 			break;
 		}
 		case 'allowed_target': {
@@ -5362,19 +5365,26 @@ export function getThreadPendingCount(): number {
 	return threadPending;
 }
 
+/** Numbers each count request; only the latest one may set the count. */
+let threadPendingAsked = 0;
+
 export async function refreshThreadPendingCount(): Promise<void> {
 	const sid = sessionId;
-	if (!sid) { threadPending = 0; return; }
+	const asked = ++threadPendingAsked;
+	// Guarded against a stale response: the fetch below may resolve when the user is already
+	// in another conversation, or after a later request for this one has answered (two writes
+	// queued in one turn ask twice). Either older answer is the wrong thing to show.
+	const set = (n: number): void => { if (asked === threadPendingAsked && sessionId === sid) threadPending = n; };
+	if (!sid) { set(0); return; }
+	// A request that fails leaves the count as it is. Opening a chat resets it before asking,
+	// so a failure there still shows nothing; during a turn it keeps the count the line had.
 	try {
 		const res = await fetch(`${getApiBase()}/knowledge/queue/count?thread=${encodeURIComponent(sid)}`);
-		if (!res.ok) { threadPending = 0; return; }
+		if (!res.ok) return;
 		const body = (await res.json()) as { pendingCount?: number };
-		// Guarded against a stale response landing after a thread switch: the fetch above may
-		// resolve when the user is already elsewhere, and a count from the previous
-		// conversation is exactly the wrong thing to show.
-		if (sessionId === sid) threadPending = typeof body.pendingCount === 'number' ? body.pendingCount : 0;
+		set(typeof body.pendingCount === 'number' ? body.pendingCount : 0);
 	} catch {
-		threadPending = 0;
+		// Kept as it is; see above.
 	}
 }
 
