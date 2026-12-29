@@ -104,7 +104,7 @@
 	import { containedLineText, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget } from '../stores/contained-way-out.js';
 	import { getThreads } from '../stores/threads.svelte.js';
 	import { configEpoch } from '../stores/config-epoch.svelte.js';
-	import { containedTextKeys } from '../stores/contained-text.js';
+	import { containedNoticeKeys, containedTextKeys, CONTAINED_VIEW_OFF, readContainedView, type ContainedView } from '../stores/contained-text.js';
 	import { formatCost } from '../format.js';
 	import { knowledgeCauseKey } from '../stores/knowledge-chip.js';
 
@@ -2010,6 +2010,20 @@
 			.catch(() => { keep(false); });
 	});
 
+	/** What the engine runs for a chat that read a store (`readContainedView`): the bar's and the
+	 *  notice's texts. Read again after this tab saved the config. */
+	let containedView = $state<ContainedView>(CONTAINED_VIEW_OFF);
+	let containedViewRead = 0;
+	$effect(() => {
+		void configEpoch();
+		const read = ++containedViewRead;
+		const keep = (view: ContainedView): void => { if (read === containedViewRead) containedView = view; };
+		fetch(`${getApiBase()}/config`)
+			.then(async (r) => { keep(readContainedView(r.ok, r.ok ? await r.json() : null)); })
+			.catch(() => { keep(CONTAINED_VIEW_OFF); });
+	});
+	const containedNotice = $derived(containedNoticeKeys(containedView));
+
 	/** "Plan in a new chat": the store opens the chat; the composer takes the user's words,
 	 *  unsent, for the user to read and change first. */
 	function openPlanInNewChat() {
@@ -3565,7 +3579,7 @@
 							     without hover, unlike the sidebar icon's tooltip. It carries the
 							     button, so a refusal in the same answer adds none of its own. -->
 							<div class="flex flex-col gap-2 text-[13px] md:text-[12px] border-l-2 border-warning/50 pl-3 py-1" role="status" data-contained-notice>
-								<p class="text-text-muted"><strong class="font-medium text-text">{t('contained.notice_title')}</strong> {t('contained.notice_body')}</p>
+								<p class="text-text-muted"><strong class="font-medium text-text">{t(containedNotice.title)}</strong> {containedNotice.body.map((k) => t(k)).join(' ')}</p>
 								{#if threadContained && threadContainedUnknown === null}<div>{@render planNewChatButton()}</div>{/if}
 							</div>
 						{:else if msg.toolCalls?.some(refusalOffersNewChat) && threadContained && threadContainedUnknown === null}
@@ -4391,7 +4405,7 @@
 			<!-- As long as the chat only reads: in the composer, so it shows on touch and at
 			     390px too, where the sidebar icon's tooltip never does. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] md:text-xs text-text-muted" role="status" data-contained-bar>
-				<span>{containedTextKeys('bar', threadContainedUnknown).map((k) => t(k)).join(' ')}</span>
+				<span>{containedTextKeys('bar', threadContainedUnknown, containedView.keeps).map((k) => t(k)).join(' ')}</span>
 				{#if threadContainedUnknown === null}{@render planNewChatButton()}{/if}
 				<!-- The new chat stays offered; only planning a bulk run waits for another chat model. -->
 				{#if planLockLine}<p class="basis-full" data-plan-lock-line>{containedLineText('contained.plan_lock_line', t, tf)}</p>{/if}
