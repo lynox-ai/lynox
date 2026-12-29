@@ -253,7 +253,7 @@ describe("a run's end with member lines, by reader", () => {
     const path = join(dir, 'v111.db');
     new EngineDb(path, '').close();
     const raw = new Database(path);
-    raw.exec('DELETE FROM schema_version WHERE version >= 112;');
+    raw.exec('DELETE FROM schema_version WHERE version >= 112; ALTER TABLE bulk_targets DROP COLUMN target_image_shared; ALTER TABLE bulk_targets DROP COLUMN target_parent; ALTER TABLE bulk_targets DROP COLUMN target_image_of; ALTER TABLE bulk_targets DROP COLUMN target_image_n;');
     const withLines = `${REPLY}\n• ${LINE}`;
     const insert = raw.prepare('INSERT INTO triggers (id, title, source, effect, last_run_result, last_run_status, last_run_member_notes) VALUES (?, ?, ?, ?, ?, ?, ?)');
     for (const status of ['failed', 'timeout', 'stopped', 'interrupted']) insert.run(status, status, 'cron', 'run_agent', withLines, status, null);
@@ -301,7 +301,7 @@ describe("a run's end with member lines, by reader", () => {
       }
       // A result left alone reads as it is, for a mandate too.
       expect((triggerForRoute(record('plain-failed'), MANDATE) as Record<string, unknown>)['last_run_result']).toBe('It failed.');
-      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(113);
+      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(114);
     } finally { e.close(); }
     // A second start finds the version and changes nothing.
     expect(columns()).toEqual(first);

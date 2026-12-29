@@ -61,7 +61,7 @@ interface ConnectionColumns {
   write_grant_id: string | null;
 }
 
-/** Where an image target sits, as its run's media list answered (v112): plain numbers, NULL for
+/** Where an image target sits, as its run's media list answered (v114): plain numbers, NULL for
  *  every other target. */
 interface ImageColumns {
   target_image_n: number | null;
@@ -1283,7 +1283,7 @@ export interface PreviewTarget {
    *  kept, and a product without one. Text, never markup. */
   title?: string | undefined;
   /** An image target of a Shopify image run: where it sits, as its run's media list answered
-   *  ({@link ListPageImage}). Absent for every other target and for one listed before v112. */
+   *  ({@link ListPageImage}). Absent for every other target and for one listed before v114. */
   image?: PreviewTargetImage | undefined;
   /** Set where another target of the run holds the same title ({@link bulkSharedTitleForm}): the
    *  page tells the two apart (U-685). */
