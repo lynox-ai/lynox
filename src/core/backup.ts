@@ -1049,7 +1049,12 @@ export class BackupManager {
     this._running++;
     try {
       const seen = this.storeErasureSeen();
-      if (seen === null) return erasureRefused(this.lynoxDir, Date.now());
+      if (seen === null) {
+        // Refused, but a temp an earlier backup left still goes: it may hold a full copy of the
+        // stores, the data under erasure included, and writing nothing does not need it.
+        this.removeStaleTemps();
+        return erasureRefused(this.lynoxDir, Date.now());
+      }
       return await this._createBackup(opts.keepUnverified === true, seen);
     } finally {
       this._running--;

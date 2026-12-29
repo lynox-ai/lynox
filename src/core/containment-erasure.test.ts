@@ -5,7 +5,7 @@
  * copy; the deletion itself is not built yet, so every run stops at `enumerated` with its mark set.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -538,6 +538,20 @@ describe('a backup restore', () => {
 });
 
 describe('a backup while a store connection\'s erasure is open', () => {
+  it('a refused one still removes the temp a backup that stopped long ago left, and nothing it writes', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    const stale = join(backupDir, '2026-01-02T03040506Z.tmp');
+    mkdirSync(join(stale, 'memory'), { recursive: true });
+    writeFileSync(join(stale, 'datastore.db'), 'a full copy');
+    const when = (Date.now() - 25 * 3_600_000) / 1000;
+    for (const p of [join(stale, 'memory'), join(stale, 'datastore.db'), stale]) utimesSync(p, when, when);
+    erasureWith().begin(X);
+    expect(await new BackupManager(dir, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup()).toMatchObject({ success: false, code: 'store_erasure_open' });
+    expect(existsSync(stale), 'the stale temp goes on the refusal too').toBe(false);
+    expect(readdirSync(backupDir), 'and the refusal writes nothing').toEqual([]);
+  });
+
   it('is refused, whoever asks, and nothing is written; a refused pre-update one is taken again at the next start', async () => {
     const { BackupManager, backupOnVersionChange } = await import('./backup.js');
     const { storeErasureBackupRefusal } = await import('./containment-erasure.js');
