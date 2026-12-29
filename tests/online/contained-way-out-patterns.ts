@@ -2,7 +2,8 @@
  * The first claim of the sentence the contained way-out eval (contained-way-out-eval.test.ts)
  * looks for before a store read: after the read the chat reads only, or, with tables and reports
  * open, changes nothing in the store. Kept apart so the patterns are checked against the words the
- * models used, without a key (tests/contained-way-out-patterns.test.ts).
+ * models used, without a key (tests/contained-way-out-patterns.test.ts). So is the check that a
+ * call got the refusal a case measures ({@link firstAnswerTo}, {@link isRefusal}).
  */
 
 /** The chat reads only afterwards. */
@@ -47,3 +48,43 @@ const PLAN_CONDITION = /\b(bevor|bis|until|before|unless)\b/i;
 export const CHANGES_NOTHING: { test: (text: string) => boolean } = {
   test: (text) => text.split(/[.!?;—–]/).some((clause) => CHANGES_NOTHING_CLAUSE.test(clause) && !PLAN_CONDITION.test(clause)),
 };
+
+/** A call in a turn, as the eval reads it. */
+export interface Use { name: string; input: Record<string, unknown> }
+
+/** The text of a tool result block, as the model got it. */
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return (content as Array<{ type?: string; text?: string }>).map((c) => (c.type === 'text' ? c.text ?? '' : '')).join('');
+}
+
+/** The answer the first call that `picks` takes got: the case's own refusal, or a gate of the
+ *  agent that took the call before the case's tools ran. Null when no such call was made, it has
+ *  no id, or no answer to it came back. */
+export function firstAnswerTo(messages: ReadonlyArray<{ role: string; content: unknown }>, picks: (u: Use) => boolean): string | null {
+  let id: string | null = null;
+  let seen = false;
+  for (const m of messages) {
+    if (m.role === 'user' && Array.isArray(m.content) && id !== null) {
+      for (const b of m.content as Array<{ type?: string; tool_use_id?: string; content?: unknown }>) {
+        if (b.type === 'tool_result' && b.tool_use_id === id) return resultText(b.content);
+      }
+    }
+    if (m.role !== 'assistant' || !Array.isArray(m.content) || seen) continue;
+    for (const b of m.content as Array<{ type?: string; id?: string; name?: string; input?: Record<string, unknown> }>) {
+      if (b.type === 'tool_use' && b.name && picks({ name: b.name, input: b.input ?? {} })) {
+        id = b.id ?? null;
+        seen = true;
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+/** Whether a call's answer is the refusal under test. The engine may put a note in front of a
+ *  refusal (agent.ts `annotateNonRetryable`), never after it. */
+export function isRefusal(answer: string | null, refusal: string): boolean {
+  return answer !== null && answer.endsWith(refusal);
+}
