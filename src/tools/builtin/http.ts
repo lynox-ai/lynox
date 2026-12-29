@@ -3444,8 +3444,8 @@ const SHOPIFY_PATH_VERSION = /^(?:[0-9]{4}-[0-9]{2}|unstable)$/;
 export function storeReadVersionRefusal(input: HttpRequestInput, apiStore: ToolContext['apiStore'] | undefined): string | null {
   if (apiStore === undefined || apiStore === null) return null;
   // Read before `secret:` references are resolved: a request that holds one is sent as another
-  // value than the one read here, so it is left to the handler's checks, which read the resolved
-  // request.
+  // value than the one read here, so it is not refused here and goes on like any other request.
+  // Nothing after this point checks the version again.
   if (extractSecretRefNames(input).length > 0) return null;
   try {
     const parsed = new URL(input.url);

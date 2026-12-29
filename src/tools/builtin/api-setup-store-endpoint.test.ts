@@ -39,7 +39,7 @@ describe('storeEndpointNote', () => {
   });
 });
 
-describe('api_setup view on a connected store', () => {
+describe('api_setup view on a Shopify store profile', () => {
   it('carries the endpoint note', async () => {
     const apiStore = new ApiStore();
     const profile = store('https://acme.myshopify.com');
