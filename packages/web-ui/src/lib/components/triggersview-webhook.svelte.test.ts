@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
-import { alarmLines } from '../utils/webhook-trigger.js';
+import { alarmLines, webhookRefusalText } from '../utils/webhook-trigger.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
 // for the client, so it is mounted with the client entry, loaded by path.
@@ -164,6 +164,14 @@ describe('the form to set up a webhook trigger', () => {
 		await submit();
 		expect(q('[data-webhook-refusal]')?.textContent).toBe('A sentence from the engine.');
 	});
+
+	it('says a workflow that needs a person by its own sentence, not the one for a malformed request', () => {
+		setLocale('de');
+		const text = webhookRefusalText({ code: 'workflow_needs_person', error: 'Cannot bind pipeline' });
+		expect(text).toBe(t('triggers.webhook.refusal.workflow_needs_person'));
+		expect(text).not.toBe(t('triggers.webhook.refusal.invalid'));
+		expect(text).toContain('im Chat');
+	});
 });
 
 describe('a webhook trigger\'s row', () => {
@@ -185,7 +193,7 @@ describe('a webhook trigger\'s row', () => {
 		const buttons = all('[data-webhook-reenable]');
 		expect(buttons).toHaveLength(1);
 		expect(buttons[0]!.closest('.group')?.querySelector('[data-webhook-state]')?.getAttribute('data-webhook-state')).toBe('removed_by_provider');
-		expect(q('[data-webhook-removed]')?.textContent).toContain('Ereignisse aus der Lücke sind verloren.');
+		expect(q('[data-webhook-removed]')?.textContent).toContain('Ereignisse, die Shopify in der Zwischenzeit nicht gesendet hat, holt lynox nicht nach.');
 		expect(q('[data-webhook-connection-removed]')?.textContent).toBe(t('triggers.webhook.connection_removed_note'));
 		buttons[0]!.click();
 		await settle();
@@ -287,10 +295,10 @@ describe('a webhook trigger\'s row', () => {
 		expect(eventReads()).toBe(2);
 	});
 
-	it('the confirmation says what to check first, in both languages', () => {
+	it('the confirmation says what happens, then what to check first, in both languages', () => {
 		setLocale('de');
-		expect(t('triggers.webhook.events.retry_confirm')).toBe('Prüf zuerst, ob der erste Lauf schon etwas bewirkt hat. lynox führt dieses Ereignis dann noch einmal mit denselben Werten aus.');
+		expect(t('triggers.webhook.events.retry_confirm')).toBe('lynox führt dieses Ereignis noch einmal mit denselben Werten aus. Hat der erste Lauf schon etwas bewirkt, kann es ein zweites Mal geschehen. Prüf das zuerst.');
 		setLocale('en');
-		expect(t('triggers.webhook.events.retry_confirm')).toBe('Check first whether the first run already did something. lynox then runs this event again with the same values.');
+		expect(t('triggers.webhook.events.retry_confirm')).toBe('lynox runs this event again with the same values. If the first run already did something, it can happen a second time. Check that first.');
 	});
 });

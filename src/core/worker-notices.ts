@@ -494,6 +494,8 @@ export interface WorkerNotices {
   readonly planNameWithheldInSentence: string;
   /** A dropped event's reason that is not one of lynox's own sentences, said in its place (U-771); the reason stays on the event, which no view shows. */
   readonly eventReasonWithheld: string;
+  /** The same on the trigger's page, where a line of the event list stands in place of the reason, not a message. */
+  readonly eventReasonWithheldOnPage: string;
   /** The budget reached, its amount and the spend against it. */
   capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
   /** The owner's own budget, set below the ceiling, reached: named as the owner's own. */
@@ -794,6 +796,7 @@ const EN: WorkerNotices = Object.freeze({
   planNameWithheld: 'A plan (name hidden for now)',
   planNameWithheldInSentence: EN_WITHHELD_IN_SENTENCE,
   eventReasonWithheld: 'this message does not show the reason.',
+  eventReasonWithheldOnPage: 'lynox does not show the reason here, because it can contain text from outside lynox.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `The daily budget of ${limit} is reached (today ${spent}).`
     : `The monthly budget of ${limit} is reached (this month ${spent}).`,
@@ -892,7 +895,7 @@ export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'drop
   if (stored === null) return null;
   // A drop, and a run that did not start, as the push groups them: any of lynox's own sentences.
   if (state === 'dropped' || EVENT_NOT_STARTED_REASONS.has(stored)) {
-    return isOwnEventReason(stored) ? notices.eventReason(stored) : notices.eventReasonWithheld;
+    return isOwnEventReason(stored) ? notices.eventReason(stored) : notices.eventReasonWithheldOnPage;
   }
   // A failed run: only the fixed set, since a run's error can be shaped like any pattern sentence.
   if (OWN_FAILURE_REASONS.has(stored)) return notices.eventReason(stored);
@@ -1064,6 +1067,7 @@ const DE: WorkerNotices = Object.freeze({
   planNameWithheld: 'Ein Plan (Name vorerst verborgen)',
   planNameWithheldInSentence: DE_WITHHELD_IN_SENTENCE,
   eventReasonWithheld: 'Diese Meldung zeigt den Grund nicht.',
+  eventReasonWithheldOnPage: 'Den Grund zeigt lynox hier nicht, weil er Text von ausserhalb von lynox enthalten kann.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `Das Tagesbudget von ${limit} ist erreicht (heute ${spent}).`
     : `Das Monatsbudget von ${limit} ist erreicht (diesen Monat ${spent}).`,

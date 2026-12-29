@@ -25,7 +25,7 @@ import type { ExternalClient } from './bulk-external.js';
 import type { EngineDb } from './engine-db.js';
 import { OWNER_PRINCIPAL, principalTag } from './request-principal.js';
 import { shopifyGraphqlEndpoint } from './shopify-graphql.js';
-import type { TaskManager } from './task-manager.js';
+import { WebhookPipelineNeedsPersonError, type TaskManager } from './task-manager.js';
 import { TriggerStore, WebhookTopicTakenError } from './trigger-store.js';
 import { isWebhookSubscriptionId, isWebhookTopic, publicHttpsOrigin, webhookCallbackUrl, WEBHOOK_TOPICS, type WebhookTopic } from './webhook-topics.js';
 import { mintRouteToken, parseWebhookSpec } from './webhook-verifiers.js';
@@ -148,7 +148,7 @@ export class WebhookSubscriptions {
     try {
       this.deps.taskManager.prepareWebhookTrigger(params);
     } catch (err: unknown) {
-      throw new WebhookTriggerRefused(400, 'invalid', err instanceof Error ? err.message : 'Invalid webhook trigger.');
+      throw preparedRefusal(err);
     }
     if (this.triggers.webhookTopicTaken(input.connectionId, topic)) throw topicTaken(topic);
 
@@ -163,7 +163,7 @@ export class WebhookSubscriptions {
         this.deps.log('a webhook subscription whose trigger could not be stored could not be removed either; its deliveries are refused');
       }
       if (err instanceof WebhookTopicTakenError) throw topicTaken(topic);
-      throw new WebhookTriggerRefused(400, 'invalid', err instanceof Error ? err.message : 'Invalid webhook trigger.');
+      throw preparedRefusal(err);
     }
   }
 
@@ -318,6 +318,12 @@ export class WebhookSubscriptions {
 
 function requirePublicOrigin(): void {
   if (publicHttpsOrigin(process.env['ORIGIN']) === null) throw new WebhookTriggerRefused(409, 'origin_not_public', ORIGIN_NOT_PUBLIC_TEXT);
+}
+
+/** A trigger the task manager refused before the insert: a workflow that needs a person has its own code. */
+function preparedRefusal(err: unknown): WebhookTriggerRefused {
+  if (err instanceof WebhookPipelineNeedsPersonError) return new WebhookTriggerRefused(400, 'workflow_needs_person', err.message);
+  return new WebhookTriggerRefused(400, 'invalid', err instanceof Error ? err.message : 'Invalid webhook trigger.');
 }
 
 function topicTaken(topic: WebhookTopic): WebhookTriggerRefused {

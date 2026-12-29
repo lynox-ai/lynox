@@ -207,7 +207,8 @@ describe('webhook trigger view routes (real engine)', () => {
     expect(res.status, text).toBe(200);
     const reasons = new Map((JSON.parse(text) as { events: Array<{ id: string; reason: string | null }> }).events.map((e) => [e.id, e.reason]));
     expect(reasons.get(foreignFailed)).toBe(EVENT_RUN_FAILED_EN);
-    expect(reasons.get(foreignDropped)).toBe(WORKER_NOTICES.en.eventReasonWithheld);
+    expect(reasons.get(foreignDropped)).toBe(WORKER_NOTICES.en.eventReasonWithheldOnPage);
+    expect(reasons.get(foreignDropped)).not.toBe(WORKER_NOTICES.en.eventReasonWithheld);
     expect(reasons.get(ownDropped)).toBe(EVENT_SHOP_MOVED);
     expect(text).not.toContain('Upstream said');
   });

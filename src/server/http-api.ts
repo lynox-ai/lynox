@@ -12316,7 +12316,7 @@ export class LynoxHTTPApi {
       if (event === undefined) { errorResponse(res, 404, 'Event not found.', 'event_not_found'); return; }
       if (event.state !== 'failed') { errorResponse(res, 409, 'Only a failed event can be run again.', 'not_failed'); return; }
       if (event.valuesJson === null) { errorResponse(res, 409, 'The values of this event are no longer kept, so it cannot be run again.', 'values_gone'); return; }
-      if (!eventRunsAgain('failed', event.reason, true)) { errorResponse(res, 409, 'This event does not run again: its run was stopped, or its values cannot be read.', 'not_rerunnable'); return; }
+      if (!eventRunsAgain('failed', event.reason, true)) { errorResponse(res, 409, 'This event cannot be run again: its run was stopped, or its values cannot be read with this instance\'s key.', 'not_rerunnable'); return; }
       const live = triggers.findAcceptingWebhook(id) !== undefined && row.sourceConnectionId !== null
         && parseWebhookSpec(row.conditionJson)?.state === undefined;
       if (!live) { errorResponse(res, 409, 'This trigger takes no events now, so the event cannot be run again.', 'trigger_not_live'); return; }

@@ -159,6 +159,24 @@ describe('webhook trigger routes (real engine)', () => {
     expect(tokens).toHaveLength(1);
   });
 
+  it('a workflow that needs a person along the way is refused with its own code, and nothing is subscribed', async () => {
+    const { getPipelineStore } = await import('../tools/builtin/pipeline.js');
+    const id = 'wf-needs-person';
+    getPipelineStore().set(id, {
+      id, name: 'Needs a person', goal: 'g', template: true, mode: 'interactive',
+      steps: [{ id: 'k', task: 'ask_secret for the key' }],
+    } as unknown as Parameters<ReturnType<typeof getPipelineStore>['set']>[1]);
+    try {
+      // The same connection and topic as the trigger above: the workflow is refused before the topic is.
+      const res = await request('session', 'POST', '/api/triggers/webhook', { ...body, pipelineId: id });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { code?: string }).code).toBe('workflow_needs_person');
+      expect(tokens).toHaveLength(1);
+    } finally {
+      getPipelineStore().delete(id);
+    }
+  });
+
   it('the plain task delete refuses a trigger that holds a subscription', async () => {
     const id = webhookRows()[0]!.id;
     const res = await request('session', 'DELETE', `/api/tasks/${id}`);
