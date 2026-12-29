@@ -511,7 +511,7 @@ describe('bash: no target to compare, a sentence on the network question once ou
     expect(with_[0]!.kind).toBe('frame');
   });
 
-  it('the sentence says the risk once and stands on its own below the command, in both languages', () => {
+  it('the sentence names the risk in one sentence, in both languages', () => {
     expect(flattenPrompt(originBashAfterForeign('de'))).toBe('Der Befehl könnte Daten aus der Mail, Seite oder Datei versenden, die dieses Gespräch gelesen hat.');
     expect(flattenPrompt(originBashAfterForeign('en'))).toBe('The command could send data from the mail, page or file this conversation read.');
   });

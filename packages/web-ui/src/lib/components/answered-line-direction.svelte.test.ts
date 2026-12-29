@@ -102,6 +102,7 @@ describe('the opened text of an answered question with segments', () => {
 			question: '**Send email?**\n\n**To:** a@x.test\n\n> Hello Anna',
 			segments: [{ kind: 'frame', text: '**Send email?**\n\n**To:** ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: '\n\n> ' }, { kind: 'value', text: 'Hello Anna' }],
 			state: 'allowed',
+			markdown: true,
 		} });
 		flushSync();
 		await tick();
@@ -114,9 +115,26 @@ describe('the opened text of an answered question with segments', () => {
 		// As on the card: a value outside a quote stands in its box; a value inside one is set apart by the quote.
 		const boxes = [...(whole?.querySelectorAll('[data-foreign-value]') ?? [])].map((b) => b.textContent);
 		expect(boxes).toEqual(['a@x.test']);
+		// A link that passes the check looks as on the card: accent colour, one-pixel underline two pixels below.
+		const cls = whole?.getAttribute('class')?.split(/\s+/u) ?? [];
+		expect(cls).toEqual(expect.arrayContaining(['[&_a[href]]:text-accent-text', '[&_a[href]]:underline', '[&_a[href]]:decoration-1', '[&_a[href]]:underline-offset-2']));
 		// Still the region the keyboard reaches, named by the answer.
 		expect(whole?.getAttribute('role')).toBe('region');
 		expect(whole?.getAttribute('tabindex')).toBe('0');
+	});
+
+	it('the engine\'s own confirmation (no markdown) opens as written, every value boxed, as its card drew it', async () => {
+		app = mount(AnsweredLine, { target: host, props: {
+			question: '**Run** a@x.test',
+			segments: [{ kind: 'frame', text: '**Run** ' }, { kind: 'value', text: 'a@x.test' }],
+			state: 'allowed',
+		} });
+		flushSync();
+		await tick();
+		const whole = host.querySelector('[data-answered-whole]');
+		expect(whole?.textContent).toBe('**Run** a@x.test');
+		expect(whole?.querySelector('strong')).toBeNull();
+		expect([...(whole?.querySelectorAll('[data-foreign-value]') ?? [])].map((b) => b.textContent)).toEqual(['a@x.test']);
 	});
 
 	it('CONTROL: a question without segments stays as written (the web UI cannot tell a mark from a name)', async () => {

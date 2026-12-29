@@ -332,8 +332,10 @@ describe('the engine\'s own confirmation', () => {
 		expect(line?.open).toBe(false);
 		expect(line?.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('✓ Erlaubt: Seite auf „docs.example.ch“ lesen');
 		expect(line?.querySelector('[data-answered-about] [data-prompt-value]')?.textContent).toBe('„docs.example.ch“');
-		// The opened text is drawn as the card drew it: its paragraphs, not the raw marks.
-		expect([...(line?.querySelectorAll('[data-answered-whole] p') ?? [])].map((p) => p.textContent)).toEqual(['Seite auf „docs.example.ch“ lesen? Ein Ja gilt nur für dieses eine Lesen.']);
+		// The engine's own confirmation drew its question as written, every value boxed: so does the opened text.
+		expect(line?.querySelector('[data-answered-whole]')?.textContent).toBe('Seite auf „docs.example.ch“ lesen? Ein Ja gilt nur für dieses eine Lesen.');
+		expect(line?.querySelector('[data-answered-whole] p')).toBeNull();
+		expect(line?.querySelector('[data-answered-whole] [data-prompt-value]')?.textContent).toBe('„docs.example.ch“');
 	});
 
 	it('an answered confirmation whose first line leaves out the address names it all the same', async () => {
@@ -348,7 +350,22 @@ describe('the engine\'s own confirmation', () => {
 		const row = target.querySelector('[data-answered-line]');
 		expect(row?.querySelector('[data-answered-about]')?.textContent).toBe(question.replaceAll('\n\n', ' '));
 		expect(row?.querySelector('[data-answered-state]')?.getAttribute('data-answered-state')).toBe('allowed');
-		expect([...(row?.querySelectorAll('[data-answered-whole] p') ?? [])].map((p) => p.textContent)).toEqual(question.split('\n\n'));
+		expect(row?.querySelector('[data-answered-whole]')?.textContent).toBe(question);
+	});
+
+	it('an answered tool consent opens to the text the card drew as markdown: bold as bold, no marks', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: '**Mail senden?**\n\n**An:** ' }, { kind: 'value', text: 'a@x.test' }];
+		const question = segments.map((g) => g.text).join('');
+		const bar = await renderPrompt(['send', 'cancel'], 'send', undefined, { question, segments });
+		await click(bar, i18n.t('chat.consent.send'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const whole = target.querySelector('[data-answered-line] [data-answered-whole]');
+		expect(whole, 'positive control: the answered line opens').not.toBeNull();
+		expect(whole?.textContent).not.toContain('**');
+		expect(whole?.querySelector('strong')?.textContent).toBe('Mail senden?');
 	});
 
 	it('the bar shows the sentence a yes/no confirmation asks, another question whole', async () => {
