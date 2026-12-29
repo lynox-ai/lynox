@@ -424,6 +424,20 @@ describe('a backup carries nothing of a contained chat or bulk run', () => {
       expect(result.error).toMatch(/containment_erasures/);
       expect(readdirSync(backupDir)).toEqual([]);
     });
+
+    it(`fails, and keeps no backup, when the record of a released erasure does not read (${what})`, async () => {
+      const src = seededDir();
+      const e = new Database(join(src, 'engine.db'));
+      put(e, 'containment_erasures', { id: 'er-1', kind: 'api', connection_id: 'shop-old', cause: 'owner_remove', phase: 'marked', phase_no: 0, state: 'failed', marked_at: '2026-12-01', deadline: '2026-12-31', released_at: '2026-12-02', ...record });
+      e.close();
+      const backupDir = join(dir, 'backups');
+      // Released, nothing refuses the backup: the strip itself fails on the record, with no seam.
+      const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+      expect(result.success).toBe(false);
+      expect(result.code).toBeUndefined();
+      expect(result.error).toMatch(/containment_erasures/);
+      expect(existsSync(backupDir) ? readdirSync(backupDir) : []).toEqual([]);
+    });
   }
 
   it('S4: fails, and keeps no backup, when a merge record in the copy cannot be read', async () => {
