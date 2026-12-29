@@ -63,9 +63,11 @@ export const EVENT_HOOK_NOT_STARTED = 'a check before the start did not let the 
 /**
  * As {@link EVENT_HOLD_NOT_STARTED}, for an event that came while model calls are held until the owner
  * decides on the switch to Anthropic (`providerSwitchHeld`). Not told by the drain: the hold's one push
- * tells it for every plan.
+ * tells it for every plan. Stored, so it does not know its reader: worded without a person (only the
+ * owner sees the event list, and would read about themselves in the third person). Shown on its own,
+ * so it opens in upper case.
  */
-export const EVENT_PROVIDER_SWITCH_NOT_STARTED = 'the owner of this instance has not yet decided whether lynox switches to Anthropic for Shopify. lynox does not make up missed runs.';
+export const EVENT_PROVIDER_SWITCH_NOT_STARTED = 'Whether lynox switches to Anthropic for Shopify is not decided yet. lynox does not make up missed runs.';
 /** The reasons a webhook event's workflow run did not start for; the drain tells them grouped. */
 export const EVENT_NOT_STARTED_REASONS: ReadonlySet<string> = new Set([EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED]);
 /** The fixed result of a mandate's start by hand of a plan that acts for another mandate. */
@@ -933,7 +935,7 @@ function deEventReasonTable(): Readonly<Record<string, string>> {
     [EVENT_HOLD_NOT_STARTED]: 'Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.',
     [EVENT_CAP_NOT_STARTED]: 'Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.',
     [EVENT_HOOK_NOT_STARTED]: 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.',
-    [EVENT_PROVIDER_SWITCH_NOT_STARTED]: 'Der Inhaber dieser Instanz hat noch nicht entschieden, ob lynox für Shopify zu Anthropic wechselt. Versäumte Läufe holt lynox nicht nach.',
+    [EVENT_PROVIDER_SWITCH_NOT_STARTED]: 'Ob lynox für Shopify zu Anthropic wechselt, ist noch nicht entschieden. Versäumte Läufe holt lynox nicht nach.',
     [WEBHOOK_ASKS_RESULT]: 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
     [ACCESS_ENDED_RESULT]: 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
     [MANDATE_UNSTAMPED_RESULT]: DE_MANDATE_UNSTAMPED,

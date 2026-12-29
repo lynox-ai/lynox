@@ -458,6 +458,11 @@ describe('the notice tables', () => {
     expect(WORKER_NOTICES.en.eventReason(QUEUE_FULL_REASON)).toBe(QUEUE_FULL_REASON);
   });
 
+  it('says an event dropped while held without a person: only the owner reads it, and a stored sentence does not know its reader', () => {
+    expect(WORKER_NOTICES.en.eventReason(EVENT_PROVIDER_SWITCH_NOT_STARTED)).toBe('Whether lynox switches to Anthropic for Shopify is not decided yet. lynox does not make up missed runs.');
+    expect(WORKER_NOTICES.de.eventReason(EVENT_PROVIDER_SWITCH_NOT_STARTED)).toBe('Ob lynox für Shopify zu Anthropic wechselt, ist noch nicht entschieden. Versäumte Läufe holt lynox nicht nach.');
+  });
+
   it('has a German sentence for every reason an event is dropped with, wherever one is written', () => {
     // Every expression a dropped event's reason is written from, in the sources that write one. A
     // new constant, call or literal there fails here until the table says it (refuter 05.11.: two
