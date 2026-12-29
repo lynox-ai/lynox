@@ -3696,6 +3696,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.webhook.events.state.failed': { de: 'Fehlgeschlagen', en: 'Failed' },
 	'triggers.webhook.events.state.dropped': { de: 'Nicht ausgeführt', en: 'Not run' },
 	'triggers.webhook.events.retry': { de: 'Noch einmal ausführen', en: 'Run again' },
+	'triggers.webhook.events.retry_note': { de: 'Von selbst führt lynox es nicht noch einmal aus. Du kannst es hier von Hand starten.', en: 'lynox does not run it again by itself. You can start it here by hand.' },
+	'triggers.webhook.events.retry_note_after_change': { de: 'Von selbst führt lynox es nicht noch einmal aus. Sobald du das geändert hast, kannst du es hier von Hand starten.', en: 'lynox does not run it again by itself. Once you have changed that, you can start it here by hand.' },
 	'triggers.webhook.events.retry_confirm': { de: 'lynox führt dieses Ereignis noch einmal mit denselben Werten aus. Hat der erste Lauf schon etwas bewirkt, kann es ein zweites Mal geschehen. Prüf das zuerst.', en: 'lynox runs this event again with the same values. If the first run already did something, it can happen a second time. Check that first.' },
 	'triggers.webhook.events.retry_started': { de: 'Das Ereignis steht wieder an. lynox führt es in Kürze aus.', en: 'The event is queued again. lynox runs it shortly.' },
 	'triggers.webhook.refusal.webhooks_off': { de: 'Webhook-Trigger sind auf dieser Instanz ausgeschaltet.', en: 'Webhook triggers are switched off on this instance.' },

@@ -304,6 +304,35 @@ describe('a webhook trigger\'s row', () => {
 		expect(eventReads()).toBe(2);
 	});
 
+	it('says under the reason that lynox does not start the event by itself, only where the button stands, and names a needed change where the reason does', async () => {
+		rows = [{ ...WEBHOOK_ROW, webhook: view({ failed: 3 }) }];
+		events = [
+			{ id: 'e-f', state: 'failed', received_at: '2026-12-28T08:00:00.000Z', ended_at: '2026-12-28T08:01:00.000Z', reason: 'Der Workflow-Lauf wurde nicht abgeschlossen.', runs_again: true, after_change: false },
+			{ id: 'e-m', state: 'failed', received_at: '2026-12-28T07:00:00.000Z', ended_at: '2026-12-28T07:01:00.000Z', reason: 'Nicht ausgeführt: …', runs_again: true, after_change: true },
+			{ id: 'e-s', state: 'failed', received_at: '2026-12-27T09:00:00.000Z', ended_at: '2026-12-27T09:01:00.000Z', reason: 'Angehalten.', runs_again: false, after_change: true },
+		];
+		await render();
+		q('[data-webhook-events-toggle]')!.click();
+		await settle();
+		const items = all('[data-webhook-event]');
+		expect(items.map((i) => i.querySelector('[data-webhook-event-retry-note]')?.textContent ?? null)).toEqual([
+			t('triggers.webhook.events.retry_note'), t('triggers.webhook.events.retry_note_after_change'), null,
+		]);
+		// Below the reason, above the button.
+		const first = items[0]!;
+		const order = [...first.children].map((c) => c.hasAttribute('data-webhook-event-reason') ? 'reason' : c.hasAttribute('data-webhook-event-retry-note') ? 'note' : c.hasAttribute('data-webhook-event-retry') ? 'button' : 'other');
+		expect(order.filter((o) => o !== 'other')).toEqual(['reason', 'note', 'button']);
+	});
+
+	it('the line under the reason, in both languages and both forms', () => {
+		setLocale('de');
+		expect(t('triggers.webhook.events.retry_note')).toBe('Von selbst führt lynox es nicht noch einmal aus. Du kannst es hier von Hand starten.');
+		expect(t('triggers.webhook.events.retry_note_after_change')).toBe('Von selbst führt lynox es nicht noch einmal aus. Sobald du das geändert hast, kannst du es hier von Hand starten.');
+		setLocale('en');
+		expect(t('triggers.webhook.events.retry_note')).toBe('lynox does not run it again by itself. You can start it here by hand.');
+		expect(t('triggers.webhook.events.retry_note_after_change')).toBe('lynox does not run it again by itself. Once you have changed that, you can start it here by hand.');
+	});
+
 	it('the confirmation says what happens, then what to check first, in both languages', () => {
 		setLocale('de');
 		expect(t('triggers.webhook.events.retry_confirm')).toBe('lynox führt dieses Ereignis noch einmal mit denselben Werten aus. Hat der erste Lauf schon etwas bewirkt, kann es ein zweites Mal geschehen. Prüf das zuerst.');

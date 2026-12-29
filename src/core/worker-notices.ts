@@ -922,6 +922,15 @@ export function eventRunsAgain(state: 'failed' | 'dropped', stored: string | nul
 }
 
 /**
+ * Whether an event's stored reason names a change to the workflow before it can run: its workflow
+ * used an event value outside a step's task text, or asks a question. A start by hand reads the
+ * workflow as it is then, so the page says the event can be started once that is changed.
+ */
+export function eventRunsAgainAfterChange(stored: string | null): boolean {
+  return stored !== null && (stored.startsWith(EVENT_MAPPING_REFUSED) || stored === WEBHOOK_ASKS_RESULT);
+}
+
+/**
  * An ended event's stored reason as the trigger's page shows it, by the rule the push follows:
  * lynox's own sentences in the owner's language, a mapping refusal by its sentence only, and any
  * other text, which can hold a run's error with a third party's words, not at all. A failed run

@@ -32,6 +32,8 @@ export interface WebhookEvent {
 	reason: string | null;
 	/** Whether the owner may start it again by hand (the engine decides; the route checks again). */
 	runs_again?: boolean;
+	/** Whether its reason names a workflow change to make before it is started again. */
+	after_change?: boolean;
 }
 
 const TOPIC_KEYS: Readonly<Record<string, string>> = {

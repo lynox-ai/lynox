@@ -107,6 +107,7 @@
 						<span class={ev.state === 'failed' ? 'text-danger' : 'text-warning'}>{stateWord(ev.state)}</span>
 						{#if ev.reason !== null}<span class="break-words" data-webhook-event-reason>{ev.reason}</span>{/if}
 						{#if ev.state === 'failed' && ev.runs_again === true}
+							<span class="basis-full" data-webhook-event-retry-note>{t(ev.after_change === true ? 'triggers.webhook.events.retry_note_after_change' : 'triggers.webhook.events.retry_note')}</span>
 							<button onclick={() => void retry(ev)} disabled={busy} class="rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text disabled:opacity-40" data-webhook-event-retry>{t('triggers.webhook.events.retry')}</button>
 						{/if}
 					</li>

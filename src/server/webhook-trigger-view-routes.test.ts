@@ -15,7 +15,7 @@ import { TriggerStore } from '../core/trigger-store.js';
 import { WEBHOOK_ALARM_WINDOW_MS, WebhookDeliveryCounts } from '../core/webhook-alarm.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
 import { OWNER_PRINCIPAL, principalTag } from '../core/request-principal.js';
-import { EVENT_HOLD_NOT_STARTED, EVENT_READ_REFUSED, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WORKER_NOTICES, firstRunUnconfirmedReason } from '../core/worker-notices.js';
+import { EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, firstRunUnconfirmedReason } from '../core/worker-notices.js';
 
 /**
  * What the trigger page reads of a webhook trigger, on a real engine: the switch in the config,
@@ -196,7 +196,7 @@ describe('webhook trigger view routes (real engine)', () => {
     const body = JSON.parse(text) as { events: Array<{ id: string; state: string; received_at: string; ended_at: string; reason: string | null }>; waiting: number };
     expect(body.waiting).toBe(1);
     expect(body.events.map((e) => [e.id, e.state])).toEqual([[dropped, 'dropped'], [failed, 'failed']]);
-    expect(Object.keys(body.events[0]!).sort()).toEqual(['ended_at', 'id', 'reason', 'received_at', 'runs_again', 'state']);
+    expect(Object.keys(body.events[0]!).sort()).toEqual(['after_change', 'ended_at', 'id', 'reason', 'received_at', 'runs_again', 'state']);
     expect(body.events.map((e) => (e as { runs_again?: boolean }).runs_again)).toEqual([false, true]);
     expect(body.events[1]!.reason).toBe(EVENT_RUN_FAILED_EN);
     expect(text).not.toContain('Secret value of a third party');
@@ -319,6 +319,18 @@ describe('webhook trigger view routes (real engine)', () => {
     expect(res.status).toBe(409);
     expect(((await res.json()) as { code?: string }).code).toBe('not_rerunnable');
     expect(stateOf(keyless)).toBe('failed');
+  });
+
+  it('the events route says which failed events wait for a workflow change before a start by hand', async () => {
+    const t = trigger('products/update');
+    const mapped = event(t.id, 'failed', `${EVENT_MAPPING_REFUSED} Step "price" uses the value "title".`);
+    const asks = event(t.id, 'failed', WEBHOOK_ASKS_RESULT);
+    const plain = event(t.id, 'failed');
+    const read = event(t.id, 'failed', EVENT_READ_REFUSED);
+    const list = await request('session', 'GET', `/api/triggers/webhook/${t.id}/events`);
+    const shown = new Map(((await list.json()) as { events: Array<{ id: string; after_change: boolean; runs_again: boolean }> }).events.map((e) => [e.id, e]));
+    expect([mapped, asks, plain, read].map((id) => shown.get(id)?.after_change)).toEqual([true, true, false, false]);
+    expect([mapped, asks, plain, read].map((id) => shown.get(id)?.runs_again)).toEqual([true, true, true, true]);
   });
 
   it('the events route offers no start again while the trigger takes no events', async () => {

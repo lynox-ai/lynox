@@ -140,7 +140,7 @@ import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, lastRunResultFor } from '../core/member-connection-notes.js';
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
-import { WORKER_NOTICES, eventRunsAgain, endForMandates, shownEventReason } from '../core/worker-notices.js';
+import { WORKER_NOTICES, eventRunsAgain, eventRunsAgainAfterChange, endForMandates, shownEventReason } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
 import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
@@ -12416,6 +12416,7 @@ export class LynoxHTTPApi {
           id: e.id, state: e.state, received_at: e.receivedAt, ended_at: e.endedAt,
           reason: shownEventReason(notices, e.state, e.reason),
           runs_again: live && eventRunsAgain(e.state, e.reason, e.hasValues),
+          after_change: eventRunsAgainAfterChange(e.reason),
         })),
         waiting: ledger.countWaiting(id),
       });
