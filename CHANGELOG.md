@@ -1,5 +1,294 @@
 # Changelog
 
+## 2.26.0 — 2026-12-30
+
+Scheduled runs say what they could not do: a step that was refused a page, a
+run a gate stopped before it began and a run that lost its lease are recorded
+as failed or not run, no longer as a success. Reads after outside content are
+asked about more closely, with a yes for one chat and a release for one saved
+connection. A self-hosted owner can set a backup schedule. Data read through a
+store connection stays out of backups, migration bundles and the debug log.
+
+### Added
+
+- A self-hosted owner can set a backup schedule on the Backups page: off,
+  daily or weekly (03:00 UTC, weekly on Sunday). The page asks once more before
+  it saves and names the next run in the browser's time zone. A backup schedule
+  nobody confirmed does not run. On an instance the hosting provider runs, the
+  page shows no schedule. (#3527)
+- In Settings → API connections, you can now turn on "Allow reading without
+  asking" for a saved connection; later runs, scheduled ones included, then
+  read from it without asking. (#3500)
+- An open question whose answer buttons lie below the visible part of the
+  chat shows "Answer further down ↓" above the input. A click scrolls
+  towards the buttons without skipping a line of the question. (#3566)
+- On the approval page of a bulk run, a target the run cannot write well (the
+  data are not enough, you took it out, or the proposal states things the run
+  never read) has a button that opens a new chat about it. (#3514)
+- On a keyword card you can add your own terms. lynox checks them against the
+  store's catalog; terms it finds join the list to tick, the others are shown
+  as not found. (#3504)
+- With `LYNOX_FEATURE_CONTAINED_TOOLS` on (off by default), a chat that has
+  read a store can also run the further search rounds of a keyword list you
+  approved in it. Nothing is sent before you approve the list on its card.
+  (#3449)
+- `node dist/scripts/s5-backfill.js --apply --edges-only` repairs the origin
+  and source memory of relations in the subject graph and writes nothing else.
+  It is meant for instances whose subject graph has lived on since its first
+  backfill. (#3493)
+
+### Changed
+
+- While the model thinks, the chat shows the seconds and its latest words
+  instead of the first ones. The bar above the input now offers "Deny" and
+  "View" for a yes/no confirmation and shows the sentence it asks, unless that
+  sentence leaves out what it is about. A confirmation you have answered folds
+  to at most four lines, starting with what it asked; one click shows the whole
+  text. The question before lynox reads a page names the host at most twice.
+  (#3472)
+- The folded line of an answered approval keeps the sentence the decision
+  turns on, such as a reply to another address than the sender, a calendar
+  change that removes every guest, or a request that holds a stored secret. A
+  line break inside a value shows as a muted ↵. (#3550)
+- A confirmation for an outbound request shows a request body, query or header
+  list as one block in a fixed-width font, with its indentation, instead of a
+  box per line with the code fence as literal backticks. (#3496)
+- A value made only of letters of a right-to-left script reads right to left
+  in its box; every other value keeps left to right. (#3523)
+- A confirmation card speaks the language of the page that started the run:
+  its question, warnings, buttons and the bar above the input no longer mix
+  German and English. (#3489)
+- A delegated sub-agent whose every tool call was refused shows as refused, not
+  as done, and the batch counts it apart. (#3547)
+- When a schedule cannot be set up (for example, a workflow not yet confirmed
+  for unattended runs), the assistant now reports it as not scheduled instead
+  of describing the workflow as running. Schedule times are read in UTC, and
+  the assistant converts your local time. (#3473)
+- Scheduling a task on a workflow that does not exist is now refused for the
+  owner too, instead of creating a task that could never run. (#3481)
+- When a workflow step fails, the run result now lists that step with its real
+  duration and cost, so the assistant no longer says a step that reported its
+  own failure never ran. (#3485)
+- A scheduled workflow you stamped now reads the sites its steps name without
+  asking, even after it has read outside content; the stamp preview lists those
+  sites, and a "Review sites" button on the workflow card confirms them for
+  workflows stamped before. (#3492)
+- A scheduled workflow, scheduled task or webhook run that lynox did not let
+  read a page is now recorded as failed and not retried (a recurring one runs
+  again at its next time), instead of ending as a success without that source.
+  Its trigger card says "page not read" where the refused page alone stopped
+  the run, names the sites (ten at most) and the way to get them read. A push
+  no longer names the page's host and no longer carries the run's own text; it
+  says why the page was not read and that the answer is in the chat. (#3463,
+  #3520, #3531, #3572)
+- A scheduled or webhook workflow that the budget or a check before the start
+  refused before its first step is recorded as not run, not as failed. A
+  one-time task stopped inside its run by the spending cap, a check before the
+  start, the AI budget hold or the content check is recorded as not run, not as
+  a success, and the notice says when it is due again. (#3512, #3516)
+- When someone you let in sets up a plan, the chat and the plan's card tell
+  them in fixed words what they will get when it runs. A send a run refused is
+  part of how it ended for everyone who reads that end. (#3509, #3522)
+- A run that would overwrite more than 100 existing rows of data tables now
+  needs your yes. In your chat lynox asks first and names the table, the count
+  and up to five keys; a run no one can be asked in writes nothing for that
+  call. New rows do not count. A scheduled run held this way says so on its
+  card under Automation → Triggers and names the tables. (#3548, #3576)
+- The web search tells the model when a SearXNG search came back from at most
+  one web engine while others did not answer, so the model checks the results
+  and says the search only partly worked. The health check reports a spent
+  daily search bound as `limited` instead of `degraded`. (#3552, #3561)
+- A turn counts as having read outside content only when a memory stored from
+  outside content is still in the text the model gets, not when it was cut to
+  fit. Where the recalled text shows names from the knowledge graph, any
+  memory from outside content still marks the turn, as before. (#3530)
+- The state of the one-time import of API connection files from `apis/` and
+  the removed API connections are kept in `engine.db`. A file left from before
+  is not imported under the id of a connection you removed, and files that were
+  not taken over are listed on the API connections page. Nothing is deleted.
+  (#3465)
+- A migration no longer transfers the old API profile files in `apis/`. The
+  preview lists those no connection names, and the export starts once you
+  confirm their number. An export from an older version that still sends them
+  is refused: update the source, then export again. (#3537)
+- A failed backup started from the Backups page or through `POST /api/backups`
+  is reported as failed and logged. The page and the docs no longer speak of
+  scheduled backups where none could be set up, and the question before a
+  number of days replaces "never" says that backups of the previous lynox
+  version can stay longer. (#3466, #3479)
+- The access log names the creator's address where a chat list, a chat, a chat
+  export, a subject's footprint or the task list returns who started a chat or
+  created a task. (#3543)
+- A new store connection is saved under a neutral id instead of one made from
+  the shop's name; its name stays as written. When a second connection to the
+  same store is refused, the refusal says how to find the existing one by its
+  name. The check before the save reads the connection as the save stores it.
+  (#3541, #3542, #3559)
+- In a judged bulk run, the preview says why a field kept its value: the judge
+  left it out, a value to be taken word for word was not found, or it stood
+  only in formatted or compound text. Where the product data hold no answer to
+  a rule that asks for facts, the judge can say what is missing in one line,
+  and the target stays unchanged. (#3445, #3510)
+- A judged bulk run keeps the provider and model the page showed at its start.
+  If the judge would call another model, it halts before any call, and the page
+  says to reload and check the model. (#3505)
+- A bulk translation leaves out every text whose source or translation names a
+  currency or writes a price with a price dash (`49.–`), and says so. Such texts
+  are translated in Shopify; the current translation stays. (#3460)
+- The checks of a bulk translation read more forms: a unit in its plural and,
+  in German, its dative (`mit 40 Zentimetern`), addresses written with a dot
+  spelled another way, and claim words written with look-alike letters or an
+  accent the word does not have. The look-alike table is generated from the
+  Unicode confusables data and ships with its notice. (#3474, #3461, #3462)
+- A translated product text passes when it keeps the source's own `meta` tag,
+  stylesheet link from the shop's CDN, embedded YouTube or Vimeo frame,
+  `tabindex` or `data-` attribute byte for byte. The refusal names a changed
+  style and a dropped element of the source. (#3544, #3549, #3564)
+- The link check of a bulk run bounds its work on text fields as on HTML
+  fields. A new link to a domain only the unread part of a long value might
+  hold is refused with its own reason. (#3498)
+- After an undo of a bulk run has finished, a target whose own send is still
+  unclear says how to take that change back if it arrives later: check at the
+  provider, and if it is there, undo the run again. (#3569)
+- With `LYNOX_FEATURE_BULK_RETENTION` on, a bulk read whose family has been
+  idle past the retention period is halted and emptied, and emptied runs no
+  longer count toward the cap of ten previewed runs. (#3568, #3571)
+
+### Fixed
+
+- A scheduled run that asked a question and lost its process before the answer
+  is recorded once as interrupted. Before, the answer started it over from the
+  top and repeated every step it had already taken. (#3266)
+- A scheduled run that has lost its lease to another process stops: a model run
+  ends at its next turn or tool call, every tool call of such a run is refused,
+  a workflow run starts no further step, and a run whose lease renewal fails on
+  its answer ends as failed. (#3528, #3532, #3533, #3539)
+- A workflow step that replays a recorded call fails visibly when it did not
+  make that call, with the way out (Edit on this workflow under Workflows), and
+  such a scheduled run is not retried. (#3503)
+- Two messages sent to one chat at the same moment no longer both run when one
+  of them was sent without a key. (#3536)
+- An artifact saved on a slow disk no longer counts its own save twice. (#3557)
+- An Anthropic key saved only in the vault is used when the config names no
+  provider; before, every turn of such a chat ended before a request went out.
+  (#3558)
+- An undo that finds a target unchanged while the run's own send to it has no
+  clear answer no longer books the target as taken back, so the run does not
+  read as undone while that send could still arrive. (#3560)
+- A halted bulk run whose undo has finished can no longer be resumed; the
+  resume would have written the planned values over what the undo put back.
+  (#3567)
+- A refused bulk plan on a Shopify store keeps its refusal when the store
+  connection cannot be read for its notes. (#3562)
+
+### Security
+
+- Once a run has read content from outside, it reads from a saved API
+  connection only if lynox can confirm the owner saved it. Otherwise it asks
+  the owner in their chat; anyone else, and a run no one can be asked in, is
+  refused and told why. When the owner's own workflow run was refused a page,
+  its notice adds that a saved API connection the owner set up can be released
+  under Settings → API connections with "Allow reading without asking"; the
+  push points to that notice. (#3494, #3611)
+- Under the `guarded` network policy, a host you typed in the chat no longer
+  lets a page read pass without a question once the conversation took in
+  outside content. The read question offers "Allow in this chat" in your own
+  chat. It covers further reads of that host without a query, and of the host
+  of a saved connection also with a query and headers. (#3511, #3519, #3524)
+- After outside content, a read to a host lynox already knows is asked about
+  when its address, query or headers carry data, and the question shows them
+  with credentials masked. In a run you do not answer, data in a query is
+  checked like data in a path. (#3515, #3518, #3526)
+- A write through a WordPress plugin's own route (`wc-ajax`, `admin-ajax.php`,
+  `admin-post.php` or its own REST namespace) is asked about every time in the
+  chat and refused in a run no one can be asked in. You can choose to treat one
+  such route on one shop like other writes; routes under WordPress's,
+  WooCommerce's and `wpcom`'s own segments, `admin-post.php` and payment
+  providers are never offered. The list sits under API connections, where you
+  can remove an entry. (#3563, #3570)
+- A work contract grants writes only where the engine itself vouches that a
+  person accepted it; it can no longer be copied into a grant. What an
+  accepted workflow or an approved bulk run may do does not change. (#3467,
+  #3484)
+- A workflow step that replays a recorded call is offered only that call; any
+  other call is refused. (#3502)
+- Data a chat created after reading through a store connection is left out of
+  new backups and migration bundles, and the restore confirmation says what a
+  restore would take away. The owner's archive names the chats, list jobs and
+  runs that hold such data. (#3551, #3556)
+- A chat that read a store connection no longer writes the input or error of
+  its tool calls to the debug log, and table inserts publish counts instead of
+  records on the internal diagnostics channel. (#3554, #3546)
+- A document (an html page, or an html or svg artifact) renders in a frame only
+  in a chat the engine has marked as having read no store connection. Reports
+  with store data, chats that read a store, and every run in the run history
+  show such documents as code, with a line saying why. A restore of such a
+  report keeps to the types a save allows. (#3555, #3565, #3545)
+- Text quoted from a page in a chat bubble stays inside its quote and can no
+  longer read as lynox's own words. (#3553)
+- A typed `⟨` in a write question is printed as its code point, so it cannot
+  pass for the mark of a hidden character. (#3525)
+- `nodemailer` moves from 10.0.10 to 10.6.10. Recipient domains are checked in
+  the form the mail library delivers to. (#3471)
+
+### Upgrade notes
+
+- On first start `engine.db` moves from schema **107** to **111** and
+  `history.db` from **82** to **84**. There is no down path. Version 108 stores
+  why a judged bulk field kept its value; 109 keeps the import state of the API
+  connection files and the list of removed API connections, filled from your
+  earlier removals; 110 records the judge model a judged run was started with;
+  111 holds the plugin routes you let be treated like other writes and starts
+  empty. In `history.db`, 83 and 84 hold the hosts and connections you allowed
+  for one chat. The backup taken at the first start already has the new schema;
+  take one before the upgrade to keep a way back. (#3445, #3465, #3505, #3563,
+  #3511, #3524)
+- A judged bulk run that was still judging before the upgrade halts at its next
+  judge call; start it again on its page to go on with the model the page
+  shows. (#3505)
+- At the first start lynox reads what `apis/` still holds. Files that were not
+  taken over are listed on the API connections page. If a start cannot tell
+  whether files there still wait for the import, connections that name a
+  credential stay out of use until a later start can. (#3465)
+- Workflows saved before 2.22.0, whose origin lynox did not record yet, now run
+  as if they had read content from outside: an unattended run no longer reads a
+  site named in their steps until you confirm it under "Review sites", and a
+  write grant for clean runs only covers their writes again once you give it
+  anew with "Also write after the run has read external content". (#3521)
+- An acceptance of a host saved before acceptances were bound to a chat counts
+  in no conversation once it has read outside content. A connection saved from
+  a clean chat counts everywhere, as before. Schedules and workflows that read
+  a saved API connection after outside content need "Allow reading without
+  asking" once on that connection (Settings → API connections); connections
+  that count only through a host accepted at a save before 2.26 no longer
+  count on their own after outside content; saving the connection again
+  records it anew.
+  (#3494, #3500)
+- A scheduled or granted workflow run, or a bulk run, that wrote to a plugin's
+  own route without a question is refused from now on, until you treat that
+  route like other writes from the question in the chat. (#3563)
+- A scheduled run that overwrites more than 100 existing table rows, such as a
+  nightly sync, is held every time for now; its card under Automation →
+  Triggers says why. (#3548, #3576)
+- For API clients: `POST /api/backups` answers 500 when the backup failed. The
+  start of a judged bulk run needs the provider and model the page shows (400
+  without them, 409 `judge_model_changed` when they differ). Resuming a bulk run
+  whose undo has finished answers 409 `source_undone`. The health body's search
+  probe can report `limited`. New owner routes:
+  `GET`/`PUT /api/backups/schedule`,
+  `POST /api/api-profiles/:id/release`,
+  `POST /api/threads/:id/keyword-cards/:cardId/typed`,
+  `GET /api/plugin-door-allows`,
+  `DELETE /api/plugin-door-allows/:host/:door/:name`,
+  and the admin route `GET /api/backups/restore-preview`.
+  (#3466, #3505, #3567, #3561, #3527, #3500, #3504, #3563, #3551)
+- No new environment variable. `LYNOX_FEATURE_CONTAINED_TOOLS` now also covers
+  the further search rounds of an approved keyword list. (#3449)
+- A later 2.25.x patch, if one is released, changes no schema: an `engine.db`
+  migration in it would be skipped on an instance that already ran 2.26.0.
+- Coming from 2.25.2 or earlier, read the upgrade notes of 2.25.3 below; coming
+  from 2.24.0 or earlier, also those of 2.25.0.
+
 ## 2.25.3 — 2026-12-23
 
 ### Changed
