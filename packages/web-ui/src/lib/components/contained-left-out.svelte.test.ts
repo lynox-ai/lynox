@@ -24,6 +24,10 @@ const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLI
 const DE_BACKUP_TAIL = 'die Shop-Daten gelesen haben. lynox lässt ihn aus Backups weg, weil er zur Shop-Verbindung gehört. Brauchst du ihn wieder, bitte lynox im Chat, die Daten erneut aus dem Shop zu lesen.';
 const DE_MIGRATION_TAIL = 'die Shop-Daten gelesen haben. lynox lässt ihn beim Umzug weg, weil er zur Shop-Verbindung gehört. Brauchst du ihn wieder, bitte lynox im Chat, die Daten erneut aus dem Shop zu lesen.';
 const DE_RESTORE_TAIL = 'die Shop-Daten gelesen haben. Dieses Backup enthält ihn nicht, weil er zur Shop-Verbindung gehört. Brauchst du ihn wieder, bitte lynox im Chat, die Daten erneut aus dem Shop zu lesen.';
+// Exactly one chat or one bulk run: the German relative clause takes the singular.
+const DE_BACKUP_TAIL_ONE = 'der Shop-Daten gelesen hat. lynox lässt ihn aus Backups weg, weil er zur Shop-Verbindung gehört. Brauchst du ihn wieder, bitte lynox im Chat, die Daten erneut aus dem Shop zu lesen.';
+const DE_MIGRATION_TAIL_ONE = 'der Shop-Daten gelesen hat. lynox lässt ihn beim Umzug weg, weil er zur Shop-Verbindung gehört. Brauchst du ihn wieder, bitte lynox im Chat, die Daten erneut aus dem Shop zu lesen.';
+const DE_RESTORE_TAIL_ONE = 'der Shop-Daten gelesen hat. Dieses Backup enthält ihn nicht, weil er zur Shop-Verbindung gehört. Brauchst du ihn wieder, bitte lynox im Chat, die Daten erneut aus dem Shop zu lesen.';
 const EN_BACKUP_TAIL = 'that read store data. lynox leaves it out of backups because it belongs to the store connection. If you need it again, ask lynox in the chat to read the data from the store again.';
 const EN_MIGRATION_TAIL = 'that read store data. lynox leaves it out of migrations because it belongs to the store connection. If you need it again, ask lynox in the chat to read the data from the store again.';
 const EN_RESTORE_TAIL = 'that read store data. This backup does not contain it because it belongs to the store connection. If you need it again, ask lynox in the chat to read the data from the store again.';
@@ -36,9 +40,10 @@ afterEach(() => { setLocale(locale); });
 
 describe('containedLeftOutLine: the fixed text and its count forms', () => {
 	it.each([
-		[counts(1, 0), 'Nicht in diesem Backup: der Inhalt von 1 Chat, ' + DE_BACKUP_TAIL],
+		[counts(1, 0), 'Nicht in diesem Backup: der Inhalt von 1 Chat, ' + DE_BACKUP_TAIL_ONE],
 		[counts(3, 0), 'Nicht in diesem Backup: der Inhalt von 3 Chats, ' + DE_BACKUP_TAIL],
-		[counts(0, 1), 'Nicht in diesem Backup: der Inhalt von 1 Bulk-Lauf, ' + DE_BACKUP_TAIL],
+		[counts(0, 1), 'Nicht in diesem Backup: der Inhalt von 1 Bulk-Lauf, ' + DE_BACKUP_TAIL_ONE],
+		[counts(1, 1), 'Nicht in diesem Backup: der Inhalt von 1 Chat und 1 Bulk-Lauf, ' + DE_BACKUP_TAIL],
 		[counts(0, 2), 'Nicht in diesem Backup: der Inhalt von 2 Bulk-Läufen, ' + DE_BACKUP_TAIL],
 		[counts(2, 1), 'Nicht in diesem Backup: der Inhalt von 2 Chats und 1 Bulk-Lauf, ' + DE_BACKUP_TAIL],
 		[counts(1, 4), 'Nicht in diesem Backup: der Inhalt von 1 Chat und 4 Bulk-Läufen, ' + DE_BACKUP_TAIL],
@@ -63,6 +68,10 @@ describe('containedLeftOutLine: the fixed text and its count forms', () => {
 		setLocale('de');
 		expect(containedLeftOutLine(counts(2, 0), 'migration', tf)).toBe('Bei diesem Umzug nicht mitgenommen: der Inhalt von 2 Chats, ' + DE_MIGRATION_TAIL);
 		expect(containedLeftOutLine(counts(1, 1), 'restore', tf)).toBe('Nicht wiederhergestellt: der Inhalt von 1 Chat und 1 Bulk-Lauf, ' + DE_RESTORE_TAIL);
+		expect(containedLeftOutLine(counts(1, 0), 'migration', tf)).toBe('Bei diesem Umzug nicht mitgenommen: der Inhalt von 1 Chat, ' + DE_MIGRATION_TAIL_ONE);
+		expect(containedLeftOutLine(counts(0, 1), 'migration', tf)).toBe('Bei diesem Umzug nicht mitgenommen: der Inhalt von 1 Bulk-Lauf, ' + DE_MIGRATION_TAIL_ONE);
+		expect(containedLeftOutLine(counts(1, 0), 'restore', tf)).toBe('Nicht wiederhergestellt: der Inhalt von 1 Chat, ' + DE_RESTORE_TAIL_ONE);
+		expect(containedLeftOutLine(counts(0, 1), 'restore', tf)).toBe('Nicht wiederhergestellt: der Inhalt von 1 Bulk-Lauf, ' + DE_RESTORE_TAIL_ONE);
 		setLocale('en');
 		expect(containedLeftOutLine(counts(0, 3), 'migration', tf)).toBe('Not moved with this migration: the content of 3 bulk runs ' + EN_MIGRATION_TAIL);
 		expect(containedLeftOutLine(counts(1, 0), 'restore', tf)).toBe('Not restored: the content of 1 chat ' + EN_RESTORE_TAIL);

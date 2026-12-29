@@ -85,7 +85,13 @@ export function containedLeftOutLine(counts: ContainedLeftOut, where: 'backup' |
 	const threads = counts.threads === 0 ? null : tf(counts.threads === 1 ? 'backups.contained_threads_one' : 'backups.contained_threads_many', { n: String(counts.threads) });
 	const runs = counts.bulk_runs === 0 ? null : tf(counts.bulk_runs === 1 ? 'backups.contained_runs_one' : 'backups.contained_runs_many', { n: String(counts.bulk_runs) });
 	if (threads === null && runs === null) return tf(where === 'backup' ? 'backups.contained_left_out_further' : where === 'migration' ? 'migration.contained_left_out_further' : 'backups.restore_contained_lost_further', {});
-	const key = where === 'backup' ? 'backups.contained_left_out' : where === 'migration' ? 'migration.contained_left_out' : 'backups.restore_contained_lost';
+	// Exactly one chat or one bulk run: the German relative clause takes the singular.
+	const one = counts.threads + counts.bulk_runs === 1;
+	const key = where === 'backup'
+		? (one ? 'backups.contained_left_out_one' : 'backups.contained_left_out')
+		: where === 'migration'
+			? (one ? 'migration.contained_left_out_one' : 'migration.contained_left_out')
+			: (one ? 'backups.restore_contained_lost_one' : 'backups.restore_contained_lost');
 	const what = threads !== null && runs !== null ? tf('backups.contained_both', { threads, runs }) : (threads ?? runs ?? '');
 	return tf(key, { what });
 }
