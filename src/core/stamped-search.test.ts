@@ -207,6 +207,17 @@ describe('the owner\'s search over stamped data', () => {
     expect(search('u00fcller').tables.map((t) => t.recordIds)).toEqual([[1, 3]]);
   });
 
+  it('finds a json key written with escapes by the text it stands for', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [
+      { payload: '{"M\\u00fcller":"Kunde"}' },
+      { payload: '{"Otto":"Kunde"}' },
+    ], stamp: ROW }, SHOP);
+    const r = search('Müller');
+    expect(r.tables.map((t) => [t.name, t.recordIds])).toEqual([['shop_notes', [1]]]);
+    expect(r.complete).toBe(true);
+  });
+
   it('counts a json cell whose key stands twice as not read, the earlier value lost to parsing', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"Otto \\u00e9","why":"x"}' }], stamp: ROW }, SHOP);
