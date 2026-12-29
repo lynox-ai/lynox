@@ -378,6 +378,7 @@ vi.mock('../core/engine.js', () => ({
     this.getMandateEnds = vi.fn().mockReturnValue(null);
     this.getLegacyMemoryReason = vi.fn().mockReturnValue(null);
     this.getSearchProbeState = vi.fn().mockReturnValue('unconfigured');
+    this.getBackupRetentionState = vi.fn().mockReturnValue('ok');
     this.getSecretReleases = vi.fn().mockReturnValue(null);
     // Each vault secret bound as the boot migration binds it, over whatever store the test swaps
     // in (`tests/helpers/vault-bindings.ts`). The callback tests' token endpoint comes from the
@@ -1114,6 +1115,27 @@ describe('LynoxHTTPApi', () => {
         const fixtureStructure = dropOptional(structure(fixture) as Record<string, unknown>);
         if (fixtureStructure['build_sha'] === 'string') fixtureStructure['build_sha'] = 'null|string';
         expect(liveStructure, `live /health diverges from fixtures/${name}`).toEqual(fixtureStructure);
+      }
+    });
+  });
+
+  describe('boot log: a proxy interface the engine cannot use', () => {
+    // With it, every request keys on the proxy's own address, so all clients share one window.
+    // Its own instance, so the line is written by this start and counted from it.
+    it('says so once at start when LYNOX_TRUSTED_PROXY_INTERFACE is set but blank', async () => {
+      process.env['LYNOX_TRUSTED_PROXY_INTERFACE'] = ' ';
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const own = new LynoxHTTPApi();
+      try {
+        await own.init();
+        await own.start(0);
+        const lines = stderr.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('client address:'));
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toMatch(/all clients share one rate limit/);
+      } finally {
+        stderr.mockRestore();
+        delete process.env['LYNOX_TRUSTED_PROXY_INTERFACE'];
+        await own.shutdown();
       }
     });
   });

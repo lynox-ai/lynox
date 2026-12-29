@@ -72,7 +72,7 @@ afterEach(() => {
 });
 
 /** Runs a turn with one `artifact_save` call and the given result (or none), then renders ChatView. */
-async function renderSave(result: Record<string, unknown> | null): Promise<string[]> {
+async function renderSave(result: Record<string, unknown> | null, opts: { frames?: string; type?: string; listed?: Array<{ id: string; type: string }> } = {}): Promise<string[]> {
 	const run = sseStream();
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
 		const url = String(input);
@@ -81,17 +81,19 @@ async function renderSave(result: Record<string, unknown> | null): Promise<strin
 		if (url.endsWith('/threads/t1')) return json({ thread: null });
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		if (url.endsWith('/threads/t1/messages')) return json({ messages: [] });
-		if (url.endsWith('/artifacts')) return json({ artifacts: [] });
+		if (url.endsWith('/artifacts')) return json({ artifacts: (opts.listed ?? []).map((a) => ({ title: 'Pitch', description: '', createdAt: '', updatedAt: '', threadId: 't1', ...a })) });
 		return json({});
 	}));
 	const turn = store.sendMessage('write the pitch');
 	await settle();
-	run.send('tool_call', { name: 'artifact_save', input: { title: 'Pitch', content: DOC }, agent: 'lynox' });
+	run.send('tool_call', { name: 'artifact_save', input: { title: 'Pitch', content: DOC, ...(opts.type ? { type: opts.type } : {}) }, agent: 'lynox' });
 	await settle();
 	if (result) run.send('tool_result', { name: 'artifact_save', agent: 'lynox', ...result });
-	run.send('done', { agent: 'lynox' });
+	run.send('done', opts.frames ? { agent: 'lynox', frames: opts.frames } : { agent: 'lynox' });
 	run.close();
 	await turn; await settle();
+	// The probe renderer draws once: load the gallery before mounting, so the first draw has it.
+	if (opts.listed) await (await import('../stores/artifacts.svelte.js')).loadArtifacts();
 
 	const { default: ChatView } = await import('./ChatView.svelte');
 	component = svelte.mount(ChatView, { target });
@@ -109,5 +111,39 @@ describe('ChatView draws an artifact_save card only for a save whose result arri
 
 	it('draws no card when the result never arrived and the end of the run swept the call to done', async () => {
 		expect(await renderSave(null)).toEqual([]);
+	});
+});
+
+describe('ChatView shows a saved artifact\'s card with the type the store keeps', () => {
+	const SAVED = { result: 'Created a new artifact "Pitch" (id: ab12cd34, v1).' };
+
+	it('a save without a type in a store chat shows as markdown, not as an html page', async () => {
+		const cards = await renderSave(SAVED, { frames: 'contained' });
+		expect(cards).toHaveLength(1);
+		expect(cards[0]).toContain('<!-- type: markdown -->');
+	});
+
+	it('an html save in a store chat shows as text, never as an html card', async () => {
+		const cards = await renderSave(SAVED, { frames: 'contained', type: 'html' });
+		expect(cards).toHaveLength(1);
+		expect(cards[0]).toContain('<!-- type: text -->');
+	});
+
+	it('in a store chat, the card takes the type the gallery lists for the saved id', async () => {
+		const cards = await renderSave(SAVED, { frames: 'contained', listed: [{ id: 'ab12cd34', type: 'text' }] });
+		expect(cards).toHaveLength(1);
+		expect(cards[0]).toContain('<!-- type: text -->');
+	});
+
+	it('in a store chat, an id the gallery lists as html does not make the card html', async () => {
+		const cards = await renderSave(SAVED, { frames: 'contained', listed: [{ id: 'ab12cd34', type: 'html' }] });
+		expect(cards).toHaveLength(1);
+		expect(cards[0]).toContain('<!-- type: markdown -->');
+	});
+
+	it('a save without a type elsewhere stays an html card', async () => {
+		const cards = await renderSave(SAVED, { frames: 'ok' });
+		expect(cards).toHaveLength(1);
+		expect(cards[0]).not.toContain('<!-- type:');
 	});
 });

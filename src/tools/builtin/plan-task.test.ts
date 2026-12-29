@@ -229,6 +229,20 @@ describe('planTaskTool', () => {
     expect(question).toContain('Budget split is uneven');
   });
 
+  it('a finding\'s list mark is lynox\'s own text, not a value of its own', async () => {
+    const promptUser = vi.fn().mockResolvedValue('proceed');
+    await planTaskTool.handler(
+      { summary: 'Optimize ad spend', context: { summary: 'Checked the account', findings: ['3 campaigns active'] }, steps: ['Rebalance budgets'] },
+      makeAgent({ promptUser }),
+    );
+    const segments = (promptUser.mock.calls[0]![0] as PromptText).segments;
+    const at = segments.findIndex((s) => s.kind === 'value' && s.text === '3 campaigns active');
+    expect(at, 'positive control: the finding is asked as a value').toBeGreaterThan(0);
+    expect(segments[at - 1]).toMatchObject({ kind: 'frame' });
+    expect(segments[at - 1]!.text.endsWith('>   - ')).toBe(true);
+    expect(segments.filter((s) => s.kind === 'value' && s.text.trim() === '-')).toEqual([]);
+  });
+
   it('should end with "Shall I proceed?"', async () => {
     const promptUser = vi.fn().mockResolvedValue('cancel');
     const agent = makeAgent({ promptUser });
