@@ -165,6 +165,17 @@ describe('splitPromptHead: the engine\'s code block (onBoxBlock)', () => {
 		const split = splitPromptHead(question(segs), segs);
 		expect(split.head.filter((s) => s.kind === 'value').map((s) => [s.text, s.block])).toEqual([['POST', undefined], ['httpbin.org', undefined]]);
 	});
+
+	// The shape `afterBlocks` writes (core src/core/prompt-value.ts) when a sentence follows a block:
+	// one line break that leaves the instance too, after the fence. The sentence stands one empty row
+	// below the block, as a second block stands below the first.
+	it('a sentence after a block stands one empty row below it, as a block after a block does', () => {
+		const segs = [...asked, open, body('amount = 900'), close, frame('\nIt sets the headers '), value('X-Note'), frame('.'), open, body('X-Note: pay'), close, open, body('{}'), close];
+		const split = splitPromptHead(question(segs), segs);
+		expect(shownText(split)).not.toContain('```');
+		const rows = split.lines.map((line, i) => (split.block[i] ? 'block' : line.length === 0 ? 'empty' : line.map((s) => s.text).join('')));
+		expect(rows).toEqual(['block', 'empty', 'It sets the headers X-Note.', 'block', 'empty', 'block']);
+	});
 });
 
 const box = (top: number, bottom: number) => ({ top, bottom });

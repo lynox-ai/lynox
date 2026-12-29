@@ -1,4 +1,4 @@
-import type { ModelTier } from '../types/index.js';
+import type { ModelTier, PersistentBudgetCheck } from '../types/index.js';
 
 export interface Manifest {
   manifest_version: '1.0' | '1.1';
@@ -214,6 +214,19 @@ export class StepReplayRefusedError extends Error {
   constructor(public readonly stepId: string, public readonly refusal: ReplayRefusal) {
     super(refusal === 'no-call' ? REPLAY_NO_CALL_STEP_ERROR : refusal === 'not-made' ? REPLAY_CALL_NOT_MADE_STEP_ERROR : REPLAY_CALL_MOVED_STEP_ERROR);
     this.name = 'StepReplayRefusedError';
+  }
+}
+
+/**
+ * The daily or monthly AI budget was used up before a step started (`checkPersistentBudget`, read
+ * by the runner before every step that runs a model). Thrown before the step spends anything; the
+ * steps before it keep their results and their recorded spend. `check` is the refusal as the budget
+ * module returned it, so a caller can tell which cap refused and what was spent against it.
+ */
+export class StepBudgetCapError extends Error {
+  constructor(public readonly stepId: string, public readonly check: PersistentBudgetCheck) {
+    super(check.reason ?? 'The daily or monthly AI budget is used up.');
+    this.name = 'StepBudgetCapError';
   }
 }
 

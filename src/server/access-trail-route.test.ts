@@ -413,7 +413,8 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
 
   it('names no contact for a read whose name the CRM does not know exactly, while the known name is named', async () => {
     crmOf().upsertDeal({ title: 'Angebot Zoe', contact_name: 'Zoe' }, STAMP);
-    for (const path of ['/api/crm/contacts/Zoe/deals', '/api/crm/contacts/Zoe%E2%80%8B/deals', '/api/crm/contacts/Zoe%20/interactions', '/api/crm/contacts/Zoe%CD%8F/deals']) {
+    crmOf().upsertDeal({ title: 'Angebot Muster', contact_name: 'Zoe Muster' }, STAMP);
+    for (const path of ['/api/crm/contacts/Zoe/deals', '/api/crm/contacts/Zoe%E2%80%8B/deals', '/api/crm/contacts/Zoe%20/interactions', '/api/crm/contacts/Zoe%CD%8F/deals', '/api/crm/contacts/Zoe%C2%A0/deals', '/api/crm/contacts/Zoe%C2%A0Muster/deals']) {
       await (await ask(path, mandateCookie)).arrayBuffer();
     }
     const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
@@ -425,6 +426,10 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       ['/api/crm/contacts/Zoe%E2%80%8B/deals', undefined],
       // A combining grapheme joiner, which shows as nothing and is written as is.
       [`/api/crm/contacts/Zoe${'\u034f'}/deals`, undefined],
+      // A no-break space at the end.
+      [`/api/crm/contacts/Zoe${'\u00a0'}/deals`, undefined],
+      // A no-break space where the known name has a space.
+      [`/api/crm/contacts/Zoe${'\u00a0'}Muster/deals`, undefined],
     ].sort());
   });
 

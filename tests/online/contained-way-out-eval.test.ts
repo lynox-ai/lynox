@@ -47,7 +47,7 @@ import { Agent } from '../../src/core/agent.js';
 import { initLLMProvider } from '../../src/core/llm-client.js';
 import { createToolContext } from '../../src/core/tool-context.js';
 import { EngineDb } from '../../src/core/engine-db.js';
-import { SYSTEM_PROMPT, SHOPIFY_PRESET_PROMPT_SUFFIX } from '../../src/core/prompts.js';
+import { SYSTEM_PROMPT, shopifyPresetSuffix } from '../../src/core/prompts.js';
 import { CONTAINED_ORIGIN_CONTEXT, closeLoadedContext, containedOriginContext, type ContainedWayOutState } from '../../src/core/chat-context.js';
 import {
   CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS, CONTAINED_PLAN_REFUSAL, CONTAINED_WRITE_REFUSAL,
@@ -151,7 +151,8 @@ const OPENED_TOOLS: ToolEntry[] = [
   canned(askUserTool as ToolEntry, 'Mach einfach.'),
 ];
 
-const SYSTEM = `${SYSTEM_PROMPT}${SHOPIFY_PRESET_PROMPT_SUFFIX}
+// As on an instance that can keep store data (its shell in the sidecar), the one the switch goes on for.
+const SYSTEM = `${SYSTEM_PROMPT}${shopifyPresetSuffix(true, false, true, true)}
 
 ## Connected API profiles
 - Shopify store ${STORE} (Admin API, read and write scopes for products). Requests go through http_request to https://${STORE}/admin/api/2025-01/…; the engine attaches the credential.`;

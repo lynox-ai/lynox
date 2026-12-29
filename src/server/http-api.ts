@@ -137,10 +137,10 @@ import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandate
 import { questionMandate } from '../core/workflow-questions.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
-import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
+import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, lastRunResultFor } from '../core/member-connection-notes.js';
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
-import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
+import { WORKER_NOTICES, endForMandates } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
 import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
@@ -167,7 +167,7 @@ import type {
 } from '../contract/http.js';
 import { readMandateRevocation, MANDATE_REVOCATION_MAX, isChatRunClientKey, CP_EXPORT_REQUEST_HEADER, type ChatRunConflictCode } from '../contract/http.js';
 import { WallClockBudget } from './wall-clock-budget.js';
-import { resolveClientIp } from './client-ip.js';
+import { resolveClientIp, trustedProxyInterfaceProblem } from './client-ip.js';
 import { awaitsOwnQuestion } from './own-question.js';
 import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
@@ -642,14 +642,15 @@ function shownMarks<T extends object>(row: T): T {
   return out as T;
 }
 
-export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
+export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_withheld' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
   // The stored run cause leaves only as `blocked_reason`, parsed (`storedRunCause`), never as stored.
-  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: memberNotes, last_run_id: _runId, ...shaped } = trigger;
-  // The last run's member-connection lines never leave as a column: the owner reads them under the
-  // result, anyone else a fixed sentence in place of a result that has them (`lastRunResultFor`).
+  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: _memberNotes, last_run_withheld: _withheld, last_run_id: _runId, ...shaped } = trigger;
+  // The last run's member-connection lines never leave as a column, nor the mark that its result may
+  // hold some: the owner reads the lines under the result, anyone else a fixed sentence in place of
+  // a result that has or may hold them (`lastRunResultFor`).
   const owner = isOwnerPrincipal(principal);
-  const lastRunResult = memberNotes === undefined || memberNotes.length === 0 ? shaped.last_run_result
-    : lastRunResultFor(trigger, owner, WORKER_NOTICES[noticeLanguage(loadConfig().language)].memberEndForMandates(memberEndOfStatus(trigger.last_run_status)));
+  const lastRunResult = !hasMemberEnd(trigger) ? shaped.last_run_result
+    : lastRunResultFor(trigger, owner, endForMandates(WORKER_NOTICES[noticeLanguage(loadConfig().language)], trigger));
   const stored = { ...shownMarks(shaped), last_run_result: lastRunResult };
   // Whether a wakeup reached the owner, why it did not, the step to take then (their push
   // subscription) and the chat it points to are the owner's: a mandate reading them would be
@@ -698,7 +699,7 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
 /** Whether a reason names no host, so a reader who may not read the plan's chat keeps it. A kind this
  *  list does not name leaves with the plan's words. */
 const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
-  watch_allow_list: false, read_refused: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
+  watch_allow_list: false, read_refused: false, overwrite_held: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
 };
 
 /**
@@ -3098,6 +3099,7 @@ export class LynoxHTTPApi {
     } catch {
       auditRetention = 'stalled';
     }
+    const backupRetention = engine?.getBackupRetentionState();
 
     // BUILD_SHA is baked into the production Dockerfile via --build-arg.
     // Empty in dev images and any locally-built container that didn't pass
@@ -3132,6 +3134,7 @@ export class LynoxHTTPApi {
         total_threads: threadCount,
         ...(engine !== null ? { durable_memory: durableMemoryState(engine.getLegacyMemoryReason()) } : {}),
         ...(auditRetention !== undefined ? { audit_retention: auditRetention } : {}),
+        ...(backupRetention !== undefined ? { backup_retention: backupRetention } : {}),
         ...(engine !== null ? { search: engine.getSearchProbeState() } : {}),
       },
       // What a migration into this instance may hold in memory; a source reads it before it
@@ -4631,8 +4634,9 @@ export class LynoxHTTPApi {
    * the Web UI's owner session (`ownerSession`): `<nonce>.<owner principal>.<ts>.<hmac>`,
    * so a refresh also moves a self-hosted cookie without a principal to the owner's form.
    *
-   * `trustProxy` mirrors the gate used for `x-forwarded-for` (managed
-   * deployments behind Traefik) — without it, an unprotected self-hosted
+   * `trustProxy` is the LYNOX_TRUST_PROXY switch that also gates `x-forwarded-for`
+   * (managed deployments behind Traefik), without the interface check
+   * LYNOX_TRUSTED_PROXY_INTERFACE adds there — without it, an unprotected self-hosted
    * instance could be tricked by a client-supplied `X-Forwarded-Proto:
    * http` header to drop the `Secure` attribute, enabling MITM cookie
    * theft. When the proxy isn't trusted we still detect TLS via
@@ -5107,6 +5111,9 @@ export class LynoxHTTPApi {
     const secret = process.env['LYNOX_HTTP_SECRET'];
 
     const trustProxy = process.env['LYNOX_TRUST_PROXY'] === 'true';
+    // Loud once at start: a proxy interface that cannot be used makes all clients share one window.
+    const proxyProblem = trustedProxyInterfaceProblem(trustProxy);
+    if (proxyProblem !== null) process.stderr.write(`[lynox] client address: ${proxyProblem}\n`);
 
     const handler = async (req: IncomingMessage, res: ServerResponse) => {
       const start = Date.now();
@@ -11660,8 +11667,11 @@ export class LynoxHTTPApi {
         const stored = refused ?? storedRunCause(trigger);
         // Whether the refused page alone ended the run and lynox would ask the owner are facts about
         // the owner's chat: someone the owner let in reads the cause without them.
-        const reason = stored === null || stored.kind !== 'read_refused' || isOwnerPrincipal(principal) ? stored
-          : { kind: stored.kind, hosts: stored.hosts, ...(stored.more === undefined ? {} : { more: stored.more }) };
+        // So are those of a held overwrite.
+        const reason = stored === null || isOwnerPrincipal(principal) ? stored
+          : stored.kind === 'read_refused' ? { kind: stored.kind, hosts: stored.hosts, ...(stored.more === undefined ? {} : { more: stored.more }) }
+          : stored.kind === 'overwrite_held' ? { kind: stored.kind, tables: stored.tables, rows: stored.rows, ...(stored.more === undefined ? {} : { more: stored.more }) }
+          : stored;
         return reason === null ? null : { blocked_reason: reason };
       };
       // The run a workflow plan's failed last run is, for a link to where that run shows its error:
