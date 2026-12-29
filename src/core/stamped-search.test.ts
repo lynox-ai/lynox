@@ -246,7 +246,7 @@ describe('the owner\'s search over stamped data', () => {
     ds.insertRecords({ collection: 'shop_orders', records: [{ payload: '{"order":1.002e3,"order":"x"}' }], stamp: ROW }, SHOP);
     const r = search('1002');
     // The first row is found by the number's value; the second lost it to parsing.
-    expect(r.tables.map((t) => t.recordIds)).toEqual([[1]]);
+    expect(r.tables.map((t) => t.recordIds)).toEqual(Array.of([1]));
     expect(r.unreadable.tables).toBe(1);
     expect(r.complete).toBe(false);
   });
@@ -265,7 +265,7 @@ describe('the owner\'s search over stamped data', () => {
     ds.createCollection({ name: 'shop_orders', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_orders', records: [{ payload: '{"order":1.002e3}' }], stamp: ROW }, SHOP);
     const r = search('1002');
-    expect(r.tables.map((t) => t.recordIds)).toEqual([[1]]);
+    expect(r.tables.map((t) => t.recordIds)).toEqual(Array.of([1]));
     expect(r.complete).toBe(true);
     expect(search('1003').tables).toEqual([]);
   });
@@ -282,7 +282,7 @@ describe('the owner\'s search over stamped data', () => {
     expect(clean.complete).toBe(true);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"t":"<a href=\\"/x\\">M\\u00fcller</a>"}' }], stamp: ROW }, SHOP);
     const found = search('Müller');
-    expect(found.tables.map((t) => t.recordIds)).toEqual([[4]]);
+    expect(found.tables.map((t) => t.recordIds)).toEqual(Array.of([4]));
     expect(found.complete).toBe(true);
   });
 
@@ -369,7 +369,7 @@ describe('the owner\'s search over stamped data', () => {
       { payload: '{"order":123}' },
       { payload: '{"order":9007199254740992}' },
     ], stamp: ROW }, SHOP);
-    expect(search('1002.50').tables.map((t) => t.recordIds)).toEqual([[1]]);
+    expect(search('1002.50').tables.map((t) => t.recordIds)).toEqual(Array.of([1]));
     expect(search('1002.51').tables).toEqual([]);
     expect(search('00123').tables).toEqual([]);
     expect(search('9007199254740993').tables).toEqual([]);
@@ -379,7 +379,7 @@ describe('the owner\'s search over stamped data', () => {
     ds.createCollection({ name: 'shop_orders', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_orders', records: [{ payload: '{"order":1.002e3,}' }], stamp: ROW }, SHOP);
     const r = search('1002');
-    expect(r.tables.map((t) => t.recordIds)).toEqual([[1]]);
+    expect(r.tables.map((t) => t.recordIds)).toEqual(Array.of([1]));
     expect(r.complete).toBe(true);
     expect(search('1003').tables).toEqual([]);
   });
