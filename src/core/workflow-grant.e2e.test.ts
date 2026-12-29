@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -43,6 +43,8 @@ import { taskCreateTool } from '../tools/builtin/task.js';
 import { getPipeline, _resetPipelineStore, forgetPipeline, storePipeline, runSavedWorkflow } from '../tools/builtin/pipeline.js';
 import { _resetTenantInvariantForTests, runGuardedSavedWorkflow } from './saved-workflow-runner.js';
 import { acceptWorkflowGrant, prepareWorkflowGrant } from './workflow-grant.js';
+import { UNRECORDED_ORIGIN_WITHHELD, unrecordedGrantNotice } from './write-notes.js';
+import { noticeLanguage } from './notice-language.js';
 import type { IAgent, PlannedPipeline, ToolEntry, TriggerRecord } from '../types/index.js';
 import type { Engine } from './engine.js';
 
@@ -99,13 +101,14 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function saveWorkflow(id = 'wf-post', steps: PlannedPipeline['steps'] = [{ id: 's1', task: 'post the weekly report', tools: ['http_request'] }]): PlannedPipeline {
+  /** `takenIn` null: a save that records nothing of where the workflow came from. */
+  function saveWorkflow(id = 'wf-post', steps: PlannedPipeline['steps'] = [{ id: 's1', task: 'post the weekly report', tools: ['http_request'] }], takenIn: 'none' | null = 'none'): PlannedPipeline {
     history.insertPlannedPipeline({
       id, name: id, goal: 'post the weekly report', reasoning: 'r', estimatedCost: 0,
       createdAt: '2026-10-01T00:00:00.000Z', template: true,
       steps,
       ...{ mode: 'autonomous', parameters: [] },
-    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null);
+    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null, undefined, undefined, takenIn ?? undefined);
     forgetPipeline(id);
     return getPipeline(id, history)!;
   }
@@ -166,7 +169,7 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       createdAt: '2026-10-01T00:00:00.000Z', template: true,
       steps: [{ id: 's1', task: 'post the weekly report' }],
       ...{ mode: 'autonomous', parameters: [] },
-    } as Parameters<RunHistory['insertPlannedPipeline']>[0], eva);
+    } as Parameters<RunHistory['insertPlannedPipeline']>[0], eva, undefined, undefined, 'none');
     forgetPipeline('wf-eva');
     const trigger = tm.createPipelineTask({ title: 'Weekly', pipelineId: 'wf-eva', scheduleCron: CRON, pipelineParams: '{}' });
     const told = vi.fn().mockResolvedValue(undefined);
@@ -201,7 +204,7 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       createdAt: '2026-10-01T00:00:00.000Z', template: true,
       steps: [{ id: 's1', task: 'post once' }],
       ...{ mode: 'autonomous', parameters: [] },
-    } as Parameters<RunHistory['insertPlannedPipeline']>[0], eva);
+    } as Parameters<RunHistory['insertPlannedPipeline']>[0], eva, undefined, undefined, 'none');
     forgetPipeline('wf-once');
     const trigger = tm.createPipelineTask({ title: 'Once', pipelineId: 'wf-once', pipelineParams: '{}' });
     const before = tm.getTrigger(trigger.id)!;
@@ -396,6 +399,105 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
     });
   });
 
+  describe('a workflow saved before its origin was recorded', () => {
+    const post = (): void => {
+      mockProcess.mockResolvedValueOnce(toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' })).mockResolvedValueOnce(endTurn('done'));
+    };
+
+    it('a grant for clean runs only withholds the write, and the run says why and names the way, not that it read external content', async () => {
+      const trigger = accept(saveWorkflow('wf-legacy', undefined, null), false);
+      // Accepted in the owner's browser session: the schedule records a clean origin, written out.
+      expect(tm.getTrigger(trigger.id)?.created_untrusted).toBe('none');
+      post();
+      await fire(trigger);
+      expect(posts()).toEqual([]);
+      const said = lastRun(trigger.id);
+      expect(said).toContain(UNRECORDED_ORIGIN_WITHHELD.trim());
+      expect(said).toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
+      expect(said).not.toMatch(/read external content before this call/);
+      // The refused send says why the run counts so, not that its target came from what it read.
+      expect(said).toContain(noticeLanguage(undefined) === 'de' ? 'Woher sein Workflow stammt, ist nicht vermerkt' : 'where its workflow comes from is not recorded');
+      expect(said).not.toContain('comes from content lynox read');
+    });
+
+    it('the run report says it in the instance\'s language', async () => {
+      const trigger = accept(saveWorkflow('wf-legacy', undefined, null), false);
+      post();
+      const loop = new WorkerLoop({ ...engine(), config: { language: 'de' } } as unknown as Engine, { hasChannels: () => false, notify } as never, 60_000);
+      await (loop as unknown as { executePipeline: (t: TriggerRecord, starter: undefined, ownerStop: AbortSignal) => Promise<void> }).executePipeline(tm.getTrigger(trigger.id)!, undefined, new AbortController().signal);
+      expect(posts()).toEqual([]);
+      expect(lastRun(trigger.id)).toContain(unrecordedGrantNotice('de'));
+    });
+
+    it('with no grant at all, a refused send keeps its old text and names no unrecorded origin', async () => {
+      const planned = saveWorkflow('wf-legacy-nogrant', undefined, null);
+      history.setWorkflowConfirmedAt(planned.id, '2026-10-29T00:00:00.000Z', history.workflowStampDigest(planned) ?? undefined);
+      forgetPipeline(planned.id);
+      const trigger = tm.createPipelineTask({ title: 'Weekly', pipelineId: planned.id, scheduleCron: CRON, pipelineParams: '{}', createdUntrusted: 'none' });
+      post();
+      await fire(trigger);
+      expect(posts()).toEqual([]);
+      const said = lastRun(trigger.id);
+      expect(said).toContain('you did not name this address');
+      expect(said).not.toContain('where its workflow comes from is not recorded');
+      expect(said).not.toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
+    });
+
+    it('a grant that also covers writes after external content lets it through', async () => {
+      const trigger = accept(saveWorkflow('wf-legacy', undefined, null), true);
+      post();
+      await fire(trigger);
+      expect(posts().map((p) => p.url)).toEqual([TARGET]);
+    });
+
+    it('CONTROL: a workflow saved clean writes under a grant for clean runs only, with no such note', async () => {
+      const trigger = accept(saveWorkflow('wf-clean'), false);
+      post();
+      await fire(trigger);
+      expect(posts().map((p) => p.url)).toEqual([TARGET]);
+      expect(lastRun(trigger.id)).not.toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
+    });
+
+    it('a run that read external content itself keeps the note that says so', async () => {
+      const trigger = accept(saveWorkflow('wf-legacy', undefined, null), false);
+      mockProcess
+        .mockResolvedValueOnce(toolUse('memory_recall', {}, 'tu_recall'))
+        .mockResolvedValueOnce(toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' }, 'tu_post'))
+        .mockResolvedValueOnce(endTurn('done'));
+      await fire(trigger);
+      expect(posts()).toEqual([]);
+      expect(lastRun(trigger.id)).toMatch(/read external content before this call/);
+      expect(lastRun(trigger.id)).not.toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
+    });
+
+    it('a later step after a step that read keeps the note that says the run read', async () => {
+      const steps: PlannedPipeline['steps'] = [
+        { id: 's1', task: 'look up who gets the weekly report', tools: ['memory_recall'] },
+        { id: 's2', task: 'post the weekly report', tools: ['http_request'], input_from: ['s1'] },
+      ];
+      const trigger = accept(saveWorkflow('wf-legacy-two', steps, null), false);
+      mockProcess
+        .mockResolvedValueOnce(toolUse('memory_recall', {}, 'tu_recall'))
+        .mockResolvedValueOnce(endTurn('finance'))
+        .mockResolvedValueOnce(toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' }, 'tu_post'))
+        .mockResolvedValueOnce(endTurn('done'));
+      await fire(trigger);
+      expect(posts()).toEqual([]);
+      expect(lastRun(trigger.id)).toMatch(/read external content before this call/);
+      expect(lastRun(trigger.id)).not.toContain(UNRECORDED_ORIGIN_WITHHELD.trim());
+    });
+
+    it('the option the note names is the one the grant dialog shows, in each language', () => {
+      const i18n = readFileSync(join(process.cwd(), 'packages/web-ui/src/lib/i18n.svelte.ts'), 'utf8');
+      const label = /'workflow_library\.grant_after_untrusted': \{ de: '([^']+)', en: '([^']+)' \}/.exec(i18n);
+      expect(label).not.toBeNull();
+      expect(unrecordedGrantNotice('de')).toContain(`„${label![1]}“`);
+      expect(unrecordedGrantNotice('en')).toContain(`“${label![2]}”`);
+      expect(unrecordedGrantNotice('de')).toBe('Die Freigabe hat die Schreibzugriffe dieses Laufs nicht gedeckt: Woher der Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt der Lauf, als hätte er fremde Inhalte gelesen. Öffne den Workflow unter Automation → Workflows, erteile die Freigabe neu und wähle „Auch schreiben, nachdem der Lauf fremde Inhalte gelesen hat“. Das erlaubt die Schreibzugriffe dann auch in Läufen, die wirklich fremde Inhalte gelesen haben.');
+      expect(unrecordedGrantNotice('en')).toBe('The grant did not cover this run\'s writes: where the workflow comes from is not recorded, because it was saved before an update. So the run counts as having read external content. Open the workflow under Automation → Workflows, give the grant again and choose “Also write after the run has read external content”. That then also allows the writes in runs that really have read external content.');
+    });
+  });
+
   describe('after a step has read stored memory', () => {
     // Step one reads memory, step two writes. The read is foreign content for the grant, and
     // the run carries that to the step that writes.
@@ -491,7 +593,7 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       id: 'wf-default', name: 'wf-default', goal: 'g', reasoning: 'r', estimatedCost: 0, createdAt: '2026-10-01T00:00:00.000Z', template: true,
       steps: [{ id: 's1', task: 'post the batch', tools: ['http_request'], input_template: { url: TARGET, body: '{{params.limit}}' } }],
       ...{ mode: 'autonomous', parameters: [{ name: 'limit', description: '', type: 'number', source: 'user_input', defaultValue: '10' }] },
-    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null);
+    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null, undefined, undefined, 'none');
     forgetPipeline('wf-default');
     const wf = getPipeline('wf-default', history)!;
     const shown = prepareWorkflowGrant(wf, { ...ENTRY, params: {}, cron: CRON, afterUntrusted: false }, engineDb);
@@ -516,7 +618,7 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
           { name: 'week', description: '', type: 'string', source: 'user_input' },
           { name: 'note', description: '', type: 'string', source: 'user_input' },
         ] },
-      } as Parameters<RunHistory['insertPlannedPipeline']>[0], null);
+      } as Parameters<RunHistory['insertPlannedPipeline']>[0], null, undefined, undefined, 'none');
       forgetPipeline('wf-vals');
       const wf = getPipeline('wf-vals', history)!;
       const values: Record<string, string> = withTaskParam ? { week: '40', note: 'as agreed' } : { week: '40', note: 'unused' };
@@ -585,7 +687,7 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       id: 'wf-param', name: 'wf-param', goal: 'g', reasoning: 'r', estimatedCost: 0, createdAt: '2026-10-01T00:00:00.000Z', template: true,
       steps: [{ id: 's1', task: 'post', tools: ['http_request'], input_template: { url: TARGET, body: '{{params.week}}' } }],
       ...{ mode: 'autonomous', parameters: [{ name: 'week', description: '', type: 'string', source: 'user_input' }] },
-    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null);
+    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null, undefined, undefined, 'none');
     void planned;
     forgetPipeline('wf-param');
     const wf = getPipeline('wf-param', history)!;

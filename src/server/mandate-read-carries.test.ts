@@ -47,14 +47,14 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     checksumBinding chatThreadId classifiedAt classifierVersion client_key client_source collections columns
     communityCount compared completed_at composition_json computedAt confidence configured confirmedAt confirmed_at
     conflict conflicts connectedBy connection_created_at connection_id consentFields contained context_id
-    contract_grant_id contract_state count counts create createdAt _created_at created_at created_by daily databases
+    contract_grant_id contract_state count counts create createdAt _created_at created_at daily databases
     dataStoreRows date day decidedAt degraded delete deselected draft_ready duration_ms durableMemory effect enabled end
     end_iso entityCount entityType entries executable executedAt expiresAt expiresInMs fail_count
     failed failedCount failedOnce failureLimit firstSeenAt firstSessionAt foundAsPlanned grantEnabled grant_id haltKey
     haltReason hard_limits hasChanges hasConfig heads held hiddenAddsTargets hiddenUncheckedTargets hostRewrote
     htmlFields importance importWaiting inboxPushEnabled indicator inEffect invalid invalidReasons is_archived isDirectory
     is_error is_favorite is_unread item itemCount itemId items judge judgeModel judgeOwnKey judgeRule judgeRuleHash
-    judgeSample judgeSeen judgeServedBy judgesHtml key kind knowledgeDone knowledgeThreadId label lastActivity
+    judgeSample judgeSeen judgeServedAtStart judgeServedBy judgesHtml key kind knowledgeDone knowledgeThreadId label lastActivity
     lastPersistedSeq lastRunAt lastSeenAt lift_entry lift_grant_id limit list listFirstPage listForm
     listNote listStartChecksum managed managed_broker massSend matcherKind maxTargets max_per_spawn_cents max_retries
     memoryCount memoryFiles mentionCount message_count messageId metricName metrics mode model_id model_tier noNewValue
@@ -84,6 +84,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     preset hasCredentials isDefault authType receiveOnly lastError warning imap smtp host port secure muted method
     oauth_grant connected_mandate_id connected_by_reader connection fetchedAt direction inboxItemId
     subjectKind finishedAt report lynox_dir encrypted alg mac backup_id provenance file_count total_bytes mailbox_removed
+    coverage stamped_left_out tables
   `],
   // What it cost: money, tokens, budgets.
   ['cost', `
@@ -108,6 +109,8 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
   ['workflow', 'manifest_name workflows'],
   ['steps', 'steps step_id'],
   ['tasks', 'tasks'],
+  // Who made a row: `owner`, `cp-admin` or null when it was not a person with access, `mandate:<login address>` when it was.
+  ['address', 'created_by'],
   ['file', 'file'],
 ];
 
@@ -140,8 +143,11 @@ const serviceOf = (at: string): Record<string, Kind> => ({
 });
 /** Field names placed per route, for names whose kind depends on the route. */
 const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
-  // `created_by` stays state here, as on every route but the API profiles.
   'GET /api/threads': { title: 'title', summary: 'summary' },
+  // The backup plan: which of off, daily or weekly, whether its save stamped it, and its next run.
+  // How many keyword cards a backup left out of its copy of engine.db (`coverage.stamped_left_out`).
+  'GET /api/backups': { 'backups.coverage.stamped_left_out.cards': 'state' },
+  'GET /api/backups/schedule': { plan: 'state', confirmed: 'state', nextRunAt: 'state' },
   // A failed run's error stands where its answer would; it is kept encrypted because it can echo the request.
   'GET /api/history/runs': { error_text: 'answer' },
   'GET /api/history/runs/:id': { error_text: 'answer' },
@@ -166,13 +172,13 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   // And the service's own address: its base, the token address, and for a shop the store's host.
   'GET /api/api-profiles': {
     name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', 'profiles.oauth_grant.account': 'address',
-    'profiles.oauth_grant.state': 'state', 'profiles.created_by': 'address', 'profiles.oauth_grant.connected_by': 'address',
+    'profiles.oauth_grant.state': 'state', 'profiles.oauth_grant.connected_by': 'address',
     ...serviceOf('profiles'), 'profiles.store_access_ends.host': 'host', 'profiles.store_access_ends': 'state',
     'profiles.store_access_ends.ended': 'state', 'profiles.store_access_ends.at': 'state', 'profiles.connect_off': 'state',
   },
   'GET /api/api-profiles/:id': {
     name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', profile: 'state', 'profile.oauth_grant.account': 'address',
-    'profile.oauth_grant.state': 'state', 'profile.created_by': 'address', 'profile.oauth_grant.connected_by': 'address',
+    'profile.oauth_grant.state': 'state', 'profile.oauth_grant.connected_by': 'address',
     ...serviceOf('profile'),
   },
   'GET /api/threads/:id': { title: 'title', summary: 'summary' },
@@ -187,7 +193,7 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
     title: 'title', summary: 'summary', subject: 'state', 'subject.name': 'names', 'timeline.row': 'rows',
     'truncated.records': 'state', 'timeline.collection': 'state', 'timeline.matchedColumns': 'state', 'timeline.occurredAtIsEventTime': 'state', 'memories.text': 'memory', 'tasks.title': 'tasks', 'tasks.description': 'tasks', 'tasks.tags': 'tasks', 'tasks.due_date': 'tasks',
   },
-  'GET /api/threads/:id/messages': { content: 'messages', text: 'messages', messages: 'state', allowedTargets: 'messages' },
+  'GET /api/threads/:id/messages': { content: 'messages', text: 'messages', messages: 'state', allowedTargets: 'messages', frames: 'state' },
   // A failed mailbox import's reason is the engine's.
   'GET /api/inbox/cold-start': { 'recent.error': 'state' },
   // The bundle a bug report carries: the chat, its runs with their tool calls and prompts, and the
@@ -341,7 +347,7 @@ const STREAM_FIELDS: { readonly [K in EmittedStreamEvent['type']]: Readonly<Reco
     'subAgents.model': 'state', 'subAgents.tier': 'state', 'subAgents.downgraded': 'state', estimatedCostUSD: 'cost',
   },
   spawn_progress: { spawnId: 'state', elapsedS: 'state', running: 'state', lastToolBySub: 'state' },
-  spawn_child_done: { spawnId: 'state', subAgent: 'task', subAgentId: 'state', ok: 'state', elapsedS: 'state', costUsd: 'cost' },
+  spawn_child_done: { spawnId: 'state', subAgent: 'task', subAgentId: 'state', ok: 'state', elapsedS: 'state', costUsd: 'cost', refused: 'state' },
   // The turn's token counts as the provider bills them.
   turn_end: {
     stop_reason: 'state', model: 'state', contextWindow: 'state', usage: 'cost', 'usage.input_tokens': 'cost', 'usage.output_tokens': 'cost',
@@ -395,7 +401,7 @@ const STREAM_SAMPLE: { readonly [K in EmittedStreamEvent['type']]: Extract<Emitt
   },
   spawn: { type: 'spawn', spawnId: 's1', subAgents: [{ id: 's1:0', name: 'Recherche', role: 'researcher', model: 'test-model', tier: 'balanced', downgraded: true }], estimatedCostUSD: 0.01, agent: 'lynox' },
   spawn_progress: { type: 'spawn_progress', spawnId: 's1', elapsedS: 1, running: ['s1:0'], lastToolBySub: { 's1:0': 'web_research' }, agent: 'lynox' },
-  spawn_child_done: { type: 'spawn_child_done', spawnId: 's1', subAgent: 'Recherche', subAgentId: 's1:0', ok: true, elapsedS: 2, costUsd: 0.01, agent: 'lynox' },
+  spawn_child_done: { type: 'spawn_child_done', spawnId: 's1', subAgent: 'Recherche', subAgentId: 's1:0', ok: true, elapsedS: 2, costUsd: 0.01, agent: 'lynox', refused: true },
   turn_end: { type: 'turn_end', stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 2, cache_read_input_tokens: 3 } as unknown as BetaUsage, model: 'test-model', contextWindow: 1000, agent: 'lynox' },
   error: { type: 'error', message: 'Zeitüberschreitung', fatal: false, agent: 'lynox', subAgent: 'Recherche', subAgentId: 's1:0' },
   warning: { type: 'warning', code: 'run_blocked', detail: 'Guthaben aufgebraucht', agent: 'lynox', reason: 'credit' },
@@ -449,6 +455,7 @@ const REFUSED: readonly string[] = [
   'GET /api/connections/erasures/:id',
   'GET /api/google/oauth-url',
   'GET /api/keyword-settings',
+  'GET /api/plugin-door-allows',
 ];
 
 /** A field as the walk found it: its path (`runs.task_text`), its own name (`task_text`) and its value. */
@@ -598,7 +605,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
   async function seed(): Promise<void> {
     const e = inner().engine;
     const threads = need(e.getThreadStore(), 'thread store');
-    threads.createThread(THREAD, { title: 'Offerte Brunner' });
+    // Begun by a person with access, so every route that sends the chat carries a login address.
+    threads.createThread(THREAD, { title: 'Offerte Brunner', created_by: `mandate:${MANDATE_EMAIL}` });
     const proposed = need(e.getKeywordCardStore(), 'keyword card store').propose(THREAD, [{ kind: 'api', connectionId: 'shop-carries', host: 'acme.myshopify.com' }], {
       accepted: [{ input: 'Lampe', catalogForm: 'lampe rot' }], notInCatalog: ['kerze'], truncated: { productsRead: 5000 }, nothingPublic: false,
     });
@@ -702,7 +710,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     graph.linkSubjects('m-acme', [kept]);
     const due = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
     const call = tasks.create({ title: 'Acme anrufen', description: 'Wegen der Bestellung', dueDate: due, tags: ['acme'] });
-    engineDb.getDb().prepare('UPDATE tasks SET assignee_subject_id = ? WHERE id = ?').run(kept, call.id);
+    // Made by another person with access, so the footprint's and the task list's reader gets that person's address.
+    engineDb.getDb().prepare('UPDATE tasks SET assignee_subject_id = ?, created_by = ? WHERE id = ?').run(kept, 'mandate:jan@example.invalid', call.id);
     paths['GET /api/kg/entities/:id'] = `/api/kg/entities/${kept}`;
 
     const { getFileAreaDir } = await import('../core/workspace.js');
@@ -1068,10 +1077,10 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       expect(unreached(CARRIES['GET /api/threads']!, empty)).toEqual(CARRIES['GET /api/threads']!.filter((k) => k !== 'state'));
       expect(empty.reached.size).toBe(0);
       // A field present but null, empty or a flag is placed, and still reaches nothing.
-      const blank = measure('GET /api/threads', 'application/json', '{"threads":[{"title":"","summary":null,"total_tokens":0}]}');
-      expect([...blank.kinds.keys()].sort()).toEqual(['cost', 'state', 'summary', 'title']);
+      const blank = measure('GET /api/threads', 'application/json', '{"threads":[{"title":"","summary":null,"total_tokens":0,"created_by":null}]}');
+      expect([...blank.kinds.keys()].sort()).toEqual(['address', 'cost', 'state', 'summary', 'title']);
       expect([...blank.reached.keys()].sort()).toEqual(['cost', 'state']);
-      expect(unreached(CARRIES['GET /api/threads']!, blank)).toEqual(['title', 'summary']);
+      expect(unreached(CARRIES['GET /api/threads']!, blank)).toEqual(['title', 'summary', 'address']);
       // An object counts only with a leaf that holds something, at any depth.
       expect(holds({ label: '', source: null, inner: { flag: false, list: [], deeper: [{ text: '' }] } })).toBe(false);
       expect(holds({ inner: { deeper: [{ text: 'x' }] } })).toBe(true);

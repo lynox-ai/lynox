@@ -1,7 +1,7 @@
 import type { ToolEntry, IAgent, PromptText } from '../../types/index.js';
 import { currentCallLiftedTarget, currentCallSignal, currentCallTargetOrigin } from '../../core/call-connection.js';
 import { heldTargets, originAsk, originDenied, originRefusedMandate, originRefusedUnattended, originUnreadable, type OriginTargets, type SendOrigin } from '../../core/origin-notices.js';
-import { noticeLanguage } from '../../core/notice-language.js';
+import { questionLanguage } from '../../core/notice-language.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../core/prompt-store.js';
 import type { GoogleAuth } from './google-auth.js';
 import { SCOPES } from './google-auth.js';
@@ -382,7 +382,7 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
           // One question: a guest already invited whom the owner did not name is asked about in
           // the confirmation of the update itself, which is then a blocked question.
           if (guestCheck.kind === 'ask') {
-            const lang = agent.noticeLanguage ?? noticeLanguage(undefined);
+            const lang = questionLanguage(agent);
             confirmMsg = pv`${confirmMsg}\n\n${originAsk('google_calendar', input, 'mail', guestCheck.targets, guestCheck.origin, lang)}`;
           }
           const answer = await agent.promptUser(confirmMsg, consentOptions('google'), consentMeta('google', guestCheck.kind === 'ask' ? { blocked: true } : undefined, action));

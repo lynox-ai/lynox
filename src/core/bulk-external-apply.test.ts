@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { Containment } from './containment.js';
+import { pluginDoorAllowKey, setPluginDoorAllowSource } from './outbound-write.js';
 import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import type { AttachedConnection } from './bulk-connection.js';
@@ -47,11 +48,12 @@ import { ApiStore } from './api-store.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
-import { bulkStatusTool } from '../tools/builtin/bulk.js';
+import { bulkStatusTool, formatStatus } from '../tools/builtin/bulk.js';
 import type { IAgent } from '../types/index.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { shopifySeoEntityFields } from './bulk-shopify.js';
 import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 /**
  * Build plan B, the write half (§1.4, §2.3–§2.4, §4 F5/F7): an approved external run is
@@ -130,7 +132,7 @@ const url = (i: number | string): string => `https://${HOST}/products/${String(i
 
 function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; methods?: string[]; contract?: CapabilityContract; rateLimit?: () => string | null; rateLimitFreesInMs?: () => number | null; scan?: (text: string) => string | null; connectedAccount?: (url: string) => boolean; connection?: (url: string, method: string) => AttachedConnection | null; renew?: (url: string) => Promise<'renewed' | 'not-run' | 'ineligible' | 'dead' | 'client-misnamed' | 'erasing'>; reconnect?: 'ended' | 'client-misnamed' } = {}): ExternalClient {
   return externalClient({
-    contract: opts.contract ?? mintBulkContract(HOST, [0, 1, 2, 3, 'x'].map(url)),
+    contract: approvedRunContract(opts.contract ?? mintBulkContract(HOST, [0, 1, 2, 3, 'x'].map(url))),
     hostPolicy: createToolContext({}),
     ackHosts: undefined,
     attach: async (u, headers, method, out) => {
@@ -632,7 +634,7 @@ describe('applying an external run', () => {
     }
   });
 
-  it('a failed write that never landed is found unchanged by the undo and left alone', async () => {
+  it('a failed write not landed yet is found unchanged by the undo and left alone, but stays unclear: it may still land', async () => {
     const s = shop();
     s.special.set('PATCH /products/1', { status: 502 });
     const restore = serve(s);
@@ -640,6 +642,7 @@ describe('applying an external run', () => {
       const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
       await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
       s.special.clear();
+      const phase = ledger.getStatus(runId)!.phase;
       const undo = ledger.planUndo(runId);
       if (!undo.ok) throw new Error(undo.reason);
       expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
@@ -649,13 +652,344 @@ describe('applying an external run', () => {
       // Target 1 already holds its before-state: read, not written.
       expect(s.requests.filter((r) => r.method === 'GET').map((r) => r.path)).toContain('/products/1');
       expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(['/products/0']);
-      expect(ledger.getStatus(runId)!.phase).toBe('undone');
       expect(s.items.get('/products/1')!['price']).toBe('12.00');
+      // Not taken back: the 502 send may still land. The run is not undone, the target counts as
+      // unclear, not as settled, and its row is not marked undone, so it does not read as standing
+      // as before the run.
+      const undoneAt = (engineDb.getDb().prepare('SELECT undone_at FROM bulk_targets WHERE run_id = ? AND seq = 1').get(runId) as { undone_at: string | null }).undone_at;
+      expect(undoneAt).toBeNull();
+      expect(ledger.getStatus(runId)!.phase).toBe(phase);
+      expect(ledger.getStatus(runId)!.heads).toMatchObject({ unclear: 1, settled: 0 });
+      expect(ledger.getPreview(runId)[1]).toMatchObject({ error: 'write_failed', undone: false });
+      // It lands after the undo: a new undo still takes it back, and only then is the run undone.
+      s.items.get('/products/1')!['price'] = '20.00';
+      const again = ledger.planUndo(runId);
+      if (!again.ok) throw new Error(again.reason);
+      expect(again.status.total).toBe(1);
+      expect(ledger.approve(again.status.id, { checksum: ledger.computeChecksum(again.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(again.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: contractWriter })).status).toBe('done');
+      expect(s.items.get('/products/1')!['price']).toBe('12.00');
+      expect(ledger.getStatus(runId)!.phase).toBe('undone');
     } finally {
       restore();
     }
   });
 
+  it('offers another undo as the way back exactly where a new undo of the run would be planned, in every state of its family', async () => {
+    const s = shop();
+    s.special.set('PATCH /products/1', { status: 502 });
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', deps);
+      s.special.clear();
+      const u1 = ledger.planUndo(runId);
+      if (!u1.ok) throw new Error(u1.reason);
+      expect(ledger.approve(u1.status.id, { checksum: ledger.computeChecksum(u1.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(u1.status.id, 'bulk_undo', deps)).status).toBe('done');
+      // The page's offer, on the box and on the row, against what a new undo of the run meets.
+      const offered = (): boolean => {
+        const box = ledger.getStatus(runId)!.undoFinished === true;
+        const row = ledger.getPreview(runId)[1]!.undoFoundBefore === true;
+        expect(row, 'row and box agree').toBe(box);
+        return box;
+      };
+      const planned = (): boolean => {
+        const p = ledger.planUndo(runId);
+        // A plan stays previewed: it holds nothing, and its targets record nothing.
+        return p.ok;
+      };
+      const approved = (id: string): void => {
+        expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)! }).ok).toBe(true);
+      };
+      const drop = (id: string): void => { engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?").run(id); };
+      // A finished undo, nothing open.
+      expect(offered()).toBe(true);
+      expect(planned()).toBe(true);
+      // A direct undo of the run approved: a new one is refused, and none is offered.
+      const direct = ledger.planUndo(runId);
+      if (!direct.ok) throw new Error(direct.reason);
+      approved(direct.status.id);
+      expect(offered()).toBe(false);
+      expect(planned()).toBe(false);
+      drop(direct.status.id);
+      // An undo of the finished undo approved: the family has a run that may write.
+      const ofUndo = ledger.planUndo(u1.status.id);
+      if (!ofUndo.ok) throw new Error(ofUndo.reason);
+      approved(ofUndo.status.id);
+      expect(offered()).toBe(false);
+      expect(planned()).toBe(false);
+      drop(ofUndo.status.id);
+      // A halted undo holds nothing: a new one is planned, and offered.
+      const halted = ledger.planUndo(runId);
+      if (!halted.ok) throw new Error(halted.reason);
+      approved(halted.status.id);
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing', halt_reason = 'expired' WHERE id = ?").run(halted.status.id);
+      expect(offered()).toBe(true);
+      expect(planned()).toBe(true);
+      drop(halted.status.id);
+      // Back to nothing open: offered again, and planned.
+      expect(offered()).toBe(true);
+      expect(planned()).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it('a target a finished undo found unchanged while the send may still land is marked so, and its run tells the model to undo again', async () => {
+    const s = shop();
+    s.special.set('PATCH /products/1', { status: 502 });
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', deps);
+      s.special.clear();
+      // Before any undo: unclear, but no undo found it, and the model reads a new plan as the way.
+      expect(ledger.getPreview(runId)[1]).toMatchObject({ error: 'write_failed', sendUnclear: true });
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      expect(formatStatus(ledger.getStatus(runId)!)).toContain('a new plan reads them afresh');
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(undo.status.id, 'bulk_undo', deps)).status).toBe('done');
+      const preview = ledger.getPreview(runId);
+      expect(preview[1]).toMatchObject({ error: 'write_failed', undone: false, sendUnclear: true, undoFoundBefore: true });
+      // The target the undo wrote back is taken back: nothing open there.
+      expect(preview[0]!.undoFoundBefore).toBeUndefined();
+      const status = ledger.getStatus(runId)!;
+      expect(status.undoFinished).toBe(true);
+      expect(status.sentUnknown).toBe(1);
+      expect(formatStatus(status)).toContain('a change that still arrives is taken back by another undo');
+      expect(formatStatus(status)).not.toContain('a new plan reads them afresh');
+      // The undo is a run of its own kind: it carries neither mark.
+      expect(ledger.getStatus(undo.status.id)!.undoFinished).toBeUndefined();
+      // Only a finished undo counts: one still writing has not found what the run left.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing' WHERE id = ?").run(undo.status.id);
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'done' WHERE id = ?").run(undo.status.id);
+      // Another undo approved and not yet run: a new one would be refused now, so no way back is named.
+      const pending = ledger.planUndo(runId);
+      if (!pending.ok) throw new Error(pending.reason);
+      expect(ledger.approve(pending.status.id, { checksum: ledger.computeChecksum(pending.status.id)! }).ok).toBe(true);
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?").run(pending.status.id);
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBe(true);
+      // The change lands, and another undo from the run takes it back: the mark goes with it.
+      s.items.get('/products/1')!['price'] = '20.00';
+      const again = ledger.planUndo(runId);
+      if (!again.ok) throw new Error(again.reason);
+      expect(ledger.approve(again.status.id, { checksum: ledger.computeChecksum(again.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(again.status.id, 'bulk_undo', deps)).status).toBe('done');
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+      // The owner undoes that undo: the run's change is back on purpose, though the first undo
+      // once found the target as before. The latest undo of the target decides: no mark.
+      const redo = ledger.planUndo(again.status.id);
+      if (!redo.ok) throw new Error(redo.reason);
+      expect(ledger.approve(redo.status.id, { checksum: ledger.computeChecksum(redo.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(redo.status.id, 'bulk_undo', deps)).status).toBe('done');
+      expect(s.items.get('/products/1')!['price']).toBe('20.00');
+      expect(ledger.getPreview(runId)[1]).toMatchObject({ undone: false, sendUnclear: true });
+      expect(ledger.getPreview(runId)[1]!.undoFoundBefore).toBeUndefined();
+      expect(ledger.getStatus(runId)!.undoFinished).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+
+  it('a halted or aborted newest undo offers no way out on the targets it recorded, and a finished one again does', async () => {
+    const s = shop();
+    s.special.set('PATCH /products/1', { status: 502 });
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', deps);
+      s.special.clear();
+      const undoOnce = async (): Promise<string> => {
+        const u = ledger.planUndo(runId);
+        if (!u.ok) throw new Error(u.reason);
+        expect(ledger.approve(u.status.id, { checksum: ledger.computeChecksum(u.status.id)! }).ok).toBe(true);
+        expect((await runBulkEffect(u.status.id, 'bulk_undo', deps)).status).toBe('done');
+        return u.status.id;
+      };
+      const marked = (): boolean => {
+        const row = ledger.getPreview(runId)[1]!.undoFoundBefore === true;
+        expect(ledger.getStatus(runId)!.undoFinished === true, 'row and box agree').toBe(row);
+        return row;
+      };
+      await undoOnce();
+      expect(marked()).toBe(true);
+      // A second undo records the target too, found unchanged again. It is the newest undo of the
+      // target, so its phase decides: the page offers the way out only once it has finished.
+      const newest = await undoOnce();
+      const recorded = engineDb.getDb().prepare('SELECT applied_at FROM bulk_targets WHERE run_id = ? AND source_seq = 1').get(newest) as { applied_at: string | null };
+      expect(recorded.applied_at).not.toBeNull();
+      expect(marked()).toBe(true);
+      // Halted, it holds nothing, so a new undo would be planned; the target still offers no way out.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing', halt_reason = 'expired' WHERE id = ?").run(newest);
+      expect(ledger.planUndo(runId).ok).toBe(true);
+      expect(marked()).toBe(false);
+      // Aborted, likewise.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted', halt_reason = NULL WHERE id = ?").run(newest);
+      expect(marked()).toBe(false);
+      // Finished again: the way out is offered again.
+      engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'done' WHERE id = ?").run(newest);
+      expect(marked()).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it('a write the host refused is found unchanged by the undo and taken back: a refusal cannot land later', async () => {
+    const s = shop();
+    s.sequence = new Map([['PATCH /products/1', [422]]]);
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      expect(undo.status.total).toBe(2);
+      expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+      s.requests.length = 0;
+      expect((await runBulkEffect(undo.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: contractWriter })).status).toBe('done');
+      expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(['/products/0']);
+      const undoneAt = (engineDb.getDb().prepare('SELECT undone_at FROM bulk_targets WHERE run_id = ? AND seq = 1').get(runId) as { undone_at: string | null }).undone_at;
+      expect(undoneAt).not.toBeNull();
+      expect(ledger.getStatus(runId)!.phase).toBe('undone');
+    } finally {
+      restore();
+    }
+  });
+
+  it('a halted undo is stale once an undo of it sent to a target without a clear answer: that send may have written it back', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('done');
+      // U takes back one of the two, newest first, and halts: the run still stands on the other.
+      const u = ledger.planUndo(runId);
+      if (!u.ok) throw new Error(u.reason);
+      expect(ledger.approve(u.status.id, { checksum: ledger.computeChecksum(u.status.id)!, maxTargets: 1 }).ok).toBe(true);
+      expect((await runBulkEffect(u.status.id, 'bulk_undo', deps)).status).toBe('halted');
+      expect(s.items.get('/products/1')!['price']).toBe('12.00');
+      // An undo of U sends the run's value back to that target and gets no clear answer.
+      const redo = ledger.planUndo(u.status.id);
+      if (!redo.ok) throw new Error(redo.reason);
+      expect(ledger.approve(redo.status.id, { checksum: ledger.computeChecksum(redo.status.id)! }).ok).toBe(true);
+      s.special.set('PATCH /products/1', { status: 502 });
+      await runBulkEffect(redo.status.id, 'bulk_undo', deps);
+      s.special.clear();
+      expect(ledger.getStatus(redo.status.id)!.sentUnknown).toBe(1);
+      expect(ledger.getStatus(runId)!.phase).toBe('done');
+      // U, planned before that undo, would write over what it may have written: refused as stale.
+      expect(ledger.resume(u.status.id, { checksum: ledger.computeChecksum(u.status.id)!, maxTargets: 2 })).toEqual({ ok: false, reason: 'undo_stale' });
+    } finally {
+      restore();
+    }
+  });
+
+  it('an undo of an undo leaves the undo\'s unclear target unclear when it finds it unchanged', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('done');
+      // U takes both back; its send to the second gets no clear answer and has not landed.
+      const u = ledger.planUndo(runId);
+      if (!u.ok) throw new Error(u.reason);
+      expect(ledger.approve(u.status.id, { checksum: ledger.computeChecksum(u.status.id)! }).ok).toBe(true);
+      s.special.set('PATCH /products/1', { status: 502 });
+      await runBulkEffect(u.status.id, 'bulk_undo', deps);
+      s.special.clear();
+      expect(ledger.getStatus(u.status.id)!.sentUnknown).toBe(1);
+      expect(s.items.get('/products/1')!['price']).toBe('20.00');
+      const uPhase = ledger.getStatus(u.status.id)!.phase;
+      const runPhase = ledger.getStatus(runId)!.phase;
+      // An undo of U finds the second target still holding what U would give back: U's send may
+      // still land there, so U's target is not taken back.
+      const v = ledger.planUndo(u.status.id);
+      if (!v.ok) throw new Error(v.reason);
+      expect(ledger.approve(v.status.id, { checksum: ledger.computeChecksum(v.status.id)! }).ok).toBe(true);
+      s.requests.length = 0;
+      expect((await runBulkEffect(v.status.id, 'bulk_undo', deps)).status).toBe('done');
+      // Read, not written: it already holds the value V gives back.
+      expect(s.requests.some((r) => r.method === 'GET' && r.path === '/products/1')).toBe(true);
+      expect(s.requests.some((r) => r.method === 'PATCH' && r.path === '/products/1')).toBe(false);
+      // U's target for the run's second target (seq 1).
+      const second = engineDb.getDb().prepare('SELECT undone_at FROM bulk_targets WHERE run_id = ? AND source_seq = 1').all(u.status.id) as { undone_at: string | null }[];
+      expect(second).toEqual([{ undone_at: null }]);
+      expect(ledger.getStatus(u.status.id)!.phase).toBe(uPhase);
+      expect(ledger.getStatus(runId)!.phase).toBe(runPhase);
+    } finally {
+      restore();
+    }
+  });
+
+  // A run halted with a target never sent, then undone: the undo leaves one target it cannot
+  // settle (unclear, or a conflict), so the run is not undone and still stands halted.
+  async function haltedThenUndone(s: ReturnType<typeof shop>, settle: 'unclear' | 'conflict'): Promise<{ runId: string; undoId: string }> {
+    const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+    const runId = await previewedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '20.00' } })));
+    seedProbe('PATCH');
+    expect(ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, maxTargets: 2 }).ok).toBe(true);
+    if (settle === 'unclear') s.special.set('PATCH /products/1', { status: 502 });
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('halted');
+    s.special.clear();
+    if (settle === 'conflict') s.items.get('/products/1')!['price'] = '30.00';
+    const u = ledger.planUndo(runId);
+    if (!u.ok) throw new Error(u.reason);
+    expect(ledger.approve(u.status.id, { checksum: ledger.computeChecksum(u.status.id)! }).ok).toBe(true);
+    expect((await runBulkEffect(u.status.id, 'bulk_undo', deps)).status).toBe('done');
+    expect(ledger.getStatus(u.status.id)!.phase).toBe('done');
+    expect(ledger.getStatus(runId)!.phase).toBe('writing');
+    return { runId, undoId: u.status.id };
+  }
+
+  for (const settle of ['unclear', 'conflict'] as const) {
+    it(`does not write on a halted run once its undo finished, though a target the undo left ${settle} keeps it from reading as undone`, async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const { runId } = await haltedThenUndone(s, settle);
+        s.requests.length = 0;
+        expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! })).toEqual({ ok: false, reason: 'source_undone' });
+        // Nothing armed, nothing sent: the target the run never sent stays as it was.
+        expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter })).status).not.toBe('done');
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
+        expect(s.items.get('/products/2')!['price']).toBe('12.00');
+      } finally {
+        restore();
+      }
+    });
+  }
+
+  it('writes on a halted run again once the undo of it was itself undone', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const deps = { ledger, trailFor: () => null, writerFor: contractWriter };
+      const { runId, undoId } = await haltedThenUndone(s, 'unclear');
+      const v = ledger.planUndo(undoId);
+      if (!v.ok) throw new Error(v.reason);
+      expect(ledger.approve(v.status.id, { checksum: ledger.computeChecksum(v.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(v.status.id, 'bulk_undo', deps)).status).toBe('done');
+      expect(ledger.getStatus(undoId)!.phase).toBe('undone');
+      const resumed = ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! });
+      expect(resumed.ok).toBe(true);
+    } finally {
+      restore();
+    }
+  });
 
   // The WooCommerce product form is measured, and a product's stock fields lie on the field-effect
   // table: a run of that form is approved and written, and a stock field never goes out with it.
@@ -684,6 +1018,30 @@ describe('applying an external run', () => {
       expect(await c.write(woo(1), 'PATCH', { price: '9' })).toEqual({ kind: 'ok', value: undefined });
       expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['PATCH /wp-json/wc/v3/products/1']);
     } finally {
+      restore();
+    }
+  });
+
+  // A plugin's own door on the shop is held for a run, under its grant too, until the owner lets
+  // that door on that shop be treated like other writes (`plugin-door-allow.ts`).
+  it('writes through a plugin\'s door only once the owner treats that door on that shop like other writes', async () => {
+    const s = shop();
+    const door = `https://${HOST}/wp-json/acme-pay/v1/items/1`;
+    s.items.set('/wp-json/acme-pay/v1/items/1', { id: 1, price: '12.00', updated_at: 't0' });
+    const restore = serve(s);
+    try {
+      const c = client({ contract: mintBulkContract(HOST, [door]), connectedAccount: () => true });
+      s.requests.length = 0;
+      expect(await c.write(door, 'PATCH', { price: '9' })).toEqual({ kind: 'not_granted' });
+      expect(s.requests).toEqual([]);
+      // Another namespace allowed on the shop, and this one on another shop: still held.
+      setPluginDoorAllowSource(() => new Set([pluginDoorAllowKey(HOST, 'rest', 'acme-pay/v2'), pluginDoorAllowKey('other.example', 'rest', 'acme-pay/v1')]));
+      expect(await c.write(door, 'PATCH', { price: '9' })).toEqual({ kind: 'not_granted' });
+      setPluginDoorAllowSource(() => new Set([pluginDoorAllowKey(HOST, 'rest', 'acme-pay/v1')]));
+      expect(await c.write(door, 'PATCH', { price: '9' })).toEqual({ kind: 'ok', value: undefined });
+      expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['PATCH /wp-json/acme-pay/v1/items/1']);
+    } finally {
+      setPluginDoorAllowSource(null);
       restore();
     }
   });
@@ -849,7 +1207,7 @@ describe('applying an external run', () => {
     const restore = serve(s);
     try {
       const c = externalClient({
-        contract: mintBulkContract(HOST, [url(0)]),
+        contract: approvedRunContract(mintBulkContract(HOST, [url(0)])),
         hostPolicy: createToolContext({}),
         ackHosts: undefined,
         attach: async (_u, headers) => { headers['authorization'] = `Bearer ${LOOKS_LIKE_A_KEY}`; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -881,7 +1239,7 @@ describe('applying an external run', () => {
     const restore = serve(s);
     try {
       const c = externalClient({
-        contract: mintBulkContract(HOST, [url(0)]),
+        contract: approvedRunContract(mintBulkContract(HOST, [url(0)])),
         hostPolicy: createToolContext({}),
         ackHosts: undefined,
         attach: async (_u, headers) => { headers['authorization'] = `Bearer ${TOKEN}`; headers[name] = value; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -903,7 +1261,7 @@ describe('applying an external run', () => {
     const restore = serve(s);
     try {
       const c = externalClient({
-        contract: mintBulkContract(HOST, [url(0)]),
+        contract: approvedRunContract(mintBulkContract(HOST, [url(0)])),
         hostPolicy: createToolContext({}),
         ackHosts: undefined,
         attach: async (_u, headers) => { headers['x-http-method-override'] = 'DELETE'; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -3359,7 +3717,7 @@ describe('a run writes to a connected account only in a measured form', () => {
       return new Response(null, { status: 204 });
     });
     const c = externalClient({
-      contract: mintBulkContract(BEXIO, [payment, contact], 'POST'),
+      contract: approvedRunContract(mintBulkContract(BEXIO, [payment, contact], 'POST')),
       hostPolicy: createToolContext({}),
       ackHosts: undefined,
       attach: async (_u, headers) => { headers['authorization'] = `Bearer ${TOKEN}`; Object.assign(headers, slot); return { id: 'fixture', grantId: 'grant-1' }; },
@@ -3416,8 +3774,18 @@ describe('a run writes to a connected account only in a measured form', () => {
 });
 
 
-/** The ledger the worker's factory reads a run's contract from, here holding `stored` for every run. */
-const storedLedger = (stored: CapabilityContract) => ({ approvedRunContract: () => stored, runReadContract: () => stored });
+/**
+ * The run row and the real ledger the worker's factory reads a run's contract from: `stored` is the
+ * run's own contract, and the run is approved for the checksum of the row as it stands.
+ */
+function storeApprovedRun(id: string, stored: CapabilityContract): { id: string; contractJson: string; delegatedPlanner: null } {
+  const contractJson = JSON.stringify(stored);
+  engineDb.getDb().prepare(
+    `INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, contract_json) VALUES (?, 'rule', ?, 'none', 'approved', ?)`,
+  ).run(id, `http:${stored.hostPatterns[0]!}`, contractJson);
+  engineDb.getDb().prepare('UPDATE bulk_runs SET approval_checksum = ? WHERE id = ?').run(ledger.computeChecksum(id), id);
+  return { id, contractJson, delegatedPlanner: null };
+}
 
 // The worker's own client, as a run gets it (`bulkClientFactory`): a profile on bexio's API that
 // does not go through the provider gets no credential for a write and keeps it for a read.
@@ -3443,9 +3811,9 @@ describe('the worker attaches a run\'s credential by the method it sends', () =>
       const target = 'https://api.bexio.com/products/0';
       const stored = mintBulkContract('api.bexio.com', [target]);
       const factory = await (WorkerLoop.prototype as unknown as {
-        bulkClientFactory: (this: unknown, mode: 'write', ledger: object) => Promise<(contractJson: string | null) => ExternalClient | null>;
-      }).bulkClientFactory.call({ engine }, 'write', storedLedger(stored));
-      const c = factory({ id: 'r', contractJson: JSON.stringify(stored), delegatedPlanner: null })!;
+        bulkClientFactory: (this: unknown, mode: 'write', ledger: BulkLedger) => Promise<(run: object) => ExternalClient | null>;
+      }).bulkClientFactory.call({ engine }, 'write', ledger);
+      const c = factory(storeApprovedRun('r', stored))!;
       expect(await c.write(target, 'PATCH', { price: '15' })).toEqual({ kind: 'no_credential' });
       expect(s.requests).toEqual([]);
       expect((await c.get(target)).kind).not.toBe('no_credential');
@@ -3484,9 +3852,9 @@ describe('the worker attaches a run\'s credential by the method it sends', () =>
       const target = `https://${HOST}./products/0`;
       const stored = mintBulkContract(`${HOST}.`, [target]);
       const factory = await (WorkerLoop.prototype as unknown as {
-        bulkClientFactory: (this: unknown, mode: 'write', ledger: object) => Promise<(contractJson: string | null) => ExternalClient | null>;
-      }).bulkClientFactory.call({ engine }, 'write', storedLedger(stored));
-      const c = factory({ id: 'r', contractJson: JSON.stringify(stored), delegatedPlanner: null })!;
+        bulkClientFactory: (this: unknown, mode: 'write', ledger: BulkLedger) => Promise<(run: object) => ExternalClient | null>;
+      }).bulkClientFactory.call({ engine }, 'write', ledger);
+      const c = factory(storeApprovedRun('r', stored))!;
       const result = await c.write(target, 'PATCH', { price: '15' });
       if (refusedAsConnected) {
         expect(result).toEqual({ kind: 'not_granted' });
@@ -4208,7 +4576,7 @@ describe('a send without a clear answer is not sent again', () => {
     }
   });
 
-  it('an undo finds an unknown write that never landed as already taken back, and takes back one that landed', async () => {
+  it('an undo leaves an unknown write not landed yet unclear, and takes back one that landed', async () => {
     for (const landed of [false, true]) {
       const s = fiveShop();
       const restore = serve(s);
@@ -4225,10 +4593,12 @@ describe('a send without a clear answer is not sent again', () => {
         expect((await run(undo.status.id, c, 'bulk_undo')).status).toBe('done');
         expect(patches(s).includes('/products/0')).toBe(landed);
         expect(s.items.get('/products/0')!['price']).toBe('12.00');
-        // Taken back either way, so the run no longer counts it unclear, and counts it undone
-        // although it was never recorded as applied: an external undo sent to it.
-        expect(ledger.getStatus(runId)!.sentUnknown).toBe(0);
-        expect(ledger.getStatus(runId)!.undone).toBe(5);
+        // Landed: taken back, so the run no longer counts it unclear, and counts it undone although
+        // it was never recorded as applied: an external undo sent to it. Not landed yet: the undo
+        // found it as before, but the send may still land, so it stays unclear and not undone.
+        expect(ledger.getStatus(runId)).toMatchObject(landed
+          ? { sentUnknown: 0, undone: 5, phase: 'undone' }
+          : { sentUnknown: 1, undone: 4, phase: 'done' });
       } finally {
         restore();
       }

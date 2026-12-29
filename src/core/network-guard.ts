@@ -218,6 +218,16 @@ function hostInFloor(hostname: string, ctx: Pick<HostPolicyContext, 'allowedHost
 const BASELINE_LOOPBACK: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '0.0.0.0']);
 
 /**
+ * Whether a host the owner typed in the chat counts as named by them for a read once foreign
+ * content is in the conversation. Not under `guarded`: there the owner chose to be asked after
+ * foreign content, and a typed host joins only the shell's set (`computeShellSet`), where every
+ * command asks after foreign content anyway.
+ */
+export function typedHostNamesRead(ctx: Pick<HostPolicyContext, 'networkPolicy'>): boolean {
+  return ctx.networkPolicy !== 'guarded';
+}
+
+/**
  * Whether the policy itself names this host for the engine's full-control surface: the guarded
  * baseline (its loopback names left out) under `guarded` and `allow-all`, and the operator floor
  * under every policy but `deny-all`. The origin check counts this for a READ only, once foreign

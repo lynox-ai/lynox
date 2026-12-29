@@ -234,10 +234,13 @@ describe('the sub-agent line: a name can fill it, never speak as it', () => {
 
 	it('renders the name as its own element, never through the claim helper', () => {
 		const branch = subagentBranch();
-		expect(branch).toContain(`{t('chat.prompt_origin_subagent')}`);
+		expect(branch).toContain(`{tIn(lang, 'chat.prompt_origin_subagent')}`);
 		expect(branch).toContain('{origin.subagentName}');
 		expect(branch, 'the name is being interpolated INTO the claim').not.toContain(
 			'tf(\'chat.prompt_origin_subagent\'',
+		);
+		expect(branch, 'the name is being interpolated INTO the claim').not.toContain(
+			'tfIn(lang, \'chat.prompt_origin_subagent\'',
 		);
 	});
 

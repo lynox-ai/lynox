@@ -172,7 +172,9 @@ export function formatStatus(s: BulkRunStatus): string {
   }
   if (s.sentUnknown > 0) {
     lines.push(`Unclear: ${String(s.sentUnknown)} ${s.sentUnknown === 1 ? 'target' : 'targets'} got a send without a clear answer; ` +
-      'the change may have arrived, so the run does not send to them again. Only the provider can tell; a new plan reads them afresh.');
+      'the change may have arrived, so the run does not send to them again. Only the provider can tell; ' +
+      // After a finished undo the user meant the change gone: one that still lands is taken back, not planned again.
+      (s.undoFinished === true ? 'an undo of this run has finished, so a change that still arrives is taken back by another undo, started by the user from this run\'s page.' : 'a new plan reads them afresh.'));
   }
   // A cause for the owner's surfaces only (`bulkHaltOwnerOnly`): the model reads its fixed line.
   const ownerOnlyLine = bulkHaltForModel(s.haltReason, 'status', 'en');
@@ -350,10 +352,28 @@ function planList(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger, judge
     if (!(err instanceof BulkSourceError) || err instanceof RunSourceRefusal || !isPlannerShopifyForm(form) || err.message === SHOPIFY_READ_OFF) throw err;
     if (err instanceof ShopifyAccessRefusal) throw err;
     // The image form is named only where the store connection may run it; elsewhere the product
-    // rules say why a bulk run cannot change alt texts and what to offer instead.
-    const access = mediaCaseFor(input, agent);
-    const images = form !== 'shopify' ? '' : access.kind === 'writable' ? ' For the images of the products, use form shopify_media.' : ` ${SHOPIFY_MEDIA_NOTE[access.kind](access.host, access.cause ?? 'unbound')}`;
+    // rules say why a bulk run cannot change alt texts and what to offer instead. Without the
+    // connection, the rules go out without the image note (`mediaCaseInRefusal`).
+    const access = form !== 'shopify' ? null : mediaCaseInRefusal(input, agent, 'the image note of the form rules');
+    const images = access === null ? '' : access.kind === 'writable' ? ' For the images of the products, use form shopify_media.' : ` ${SHOPIFY_MEDIA_NOTE[access.kind](access.host, access.cause ?? 'unbound')}`;
     throw new BulkSourceError(`${err.message} ${SHOPIFY_FORM_RULES[String(form)]!}${images}`);
+  }
+}
+
+/**
+ * `mediaCaseFor` where a refusal is already decided and only a note is added to it: a failure
+ * reading the store connection must not replace the refusal. In the Shopify hint its text would
+ * reach the model unscanned; in the form rules the refusal and the rules would give way to "the
+ * dry run failed". Then `null`, and the note is left out. The log names only the error's class:
+ * its message may quote stored data.
+ */
+function mediaCaseInRefusal(input: BulkPlanInput, agent: IAgent, note: string): ReturnType<typeof mediaCaseFor> | null {
+  try {
+    return mediaCaseFor(input, agent);
+  } catch (err) {
+    const kind = err instanceof Error ? err.name : typeof err;
+    process.stderr.write(`[lynox] bulk_plan: the store connection could not be read for ${note} of a refusal (${kind}); the note was left out\n`);
+    return null;
   }
 }
 
@@ -551,7 +571,9 @@ function shopifyHostHint(input: BulkPlanInput, agent: IAgent): string {
   const list = input.source_list;
   if (typeof list === 'object' && list !== null && isPlannerShopifyForm((list as Record<string, unknown>)['form'])) return '';
   // The image form only where the connection may run it (`mediaCaseFor`); elsewhere the note.
-  const access = mediaCaseFor(input, agent);
+  // Without the connection, the refusal goes out without the hint (`mediaCaseInRefusal`).
+  const access = mediaCaseInRefusal(input, agent, 'the Shopify hint');
+  if (access === null) return '';
   return access.kind === 'writable'
     ? ' target_host is a Shopify store: to change its products across the store, plan with source_list and form shopify (product fields) or shopify_media (image alt texts).'
     : ` target_host is a Shopify store: to change its products across the store, plan with source_list and form shopify (product fields). ${SHOPIFY_MEDIA_NOTE[access.kind](access.host, access.cause ?? 'unbound')}`;

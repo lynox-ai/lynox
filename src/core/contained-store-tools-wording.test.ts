@@ -51,7 +51,7 @@ describe('with the contained-tools switch on', () => {
   });
 
   it('the system prompt says what the chat keeps, and the sentence before the first read says what it does not do', () => {
-    const prompt = shopifyPresetSuffix(true);
+    const prompt = shopifyPresetSuffix(true, false, true, true);
     expect(prompt).toContain('A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run. '
       + 'It can keep what it finds in tables and reports. These are deleted when the store connection is removed. Tell the user so once, when you first save one in this chat.'
       + ' A change is planned as a bulk run');
@@ -59,14 +59,25 @@ describe('with the contained-tools switch on', () => {
     // The clause the planning steps keep for bulk runs off says the same, without the new chat.
     expect(prompt).toContain('When bulk runs are off on this instance, say instead, before your first read of the store: "For this I read your store first. After that this chat changes nothing in the store."');
     // With bulk runs off the step asks before the first read, in the same wording.
-    const off = shopifyPresetSuffix(true, false, false);
+    const off = shopifyPresetSuffix(true, false, false, true);
     expect(off).toContain('"For this I read your store first. After that this chat changes nothing in the store. Shall I read it now?"');
     expect(off).not.toContain('can only read');
     expect(prompt).not.toContain('After that this chat can only read');
     expect(prompt).not.toContain('only reads now');
     // Locked, the planning steps are not there, the sentence about tables and reports is.
-    expect(shopifyPresetSuffix(true, true)).toContain('It can keep what it finds in tables and reports.');
+    expect(shopifyPresetSuffix(true, true, true, true)).toContain('It can keep what it finds in tables and reports.');
     expect(shopifyPresetSuffix(false)).toBe('');
+  });
+
+  it('says nothing about keeping tables and reports where the instance cannot keep store data, and the rest stays as with it', () => {
+    for (const [locked, bulk] of [[false, true], [true, true], [false, false]] as const) {
+      const kept = shopifyPresetSuffix(true, locked, bulk, true);
+      const notKept = shopifyPresetSuffix(true, locked, bulk, false);
+      expect(notKept).not.toContain('tables and reports');
+      expect(notKept).toBe(kept.replace(' It can keep what it finds in tables and reports. These are deleted when the store connection is removed. Tell the user so once, when you first save one in this chat.', ''));
+      // Left out, the instance counts as one that cannot keep it.
+      expect(shopifyPresetSuffix(true, locked, bulk)).toBe(notKept);
+    }
   });
 
   it('differs from the text with the switch off only where U-740 changed it', () => {
@@ -90,6 +101,7 @@ describe('with the contained-tools switch unset or off, every text is the one be
       expect(containedCallRefusal('bulk_plan', {})!.text).toBe(CONTAINED_PLAN_REFUSAL);
       expect(containedCallRefusal('http_request', OTHER)!.text).toBe(CONTAINED_OTHER_SERVICE_REFUSAL);
       expect(shopifyPresetSuffix(true)).toBe(SHOPIFY_PRESET_PROMPT_SUFFIX);
+      expect(shopifyPresetSuffix(true, false, true, true)).toBe(SHOPIFY_PRESET_PROMPT_SUFFIX);
       // Frozen as hashes of the texts on the base this branch started from.
       // The Shopify suffix's hash moves on purpose with the bullet for changing many products
       // (plan first, ask back and read only by exception, a notice of its own with bulk runs
@@ -105,6 +117,7 @@ describe('with the contained-tools switch unset or off, every text is the one be
       expect(planWayFor('shopify-plan-steps', false)).toContain('After that this chat can only read; you then plan the change in a new chat with one click.');
       expect(shopifyPresetSuffix(true)).not.toContain('tables and reports');
       expect(shopifyPresetSuffix(true, true)).not.toContain('tables and reports');
+      expect(shopifyPresetSuffix(true, true, true, true)).not.toContain('tables and reports');
     });
   }
 });

@@ -22,10 +22,12 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let rows: Record<string, unknown>[] = [];
+let viewer: string | undefined;
 
 beforeEach(() => {
 	rows = [];
-	vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ triggers: rows }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+	viewer = undefined;
+	vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ triggers: rows, ...(viewer === undefined ? {} : { viewer }) }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
 	vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
 	target = document.createElement('div');
 	document.body.appendChild(target);
@@ -90,6 +92,158 @@ describe('the last run of a trigger says how it ended in a word', () => {
 			"'tasks.run_timeout': { de: 'nach dem Zeitlimit abgebrochen', en: 'cut off at the time limit' },",
 			"'tasks.due_since': { de: 'Fällig seit', en: 'Due since' },",
 		]) expect(src).toContain(line);
+	});
+});
+
+describe('a run that refused a read', () => {
+	const RUN = { ...BASE, last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'failed' };
+	const REFUSED = { kind: 'read_refused', hosts: ['api.example.ch'] };
+	const line = (e: Element | undefined): string => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+	const spanOf = (id: string): HTMLElement | undefined => [...target.querySelectorAll<HTMLElement>('[data-run-status]')].find((e) => e.closest('[data-trigger-id], .group')?.textContent?.includes(id) === true);
+	const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+	it.each(['en', 'de'] as const)('%s: says the page was not read, in amber, only when the refused page alone kept the run from its work', async (locale) => {
+		rows = [
+			{ ...RUN, id: 'only', title: 'Only', blocked_reason: { ...REFUSED, only: true } },
+			{ ...RUN, id: 'also', title: 'Also', blocked_reason: REFUSED },
+			{ ...RUN, id: 'plain', title: 'Plain' },
+		];
+		await render(locale);
+		const only = spanOf('Only');
+		expect(only?.dataset['runShown']).toBe('page_not_read');
+		expect(line(only)).toMatch(new RegExp(`· ${esc(t('tasks.run_page_not_read'))}$`));
+		expect(only?.className).toBe('text-warning');
+		// A run that also failed for something else, and one that failed without a refused page, stay failed, in red.
+		for (const title of ['Also', 'Plain']) {
+			const span = spanOf(title);
+			expect(span?.dataset['runShown'], title).toBe('failed');
+			expect(line(span), title).toMatch(new RegExp(`· ${esc(t('tasks.run_failed'))}$`));
+			expect(span?.className, title).toBe('text-danger');
+		}
+	});
+
+	it('does not change a run that did not fail', async () => {
+		rows = [{ ...RUN, id: 'ok', title: 'Ok', last_run_status: 'success', blocked_reason: { ...REFUSED, only: true } }];
+		await render('en');
+		expect(spanOf('Ok')?.dataset['runShown']).toBe('success');
+		expect(line(spanOf('Ok'))).not.toContain('·');
+	});
+
+	it.each(['en', 'de'] as const)('%s: names the way through the chat to the owner, only where lynox would ask', async (locale) => {
+		viewer = 'owner';
+		rows = [
+			{ ...RUN, id: 'asks', title: 'Asks', blocked_reason: { ...REFUSED, only: true, asks: true } },
+			{ ...RUN, id: 'silent', title: 'Silent', blocked_reason: { ...REFUSED, only: true } },
+		];
+		await render(locale);
+		const ways = [...target.querySelectorAll<HTMLElement>('[data-read-refused-way]')];
+		expect(ways.map((e) => (e.textContent ?? '').trim())).toEqual([t('triggers.run_cause.read_refused_way')]);
+		expect(ways[0]?.closest('.group')?.textContent).toContain('Asks');
+	});
+
+	it('does not name the way to someone the owner let in, whom lynox does not ask', async () => {
+		viewer = 'mandate';
+		rows = [{ ...RUN, id: 'asks', title: 'Asks', blocked_reason: { ...REFUSED, only: true, asks: true } }];
+		await render('en');
+		expect(target.querySelectorAll('[data-read-refused-way]')).toHaveLength(0);
+	});
+
+	it('does not point to an error in the run under a page that was not read', async () => {
+		viewer = 'owner';
+		rows = [
+			{ ...RUN, id: 'wf-only', title: 'WfOnly', effect: 'run_workflow', last_run_link: 'run-7', blocked_reason: { ...REFUSED, only: true } },
+			{ ...RUN, id: 'wf-also', title: 'WfAlso', effect: 'run_workflow', last_run_link: 'run-8', blocked_reason: REFUSED },
+		];
+		await render('en');
+		const links = [...target.querySelectorAll<HTMLElement>('[data-failed-run-link]')];
+		expect(links.map((e) => e.closest('.group')?.textContent?.includes('WfAlso'))).toEqual([true]);
+	});
+
+	it('words them as they are worded, in both languages', async () => {
+		const { readFileSync } = await import('node:fs');
+		const src = readFileSync(join(dirname(new URL(import.meta.url).pathname), '../i18n.svelte.ts'), 'utf8');
+		for (const line of [
+			"'tasks.run_page_not_read': { de: 'Seite nicht gelesen', en: 'page not read' },",
+			"'triggers.run_cause.read_refused_only': { de: 'Zum Lesen war ein Ja nötig: {hosts}', en: 'Reading needed a yes: {hosts}' },",
+			"'triggers.run_cause.read_refused_way': { de: 'Soll die Seite gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.', en: 'If the page should be read, ask lynox in the chat, and lynox will ask you.' },",
+		]) expect(src).toContain(line);
+	});
+});
+
+describe('a run that held an overwrite', () => {
+	const RUN = { ...BASE, last_run_at: '2026-11-23T08:00:00.000Z', last_run_status: 'failed' };
+	const HELD = { kind: 'overwrite_held', tables: ['products'], rows: 120 };
+	const line = (e: Element | undefined): string => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+	const spanOf = (id: string): HTMLElement | undefined => [...target.querySelectorAll<HTMLElement>('[data-run-status]')].find((e) => e.closest('[data-trigger-id], .group')?.textContent?.includes(id) === true);
+	const causeOf = (id: string): string => line([...target.querySelectorAll<HTMLElement>('[data-blocked-reason="overwrite_held"]')].find((e) => e.closest('.group')?.textContent?.includes(id) === true));
+
+	it.each(['en', 'de'] as const)('%s: says the rows were not written, in amber, only when the held overwrite alone kept the run from its work', async (locale) => {
+		rows = [
+			{ ...RUN, id: 'only', title: 'Only', blocked_reason: { ...HELD, only: true } },
+			{ ...RUN, id: 'also', title: 'Also', blocked_reason: HELD },
+		];
+		await render(locale);
+		expect(spanOf('Only')?.dataset['runShown']).toBe('rows_not_written');
+		expect(spanOf('Only')?.className).toBe('text-warning');
+		expect(spanOf('Also')?.dataset['runShown']).toBe('failed');
+	});
+
+	it.each([
+		['en', { only: true }, 'Writing needed a yes: the run would have overwritten at least 120 existing rows, in the table products.'],
+		['en', {}, 'Not written at the last run, because it needed a yes: the run would have overwritten at least 120 existing rows, in the table products.'],
+		['en', { rows: 1, tables: ['a', 'b'] }, 'Not written at the last run, because it needed a yes: the run would have overwritten at least 1 existing row, in the tables a b.'],
+		['de', { only: true, tables: ['products'], more: 3 }, 'Zum Schreiben war ein Ja nötig: Der Lauf hätte mindestens 120 bestehende Zeilen überschrieben, in den Tabellen products und 3 weiteren.'],
+		['de', { rows: 1 }, 'Beim letzten Lauf nicht geschrieben, weil dafür ein Ja nötig war: Der Lauf hätte mindestens 1 bestehende Zeile überschrieben, in der Tabelle products.'],
+	] as const)('%s %j: names the rows and tables in its sentence', async (locale, over, sentence) => {
+		rows = [{ ...RUN, id: 'held', title: 'Held', blocked_reason: { ...HELD, ...over } }];
+		await render(locale);
+		expect(causeOf('Held')).toBe(sentence);
+	});
+
+	it.each(['en', 'de'] as const)('%s: says nothing of a cause that names no table, rather than a sentence with a gap', async (locale) => {
+		rows = [{ ...RUN, id: 'held', title: 'Held', blocked_reason: { ...HELD, tables: [], more: 1 } }];
+		await render(locale);
+		expect(causeOf('Held')).toBe('');
+	});
+
+	it.each(['en', 'de'] as const)('%s: names the way through the chat to the owner, only where lynox would ask', async (locale) => {
+		viewer = 'owner';
+		rows = [
+			{ ...RUN, id: 'asks', title: 'Asks', blocked_reason: { ...HELD, only: true, asks: true } },
+			{ ...RUN, id: 'silent', title: 'Silent', blocked_reason: { ...HELD, only: true } },
+		];
+		await render(locale);
+		const ways = [...target.querySelectorAll<HTMLElement>('[data-overwrite-held-way]')];
+		expect(ways.map((e) => (e.textContent ?? '').trim())).toEqual([t('triggers.run_cause.overwrite_held_way')]);
+		expect(ways[0]?.closest('.group')?.textContent).toContain('Asks');
+	});
+
+	it('does not name the way to someone the owner let in', async () => {
+		viewer = 'mandate';
+		rows = [{ ...RUN, id: 'asks', title: 'Asks', blocked_reason: { ...HELD, only: true, asks: true } }];
+		await render('en');
+		expect(target.querySelectorAll('[data-overwrite-held-way]')).toHaveLength(0);
+	});
+
+	it('does not point to an error in the run under rows that were not written', async () => {
+		viewer = 'owner';
+		rows = [
+			{ ...RUN, id: 'wf-only', title: 'WfOnly', effect: 'run_workflow', last_run_link: 'run-7', blocked_reason: { ...HELD, only: true } },
+			{ ...RUN, id: 'wf-also', title: 'WfAlso', effect: 'run_workflow', last_run_link: 'run-8', blocked_reason: HELD },
+		];
+		await render('en');
+		const links = [...target.querySelectorAll<HTMLElement>('[data-failed-run-link]')];
+		expect(links.map((e) => e.closest('.group')?.textContent?.includes('WfAlso'))).toEqual([true]);
+	});
+
+	it('words them as they are worded, in both languages', async () => {
+		const { readFileSync } = await import('node:fs');
+		const src = readFileSync(join(dirname(new URL(import.meta.url).pathname), '../i18n.svelte.ts'), 'utf8');
+		for (const l of [
+			"'tasks.run_rows_not_written': { de: 'Zeilen nicht geschrieben', en: 'rows not written' },",
+			"'triggers.run_cause.overwrite_held_more': { de: 'und {n} weiteren', en: 'and {n} more' },",
+			"'triggers.run_cause.overwrite_held_way': { de: 'Soll geschrieben werden, bitte lynox im Chat darum, dann fragt lynox dich vor dem Überschreiben.', en: 'If it should be written, ask lynox in the chat, and lynox will ask you before overwriting.' },",
+		]) expect(src).toContain(l);
 	});
 });
 

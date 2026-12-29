@@ -307,7 +307,7 @@ const planFor = (over: Partial<PlannedPipeline> = {}): PlannedPipeline => ({
 
 const workflowHistory = (over: Record<string, unknown> = {}): object => ({
   insertPlannedPipeline: vi.fn(), insertProcess: vi.fn(),
-  workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowReadsForeign: () => false, getPlannedPipeline: vi.fn(() => undefined), getTriggersByPipelineId: vi.fn(() => []),
+  workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: vi.fn(() => undefined), getTriggersByPipelineId: vi.fn(() => []),
   getAvgStepCostByModelTier: vi.fn(() => ({})), getRun: vi.fn(() => ({ id: 'run-1', session_id: 'thread-1' })),
   getSessionToolCalls: vi.fn(() => [
     { id: 'tc0', run_id: 'run-0', tool_name: 'http_request', input_json: '{}', output_json: '', duration_ms: 1, sequence_order: 0 },
@@ -360,7 +360,8 @@ function apiStoreOnDb(seed: ApiProfile | null): { store: InstanceType<typeof Api
   }
   return { store, engine };
 }
-const API_READS = ['get', 'storedProfile', 'knownProfiles', 'saveRefusal', 'deleteRefusal', 'deleteBlock', 'engineLessRefusal', 'unreadableSourceOf', 'unreadableClearedByHand', 'trailIdOf', 'newTrailId',
+// waitingProfiles only reads: it returns the import's waiting profiles (ApiStore.waitingProfiles).
+const API_READS = ['get', 'storedProfile', 'knownProfiles', 'waitingProfiles', 'saveRefusal', 'deleteRefusal', 'deleteBlock', 'engineLessRefusal', 'unreadableSourceOf', 'unreadableClearedByHand', 'trailIdOf', 'newTrailId',
   'getProfiles', 'getAll', 'list', 'heldBackProfiles', 'hostOwners', 'profileForHost', 'isHeldBack', 'waitingConnections', 'heldBack'] as const;
 
 // ── the fixtures: one per site and branch ───────────────────────────────────
@@ -490,7 +491,7 @@ const FIXTURES: Fixture[] = [
   { site: 'data_store_create#create', branch: 'create', row: { verb: 'create', target: /^data_store collection=dsc_[0-9a-f]{16}$/ }, tool: dataStoreCreateTool as ToolEntry, input: { name: 'leads', columns: [{ name: 'email', type: 'string' }] },
     build: () => ({ ctx: { dataStore: { obj: { hasCollectionIdColumn: () => true, createCollection: vi.fn(() => ({ name: 'leads', columns: [{ name: 'email', type: 'string' }], scopeType: 'context', scopeId: '' })) }, reads: ['hasCollectionIdColumn'] } }, spy: 'ctx.dataStore.createCollection' }) },
   { site: 'data_store_insert#save', branch: 'insert', row: { verb: 'save', target: `data_store collection=${LEADS_ID}` }, tool: dataStoreInsertTool as ToolEntry, input: { collection: 'leads', records: [{ email: 'a@b.c' }] },
-    build: () => ({ ctx: { dataStore: { obj: { collectionIdOf: () => LEADS_ID, insertRecords: vi.fn(() => ({ inserted: 1, updated: 0, errors: [] })) }, reads: ['collectionIdOf'] } }, spy: 'ctx.dataStore.insertRecords' }) },
+    build: () => ({ ctx: { dataStore: { obj: { collectionIdOf: () => LEADS_ID, overwritesOf: () => ({ count: 0, keys: [], named: [], emptied: [] }), insertRecords: vi.fn(() => ({ inserted: 1, updated: 0, errors: [] })) }, reads: ['collectionIdOf', 'overwritesOf'] } }, spy: 'ctx.dataStore.insertRecords' }) },
   { site: 'data_store_delete#delete', branch: 'delete', row: { verb: 'delete', target: `data_store collection=${LEADS_ID}` }, tool: dataStoreDeleteTool as ToolEntry, input: { collection: 'leads', filter: { email: 'a@b.c' } },
     hit: ['records=2', 'id=7', 'id=9'],
     build: () => ({ ctx: { dataStore: { obj: { collectionIdOf: () => LEADS_ID, deleteRecordsReturningIds: vi.fn(() => ({ deleted: 2, ids: [7, 9] })) }, reads: ['collectionIdOf'] } }, spy: 'ctx.dataStore.deleteRecordsReturningIds' }) },
@@ -648,7 +649,7 @@ const FIXTURES: Fixture[] = [
       const row = { id: 'wf-1', manifest_json: JSON.stringify(planFor()) };
       return {
         // The rule asks whether a chat wrote the workflow (`workflowHiddenFromReader`): none here.
-        ctx: { runHistory: { obj: workflowHistory({ workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => row), getWorkflowExact: vi.fn(() => planFor()), getContentChats: vi.fn(() => []) }), reads: ['getPlannedPipeline', 'workflowReadsForeign', 'getTriggersByPipelineId', 'getWorkflowExact', 'getContentChats'] } },
+        ctx: { runHistory: { obj: workflowHistory({ workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => row), getWorkflowExact: vi.fn(() => planFor()), getContentChats: vi.fn(() => []) }), reads: ['getPlannedPipeline', 'workflowReadsForeign', 'getTriggersByPipelineId', 'getWorkflowExact', 'getContentChats'] } },
         spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore(),
       };
     } },

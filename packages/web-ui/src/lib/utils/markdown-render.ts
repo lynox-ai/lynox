@@ -1,8 +1,87 @@
-import { marked } from 'marked';
+import { Marked, Tokenizer } from 'marked';
 import DOMPurify from 'dompurify';
 
 import { fixMarkdownPreprocessing, repairCodeFences } from './markdown-preprocess.js';
 import { externalizeLinksInDom, wrapTablesInDom } from './external-links.js';
+
+const HTML_ESCAPES: Readonly<Record<string, string>> = {
+	'&': '&amp;',
+	'<': '&lt;',
+	'>': '&gt;',
+	'"': '&quot;',
+	"'": '&#39;',
+};
+
+function escapeAll(value: string): string {
+	return value.replace(/[&<>"']/g, (char) => HTML_ESCAPES[char] ?? char);
+}
+
+/** Escapes like marked's own text escaping: an entity already in the text stays an entity. */
+function escapeText(value: string): string {
+	return value.replace(
+		/[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g,
+		(char) => HTML_ESCAPES[char] ?? char,
+	);
+}
+
+/** How many blockquotes the renderer is inside right now. Rendering is synchronous. */
+let quoteDepth = 0;
+
+/** How many blockquotes the lexer is inside right now. Lexing is synchronous. */
+let lexQuoteDepth = 0;
+
+/**
+ * The chat's own marked instance: `marked.use()` would reconfigure the shared singleton.
+ *
+ * A blockquote is where lynox shows text someone else wrote (a watch's page summary,
+ * `watchChangedSeed` in core). That text must not end the quote or add raw HTML, so the
+ * escaping is done on tokens, at render time: every `html` token (block and inline)
+ * rendered while the depth is above zero is escaped. Markdown in a quote still renders.
+ *
+ * A text token in a quote without inline children is rendered escaped too, whatever marked's
+ * `escaped` flag says; one with children renders them.
+ *
+ * A link definition in a quote does not register: definitions are document-wide, so one
+ * there would retarget a `[x]` in lynox's own text. The line stays in the quote.
+ */
+const chatMarked = new Marked({
+	tokenizer: {
+		blockquote(src) {
+			lexQuoteDepth++;
+			try {
+				return Tokenizer.prototype.blockquote.call(this, src);
+			} finally {
+				lexQuoteDepth--;
+			}
+		},
+		def() {
+			// `undefined` is "no definition here": the line stays in the quote as ordinary markdown
+			// (paragraph, text, table or heading). A URL in it still becomes a link inside the quote,
+			// and like every link it goes through the sanitizer (DOMPurify); an http(s) link gets
+			// rel="noreferrer noopener".
+			return lexQuoteDepth > 0 ? undefined : false;
+		},
+	},
+	renderer: {
+		blockquote({ tokens }) {
+			quoteDepth++;
+			try {
+				// Same output as marked's own blockquote renderer.
+				return `<blockquote>\n${this.parser.parse(tokens)}</blockquote>\n`;
+			} finally {
+				quoteDepth--;
+			}
+		},
+		html({ text }) {
+			return quoteDepth > 0 ? escapeAll(text) : false;
+		},
+		text(token) {
+			if (quoteDepth === 0) return false;
+			if ('tokens' in token && token.tokens) return this.parser.parseInline(token.tokens);
+			return escapeText(token.text);
+		},
+	},
+});
 
 /**
  * The sanitized markdown pipeline for chat messages.
@@ -65,7 +144,7 @@ import { externalizeLinksInDom, wrapTablesInDom } from './external-links.js';
  * is exactly what it should be.
  */
 export function renderSanitizedMarkdown(src: string): string {
-	const html = marked.parse(repairCodeFences(fixMarkdownPreprocessing(src)), { async: false }) as string;
+	const html = chatMarked.parse(repairCodeFences(fixMarkdownPreprocessing(src)), { async: false }) as string;
 	const fragment = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true });
 	// DOMPurify answers null for input it cannot parse. Nothing of it is rendered: the raw text
 	// would carry its markup, and this module has no escaped plain-text fallback to show instead.

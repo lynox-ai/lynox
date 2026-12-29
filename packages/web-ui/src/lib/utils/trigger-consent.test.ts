@@ -20,9 +20,15 @@ describe('awaitsConfirmation', () => {
 	});
 
 	it('is false for every other effect, confirmed or not', () => {
-		for (const effect of ['run_workflow', 'backup', 'notify', undefined]) {
+		for (const effect of ['run_workflow', 'notify', undefined]) {
 			expect(awaitsConfirmation({ effect })).toBe(false);
 		}
+	});
+
+	it('is true for a backup plan no save of the Backups page stamped, false once stamped', () => {
+		expect(awaitsConfirmation({ effect: 'backup' })).toBe(true);
+		expect(awaitsConfirmation({ effect: 'backup', confirmed_at: '' })).toBe(true);
+		expect(awaitsConfirmation({ effect: 'backup', confirmed_at: '2026-12-25T10:00:00.000Z' })).toBe(false);
 	});
 });
 
@@ -34,6 +40,7 @@ describe('showsInstruction — only where the run carries out the text', () => {
 
 	it('is false for a watch, which runs on its page and never receives this text', () => {
 		expect(showsInstruction({ effect: 'run_agent', source: 'watch' })).toBe(false);
+		expect(showsInstruction({ effect: 'backup', source: 'cron' })).toBe(false);
 	});
 
 	it('is false once confirmed, and false for the effects that never wait', () => {

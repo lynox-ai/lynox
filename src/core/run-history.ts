@@ -23,7 +23,7 @@ import * as persistence from './run-history-persistence.js';
 import type { EngineDb } from './engine-db.js';
 import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow, type WorkflowRunReads } from './workflow-store.js';
 import { migratePipelineBlob, CURRENT_PIPELINE_SCHEMA_VERSION } from './pipeline-schema-migration.js';
-import { TriggerStore } from './trigger-store.js';
+import { TriggerStore, type LostWait } from './trigger-store.js';
 import type { ContentChatKind, WritingChats } from './content-chats.js';
 import { TaskStore, taskRecordToRow } from './task-store.js';
 import { HISTORY_MARKERS_DDL } from './history-markers.js';
@@ -1525,6 +1525,10 @@ const MIGRATIONS: string[] = [
   // engine.db. `created_at` is a timestamp, not a day, so the day is bucketed in the reader's
   // timezone like every run. No foreign key to the bulk run (another database): a pruned or
   // superseded run does not take its spend out of the day.
+  // The same table holds what each workflow step spent (`recordStepSpend`, from the runner's
+  // `executeStep`), for the same reason: a step's `pipeline_step` run carries its cost only for the
+  // run-detail view and stays out of every aggregate, so this row is the one the limits count it
+  // from. The name and the column set are the judge's; nothing here tells the two apart.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (62);
    CREATE TABLE IF NOT EXISTS bulk_cost_days (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1770,6 +1774,32 @@ const MIGRATIONS: string[] = [
      thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
      file_id TEXT NOT NULL,
      PRIMARY KEY (thread_id, file_id)
+   );`,
+  // v83: the hosts the owner allowed for further reads in one chat, with the button of the read
+  // question under `guarded` (`ReadHostYes`). Bound to the thread and the exact host: written by
+  // the engine when that answer comes in, from the host the question named, never from a tool's
+  // input or typed text. Only ever inserted, deleted with its thread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (83);
+   CREATE TABLE IF NOT EXISTS thread_read_host_yes (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     host TEXT NOT NULL,
+     first_at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (thread_id, host)
+   );`,
+  // v84: the hosts of saved connections the owner allowed for further reads in one chat, with the
+  // button of the read question (`ConnectionHostYes`), each with the connections that read from the
+  // host when the owner answered. Bound to the thread, the exact host and those connections:
+  // written by the engine when that answer comes in, never from a tool's input or typed text. A row
+  // counts only while one of its connections still reads from the host and none there came from a
+  // mandate (`ApiStore.chatYesHolds`), checked at each read. Only ever inserted, deleted with its
+  // thread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (84);
+   CREATE TABLE IF NOT EXISTS thread_connection_host_yes (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     host TEXT NOT NULL,
+     profile_id TEXT NOT NULL,
+     first_at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (thread_id, host, profile_id)
    );`,
 ];
 
@@ -2705,6 +2735,8 @@ export class RunHistory {
       GROUP BY model_id ORDER BY cost_usd DESC
     `).all() as ModelBreakdownEntry[];
 
+    // Spend without a run of its own (v62: the bulk judge's calls, workflow steps): cost and
+    // tokens, never a run or a turn.
     const judge = this.db.prepare(
       `SELECT COALESCE(SUM(cost_usd), 0) AS cost_usd, COALESCE(SUM(tokens_in), 0) AS tokens_in, COALESCE(SUM(tokens_out), 0) AS tokens_out FROM bulk_cost_days`,
     ).get() as { cost_usd: number; tokens_in: number; tokens_out: number };
@@ -2729,6 +2761,18 @@ export class RunHistory {
     ).run(entry.runId, entry.modelId, entry.tokensIn, entry.tokensOut, entry.costUsd).lastInsertRowid);
   }
 
+  /**
+   * Book what one workflow step spent (runner.ts `executeStep`, once per step that spent, on every
+   * way the step ends). The step's `pipeline_step` run keeps its cost for the run-detail view and is
+   * excluded from every aggregate; this row is what the spend aggregates — and with them the daily
+   * and monthly limits — count it from, as for the judge. Never counted as a run or a turn.
+   */
+  recordStepSpend(entry: { runId: string; modelId: string; tokensIn: number; tokensOut: number; costUsd: number }): void {
+    this.db.prepare(
+      'INSERT INTO bulk_cost_days (run_id, model_id, tokens_in, tokens_out, cost_usd) VALUES (?, ?, ?, ?, ?)',
+    ).run(entry.runId, entry.modelId, entry.tokensIn, entry.tokensOut, entry.costUsd);
+  }
+
   /** Replace a call's provisional row (its worst case, booked before the call) by what the call
    *  cost; a call that was never paid for settles at 0. The row keeps its day. */
   settleBulkJudgeCost(id: number, entry: { tokensIn: number; tokensOut: number; costUsd: number }): void {
@@ -2736,7 +2780,8 @@ export class RunHistory {
       .run(entry.tokensIn, entry.tokensOut, entry.costUsd, id);
   }
 
-  /** `byModel` with the judge's spend added per model; its calls add no run. */
+  /** `byModel` with the spend without a run of its own (v62: the judge's calls, workflow steps)
+   *  added per model; it adds no run. */
   private withJudgeSpendByModel(byModel: ModelBreakdownEntry[]): ModelBreakdownEntry[] {
     const judge = this.db.prepare(
       `SELECT model_id, COALESCE(SUM(cost_usd), 0) AS cost_usd, COALESCE(SUM(tokens_in), 0) AS tokens_in,
@@ -2791,8 +2836,8 @@ export class RunHistory {
         AND run_type != 'pipeline_step' -- A2 overlay, excluded from spend
       GROUP BY date(created_at, ?) ORDER BY day DESC
     `).all(mod, `-${days} days`, mod) as Array<{ day: string; cost_usd: number; run_count: number; user_turns: number }>;
-    // The bulk judge's calls (v62), bucketed by the same shifted clock and window. They add
-    // spend to a day, never a run or a turn.
+    // Spend without a run of its own (v62: the bulk judge's calls and each workflow step's spend),
+    // bucketed by the same shifted clock and window. It adds spend to a day, never a run or a turn.
     const judge = this.db.prepare(`
       SELECT date(created_at, ?) as day, COALESCE(SUM(cost_usd), 0) as cost_usd FROM bulk_cost_days
       WHERE created_at >= datetime('now', ?) GROUP BY date(created_at, ?)
@@ -3048,7 +3093,7 @@ export class RunHistory {
 
     const dailyMap = new Map(dailyRaw.map(r => [r.day, r.cost_usd]));
 
-    // The bulk judge's spend (v62): model calls without a run of their own. It counts in the
+    // Spend without a run of its own (v62: the bulk judge's calls, workflow steps). It counts in the
     // same window as a run, so the dashboard sees what the daily and monthly limits see
     // (`getCostByDay`) — as cost and tokens, never as a run.
     const judgeRows = this.db.prepare(`
@@ -3906,6 +3951,12 @@ export class RunHistory {
     return this._workflowStore?.takenIn(id) ?? 'none';
   }
 
+  /** Whether nothing records where the workflow with exactly this id came from
+   *  (`WorkflowStore.originUnrecorded`); false without engine.db or without the row. */
+  workflowOriginUnrecorded(id: string): boolean {
+    return this._workflowStore?.originUnrecorded(id) ?? false;
+  }
+
   /** Whether the stored text of the workflow with exactly this id may have come from outside
    *  (`WorkflowStore.readsForeign`); true without engine.db, where nothing records it. */
   workflowReadsForeign(id: string): boolean {
@@ -3954,9 +4005,17 @@ export class RunHistory {
 
   /** The owner's stamp on the workflow as it stands (`WorkflowStore.stampCurrent`): exact id,
    *  with the digest of what runs, and a no-op when its stamp already holds. `expectDigest`:
-   *  only if the definition still has the digest the owner's preview showed. */
-  setWorkflowConfirmedAt(id: string, confirmedAt: string, expectDigest?: string | undefined): boolean {
-    return this._requireWorkflowStore().stampCurrent(id, confirmedAt, expectDigest);
+   *  only if the definition still has the digest the owner's preview showed. `withHosts`: only
+   *  the confirm from the stamp preview, which showed the hosts its steps name. */
+  setWorkflowConfirmedAt(id: string, confirmedAt: string, expectDigest?: string | undefined, withHosts?: true | undefined): boolean {
+    return this._requireWorkflowStore().stampCurrent(id, confirmedAt, expectDigest, withHosts);
+  }
+
+  /** The hosts a run of exactly `planned` may read from without asking: the owner was shown them
+   *  when stamping its steps, and the stamp still holds (`stampedReadHosts`). Undefined without
+   *  the verb graph. */
+  workflowStampedReadHosts(planned: PlannedPipeline): ReadonlySet<string> | undefined {
+    return this._workflowStore?.stampedReadHosts(planned);
   }
 
   /** The once-only boot pass over the stamps from before the digest (`WorkflowStore.stampExistingWorkflows`). */
@@ -4117,7 +4176,8 @@ export class RunHistory {
      *  (fail-closed) — only the human HTTP create route supplies it, never the agent
      *  `task_create` tool. */
     confirmedAt?: string | undefined;
-    /** The creating session's untrusted-content cause; absent when it had taken in none. */
+    /** The creating session's untrusted-content cause, 'none' when it had taken in none; absent
+     *  where the creator records no answer, which reads as 'none'. */
     createdUntrusted?: string | undefined;
     /** Principal tag of the creating request (request-principal.ts). */
     createdBy?: string | undefined;
@@ -4243,6 +4303,31 @@ export class RunHistory {
 
   releaseTriggerLease(id: string, holder: string): void {
     this._requireTriggerStore().releaseLease(id, holder);
+  }
+
+  /** See {@link TriggerStore.heldByAskingRun}. False without a trigger store. */
+  triggerHeldByAskingRun(id: string): boolean {
+    return this._triggerStore?.heldByAskingRun(id) ?? false;
+  }
+
+  /** See {@link TriggerStore.askingRunLeaseLives}. False without a trigger store. */
+  triggerAskingRunLeaseLives(id: string, now?: string): boolean {
+    return this._triggerStore?.askingRunLeaseLives(id, now) ?? false;
+  }
+
+  /** See {@link TriggerStore.getLostWaiting}. Empty without a trigger store. */
+  getLostWaitingTriggers(now?: string): TriggerRecord[] {
+    return this._triggerStore?.getLostWaiting(now) ?? [];
+  }
+
+  /** See {@link TriggerStore.isLostWait}. False without a trigger store. */
+  isLostTriggerWait(id: string, now?: string): boolean {
+    return this._triggerStore?.isLostWait(id, now) ?? false;
+  }
+
+  /** See {@link TriggerStore.settleLostWait}. */
+  settleLostTriggerWait<T>(id: string, now: string, book: (lost: LostWait) => T): { settled: true; value: T } | { settled: false } {
+    return this._requireTriggerStore().settleLostWait(id, now, book);
   }
 
   /** Unconfirmed `run_agent` triggers that came due and whose owner was not told yet —

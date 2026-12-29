@@ -14,11 +14,11 @@ export const BULK_RUN_MANDATE_SEES: ReadonlySet<string> = new Set([
   'deselected', 'failed', 'failedOnce', 'failureLimit', 'foundAsPlanned', 'haltKey', 'haltReason', 'heads',
   'hostRewrote', 'id', 'invalidReasons', 'judge', 'kind', 'list', 'maxTargets', 'passUnclear', 'phase',
   'probeConfirmed', 'purged', 'resumeOpen', 'resumeSends', 'resumeTries', 'sentUnknown', 'shopAddedMarkup',
-  'sourceRunId', 'startDomains', 'supersededBy', 'targetCollection', 'targetSystem', 'total', 'undo', 'undone',
+  'sourceRunId', 'startDomains', 'supersededBy', 'targetCollection', 'targetSystem', 'total', 'undo', 'undoFinished', 'undone',
   'unread', 'writeForm', 'writeMethod',
   // What the run page adds to it.
   'consentFields', 'hiddenAddsTargets', 'hiddenUncheckedTargets', 'htmlFields', 'judgeModel', 'judgeOutliers',
-  'judgeOwnKey', 'judgeServedBy', 'judgesHtml', 'listFilters', 'listFirstPage', 'listForm', 'listNote',
+  'judgeOwnKey', 'judgeServedAtStart', 'judgeServedBy', 'judgesHtml', 'listFilters', 'listFirstPage', 'listForm', 'listNote',
   'listTitlesNotFound', 'plannedFromShopChat', 'probe', 'probeBlock', 'probeOwn', 'resumesAt',
   'retentionBlocked', 'undoOpen', 'undoUntil', 'undoable', 'undoableParts', 'undoneBy', 'unsourced',
   'valuesFromShopData',

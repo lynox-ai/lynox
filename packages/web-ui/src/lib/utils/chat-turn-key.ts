@@ -80,7 +80,8 @@ export function collapseKeyedRetries<T>(rows: readonly T[]): T[] {
  */
 const OTHER_MATTER_NOTES: ReadonlySet<string> = new Set(['approval_sent', 'approval_failed', 'approval_unknown', 'context_compacted']);
 
-function speaksOfAnotherMatter(note: unknown): boolean {
+/** Whether a row's note is one of {@link OTHER_MATTER_NOTES}. Anything that is not such a note is not. */
+export function speaksOfAnotherMatter(note: unknown): boolean {
 	if (typeof note !== 'object' || note === null) return false;
 	const code = (note as { code?: unknown }).code;
 	return typeof code === 'string' && OTHER_MATTER_NOTES.has(code);
