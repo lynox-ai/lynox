@@ -73,7 +73,7 @@ The tiers are provider-agnostic capability bands (`fast` = cheapest/quickest, `b
 }
 ```
 
-lynox tracks token usage per session, day, and month. Defaults shown above are the engine's built-in ceilings; lower them in `config.json` if you want a tighter budget. When a limit is reached, it pauses and asks before continuing.
+lynox tracks token usage per session, day, and month. Defaults shown above are the engine's built-in ceilings; lower them in `config.json` if you want a tighter budget. When a limit is reached, a chat pauses and asks before continuing. A scheduled run finishes the step that is running, then stops, so the cost can end up slightly above the limit.
 
 ### Web Search
 

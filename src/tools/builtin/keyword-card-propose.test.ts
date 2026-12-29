@@ -67,7 +67,7 @@ function shopProfile(): ApiProfile {
     id: 'shop-acme', name: 'Acme', base_url: ORIGIN, description: 'stub',
     auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'acme' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
     custom_endpoint_ack: { accepted: true, hosts: [HOST], accepted_at: '2026-10-18T00:00:00.000Z' },
-    oauth_grant: { origin: 'callback', state: 'connected', store_binding: bind('shop-acme', ORIGIN, TOKEN) },
+    oauth_grant: { origin: 'callback', state: 'connected', granted_scope: ['write_products', 'write_files', 'write_translations', 'read_locales'], store_binding: bind('shop-acme', ORIGIN, TOKEN) },
   } as ApiProfile;
 }
 
@@ -235,8 +235,7 @@ describe('refusals that read nothing and store nothing', () => {
   it('a connection being erased is refused before any read, and the chat stays clean', async () => {
     vi.spyOn(containment, 'erasing').mockReturnValue(true);
     const out = await propose(chat('chat-1'));
-    expect(out).toContain('being erased');
-    expect(out).toContain('No keyword card was made.');
+    expect(out).toBe('Not run: this store connection is being removed. Nothing was read or sent. No keyword card was made. Tell the user that to keep using the store, they connect it again once the removal is complete (api_setup action "connect").');
     expect(received).toEqual([]);
     expect(threadIsContained(containment, 'chat-1')).toBe(false);
     expect(cards.listForThread('chat-1')).toEqual([]);
@@ -317,7 +316,7 @@ describe('a read the funnel refuses, or a stamp that is not this connection alon
   it('a store binding that does not match sends nothing, contains nothing and stores no card', async () => {
     ctx.storeBindingDigest = (id, origin, value) => createHmac('sha256', 'another-key').update(`${id}|${origin}|${value}`).digest('hex');
     const out = await propose(chat('chat-1'));
-    expect(out).toMatch(/^Not run: the store did not let its catalog be read/);
+    expect(out).toBe('Not run: the store refused to let its catalog be read with this connection. No keyword card was made. Tell the user that the store has to be connected again (api_setup action "connect"), then they can try again.');
     expect(received).toEqual([]);
     expect(threadIsContained(containment, 'chat-1')).toBe(false);
     expect(cards.listForThread('chat-1')).toEqual([]);
@@ -342,13 +341,89 @@ describe('a read the funnel refuses, or a stamp that is not this connection alon
   });
 });
 
+describe('a catalog read refused for a cause connecting again does not help with', () => {
+  const OWNER_WAY = 'Tell the user to limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then connect the store again with api_setup action "connect".';
+  const ACCESS_WAY = 'Tell the user that the owner of this lynox instance has to limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then connect the store again.';
+  const ALONE = ' Connecting again alone does not help, because the store then grants the same scopes again.';
+  const grant = (granted: unknown): void => {
+    const p = shopProfile();
+    ctx.apiStore!.register({ ...p, oauth_grant: { ...p.oauth_grant!, granted_scope: granted } } as ApiProfile);
+  };
+
+  it('a connection granted read_orders is refused for its scopes, named, with the way out in its order: nothing sent, chat clean, no card', async () => {
+    grant(['write_products', 'read_orders', 'read_customers']);
+    const out = await propose(chat('chat-1'));
+    expect(out).toBe(`Not run: this store connection may read more than a chat may read through it (read_orders, read_customers), so nothing was read or sent. No keyword card was made. ${OWNER_WAY}${ALONE}`);
+    expect(received).toEqual([]);
+    expect(threadIsContained(containment, 'chat-1')).toBe(false);
+    expect(cards.listForThread('chat-1')).toEqual([]);
+  });
+
+  it('a person with access is told the owner has to do it', async () => {
+    grant(['write_products', 'read_orders']);
+    const out = await propose(chat('chat-1', MANDATE));
+    expect(out).toBe(`Not run: this store connection may read more than a chat may read through it (read_orders), so nothing was read or sent. No keyword card was made. ${ACCESS_WAY}`);
+    expect(received).toEqual([]);
+  });
+
+  it('a connection that records no scopes is refused as from before they were recorded, without saying a connect alone does not help', async () => {
+    for (const granted of Array.of<unknown>([], undefined)) {
+      grant(granted);
+      const out = await propose(chat(`chat-${String(granted)}`));
+      expect(out, String(granted)).toBe(`Not run: this store connection dates from before lynox recorded what a connection may read, so nothing was read or sent. No keyword card was made. ${OWNER_WAY}`);
+    }
+    expect(received).toEqual([]);
+  });
+
+  it('a grant widened while the catalog is read is refused on the next page, saying the read stopped', async () => {
+    const first = JSON.stringify({ data: { products: { nodes: [product(1, 'Kerze Rot', 'Kerze')], pageInfo: { hasNextPage: true, endCursor: 'c1' } } } });
+    respond = async () => {
+      // A connect saves a wider grant once the first page went out.
+      grant(['write_products', 'read_orders']);
+      return new Response(first, { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const out = await propose(chat('chat-1'));
+    expect(received).toHaveLength(1);
+    expect(out).toBe(`Not run: this store connection may read more than a chat may read through it (read_orders), so lynox stopped reading the catalog and sent nothing. No keyword card was made. ${OWNER_WAY}${ALONE}`);
+    expect(cards.listForThread('chat-1')).toEqual([]);
+  });
+
+  it('a connection the funnel finds being removed is refused by that cause, for the owner and a person with access', async () => {
+    // The handler's own check passes; the funnel's finds the erasure.
+    let asks = 0;
+    vi.spyOn(containment, 'erasing').mockImplementation(() => ++asks > 1);
+    expect(await propose(chat('chat-1'))).toBe('Not run: this store connection is being removed. Nothing was read or sent. No keyword card was made. Tell the user that to keep using the store, they connect it again once the removal is complete (api_setup action "connect").');
+    asks = 0;
+    expect(await propose(chat('chat-2', MANDATE))).toBe('Not run: this store connection is being removed. Nothing was read or sent. No keyword card was made. Tell the user that for the store to be used further, the owner of this lynox instance has to connect it again once the removal is complete.');
+    expect(received).toEqual([]);
+  });
+
+  it('a removal found on a later page says the read stopped, and stores no card', async () => {
+    const first = JSON.stringify({ data: { products: { nodes: [product(1, 'Kerze Rot', 'Kerze')], pageInfo: { hasNextPage: true, endCursor: 'c1' } } } });
+    respond = async () => new Response(first, { status: 200, headers: { 'content-type': 'application/json' } });
+    // The handler and the first page's attach see no removal; the second page's attach does.
+    vi.spyOn(containment, 'erasing').mockImplementation(() => received.length > 0);
+    const out = await propose(chat('chat-1'));
+    expect(received).toHaveLength(1);
+    expect(out).toBe('Not run: this store connection is being removed. lynox stopped reading the catalog and sent nothing. No keyword card was made. Tell the user that to keep using the store, they connect it again once the removal is complete (api_setup action "connect").');
+    expect(cards.listForThread('chat-1')).toEqual([]);
+  });
+
+  it('a self-hosted instance is refused by that cause: connecting again does not change it', async () => {
+    vi.stubEnv('LYNOX_MANAGED_CONTROL_PLANE_URL', '');
+    const out = await propose(chat('chat-1'));
+    expect(out).toBe('Not run: lynox reaches Shopify stores only on an instance that lynox runs, so nothing was read or sent. No keyword card was made. Connecting again does not change that. Tell the user that on this instance the terms cannot be checked against the store\'s catalog.');
+    expect(received).toEqual([]);
+  });
+});
+
 describe('after the read', () => {
   it('a connection that starts being erased during the read stores no card', async () => {
     // The funnel asks too: the erasure starts once the page was sent.
     vi.spyOn(containment, 'erasing').mockImplementation(() => received.length > 0);
     const out = await propose(chat('chat-1'));
     expect(received).toHaveLength(1);
-    expect(out).toBe('Not run: this store connection is being erased. No keyword card was made.');
+    expect(out).toBe('Not run: this store connection is being removed. lynox read the catalog but sent nothing. No keyword card was made. Tell the user that to keep using the store, they connect it again once the removal is complete (api_setup action "connect").');
     expect(cards.listForThread('chat-1')).toEqual([]);
   });
 

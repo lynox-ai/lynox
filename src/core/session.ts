@@ -509,7 +509,7 @@ export function applyPluginToolGate(entries: ToolEntry[], pluginManager: PluginM
  * the sidecar. Elsewhere every such write is refused (`stamp-write-rule.ts`, `no_isolation`), so
  * the prompt does not say a chat that read a store can keep what it finds.
  */
-export function keepsStoreData(engine: Engine): boolean {
+export function keepsStoreData(engine: Pick<Engine, 'getToolContext'>): boolean {
   return engine.getToolContext().shellIsolation.kind === 'sidecar';
 }
 

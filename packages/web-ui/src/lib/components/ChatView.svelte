@@ -104,7 +104,7 @@
 	import { containedLineText, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget } from '../stores/contained-way-out.js';
 	import { getThreads } from '../stores/threads.svelte.js';
 	import { configEpoch } from '../stores/config-epoch.svelte.js';
-	import { containedTextKeys } from '../stores/contained-text.js';
+	import { containedNoticeKeys, containedTextKeys, CONTAINED_VIEW_OFF, readContainedView, type ContainedView } from '../stores/contained-text.js';
 	import { formatCost } from '../format.js';
 	import { knowledgeCauseKey } from '../stores/knowledge-chip.js';
 
@@ -122,7 +122,7 @@
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import { promptExpiry } from '../utils/time.js';
 	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS, type ToolOutcome } from '../utils/tool-call-label.js';
-	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
+	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader, savedCardType } from '../utils/artifact-inline.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
 	import { contentBottomOf, contentLeftBelow, linesLeftBelow, readOnStep, splitPromptHead } from '../utils/prompt-head.js';
@@ -616,7 +616,7 @@
 	// is one.
 
 	/** Group consecutive tool calls with same action, extract plan + step blocks */
-	function groupedToolCalls(blocks: import('../stores/chat.svelte.js').ContentBlock[], toolCalls: ToolCallInfo[]): GroupedBlock[] {
+	function groupedToolCalls(blocks: import('../stores/chat.svelte.js').ContentBlock[], toolCalls: ToolCallInfo[], contained: boolean): GroupedBlock[] {
 		const result: GroupedBlock[] = [];
 
 		// Prose text the agent wrote inline — used to skip rendering an artifact
@@ -660,12 +660,19 @@
 					// inline, so its updated card still renders.
 					if (shouldRenderArtifactCard(tc, content, artifactTextBlocks)) {
 						const title = String(inp?.['title'] ?? 'Artifact');
-						const artifactType = typeof inp?.['type'] === 'string' ? inp['type'] as string : 'html';
 						// artifact_save persists to the gallery server-side and returns
 						// the id in its result string. Thread it into the fence so the
 						// inline card LINKS to that existing entry instead of re-saving on
 						// pin/open — the re-save added a duplicate gallery row per click.
 						const id = parseArtifactIdFromResult(tc.result);
+						// In a store chat, the type the store keeps, not the html fallback: a save
+						// without a type is kept as markdown, and the card must not show it as a
+						// page or offer it as an html download.
+						const artifactType = savedCardType({
+							stored: id !== '' ? getArtifacts().find((a) => a.id === id)?.type : undefined,
+							asked: inp?.['type'],
+							contained,
+						});
 						const header = artifactFenceHeader({
 							title,
 							type: artifactType,
@@ -2003,6 +2010,20 @@
 			.catch(() => { keep(false); });
 	});
 
+	/** What the engine runs for a chat that read a store (`readContainedView`): the bar's and the
+	 *  notice's texts. Read again after this tab saved the config. */
+	let containedView = $state<ContainedView>(CONTAINED_VIEW_OFF);
+	let containedViewRead = 0;
+	$effect(() => {
+		void configEpoch();
+		const read = ++containedViewRead;
+		const keep = (view: ContainedView): void => { if (read === containedViewRead) containedView = view; };
+		fetch(`${getApiBase()}/config`)
+			.then(async (r) => { keep(readContainedView(r.ok, r.ok ? await r.json() : null)); })
+			.catch(() => { keep(CONTAINED_VIEW_OFF); });
+	});
+	const containedNotice = $derived(containedNoticeKeys(containedView));
+
 	/** "Plan in a new chat": the store opens the chat; the composer takes the user's words,
 	 *  unsent, for the user to read and change first. */
 	function openPlanInNewChat() {
@@ -3310,7 +3331,7 @@
 					     front and only rendering the badge in the loop when
 					     gIdx === firstTextIdx places the disclosure where the
 					     reader's eye actually lands on the model's words. -->
-					{@const grouped = msg.blocks?.length ? groupedToolCalls(msg.blocks, msg.toolCalls ?? []) : []}
+					{@const grouped = msg.blocks?.length ? groupedToolCalls(msg.blocks, msg.toolCalls ?? [], threadContained || msg.frames === 'contained') : []}
 					{@const firstTextIdx = grouped.findIndex((b) => b.type === 'text' && !!b.text)}
 					<!-- A reply that holds only lynox's own sentence is not the model's: no AI mark, and
 					     not declared AI-generated. -->
@@ -3417,7 +3438,7 @@
 							     prose. The prose text group is skipped in the loop below
 							     (it renders once via msg.content). -->
 							{@const legacyBlocks = [...(msg.content ? [{ type: 'text' as const, text: msg.content }] : []), ...(msg.toolCalls ?? []).map((_, i) => ({ type: 'tool_call' as const, index: i }))]}
-							{@const legacyGroups = groupedToolCalls(legacyBlocks, msg.toolCalls ?? [])}
+							{@const legacyGroups = groupedToolCalls(legacyBlocks, msg.toolCalls ?? [], threadContained || msg.frames === 'contained')}
 							{#each legacyGroups as lg}
 								{#if lg.type === 'tools'}
 									{@const lgDef = getToolIcon(lg.toolName)}
@@ -3558,7 +3579,7 @@
 							     without hover, unlike the sidebar icon's tooltip. It carries the
 							     button, so a refusal in the same answer adds none of its own. -->
 							<div class="flex flex-col gap-2 text-[13px] md:text-[12px] border-l-2 border-warning/50 pl-3 py-1" role="status" data-contained-notice>
-								<p class="text-text-muted"><strong class="font-medium text-text">{t('contained.notice_title')}</strong> {t('contained.notice_body')}</p>
+								<p class="text-text-muted"><strong class="font-medium text-text">{t(containedNotice.title)}</strong> {containedNotice.body.map((k) => t(k)).join(' ')}</p>
 								{#if threadContained && threadContainedUnknown === null}<div>{@render planNewChatButton()}</div>{/if}
 							</div>
 						{:else if msg.toolCalls?.some(refusalOffersNewChat) && threadContained && threadContainedUnknown === null}
@@ -4384,7 +4405,7 @@
 			<!-- As long as the chat only reads: in the composer, so it shows on touch and at
 			     390px too, where the sidebar icon's tooltip never does. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] md:text-xs text-text-muted" role="status" data-contained-bar>
-				<span>{containedTextKeys('bar', threadContainedUnknown).map((k) => t(k)).join(' ')}</span>
+				<span>{containedTextKeys('bar', threadContainedUnknown, containedView.keeps).map((k) => t(k)).join(' ')}</span>
 				{#if threadContainedUnknown === null}{@render planNewChatButton()}{/if}
 				<!-- The new chat stays offered; only planning a bulk run waits for another chat model. -->
 				{#if planLockLine}<p class="basis-full" data-plan-lock-line>{containedLineText('contained.plan_lock_line', t, tf)}</p>{/if}

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Engine } from './engine.js';
@@ -357,21 +357,64 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     }
   });
 
-  it('a start keeps what is past the bound beside a newest it cannot show to be whole, and says stalled', async () => {
-    // The newest is a manifest with no files and no proof of origin. Removing the older ones next
-    // to it could leave nothing good; they stay, and the health word tells the operator.
+  it('a start keeps only the newest past the bound when every backup is found broken', async () => {
+    // Each is a manifest with no files and no proof of origin under the instance's vault key: none
+    // is usable, so the newest stays and the older one goes.
     const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
     const dir = freshDataDir('backup-bound-unproven');
     setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0005');
     writeFileSync(join(dir, '.last_version'), version);
     const backupDir = join(dir, 'backups');
     const old = seedBackup(backupDir, 45);
-    // Young, so it is not past the bound itself: the health word can only come from the older one.
     const newest = seedBackup(backupDir, 2);
     const engine = await boot();
-    expect(existsSync(join(backupDir, old)), 'the older one stays beside a newest that is not shown whole').toBe(true);
+    expect(existsSync(join(backupDir, old)), 'the older one goes beside a newest that is broken as well').toBe(false);
     expect(existsSync(join(backupDir, newest)), 'the newest stays').toBe(true);
-    expect(engine.getBackupRetentionState(), 'and the health word says so').toBe('stalled');
+    expect(engine.getBackupRetentionState(), 'nothing is left past the bound').toBe('ok');
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a start keeps a newest whose check cannot run, and removes a broken one past the bound beside it', async () => {
+    // The newest is a real backup with one file this process cannot read: the check cannot run, so
+    // it is not shown broken and stays. The older one has no proof of origin: broken, and past the bound.
+    const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
+    const dir = freshDataDir('backup-bound-unchecked');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0006');
+    writeFileSync(join(dir, '.last_version'), version);
+    const backupDir = join(dir, 'backups');
+    const newest = await wholeNewest();
+    const old = seedBackup(backupDir, 45);
+    const files = (JSON.parse(readFileSync(join(backupDir, newest, 'manifest.json'), 'utf-8')) as { files: Array<{ path: string; type: string }> }).files;
+    const file = files.find((f) => f.type !== 'directory');
+    expect(file, 'the backup holds a file to make unreadable').toBeDefined();
+    chmodSync(join(backupDir, newest, file!.path), 0o000);
+    const engine = await boot();
+    expect(existsSync(join(backupDir, old)), 'the broken one past the bound goes').toBe(false);
+    expect(existsSync(join(backupDir, newest)), 'the newest whose check could not run stays').toBe(true);
+    // Kept as not checked, not as broken: the start's prune keeps the newest either way, so ask what it found.
+    const found = (engine.getBackupManager() as unknown as { checkState(name: string): string }).checkState(newest);
+    expect(found, 'the newest counts as not checked').toBe('unknown');
+    expect(engine.getBackupRetentionState(), 'nothing is left past the bound').toBe('ok');
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a start reports the backup age stalled when a backup close to the bound stays because its manifest cannot be read', async () => {
+    // Day 27 of 30: nothing is past the bound yet, but the prune keeps the unreadable one; the start
+    // says so as the hourly check does, not only from its first round on.
+    const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
+    const dir = freshDataDir('backup-bound-held');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0007');
+    writeFileSync(join(dir, '.last_version'), version);
+    const backupDir = join(dir, 'backups');
+    await wholeNewest();
+    const held = seedBackup(backupDir, 27);
+    const manifest = join(backupDir, held, 'manifest.json');
+    chmodSync(manifest, 0o000);
+    try {
+      const engine = await boot();
+      expect(existsSync(join(backupDir, held)), 'the unreadable one stays').toBe(true);
+      expect(engine.getBackupRetentionState(), 'held near the bound by what could not be read').toBe('stalled');
+    } finally {
+      chmodSync(manifest, 0o600);
+    }
   });
 
   it('after a version change the start keeps the way back within the bound', async () => {

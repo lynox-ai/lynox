@@ -263,6 +263,10 @@ describe('a workflow run from a chat: a run like a plan\'s, without a trigger (6
     expect((buildTrail(wf('failed'), quiet)[0] as TrailPlanRun).status).toBe('failed');
   });
 
+  it('reads a run a spending limit stopped as ended, not failed', () => {
+    expect((buildTrail(wf('limit_stopped'), quiet)[0] as TrailPlanRun).status).toBe('ended');
+  });
+
   it('has no status without its end row, and asks no source: it has no trigger to ask about', () => {
     let asked = 0;
     const src: TrailSources = { ...quiet, planRunRunning: () => { asked++; return true; } };

@@ -984,7 +984,7 @@ describe('own terms typed on a search term list', () => {
 			hint: 'Ein Begriff pro Zeile oder mit Komma getrennt. lynox sucht sie im Katalog deines Shops. Gefundene kommen in die Liste oben und lassen sich dort anhaken.',
 			check: 'Im Katalog prüfen',
 			result: '1 gefunden, oben zum Anhaken. 1 nicht im Katalog gefunden, nicht wählbar.',
-			erasing: 'Die Verbindung zu diesem Shop wird gerade entfernt. Es wurde nichts hinzugefügt.',
+			erasing: 'Diese Shop-Verbindung wird gerade entfernt. lynox hat nichts gelesen und nichts gesendet. Willst du den Shop weiter nutzen, bitte lynox im Chat, ihn neu zu verbinden, sobald das Entfernen abgeschlossen ist.',
 			tooMany: 'Höchstens 200 Begriffe auf einmal. Gerade sind es 201.',
 		},
 		en: {
@@ -992,9 +992,35 @@ describe('own terms typed on a search term list', () => {
 			hint: "One term per line, or separated by commas. lynox looks for them in your store's catalog. Terms it finds join the list above, where you can tick them.",
 			check: 'Check in catalog',
 			result: '1 found, ready to tick above. 1 not found in the catalog, cannot be chosen.',
-			erasing: 'The connection to this store is being removed. Nothing was added.',
+			erasing: 'This store connection is being removed. lynox read nothing and sent nothing. To keep using the store, ask lynox in the chat to connect it again once the removal is complete.',
 			tooMany: 'At most 200 terms at once. There are 201 now.',
 		},
+	} as const;
+
+	/** Each cause of a refused catalog read, in its fixed words: before the first page, and after it where a page can come first. */
+	const CAUSES = {
+		de: [
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders', 'read_customers'], others: false } }, 'Die Verbindung zu diesem Shop darf mehr lesen, als ein Chat über sie lesen darf (read_orders, read_customers). Darum hat lynox nichts gelesen und nichts gesendet. Schränk die App des Shops in Shopify auf Zugriffe für Produkte, Dateien, Bestand und Übersetzungen ein und bitte lynox danach im Chat, den Shop neu zu verbinden. Nur neu verbinden hilft nicht, denn der Shop gibt dann wieder dieselben Zugriffe.'],
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders', 'read_customers', 'read_shipping', 'read_returns'], others: false }, partly: true }, 'Die Verbindung zu diesem Shop darf mehr lesen, als ein Chat über sie lesen darf (read_orders, read_customers, read_shipping und weitere). Darum hat lynox das Lesen abgebrochen, nichts hinzugefügt und nichts gesendet. Schränk die App des Shops in Shopify auf Zugriffe für Produkte, Dateien, Bestand und Übersetzungen ein und bitte lynox danach im Chat, den Shop neu zu verbinden. Nur neu verbinden hilft nicht, denn der Shop gibt dann wieder dieselben Zugriffe.'],
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders'], others: true } }, 'Die Verbindung zu diesem Shop darf mehr lesen, als ein Chat über sie lesen darf (read_orders und weitere). Darum hat lynox nichts gelesen und nichts gesendet. Schränk die App des Shops in Shopify auf Zugriffe für Produkte, Dateien, Bestand und Übersetzungen ein und bitte lynox danach im Chat, den Shop neu zu verbinden. Nur neu verbinden hilft nicht, denn der Shop gibt dann wieder dieselben Zugriffe.'],
+			[{ code: 'connection_scopes', scopes: null }, 'Diese Shop-Verbindung stammt aus der Zeit, bevor lynox festhielt, was eine Verbindung lesen darf. Darum hat lynox nichts gelesen und nichts gesendet. Schränk die App des Shops in Shopify auf Zugriffe für Produkte, Dateien, Bestand und Übersetzungen ein und bitte lynox danach im Chat, den Shop neu zu verbinden.'],
+			[{ code: 'connection_scopes', scopes: null, partly: true }, 'Diese Shop-Verbindung stammt aus der Zeit, bevor lynox festhielt, was eine Verbindung lesen darf. Darum hat lynox das Lesen abgebrochen, nichts hinzugefügt und nichts gesendet. Schränk die App des Shops in Shopify auf Zugriffe für Produkte, Dateien, Bestand und Übersetzungen ein und bitte lynox danach im Chat, den Shop neu zu verbinden.'],
+			// `partly` on an erasure also comes after a complete read (the server asks again once the
+			// read is done), so the words claim no stop.
+			[{ code: 'erasing', partly: true }, 'Diese Shop-Verbindung wird gerade entfernt. lynox hat nichts hinzugefügt und nichts gesendet. Willst du den Shop weiter nutzen, bitte lynox im Chat, ihn neu zu verbinden, sobald das Entfernen abgeschlossen ist.'],
+			[{ code: 'store_unavailable' }, 'Shopify-Shops erreicht lynox nur auf einer Instanz, die lynox betreibt. Darum lassen sich die Begriffe hier nicht am Katalog prüfen. Neu verbinden ändert daran nichts. lynox hat nichts gelesen und nichts gesendet.'],
+			[{ code: 'connection_refused' }, 'Der Shop hat das Lesen seines Katalogs abgelehnt. Bitte lynox im Chat, den Shop neu zu verbinden, und versuch es dann noch einmal.'],
+		],
+		en: [
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders', 'read_customers'], others: false } }, 'The connection to this store may read more than a chat may read through it (read_orders, read_customers). So lynox read nothing and sent nothing. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then ask lynox in the chat to connect the store again. Connecting again alone does not help, because the store then grants the same scopes again.'],
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders', 'read_customers', 'read_shipping', 'read_returns'], others: false }, partly: true }, 'The connection to this store may read more than a chat may read through it (read_orders, read_customers, read_shipping and more). So lynox stopped reading, added nothing and sent nothing. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then ask lynox in the chat to connect the store again. Connecting again alone does not help, because the store then grants the same scopes again.'],
+			[{ code: 'connection_scopes', scopes: { named: ['read_orders'], others: true } }, 'The connection to this store may read more than a chat may read through it (read_orders and more). So lynox read nothing and sent nothing. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then ask lynox in the chat to connect the store again. Connecting again alone does not help, because the store then grants the same scopes again.'],
+			[{ code: 'connection_scopes', scopes: null }, 'This store connection dates from before lynox recorded what a connection may read. So lynox read nothing and sent nothing. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then ask lynox in the chat to connect the store again.'],
+			[{ code: 'connection_scopes', scopes: null, partly: true }, 'This store connection dates from before lynox recorded what a connection may read. So lynox stopped reading, added nothing and sent nothing. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then ask lynox in the chat to connect the store again.'],
+			[{ code: 'erasing', partly: true }, 'This store connection is being removed. lynox added nothing and sent nothing. To keep using the store, ask lynox in the chat to connect it again once the removal is complete.'],
+			[{ code: 'store_unavailable' }, 'lynox reaches Shopify stores only on an instance that lynox runs. So the terms cannot be checked against the catalog here. Connecting again does not change that. lynox read nothing and sent nothing.'],
+			[{ code: 'connection_refused' }, 'The store refused to let its catalog be read. Ask lynox in the chat to connect the store again, then try again.'],
+		],
 	} as const;
 	const after = (): Card => makeCard({
 		version: 2,
@@ -1054,6 +1080,22 @@ describe('own terms typed on a search term list', () => {
 			expect(checks().map((c) => c.getAttribute('data-keyword-term-check'))).toEqual(['lampe rot', 'regal']);
 		});
 
+		it(`words each cause of a refused catalog read in its own sentence, in ${lang}`, async () => {
+			setLocale(lang);
+			for (const [body, words] of CAUSES[lang]) {
+				// A fresh card for each cause.
+				if (component) unmount(component);
+				component = undefined;
+				typedAnswer = { status: 409, body: { error: 'x', ...body } };
+				await render();
+				await type('kerze');
+				checkButton().click();
+				await settle();
+				expect(text('[data-keyword-card-typed-refusal]'), JSON.stringify(body)).toBe(words);
+				expect(q('[data-keyword-card-typed-result]')).toBeNull();
+			}
+		});
+
 		it(`says when more terms are typed than one check takes, and does not send them, in ${lang}`, async () => {
 			setLocale(lang);
 			await render();
@@ -1069,7 +1111,7 @@ describe('own terms typed on a search term list', () => {
 	it('words every refusal code of the check in both languages', async () => {
 		const { typedTermsRefusalKey } = await import('./keyword-cards.js');
 		const { t } = await import('../i18n.svelte.js');
-		const codes = ['bad_request', 'not_found', 'stale', 'terms_invalid', 'unavailable', 'no_isolation', 'not_one_connection', 'erasing', 'chat_deleted', 'busy', 'rate_limited', 'store_changed', 'too_many', 'host_unknown', 'connection_refused', 'read_failed', 'timeout', 'aborted'];
+		const codes = ['bad_request', 'not_found', 'stale', 'terms_invalid', 'unavailable', 'no_isolation', 'not_one_connection', 'erasing', 'chat_deleted', 'busy', 'rate_limited', 'store_changed', 'too_many', 'host_unknown', 'connection_refused', 'connection_scopes', 'store_unavailable', 'read_failed', 'timeout', 'aborted'];
 		for (const lang of ['de', 'en'] as const) {
 			setLocale(lang);
 			for (const key of [...codes.map((c) => typedTermsRefusalKey(409, c)), typedTermsRefusalKey(403, 'forbidden'), typedTermsRefusalKey(500, undefined)]) {

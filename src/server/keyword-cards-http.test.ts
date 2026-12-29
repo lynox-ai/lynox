@@ -10,7 +10,7 @@ import type { Engine } from '../core/engine.js';
 import { keywordCardChecksum, type KeywordCardParams, type KeywordFanout } from '../core/keyword-cards.js';
 import type { Stamp } from '../core/containment.js';
 import type { CatalogMatch } from '../core/shop-catalog-terms.js';
-import { KEYWORD_TYPED_REFUSALS, TypedTermsCheck, TYPED_CHECKS_PER_WINDOW } from './keyword-card-typed.js';
+import { KEYWORD_TYPED_PARTLY_TEXT, KEYWORD_TYPED_REFUSALS, TypedTermsCheck, TYPED_CHECKS_PER_WINDOW } from './keyword-card-typed.js';
 
 /**
  * The catalog read the typed-terms route calls, counted and, where a test sets `instead`, answered
@@ -476,7 +476,7 @@ describe('the keyword card routes (real engine)', () => {
     afterEach(() => { vi.restoreAllMocks(); });
 
     it('has a status and a text for each refusal; the web UI words the same codes', () => {
-      expect(Object.keys(KEYWORD_TYPED_REFUSALS).sort()).toEqual(['aborted', 'bad_request', 'busy', 'chat_deleted', 'connection_refused', 'erasing', 'host_unknown', 'no_isolation', 'not_found', 'not_one_connection', 'rate_limited', 'read_failed', 'stale', 'store_changed', 'terms_invalid', 'timeout', 'too_many', 'unavailable']);
+      expect(Object.keys(KEYWORD_TYPED_REFUSALS).sort()).toEqual(['aborted', 'bad_request', 'busy', 'chat_deleted', 'connection_refused', 'connection_scopes', 'erasing', 'host_unknown', 'no_isolation', 'not_found', 'not_one_connection', 'rate_limited', 'read_failed', 'stale', 'store_changed', 'store_unavailable', 'terms_invalid', 'timeout', 'too_many', 'unavailable']);
     });
 
     it('adds the found terms in their catalog form and lists the rest as not in the catalog read', async () => {
@@ -602,9 +602,56 @@ describe('the keyword card routes (real engine)', () => {
       catalogRead.instead = async () => { erasing.mockReturnValue(true); return { ok: true, match: found([['kerze', 'kerze']], []) }; };
       const r2 = await typed(c, { version: c.version, terms: ['kerze'] });
       expect(r2.status).toBe(409);
-      expect((await r2.json() as { code: string }).code).toBe('erasing');
+      // After the read: neither the card nor the message says that nothing was read.
+      expect(await r2.json()).toMatchObject({ code: 'erasing', partly: true, error: KEYWORD_TYPED_PARTLY_TEXT.erasing });
       expect(catalogRead.calls).toHaveLength(1);
       expect(stored(c.id)).toEqual(before);
+    });
+
+    it('says a refusal before the read without "partly", so the card may say nothing was read', async () => {
+      const c = chatWithCard();
+      vi.spyOn(containment(), 'erasing').mockReturnValue(true);
+      const body = await (await typed(c, { version: c.version, terms: ['kerze'] })).json() as Record<string, unknown>;
+      expect(body['code']).toBe('erasing');
+      expect(body['error']).toBe(KEYWORD_TYPED_REFUSALS.erasing[1]);
+      expect('partly' in body).toBe(false);
+    });
+
+    it('answers an erasure the read found as erasing, with "partly" only when a page was read before it', async () => {
+      const c = chatWithCard();
+      const before = stored(c.id);
+      catalogRead.instead = async () => ({ ok: false, refusal: 'connection_erasing' });
+      const r1 = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(r1.status).toBe(409);
+      const b1 = await r1.json() as Record<string, unknown>;
+      expect(b1['code']).toBe('erasing');
+      expect('partly' in b1).toBe(false);
+      catalogRead.instead = async () => ({ ok: false, refusal: 'connection_erasing', partly: true });
+      expect(await (await typed(c, { version: c.version, terms: ['kerze'] })).json()).toMatchObject({ code: 'erasing', partly: true });
+      expect(stored(c.id)).toEqual(before);
+    });
+
+    it('names the scopes a connection holds beyond the list, or none where it records none, and adds nothing', async () => {
+      const c = chatWithCard();
+      const before = stored(c.id);
+      catalogRead.instead = async () => ({ ok: false, refusal: 'connection_scopes', beyond: { named: ['read_orders', 'read_customers'], others: false } });
+      const r1 = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(r1.status).toBe(409);
+      const b1 = await r1.json() as Record<string, unknown>;
+      expect(b1).toMatchObject({ code: 'connection_scopes', scopes: { named: ['read_orders', 'read_customers'], others: false } });
+      expect('partly' in b1).toBe(false);
+      catalogRead.instead = async () => ({ ok: false, refusal: 'connection_scopes', beyond: null, partly: true });
+      expect(b1['error']).toBe(KEYWORD_TYPED_REFUSALS.connection_scopes[1]);
+      expect(await (await typed(c, { version: c.version, terms: ['kerze'] })).json()).toMatchObject({ code: 'connection_scopes', scopes: null, partly: true, error: KEYWORD_TYPED_PARTLY_TEXT.connection_scopes });
+      expect(stored(c.id)).toEqual(before);
+    });
+
+    it('says a self-hosted instance by its own code, not as a refusal connecting again would fix', async () => {
+      const c = chatWithCard();
+      catalogRead.instead = async () => ({ ok: false, refusal: 'store_unavailable' });
+      const res = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(res.status).toBe(409);
+      expect((await res.json() as { code: string }).code).toBe('store_unavailable');
     });
 
     it('refuses for a deleted chat, before the read and after it, and adds nothing', async () => {

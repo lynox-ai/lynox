@@ -103,10 +103,15 @@ interface ApprovalRow {
  * is gone is still named by it, and the queue refuses any later mail that names one. Only the
  * entry's origin names any of them (`Agent._fileApproval`), and it has no index: the table is read
  * whole. It stays small (an entry expires, and the sweep purges it 30 days on). An origin that does
- * not parse names none.
+ * not parse names none. `morePlans` adds plans no erasure recorded yet: a copy of the stores
+ * leaves out the plans of chats that are only contained (`contained-copy.ts`); the live sink passes none.
  */
-export function containedApprovals(db: Database.Database, ids: Pick<ContainedSinkIds, 'runs' | 'threads'>): Array<{ id: string; status: string; claimedAt: string | null }> {
-  const plans = erasedPlanIds(db);
+export function containedApprovals(
+  db: Database.Database,
+  ids: Pick<ContainedSinkIds, 'runs' | 'threads'>,
+  morePlans: readonly string[] = [],
+): Array<{ id: string; status: string; claimedAt: string | null }> {
+  const plans = new Set([...erasedPlanIds(db), ...morePlans]);
   if (ids.runs.length === 0 && ids.threads.length === 0 && plans.size === 0) return [];
   const runs = new Set(ids.runs);
   const threads = new Set(ids.threads);

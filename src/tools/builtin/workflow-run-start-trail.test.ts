@@ -41,3 +41,17 @@ describe("the start row of the owner's run of a mandate's workflow says how it w
     expect(startRow('answered')).toBe('one_shot=no by=owner');
   });
 });
+
+describe('the end row of a chat\'s workflow run', () => {
+  it.each([
+    ['success', 'done'],
+    ['failed', 'failed'],
+    // A spending limit stopped it: its own end, not a failure.
+    ['limit_stopped', 'done'],
+  ] as const)('%s is written as %s, with its outcome', (outcome, phase) => {
+    const rows: Array<{ phase: string; target?: string }> = [];
+    const log = { record: (row: { phase: string; target?: string }) => { rows.push(row); } } as unknown as AuditLog;
+    workflowRunTrail(BEA, log, { workflowId: 'imported-wf', oneShot: false, retry: false })!.end(outcome, false);
+    expect(rows).toEqual([expect.objectContaining({ phase, target: `one_shot=no outcome=${outcome}` })]);
+  });
+});

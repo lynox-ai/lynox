@@ -37,7 +37,9 @@ import { leaseWorkspaceFor } from './workspace-access.js';
 import { copyOut } from './workspace-fd.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR } from './sidecar-refusals.js';
+import { stampedArtifactsDir } from './stamped-paths.js';
 import { stripStampedFromCopy, type StampedCopyStore, type StampedLeftOut } from './stamped-copy.js';
+import { containedLeftOutAny, ledgersInMap, NO_CONTAINED_LEFT_OUT, stripContainedFromCopies, type ContainedCopies, type ContainedLeftOut } from './contained-copy.js';
 import type { SecretScope } from '../types/index.js';
 import { deriveEngineEncKey } from './engine-db.js';
 import { deriveHistoryEncKey } from './run-history.js';
@@ -104,6 +106,11 @@ export interface ExportResult {
    * `cards`); absent when there was none.
    */
   stampedLeftOut?: StampedLeftOut | undefined;
+  /**
+   * Set when what the contained sinks erase for a contained chat or bulk run was left out of the
+   * bundle (`contained-copy.ts`), counts only; absent when there was none.
+   */
+  containedLeftOut?: ContainedLeftOut | undefined;
   /**
    * Set when the export was asked for the plaintext path: per store (engine.db, history.db) the
    * path it took, why a store took the raw path, and the values that decrypted or did not
@@ -291,8 +298,10 @@ export class MigrationExporter {
   private skipped: string[] = [];
   /** Set by `collectWorkspace` when it left the workspace out; reset per `export()`. */
   private workspaceOmitted = false;
-  /** What `snapshotDatabase` left out of stamped data; reset per `export()`. */
+  /** What `snapshotToTemp` left out of stamped data; reset per `export()`. */
   private stampedLeftOut: StampedLeftOut = { tables: 0, cards: 0 };
+  /** What the contained strip left out of the snapshots and ledgers; reset per `export()`. */
+  private containedLeftOut: ContainedLeftOut = { ...NO_CONTAINED_LEFT_OUT };
 
   constructor(options?: {
     lynoxDir?: string | undefined;
@@ -328,12 +337,15 @@ export class MigrationExporter {
     this.skipped = [];
     this.workspaceOmitted = false;
     this.stampedLeftOut = { tables: 0, cards: 0 };
+    this.containedLeftOut = { ...NO_CONTAINED_LEFT_OUT };
     const plan = options?.plain;
     /**
      * Where each database's chunks go in `plaintextChunks`, and both forms of a plaintext-path store.
      * `image` is a plaintext-path store's snapshot, held until its plaintext form is built (or refused).
      */
     const databases: StoreEntry[] = [];
+    /** The stores' snapshots on disk, in the order they were taken, until they are read. */
+    const snapshots: Array<{ name: string; at: number; path: string }> = [];
     let sweeps: SweepsEntry | null = null;
     let ledgerFiles: Record<string, string> | null = null;
 
@@ -348,23 +360,18 @@ export class MigrationExporter {
 
       // 2. SQLite databases — VACUUM INTO temp copies. On the plaintext path a store's plaintext form
       //    is built only after everything else is collected (step 6), when its size can be judged.
-      let lookup: FlatLookup | null = null;
+      //    The snapshots stay on disk until the contained strip has run over all of them (step 4b).
       for (const dbName of SQLITE_DBS) {
         onProgress?.({ phase: 'collecting', currentChunk: plaintextChunks.length, totalChunks: 0, currentName: dbName });
-        const snapshot = this.snapshotDatabase(dbName, dbName === 'engine.db' ? (path) => { lookup = this.lookupIn(path); } : undefined);
-        if (!snapshot) continue;
-        databases.push({ name: dbName, at: plaintextChunks.length, raw: splitIntoChunks(snapshot, 'sqlite_db', dbName, false), image: plan && isPlainStore(dbName) ? snapshot : null, plain: null });
+        const path = this.snapshotToTemp(dbName);
+        if (path === null) continue;
+        snapshots.push({ name: dbName, at: plaintextChunks.length, path });
       }
-
-      // 2b. The API profile files: they do not travel (their profiles are rows of engine.db). Those
-      //     no row and no removal of this snapshot names are counted and checked against the count
-      //     the owner acknowledged; the count is recorded once nothing else can stop the export.
-      const notCarried = this.judgeApis(this.notCarriedIn(lookup), options?.apisNotCarriedAck, databases.some((d) => d.name === 'engine.db'));
 
       // 3. Artifacts
       onProgress?.({ phase: 'collecting', currentChunk: plaintextChunks.length, totalChunks: 0, currentName: 'artifacts' });
-      const artifactChunk = this.collectArtifacts();
-      if (artifactChunk) plaintextChunks.push(artifactChunk);
+      const artifacts = this.collectArtifacts();
+      if (artifacts.chunk) plaintextChunks.push(artifacts.chunk);
 
       // 4. Memory — the flat-file store the memory_* tools actually read
       onProgress?.({ phase: 'collecting', currentChunk: plaintextChunks.length, totalChunks: 0, currentName: 'memory' });
@@ -372,6 +379,33 @@ export class MigrationExporter {
 
       onProgress?.({ phase: 'collecting', currentChunk: plaintextChunks.length, totalChunks: 0, currentName: 'sweeps' });
       ledgerFiles = this.readSweeps();
+
+      // 4b. After the last store is copied, before any copy is read, judged or sent: what the
+      //     contained sinks erase leaves the snapshots and the merge ledgers (`contained-copy.ts`).
+      //     A throw stops the export; the snapshots go below.
+      const tempOf = (name: string): string | null => snapshots.find((x) => x.name === name)?.path ?? null;
+      const containedLeft = this.stripContainedCopies({
+        engine: tempOf('engine.db'), history: tempOf('history.db'), agentMemory: tempOf('agent-memory.db'), datastore: tempOf('datastore.db'),
+        sweeps: ledgerFiles === null ? null : ledgersInMap(ledgerFiles),
+        // The reports the bundle carries, as the collector put them in: every other report's note goes.
+        carriedReports: artifacts.ids,
+      });
+      this.containedLeftOut = containedLeft;
+      if (ledgerFiles !== null && Object.keys(ledgerFiles).length === 0) ledgerFiles = null;
+
+      // The snapshots, each read from the copy that travels and then removed.
+      let lookup: FlatLookup | null = null;
+      for (const snap of snapshots) {
+        if (snap.name === 'engine.db') lookup = this.lookupIn(snap.path);
+        const snapshot = this.readSnapshot(snap.name, snap.path);
+        databases.push({ name: snap.name, at: snap.at, raw: splitIntoChunks(snapshot, 'sqlite_db', snap.name, false), image: plan && isPlainStore(snap.name) ? snapshot : null, plain: null });
+      }
+
+      // 2b. The API profile files: they do not travel (their profiles are rows of engine.db). Those
+      //     no row and no removal of this snapshot names are counted and checked against the count
+      //     the owner acknowledged; the count is recorded once nothing else can stop the export.
+      const notCarried = this.judgeApis(this.notCarriedIn(lookup), options?.apisNotCarriedAck, databases.some((d) => d.name === 'engine.db'));
+
       if (ledgerFiles) {
         const raw = splitIntoChunks(Buffer.from(JSON.stringify({ files: ledgerFiles }), 'utf-8'), 'sweeps', 'sweeps');
         sweeps = { at: plaintextChunks.length, raw, plain: null };
@@ -479,6 +513,7 @@ export class MigrationExporter {
         ...(this.skipped.length > 0 ? { skipped: [...this.skipped] } : {}),
         ...(this.workspaceOmitted ? { workspace: OMITTED_SIDECAR } : {}),
         ...(this.stampedLeftOut.tables + this.stampedLeftOut.cards > 0 ? { stampedLeftOut: { ...this.stampedLeftOut } } : {}),
+        ...(containedLeftOutAny(this.containedLeftOut) ? { containedLeftOut: { ...this.containedLeftOut } } : {}),
         ...(report ? { plain: report } : {}),
       };
     } catch (err: unknown) {
@@ -492,6 +527,8 @@ export class MigrationExporter {
         sweeps.plain?.payload.fill(0);
       }
       throw err;
+    } finally {
+      for (const snap of snapshots) this.removeSnapshot(snap.path);
     }
   }
 
@@ -855,19 +892,19 @@ export class MigrationExporter {
   }
 
   /**
-   * A `VACUUM INTO` snapshot of the database (a consistent, defragmented copy), read into a Buffer;
-   * the file is removed. It holds what the store holds: ciphertext in the encrypted columns. A
-   * file left at the snapshot's path by an export that was killed is removed first: `VACUUM INTO`
-   * refuses an existing file, which would block every later export.
+   * A `VACUUM INTO` snapshot of the database (a consistent, defragmented copy) at a temp path beside
+   * it, with the stamped data left out; null when the store is not there. It holds what the store
+   * holds: ciphertext in the encrypted columns. The caller reads it once the contained strip has run
+   * and removes it ({@link removeSnapshot}). A file left at the snapshot's path by an export that
+   * was killed is removed first: `VACUUM INTO` refuses an existing file, which would block every
+   * later export. A throw removes the snapshot.
    */
-  private snapshotDatabase(dbName: string, inspect?: (path: string) => void): Buffer | null {
+  private snapshotToTemp(dbName: string): string | null {
     const srcPath = join(this.lynoxDir, dbName);
     if (!existsSync(srcPath)) return null;
 
     const tmpPath = join(this.lynoxDir, `${dbName}.migration-tmp`);
-    // With the journal files a stripped snapshot could leave behind when it was interrupted.
-    const leftovers = [tmpPath, `${tmpPath}-journal`, `${tmpPath}-wal`, `${tmpPath}-shm`];
-    for (const path of leftovers) { try { unlinkSync(path); } catch { /* none left */ } }
+    this.removeSnapshot(tmpPath);
     snapshotSqlite(srcPath, tmpPath);
 
     try {
@@ -878,12 +915,25 @@ export class MigrationExporter {
         this.stampedLeftOut.tables += left.tables;
         this.stampedLeftOut.cards += left.cards;
       }
-      // Read from the copy that travels, before it is removed: what is judged is what the bundle carries.
-      inspect?.(tmpPath);
+      return tmpPath;
+    } catch (err) {
+      this.removeSnapshot(tmpPath);
+      throw err;
+    }
+  }
+
+  /** The snapshot of `dbName` at `tmpPath` as it travels, read once and then removed. */
+  private readSnapshot(_dbName: string, tmpPath: string): Buffer {
+    try {
       return readFileSync(tmpPath);
     } finally {
-      for (const path of leftovers) { try { unlinkSync(path); } catch { /* ok */ } }
+      this.removeSnapshot(tmpPath);
     }
+  }
+
+  /** Removes a snapshot, with the journal files a stripped snapshot could leave behind when it was interrupted. */
+  private removeSnapshot(tmpPath: string): void {
+    for (const path of [tmpPath, `${tmpPath}-journal`, `${tmpPath}-wal`, `${tmpPath}-shm`]) { try { unlinkSync(path); } catch { /* none left */ } }
   }
 
   /** Leaves stamped data out of a snapshot (`stamped-copy.ts`); a seam for tests of bundles made before it did. */
@@ -891,15 +941,29 @@ export class MigrationExporter {
     return stripStampedFromCopy(copyPath, store);
   }
 
-  private collectArtifacts(): PlaintextChunk | null {
+  /**
+   * Leaves what the contained sinks erase out of the snapshots and the ledgers (`contained-copy.ts`),
+   * by the containers the live stores in the data dir record now. Every bundle goes through it once,
+   * after the last store is copied; a test reads that it ran.
+   */
+  protected stripContainedCopies(copies: ContainedCopies): ContainedLeftOut {
+    return stripContainedFromCopies(copies, { engine: join(this.lynoxDir, 'engine.db'), history: join(this.lynoxDir, 'history.db'), vaultKey: this.vaultKey, stampedArtifacts: stampedArtifactsDir(join(this.lynoxDir, 'artifacts')) });
+  }
+
+  /**
+   * The artifacts chunk, and the ids of the reports it carries (the entries of the index it holds),
+   * which the contained strip keeps the run notes of. No chunk carries no report.
+   */
+  private collectArtifacts(): { chunk: PlaintextChunk | null; ids: string[] } {
+    const none = { chunk: null, ids: [] };
     const artifactsDir = join(this.lynoxDir, 'artifacts');
     const indexPath = join(artifactsDir, 'index.json');
-    if (!existsSync(indexPath)) return null;
+    if (!existsSync(indexPath)) return none;
 
     try {
       const indexData = readFileSync(indexPath, 'utf-8');
       const index = JSON.parse(indexData) as Array<{ id: string; [key: string]: unknown }>;
-      if (index.length === 0) return null;
+      if (index.length === 0) return none;
 
       // Bundle index + all content files into a single JSON payload
       const bundle: { index: unknown[]; files: Record<string, string> } = {
@@ -917,19 +981,24 @@ export class MigrationExporter {
       }
 
       const data = Buffer.from(JSON.stringify(bundle), 'utf-8');
+      // The restore writes the index whole, so every entry with an id is a report the bundle carries.
+      const ids = index.flatMap((e) => (typeof e === 'object' && e !== null && typeof e.id === 'string' && e.id !== '' ? [e.id] : []));
 
       return {
-        meta: {
-          seq: 0,
-          type: 'artifacts',
-          name: 'artifacts',
-          originalSize: data.length,
-          checksum: sha256(data),
+        chunk: {
+          meta: {
+            seq: 0,
+            type: 'artifacts',
+            name: 'artifacts',
+            originalSize: data.length,
+            checksum: sha256(data),
+          },
+          data,
         },
-        data,
+        ids,
       };
     } catch {
-      return null;
+      return none;
     }
   }
 

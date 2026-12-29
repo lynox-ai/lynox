@@ -78,6 +78,8 @@ const ENDED_LABEL: ReadonlyMap<string, string> = new Map([
   ['interrupted', 'INTERRUPTED (the engine stopped mid-run; it was not resumed)'],
   // Not a failure to repair: the spending cap or a check before the run kept it from starting.
   ['not_run', 'DID NOT RUN (the spending cap or a check before the run did not let it start; nothing of it happened)'],
+  // Not a failure to repair either: the steps before the limit did their work, the others did not run.
+  ['limit_stopped', 'STOPPED AT A SPENDING LIMIT (the steps before it finished and kept their results; the others did not run; not a failure)'],
 ]);
 /** The results of a stop lynox made, not the owner: an access that ended, an answer from another
  *  chat it would not take. Read by the whole stored sentence, as {@link engineRunResults} reads it;
@@ -334,12 +336,15 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   // `hookBlocked` puts in nothing, but is only ever stored with its next step after it.
   'notRunTitle', 'capReached', 'ownCapReached', 'periodStarts', 'notRunRetryAt', 'capTooSmall', 'hookBlocked',
   'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn', 'sinceOn',
+  // A workflow's limit per run below its first step, and a run a spending limit stopped: the
+  // amounts, the steps and the plan's title.
+  'runLimitTooLow', 'limitStopLead', 'limitStopKept', 'limitStopTitle',
   // A run held by a locked tier: it names the tier.
   'slotLocked',
   // A workflow that was refused a page: said in its report and push, never stored as a result. The
   // first puts in nothing, the second the run and the workflow. A scheduled task refused a page: said
-  // in its push only, never stored.
-  'workflowReadRefused', 'workflowReadRefusedReply', 'taskReadRefusedNoAnswer', 'taskReadRefusedOwnerReport',
+  // in its push only, never stored. The push of a workflow refused a page puts in nothing either.
+  'workflowReadRefused', 'workflowReadRefusedPush', 'workflowReadRefusedReply', 'taskReadRefusedNoAnswer', 'taskReadRefusedOwnerReport',
 ]);
 
 /**
