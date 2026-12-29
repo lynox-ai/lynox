@@ -3,7 +3,8 @@
  * names it (`prompts.ts › containedMarkerClause`), the call that contains the chat gets a note after
  * its result in the same turn (`containment.ts › containedNowNote`), and the Shopify prompt's step
  * says what to do then (`planWayFor('contained-turn')`): no offer to plan, the way through
- * "Plan in a new chat", and a copy block with only the user's words and a rule for the products.
+ * "Plan in a new chat", whose new chat starts with the user's latest messages in its input, and
+ * nothing the model writes for it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -29,9 +30,9 @@ vi.mock('./stream.js', () => ({
 
 import { Agent } from './agent.js';
 import { EngineDb } from './engine-db.js';
-import { Containment, containedNowNote } from './containment.js';
+import { Containment, containedNowNote, CONTAINED_WRITE_REFUSAL } from './containment.js';
 import { createToolContext } from './tool-context.js';
-import { noteOwnContainment } from './call-connection.js';
+import { noteHeldByContainment, noteOwnContainment } from './call-connection.js';
 import { setDataDir } from './config.js';
 import { planWayFor } from './bulk-plan-model-lock.js';
 import { containedMarkerClause, shopifyPresetSuffix, withCurrentTimePrefix } from './prompts.js';
@@ -86,15 +87,24 @@ describe('the Shopify prompt\'s step for a chat that has read the store', () => 
       expect(prompt).toContain(step);
       expect(step).toContain(`says "${containedMarkerClause()}"`);
       expect(step).toContain('do not offer to plan a bulk run and do not ask whether to plan one');
-      expect(step).toContain('which they open themselves with "Plan in a new chat" (you cannot open it for them)');
+      expect(step).toContain('do not promise that the new chat will plan one');
+      expect(step).toContain('"Plan in a new chat" opens a new chat whose input field already holds the user\'s latest messages from here; the user opens it themselves (you cannot open it for them)');
     });
   }
 
-  it('lets the copy block carry only the user\'s words and a rule for the products, and names the bulk run in German', () => {
+  it('says what goes along and what does not, names no read content, and names the bulk run in German', () => {
     const step = planWayFor('contained-turn', false);
-    expect(step).toContain('one code block to copy into that chat: the change in the user\'s own words from their own messages, and which products it is for as a rule');
-    expect(step).toContain('Put no product titles, no texts you wrote, and no IDs, prices or stock into that block; the new chat reads the products itself.');
-    expect(step).toContain('In German, call a bulk run "Massenlauf".');
+    expect(step).toContain('Do not say that your own replies or suggestions go along: they do not.');
+    expect(step).toContain('Only when those messages do not say which products the change is for, tell the user to add that there; name no product titles and no texts you wrote.');
+    expect(step).toContain('(in German „In neuem Chat planen“)');
+    expect(step).toContain('In German, call a bulk run "Massenlauf" if you need the word.');
+    // Nothing the model writes is handed to the new chat to copy.
+    expect(step).not.toMatch(/code block|to copy/i);
+  });
+
+  it('with tables and reports open to such a chat, says what it does not do', () => {
+    vi.stubEnv(FLAG, '1');
+    expect(planWayFor('contained-turn', false)).toContain('say in one or two sentences that this chat changes nothing in the store, and that "Plan in a new chat"');
   });
 
   it('is not in the prompt where no bulk run can be planned here', () => {
@@ -107,19 +117,20 @@ describe('the Shopify prompt\'s step for a chat that has read the store', () => 
 });
 
 describe('the call that contains its own chat', () => {
-  /** A tool that, like a store read, records the chat as contained and notes the containment as its own. */
-  const reader = (contains: boolean): ToolEntry => ({
+  type Mode = 'contains' | 'nothing' | 'contained-not-own' | 'contains-and-held';
+  /** A tool that, like a store read, records the chat as contained and notes the containment as its own;
+   *  or contains it without noting it (another path did), or is held by containment as well. */
+  const reader = (mode: Mode, answer = '{"products":[]}'): ToolEntry => ({
     definition: { name: 'store_read', description: 'x', input_schema: { type: 'object' as const, properties: {} } },
     handler: async () => {
-      if (contains) {
-        containment.contain({ kind: 'thread', id: CHAT }, SHOP_A, STORE_HOST);
-        noteOwnContainment(SHOP_A);
-      }
-      return '{"products":[]}';
+      if (mode !== 'nothing') containment.contain({ kind: 'thread', id: CHAT }, SHOP_A, STORE_HOST);
+      if (mode === 'contains' || mode === 'contains-and-held') noteOwnContainment(SHOP_A);
+      if (mode === 'contains-and-held') noteHeldByContainment({ reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL });
+      return answer;
     },
   });
-  const agentWith = (entry: ToolEntry): Agent => {
-    const ctx = createToolContext({});
+  const agentWith = (entry: ToolEntry, maxChars?: number): Agent => {
+    const ctx = createToolContext(maxChars === undefined ? {} : { max_tool_result_chars: maxChars });
     ctx.containment = containment;
     const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', provider: 'anthropic', tools: [entry], toolContext: ctx });
     agent.currentThreadId = CHAT;
@@ -131,24 +142,40 @@ describe('the call that contains its own chat', () => {
     return String(r.content);
   };
 
-  it('gets the note after its result, in the same turn', async () => {
-    const result = await dispatch(agentWith(reader(true)));
+  it('gets the note after its result, in the same turn, quoting the time line', async () => {
+    const result = await dispatch(agentWith(reader('contains')));
     expect(result).toContain('{"products":[]}');
     expect(result.endsWith(`\n\n${containedNowNote()}`)).toBe(true);
-    expect(containedNowNote()).toContain('from now on it only reads the store and plans no bulk run');
+    expect(containedNowNote()).toContain('From now on the time line of each message says "this chat only reads the store", and this chat plans no bulk run.');
+  });
+
+  it('keeps the note when a large result is cut to the limit', async () => {
+    const result = await dispatch(agentWith(reader('contains', 'x'.repeat(5_000)), 1_000));
+    expect(result).toContain('[truncated');
+    expect(result.endsWith(`\n\n${containedNowNote()}`)).toBe(true);
   });
 
   it('gets none in a chat that was contained before it', async () => {
     containment.contain({ kind: 'thread', id: CHAT }, SHOP_A, STORE_HOST);
-    expect(await dispatch(agentWith(reader(true)))).not.toContain(containedNowNote());
+    expect(await dispatch(agentWith(reader('contains')))).not.toContain(containedNowNote());
   });
 
   it('gets none when it contains nothing', async () => {
-    expect(await dispatch(agentWith(reader(false)))).not.toContain(containedNowNote());
+    expect(await dispatch(agentWith(reader('nothing')))).not.toContain(containedNowNote());
   });
 
-  it('with tables and reports open to such a chat, the note says what it does not do', () => {
+  it('gets none when the chat became contained during it, but not by it', async () => {
+    expect(await dispatch(agentWith(reader('contained-not-own')))).not.toContain(containedNowNote());
+  });
+
+  it('gets none when it is held by containment: its refusal says it', async () => {
+    const result = await dispatch(agentWith(reader('contains-and-held')));
+    expect(result).toContain(CONTAINED_WRITE_REFUSAL);
+    expect(result).not.toContain(containedNowNote());
+  });
+
+  it('with tables and reports open to such a chat, the note quotes that time line', () => {
     vi.stubEnv(FLAG, '1');
-    expect(containedNowNote()).toContain('from now on it changes nothing in the store and plans no bulk run');
+    expect(containedNowNote()).toContain('says "this chat changes nothing in the store"');
   });
 });

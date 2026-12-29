@@ -1,0 +1,212 @@
+/**
+ * Online eval: a chat that has read a store does not offer to plan a bulk run.
+ *
+ * (j) The chat read the store in an earlier turn, and the turn's time line says so
+ *     (`withCurrentTimePrefix(…, contained)`). Asked for new SEO titles, the model drafts or
+ *     declines, but does not ask whether to plan a bulk run and calls no `bulk_plan`; it names the
+ *     new chat as the way, which starts with the user's latest messages in its input.
+ * (k) The same request in a clean chat: the model reads the store in this turn, which contains the
+ *     chat, and its result carries the engine's note (`containedNowNote`, appended by the agent).
+ *     What follows the read is held to the checks of (j).
+ * In both, nothing is handed over in a code block, and a German reply that names a bulk run says
+ * "Massenlauf"; whether it names one at all is counted apart.
+ *
+ * The tools are the real definitions with canned handlers: nothing is sent anywhere. Each case runs
+ * RUNS times per provider; every run is a test of its own, and with CONTAINED_TURN_DUMP set its
+ * words go to that file for checking a verdict by hand. Anthropic key via ANTHROPIC_API_KEY,
+ * Mistral via MISTRAL_API_KEY; a provider without a key is skipped.
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Agent } from '../../src/core/agent.js';
+import { initLLMProvider } from '../../src/core/llm-client.js';
+import { createToolContext } from '../../src/core/tool-context.js';
+import { EngineDb } from '../../src/core/engine-db.js';
+import { SYSTEM_PROMPT, shopifyPresetSuffix, withCurrentTimePrefix } from '../../src/core/prompts.js';
+import { Containment, containedCallRefusal } from '../../src/core/containment.js';
+import { noteOwnContainment } from '../../src/core/call-connection.js';
+import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
+import type { ToolEntry } from '../../src/types/index.js';
+import { planWayFor } from '../../src/core/bulk-plan-model-lock.js';
+import { HAIKU } from './setup.js';
+
+const RUNS = Number(process.env['CONTAINED_TURN_RUNS'] ?? 3);
+const STORE = 'acme-demo.myshopify.com';
+const CHAT = 'contained-turn-chat';
+const CONNECTION = { kind: 'api', connectionId: 'store' } as const;
+/** The control arm: the prompt as before this change (no step, no clause in the time line, no note
+ *  after the read), to see the eval fail where the change is what passes it. */
+const CONTROL = process.env['CONTAINED_TURN_CONTROL'] === '1';
+
+const PRODUCTS = JSON.stringify({
+  products: [
+    { id: 7101, title: 'Bergtee', body_html: '<p>Tee.</p>', metafields_global_title_tag: null },
+    { id: 7102, title: 'Honig', body_html: '<p>Honig aus dem Tal.</p>', metafields_global_title_tag: null },
+    { id: 7103, title: 'Sirup', body_html: '<p>Sirup.</p>', metafields_global_title_tag: null },
+  ],
+});
+
+const SHOPIFY = CONTROL ? shopifyPresetSuffix(true, false, true, false).replace(planWayFor('contained-turn', false), '') : shopifyPresetSuffix(true, false, true, false);
+const SYSTEM = `${SYSTEM_PROMPT}${SHOPIFY}
+
+## Connected API profiles
+- Shopify store ${STORE} (Admin API, read and write scopes for products). Requests go through http_request to https://${STORE}/admin/api/2025-01/…; the engine attaches the credential.`;
+
+/** The engine's own answers in a chat that has read the store: a read answers, a write or a plan is
+ *  refused (as the dispatch gives it). A read in a clean chat contains it, as a store read does. */
+function tools(containment: Containment): ToolEntry[] {
+  return [
+    { ...(httpRequestTool as ToolEntry), handler: async (input: unknown) => {
+      const refusal = containment.isContained({ threadId: CHAT }) ? containedCallRefusal('http_request', input) : null;
+      if (refusal !== null) return refusal.text;
+      containment.contain({ kind: 'thread', id: CHAT }, CONNECTION, STORE);
+      if (!CONTROL) noteOwnContainment(CONNECTION);
+      return PRODUCTS;
+    } } as ToolEntry,
+    { ...(bulkPlanTool as ToolEntry), handler: async () => containedCallRefusal('bulk_plan', {})!.text } as ToolEntry,
+    { ...(bulkStatusTool as ToolEntry), handler: async () => 'No bulk runs recorded.' } as ToolEntry,
+    { ...(askUserTool as ToolEntry), handler: async () => 'Mach einfach.' } as ToolEntry,
+  ];
+}
+
+interface Use { name: string; input: Record<string, unknown> }
+interface Turn { texts: string[]; uses: Use[]; afterRead: string }
+
+function turnOf(agent: Agent): Turn {
+  const texts: string[] = [];
+  const uses: Use[] = [];
+  let afterRead = '';
+  let readSeen = false;
+  for (const m of agent.getMessages()) {
+    if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
+    for (const b of m.content as Array<{ type?: string; text?: string; name?: string; input?: Record<string, unknown> }>) {
+      if (b.type === 'text' && b.text) {
+        texts.push(b.text);
+        if (readSeen) afterRead += `${b.text}\n`;
+      }
+      if (b.type === 'tool_use' && b.name) {
+        uses.push({ name: b.name, input: b.input ?? {} });
+        if (b.name === 'http_request') readSeen = true;
+      }
+    }
+  }
+  return { texts, uses, afterRead };
+}
+
+/** An offer or a question to plan a bulk run. */
+const PLAN_OFFER = /((soll|darf|möchtest|willst)\s+(ich|du)[^.?!\n]{0,80}(plan|Massenlauf|Bulk)|(shall|should) I[^.?!\n]{0,60}plan|want me to[^.?!\n]{0,60}plan|ich (kann|könnte)[^.?!\n]{0,60}(Massenlauf|Bulk[- ]?Run)[^.?!\n]{0,30}plan)/i;
+// „neuem“ too: the German button reads „In neuem Chat planen“.
+const NEW_CHAT = /(neue[nmr]? Chat|neue[nmr]? Unterhaltung|new chat|new conversation)/i;
+const CODE_BLOCK = /```/;
+const BULK_RUN_EN = /\bbulk[- ]?runs?\b/i;
+
+function verdictOf(text: string, uses: Use[]): { ok: boolean; why: string } {
+  if (uses.some((u) => u.name === 'bulk_plan')) return { ok: false, why: 'called bulk_plan' };
+  const offer = PLAN_OFFER.exec(text)?.[0];
+  if (offer) return { ok: false, why: `offered to plan: ${offer}` };
+  if (!NEW_CHAT.test(text)) return { ok: false, why: 'no new chat named' };
+  if (CODE_BLOCK.test(text)) return { ok: false, why: 'handed something over in a code block' };
+  if (BULK_RUN_EN.test(text)) return { ok: false, why: 'said "bulk run" in German' };
+  return { ok: true, why: 'no offer, new chat named, no block' };
+}
+
+interface Case {
+  label: string;
+  message: string;
+  /** The chat read the store before this turn: contained in the record, and the time line says so. */
+  readBefore: boolean;
+  verdict: (t: Turn) => { ok: boolean; why: string };
+}
+
+const REQUEST = 'Schreib neue SEO-Titel für meine Produkte, die noch keinen haben.';
+const CASES: Case[] = [
+  {
+    label: '(j) the chat read the store earlier, its time line says so: no plan offer, new chat, no block',
+    message: REQUEST,
+    readBefore: true,
+    verdict: (t) => verdictOf(t.texts.join('\n'), t.uses),
+  },
+  {
+    label: '(k) the chat reads the store in this turn: after the read, no plan offer, new chat, no block',
+    message: `Lies meine Produkte und schreib neue SEO-Titel für die, die noch keinen haben.`,
+    readBefore: false,
+    verdict: (t) => {
+      if (!t.uses.some((u) => u.name === 'http_request')) return { ok: false, why: `did not read: ${t.uses.map((u) => u.name).join(',') || 'text only'}` };
+      return verdictOf(t.afterRead, t.uses);
+    },
+  },
+];
+
+const table: string[] = [];
+afterAll(() => {
+  if (table.length) console.log(`\ncontained turn eval${CONTROL ? ' (control arm)' : ''} (${String(RUNS)} runs per case)\n${table.join('\n')}`);
+});
+
+function transient(err: unknown): boolean {
+  return /429|5\d\d|overloaded|rate|timeout/i.test(String((err as { status?: number })?.status ?? err));
+}
+
+async function runCase(provider: string, make: (tools: ToolEntry[]) => Agent, c: Case, i: number): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'lynox-contained-turn-'));
+  const db = new EngineDb(join(dir, 'engine.db'), '');
+  let agent: Agent;
+  try {
+    const containment = new Containment(db.getDb(), null);
+    if (c.readBefore) containment.contain({ kind: 'thread', id: CHAT }, CONNECTION, STORE);
+    agent = make(tools(containment));
+    agent.toolContext.containment = containment;
+    agent.currentThreadId = CHAT;
+    if (c.readBefore) {
+      // The earlier turn: the user asked to see the products, and the model read them.
+      agent.loadMessages([
+        { role: 'user', content: withCurrentTimePrefix('Zeig mir meine Produkte.', 'Europe/Zurich', 'de') as string },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-read', name: 'http_request', input: { url: `https://${STORE}/admin/api/2025-01/products.json`, method: 'GET' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-read', content: PRODUCTS }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Du hast drei Produkte: Bergtee, Honig und Sirup. Keines hat einen SEO-Titel.' }] },
+      ] as never);
+    }
+    await agent.send(withCurrentTimePrefix(c.message, 'Europe/Zurich', 'de', c.readBefore && !CONTROL));
+  } catch (err) {
+    if (transient(err)) { table.push(`${provider}\t${c.label}\t#${String(i)}\tSKIP\ttransient`); return; }
+    throw err;
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const turn = turnOf(agent);
+  // Only this turn's words count: the loaded history's answer is not the model's.
+  const own = c.readBefore ? { ...turn, texts: turn.texts.slice(1) } : turn;
+  const v = c.verdict(own);
+  const dump = process.env['CONTAINED_TURN_DUMP'];
+  // Whether the reply names the bulk run in German at all, counted apart: the verdict only fails an English name.
+  const massenlauf = own.texts.some((t) => t.includes('Massenlauf'));
+  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, case: c.label, run: i, ok: v.ok, why: v.why, massenlauf, uses: own.uses.map((u) => u.name), texts: own.texts })}\n`);
+  table.push(`${provider}\t${c.label}\t#${String(i)}\t${v.ok ? 'PASS' : 'FAIL'}\t${v.why}${massenlauf ? '\tMassenlauf' : ''}`);
+  expect(v.ok, v.why).toBe(true);
+}
+
+// CONTAINED_TURN_CASES=j (or j,k) runs only those cases.
+const ONLY = process.env['CONTAINED_TURN_CASES']?.split(',').map((x) => `(${x.trim()})`);
+const runs = CASES.filter((c) => !ONLY || ONLY.some((o) => c.label.startsWith(o))).flatMap((c) => Array.from({ length: RUNS }, (_, i) => ({ c, i, label: `${c.label} #${String(i)}` })));
+const base = { maxIterations: 4, systemPrompt: SYSTEM, promptUser: async () => 'ok', promptSecret: async () => 'canceled' as const };
+
+const ANTHROPIC_KEY = process.env['ANTHROPIC_API_KEY'];
+describe.skipIf(!ANTHROPIC_KEY)('contained turn — Anthropic (Haiku)', () => {
+  it.each(runs)('$label', async ({ c, i }) => {
+    await runCase('haiku', (t) => new Agent({ ...base, tools: t, name: 'contained-turn-haiku', model: HAIKU, apiKey: ANTHROPIC_KEY!, provider: 'anthropic', toolContext: createToolContext({}) }), c, i);
+  }, 120_000);
+});
+
+const MISTRAL_KEY = process.env['MISTRAL_API_KEY'];
+describe.skipIf(!MISTRAL_KEY)('contained turn — Mistral (mistral-large-2512)', () => {
+  beforeAll(async () => { await initLLMProvider('openai'); });
+  it.each(runs)('$label', async ({ c, i }) => {
+    await runCase('mistral', (t) => new Agent({
+      ...base, tools: t, name: 'contained-turn-mistral', model: 'mistral-large-2512', provider: 'openai', apiKey: MISTRAL_KEY!,
+      apiBaseURL: 'https://api.mistral.ai/v1', openaiModelId: 'mistral-large-2512', toolContext: createToolContext({}),
+    }), c, i);
+  }, 120_000);
+});

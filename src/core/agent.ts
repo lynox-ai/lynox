@@ -6864,10 +6864,6 @@ export class Agent implements IAgent {
         result = annotateNonRetryable(callSlot.heldWithoutQuestion === true ? held.text : `${CONTAINED_AFTER_ANSWER} ${held.text}`);
         softFailureReason = held.text;
         thrownSoftFailure = true;
-      } else if (!containedBefore && (callSlot.ownContainment?.length ?? 0) > 0 && chatIsContained(this)) {
-        // This call made the chat read a store: the model is told now, in this turn, and not only by
-        // the next message's marker or by a refusal after it offered the change (`containedNowNote`).
-        result = `${result}\n\n${containedNowNote()}`;
       }
       // A tool that answers a call it did not carry out with a plain string says so through
       // `failureOf`: the same soft failure as a thrown one, read from the answer it returned. The
@@ -6954,6 +6950,12 @@ export class Agent implements IAgent {
       // that throws on this input leaves the result as it is: the call already happened.
       if (callSlot.stoppedByRun === true && !thrownSoftFailure && callSlot.ownStopSentence !== true && Agent._readsOutsideOnly(tool, tc.input)) {
         sanitizedResult += `\n\n${TOOL_STOPPED_RESULT_NOTE}`;
+      }
+      // This call made the chat read a store: the model is told in this turn, and not only by the next
+      // message's marker or by a refusal after it offered a change (`containedNowNote`). After the cap,
+      // so a large read does not cut it off. Not for a call held by containment: its refusal says it.
+      if (held === undefined && !containedBefore && (callSlot.ownContainment?.length ?? 0) > 0 && chatIsContained(this)) {
+        sanitizedResult += `\n\n${containedNowNote()}`;
       }
 
       const duration = timer.end();

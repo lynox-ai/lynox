@@ -106,8 +106,8 @@ describe('with the contained-tools switch unset or off, every text is the one be
       // The Shopify suffix's hash moves on purpose with the bullet for changing many products
       // (plan first, ask back and read only by exception, a notice of its own with bulk runs
       // off), and with the bullet for a chat that has read the store (its time line names that, and the
-      // copy block carries only the user's words and a rule); prompts.test.ts says what the bullets read.
-      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('655262ace920a2efb15c54f68b39b27cb403b47620af2a37678aa5aa8d5ed5a5');
+      // way on is the new chat's prefilled input); prompts.test.ts and contained-turn.test.ts say what the bullets read.
+      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('965b25b0b0b1c3ebb58322a30cc0cb9583a022299cb825d3390b22ded7c46827');
       expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
       expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
       expect(sha(CONTAINED_OTHER_SERVICE_REFUSAL)).toBe(OTHER_SERVICE_SHA);

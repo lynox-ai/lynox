@@ -7,7 +7,7 @@ import type { ThreadStore } from './thread-store.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { isShopifyAdminHost, normalizeHostForMatch } from './shopify-host.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
-import { planWayFor } from './bulk-plan-model-lock.js';
+import { containedMarkerClause, planWayFor } from './bulk-plan-model-lock.js';
 import { errorText, errorTextReduced } from './error-egress.js';
 import { effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, urlQueryStrings, writeMethodsNamed, type BodyReadings } from './outbound-write.js';
 
@@ -1294,8 +1294,7 @@ export const CONTAINED_WRITE_REFUSAL = CONTAINED_WRITE_HEAD + planWayFor('write-
  * same turn and offer the change the user asked for. A fixed text, no content of the chat.
  */
 export function containedNowNote(): string {
-  const state = isFeatureEnabled('contained-tools') ? 'it changes nothing in the store' : 'it only reads the store';
-  return `[This call has made this chat read a store: from now on ${state} and plans no bulk run. Do not offer to plan a bulk run or ask whether to plan one; for a change, follow the step in "Changing a Shopify store" for a chat that only reads the store.]`;
+  return `[This call has made this chat read a store. From now on the time line of each message says "${containedMarkerClause()}", and this chat plans no bulk run. Do not offer to plan one or ask whether to plan one; for the rest of this turn, act as when the time line says so.]`;
 }
 
 /**

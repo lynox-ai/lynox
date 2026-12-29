@@ -1,4 +1,6 @@
-import { LOCKED_WAY, planWayFor, storeReadStepBulkOff } from './bulk-plan-model-lock.js';
+import { LOCKED_WAY, containedMarkerClause, planWayFor, storeReadStepBulkOff } from './bulk-plan-model-lock.js';
+
+export { containedMarkerClause };
 import { isFeatureEnabled } from './features.js';
 import { connectCallText } from './oauth-presets.js';
 import type { MessageLanguage } from './message-language.js';
@@ -677,18 +679,6 @@ function formatLocalTime(d: Date, tz: string): string | null {
  * questions in German, and its follow-up chips with it; named here, it follows the message.
  */
 const WRITTEN_IN: Record<MessageLanguage, string> = { de: 'German', en: 'English' };
-
-/**
- * The marker's note that the chat has read a store and only reads it from then on
- * (`containment.ts › chatIsContained`), so the model knows it from the turn's first word and not only
- * from a refusal after it offered a change. A fixed text, no content of the chat; it sits in the user
- * message with the rest of the marker, outside the cached system prompt. What the model does with it is
- * the Shopify prompt's step (`planWayFor('contained-turn')`), which quotes it. With the contained-tools
- * switch such a chat keeps what it finds in tables and reports, so it says what the chat does not do.
- */
-export function containedMarkerClause(): string {
-  return isFeatureEnabled('contained-tools') ? 'this chat changes nothing in the store' : 'this chat only reads the store';
-}
 
 export function withCurrentTimePrefix(
   userMessage: string | unknown[],
