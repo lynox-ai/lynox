@@ -19,7 +19,7 @@ import { leaseWorkspaceFor } from './workspace-access.js';
 import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
-import { erasureOpenInFile, storeErasureRestoreRefusal } from './containment-erasure.js';
+import { erasureOpenInFile, storeErasureBackupRefusal, storeErasureRestoreRefusal } from './containment-erasure.js';
 import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 import { oneLineForLog } from './profile-value-shape.js';
@@ -359,6 +359,8 @@ export interface BackupResult {
   skipped?: string[] | undefined;
   /** Set when the workspace was left out because the engine runs in shell sidecar mode; the manifest's `coverage` says the same. */
   workspace?: typeof OMITTED_SIDECAR | undefined;
+  /** `store_erasure_open`: refused because a store connection's data is being erased; the copy would carry it on past the erasure. */
+  code?: 'store_erasure_open' | undefined;
 }
 
 export interface RestoreResult {
@@ -495,6 +497,14 @@ type Keeper =
 
 /** How long a check that could not run is not tried again: once per hourly round, not once per question. */
 const UNCHECKED_RETRY_MS = 30 * 60_000;
+
+/**
+ * In the data dir while a fresh backup is owed: {@link BackupManager.removePastBound} removed the
+ * last ones at the bound because an open store erasure held the fresh one back. In the data dir and
+ * not the backup folder: that one may not exist after a change of the setting, and a full erasure
+ * of the data dir takes the note with it. It is no file a backup copies.
+ */
+export const FRESH_BACKUP_OWED = '.backup-fresh-owed';
 
 // DERIVED, not restated. These three lists and the migration set used to be maintained
 // independently and drifted: on 2026-08-20 the merge ledger was in neither, `artifacts/`
@@ -859,6 +869,18 @@ function liveTargetProblem(lynoxDir: string, entryPath: string, linksOnly = fals
   return null;
 }
 
+/** What {@link BackupManager.createBackup} answers while a store connection's data is being erased. */
+function erasureRefused(lynoxDir: string, start: number): BackupResult {
+  return {
+    success: false,
+    path: '',
+    manifest: { version: 'unknown', created_at: '', lynox_dir: lynoxDir, encrypted: false, files: [], checksum: '' },
+    duration_ms: Date.now() - start,
+    code: 'store_erasure_open',
+    error: storeErasureBackupRefusal(),
+  };
+}
+
 export class BackupManager {
   private readonly lynoxDir: string;
   /** Where a database's integrity check copies it, in the data dir (`backupCheckDir`). */
@@ -966,9 +988,17 @@ export class BackupManager {
     };
   }
 
+  /**
+   * Refused while a store connection's data is being erased, whoever asks: a scheduled backup, the
+   * one before an update, the owner's, the hourly one. The copy would carry that data on past the
+   * erasure, for as long as the backup is kept. A mark that cannot be read counts as open. The
+   * erasure takes no lock, so the mark is asked again just before the copy is kept, and a copy it
+   * finds open then is removed.
+   */
   async createBackup(opts: { readonly keepUnverified?: boolean } = {}): Promise<BackupResult> {
     this._running++;
     try {
+      if (this.storeErasureOpen()) return erasureRefused(this.lynoxDir, Date.now());
       return await this._createBackup(opts.keepUnverified === true);
     } finally {
       this._running--;
@@ -1141,6 +1171,11 @@ export class BackupManager {
           error: `Verification failed: ${verification.errors.join('; ')}`,
         };
       }
+      // An erasure that began while the copy was made: it does not stay, nor go up to Drive.
+      if (this.storeErasureOpen()) {
+        rmSync(finalDir, { recursive: true, force: true });
+        return erasureRefused(this.lynoxDir, start);
+      }
       this._whole.add(timestamp);
 
       // 10. Upload to Google Drive (best-effort — local backup is the primary)
@@ -1248,6 +1283,11 @@ export class BackupManager {
         error: msg,
       };
     }
+  }
+
+  /** Whether engine.db holds an open store erasure mark, or cannot be read; a seam for tests. */
+  protected storeErasureOpen(): boolean {
+    return erasureOpenInFile(join(this.lynoxDir, 'engine.db'));
   }
 
   // ── Restore ──
@@ -2019,7 +2059,9 @@ export class BackupManager {
    * a fresh one, so the prune that follows may remove the old one at the bound. The newest never
    * goes otherwise. A folder without a readable backup but with something a backup left, there or in a
    * former folder, counts as due: that goes only beside a backup that can be read. So does a newest that is not shown to be whole
-   * while an older one waits to go ({@link BackupManager.keeper}). No backup at all is not due.
+   * while an older one waits to go ({@link BackupManager.keeper}), and a folder whose last backups went
+   * at the bound while a fresh one was owed ({@link BackupManager.freshOwed}). No backup at all is not
+   * due otherwise.
    *
    * It does not write when the disk has no room for the data twice: a run every hour that fills the
    * disk before it fails would harm the instance. `undisturbed` is asked before the copy
@@ -2031,12 +2073,14 @@ export class BackupManager {
     if (max === undefined) return { status: 'not_due' };
     const { backups, unread } = this.scanFolder(this.backupDir, false);
     const newest = backups[backups.length - 1];
+    // Owed after the last ones went at the bound under an open store erasure, until one is whole.
+    const owed = this.freshOwed();
     if (newest !== undefined) {
       const young = Date.now() - newest.createdAt.getTime() < Math.max(max - 1, max / 2) * 24 * 60 * 60_000;
       // Due as well once a check that could not run holds a backup near the bound: a fresh one ends that.
       const now = new Date();
-      if (young && this.keeper(this.cutoffAt(now, this.retentionDays)).kind === 'newest' && !this.heldByChecks(now)) return { status: 'not_due' };
-    } else if (unread.length === 0 && !this.formerBackupDirs.some((dir) => {
+      if (!owed && young && this.keeper(this.cutoffAt(now, this.retentionDays)).kind === 'newest' && !this.heldByChecks(now)) return { status: 'not_due' };
+    } else if (!owed && unread.length === 0 && !this.formerBackupDirs.some((dir) => {
       const former = this.scanFolder(dir, true);
       return former.backups.length > 0 || former.unread.length > 0;
     })) {
@@ -2047,10 +2091,105 @@ export class BackupManager {
     const free = this.freeBytes(existsSync(this.backupDir) ? this.backupDir : this.lynoxDir);
     if (free < needed) return { status: 'failed', error: `not enough free disk space (${String(free)} bytes free, ${String(needed)} needed)` };
     const result = await this.createBackup();
+    if (result.code === 'store_erasure_open') return { status: 'disturbed' };
     if (!result.success) return { status: 'failed', error: result.error ?? 'unknown error' };
-    if (undisturbed()) return { status: 'made' };
+    if (undisturbed()) {
+      // Only now: a copy found disturbed above is removed, and the note stays with nothing made.
+      this.clearFreshOwed();
+      return { status: 'made' };
+    }
     rmSync(result.path, { recursive: true, force: true });
     return { status: 'disturbed' };
+  }
+
+  /**
+   * When the last backup passes the bound and goes, {@link BACKUP_BOUND_MARGIN_MS} before
+   * {@link BackupConfig.maxAgeDays} is reached: the newest in the folder in use, or, while that holds
+   * none, the newest in a former folder, which is kept in its place. Null without a bound or a backup.
+   */
+  lastGoesAt(): Date | null {
+    const max = this.maxAgeDays;
+    if (max === undefined) return null;
+    let newest = this.scanFolder(this.backupDir, false).backups.at(-1)?.createdAt;
+    if (newest === undefined) {
+      for (const dir of this.formerBackupDirs) {
+        if (sameBackupFolder(dir, this.backupDir)) continue;
+        try {
+          const at = this.scanFolder(dir, true).backups.at(-1)?.createdAt;
+          if (at !== undefined && (newest === undefined || at > newest)) newest = at;
+        } catch { /* a folder that cannot be read keeps nothing in place */ }
+      }
+    }
+    return newest === undefined ? null : new Date(newest.getTime() + max * 24 * 60 * 60_000 - BACKUP_BOUND_MARGIN_MS);
+  }
+
+  /**
+   * Remove every backup past the bound at `at`, the newest too, in the folder in use and the former
+   * ones. Only for the one case in which the bound goes before having a backup: an open store
+   * erasure holds the fresh one back, and the backups hold the data it erases. The note that a fresh
+   * one is owed is written first; when it cannot be written, nothing is removed and this throws.
+   * Returns how many went; {@link pastBound} says what stayed.
+   */
+  removePastBound(at: Date): number {
+    if (this.maxAgeDays === undefined) return 0;
+    const cutoff = this.boundAt(at);
+    const paths: string[] = [];
+    const collect = (dir: string, namedOnly: boolean): void => {
+      const { backups, unread } = this.scanFolder(dir, namedOnly);
+      for (const b of backups) if (b.createdAt < cutoff) paths.push(join(dir, b.name));
+      for (const name of unread) if (existsSync(join(dir, name)) && unreadSince(dir, name) < cutoff) paths.push(join(dir, name));
+    };
+    collect(this.backupDir, false);
+    for (const dir of this.formerBackupDirs) {
+      if (sameBackupFolder(dir, this.backupDir)) continue;
+      try { collect(dir, true); } catch { /* pastBound counts what stays */ }
+    }
+    if (paths.length === 0) return 0;
+    this.writeFreshOwed();
+    let removed = 0;
+    for (const path of paths) {
+      try {
+        rmSync(path, { recursive: true, force: true });
+        removed++;
+      } catch { /* pastBound counts what stays */ }
+    }
+    return removed;
+  }
+
+  /**
+   * Whether a fresh backup is owed and none is there yet: the note of {@link removePastBound} stands
+   * and the newest backup in the folder in use is not shown to be whole. One that is ends the note.
+   * A note that cannot be read counts as standing.
+   */
+  freshOwed(): boolean {
+    if (!this.freshOwedNoted()) return false;
+    const newest = this.scanFolder(this.backupDir, false).backups.at(-1);
+    if (newest === undefined || this.checkState(newest.name) !== 'usable') return true;
+    this.clearFreshOwed();
+    return false;
+  }
+
+  private freshOwedNoted(): boolean {
+    try {
+      lstatSync(join(this.lynoxDir, FRESH_BACKUP_OWED));
+      return true;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+    }
+  }
+
+  /** A new file, never through a link; one already there counts when it is a plain file. */
+  private writeFreshOwed(): void {
+    const path = join(this.lynoxDir, FRESH_BACKUP_OWED);
+    try {
+      closeSync(openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || !lstatSync(path).isFile()) throw err;
+    }
+  }
+
+  private clearFreshOwed(): void {
+    try { rmSync(join(this.lynoxDir, FRESH_BACKUP_OWED), { force: true }); } catch { /* it stays owed */ }
   }
 
   /**

@@ -16994,7 +16994,10 @@ export class LynoxHTTPApi {
       if (!requireService(res, erasure, 'engine database')) return;
       const view = erasure.view(params['id']!);
       if (view === undefined) { errorResponse(res, 404, 'Erasure not found'); return; }
-      jsonResponse(res, 200, view);
+      // The day the last local backup goes while this erasure holds the fresh one back.
+      const { lastBackupNotice } = await import('../core/containment-erasure.js');
+      const notice = lastBackupNotice(view, engine.getBackupManager()?.lastGoesAt() ?? null, isProvisionedInstance(), new Date());
+      jsonResponse(res, 200, notice === null ? view : { ...view, ...notice });
     }, ownerOnly('read a store connection\'s erasure')));
 
     // The owner's retry of an erasure that ended failed: it runs again from where it stopped.

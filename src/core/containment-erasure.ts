@@ -142,7 +142,6 @@ export const E6_MAX_ATTEMPTS = 12;
  * question that names the erasure is approved as binding text; while off, a store connection is
  * not removed at all, and the owner is told to ask lynox support.
  */
-// Before it goes on: an open erasure holds back the fresh backup, so the newest local backup can outlive its 30 days (`backup-age-sweep.ts`).
 let containmentErasure = false;
 
 export function containmentErasureEnabled(): boolean {
@@ -1232,6 +1231,43 @@ export function storeErasureHandStepText(kept: number, provisioned: boolean = is
 // owner text: a migration import while a store connection is being erased.
 export function storeErasureImportRefusal(provisioned: boolean = isProvisionedInstance()): string {
   const head = 'lynox is erasing the data of a store connection on this instance, and an import would replace that erasure\'s record. Nothing was imported or changed. Import again once the erasure has finished.';
+  return provisioned ? `${head} If it does not finish, ask lynox support.` : head;
+}
+
+/**
+ * Whether the owner can reach the retry of a failed erasure from the app. Until that way exists the
+ * erasure's view names neither the day its last local backup goes nor the retry: a sentence must not
+ * send the owner down a way they cannot see. The change that builds the way turns this on.
+ */
+export const ERASURE_RETRY_REACHABLE: boolean = false;
+
+// owner text: the last local backup goes at its age limit while a store connection's erasure stays failed.
+export function lastBackupGoesText(goesAt: Date, profileUnreadable: boolean): string {
+  const head = `On ${goesAt.toISOString().slice(0, 10)}, lynox deletes this instance's last local backup. lynox makes no new one until the erasure of the store data is through, or the backup would carry that data on.`;
+  if (profileUnreadable) return `${head} ${storeUnreadableText(true)}`;
+  return `${head} The erasure failed and has stopped. Ask lynox in the chat to start it again. Once it is through, lynox makes backups again.`;
+}
+
+/**
+ * What the erasure's view adds for its owner about the last local backup: only on an instance the
+ * hosting provisioned, whose backups are bound; only for an erasure that ended failed, which holds
+ * the fresh backup back until the owner starts it again; only while that backup has not gone yet;
+ * and only once the retry is reachable ({@link ERASURE_RETRY_REACHABLE}).
+ */
+export function lastBackupNotice(
+  view: Pick<ContainmentErasureView, 'state' | 'failedStep'>,
+  goesAt: Date | null,
+  provisioned: boolean,
+  now: Date,
+  reachable: boolean = ERASURE_RETRY_REACHABLE,
+): { readonly lastBackupGoesAt: string; readonly lastBackupNote: string } | null {
+  if (!reachable || !provisioned || view.state !== 'failed' || goesAt === null || goesAt <= now) return null;
+  return { lastBackupGoesAt: goesAt.toISOString(), lastBackupNote: lastBackupGoesText(goesAt, view.failedStep === 'profile_unreadable') };
+}
+
+// owner text: a backup refused while a store connection's data is being erased.
+export function storeErasureBackupRefusal(provisioned: boolean = isProvisionedInstance()): string {
+  const head = 'lynox is erasing the data of a store connection on this instance, and a backup would carry that data on past the erasure. No backup was made. lynox makes backups again once the erasure has finished.';
   return provisioned ? `${head} If it does not finish, ask lynox support.` : head;
 }
 
