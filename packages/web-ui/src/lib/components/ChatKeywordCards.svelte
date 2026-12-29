@@ -39,7 +39,7 @@
 	let checking = $state<string | null>(null);
 	/** Per card, what the last check here added: new catalog forms and new not-in-catalog terms, as the server counted them. */
 	let typedResult = $state<Record<string, TypedAdded>>({});
-	/** Per card, the refusal of the last check here, as an i18n key. */
+	/** Per card, the refusal of the last check here: its i18n key, and the scopes it names where it has any. */
 	let typedRefusal = $state<Record<string, TypedRefusal>>({});
 	/** Counts checks and chat switches, so only the check still current writes its answer. */
 	let typedRun = 0;
