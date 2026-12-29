@@ -13,6 +13,7 @@ type SvelteClient = {
 };
 const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 const { default: AnsweredLine } = await import('./AnsweredLine.svelte');
+const i18n = await import('../i18n.svelte.js');
 
 let host: HTMLElement;
 let app: Record<string, unknown> | null = null;
@@ -121,6 +122,26 @@ describe('the opened text of an answered question with segments', () => {
 		// Still the region the keyboard reaches, named by the answer.
 		expect(whole?.getAttribute('role')).toBe('region');
 		expect(whole?.getAttribute('tabindex')).toBe('0');
+	});
+
+	it('a link it does not know is noted as unchecked in the language the card was asked in, not the page\'s', async () => {
+		const before = i18n.getLocale();
+		i18n.setLocale('de');
+		try {
+			app = mount(AnsweredLine, { target: host, props: {
+				question: 'Read [the page](https://unknown.example/x) for a@x.test?',
+				segments: [{ kind: 'frame', text: 'Read [the page](https://unknown.example/x) for ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: '?' }],
+				state: 'allowed', markdown: true, lang: 'en',
+			} });
+			flushSync();
+			await tick();
+			const text = host.querySelector('[data-answered-whole]')?.textContent ?? '';
+			expect(text, 'positive control: the link is drawn as text with its note').toContain('the page (');
+			expect(text).toContain('not checked)');
+			expect(text).not.toContain('nicht geprüft');
+		} finally {
+			i18n.setLocale(before);
+		}
 	});
 
 	it('the engine\'s own confirmation (no markdown) opens as written, every value boxed, as its card drew it', async () => {

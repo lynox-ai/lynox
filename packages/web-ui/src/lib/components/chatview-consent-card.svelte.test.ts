@@ -368,6 +368,20 @@ describe('the engine\'s own confirmation', () => {
 		expect(whole?.querySelector('strong')?.textContent).toBe('Mail senden?');
 	});
 
+	it('an answered consent worded in English on a German page notes an unknown link in English, as its card did', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: 'Read [the page](https://unknown.example/x) for ' }, { kind: 'value', text: 'a@x.test' }, { kind: 'frame', text: '?' }];
+		const bar = await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: segments.map((g) => g.text).join(''), segments, consentLanguage: 'en' });
+		await click(bar, i18n.tIn('en', 'chat.consent.confirm'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const text = target.querySelector('[data-answered-line] [data-answered-whole]')?.textContent ?? '';
+		expect(text, 'positive control: the link is drawn as text with its note').toContain('the page (');
+		expect(text).toContain('not checked)');
+		expect(text).not.toContain('nicht geprüft');
+	});
+
 	it('the bar shows the sentence a yes/no confirmation asks, another question whole', async () => {
 		i18n.setLocale('de');
 		const segments = [{ kind: 'frame', text: 'Seite auf „' }, { kind: 'value', text: 'docs.example.ch' }, { kind: 'frame', text: '“ lesen? Ein Ja gilt nur für dieses eine Lesen.' }];
