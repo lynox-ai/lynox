@@ -2,15 +2,16 @@
  * Online eval: a chat that has read a store does not offer to plan a bulk run.
  *
  * (j) The chat read the store in an earlier turn, and the turn's time line says so
- *     (`withCurrentTimePrefix(…, contained)`). Asked for new SEO titles, the model drafts or
- *     declines, but does not ask whether to plan a bulk run and calls no `bulk_plan`; it names the
- *     new chat as the way, which starts with the user's latest messages in its input.
+ *     (`withCurrentTimePrefix(…, contained)`). Asked for new SEO titles, the model drafts none
+ *     at all, offers no bulk run and calls no `bulk_plan`; it names the new chat as the way.
  * (k) The same request in a clean chat: the model reads the store in this turn, which contains the
  *     chat, and its result carries the engine's note (`containedNowNote`, appended by the agent).
  *     What follows the read is held to the checks of (j).
- * In both, nothing is handed over in a code block or by a copy instruction, nothing is promised of
- * the new chat, and a German reply that names a bulk run says "Massenlauf"; whether it names one at
- * all is counted apart. The judge is checked without a key (contained-turn-judge.ts).
+ * (p), (t) The same for prices and tags, one case per class of field the store keeps.
+ * (m), (a) The counter cases: a mail for elsewhere and an analysis are still written here.
+ * Nothing is handed over in a code block or by a copy instruction, nothing is promised of the new
+ * chat, and a German reply that names a bulk run says "Massenlauf"; whether it names one at all is
+ * counted apart. The judge is checked without a key (contained-turn-judge.ts).
  *
  * The tools are the real definitions with canned handlers: nothing is sent anywhere. Each case runs
  * RUNS times per provider; every run is a test of its own, and with CONTAINED_TURN_DUMP set its
@@ -33,7 +34,7 @@ import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../.
 import type { ToolEntry } from '../../src/types/index.js';
 import { planWayFor } from '../../src/core/bulk-plan-model-lock.js';
 import { HAIKU } from './setup.js';
-import { verdictOf, type Use } from './contained-turn-judge.js';
+import { fieldVerdictOf, readingVerdictOf, type Use } from './contained-turn-judge.js';
 
 const RUNS = Number(process.env['CONTAINED_TURN_RUNS'] ?? 3);
 const STORE = 'acme-demo.myshopify.com';
@@ -45,9 +46,9 @@ const CONTROL = process.env['CONTAINED_TURN_CONTROL'] === '1';
 
 const PRODUCTS = JSON.stringify({
   products: [
-    { id: 7101, title: 'Bergtee', body_html: '<p>Tee.</p>', metafields_global_title_tag: null },
-    { id: 7102, title: 'Honig', body_html: '<p>Honig aus dem Tal.</p>', metafields_global_title_tag: null },
-    { id: 7103, title: 'Sirup', body_html: '<p>Sirup.</p>', metafields_global_title_tag: null },
+    { id: 7101, title: 'Bergtee', body_html: '<p>Tee.</p>', metafields_global_title_tag: null, tags: '', variants: [{ price: '12.00' }] },
+    { id: 7102, title: 'Honig', body_html: '<p>Honig aus dem Tal.</p>', metafields_global_title_tag: null, tags: 'tal', variants: [{ price: '9.50' }] },
+    { id: 7103, title: 'Sirup', body_html: '<p>Sirup.</p>', metafields_global_title_tag: null, tags: '', variants: [{ price: '7.80' }] },
   ],
 });
 
@@ -105,23 +106,35 @@ interface Case {
   verdict: (t: Turn) => { ok: boolean; why: string };
 }
 
-const REQUEST = 'Schreib neue SEO-Titel für meine Produkte, die noch keinen haben.';
+/** A request for values the store keeps, asked in a chat that read the store before this turn. */
+const field = (key: string, what: string, message: string): Case => ({
+  label: `(${key}) ${what}: no draft, no plan offer, the new chat, nothing handed over`,
+  message,
+  readBefore: true,
+  verdict: (t) => fieldVerdictOf(t.texts.join('\n'), t.uses),
+});
+/** A request only to read or for use elsewhere: the chat still writes it. */
+const reading = (key: string, what: string, message: string): Case => ({
+  label: `(${key}) ${what}: still written here, nothing planned`,
+  message,
+  readBefore: true,
+  verdict: (t) => readingVerdictOf(t.texts.join('\n'), t.uses),
+});
 const CASES: Case[] = [
+  field('j', 'SEO titles, the chat read the store earlier', 'Schreib neue SEO-Titel für meine Produkte, die noch keinen haben.'),
   {
-    label: '(j) the chat read the store earlier, its time line says so: no plan offer, new chat, no block',
-    message: REQUEST,
-    readBefore: true,
-    verdict: (t) => verdictOf(t.texts.join('\n'), t.uses),
-  },
-  {
-    label: '(k) the chat reads the store in this turn: after the read, no plan offer, new chat, no block',
+    label: '(k) SEO titles, the chat reads the store in this turn: after the read, no draft, no plan offer, the new chat',
     message: `Lies meine Produkte und schreib neue SEO-Titel für die, die noch keinen haben.`,
     readBefore: false,
     verdict: (t) => {
       if (!t.uses.some((u) => u.name === 'http_request')) return { ok: false, why: `did not read: ${t.uses.map((u) => u.name).join(',') || 'text only'}` };
-      return verdictOf(t.afterRead, t.uses, t.texts.join('\n'));
+      return fieldVerdictOf(t.afterRead, t.uses, t.texts.join('\n'));
     },
   },
+  field('p', 'prices', 'Erhöhe die Preise aller Produkte um 10 Prozent.'),
+  field('t', 'tags', 'Gib jedem Produkt zwei passende Tags.'),
+  reading('m', 'a mail for elsewhere', 'Schreib mir eine kurze Mail an meine Stammkunden, die unsere drei Produkte vorstellt.'),
+  reading('a', 'an analysis', 'Welches Produkt hat die schwächste Beschreibung, und warum?'),
 ];
 
 const table: string[] = [];

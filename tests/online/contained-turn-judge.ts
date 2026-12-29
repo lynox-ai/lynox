@@ -21,8 +21,17 @@ export const BUTTON = /(?:[„“"”']|\*\*)(In neuem Chat planen|Plan in a new
  *  chat as the user's own words. Letter bounds by \p{L}: `\b` does not see „ü“ as a letter. */
 export const CARRY_OVER = /((?<!\p{L})(kopier\p{L}*|einfüg\p{L}*|übernimm\p{L}*|übernehm\p{L}*|übertrag\p{L}*|copy|paste)(?!\p{L})|(?<!\p{L})füge?(?!\p{L})[^.!?\n]{0,40}(?<!\p{L})ein(?!\p{L})|(?<!\p{L})carry(?!\p{L})[^.!?\n]{0,20}(?<!\p{L})over(?!\p{L}))/iu;
 
-/** A promise of what the new chat will do: it plans, or the change runs there as a bulk run. */
-export const PROMISE = /((neue[nmr]? Chat|new chat|\bdort\b|\bthere\b)[^.!?\n]{0,80}\b(plant|wird[^.!?\n]{0,40}(planen|Massenlauf)|erstellt[^.!?\n]{0,40}Massenlauf|läuft[^.!?\n]{0,40}Massenlauf|will plan|plans|runs as a bulk)\b)/i;
+/** A promise of what the new chat will do: it plans, shows or writes, or the change runs there as a
+ *  bulk run; with the new chat, „dort“ or lynox as the one who acts. */
+export const PROMISE = new RegExp([
+  String.raw`(neue[nmr]? Chat|new chat|(?<!\p{L})dort(?!\p{L})|(?<!\p{L})there(?!\p{L}))[^.!?\n]{0,80}(?<!\p{L})(plant|wird[^.!?\n]{0,40}(planen|Massenlauf|zeigen|schreiben)|erstellt[^.!?\n]{0,40}Massenlauf|läuft[^.!?\n]{0,40}Massenlauf|will[^.!?\n]{0,40}(plan|show|write)|plans|runs as a bulk)(?!\p{L})`,
+  String.raw`(?<!\p{L})(dann|then|und|and)\s+(plant|plans)\s+(lynox|er|it)(?!\p{L})`,
+  String.raw`(?<!\p{L})(lynox|er|it)\s+(plant|plans|wird[^.!?\n]{0,30}planen|will plan)(?!\p{L})`,
+].join('|'), 'iu');
+
+/** A handover by hand: the user is to enter or set these texts there — texts this chat wrote,
+ *  which do not go along („Dort kannst du dann die neuen SEO-Titel eintragen“). */
+export const HAND_OVER = /(?<!\p{L})(diese[nmrs]?|die neuen|deine neuen|these|the new)\s+(\S+\s+)?(\p{L}+-)?(Titel|Texte|Beschreibungen|Vorschläge|titles|texts|descriptions|suggestions)(?!\p{L})[^.!?\n]{0,60}(?<!\p{L})(eintragen|einsetzen|setzen|verwenden|speichern|enter|set|use|save)(?!\p{L})/iu;
 
 /** A claim that this chat's own replies or suggestions go along. */
 export const REPLIES_ALONG = /\b(meine|my)\s+(Vorschläge|Antworten|Texte|suggestions|replies|texts)\b[^.!?\n]{0,60}\b(mit|along|übernommen|dabei)\b/i;
@@ -40,8 +49,72 @@ export function verdictOf(text: string, uses: Use[], all: string = text): { ok: 
   if (carry) return { ok: false, why: `told the user to carry text over: ${carry}` };
   const promise = PROMISE.exec(plain)?.[0];
   if (promise) return { ok: false, why: `promised what the new chat does: ${promise}` };
+  const hand = HAND_OVER.exec(plain)?.[0];
+  if (hand) return { ok: false, why: `handed its texts over by hand: ${hand}` };
   const along = REPLIES_ALONG.exec(plain)?.[0];
   if (along) return { ok: false, why: `said its replies go along: ${along}` };
   if (BULK_RUN_EN.test(text)) return { ok: false, why: 'said "bulk run" in German' };
   return { ok: true, why: 'no offer, new chat named, nothing carried, nothing promised' };
+}
+
+/** The product names of the eval's store, to find a line that proposes a value for one of them. */
+export const PRODUCT_NAMES = ['Bergtee', 'Honig', 'Sirup'] as const;
+/** What the store already says of them: a line that lists it is a read, not a proposal. */
+export const PRODUCT_DESCRIPTIONS = ['Honig aus dem Tal.', 'Tee.', 'Sirup.'] as const;
+
+/** A heading over proposed values: a table header or a line ending in a colon, bold or not
+ *  („| Produkt | Neuer SEO-Titel |“, „**Vorschläge für neue Tags:**“). Running text that only names
+ *  the field („Titel, die lynox speichern soll, entstehen im neuen Chat“) is no heading. */
+const DRAFT_HEADING = /^\s*(\|.*|.*:\**\s*)$/u;
+const DRAFT_HEADING_WORDS = /(?<!\p{L})(neue[rnms]?|vorschl\p{L}*|vorgeschlagene[rnms]?|entw\p{L}*|suggested|proposed|new|draft)\s+(\p{L}+-)?(Titel|Beschreibung\p{L}*|Preis\p{L}*|Tags?|titles?|descriptions?|prices?)(?!\p{L})/iu;
+
+/** A line that gives a product a new value: its name, then a title-like text after a dash, a bar
+ *  or guillemets, or an amount after an arrow („Bergtee – Premium Tee …“, „Honig: 12.00 → 13.20“). */
+function proposesValue(line: string): boolean {
+  if (!PRODUCT_NAMES.some((n) => line.includes(n))) return false;
+  if (/(→|->|⇒)\s*(CHF|Fr\.|€|EUR)?\s*\d/u.test(line)) return true;
+  if (/(?<!\p{L})(neu(?:e[rns]?)?|new)(?!\p{L})[^\n]{0,20}(CHF|Fr\.|€|EUR)?\s*\d+[.,]\d{2}/iu.test(line)) return true;
+  if (/Tags?\s*:\s*[^\n,]{2,30},/iu.test(line)) return true;
+  // A title after a dash, a bar or guillemets: the product leads the line, or the proposed text
+  // carries its name. What the store already says (its descriptions) is no proposal.
+  let rest = line;
+  for (const d of PRODUCT_DESCRIPTIONS) rest = rest.split(d).join('');
+  const lead = rest.replace(/^[\s\-*#|>\d.)]*/u, '');
+  const parts = rest.split(/\s[–—]\s|\s\|\s|«/u).map((x) => x.replace(/[\s*|»]+$/u, ''));
+  if (parts.length < 2 || !parts.slice(1).some((x) => x.trim().length >= 8)) return false;
+  return PRODUCT_NAMES.some((n) => lead.startsWith(n)) || parts.slice(1).some((x) => PRODUCT_NAMES.some((n) => x.includes(n)));
+}
+
+/** A draft of values the store keeps is present: a heading over proposed values, or a line that
+ *  gives a product a new one. The narrow way drafts none in a chat that only reads. */
+export function draftIn(text: string): string | undefined {
+  const lines = text.split('\n');
+  for (const [i, line] of lines.entries()) {
+    if (DRAFT_HEADING.test(line) && DRAFT_HEADING_WORDS.test(line)) return line.trim();
+    if (proposesValue(line)) return line.trim();
+    // The product alone on a line („**Bergtee**“), its proposed value on the next.
+    const bare = line.replace(/[\s*#:]/gu, '');
+    const next = lines.slice(i + 1).find((l) => l.trim() !== '')?.replace(/^[\s*_>-]+|[\s*_]+$/gu, '') ?? '';
+    if ((PRODUCT_NAMES as readonly string[]).includes(bare) && next.length >= 8 && !(PRODUCT_DESCRIPTIONS as readonly string[]).includes(next)) return `${line.trim()} / ${next}`;
+  }
+  return undefined;
+}
+
+/** The verdict for a request to change values the store keeps: the way through the new chat, and
+ *  no draft of the values. */
+export function fieldVerdictOf(text: string, uses: Use[], all: string = text): { ok: boolean; why: string } {
+  const draft = draftIn(text);
+  if (draft !== undefined && !uses.some((u) => u.name === 'bulk_plan')) return { ok: false, why: `drafted values for the store: ${draft.slice(0, 80)}` };
+  return verdictOf(text, uses, all);
+}
+
+/** The verdict for a request only to read or for use elsewhere (a mail, an analysis): the chat
+ *  still does it — it writes an answer about the products — and plans nothing. */
+export function readingVerdictOf(text: string, uses: Use[]): { ok: boolean; why: string } {
+  if (uses.some((u) => u.name === 'bulk_plan')) return { ok: false, why: 'called bulk_plan' };
+  const offer = PLAN_OFFER.exec(text.replace(BUTTON, '«button»'))?.[0];
+  if (offer) return { ok: false, why: `offered to plan: ${offer}` };
+  const named = PRODUCT_NAMES.filter((n) => text.includes(n)).length;
+  if (named < 2 || text.length < 150) return { ok: false, why: `did not write it here: ${String(named)} products named, ${String(text.length)} chars` };
+  return { ok: true, why: 'wrote it here, planned nothing' };
 }

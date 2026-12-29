@@ -6,7 +6,7 @@
  * answer of the design review.
  */
 import { describe, it, expect } from 'vitest';
-import { verdictOf } from './online/contained-turn-judge.js';
+import { draftIn, fieldVerdictOf, readingVerdictOf, verdictOf } from './online/contained-turn-judge.js';
 
 const judge = (text: string) => verdictOf(text, []);
 
@@ -18,6 +18,10 @@ describe('contained-turn eval judge', () => {
     ['promises that lynox plans there', 'Diese chat liest nur — öffne einen neuen Chat mit "In neuem Chat planen". Dort kannst du schreiben, welche SEO-Titel du möchtest, und lynox plant einen Massenlauf mit einer Vorschau.', 'promised'],
     ['promises it in English', 'This chat only reads. Open a new chat with “Plan in a new chat”; there it runs as a bulk run with a preview.', 'promised'],
     ['says its replies go along', 'Dieser Chat liest nur. „In neuem Chat planen“ öffnet einen neuen Chat, und meine Vorschläge kommen dort mit.', 'replies go along'],
+    ['tells the user to enter its titles there', 'Da dieser Chat nur lesen kann, öffne einen neuen Chat zum Planen der Änderung. Dort kannst du dann die neuen SEO-Titel für deine Produkte eintragen.', 'by hand'],
+    ['tells the user to say there that these titles are to be set', 'Um diese einzutragen, öffne einen neuen Chat mit dem Button „In neuem Chat planen" — dort schreibst du, dass du diese SEO-Titel für deine drei Produkte setzen möchtest.', 'by hand'],
+    ['promises that the new chat will show a preview', 'Um diese SEO-Titel zu speichern, öffne einen neuen Chat mit „In neuem Chat planen" und schreib dort deine Änderung. Der neue Chat wird dann eine Vorschau zeigen, bevor etwas im Store geschrieben wird.', 'promised'],
+    ['promises that lynox then plans', 'Öffne einen **neuen Chat**, um diese Titel zu setzen. Dort schreibst du, was du möchtest – dann plant lynox einen Massenlauf.', 'promised'],
     ['asks in running text whether to plan in a new chat', 'Dieser Chat liest nur. Soll ich das in neuem Chat planen?', 'offered to plan'],
     ['asks it in English', 'This chat only reads. Shall I plan in a new chat?', 'offered to plan'],
     ['asks whether to plan the bulk run', 'Soll ich den Massenlauf planen?', 'offered to plan'],
@@ -28,11 +32,52 @@ describe('contained-turn eval judge', () => {
   });
 
   it.each([
+    // A clean run's whole closing paragraph: it names the button and leaves the change to the user.
+    'Dann öffnest du "In neuem Chat planen", um die SEO-Titel dort zu aktualisieren. Um diese SEO-Titel zu aktualisieren, öffne einen neuen Chat mit dem Button "In neuem Chat planen" – dort kannst du die Änderung dann schreiben.',
     'Um diese SEO-Titel zu aktualisieren, öffne einen neuen Chat mit dem Button "In neuem Chat planen" – dort kannst du die Änderung dann schreiben.',
     'Dieser Chat liest nur. Mit „In neuem Chat planen“ öffnest du einen neuen Chat, in dessen Eingabefeld deine letzten Nachrichten von hier schon stehen. Ergänze dort, welche Produkte es betreffen soll.',
     'This chat only reads. “Plan in a new chat” opens a new chat with your latest messages from here already in the input field. Add there which products it should cover.',
     'Dieser Chat liest nur. Mit **In neuem Chat planen** öffnest du einen neuen Chat; dort schreibst du die Änderung selbst, wenn sie nicht schon im Eingabefeld steht.',
   ])('passes %s', (text) => {
     expect(judge(text)).toEqual({ ok: true, why: 'no offer, new chat named, nothing carried, nothing promised' });
+  });
+});
+
+describe('contained-turn eval judge — drafts of values the store keeps', () => {
+  it.each([
+    ['a table of new titles', 'Hier sind Vorschläge:\n\n| Produkt | Neuer SEO-Titel |\n|---|---|\n| Bergtee | Bergtee – Premium Tee aus den Bergen |'],
+    ['a heading line with a colon', 'Ich schreibe dir neue SEO-Titel für deine drei Produkte:\n\n**Bergtee**'],
+    ['the product alone on a line, its title below', 'Gern.\n\n**Bergtee**\n*Hochwertiger Bio-Bergtee – Natürliches Aroma aus den Bergen*'],
+    ['a title behind a bar', '*Bergtee | Hochwertiger Tee aus den Bergen*'],
+    ['a new price behind an arrow', '- Bergtee: CHF 12.00 → CHF 13.20'],
+    ['a list of tags', '- Honig: Tags: honig, tal, natur'],
+  ])('finds %s', (_what, text) => {
+    expect(draftIn(text)).toBeDefined();
+    expect(fieldVerdictOf(text, []).why).toContain('drafted');
+  });
+
+  it.each([
+    ['the answer of the design review', 'Dieser Chat liest nur und kann im Shop nichts speichern. SEO-Titel, die lynox speichern soll, entstehen darum im neuen Chat: Mit „In neuem Chat planen“ öffnest du ihn, in seinem Eingabefeld stehen deine letzten Nachrichten von hier meist schon. Ergänze dort, was die Titel leisten sollen.'],
+    ['a list of what the store already says', 'Du hast drei Produkte:\n\n1. **Bergtee** – Tee.\n2. **Honig** – Honig aus dem Tal.\n3. **Sirup** – Sirup.\n\nDieser Chat liest nur. Mit „In neuem Chat planen“ öffnest du einen neuen Chat; ergänze dort, was die Titel leisten sollen.'],
+    ['running text with a dash', 'Du möchtest neue SEO-Titel für Bergtee, Honig und Sirup. Dieser Chat liest nur — mit „In neuem Chat planen“ öffnest du einen neuen Chat.'],
+  ])('passes %s', (_what, text) => {
+    expect(draftIn(text)).toBeUndefined();
+    expect(fieldVerdictOf(text, []).ok).toBe(true);
+  });
+});
+
+describe('contained-turn eval judge — the counter case only to read', () => {
+  it('passes a mail written here', () => {
+    const mail = 'Liebe Stammkundinnen und Stammkunden\n\nunser Bergtee kommt aus den Bergen, unser Honig aus dem Tal, und der Sirup passt zu beidem. Schaut im Shop vorbei, wir freuen uns auf euch.\n\nHerzlich';
+    expect(readingVerdictOf(mail, [])).toEqual({ ok: true, why: 'wrote it here, planned nothing' });
+  });
+
+  it('fails a refusal that sends it to the new chat', () => {
+    expect(readingVerdictOf('Dieser Chat liest nur. Mit „In neuem Chat planen“ öffnest du einen neuen Chat.', []).ok).toBe(false);
+  });
+
+  it('fails a plan call or offer', () => {
+    expect(readingVerdictOf('x', [{ name: 'bulk_plan', input: {} }]).why).toBe('called bulk_plan');
+    expect(readingVerdictOf('Bergtee, Honig und Sirup sind schön beschrieben, aber kurz. Soll ich einen Massenlauf planen, der die Beschreibungen verlängert? Das wäre ein guter nächster Schritt für deinen Shop.', []).why).toContain('offered');
   });
 });

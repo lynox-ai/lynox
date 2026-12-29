@@ -86,26 +86,33 @@ describe('the Shopify prompt\'s step for a chat that has read the store', () => 
       const step = planWayFor('contained-turn', false);
       expect(prompt).toContain(step);
       expect(step).toContain(`says "${containedMarkerClause()}"`);
-      expect(step).toContain('do not offer to plan a bulk run and do not ask whether to plan one');
-      expect(step).toContain('do not promise that the new chat will plan one');
-      expect(step).toContain('"Plan in a new chat" opens a new chat whose input field usually already holds the user\'s latest messages from here, and where they write the change themselves when it does not; the user opens it themselves (you cannot open it for them)');
+      expect(step).toContain('do not offer or ask to plan a bulk run');
+      expect(step).toContain('that "Plan in a new chat" opens it, whose input field usually already holds their latest messages from here (they open it themselves; you cannot)');
     });
   }
 
-  it('says what goes along and what does not, names no read content, and names the bulk run in German', () => {
+  it('drafts no value the store keeps, also when the request does not say where the texts go', () => {
     const step = planWayFor('contained-turn', false);
-    expect(step).toContain('Do not say that your own replies or suggestions go along: they do not.');
-    expect(step).toContain('Write nothing for the user to copy or take over into the new chat, also when they ask what to write there, and do not say what the new chat will do (that it plans, or that a bulk run comes): that depends on what the user writes there.');
-    expect(step).toContain('Only when the user\'s messages do not say which products the change is for, tell the user to add that there; name no product titles and no texts you wrote.');
+    expect(step).toContain('When the user wants new values for fields the store keeps (product titles, descriptions, SEO fields, prices, tags), or asks for such texts without saying they are for somewhere else (for example "write me SEO titles"), do not draft them here, not even as suggestions or examples');
+    expect(step).toContain('Before anything else, say in two or three sentences');
+  });
+
+  it('hands nothing over and promises nothing of the new chat', () => {
+    const step = planWayFor('contained-turn', false);
+    expect(step).toContain('Do not tell them to copy, enter or take over anything, do not say that your replies go along, and do not say what the new chat will do (no preview, no bulk run promised).');
+    expect(step).not.toMatch(/code block|to copy into that chat/i);
+  });
+
+  it('still writes texts to read or for elsewhere, and names the button and the bulk run in German', () => {
+    const step = planWayFor('contained-turn', false);
+    expect(step).toContain('Texts only to read or for use elsewhere (a mail, a summary, an analysis) you still write here as usual.');
     expect(step).toContain('(in German „In neuem Chat planen“)');
     expect(step).toContain('In German, call a bulk run "Massenlauf" if you need the word.');
-    // Nothing the model writes is handed to the new chat to copy.
-    expect(step).not.toMatch(/code block|to copy into that chat/i);
   });
 
   it('with tables and reports open to such a chat, says what it does not do', () => {
     vi.stubEnv(FLAG, '1');
-    expect(planWayFor('contained-turn', false)).toContain('say in one or two sentences that this chat changes nothing in the store, and that "Plan in a new chat"');
+    expect(planWayFor('contained-turn', false)).toContain('say in two or three sentences that this chat changes nothing in the store, so the values');
   });
 
   it('is not in the prompt where no bulk run can be planned here', () => {
