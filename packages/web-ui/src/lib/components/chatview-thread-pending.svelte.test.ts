@@ -48,11 +48,18 @@ function sseStream(): { body: ReadableStream<Uint8Array>; send: (type: string, d
 	};
 }
 
-/** A server for thread t1: `count()` answers the waiting-facts count, the run streams `run`. */
-function serve(run: { body: ReadableStream<Uint8Array> }, count: () => Promise<number>): void {
+/** A server for thread t1: `count()` answers the waiting-facts count (or a whole response), the
+ *  run streams `run`. Every count request is counted in `asked`. */
+let asked = 0;
+function serve(run: { body: ReadableStream<Uint8Array> }, count: () => Promise<number | Response>): void {
+	asked = 0;
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
 		const url = String(input);
-		if (url.includes('/knowledge/queue/count?thread=t1')) return json({ pendingCount: await count() });
+		if (url.includes('/knowledge/queue/count?thread=t1')) {
+			asked++;
+			const answer = await count();
+			return typeof answer === 'number' ? json({ pendingCount: answer }) : answer;
+		}
 		if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
 		if (url.endsWith('/sessions/t1/run')) return new Response(run.body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 		if (url.endsWith('/threads/t1')) return json({ thread: null });
@@ -166,10 +173,13 @@ describe('the waiting-facts line in a live turn', () => {
 		await turn; await settle();
 	});
 
-	it('keeps the count it has when asking again fails during the turn', async () => {
+	it.each([
+		['the request fails', (): Promise<number | Response> => Promise.reject(new TypeError('network down'))],
+		['the server answers with an error', (): Promise<number | Response> => Promise.resolve(json({ error: 'unavailable' }, 503))],
+	])('keeps the count it has when asking again during the turn fails: %s', async (_case, failing) => {
 		const run = sseStream();
 		let down = false;
-		serve(run, async () => { if (down) throw new TypeError('network down'); return 1; });
+		serve(run, () => (down ? failing() : Promise.resolve(1)));
 		await store.resumeThread('t1');
 		await settle();
 		await mount();
@@ -177,9 +187,11 @@ describe('the waiting-facts line in a live turn', () => {
 		const turn = store.sendMessage('remember one more');
 		await settle();
 		down = true;
+		const before = asked;
 		run.send('knowledge_write', queued('k2'));
 		await settle();
 		svelte.flushSync();
+		expect(asked).toBe(before + 1);
 		expect(pendingLine()).toBe(t('chat.knowledge.thread_pending_one'));
 		run.send('done', { agent: 'lynox' });
 		run.close();
