@@ -330,10 +330,12 @@ export function lockedTurnPrompt(prompt: string): string {
 /**
  * With tables and reports open to a chat that read a store (the contained-tools switch): what it
  * finds it may keep there, and the user hears once that they go with the store connection (U-740).
+ * Said only where the shell runs apart from lynox: elsewhere every such write is refused
+ * (`stamp-write-rule.ts`, `no_isolation`), and the sentence would promise what the store refuses.
  */
 const STORE_TOOLS_KEPT = ' It can keep what it finds in tables and reports. These are deleted when the store connection is removed. Tell the user so once, when you first save one in this chat.';
 
-function shopifyPresetText(planLocked: boolean, bulkRunsOn = true): string {
+function shopifyPresetText(planLocked: boolean, bulkRunsOn = true, storeDataKept = false): string {
   return `
 
 ## Shopify — HARD RULE
@@ -356,7 +358,7 @@ Never send the user to the Shopify admin's app development section ("Apps → Ap
 
 ## Changing a Shopify store
 
-A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.${isFeatureEnabled('contained-tools') ? STORE_TOOLS_KEPT : ''}${bulkRunsOn ? planWayFor('shopify-change', planLocked) : ''} Say these sentences in the user's language, in your own words only where the meaning stays the same:${bulkRunsOn ? planWayFor('shopify-plan-steps', planLocked) : storeReadStepBulkOff()}
+A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.${storeDataKept && isFeatureEnabled('contained-tools') ? STORE_TOOLS_KEPT : ''}${bulkRunsOn ? planWayFor('shopify-change', planLocked) : ''} Say these sentences in the user's language, in your own words only where the meaning stays the same:${bulkRunsOn ? planWayFor('shopify-plan-steps', planLocked) : storeReadStepBulkOff()}
 - The user asks to change collections, pages, or metafields of anything but products: before you read, say "lynox cannot change collections, pages, or metafields outside products in Shopify for you. I can read them and tell you what to enter where. You then make the change in Shopify yourself."
 - The user asks what a planned bulk run writes for a product: do not read the store to find out. Say "You see the text for each product in the run's preview. You can also deselect single products there."`;
 }
@@ -389,15 +391,18 @@ Bulk runs are off on this instance. When the user asks about them, start the ans
 }
 
 /**
- * {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing; without its planning
+ * {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing, plus `STORE_TOOLS_KEPT`
+ * where the contained-tools switch is on and `storeDataKept` holds; without its planning
  * steps when the turn's model may not plan a bulk run. With bulk runs off on the instance, the
  * planning steps give way to one step: ask before the first read whether to read, saying that the
- * chat then only reads, and read only on a clear yes.
+ * chat then only reads, and read only on a clear yes. `storeDataKept` says whether this instance
+ * can keep store data at all (its shell runs in the sidecar); left out, it cannot.
  */
-export function shopifyPresetSuffix(switchOn: boolean, planLocked = false, bulkRunsOn = true): string {
+export function shopifyPresetSuffix(switchOn: boolean, planLocked = false, bulkRunsOn = true, storeDataKept = false): string {
   if (!switchOn) return '';
-  // Built per call: the contained-tools switch adds a sentence (`STORE_TOOLS_KEPT`).
-  return shopifyPresetText(planLocked, bulkRunsOn);
+  // Built per call: the contained-tools switch adds a sentence (`STORE_TOOLS_KEPT`), where the
+  // instance can keep what it writes.
+  return shopifyPresetText(planLocked, bulkRunsOn, storeDataKept);
 }
 
 /** Appended when experience === 'developer' — unlocks technical output style */

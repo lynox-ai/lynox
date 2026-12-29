@@ -188,7 +188,7 @@ const JUDGED: Record<string, { marker: string; count: number; forms: string[]; w
     { marker: 'NOTICE[answer]', count: 1, forms: ['answer'], why: 'a key of the fixed NOTICE table, limit or unavailable: lynox\'s own text and the bound' },
   ],
   'integrations/search/search-probe.ts': [
-    { marker: 'search probe:', count: 2, forms: ['.name', '.name'], why: 'the name of the search provider' },
+    { marker: 'search probe:', count: 3, forms: ['.name', '.name', '.name'], why: 'the name of the search provider' },
   ],
   'integrations/search/search-provider.ts': [
     { marker: 'search failed (', count: 1, forms: ['.name', '.name'], why: 'the names of the two search providers' },

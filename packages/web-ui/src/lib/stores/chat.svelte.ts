@@ -31,7 +31,7 @@ import { addToast } from './toast.svelte.js';
 import { privateToggleFailure, privateToggleNoAnswer, privateToggleOutcomeUnknown } from './private-toggle.js';
 import { containedPrefill } from './contained-way-out.js';
 import { closedCodeOf, closedDraftAllowed, closedSentenceKey, draftOfAnswer, isConsentCard, type ClosedCode } from './closed-question.js';
-import { CONSENT_UNRECOGNISED, isConsentKind, type ConsentKind, isConsentAction, type ConsentAction, consentTakesText } from '../contract/prompt.js';
+import { CONSENT_DOOR_UNSAVED, CONSENT_UNRECOGNISED, isConsentKind, type ConsentKind, isConsentAction, type ConsentAction, consentTakesText, isConsentDoor, type ConsentDoor } from '../contract/prompt.js';
 import { isMandateSession, isViewerKnown, loadSettingsViewer } from './settings-viewer.svelte.js';
 import { suppressSessionExpiredBanner } from './session.svelte.js';
 import { selectPendingPromptHead } from '../utils/pipeline-status.js';
@@ -102,6 +102,12 @@ export interface ChatMessage {
 	/** Set on the answer of the run that made this chat read-only; the line under it says so.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	containedNotice?: boolean;
+	/** Whether a document in this message may show in a frame, as the answer of the engine that
+	 *  delivered the message said (`frames` of the messages read or the run's `done`): `ok` yes,
+	 *  `contained` and `code` no. `reload`: its stream ended without that answer. Absent: no such
+	 *  answer delivered it (the device's copy, a stream still going), so no frame either. Never
+	 *  saved on the device (`writePersistedRoot`): only the answer that delivered it may say so. */
+	frames?: MessageFrames;
 	toolCalls?: ToolCallInfo[];
 	/** Ordered blocks for interleaved rendering (text ↔ tool calls) */
 	blocks?: ContentBlock[];
@@ -228,6 +234,9 @@ export interface PromptSegment {
 	/** Shown on the instance only: a block the engine set in a code fence (`onBoxBlock`). The card
 	 *  shows it as one code block, the fence itself unseen (`splitPromptHead`). */
 	onBoxOnly?: true;
+	/** Part of a sentence the engine says the folded line of the answered question must keep
+	 *  (`answeredLine`). */
+	shortLine?: true;
 }
 
 /**
@@ -245,7 +254,8 @@ function parsePromptSegments(raw: unknown): PromptSegment[] | undefined {
 		const kind = (item as Record<string, unknown>)['kind'];
 		const text = (item as Record<string, unknown>)['text'];
 		if ((kind !== 'frame' && kind !== 'value') || typeof text !== 'string') return undefined;
-		out.push((item as Record<string, unknown>)['onBoxOnly'] === true ? { kind, text, onBoxOnly: true } : { kind, text });
+		const rec = item as Record<string, unknown>;
+		out.push({ kind, text, ...(rec['onBoxOnly'] === true ? { onBoxOnly: true as const } : {}), ...(rec['shortLine'] === true ? { shortLine: true as const } : {}) });
 	}
 	return out;
 }
@@ -278,6 +288,9 @@ export interface PermissionPrompt {
 	 *  other words in it, also after a reload or a switch of the page's language. Absent (an
 	 *  older engine, a question that is no confirmation): the page's language. */
 	consentLanguage?: Locale;
+	/** For a door question (`guard-door`): the plugin door on its shop its second yes treats like
+	 *  other writes, as the engine read it. Without it the card offers no such yes. */
+	consentDoor?: ConsentDoor;
 }
 
 /** Question descriptor inside a multi-question tabs prompt. Mirrors the
@@ -408,11 +421,19 @@ function loadPersistedQueue(threadId: string): QueuedMessage[] {
 	}));
 }
 
+/** What the engine said of a message's documents, and `reload` for a stream that ended without it. */
+export type MessageFrames = 'ok' | 'contained' | 'code' | 'reload';
+
+/** The `frames` of an answer of the engine: one of its three values, else none. */
+function readFrames(value: unknown): 'ok' | 'contained' | 'code' | undefined {
+	return value === 'ok' || value === 'contained' || value === 'code' ? value : undefined;
+}
+
 function writePersistedRoot(root: PersistedChat): void {
 	if (typeof localStorage === 'undefined') return;
 	try {
 		// A bulk target's name stays on screen: it is store text, and the server keeps the thread.
-		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map((m) => (m !== null && typeof m === 'object' ? (({ reference: _shown, ...rest }) => rest)(m) : m)) : list]));
+		const threads = Object.fromEntries(Object.entries(root.threads).map(([id, list]) => [id, Array.isArray(list) ? list.map((m) => (m !== null && typeof m === 'object' ? (({ reference: _shown, frames: _frames, ...rest }) => rest)(m) : m)) : list]));
 		localStorage.setItem('lynox-chat', JSON.stringify({ ...root, threads }));
 	}
 	catch { /* quota exceeded */ }
@@ -3227,7 +3248,7 @@ function syncSpawnContext(msg: ChatMessage): void {
 		spawnRunning: children.filter((c) => c.status === 'running').map((c) => c.name),
 		spawnDone: children
 			.filter((c) => c.status !== 'running')
-			.map((c) => ({ name: c.name, ok: c.status === 'done', elapsedS: c.elapsedS ?? 0 })),
+			.map((c) => ({ name: c.name, ok: c.status === 'done', refused: c.status === 'refused', elapsedS: c.elapsedS ?? 0 })),
 		spawnLastTool: lastTool,
 		spawnElapsedS: Math.max(0, ...Object.values(msg.spawns ?? {}).map((sp) => sp.elapsedS)),
 	});
@@ -3282,6 +3303,9 @@ export async function drainLateFollowUps(
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
  *  transcript after the stream; `reattachRun` reconciles to the persisted
  *  transcript after the stream's `done`. */
+/** The events that add to what a message shows. */
+const FRAME_CONTENT_EVENTS: ReadonlySet<string> = new Set(['text', 'thinking', 'thinking_done', 'tool_call', 'tool_progress', 'tool_result', 'turn_end', 'error', 'warning', 'prompt', 'prompt_tabs', 'secret_prompt', 'pipeline_start', 'pipeline_progress']);
+
 function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean; threadId?: string }): void {
 	// Any event arriving counts as proof the connection is alive. Drives the
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap
@@ -3289,6 +3313,10 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 	lastEventAt = Date.now();
 	const msg = messages[idx];
 	if (!msg) return;
+	// An answer of the engine that said this message's documents may show in a frame covered the
+	// text it delivered, not what a run adds to it later (a read loop that writes on into the
+	// copy a read of the thread delivered): only the run's own `done` says it again.
+	if (msg.frames !== undefined && FRAME_CONTENT_EVENTS.has(type)) msg.frames = undefined;
 
 	// Diagnostics TTFB: stamp the first streamed content event of the run.
 	// One-shot (clears runStartAt) so later deltas don't overwrite it.
@@ -3536,6 +3564,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
 				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
+				...consentDoorOf(data),
 			};
 			break;
 		case 'prompt_tabs': {
@@ -3819,6 +3848,9 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// it, counted by the engine from the run's stored calls.
 			const merged = mergeDoneUsage(msg.usage, data['usage']);
 			if (merged) msg.usage = merged;
+			// Read by the engine after the run's text: whether its documents may show in a frame.
+			const frames = readFrames(data['frames']);
+			if (frames !== undefined) msg.frames = frames;
 			// Silent-turn guard (2026-05-29): a run that the engine
 			// fail-closes BEFORE the LLM (stale managed-credit status, budget
 			// reached, content-policy block) never streams a text/tool block —
@@ -4029,6 +4061,15 @@ async function reportReply(sid: string, outcome: ReplyOutcome, answer: string | 
 		chatErrorDetail = null;
 		return;
 	}
+	if (outcome === 'door_unsaved' || outcome === 'door_owner_only') {
+		// Nothing was answered: the door question comes back to be answered again.
+		if (sessionId !== sid) return;
+		await checkPendingPrompt();
+		if (sessionId !== sid) return;
+		chatError = t(outcome === 'door_unsaved' ? 'chat.allow_door_unsaved' : 'chat.allow_door_owner_only');
+		chatErrorDetail = null;
+		return;
+	}
 	if (outcome === 'consent_unrecognised') {
 		if (sessionId !== sid) return;
 		chatError = t('chat.consent_unrecognised');
@@ -4101,7 +4142,13 @@ export async function postTabProgress(promptId: string, partial: (string | null)
  *  every other final word except `id_required`: the answer went without the question's id
  *  (409 `prompt_id_required`), so nothing was answered; `consent_unrecognised` when the answer
  *  resolved an engine confirmation but was none of its keys, so the gate refused. */
-type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | { readonly closed: ClosedCode | null };
+type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | 'door_unsaved' | 'door_owner_only' | { readonly closed: ClosedCode | null };
+
+/** The door a door question names, from a prompt event or `/pending-prompt`; nothing for any other. */
+function consentDoorOf(data: Record<string, unknown>): { consentDoor?: ConsentDoor } {
+	const door = data['consentDoor'];
+	return data['consent'] === 'guard-door' && isConsentDoor(door) ? { consentDoor: { host: door.host, door: door.door, name: door.name } } : {};
+}
 
 /** POST a reply with a single retry on a network error or 5xx. The server is idempotent for
  *  repeat promptIds (returns 200 with `idempotent: true`), so retrying is safe. Never rejects. */
@@ -4129,6 +4176,15 @@ async function postReplyWithRetry(url: string, body: Record<string, unknown>): P
 				let code: unknown;
 				try { code = ((await res.clone().json()) as { code?: unknown } | null)?.code; } catch { /* no body */ }
 				if (code === 'prompt_id_required') return 'id_required';
+			}
+			// The yes that treats a door like other writes, not stored (or not taken from this page):
+			// nothing was answered, the question stays open. Not sent again on its own.
+			if (res.status === 503 || res.status === 403) {
+				let code: unknown;
+				try { code = ((await res.clone().json()) as { code?: unknown } | null)?.code; } catch { /* no body */ }
+				if (code === CONSENT_DOOR_UNSAVED) return 'door_unsaved';
+				// This session can never give that yes: said as such, not as a save to retry.
+				if (code === 'owner_session_only') return 'door_owner_only';
 			}
 			// 5xx → retry once
 			if (res.status >= 500) {
@@ -4448,6 +4504,7 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
 				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
+				...consentDoorOf(data),
 			};
 			card = isConsentCard(pendingPermission.consent) ? 'decision' : 'question';
 		} else if (promptType === 'ask_secret') {
@@ -5075,6 +5132,8 @@ function signalRunEnded(): void {
  *  way to clear `isStreaming` but for the resets of a new or reopened chat. */
 function endStreaming(answer: ChatMessage | null = null): void {
 	isStreaming = false;
+	// A stream that ended without the engine's word on its documents: say so until the next read.
+	if (answer !== null && answer.frames === undefined) answer.frames = 'reload';
 	runEnded(answer);
 	signalRunEnded();
 }
@@ -5876,6 +5935,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 				activeRun?: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null;
 				threadMissing?: boolean;
 				allowedTargets?: Array<{ address: string; source: string }>;
+				frames?: unknown;
 			};
 			// Old/deleted thread (or a transient tenant-scope race): the server
 			// returns 200 + threadMissing instead of a 404 (which would land as
@@ -5899,6 +5959,9 @@ export async function resumeThread(threadId: string): Promise<void> {
 					if (m.note) { cm.note = m.note; if (m.note.budget) learnBudgetAudience(); }
 					if (m.role === 'user' && isChatRunClientKey(m.client_key)) cm.turnKey = m.client_key;
 					if (m.created_at) cm.createdAt = m.created_at;
+					// What the engine said of these messages, read after them; only this answer may.
+					const frames = readFrames(msgData.frames);
+					if (frames !== undefined) cm.frames = frames;
 					return cm;
 				}),
 			);
@@ -6095,6 +6158,7 @@ export async function reconcileThread(): Promise<void> {
 			messages: ServerRenderedMessage[];
 			activeRun?: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null;
 			threadMissing?: boolean;
+			frames?: unknown;
 		};
 		// Missing/old thread returns 200 + threadMissing — never overwrite the
 		// local snapshot with the empty server transcript.
@@ -6112,6 +6176,9 @@ export async function reconcileThread(): Promise<void> {
 				if (m.note) { cm.note = m.note; if (m.note.budget) learnBudgetAudience(); }
 				if (m.role === 'user' && isChatRunClientKey(m.client_key)) cm.turnKey = m.client_key;
 				if (m.created_at) cm.createdAt = m.created_at;
+				// What the engine said of these messages, read after them; only this answer may.
+				const frames = readFrames(data.frames);
+				if (frames !== undefined) cm.frames = frames;
 				return cm;
 			}),
 		);

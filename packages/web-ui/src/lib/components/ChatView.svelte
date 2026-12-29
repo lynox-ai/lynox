@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { consentAnswer, consentTakesText } from '../contract/prompt.js';
+	import { consentAnswer, consentDoorRoute, consentTakesText } from '../contract/prompt.js';
 	import { ANSWERED_RUNNING_KEY, ANSWERED_STATE_KEY, answeredState, type AnsweredState, type RunningState } from '../utils/answered-state.js';
 	import { getLinkPolicy } from '../stores/chat.svelte.js';
 	import { uncheckedWordsIn } from '../stores/link-policy.js';
@@ -125,7 +125,7 @@
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
-	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
+	import { contentBottomOf, contentLeftBelow, linesLeftBelow, readOnStep, splitPromptHead } from '../utils/prompt-head.js';
 	import ChatBulkRuns from './ChatBulkRuns.svelte';
 	import ChatKeywordCards from './ChatKeywordCards.svelte';
 	import PromptQuestionField from './PromptQuestionField.svelte';
@@ -815,6 +815,104 @@
 		return () => {
 			disposed = true;
 			ro?.disconnect();
+			if (typeof window !== 'undefined') window.removeEventListener('resize', schedule);
+			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
+		};
+	});
+	/** Pixels by which the open question's last answer button lies below what is seen of the stack
+	 *  (its visible bottom, or the window's when the stack reaches below it). Something opened above
+	 *  (a step's task, an answered line) can push the buttons out of a phone's view, whatever the
+	 *  question's own count says. 0 for a question without buttons: its answer goes in the field. */
+	let cardBelow = $state(0);
+	/** The question `cardBelow` was measured for: a value from the one before never counts. */
+	let cardBelowFor = $state<string | null>(null);
+	/** Set for a moment after a click on the cue: the cue stays where it is, so a second tap of a
+	 *  double tap lands on it and not on an answer button the scroll brought under the finger. */
+	let cueHeldFor = $state<string | null>(null);
+	let cueHoldTimer: ReturnType<typeof setTimeout> | undefined;
+	const CUE_HOLD_MS = 600;
+	/** The question the cue stood for once. Its row then keeps its height until the card goes, shown
+	 *  or not: a row that left would move the stack and its buttons down by its height, under a
+	 *  finger aimed at one of them (wrapped rows put an approve over the exit). */
+	let cueSeenFor = $state<string | null>(null);
+	function answerButtonsBelow(): { below: number; stack: HTMLElement | null } {
+		if (typeof document === 'undefined') return { below: 0, stack: null };
+		const card = document.querySelector<HTMLElement>('[data-pending-prompt][data-prompt-kind="permission"]');
+		const stack = card?.closest<HTMLElement>('[data-chat-stack]') ?? null;
+		const buttons = card?.querySelectorAll<HTMLElement>('[data-prompt-actions] button');
+		const last = buttons && buttons.length > 0 ? buttons[buttons.length - 1] : undefined;
+		if (!stack || !last) return { below: 0, stack };
+		const seenBottom = typeof window === 'undefined' ? stack.getBoundingClientRect().bottom : Math.min(stack.getBoundingClientRect().bottom, window.innerHeight);
+		const below = last.getBoundingClientRect().bottom - seenBottom;
+		return { below: below >= 1 ? below : 0, stack };
+	}
+	function measureCard(): void {
+		cardBelow = answerButtonsBelow().below;
+		cardBelowFor = cueKey;
+	}
+	/** One step down the stack, by the whole lines seen in it, at most until the last button is in
+	 *  view: no line of the question is passed over on the way to its buttons. On the last step focus
+	 *  moves to the card, as "read more" does, so it does not fall to the page when the cue goes. */
+	function readOnToAnswer(): void {
+		const { below, stack } = answerButtonsBelow();
+		clearTimeout(cueHoldTimer);
+		cueHeldFor = cueKey;
+		cueHoldTimer = setTimeout(() => { cueHeldFor = null; }, CUE_HOLD_MS);
+		if (!stack || below === 0) return;
+		const step = Math.min(below, readOnStep(stack.clientHeight, 22, 0));
+		stack.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+		// The last step: the cue goes once its hold ends, the buttons are in view.
+		if (step >= below) stack.querySelector<HTMLElement>('[data-pending-prompt]')?.focus({ preventScroll: true });
+	}
+	$effect(() => {
+		void pendingPermission?.promptId;
+		void pendingPermission?.question;
+		void inBatchMode;
+		void questionOpen;
+		let frame = 0;
+		const schedule = (): void => {
+			if (typeof requestAnimationFrame === 'undefined') { measureCard(); return; }
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(measureCard);
+		};
+		cardBelow = 0;
+		// Nothing to measure without an open question: no observer, no scroll listener.
+		if (!pendingPermission || inBatchMode) return;
+		let ro: ResizeObserver | null = null;
+		let mo: MutationObserver | null = null;
+		let stack: HTMLElement | null = null;
+		let disposed = false;
+		void tick().then(() => {
+			if (disposed) return;
+			measureCard();
+			stack = typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-chat-stack]');
+			if (!stack) return;
+			stack.addEventListener('scroll', schedule, { passive: true });
+			const observeAll = (): void => {
+				if (!ro || !stack) return;
+				ro.disconnect();
+				ro.observe(stack);
+				// What opens above the buttons, inside the card or beside it, changes a child's size.
+				for (const child of stack.children) ro.observe(child);
+				const card = stack.querySelector<HTMLElement>('[data-pending-prompt]');
+				if (card) for (const child of card.querySelectorAll<HTMLElement>(':scope > div > *')) ro.observe(child);
+			};
+			if (typeof ResizeObserver !== 'undefined') {
+				ro = new ResizeObserver(schedule);
+				observeAll();
+			}
+			// A block mounted above the card later (a workflow's progress) is observed too.
+			if (typeof MutationObserver !== 'undefined') {
+				mo = new MutationObserver(() => { observeAll(); schedule(); });
+				mo.observe(stack, { childList: true });
+			}
+		});
+		if (typeof window !== 'undefined') window.addEventListener('resize', schedule);
+		return () => {
+			disposed = true;
+			ro?.disconnect();
+			mo?.disconnect();
+			stack?.removeEventListener('scroll', schedule);
 			if (typeof window !== 'undefined') window.removeEventListener('resize', schedule);
 			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
 		};
@@ -1810,6 +1908,13 @@
 	});
 	const queueLength = $derived(getQueueLength());
 	const pendingPermission = $derived(getPendingPermission());
+	// The answer cue under the stack (cardBelow, readOnToAnswer): which question it is for, and whether it shows.
+	const cueKey = $derived(pendingPermission && !inBatchMode ? `${pendingPermission.promptId ?? ''}\u0000${pendingPermission.question}` : null);
+	const cueShown = $derived(cueKey !== null && ((cardBelow > 0 && cardBelowFor === cueKey) || cueHeldFor === cueKey));
+	$effect(() => {
+		if (cueShown) cueSeenFor = cueKey;
+	});
+	$effect(() => () => clearTimeout(cueHoldTimer));
 	/** The language of the open confirmation's card: the one the engine worded it in, so its buttons
 	 *  and its other words match its text, also after a reload or a switch of the page's language.
 	 *  Any other question, and a confirmation from an engine that does not say: the page's. */
@@ -1852,6 +1957,12 @@
 	const ctxBudget = $derived(getContextBudget());
 	const compactionOffer = $derived(getCompactionOffer());
 	const threadContained = $derived(getThreadContained());
+	/** Why a message shows no frame: only an answer of the engine that delivered it may allow one. */
+	function heldFrames(m: ChatMessage): 'loading' | 'reload' | 'code' | false {
+		if (m.frames === 'ok' || m.frames === 'contained') return false;
+		if (m.frames === 'code') return 'code';
+		return m.frames === 'reload' ? 'reload' : 'loading';
+	}
 	// Set when the engine could not read whether this chat read store data (`contained-text.ts`):
 	// every chat is locked then, so a new one does not help and is not offered.
 	const threadContainedUnknown = $derived(getThreadContainedUnknown());
@@ -2385,10 +2496,20 @@
 				{#if running.length > 0}
 					<span class="inline-block h-1.5 w-1.5 rounded-full bg-warning animate-pulse" aria-hidden="true"></span>
 					<span>{running.length} {t('spawn.active')}</span>
+				{:else if totals.refused.length > 0}
+					<!-- A refused child ended its turn but did none of its work, so it is not
+					     counted as done: "0 of 9 done, 9 refused", never "done 9/9". -->
+					<span data-testid="spawn-refused-sum">{tf('spawn.done_with_refused', {
+						done: String(children.length - totals.refused.length),
+						total: String(children.length),
+						refused: String(totals.refused.length),
+					})}</span>
 				{:else}
 					<span>{t('spawn.done')}</span>
 				{/if}
-				<span class="text-text-subtle/50">{children.length - running.length}/{children.length}</span>
+				{#if running.length > 0 || totals.refused.length === 0}
+					<span class="text-text-subtle/50">{children.length - running.length}/{children.length}</span>
+				{/if}
 				<!-- Spend when it is known, otherwise the engine's CEILING while the
 				     batch is still running — `≤`, never `~`, because that figure is
 				     maxIterations × a full output fill and the real bill is usually a
@@ -2422,6 +2543,8 @@
 					<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
 						{#if isRunning}
 							<span class="inline-block h-1.5 w-1.5 rounded-full bg-warning animate-pulse shrink-0" aria-hidden="true"></span>
+						{:else if child.status === 'refused'}
+							<span class="shrink-0 text-warning" aria-hidden="true">✗</span>
 						{:else}
 							<span
 								class="shrink-0 {child.status === 'error' ? 'text-danger' : 'text-success'}"
@@ -2429,6 +2552,9 @@
 							>{child.status === 'error' ? '✗' : '✓'}</span>
 						{/if}
 						<span class="text-text truncate min-w-0">{child.name}</span>
+						{#if child.status === 'refused'}
+							<span class="text-warning shrink-0" data-testid="spawn-child-refused">{t('spawn.status_refused')}</span>
+						{/if}
 						<!-- The model usually names its child after the role it picked, so
 						     showing both gives "researcher · researcher". Only add the role
 						     when it says something the name does not. -->
@@ -2545,9 +2671,11 @@
 				{#if origin.stepTask}
 					<!-- The readable half. It was hover-only `title` first, which is
 					     invisible on touch — where most of these prompts are answered. -->
-					<!-- One line, in full on a click: the question stands below it. -->
-					<details class="group mt-0.5 ml-5 text-text-subtle/80" data-step-task>
-						<summary class="cursor-pointer list-none truncate group-open:whitespace-normal group-open:[overflow-wrap:anywhere] [&::-webkit-details-marker]:hidden">{origin.stepTask}</summary>
+					<!-- Behind a click, in full when opened: the question stands below it, and the task can
+					     be long (U-803). -->
+					<details class="mt-0.5 ml-5 text-text-subtle/80" data-step-task>
+						<summary class="cursor-pointer list-none underline decoration-dotted underline-offset-2 [&::-webkit-details-marker]:hidden">{tIn(lang, 'chat.prompt_step_task')}</summary>
+						<p class="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere]" data-step-task-text>{origin.stepTask}</p>
 					</details>
 				{/if}
 			{/if}
@@ -3260,7 +3388,7 @@
 										aria-label={t('chat.ai_generated_aria')}
 									>{t('chat.ai_generated_badge')}</span>
 								{/if}
-								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
 						{/if}
 						{/each}
 						<!-- One footer per logical reply, not per text-block. A single
@@ -3297,12 +3425,12 @@
 									<!-- Artifact card (the only non-prose text group here) the
 									     pre-blocks path used to drop. Prose (=== msg.content)
 									     renders once below, so it's skipped here. -->
-									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
 								{/if}
 							{/each}
 							{#if msg.content}
 								{@const hasArtifact = msg.content.includes('```html') && (msg.content.includes('<!DOCTYPE') || msg.content.includes('<html'))}
-								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
 								{@render messageActions(`msg-${msgIdx}`, msg.content, hasArtifact, msg.usage, isStreaming && msgIdx === messages.length - 1, msgIdx === messages.length - 1)}
 							{/if}
 						{/if}
@@ -3875,6 +4003,8 @@
 					</div>
 				</div>
 
+				<!-- The answer controls, measured for the cue under the stack (cardBelow): their last button. -->
+				<div data-prompt-actions class="space-y-2">
 				{#if isDeepConsent}
 					<div class="flex flex-wrap gap-2">
 						<button onclick={() => answerPrompt('deep', ct('chat.consent_allow_deep'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{ct('chat.consent_allow_deep')}</button>
@@ -3888,8 +4018,16 @@
 							<!-- A yes for further reads of the host in this chat: only this button sets it, never typed text. -->
 							<button data-consent-key="allow-host" onclick={() => answerPrompt('allow-host', ct('chat.allow_host_in_chat'))} class="rounded-[var(--radius-sm)] border border-success/30 bg-bg px-3 py-1.5 text-sm text-success hover:bg-success/15 transition-opacity">{ct('chat.allow_host_in_chat')}</button>
 						{/if}
+						{#if pendingPermission.consent === 'guard-door' && pendingPermission.consentDoor && !isMandateSession()}
+							<!-- This door on this shop treated like other writes from now on: only this button sets it,
+							     and only the owner in the browser; the server stores the door it asked about. -->
+							<button data-consent-key="allow-door" onclick={() => answerPrompt('allow-door', ctf('chat.allow_door', { route: consentDoorRoute(pendingPermission!.consentDoor!) }))} class="rounded-[var(--radius-sm)] border border-success/30 bg-bg px-3 py-1.5 text-sm text-success hover:bg-success/15 transition-opacity">{ctf('chat.allow_door', { route: consentDoorRoute(pendingPermission.consentDoor) })}</button>
+						{/if}
 						<button onclick={() => answerPrompt('deny', ct('chat.deny'))} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{ct('chat.deny')}</button>
 					</div>
+					{#if pendingPermission.consent === 'guard-door' && pendingPermission.consentDoor && !isMandateSession()}
+						<p class="text-xs text-text-subtle" data-consent-hint>{ct('chat.allow_door_hint')}</p>
+					{/if}
 				{:else if toolConsent}
 					<div class="flex flex-wrap gap-2" data-consent-buttons={toolConsent}>
 						{#each consentButtons(toolConsent, pendingPermission.consentAction) as button (button.key)}
@@ -3937,6 +4075,7 @@
 					<!-- Open-ended: user types in normal chat input below -->
 					<p class="text-xs text-text-subtle">{t('chat.hint')}</p>
 				{/if}
+				</div>
 			</div>
 		</div>
 	{/if}
@@ -4184,6 +4323,20 @@
 	     itself can only refuse a yes/no confirmation, never allow one. `secret`/`mail` stay excluded — surfacing a credential
 	     prompt's context in a persistent bar risks leaking it (pipeline-status.ts). -->
 	</div>
+
+	<!-- While the open question's answer buttons lie below what is seen of the stack, a row under the
+	     stack says the answer is further down. Under it, not over it: an overlay hid part of the
+	     question it points to. Once it stood for a question, its row stays until the card goes; with
+	     nothing below it is an empty band of the same height, with no button to hit. -->
+	{#if cueShown || (cueKey !== null && cueSeenFor === cueKey)}
+		<div data-prompt-answer-row class="flex shrink-0 justify-center border-t border-border bg-bg-subtle py-1">
+			{#if cueShown}
+				<button data-prompt-answer-below type="button" onclick={readOnToAnswer} class="whitespace-nowrap rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-xs text-text-muted hover:text-text">{ct('chat.prompt_answer_below')} <span aria-hidden="true">↓</span></button>
+			{:else}
+				<span aria-hidden="true" class="invisible inline-block whitespace-nowrap rounded-[var(--radius-sm)] border border-transparent px-2 py-0.5 text-xs">{ct('chat.prompt_answer_below')} ↓</span>
+			{/if}
+		</div>
+	{/if}
 
 	<!-- OUTSIDE the scrollable stack on purpose: both of these exist to be
 		 GUARANTEED visible (the anchor locates a waiting prompt, the activity

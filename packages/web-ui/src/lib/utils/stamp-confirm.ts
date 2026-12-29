@@ -112,11 +112,12 @@ export function awaitsOwnerStamp(row: StampRow): boolean {
 
 /**
  * Whether the view offers the owner a stamp of this row at all. Not at a paused plan (the confirm
- * route refuses it as paused; the takeover is its way), and not at a bulk effect (it locks its
- * confirmation).
+ * route refuses it as paused; the takeover is its way), not at a bulk effect (it locks its
+ * confirmation), and not at the backup plan (only the Backups page's save stamps it; the confirm
+ * route refuses it).
  */
 export function stampable(row: StampRow): boolean {
-	return row.paused !== true && !(row.effect ?? '').startsWith('bulk_');
+	return row.paused !== true && !(row.effect ?? '').startsWith('bulk_') && row.effect !== 'backup';
 }
 
 /**

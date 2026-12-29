@@ -401,20 +401,94 @@ describe('a chat message sent again with its key (real engine)', () => {
     }
   }, 60_000);
 
-  it('a message without a key neither reads nor frees a reservation: it runs as before', async () => {
+  it('a message without a key while a keyed one is prepared gets the busy 409, and frees nothing', async () => {
     const sid = await newSession();
     const token = Symbol('held-by-a');
     internals().turnReservations.set(sid, { token, clientKey: 'aaaaaaaaaaaaaaaa' });
     try {
-      mockProcess.mockResolvedValueOnce(endTurn('answer'));
       const res = await run(sid, { task: 'Ohne Schlüssel' });
-      expect(res.status, res.text).toBe(200);
+      expect(res.status).toBe(409);
+      expect(res.json()).toEqual({ error: 'A run is already in progress for this session' });
       expect(internals().turnReservations.get(sid)?.token).toBe(token);
-      expect(runsOf(sid)).toEqual([{ status: 'completed', client_key: null, client_author: null }]);
+      expect(mockProcess).not.toHaveBeenCalled();
+      expect(runsOf(sid)).toEqual([]);
     } finally {
       internals().turnReservations.delete(sid);
     }
   }, 60_000);
+
+  describe('a message without a key holds the thread while it is prepared', () => {
+    const pdf = Buffer.from('%PDF-1.4 test').toString('base64');
+    const withUpload = { task: 'Lies das', files: [{ name: 'rechnung.pdf', type: 'application/pdf', data: pdf }] };
+
+    it('a second message without a key, sent while the first one\'s upload is read, gets the busy 409; one run, one read', async () => {
+      const sid = await newSession();
+      let open: () => void = () => undefined;
+      extract.gate = new Promise<void>((r) => { open = r; });
+      mockProcess.mockResolvedValueOnce(endTurn('gelesen'));
+      const first = run(sid, withUpload);
+      await until(() => extract.calls === 1, 'the first request is inside the document reader');
+      try {
+        expect(internals().runningSessions.has(sid), 'positive control: the first run holds no slot yet').toBe(false);
+        const second = await run(sid, withUpload);
+        expect(second.status).toBe(409);
+        expect(second.json()).toEqual({ error: 'A run is already in progress for this session' });
+      } finally {
+        open();
+      }
+      expect((await first).status).toBe(200);
+      expect(extract.calls, 'the second request read no upload').toBe(1);
+      expect(mockProcess).toHaveBeenCalledTimes(1);
+      expect(runsOf(sid)).toHaveLength(1);
+      expect(internals().turnReservations.has(sid)).toBe(false);
+    }, 60_000);
+
+    it('a keyed message, sent while one without a key is prepared, gets the busy 409 and starts nothing', async () => {
+      const sid = await newSession();
+      let open: () => void = () => undefined;
+      extract.gate = new Promise<void>((r) => { open = r; });
+      mockProcess.mockResolvedValueOnce(endTurn('gelesen'));
+      const first = run(sid, withUpload);
+      await until(() => extract.calls === 1, 'the first request is inside the document reader');
+      try {
+        const keyed = await run(sid, { task: 'Mit Schlüssel', client_key: randomUUID() });
+        expect(keyed.status).toBe(409);
+        expect(keyed.json()).toEqual({ error: 'A run is already in progress for this session' });
+      } finally {
+        open();
+      }
+      expect((await first).status).toBe(200);
+      expect(mockProcess).toHaveBeenCalledTimes(1);
+      expect(runsOf(sid)).toEqual([{ status: 'completed', client_key: null, client_author: null }]);
+    }, 60_000);
+
+    it('one that ends early after the busy check frees the thread: the next message runs', async () => {
+      const sid = await newSession();
+      const empty = await run(sid, { task: '' });
+      expect(empty.status).toBe(400);
+      expect(internals().turnReservations.has(sid)).toBe(false);
+      mockProcess.mockResolvedValueOnce(endTurn('answer'));
+      const res = await run(sid, { task: 'Jetzt mit Text' });
+      expect(res.status, res.text).toBe(200);
+      expect(internals().turnReservations.size).toBe(0);
+    }, 60_000);
+
+    it('one whose upload fails while it is read frees the thread: the next message runs', async () => {
+      const sid = await newSession();
+      let fail: (e: Error) => void = () => undefined;
+      extract.gate = new Promise<void>((_r, reject) => { fail = reject; });
+      const first = run(sid, withUpload);
+      await until(() => extract.calls === 1, 'the request is inside the document reader');
+      expect(internals().turnReservations.has(sid), 'positive control: the thread is held').toBe(true);
+      fail(new Error('reader broke'));
+      expect((await first).status).toBeGreaterThanOrEqual(400);
+      expect(internals().turnReservations.has(sid)).toBe(false);
+      extract.gate = null;
+      mockProcess.mockResolvedValueOnce(endTurn('answer'));
+      const res = await run(sid, { task: 'Noch einmal' });
+      expect(res.status, res.text).toBe(200);
+    }, 60_000);
+  });
 
   it('a key out of form is refused with 400 before anything runs; a UUID, 32 hex and a key with an underscore run', async () => {
     const sid = await newSession();
@@ -734,7 +808,7 @@ describe('a chat message sent again with its key (real engine)', () => {
       expect(runsOf(sid)).toEqual([{ status: 'completed', client_key: null, client_author: null }]);
     }, 60_000);
 
-    it('a message without a key is not held, so a stop before its start does not reach it', async () => {
+    it('a stop before the start of a message without a key does not reach it: the message still runs', async () => {
       const sid = await newSession();
       let open: () => void = () => undefined;
       extract.gate = new Promise<void>((r) => { open = r; });

@@ -22,6 +22,7 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
+	import { isConsentDoor, type ConsentDoor } from '../contract/prompt.js';
 
 	interface ApiEndpoint { method: string; path: string; description: string; }
 	interface ApiProfile { id: string; name: string; base_url: string; description: string; /** Who set it up (`owner` or `mandate:<address>`). */ created_by?: string; auth?: { type: string; oauth?: { preset_id?: string } }; endpoints?: ApiEndpoint[]; guidelines?: string[]; oauth_grant?: OAuthGrantView & { state?: unknown; revoked_at?: unknown };
@@ -286,6 +287,47 @@
 		void goto('/app');
 	}
 
+	// The plugin doors the owner lets be treated like other writes, one row each, with the way to take
+	// one back. Set only at the door question in the chat; the server keeps the list and takes a row
+	// back only in the owner's browser session. A mandate's session neither loads nor shows it.
+	interface DoorAllow extends ConsentDoor { route: string }
+	let doorAllows = $state<DoorAllow[]>([]);
+	let doorsFailed = $state<string | null>(null);
+	let doorRemoving = $state(false);
+
+	async function loadDoors(): Promise<void> {
+		try {
+			const res = ensureOk(await fetch(`${getApiBase()}/plugin-door-allows`));
+			const body = (await res.json()) as { allows?: unknown };
+			const rows = Array.isArray(body.allows) ? body.allows : [];
+			doorAllows = rows.flatMap((row: unknown) => {
+				const r = row as Record<string, unknown> | null;
+				return r !== null && isConsentDoor(r) && typeof r['route'] === 'string' ? [{ host: r.host, door: r.door, name: r.name, route: r['route'] }] : [];
+			});
+			doorsFailed = null;
+		} catch (err: unknown) {
+			doorsFailed = loadFailedText(err);
+		}
+	}
+
+	async function removeDoor(allow: DoorAllow): Promise<void> {
+		doorRemoving = true;
+		let refused = false;
+		try {
+			const res = await fetch(`${getApiBase()}/plugin-door-allows/${encodeURIComponent(allow.host)}/${encodeURIComponent(allow.door)}/${encodeURIComponent(allow.name)}`, { method: 'DELETE' });
+			// Gone already (404) is what was asked for; any other refusal keeps the row and says so.
+			refused = !res.ok && res.status !== 404;
+		} catch {
+			refused = true;
+		} finally {
+			doorRemoving = false;
+		}
+		await loadDoors();
+		if (refused) doorsFailed = t('apis.plugin_doors.not_removed');
+	}
+
+	$effect(() => { if (isOwnerSession()) void loadDoors(); /* catches and sets its error */ });
+
 	$effect(() => { void loadProfiles(); /* catches and sets its error */ void loadNotices(); void loadSettingsViewer(); void loadManagedStatus(); /* never rejects; picks the sentence of a refused store delete */ });
 </script>
 
@@ -547,5 +589,28 @@
 				</div>
 			{/each}
 		</div>
+	{/if}
+
+	<!-- The plugin doors treated like other writes: the owner's alone, so a mandate's session does not show them. -->
+	<!-- Only with entries: a list that could not be loaded is left out, as one with none. -->
+	{#if isOwnerSession() && doorAllows.length > 0}
+		<section class="mt-8 space-y-2" data-testid="plugin-door-allows">
+			<h2 class="text-sm font-medium">{t('apis.plugin_doors.title')}</h2>
+			<p class="text-xs text-text-subtle" data-plugin-doors-intro>{t('apis.plugin_doors.intro')}</p>
+			{#if doorsFailed !== null}
+				<p class="text-sm text-danger" role="alert">{doorsFailed}</p>
+			{/if}
+			{#each doorAllows as allow (`${allow.host} ${allow.door} ${allow.name}`)}
+				<div class="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-border p-3" data-plugin-door>
+					<span class="text-sm break-words">{tf('apis.plugin_doors.row', { route: allow.route, host: allow.host })}</span>
+					<button
+						type="button"
+						class="text-xs text-text-subtle hover:text-danger transition-colors shrink-0"
+						disabled={doorRemoving}
+						onclick={() => void removeDoor(allow)}
+					>{t('common.remove')}</button>
+				</div>
+			{/each}
+		</section>
 	{/if}
 </div>

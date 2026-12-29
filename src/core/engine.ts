@@ -50,6 +50,8 @@ import { AuditLog, recordMandateRevoked } from './audit-log.js';
 import { auditRetentionState, sqliteErrorCode, sweepAuditLog, type AuditSweepRecord } from './audit-retention.js';
 import type { AuditRetentionState } from '../contract/http.js';
 import { MandateEnds, liveIn } from './mandate-ends.js';
+import { PluginDoorAllowStore } from './plugin-door-allow.js';
+import { releasePluginDoorAllowSource, setPluginDoorAllowSource } from './outbound-write.js';
 import { OwnerSessions, OWNER_SESSIONS_GENERATION_KEY } from './owner-sessions.js';
 import { pauseEndedPlans } from './plan-pause.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
@@ -418,6 +420,9 @@ export class Engine {
   private engineDb: EngineDb | null = null;
   private _mandateEnds: MandateEnds | null = null;
   private _ownerSessions: OwnerSessions | null = null;
+  /** The plugin doors the owner lets be treated like other writes (v111), and the source the readings take them from. */
+  private _pluginDoorAllows: PluginDoorAllowStore | null = null;
+  private _pluginDoorAllowSource: (() => ReadonlySet<string>) | null = null;
   /** The live generation of a boot without engine.db (see where it is set); null while the store is there. */
   private _ownerSessionsFallback: number | null = null;
   private securityAudit: import('./security-audit.js').SecurityAudit | null = null;
@@ -1535,6 +1540,14 @@ export class Engine {
     }
     // And the end of each mandate (v24), which a later reader checks without a request.
     this._mandateEnds = this.engineDb ? new MandateEnds(this.engineDb.getDb()) : null;
+    // And the plugin doors the owner lets be treated like other writes (v111): every reading of a
+    // write takes them from here (`setPluginDoorAllowSource`). Without engine.db none is allowed.
+    this._pluginDoorAllows = this.engineDb ? new PluginDoorAllowStore(this.engineDb.getDb()) : null;
+    if (this._pluginDoorAllows !== null) {
+      const doors = this._pluginDoorAllows;
+      this._pluginDoorAllowSource = () => doors.snapshot();
+      setPluginDoorAllowSource(this._pluginDoorAllowSource);
+    }
     this._toolContext.mandateEnds = this._mandateEnds;
     // And the live generation of the owner's sessions (v74). Published for the web UI, which runs in
     // this process on a managed instance and checks the same generation (`readSessionToken`).
@@ -3325,6 +3338,8 @@ export class Engine {
   getMandateEnds(): MandateEnds | null { return this._mandateEnds; }
   /** When the owner's sessions were last ended; null without engine.db, and then none can be ended. */
   getOwnerSessions(): OwnerSessions | null { return this._ownerSessions; }
+  /** The plugin doors the owner lets be treated like other writes; only the owner's routes write it. */
+  getPluginDoorAllows(): PluginDoorAllowStore | null { return this._pluginDoorAllows; }
   /** The live generation of the owner's sessions: the store's, or this boot's without engine.db. Throws when the store cannot be read. */
   liveOwnerGeneration(): number { return this._ownerSessions !== null ? this._ownerSessions.generation() : this._ownerSessionsFallback ?? 0; }
 
@@ -4127,6 +4142,14 @@ export class Engine {
   /** Start the background worker loop. Call from long-lived server modes (HTTP API). */
   startWorkerLoop(intervalMs?: number | undefined): void {
     if (this._workerLoop) return; // already started
+    // At most one backup plan before the loop reads due triggers (`backup-schedule.ts`). A failure
+    // here does not keep the loop from starting: what it leaves is a second stamped plan at most,
+    // and the next start tries again.
+    try {
+      this._taskManager?.reconcileBackupPlan();
+    } catch {
+      // nothing to undo: reconcile only deletes rows
+    }
     this._workerLoop = new WorkerLoop(this, this._notificationRouter, intervalMs);
     this._workerLoop.start();
   }
@@ -4390,6 +4413,7 @@ export class Engine {
     if (this.runHistory) {
       try { this.runHistory.close(); } catch { /* ignore */ }
     }
+    if (this._pluginDoorAllowSource !== null) releasePluginDoorAllowSource(this._pluginDoorAllowSource);
     if (this.engineDb) {
       try { this.engineDb.close(); } catch { /* ignore */ }
     }

@@ -237,6 +237,8 @@ export interface AgentConfig {
   createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
   /** The hosts the owner allowed for further reads per chat (`ReadHostYes`); the session passes its own. */
   readHostYes?: import('../core/read-host-yes.js').ReadHostYes | undefined;
+  /** The hosts of saved connections the owner allowed for further reads per chat (`ConnectionHostYes`); the session passes its own. */
+  connectionHostYes?: import('../core/connection-host-yes.js').ConnectionHostYes | undefined;
   /** The conversation's allowed link targets (`AllowedTargets`); the session and a spawning parent pass theirs. */
   allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
   /**
@@ -819,7 +821,8 @@ export interface LynoxUserConfig {
   disabled_tools?: string[] | undefined;
   /** Directory for backup storage. Default: ~/.lynox/backups */
   backup_dir?: string | undefined;
-  /** Cron schedule for automatic backups. Default: '0 3 * * *' (daily 3 AM). */
+  /** Read by nothing. The backup plan is the trigger the Backups page writes (`backup-schedule.ts`);
+   *  the key stays only so a config file that still carries it loads. */
   backup_schedule?: string | undefined;
   /** Days to retain old backups. Default: 30. Set 0 to disable auto-deletion. */
   backup_retention_days?: number | undefined;
