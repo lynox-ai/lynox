@@ -39,8 +39,8 @@
 			<p>{t('llm.provider_switch.body_a')}<a href={dpaHref} target="_blank" rel="noopener" class="text-accent-text underline">{t('llm.provider_switch.dpa_link')}</a>{t('llm.provider_switch.body_b')}</p>
 			<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
 				<button type="button" onclick={decide} disabled={busy}
-					class="rounded-[var(--radius-sm)] bg-accent px-3 py-1.5 text-accent-contrast disabled:opacity-50">{t('llm.provider_switch.button')}</button>
-				{#if failed}<span class="text-danger-text" role="alert">{t('llm.provider_switch.failed')}</span>{/if}
+					class="rounded-[var(--radius-sm)] bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50">{t('llm.provider_switch.button')}</button>
+				{#if failed}<span class="text-danger" role="alert">{t('llm.provider_switch.failed')}</span>{/if}
 			</div>
 			<p class="text-text-muted">{t('llm.provider_switch.no')}</p>
 		</section>
