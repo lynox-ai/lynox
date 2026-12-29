@@ -1152,7 +1152,11 @@ export class BackupManager {
 
       // An erasure that began while the copy was made: the copy does not stay, checked or not, nor go up to Drive.
       if (this.storeErasureSeen() !== seen) {
+        // Broken before anything else, and its manifest goes first: a folder that cannot be removed
+        // is then neither listed nor restored as a backup, in this process or after a restart.
+        this._broken.add(timestamp);
         try {
+          rmSync(join(finalDir, 'manifest.json'), { force: true });
           rmSync(finalDir, { recursive: true, force: true });
         } catch (err) {
           process.stderr.write(`[lynox:backup] A backup made while a store connection's data began to be erased could not be removed (${(err as NodeJS.ErrnoException).code ?? 'unknown error'}) — remove the newest backup folder by hand\n`);

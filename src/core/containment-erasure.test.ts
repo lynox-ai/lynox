@@ -5,7 +5,7 @@
  * copy; the deletion itself is not built yet, so every run stops at `enumerated` with its mark set.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -612,6 +612,53 @@ describe('a backup while a store connection\'s erasure is open', () => {
     // The control: the same record at both looks keeps the copy.
     const same = new MarkedMidway('none', dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
     expect((await same.createBackup()).success).toBe(true);
+  });
+
+  it('a copy an erasure began under that fails its check is not kept either, even the one a restore keeps', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    class MarkedMidway extends BackupManager {
+      asked = 0;
+      protected override storeErasureSeen(): string | null { return ++this.asked > 1 ? null : 'none'; }
+    }
+    const backups = new MarkedMidway(dir, { backupDir, retentionDays: 30, encrypt: false }, null);
+    // Every file names a wrong checksum, so the copy's own check refuses it.
+    type Entry = { path: string; size_bytes: number; checksum_sha256: string; type: string };
+    const inner = backups as unknown as { fileEntry(dir: string, rel: string, type: string): Entry };
+    const real = inner.fileEntry.bind(backups);
+    vi.spyOn(inner, 'fileEntry').mockImplementation((d, rel, type) => ({ ...real(d, rel, type), checksum_sha256: '0'.repeat(64) }));
+    expect(await backups.createBackup({ keepUnverified: true })).toMatchObject({ success: false, path: '', code: 'store_erasure_open' });
+    expect(readdirSync(backupDir)).toEqual([]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a copy an erasure began under that cannot be removed is neither listed nor restored, also by a new process', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    class MarkedMidway extends BackupManager {
+      asked = 0;
+      protected override storeErasureSeen(): string | null {
+        if (++this.asked === 1) return 'none';
+        // The folder the copy sits in can no longer be written: the copy cannot be removed.
+        chmodSync(backupDir, 0o500);
+        return null;
+      }
+    }
+    const backups = new MarkedMidway(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+    try {
+      const lines: string[] = [];
+      const log = vi.spyOn(process.stderr, 'write').mockImplementation((l) => { lines.push(String(l)); return true; });
+      expect(await backups.createBackup()).toMatchObject({ success: false, code: 'store_erasure_open' });
+      log.mockRestore();
+      expect(lines.join('')).toContain('could not be removed');
+      const [left] = readdirSync(backupDir);
+      expect(left).toBeDefined();
+      expect(backups.listBackups()).toEqual([]);
+      const fresh = new BackupManager(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+      expect(fresh.listBackups()).toEqual([]);
+      expect(await fresh.restoreBackup(join(backupDir, left!))).toMatchObject({ success: false });
+    } finally {
+      chmodSync(backupDir, 0o700);
+    }
   });
 
   it('reads an erasure that was marked and released as a change of the record', async () => {
