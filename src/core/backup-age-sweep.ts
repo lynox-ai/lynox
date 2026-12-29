@@ -86,7 +86,7 @@ export async function sweepBackupAge(
     if (refreshed.status === 'disturbed') return 'waited';
     const past = manager.pastBound(at);
     // A backup the prune keeps on purpose, because it or a newer one could not be checked or shown
-    // usable, is counted past the bound too: the line names that cause, not a removal that failed.
+    // usable, is counted past the bound too: the line then names that cause beside a removal that failed.
     const checks = manager.checksHeld(at);
     if (past > 0) {
       log(checks
