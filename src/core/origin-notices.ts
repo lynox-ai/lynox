@@ -1290,11 +1290,12 @@ export function originCardMail(origin: SendOrigin, lang: NoticeLanguage): string
   return lang === 'de' ? `Empfänger stammt aus ${from}.` : `Recipient comes from ${from}.`;
 }
 
-/** Added to the network question for `bash` once the conversation has read outside content. */
-export function originBashAfterForeign(lang: NoticeLanguage): string {
-  return lang === 'de'
+/** Added to the network question for `bash` once the conversation has read outside content. lynox's
+ *  own words, so frame: spliced into the question as a value, it stood in a value box. */
+export function originBashAfterForeign(lang: NoticeLanguage): PromptText {
+  return promptFrame(lang === 'de'
     ? 'Dieses Gespräch hat schon Inhalte von aussen gelesen (Mail, Seite oder Datei). Der Befehl könnte Daten daraus versenden.'
-    : 'This conversation has already read outside content (a mail, page or file). The command could send data from it.';
+    : 'This conversation has already read outside content (a mail, page or file). The command could send data from it.');
 }
 
 /** The run result its owner reads when a trigger's run did not send. */

@@ -766,12 +766,14 @@
 		// A run the refused page alone kept from its work: lynox chose not to read, nothing broke.
 		// Amber, as a run that did not start, never the danger colour.
 		page_not_read: 'text-warning',
+		// A run the held overwrite alone kept from its work: lynox chose not to write, nothing broke.
+		rows_not_written: 'text-warning',
 	};
 	// Colour alone does not tell these apart from the rest (and not at all to a reader
 	// who does not see colour), so every run that did not succeed carries a word. `stopped`
 	// and `halted` share the muted colour, which makes the word the only thing that
 	// separates them; `failed` and `timeout` share the danger colour.
-	const runStatusWord: Record<string, 'tasks.run_failed' | 'tasks.run_timeout' | 'tasks.run_halted' | 'tasks.run_interrupted' | 'tasks.run_stopped' | 'tasks.run_not_run' | 'tasks.run_page_not_read'> = {
+	const runStatusWord: Record<string, 'tasks.run_failed' | 'tasks.run_timeout' | 'tasks.run_halted' | 'tasks.run_interrupted' | 'tasks.run_stopped' | 'tasks.run_not_run' | 'tasks.run_page_not_read' | 'tasks.run_rows_not_written'> = {
 		failed: 'tasks.run_failed',
 		timeout: 'tasks.run_timeout',
 		halted: 'tasks.run_halted',
@@ -779,13 +781,17 @@
 		stopped: 'tasks.run_stopped',
 		not_run: 'tasks.run_not_run',
 		page_not_read: 'tasks.run_page_not_read',
+		rows_not_written: 'tasks.run_rows_not_written',
 	};
 	// The engine stores a run that refused a read as failed, and its cause beside it. Where the cause
 	// says the refused page was all that kept the run from its work (`only`), the card shows the run
 	// by it; a run that also failed for something else stays failed.
 	function shownRunStatus(trigger: Trigger): string {
 		const reason = trigger.blocked_reason;
-		return trigger.last_run_status === 'failed' && reason?.kind === 'read_refused' && reason.only === true ? 'page_not_read' : trigger.last_run_status ?? '';
+		if (trigger.last_run_status !== 'failed' || reason === undefined || reason === null) return trigger.last_run_status ?? '';
+		if (reason.kind === 'read_refused' && reason.only === true) return 'page_not_read';
+		if (reason.kind === 'overwrite_held' && reason.only === true) return 'rows_not_written';
+		return trigger.last_run_status;
 	}
 
 	$effect(() => { void loadTriggers(); void loadSettingsViewer(); /* both catch their errors */ });
@@ -940,11 +946,16 @@
 								{#if viewer === 'owner' && trigger.blocked_reason.kind === 'read_refused' && trigger.blocked_reason.asks === true}
 								<p class="mt-1 text-xs text-text-muted break-words" data-read-refused-way>{t('triggers.run_cause.read_refused_way')}</p>
 								{/if}
+								<!-- The same for a held overwrite: a run on its own is held again; in the chat lynox asks the
+								     owner before it overwrites. -->
+								{#if viewer === 'owner' && trigger.blocked_reason.kind === 'overwrite_held' && trigger.blocked_reason.asks === true}
+								<p class="mt-1 text-xs text-text-muted break-words" data-overwrite-held-way>{t('triggers.run_cause.overwrite_held_way')}</p>
+								{/if}
 							{/if}
 							<!-- A failed workflow run: its error is the run's own text, which this list never shows; the
 							     line points to the run, where it is shown. Only where the engine named a run the reader
 							     may open. -->
-							{#if failedRunLink(trigger) && shownRunStatus(trigger) !== 'page_not_read'}
+							{#if failedRunLink(trigger) && shownRunStatus(trigger) !== 'page_not_read' && shownRunStatus(trigger) !== 'rows_not_written'}
 								{@const runHref = failedRunLink(trigger)!}
 								<p class="mt-1 text-xs text-text-muted break-words" data-failed-run-link>{t('tasks.run_error_in_run')} <a class="text-accent-text underline" href={runHref}>{t('tasks.open_run')}</a></p>
 							{/if}

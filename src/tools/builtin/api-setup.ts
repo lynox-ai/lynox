@@ -1954,7 +1954,7 @@ async function askBindingGrowth(agent: IAgent, profile: ApiProfile, act: 'saved'
   const grow: Array<{ name: string; endpoints: string[] }> = [];
   for (const { name, bound } of needs) {
     if (agent.runSignal?.aborted) { noteOwnStopSentence(); return { refusal: `Blocked: profile "${profile.id}" was not ${act} — the run was stopped before the owner could be asked.` }; }
-    const answer = await agent.promptUser(pv`${bindingQuestion(name, bound, dest.filter((e) => !bound.includes(e)), agent.dialogLanguage ?? 'en')}`, consentOptions('guard'), consentMeta('guard'));
+    const answer = await agent.promptUser(pv`${bindingQuestion(name, bound, dest.filter((e) => !bound.includes(e)), agent.dialogLanguage ?? 'en', heldForQuestion(agent, name))}`, consentOptions('guard'), consentMeta('guard'));
     const outcome = decideConsent('guard', answer);
     if (outcome !== 'allow') {
       return { refusal: consentRefusal(outcome, `Blocked: profile "${profile.id}" was not ${act} — the owner did not allow "${shapedForLog(name, DERIVED_NAME_SHAPE, 80)}" to go to its destinations.`) };
@@ -1962,6 +1962,30 @@ async function askBindingGrowth(agent: IAgent, profile: ApiProfile, act: 'saved'
     grow.push({ name, endpoints: dest });
   }
   return { grow };
+}
+
+/**
+ * `false` only where the store knows no value under `name` at all, so the binding question may say
+ * it is not stored yet; asked without reading a value out and without an audit event.
+ * `holds` alone does not say that: it answers whether a value would be handed out NOW, and a value
+ * from the environment not yet consented to, or one whose time ran out, is there but not handed
+ * out. So a name the store lists (`listNames`, or a row of the vault file, `listVaultNames`, which
+ * also holds rows it could not decrypt) is never called not stored. `undefined` wherever the store
+ * cannot say it plainly: no store, a store without `holds` or without `listVaultNames` (a scoped
+ * view cannot see the file), a name outside this run's scope, or an infrastructure secret (never a
+ * profile's value); the question then reads as it did. Raw on purpose, not through a profile's
+ * view: only the owner is asked this question (`askBindingGrowth`), and a value hidden from the
+ * profile is still stored.
+ */
+function heldForQuestion(agent: IAgent, name: string): boolean | undefined {
+  const store = agent.secretStore;
+  if (!store || store.holds === undefined || isInfraSecret(name)) return undefined;
+  if (store.explainUnresolved?.(name) === 'out-of-scope') return undefined;
+  if (store.holds(name)) return true; // heldForQuestion: owner-only binding question
+  const fileRows = (store as { listVaultNames?: () => string[] }).listVaultNames;
+  if (fileRows === undefined) return undefined;
+  if (store.listNames().includes(name) || fileRows.call(store).includes(name)) return undefined;
+  return false;
 }
 
 /** Record what the owner allowed at a save that went through. */

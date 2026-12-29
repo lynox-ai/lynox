@@ -2389,6 +2389,31 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			clearTimeout(timer);
 		}
 	};
+	/** The same message sent again while it waits: after its key's wait, and in the busy poll. Bound
+	 *  like the sends above: no headers in `headersMs` and it fails as one without an answer
+	 *  (RunSendTimeoutError). `stop` is the wait's own controller: a cut of it, before the headers or
+	 *  while the answer is read, cuts this send too. Both callers read `stop` in their own catch
+	 *  before this error, so a stop ends the turn as stopped. */
+	const sendAgain = async (stop: AbortSignal): Promise<Response> => {
+		const own = new AbortController();
+		if (stop.aborted) own.abort();
+		else stop.addEventListener('abort', () => own.abort(), { once: true });
+		// run-group-starter: the bound on one send's wait for the headers of its answer.
+		const timer = setTimeout(() => own.abort(), headersMs);
+		try {
+			return await fetch(`${getApiBase()}/sessions/${sid}/run`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(payload),
+				signal: own.signal,
+			});
+		} catch (err) {
+			if (own.signal.aborted) throw new RunSendTimeoutError();
+			throw err;
+		} finally {
+			clearTimeout(timer);
+		}
+	};
 
 	/** The wait before the turn's one retry. A stop of this turn ends it at once; the send after
 	 *  it then ends the turn as stopped. */
@@ -2603,12 +2628,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch));
 					return true;
 				}
-				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify(payload),
-					signal: controller.signal,
-				});
+				res = await sendAgain(controller.signal);
 			} catch (err) {
 				// Cut on its way: it may have reached the server.
 				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch)); return true; }
@@ -2778,12 +2798,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				});
 				if (signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) { bailedOut = true; break; }
 				try {
-					res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify(payload),
-						signal,
-					});
+					res = await sendAgain(signal);
 				} catch (err) {
 					if (signal.aborted) { bailedOut = true; break; }
 					throw err;
@@ -3988,6 +4003,9 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const chip = projectKnowledgeWrite(
 				[...allKnowledgeWrites(messages), ...(msg.knowledgeWrites ?? [])], data);
 			if (chip) addKnowledgeChips(msg, [chip]);
+			// A write queued for review in this turn waits here too: the line under the chat
+			// asks the server again rather than adding one, so the count stays the server's.
+			if (chip?.status === 'pending_review') void refreshThreadPendingCount();
 			break;
 		}
 		case 'allowed_target': {
@@ -5362,19 +5380,26 @@ export function getThreadPendingCount(): number {
 	return threadPending;
 }
 
+/** Numbers each count request; only the latest one may set the count. */
+let threadPendingAsked = 0;
+
 export async function refreshThreadPendingCount(): Promise<void> {
 	const sid = sessionId;
-	if (!sid) { threadPending = 0; return; }
+	const asked = ++threadPendingAsked;
+	// Guarded against a stale response: the fetch below may resolve when the user is already
+	// in another conversation, or after a later request for this one has answered (two writes
+	// queued in one turn ask twice). Either older answer is the wrong thing to show.
+	const set = (n: number): void => { if (asked === threadPendingAsked && sessionId === sid) threadPending = n; };
+	if (!sid) { set(0); return; }
+	// A request that fails leaves the count as it is. Opening a chat resets it before asking,
+	// so a failure there still shows nothing; during a turn it keeps the count the line had.
 	try {
 		const res = await fetch(`${getApiBase()}/knowledge/queue/count?thread=${encodeURIComponent(sid)}`);
-		if (!res.ok) { threadPending = 0; return; }
+		if (!res.ok) return;
 		const body = (await res.json()) as { pendingCount?: number };
-		// Guarded against a stale response landing after a thread switch: the fetch above may
-		// resolve when the user is already elsewhere, and a count from the previous
-		// conversation is exactly the wrong thing to show.
-		if (sessionId === sid) threadPending = typeof body.pendingCount === 'number' ? body.pendingCount : 0;
+		set(typeof body.pendingCount === 'number' ? body.pendingCount : 0);
 	} catch {
-		threadPending = 0;
+		// Kept as it is; see above.
 	}
 }
 

@@ -822,7 +822,7 @@ describe('the stamp part names settings, and shows no stored value', () => {
 			it('says how many, opens the same preview, and its confirm sends what that preview showed', async () => {
 				await open('owner', { ...STAMPED, sitesUnconfirmed: { count: 2, afterOutside: false } }, {
 					'GET /workflows/wf-1/stamp-preview': [{ status: 200, body: { ...twoSteps('d1', undefined, { hosts: HOSTS }), stampedAt: '2026-12-01T08:00:00.000Z', awaitsStamp: false } }],
-					'POST /workflows/wf-1/confirm': [{ status: 200, body: { stampedAt: '2026-12-01T08:00:00.000Z', awaitsStamp: false } }],
+					'POST /workflows/wf-1/confirm': [{ status: 200, body: { stampedAt: '2026-12-01T08:00:00.000Z', awaitsStamp: false, sitesOnly: true } }],
 				});
 				expect(q('sites-unconfirmed')?.textContent?.trim()).toBe('Dieser Workflow nennt 2\u00a0Seiten, die du noch nicht bestätigt hast. Läuft er geplant und hat vorher fremde Inhalte gelesen, scheitert das Lesen von diesen Seiten, bis du sie bestätigst.');
 				expect(q('stamp-review')).toBeNull();
@@ -834,6 +834,18 @@ describe('the stamp part names settings, and shows no stored value', () => {
 				// The stamp held before: the notice says the sites were confirmed, not that plans can run it now.
 				expect(target.textContent).toContain('Seiten bestätigt. Läuft der Workflow geplant, liest er jetzt ohne Rückfrage von ihnen.');
 				expect(target.textContent).not.toContain('Pläne können diesen Workflow jetzt ausführen.');
+			});
+
+			it('says the steps were confirmed when the confirm wrote a new stamp over a preview that showed a holding one', async () => {
+				await open('owner', { ...STAMPED, sitesUnconfirmed: { count: 2, afterOutside: false } }, {
+					'GET /workflows/wf-1/stamp-preview': [{ status: 200, body: { ...twoSteps('d1', undefined, { hosts: HOSTS }), stampedAt: '2026-12-01T08:00:00.000Z', awaitsStamp: false } }],
+					'POST /workflows/wf-1/confirm': [{ status: 200, body: { stampedAt: '2026-12-23T08:00:00.000Z', awaitsStamp: false, sitesOnly: false } }],
+				});
+				await click(q('sites-review'));
+				await click(q('stamp-confirm'));
+				// A goal edit between preview and confirm cleared the stamp: plans can run it again now.
+				expect(target.textContent).toContain('Schritte bestätigt. Pläne können diesen Workflow jetzt ausführen.');
+				expect(target.textContent).not.toContain('Seiten bestätigt.');
 			});
 
 			it('says every scheduled run fails when it was written after outside content, for one site', async () => {
