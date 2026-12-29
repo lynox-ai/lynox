@@ -248,9 +248,10 @@ describe("a run's end with member lines, by reader", () => {
     expect(byOwner).toContain(`• ${LINE}`);
   });
   it('v112 marks, by end, only a result v80 left that may hold lines; the owner reads it as stored, a mandate the sentence; a second start changes nothing', () => {
-    // A v111 database: the current schema with the versions from v112 on taken back out and v114's
-    // image columns dropped (so v114 can add them again), results as a run end stored them before the
-    // lines had their own column.
+    // A v111 database: the current schema with the versions from v112 on taken back out, results as a
+    // run end stored them before the lines had their own column. Only what a migration cannot run over
+    // again is undone: v114's four bulk_targets columns are dropped (its ADD COLUMN would fail), v113's
+    // table and index stay (its CREATE is IF NOT EXISTS).
     const path = join(dir, 'v111.db');
     new EngineDb(path, '').close();
     const raw = new Database(path);
