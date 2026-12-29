@@ -167,7 +167,7 @@ import type {
 } from '../contract/http.js';
 import { readMandateRevocation, MANDATE_REVOCATION_MAX, isChatRunClientKey, CP_EXPORT_REQUEST_HEADER, type ChatRunConflictCode } from '../contract/http.js';
 import { WallClockBudget } from './wall-clock-budget.js';
-import { resolveClientIp } from './client-ip.js';
+import { resolveClientIp, trustedProxyInterfaceProblem } from './client-ip.js';
 import { awaitsOwnQuestion } from './own-question.js';
 import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
@@ -4633,8 +4633,9 @@ export class LynoxHTTPApi {
    * the Web UI's owner session (`ownerSession`): `<nonce>.<owner principal>.<ts>.<hmac>`,
    * so a refresh also moves a self-hosted cookie without a principal to the owner's form.
    *
-   * `trustProxy` mirrors the gate used for `x-forwarded-for` (managed
-   * deployments behind Traefik) — without it, an unprotected self-hosted
+   * `trustProxy` is the LYNOX_TRUST_PROXY switch that also gates `x-forwarded-for`
+   * (managed deployments behind Traefik), without the interface check
+   * LYNOX_TRUSTED_PROXY_INTERFACE adds there — without it, an unprotected self-hosted
    * instance could be tricked by a client-supplied `X-Forwarded-Proto:
    * http` header to drop the `Secure` attribute, enabling MITM cookie
    * theft. When the proxy isn't trusted we still detect TLS via
@@ -5109,6 +5110,9 @@ export class LynoxHTTPApi {
     const secret = process.env['LYNOX_HTTP_SECRET'];
 
     const trustProxy = process.env['LYNOX_TRUST_PROXY'] === 'true';
+    // Loud once at start: a proxy interface that cannot be used makes all clients share one window.
+    const proxyProblem = trustedProxyInterfaceProblem(trustProxy);
+    if (proxyProblem !== null) process.stderr.write(`[lynox] client address: ${proxyProblem}\n`);
 
     const handler = async (req: IncomingMessage, res: ServerResponse) => {
       const start = Date.now();
