@@ -378,6 +378,7 @@ vi.mock('../core/engine.js', () => ({
     this.getMandateEnds = vi.fn().mockReturnValue(null);
     this.getLegacyMemoryReason = vi.fn().mockReturnValue(null);
     this.getSearchProbeState = vi.fn().mockReturnValue('unconfigured');
+    this.getBackupRetentionState = vi.fn().mockReturnValue('ok');
     this.getSecretReleases = vi.fn().mockReturnValue(null);
     // Each vault secret bound as the boot migration binds it, over whatever store the test swaps
     // in (`tests/helpers/vault-bindings.ts`). The callback tests' token endpoint comes from the
