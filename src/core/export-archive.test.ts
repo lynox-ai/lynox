@@ -927,16 +927,38 @@ describe('prepareArchive', () => {
     expect(data).toEqual({ note: STORE_CONNECTION_EXPORT_NOTE, tables: [], directories: [], containers_unknown: CONTAINERS_UNKNOWN });
   });
 
-  it('fails closed when a later store cannot say which chats it carries rows of', async () => {
+  it('fails closed when a store cannot say which chats it carries rows of under a prefixed key', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-carry-unread-'));
     containedFixture(dir);
-    // A memories table without the column a chat's id is read from: the read fails.
-    const memory = new Database(join(dir, 'agent-memory.db'));
-    memory.exec('CREATE TABLE memories (id TEXT PRIMARY KEY, text TEXT)');
-    memory.close();
+    // The link targets without the column a chat's id is read from behind its prefix: the read fails.
+    const history = new Database(join(dir, 'history.db'));
+    history.exec('DROP TABLE allowed_link_targets; CREATE TABLE allowed_link_targets (address TEXT, source TEXT)');
+    history.close();
     const taken = acquireSlot(dir, 'export', 'http');
     if (!taken.ok) throw new Error('fixture');
     expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers_unknown).toBe(CONTAINERS_UNKNOWN);
+  });
+
+  it('reads every id a later store carries before it names, also past the rows read in one go', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-carry-many-'));
+    const f = containedFixture(dir);
+    leaveRunsAndAudit(dir, f, null);
+    const history = new RunHistory(join(dir, 'history.db'), null);
+    history.getDb().prepare('DELETE FROM runs WHERE session_id = ?').run(f.thread);
+    history.close();
+    new AgentMemoryDb(join(dir, 'agent-memory.db')).close();
+    const memory = new Database(join(dir, 'agent-memory.db'));
+    const insert = memory.prepare(`INSERT INTO memories (id, text, namespace, scope_type, scope_id, source_thread_id, created_at, updated_at) VALUES (?, 'note', 'knowledge', 'global', 'global', ?, datetime('now'), datetime('now'))`);
+    // 2500 other chats first, so the deleted chat's memory is read after the read has let the
+    // event loop through twice.
+    memory.transaction(() => {
+      for (let i = 0; i < 2500; i++) insert.run(`m${String(i)}`, `other-chat-${String(i)}`);
+      insert.run('m-last', f.thread);
+    })();
+    memory.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers?.threads).toEqual([f.thread]);
   });
 
   it('fails closed without engine.db when history.db records a contained chat', async () => {

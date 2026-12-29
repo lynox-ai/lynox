@@ -630,8 +630,12 @@ export async function addCarriedIds(db: Database.Database, store: string, into: 
       for (const key of names) {
         const col = typeof key === 'string' ? key : key.column;
         const prefix = typeof key === 'string' ? '' : key.prefix;
-        const rows = db.prepare(`SELECT DISTINCT substr("${col}", ?) AS id FROM "${table}" WHERE "${col}" IS NOT NULL AND substr("${col}", 1, ?) = ?`)
-          .raw().iterate(prefix.length + 1, prefix.length, prefix) as Iterable<[unknown]>;
+        // Without a prefix every value counts, whatever its storage class: a BLOB never equals the
+        // empty text a prefix check would compare it with, and would be skipped without a word.
+        const rows = (prefix === ''
+          ? db.prepare(`SELECT DISTINCT "${col}" AS id FROM "${table}" WHERE "${col}" IS NOT NULL`).raw().iterate()
+          : db.prepare(`SELECT DISTINCT substr("${col}", ?) AS id FROM "${table}" WHERE "${col}" IS NOT NULL AND substr("${col}", 1, ?) = ?`)
+            .raw().iterate(prefix.length + 1, prefix.length, prefix)) as Iterable<[unknown]>;
         let n = 0;
         // Each read is a scan of a table that may be large: let the event loop through, as the
         // export of a table does.

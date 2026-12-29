@@ -171,6 +171,16 @@ describe('the columns the archive reads "still carried" from', () => {
     }
   });
 
+  it('reads an id stored as a BLOB from a key without a prefix', async () => {
+    const mem = new Database(':memory:');
+    mem.exec('CREATE TABLE bulk_host_probes (run_id)');
+    mem.prepare('INSERT INTO bulk_host_probes (run_id) VALUES (?)').run(Buffer.from('blob-job'));
+    const into: CarriedIds = { threads: new Set(), bulkRuns: new Set() };
+    await addCarriedIds(mem, 'engine.db', into);
+    mem.close();
+    expect([...into.bulkRuns]).toEqual(['blob-job']);
+  });
+
   it('fails a read rather than reading nothing when a declared column is missing', async () => {
     const mem = new Database(':memory:');
     mem.exec('CREATE TABLE bulk_host_probes (host TEXT)');
