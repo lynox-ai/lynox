@@ -11720,8 +11720,10 @@ export class LynoxHTTPApi {
         try { refused = watchRefusedNow(trigger, policyContext); } catch { refused = null; }
         const stored = refused ?? storedRunCause(trigger);
         // A page a run was refused is the owner's to read by its host: no push names it to anyone else,
-        // so nobody else reads it here either, whatever the run (agent run or workflow).
-        if (stored?.kind === 'read_refused' && !isOwnerPrincipal(principal)) return null;
+        // so nobody else reads it here either, whatever the run (agent run or workflow). They read that
+        // a page needed a yes, and whether that alone ended the run, so the run does not end without a
+        // cause for them; whether lynox would ask is about the owner's chat.
+        if (stored?.kind === 'read_refused' && !isOwnerPrincipal(principal)) return { blocked_reason: { kind: 'read_refused', ...(stored.only === true ? { only: true as const } : {}) } };
         // Whether a held overwrite alone ended the run and lynox would ask the owner are facts about
         // the owner's chat: someone the owner let in reads the cause without them.
         const reason = stored === null || isOwnerPrincipal(principal) ? stored

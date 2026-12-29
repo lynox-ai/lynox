@@ -191,7 +191,7 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     expect(row).toMatchObject({ schedule_cron: '0 9 * * 1', status: 'open' });
   };
 
-  it('the hosts of pages any run was refused go to the owner alone, not to a person with access who may read the plan', async () => {
+  it('the hosts of pages any run was refused go to the owner alone; a person with access who may read the plan reads the cause without them', async () => {
     const history = (api as unknown as Inner).engine.getRunHistory()!;
     const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'] });
     // A workflow plan's run: no `last_run_refused`, so no `read` mark either.
@@ -208,9 +208,9 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       expect(history.getTrigger('p-scheduled-open')!.last_run_refused).toBeUndefined();
       const mandate = await triggers(asMandate());
       const open = mandate.get('p-scheduled-open')!;
-      // They may read this plan, and still do not read the hosts.
+      // They may read this plan, and still do not read the hosts: only that a page needed a yes.
       shown(open);
-      expect(open).not.toHaveProperty('blocked_reason');
+      expect(open['blocked_reason']).toEqual({ kind: 'read_refused' });
       expect(JSON.stringify(open)).not.toContain('read.example');
       const closed = mandate.get('p-scheduled')!;
       hidden(closed);
@@ -235,14 +235,14 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       const owner = await triggers(asOwner());
       expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'read_refused', hosts: ['read.example.invalid'] });
       const mandate = (await triggers(asMandate())).get('p-scheduled-open')!;
-      expect(mandate).not.toHaveProperty('blocked_reason');
+      expect(mandate['blocked_reason']).toEqual({ kind: 'read_refused' });
       expect(JSON.stringify(mandate)).not.toContain('read.example');
     } finally {
       end('success', null, false);
     }
   });
 
-  it('whether the page alone ended the run and lynox would ask stay with the owner', async () => {
+  it('whether lynox would ask stays with the owner; that the page alone ended the run reaches a person with access', async () => {
     const history = (api as unknown as Inner).engine.getRunHistory()!;
     const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'], more: 3, only: true, asks: true });
     const end = (status: string, lastRunCause: string | null): void => {
@@ -252,9 +252,9 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     try {
       const owner = await triggers(asOwner());
       expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'read_refused', hosts: ['read.example.invalid'], more: 3, only: true, asks: true });
-      // A person with access reads no refused page's host, so none of these facts either.
+      // A person with access reads no refused page's host, nor how many more, nor that lynox would ask.
       const mandate = (await triggers(asMandate())).get('p-scheduled-open')!;
-      expect(mandate).not.toHaveProperty('blocked_reason');
+      expect(mandate['blocked_reason']).toEqual({ kind: 'read_refused', only: true });
     } finally {
       end('success', null);
     }

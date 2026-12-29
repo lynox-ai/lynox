@@ -122,6 +122,18 @@ describe('a run that refused a read', () => {
 		}
 	});
 
+	it('says the page was not read to someone the owner let in, who gets the cause without its hosts', async () => {
+		viewer = 'mandate';
+		rows = [
+			{ ...RUN, id: 'm-only', title: 'MOnly', blocked_reason: { kind: 'read_refused', only: true } },
+			{ ...RUN, id: 'm-also', title: 'MAlso', blocked_reason: { kind: 'read_refused' } },
+		];
+		await render('en');
+		expect(spanOf('MOnly')?.dataset['runShown']).toBe('page_not_read');
+		expect(spanOf('MAlso')?.dataset['runShown']).toBe('failed');
+		expect(target.querySelectorAll('[data-read-refused-way]')).toHaveLength(0);
+	});
+
 	it('does not change a run that did not fail', async () => {
 		rows = [{ ...RUN, id: 'ok', title: 'Ok', last_run_status: 'success', blocked_reason: { ...REFUSED, only: true } }];
 		await render('en');
@@ -166,6 +178,8 @@ describe('a run that refused a read', () => {
 			"'tasks.run_page_not_read': { de: 'Seite nicht gelesen', en: 'page not read' },",
 			"'triggers.run_cause.read_refused_only': { de: 'Zum Lesen war ein Ja nötig: {hosts}', en: 'Reading needed a yes: {hosts}' },",
 			"'triggers.run_cause.read_refused_way': { de: 'Soll die Seite gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.', en: 'If the page should be read, ask lynox in the chat, and lynox will ask you.' },",
+			"'triggers.run_cause.read_refused_member': { de: 'Beim letzten Lauf wurde nicht alles gelesen, weil dafür ein Ja nötig war. Welche Seiten, sieht der Inhaber dieser Instanz.', en: 'At the last run, not everything was read, because it needed a yes. The owner of this instance sees which pages.' },",
+			"'triggers.run_cause.read_refused_only_member': { de: 'Zum Lesen war ein Ja nötig. Welche Seiten, sieht der Inhaber dieser Instanz.', en: 'Reading needed a yes. The owner of this instance sees which pages.' },",
 		]) expect(src).toContain(line);
 	});
 });

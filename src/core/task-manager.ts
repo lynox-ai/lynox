@@ -1577,9 +1577,11 @@ export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunR
  * Why a trigger's run does not do its work, for the Triggers view (`blocked_reason` in
  * `GET /api/triggers`): a cause, never text, which the view says in its own language. Two
  * meanings in one field: why the next run is held now (a watch the network policy refuses,
- * read at load), or why the last run failed (a stored {@link RunCause}). The first wins.
+ * read at load), or why the last run failed (a stored {@link RunCause}). The first wins. A refused
+ * page reaches anyone but the owner without its hosts, its count and whether lynox would ask.
  */
-export type BlockedReason = { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | RunCause;
+export type BlockedReason = { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | RunCause
+  | { kind: 'read_refused'; only?: true };
 
 /** The run status each kind of stored cause explains; after any other it is not shown. */
 const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run', read_refused: 'failed', overwrite_held: 'failed' };
