@@ -821,7 +821,7 @@ describe('the verify pass reads each file once, without following a link or wait
     const entry = join(created.path, 'memory', 'x.md');
     chmodSync(entry, 0o000);
     try {
-      expect(m.verifyBackup(created.path)).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1 });
+      expect(m.verifyBackup(created.path)).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1, inconclusive: true });
       await expect(m.restoreBackup(created.path, { allowUnverified: true })).resolves.toMatchObject({
         success: false,
         error: 'Backup verification failed — refusing to restore: Unreadable file: memory/x.md',
@@ -843,7 +843,7 @@ describe('the verify pass reads each file once, without following a link or wait
     let result: ReturnType<typeof verifyFiles> | undefined;
     // Asserted here, so a thrown read error fails in this test and not in the mock above.
     expect(() => { result = verifyFiles(created.path, files); }).not.toThrow();
-    expect(result).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1 });
+    expect(result).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1, inconclusive: true });
     expect(readHook.run).toBeNull(); // the hook ran
   });
 
