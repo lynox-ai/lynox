@@ -56,9 +56,10 @@
 	<!-- A scrolling region takes the keyboard focus, so it can be scrolled without a pointer. -->
 	{#if rendered !== null}
 	<!-- Filled by insertChecked: renderPromptSegments (utils/prompt-markdown.ts), its links checked on the inserted nodes, as on the card.
-	     A link that passed has the card's look (ChatView, div[data-prompt-markdown] a[href]); that rule is scoped to ChatView and does not reach here. -->
+	     A link that passed has the card's look (the link rule on the card's question box in ChatView); that rule is scoped to ChatView and does not reach here.
+	     The region does not carry the card box's mark: ChatView looks the open card's box up by it. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-	<div role="region" aria-label={t(ANSWERED_STATE_KEY[decided])} tabindex="0" class="relative max-h-[30dvh] overflow-y-auto scrollbar-thin pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere] [&_strong]:text-text-muted [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-1 [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_a[href]]:text-accent-text [&_a[href]]:underline [&_a[href]]:decoration-current [&_a[href]]:decoration-1 [&_a[href]]:underline-offset-2 [&_a[href]:hover]:decoration-2 [&_a[href]_strong]:text-inherit" data-answered-whole data-prompt-markdown use:insertChecked={{ html: rendered, links: getLinkPolicy(), words: uncheckedWordsIn(lang ?? getLocale()) }}></div>
+	<div role="region" aria-label={t(ANSWERED_STATE_KEY[decided])} tabindex="0" class="relative max-h-[30dvh] overflow-y-auto scrollbar-thin pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere] [&_strong]:text-text-muted [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-1 [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_a[href]]:text-accent-text [&_a[href]]:underline [&_a[href]]:decoration-current [&_a[href]]:decoration-1 [&_a[href]]:underline-offset-2 [&_a[href]:hover]:decoration-2 [&_a[href]_strong]:text-inherit" data-answered-whole use:insertChecked={{ html: rendered, links: getLinkPolicy(), words: uncheckedWordsIn(lang ?? getLocale()) }}></div>
 	{:else}
 	<!-- As the card's field: its head, then a line per line (a line that is not the last ends in a
 	     newline, an empty one is a break), the lines of the engine's code block on one ground. -->
