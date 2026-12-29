@@ -12,7 +12,7 @@
 	import { getLocale, t, tf } from '../i18n.svelte.js';
 	import { tick } from 'svelte';
 	import { isOwnerSession, isViewerKnown, isViewerUnavailable, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, TYPED_TERMS_MAX, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, type TypedAdded, readTypedTermsResult, splitTypedTerms, typedMissCount, typedResultKeys, typedTermsRefusalKey } from './keyword-cards.js';
+	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, TYPED_TERMS_MAX, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, type TypedAdded, readTypedTermsResult, splitTypedTerms, typedMissCount, typedResultKeys, type TypedRefusal, typedRefusalText, typedTermsRefusal } from './keyword-cards.js';
 
 	let { threadId }: { threadId: string } = $props();
 
@@ -40,7 +40,7 @@
 	/** Per card, what the last check here added: new catalog forms and new not-in-catalog terms, as the server counted them. */
 	let typedResult = $state<Record<string, TypedAdded>>({});
 	/** Per card, the refusal of the last check here, as an i18n key. */
-	let typedRefusal = $state<Record<string, string>>({});
+	let typedRefusal = $state<Record<string, TypedRefusal>>({});
 	/** Counts checks and chat switches, so only the check still current writes its answer. */
 	let typedRun = 0;
 
@@ -203,14 +203,14 @@
 			if (mine !== typedRun) return;
 			if (!res.ok) {
 				const code = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['code'] : undefined;
-				typedRefusal = { ...typedRefusal, [card.id]: typedTermsRefusalKey(res.status, code) };
+				typedRefusal = { ...typedRefusal, [card.id]: typedTermsRefusal(res.status, body) };
 				// A list that changed or was decided elsewhere is shown as it is now.
 				if (code === 'stale') void load(thread);
 				return;
 			}
 			const result = readTypedTermsResult(body);
 			if (result === null) {
-				typedRefusal = { ...typedRefusal, [card.id]: 'keyword_card.typed.refusal.other' };
+				typedRefusal = { ...typedRefusal, [card.id]: { key: 'keyword_card.typed.refusal.other' } };
 				void load(thread);
 				return;
 			}
@@ -220,7 +220,7 @@
 			typedText = { ...typedText, [card.id]: '' };
 			void load(thread);
 		} catch {
-			if (mine === typedRun) typedRefusal = { ...typedRefusal, [card.id]: 'keyword_card.typed.refusal.other' };
+			if (mine === typedRun) typedRefusal = { ...typedRefusal, [card.id]: { key: 'keyword_card.typed.refusal.other' } };
 		} finally {
 			if (mine === typedRun) checking = null;
 		}
@@ -398,7 +398,7 @@
 							<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-typed-result>{tf(keys.line, { found: String(added.found), missing: String(typedMissCount(added)) })}{#if keys.rest !== null}<span class="ms-1" data-keyword-card-typed-rest>{t(keys.rest)}</span>{/if}</p>
 						{/if}
 						{#if typedRefusal[card.id] !== undefined}
-							<p class="text-[13px] md:text-xs text-danger" role="alert"><span data-keyword-card-typed-refusal>{t(typedRefusal[card.id]!)}</span></p>
+							<p class="text-[13px] md:text-xs text-danger" role="alert"><span data-keyword-card-typed-refusal>{typedRefusalText(typedRefusal[card.id]!, t, tf)}</span></p>
 						{/if}
 					</div>
 				{/if}

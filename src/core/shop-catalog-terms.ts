@@ -50,6 +50,17 @@ export type CatalogRefusal =
   | 'host_unknown'
   /** The store answered 401 or 403, or the connection needs to be made again. */
   | 'connection_refused'
+  /**
+   * The connection holds scopes beyond those a chat may read through, or records none, so the
+   * funnel attached nothing (`containedStoreScopesAllowed`). Connecting again alone does not help:
+   * the store's app decides what a new token holds. Named by the read of `catalog-read.ts`, which
+   * sees the funnel's cause; the matcher alone says `connection_refused`.
+   */
+  | 'connection_scopes'
+  /** The connection is being erased; nothing was sent. */
+  | 'connection_erasing'
+  /** The instance is self-hosted, where lynox reaches no Shopify store; nothing was sent. */
+  | 'store_unavailable'
   /** A store error, an unreadable answer, a missing field, or a 429 after waiting. */
   | 'read_failed'
   /** The read's own time limit ran out. */
@@ -57,9 +68,17 @@ export type CatalogRefusal =
   /** The caller's signal aborted the read. */
   | 'aborted';
 
+/** The scopes beyond the list a refused connection holds, as `scopesBeyondContained` names them; null when it records none. */
+export type CatalogScopesBeyond = { readonly named: readonly string[]; readonly others: boolean } | null;
+
+/**
+ * `partly`: the refusal came on a later page, after at least one page of the catalog was read, so
+ * a text may not say that nothing was read. Absent when it came before the first page.
+ */
 export type CatalogMatchResult =
   | { readonly ok: true; readonly match: CatalogMatch }
-  | { readonly ok: false; readonly refusal: CatalogRefusal };
+  | { readonly ok: false; readonly refusal: Exclude<CatalogRefusal, 'connection_scopes'>; readonly partly?: true }
+  | { readonly ok: false; readonly refusal: 'connection_scopes'; readonly beyond: CatalogScopesBeyond; readonly partly?: true };
 
 /**
  * Reads the catalog of the chat's one connection and matches `terms` against it. Expected
@@ -457,7 +476,7 @@ export class CatalogTermIndex {
 
 type PageAnswer =
   | { readonly kind: 'page'; readonly nodes: readonly unknown[]; readonly next: number | null }
-  | { readonly kind: 'refusal'; readonly refusal: CatalogRefusal }
+  | { readonly kind: 'refusal'; readonly refusal: Exclude<CatalogRefusal, 'connection_scopes'> }
   | { readonly kind: 'wait'; readonly ms: number };
 
 /** The connection-level kinds of a read: the credential or the connection has to be made again. */
@@ -467,6 +486,9 @@ function pageOf(read: ExternalRead, afterId: number): PageAnswer {
   // The store's throttle, and the client's own spacing for the host when it says how long.
   if (read.kind === 'retry_after') return { kind: 'wait', ms: read.ms };
   if (read.kind === 'rate_limited' && read.ms !== undefined) return { kind: 'wait', ms: read.ms };
+  // Two causes connecting again does not help with, each named.
+  if (read.kind === 'store_refused' && read.reason === 'connectionErasing') return { kind: 'refusal', refusal: 'connection_erasing' };
+  if (read.kind === 'store_refused' && read.reason === 'shopifySelfHosted') return { kind: 'refusal', refusal: 'store_unavailable' };
   if (CONNECTION_KINDS.has(read.kind)) return { kind: 'refusal', refusal: 'connection_refused' };
   if (read.kind !== 'ok') return { kind: 'refusal', refusal: 'read_failed' };
   const data = read.value;
@@ -534,7 +556,7 @@ export function createCatalogMatcher(deps: CatalogMatcherDeps): CatalogMatcher {
         await wait(answer.ms, both);
         continue;
       }
-      if (answer.kind === 'refusal') return { ok: false, refusal: answer.refusal };
+      if (answer.kind === 'refusal') return pages > 0 ? { ok: false, refusal: answer.refusal, partly: true } : { ok: false, refusal: answer.refusal };
       pages += 1;
       for (const node of answer.nodes) {
         const product = catalogProductOf(node);
