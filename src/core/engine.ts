@@ -47,8 +47,9 @@ import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncCon
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
 import { OnboardingFlagStore } from './onboarding-flag-store.js';
 import { AuditLog, recordMandateRevoked } from './audit-log.js';
+import { afterBackupAgeSweep, backupRetentionState, BACKUP_AGE_FIRST_SWEEP_MS, BACKUP_AGE_SWEEP_MS, sweepBackupAge, type BackupAgeSweepState } from './backup-age-sweep.js';
 import { auditRetentionState, sqliteErrorCode, sweepAuditLog, type AuditSweepRecord } from './audit-retention.js';
-import type { AuditRetentionState } from '../contract/http.js';
+import type { AuditRetentionState, BackupRetentionState } from '../contract/http.js';
 import { MandateEnds, liveIn } from './mandate-ends.js';
 import { PluginDoorAllowStore } from './plugin-door-allow.js';
 import { releasePluginDoorAllowSource, setPluginDoorAllowSource } from './outbound-write.js';
@@ -475,6 +476,10 @@ export class Engine {
   private _searchProvider: import('../integrations/search/index.js').SearchProvider | null = null;
   private _dataStore: DataStore | null = null;
   private _taskManager: import('./task-manager.js').TaskManager | null = null;
+  /** The subscriptions of the webhook triggers (`webhook-subscriptions.ts`), built on first use. */
+  private _webhookSubscriptions: import('./webhook-subscriptions.js').WebhookSubscriptions | null = null;
+  /** Stands in for the store in tests; null sends to the store. */
+  private _webhookSubscriptionApi: import('./webhook-subscriptions.js').WebhookSubscriptionApi | null = null;
   private _hooks: LynoxHooks[] = [];
   private _toolContext: ToolContext;
   /**
@@ -632,6 +637,10 @@ export class Engine {
   private _wireRetentionTimer: ReturnType<typeof setInterval> | null = null;
   /** Hourly actor-trail retention sweep; see `_sweepAuditLog`. */
   private _auditRetentionTimer: ReturnType<typeof setInterval> | null = null;
+  /** The hourly age check of local backups, on an instance the hosting provisioned; null elsewhere. */
+  private _backupAgeTimer: ReturnType<typeof setInterval> | null = null;
+  private _backupAgeFirst: ReturnType<typeof setTimeout> | null = null;
+  private _backupAge: BackupAgeSweepState | null = null;
   /** The last actor-trail sweep, for the health word; null before the first. */
   private _auditSweep: AuditSweepRecord | null = null;
   private _runRegistry: import('./run-registry.js').RunRegistry | null = null;
@@ -2382,6 +2391,7 @@ export class Engine {
     if (this.runHistory) {
       const { TaskManager, setPipelineModeLookup } = await import('./task-manager.js');
       this._taskManager = new TaskManager(this.runHistory);
+      this._toolContext.beforeConnectionRemoved = (connectionId) => this.beforeConnectionRemoved(connectionId);
       this._toolContext.taskManager = this._taskManager;
       // Without engine.db a to-do lands in history.db only, which the next boot with engine.db may
       // not read: refused with a plain reason instead (`refuseTaskChangesWithoutStore`).
@@ -3040,13 +3050,27 @@ export class Engine {
       // task keeps every copy until the next version change. The newest backup stays, and so does
       // the way back within the bound (pruneBackups keeps it, whoever prunes).
       if (isProvisionedInstance()) {
+        let failed = true;
         try {
+          const at = new Date();
           const pruned = this._backupManager.pruneBackups();
           if (pruned > 0) process.stderr.write(`[lynox] Removed ${String(pruned)} backup(s) older than the retention period\n`);
+          failed = this._backupManager.pastBound(at) > 0;
         } catch {
-          // A prune that fails leaves the backups as they were; the next start or backup tries again.
+          // A prune that fails leaves the backups as they were; the hourly check tries again.
         }
+        // And hourly from here on: a backup that passes the bound between two starts goes too.
+        this._backupAge = { cleanAt: performance.now(), failed };
+        // run-group-starter: boot code, before any run exists; the check reports no spend.
+        this._backupAgeFirst = setTimeout(() => void this._sweepBackupAge(), BACKUP_AGE_FIRST_SWEEP_MS);
+        this._backupAgeFirst.unref();
+        // run-group-starter: as above.
+        this._backupAgeTimer = setInterval(() => void this._sweepBackupAge(), BACKUP_AGE_SWEEP_MS);
+        this._backupAgeTimer.unref();
       }
+    } else if (isProvisionedInstance()) {
+      // No manager, so nothing keeps the bound: the health word says so instead of being absent.
+      this._backupAge = { cleanAt: performance.now(), failed: true };
     }
 
     // Wire Google Drive backup upload — SELF-HOSTED ONLY.
@@ -4139,6 +4163,111 @@ export class Engine {
     }
   }
 
+  /**
+   * Before API connection `connectionId` is removed or its erasure begins, once every step that
+   * can still refuse it has passed: its webhook triggers' subscriptions are deleted at the store
+   * while its token is there. Never throws; a delete that fails leaves the trigger to the
+   * removal's state, which the receiver refuses. `kept` tells the triggers whose subscription went
+   * that the connection stayed after all.
+   */
+  async beforeConnectionRemoved(connectionId: string): Promise<import('./tool-context.js').ConnectionRemoval> {
+    let subs: import('./webhook-subscriptions.js').WebhookSubscriptions | null = null;
+    let deleted: readonly import('./webhook-subscriptions.js').DeletedSubscription[] = [];
+    try {
+      subs = await this.getWebhookSubscriptions();
+      deleted = (await subs?.beforeConnectionRemoved(connectionId)) ?? [];
+    } catch {
+      process.stderr.write('[lynox:webhooks] removing the webhook subscriptions of a connection failed; its triggers refuse their deliveries\n');
+    }
+    return {
+      kept: () => {
+        const told = deleted;
+        // Once: a second call has nothing left to tell.
+        deleted = [];
+        if (subs === null || told.length === 0) return;
+        try { subs.connectionKept(told); } catch { process.stderr.write('[lynox:webhooks] the triggers of a kept connection could not be marked\n'); }
+      },
+    };
+  }
+
+  /**
+   * Replace the store side of the webhook subscriptions with a stand-in (tests: a local stub, no
+   * network). Before the first use only: a built lifecycle keeps the store it was built with.
+   */
+  setWebhookSubscriptionApi(api: import('./webhook-subscriptions.js').WebhookSubscriptionApi): void {
+    this._webhookSubscriptionApi = api;
+    this._webhookSubscriptions = null;
+  }
+
+  /**
+   * The lifecycle of the webhook triggers' subscriptions, or null without engine.db or a task
+   * manager. Its store calls go through the client every bulk request is sent with, as the owner,
+   * with the connection's own stored credential and nothing else.
+   */
+  async getWebhookSubscriptions(): Promise<import('./webhook-subscriptions.js').WebhookSubscriptions | null> {
+    if (this._webhookSubscriptions !== null) return this._webhookSubscriptions;
+    const db = this.engineDb;
+    const taskManager = this._taskManager;
+    if (!db || !taskManager) return null;
+    const { WebhookSubscriptions, shopifyWebhookSubscriptionApi } = await import('./webhook-subscriptions.js');
+    const { ConnectionStore } = await import('./connection-store.js');
+    const { connectionShopHost } = await import('./webhook-verifiers.js');
+    const { isMandateAuthored, isMandateConnection } = await import('./api-store.js');
+    const connections = new ConnectionStore(db);
+    const api = this._webhookSubscriptionApi ?? shopifyWebhookSubscriptionApi({
+      host: (id) => connectionShopHost(connections.get(id)),
+      clientFor: (contract, connectionId) => this.#webhookClientFor(contract, connectionId),
+    });
+    this._webhookSubscriptions = new WebhookSubscriptions({
+      engineDb: db,
+      taskManager,
+      api,
+      connection: (id) => {
+        const row = connections.get(id);
+        const profile = this._apiStore?.storedProfile(id);
+        // A connection whose profile cannot be read is not one the owner's request can bind.
+        if (row === undefined || profile === undefined) return undefined;
+        return { shopHost: connectionShopHost(row), mandateMade: isMandateAuthored(profile) || isMandateConnection(profile) };
+      },
+      log: (line) => { process.stderr.write(`[lynox:webhooks] ${line}\n`); },
+    });
+    return this._webhookSubscriptions;
+  }
+
+  /**
+   * The client one subscription call is sent with: the contract the guard minted for it, the
+   * instance's network policy, and the stored credential of `connectionId` alone, attached as the
+   * owner's. The store request is contained under a container of its own per connection, as a
+   * bulk run's is under its run.
+   */
+  async #webhookClientFor(contract: import('../types/capability-contract.js').CapabilityContract, connectionId: string): Promise<import('./bulk-external.js').ExternalClient | null> {
+    const apiStore = this._apiStore;
+    const secretStore = this.secretStore;
+    if (!apiStore || !secretStore) return null;
+    const { externalClient } = await import('./bulk-external.js');
+    const { attachStoredCredential, connectedAccountProfiles, detectSecretInContent, isWriteMethod } = await import('../tools/builtin/http.js');
+    const { resolveGuardedAckHosts } = await import('./tool-context.js');
+    const toolContext = this._toolContext;
+    return externalClient({
+      contract,
+      hostPolicy: toolContext,
+      ackHosts: resolveGuardedAckHosts(toolContext),
+      attach: async (url, headers, method, out) => {
+        const profile = await attachStoredCredential(url, headers, isWriteMethod(method), { apiStore, secretStore, principal: OWNER_PRINCIPAL, mandateEnds: toolContext.mandateEnds, secretReleases: toolContext.secretReleases, exactClearance: toolContext.exactClearance, storeBindingDigest: toolContext.storeBindingDigest, containment: toolContext.containment, vaultNameBindings: toolContext.vaultNameBindings, hostPolicy: toolContext }, { bulkRunId: `webhook-subscription:${connectionId}` }, out);
+        // The credential of another profile on the host is not this connection's.
+        if (profile === null || profile.id !== connectionId) return null;
+        const grantId: unknown = profile.oauth_grant?.grant_id;
+        return { id: profile.id, grantId: typeof grantId === 'string' && grantId !== '' ? grantId : null };
+      },
+      rateLimit: (hostname) => apiStore.checkRateLimit(hostname),
+      rateLimitFreesInMs: (hostname) => apiStore.rateLimitFreesInMs(hostname),
+      scan: detectSecretInContent,
+      connectedAccount: (url) => connectedAccountProfiles(url, apiStore).length > 0,
+      // The owner's own request: no actor-trail row, as for the owner's bulk run.
+      recordRead: null,
+    });
+  }
+
   /** Start the background worker loop. Call from long-lived server modes (HTTP API). */
   startWorkerLoop(intervalMs?: number | undefined): void {
     if (this._workerLoop) return; // already started
@@ -4152,6 +4281,13 @@ export class Engine {
     }
     this._workerLoop = new WorkerLoop(this, this._notificationRouter, intervalMs);
     this._workerLoop.start();
+    // Once per start, not awaited, and off with the receiver: a store that does not answer holds
+    // up nothing, and a check that fails changes nothing (`WebhookSubscriptions.startCheck`).
+    if (isFeatureEnabled('inbound-webhooks')) {
+      void this.getWebhookSubscriptions()
+        .then((subs) => subs?.startCheck())
+        .catch(() => { process.stderr.write('[lynox:webhooks] the webhook subscription check failed; nothing was changed\n'); });
+    }
   }
 
   // ── Batch ──
@@ -4270,6 +4406,17 @@ export class Engine {
     // Closed at shutdown: no trail to keep any more, and not a stall.
     if (db === undefined || !db.open) return undefined;
     return auditRetentionState(db, Date.now(), this._auditSweep, performance.now());
+  }
+
+  private async _sweepBackupAge(): Promise<void> {
+    if (this._backupManager === null || this._backupAge === null) return;
+    const outcome = await sweepBackupAge(this._backupManager, getLynoxDir(), (line) => process.stderr.write(line));
+    this._backupAge = afterBackupAgeSweep(this._backupAge, outcome, performance.now());
+  }
+
+  /** The health body's `engine.backup_retention` word; undefined where the hosting sets no age limit. */
+  getBackupRetentionState(): BackupRetentionState | undefined {
+    return this._backupAge === null ? undefined : backupRetentionState(this._backupAge, performance.now());
   }
 
   /** Fire orchestrator shutdown hooks (for Pro extensions — includes worker pool shutdown). */
@@ -4398,6 +4545,14 @@ export class Engine {
     if (this._auditRetentionTimer) {
       clearInterval(this._auditRetentionTimer);
       this._auditRetentionTimer = null;
+    }
+    if (this._backupAgeFirst) {
+      clearTimeout(this._backupAgeFirst);
+      this._backupAgeFirst = null;
+    }
+    if (this._backupAgeTimer) {
+      clearInterval(this._backupAgeTimer);
+      this._backupAgeTimer = null;
     }
 
     // Save file manifest for next session's diff

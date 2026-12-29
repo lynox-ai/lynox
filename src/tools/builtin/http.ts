@@ -42,7 +42,7 @@ import {
   MIN_USEFUL_EXTRACT_CHARS,
 } from '../../core/html-extract.js';
 import type { HtmlExtractResult } from '../../core/html-extract.js';
-import { joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
+import { afterBlocks, joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
 import { PRESET_WRITE_CONTEXT, WriteContextRefused, type PresetRead } from '../../core/preset-write-context.js';
 import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, currentCallHeldByContainment, type CallApiCost } from '../../core/call-connection.js';
@@ -54,10 +54,10 @@ import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
 import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
-import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
+import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, namesShopifyWebhook, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
 import { bulkPlanLockedFor, planWayFor } from '../../core/bulk-plan-model-lock.js';
-import { chatIsContained, containedCallRefusal, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
+import { chatIsContained, containedCallRefusal, containedStoreScopesAllowed, containedStoreWrite, containerOf, scopesBeyondContained, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -113,6 +113,18 @@ export const SHOPIFY_TRANSLATION_WRITE_REFUSAL = 'may write or remove a translat
  *  check cannot read to their end (`translationWriteReading`), so it cannot tell whether it writes
  *  a translation. */
 export const SHOPIFY_UNREADABLE_WRITE_REFUSAL = 'holds escapes this check cannot read to their end (nested too many layers deep, or a block string with a backslash in it), so it cannot tell whether the request writes a translation, and nothing was sent. Send it again with the text written out, without escapes nested in escapes and without block strings.';
+
+/**
+ * A request to a Shopify store that names a webhook, in its address or in any layer of its body
+ * (`webhookSubscriptionReading`). A subscription decides where the store sends its events, so one
+ * an agent set up would send them on to any address a text it read chose; its list carries the
+ * route tokens of the owner's triggers. The instance manages its own subscriptions, for the
+ * webhook triggers the owner sets up, and nothing else does. The text names no page.
+ */
+export const SHOPIFY_WEBHOOK_REFUSAL = 'Blocked: this request to the store names a webhook or a webhook subscription. lynox does not send such a request, with or without a yes, so nothing was sent. Do not try another way. Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox.';
+
+/** The check itself lives beside the body reading it uses (`store-pass.ts`), so the bulk client runs it too. */
+export { namesShopifyWebhook };
 
 function friendlyBlockMessage(technical: string): string {
   if (technical.includes('private IP')) return 'That address points to an internal network and cannot be reached.';
@@ -2326,6 +2338,28 @@ async function mintStorePassFor(
 
 const CONTAINMENT_UNWRITABLE = 'this engine could not record that this chat or run reads the store, so nothing was sent to the store. Try again later.';
 
+/**
+ * The refusal a chat gets for a store connection granted a scope outside the list
+ * (`containedStoreScopesAllowed`), naming those scopes, or one whose grant names no scopes.
+ * The way out is in its order: the app in Shopify decides what the token holds, so it is limited
+ * first, and only then is the store connected again; a connect alone gets the same scopes back. The
+ * owner does both; a person with access is told that the owner has to.
+ */
+export function storeScopesRefusal(profileId: string, granted: unknown, owner: boolean): string {
+  const beyond = scopesBeyondContained(granted);
+  const head = beyond === null
+    ? `the Shopify store connection of api_profile "${profileId}" was connected before lynox recorded what a connection may read, so a chat reads nothing through it and nothing was sent to the store. `
+    : `the Shopify store connection of api_profile "${profileId}" was granted more than a chat may read through (${beyondList(beyond)}), so a chat reads nothing through it and nothing was sent to the store. `;
+  return head + (owner
+    ? 'Tell the user to limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then connect the store again with api_setup action "connect".'
+    : 'Tell the user that the owner of this lynox instance has to limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then connect the store again.');
+}
+
+function beyondList(beyond: { named: readonly string[]; others: boolean }): string {
+  if (beyond.named.length === 0) return 'scopes this engine does not name';
+  return beyond.others ? `${beyond.named.join(', ')} and others` : beyond.named.join(', ');
+}
+
 /** The store refusals a bulk run halts on by name, keyed by their text (each one constant). */
 const STORE_ATTACH_REFUSALS: ReadonlyMap<string, StoreAttachRefusal> = new Map<string, StoreAttachRefusal>([
   [SHOPIFY_SELF_HOSTED, 'shopifySelfHosted'],
@@ -2653,6 +2687,14 @@ async function attachEngineManagedAuth(
     // the refresh token, and only then does it return. Each resolve publishes a
     // `secretAccess` audit event in the real store, so the swap buys three vault
     // reads of a credential on a request that was never going to be sent.
+    // A chat reads a store only through a connection whose token cannot read customers, orders or
+    // deliveries (`containedStoreScopesAllowed`). Asked before the renewal and the access token is
+    // read, so a refused request renews nothing, contains nothing and sends nothing; asked again
+    // below, after the renewal's await. A bulk run is not held here: what it reads stays on the
+    // run's own page and never enters a chat.
+    if (toStore && 'threadId' in container && !containedStoreScopesAllowed(profile.oauth_grant?.granted_scope)) {
+      return { refusal: `Error: ${storeScopesRefusal(profile.id, profile.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}` };
+    }
     const expiresAt = profile.auth?.oauth?.token_expires_at;
     // A store preset's token is never renewed by the exchange below (B3): only the callback mints
     // it, and it binds it to the store there. A store whose tokens expire is refreshed in the
@@ -2704,6 +2746,11 @@ async function attachEngineManagedAuth(
     // await between this and the token read below, so the grant reported with the slot is the one
     // the token was stored under. A profile removed meanwhile keeps the one this attach began with.
     held = apiStore.get(profile.id) ?? profile;
+    // The scopes asked again on the profile as read now: a connect may have saved a wider grant
+    // with its own token and binding while the renewal above waited.
+    if (toStore && 'threadId' in container && !containedStoreScopesAllowed(held.oauth_grant?.granted_scope)) {
+      return { refusal: `Error: ${storeScopesRefusal(profile.id, held.oauth_grant?.granted_scope, isOwnerPrincipal(agent.principal))}` };
+    }
     const tokenKey = accessTokenKey(profile.id);
     const resolved = secretStore.resolve(tokenKey);
     if (!resolved) {
@@ -3563,6 +3610,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       }
     }
 
+    // Before anything else is decided about it, and whoever asks: no question can make it right.
+    if (typeof input.url === 'string' && namesShopifyWebhook(input.url, input.body)) blockedVerbatim(SHOPIFY_WEBHOOK_REFUSAL);
+
     const method = input.method ?? 'GET';
     const headers: Record<string, string> = {};
     for (const [key, value] of Object.entries(input.headers ?? {})) {
@@ -4166,7 +4216,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         const queryBlock = sentQuery === '' ? pv``
           : query === undefined ? said.queryTooLarge(querySize)
             : query.unreadable ? said.queryUnreadable
-              : pv`${onBoxBlock(query.text)}${query.secret ? said.querySecret : pv``}`;
+              : afterBlocks([onBoxBlock(query.text), query.secret ? said.querySecret : pv``]);
         const fields = bodyFieldNames(repairedBody?.body ?? input.body, mask);
         // N12-4 (2026-10-09): the question shows the body's VALUES where it is answered on
         // the instance, masked; the copy that leaves the box (notification, mail) keeps the field
@@ -4316,7 +4366,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             const sentNote = alsoNamed.length === 0 ? pv``
               : said.sentNote(sentMethod, alsoNamed.join(', '));
             const answer = await promptUser(
-              HTTP_DIALOG[agent.dialogLanguage ?? 'en'].outbound(toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), shownMethod, hostname, path, fields, pv`${note}${sentNote}${contextBlock}${queryBlock}${headersBlock}${bodyBlock}`),
+              HTTP_DIALOG[agent.dialogLanguage ?? 'en'].outbound(toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), shownMethod, hostname, path, fields, afterBlocks([note, sentNote, contextBlock, queryBlock, headersBlock, bodyBlock])),
               consentOptions(consentKind),
               consentMeta(consentKind, doorOffer !== null ? { consentDoor: doorOffer } : undefined),
             );

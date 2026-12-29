@@ -1,0 +1,275 @@
+/**
+ * The owner's search over stamped data: reports and tables that hold data read through a store
+ * connection (`stamp-read-rule.ts`). The owner, answering one person's request, looks for a name,
+ * an e-mail address or an order number there, and then erases one report or one table
+ * (`/api/privacy/stamped/erase`).
+ *
+ * Only stamped entries are searched and listed: a clean report or table is the owner's own data
+ * and is reached by the other privacy paths. Matching is {@link personMatcher}'s: whole words,
+ * case-insensitive, after NFKC. What cannot be read is counted, never left out in silence, and
+ * the answer is then not complete.
+ *
+ * Called only by the owner's route (`/api/privacy/stamped/search`), never by a tool.
+ */
+import type { ArtifactStore } from './artifact-store.js';
+import { RECORD_EXPORT_PAGE_MAX, type DataStore } from './data-store.js';
+import { MIN_FORM_LENGTH, personMatcher } from './person-erasure.js';
+import { presentAt, stampsMayBeOnDisk } from './stamped-presence.js';
+
+/** The word the owner sends to erase one stamped report or table (`/api/privacy/stamped/erase`). */
+export const STAMPED_ERASURE_CONFIRM = 'ERASE_STAMPED';
+
+/** A store the erasure of a stamped report needs is not open while its data may be on disk. */
+export class StampedErasureBlocked extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StampedErasureBlocked';
+  }
+}
+
+/** The most record ids one table names in an answer; past it the table says `truncated`. */
+export const STAMPED_SEARCH_RECORD_CAP = 1000;
+
+/**
+ * The most rows and prior versions one search reads, all tables and reports together. The search
+ * runs in one go on the server's thread; past this it stops, says `budget_exhausted`, and is not
+ * complete.
+ */
+export const STAMPED_SEARCH_ROW_BUDGET = 200_000;
+
+export interface StampedSearchDeps {
+  readonly artifacts: ArtifactStore | null;
+  readonly datastore: DataStore | null;
+  /**
+   * Where the stores keep stamped data on disk: a store that is not open while its data may be
+   * there makes the answer incomplete, as the erasure of a connection fails then (`stamped-sinks.ts`).
+   */
+  readonly onDisk: { readonly stampedDir: string; readonly datastoreDb: string };
+}
+
+export interface StampedSearchOptions {
+  /** {@link STAMPED_SEARCH_ROW_BUDGET} unless given (tests give a small one). */
+  readonly rowBudget?: number;
+}
+
+export type StampedSearchRefusal = { readonly refused: 'term_too_short' };
+
+export interface StampedSearchResult {
+  /** Each stamped report whose title, description, text or any prior version holds the term. */
+  readonly reports: Array<{ id: string; title: string }>;
+  /**
+   * Each stamped table whose name or any record holds the term: `nameMatches` for the name, the
+   * matching records by `_id` (at most {@link STAMPED_SEARCH_RECORD_CAP}, then `truncated`).
+   */
+  readonly tables: Array<{ name: string; nameMatches: boolean; recordIds: number[]; truncated: boolean }>;
+  /**
+   * How many could not be searched, at least: a report or one of its versions that could not be
+   * read or whose entry has a field of the wrong kind, a file of the stamped directory without an
+   * entry, a staged file, an entry with an inexact name or a folder under a report's or a
+   * version's name of an id the index does not hold (their text is not read), an index, a listing
+   * or a store that could not be read (counted as one); a table that could not be read to its end
+   * (json kept in strings deeper than it is decoded included), or a data store that is not open
+   * while its file may hold stamped tables.
+   */
+  readonly unreadable: { reports: number; tables: number };
+  /** The ids of reports counted under `unreadable` where an id is known (random ids, not data). */
+  readonly unreadableReportIds: string[];
+  /** The search stopped at {@link STAMPED_SEARCH_ROW_BUDGET}: what it did not reach is unknown. */
+  readonly budget_exhausted: boolean;
+  /** False while anything was counted under `unreadable`, or the budget ran out. */
+  readonly complete: boolean;
+}
+
+/** The term as it is matched: NFKC, trimmed. */
+function normalizedTerm(term: string): string {
+  return term.normalize('NFKC').trim();
+}
+
+/**
+ * How deep a string that is itself json text is decoded: a json field may keep json in a string
+ * (a shop's metafield, say), and its escapes stand one level further in. Past this, the table is
+ * counted as not read to its end.
+ */
+const JSON_STRING_DEPTH = 4;
+
+/** A json cell that holds an escape takes one unit of the budget per this many characters. */
+const JSON_CHARS_PER_UNIT = 1024;
+
+/**
+ * A json string literal as written: its opening quote, what follows it, escapes included, and its
+ * closing quote, or the end of the text when it has none (group 1 is then empty). It cannot fail
+ * once it has started, so the scan stays linear in the text, whatever the text holds.
+ */
+const STRING_LITERAL = /"(?:[^"\\]|\\[\s\S]?)*("|$)/g;
+
+/**
+ * Whether a json text holds the term in one of its string literals (a key or a value) read as the
+ * text it stands for, so a value written with escapes (`\u00fc`) is found. Each literal is decoded
+ * on its own: a key that stands twice is read both times. A literal that decodes to json text is
+ * read again, down to {@link JSON_STRING_DEPTH}. A literal without an escape is not decoded: the
+ * text around it was matched already. `partial` when an escape could not be read as the text it
+ * stands for: a literal past the depth, one without its closing quote, one that does not decode,
+ * or a backslash outside every literal.
+ */
+function decodedLiteralsMatch(text: string, matches: (text: string) => boolean, depth: number): 'hit' | 'miss' | 'partial' {
+  let partial = false;
+  let end = 0;
+  for (const literal of text.matchAll(STRING_LITERAL)) {
+    if (text.slice(end, literal.index).includes('\\')) partial = true;
+    end = literal.index + literal[0].length;
+    if (!literal[0].includes('\\')) continue;
+    if (literal[1] !== '"') { partial = true; continue; }
+    let decoded: unknown;
+    try { decoded = JSON.parse(literal[0]); } catch { partial = true; continue; }
+    if (typeof decoded !== 'string') continue;
+    if (matches(decoded)) return 'hit';
+    if (!decoded.includes('"')) continue;
+    if (depth >= JSON_STRING_DEPTH) { partial = true; continue; }
+    const inner = decodedLiteralsMatch(decoded, matches, depth + 1);
+    if (inner === 'hit') return 'hit';
+    if (inner === 'partial') partial = true;
+  }
+  if (text.slice(end).includes('\\')) partial = true;
+  return partial ? 'partial' : 'miss';
+}
+
+export function searchStamped(deps: StampedSearchDeps, term: string, opts: StampedSearchOptions = {}): StampedSearchResult | StampedSearchRefusal {
+  const form = normalizedTerm(term);
+  if (form.length < MIN_FORM_LENGTH) return { refused: 'term_too_short' };
+  const matches = personMatcher([form]);
+  const reports: Array<{ id: string; title: string }> = [];
+  const tables: Array<{ name: string; nameMatches: boolean; recordIds: number[]; truncated: boolean }> = [];
+  const unreadableReportIds: string[] = [];
+  let unreadableReports = 0;
+  let unreadableTables = 0;
+  let budget = opts.rowBudget ?? STAMPED_SEARCH_ROW_BUDGET;
+  let exhausted = false;
+  /** Take one row or version (or `units`) from the budget; false once it is spent. */
+  const spend = (units = 1): boolean => {
+    if (budget < units) { exhausted = true; return false; }
+    budget -= units;
+    return true;
+  };
+
+  if (deps.artifacts === null) {
+    // Not open while the stamped directory is there: its reports are not searched.
+    if (presentAt(deps.onDisk.stampedDir)) unreadableReports++;
+  } else {
+    const store = deps.artifacts;
+    let view: ReturnType<ArtifactStore['stampedForSearch']> | null;
+    try { view = store.stampedForSearch(); } catch { view = null; }
+    if (view === null || view.indexUnreadable || view.strays === null) unreadableReports++;
+    else { unreadableReports += view.strays.length; unreadableReportIds.push(...view.strays); }
+    // A staged file, an entry with an inexact name, or a folder under a report's or a version's
+    // name of an id the index does not hold: not searched, counted without an id.
+    if (view !== null && !view.indexUnreadable && view.strays !== null) unreadableReports += view.residues ?? 1;
+    for (const meta of view?.entries ?? []) {
+      if (!spend()) break;
+      const unreadable = (): void => { unreadableReports++; unreadableReportIds.push(meta.id); };
+      let report: { title: unknown; description: unknown; content: unknown } | null;
+      try {
+        report = store.getStamped(meta.id);
+      } catch {
+        report = null;
+      }
+      if (report === null) { unreadable(); continue; }
+      // The index is read without a check of each field: an entry whose title or content is not
+      // a string, or whose description is there and not a string, is counted as not read, with
+      // its id, and what text it has is still searched. An index entry written by an older build
+      // may lack a description.
+      const title = typeof report.title === 'string' ? report.title : '';
+      const description = report.description ?? undefined;
+      if (typeof report.title !== 'string' || typeof report.content !== 'string' || (description !== undefined && typeof description !== 'string')) unreadable();
+      const text = (v: unknown): boolean => typeof v === 'string' && matches(v);
+      let hit = text(report.title) || text(report.description) || text(report.content);
+      // A prior version is the report's too: restorable, and erased with it.
+      let versions: { texts: string[]; unreadable: number };
+      try {
+        versions = view!.versionsOf(meta.id);
+      } catch {
+        unreadable();
+        if (hit) reports.push({ id: meta.id, title });
+        continue;
+      }
+      for (const text of versions.texts) {
+        if (!spend()) break;
+        if (!hit && matches(text)) hit = true;
+      }
+      if (versions.unreadable > 0) { unreadableReports += versions.unreadable; unreadableReportIds.push(meta.id); }
+      if (hit) reports.push({ id: meta.id, title });
+      if (exhausted) break;
+    }
+  }
+
+  if (deps.datastore === null) {
+    if (stampsMayBeOnDisk(deps.onDisk.datastoreDb)) unreadableTables++;
+  } else if (!exhausted) {
+    const ds = deps.datastore;
+    const owner = { kind: 'owner' } as const;
+    for (const info of ds.listCollections(owner)) {
+      if (exhausted) break;
+      // A CRM table with a stamp record is the owner's by the read rule (`corrupt`): not stamped data.
+      const stamp = ds.readStampOf(info.name);
+      if (stamp === null || stamp === 'corrupt') continue;
+      // A stamped table's name is stamped data too (a chat may name it after what it read). The
+      // column names are not matched: they are the table's schema, the kind of each field, and an
+      // identifier is looked for in what the fields hold; a column named like the term would list
+      // every table of that shape. The system columns (`_id`, where a row came from) are skipped.
+      const nameMatches = matches(info.name);
+      const columns = info.columns.filter((c) => !c.name.startsWith('_')).map((c) => ({ name: c.name, json: c.type === 'json' }));
+      const recordIds: number[] = [];
+      let truncated = false;
+      // A json cell whose literals stand deeper than JSON_STRING_DEPTH: the table is listed with
+      // what was found and counted as not read to its end.
+      let partial = false;
+      try {
+        let afterId: number | undefined;
+        // run-group-starter: a synchronous paging loop that ends inside the call and bills nothing to a run group
+        for (;;) {
+          const page = ds.listRecordsForExport({ collection: info.name, afterId, limit: RECORD_EXPORT_PAGE_MAX, reader: owner });
+          for (const row of page) {
+            if (!spend()) break;
+            const id = row['_id'];
+            if (typeof id !== 'number') throw new Error('a record without an id');
+            // Each cell as its stored text, a number as its decimal form (an identifier with
+            // leading zeros stored as a number is not found with them), and a json cell with an
+            // escape also as the text its literals stand for, charged to the budget by its length.
+            let hit = false;
+            for (const c of columns) {
+              const v = row[c.name];
+              if (v === null || v === undefined) continue;
+              const stored = String(v);
+              if (matches(stored)) { hit = true; break; }
+              if (!c.json || !stored.includes('\\')) continue;
+              if (!spend(Math.ceil(stored.length / JSON_CHARS_PER_UNIT))) break;
+              const decoded = decodedLiteralsMatch(stored, matches, 1);
+              if (decoded === 'hit') { hit = true; break; }
+              if (decoded === 'partial') partial = true;
+            }
+            if (exhausted) break;
+            if (hit) {
+              if (recordIds.length >= STAMPED_SEARCH_RECORD_CAP) { truncated = true; break; }
+              recordIds.push(id);
+            }
+            afterId = id;
+          }
+          if (exhausted || truncated || page.length < RECORD_EXPORT_PAGE_MAX) break;
+        }
+      } catch {
+        unreadableTables++;
+        continue;
+      }
+      if (partial) unreadableTables++;
+      if (nameMatches || recordIds.length > 0) tables.push({ name: info.name, nameMatches, recordIds, truncated });
+    }
+  }
+
+  return {
+    reports,
+    tables,
+    unreadable: { reports: unreadableReports, tables: unreadableTables },
+    unreadableReportIds: [...new Set(unreadableReportIds)],
+    budget_exhausted: exhausted,
+    complete: unreadableReports === 0 && unreadableTables === 0 && !exhausted,
+  };
+}

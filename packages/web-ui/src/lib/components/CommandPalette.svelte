@@ -185,6 +185,23 @@
 		document.removeEventListener('keydown', handleGlobalKeydown);
 	});
 
+	// A modal that comes up while the palette is open (a setup assistant, a vault prompt, a
+	// takeover) closes it: the palette stands on a layer above every overlay, and it does not stay
+	// over a modal any more than it opens over one. Watched only while it is open; a modal that was
+	// drawn in the same update as the palette is caught by the first check, before any mutation.
+	$effect(() => {
+		if (!open) return;
+		if (modalOpen()) {
+			open = false;
+			return;
+		}
+		const observer = new MutationObserver(() => {
+			if (modalOpen()) open = false;
+		});
+		observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'role', 'class', 'style'] });
+		return () => observer.disconnect();
+	});
+
 	$effect(() => {
 		if (filtered.length > 0 && selectedIdx >= filtered.length) {
 			selectedIdx = 0;

@@ -2231,6 +2231,37 @@ const MIGRATIONS: string[] = [
    ) WITHOUT ROWID;
    CREATE TRIGGER IF NOT EXISTS plugin_door_allow_unchanged BEFORE UPDATE ON plugin_door_allow
    BEGIN SELECT RAISE(ABORT, 'a plugin door is only added or removed'); END;`,
+  // v112: the results v80 left as they were. Before v80 a run end put its member-connection lines
+  // under its result whatever the end (failed, timed out, stopped, interrupted, no status, a bulk
+  // run's trigger), and v80 split only a halted, non-bulk one: splitting the others would cut off
+  // lines of their own in the same form (a failed workflow's grant notes, a model's list, a bulk
+  // halt's counts). So nothing is split here either. A result that may still hold such lines gets
+  // the mark (`MEMBER_LINES_WITHHELD`) in the lines' column and stays as stored: the owner reads it
+  // as before, anyone else a fixed sentence (`lastRunResultFor`). Nothing tells a result from before
+  // v80 from a later one, so a later non-success end with a list of its own in that form is marked
+  // too: the sentence for a mark therefore claims no refused connection (`endForMandates`). A success
+  // never carried lines (they turned it into a halt), an empty or absent result has no separator to
+  // find, and a row whose column holds lines (v80's split, a later run end's) is left alone. The next
+  // run end writes the column anew.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (112);
+   UPDATE triggers SET last_run_member_notes = '{"withheld":true}'
+   WHERE last_run_member_notes IS NULL AND instr(last_run_result, char(10) || '• ') > 0
+     AND (last_run_status IS NULL OR last_run_status <> 'success');`,
+  // v113: the failure alarm of a webhook trigger (`webhook-alarm.ts`): per trigger and hour, the
+  // deliveries that failed verification, the verified new ones and the verified duplicates, and
+  // when the owner was told about the window. Counts only, never a delivery's content. No foreign
+  // key: a trigger's windows outlive it until the sweep, and the receiver writes them unread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (113);
+   CREATE TABLE IF NOT EXISTS webhook_delivery_windows (
+     trigger_id   TEXT NOT NULL,
+     window_start TEXT NOT NULL,
+     failures     INTEGER NOT NULL DEFAULT 0,
+     successes    INTEGER NOT NULL DEFAULT 0,
+     duplicates   INTEGER NOT NULL DEFAULT 0,
+     alarmed_at   TEXT,
+     PRIMARY KEY (trigger_id, window_start)
+   ) WITHOUT ROWID;
+   CREATE INDEX IF NOT EXISTS idx_webhook_delivery_windows_start ON webhook_delivery_windows(window_start);`,
   // v112: where an image target of a Shopify image run sits, as its run's media list answered
   // (`shopifyMediaListPage`, bulk-shopify.ts): its position among its product's images
   // (`target_image_n`, from 1), how many images that product has (`target_image_of`, only where the

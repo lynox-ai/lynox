@@ -945,14 +945,16 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
     // A known name that does not show as written (two spaces) is still the contact read.
     expect(nameOf(deals('Anna%20%20Keller'), crm)).toBe('Anna Keller');
     // Names that only show like a known one: a zero-width space, a combining grapheme joiner, a
-    // variation selector, another normal form, a Cyrillic letter, a space at the end. Not known: no name.
+    // variation selector, another normal form, a Cyrillic letter, a space at the end, a no-break space
+    // for the space. Not known: no name.
     asked.length = 0;
-    for (const odd of ['Anna%E2%80%8B%20Muster', 'Anna%CD%8F%20Muster', 'Anna%EF%B8%8F%20Muster', '%D0%90nna%20Muster', 'Anna%20Muster%20']) {
+    for (const odd of ['Anna%E2%80%8B%20Muster', 'Anna%CD%8F%20Muster', 'Anna%EF%B8%8F%20Muster', '%D0%90nna%20Muster', 'Anna%20Muster%20', 'Anna%C2%A0Muster']) {
       expect(nameOf(deals(odd), crm), odd).toBeUndefined();
     }
     expect(nameOf(deals('M%C3%BCller'), known(['Mu\u0308ller']))).toBeUndefined();
     // The lookup is asked for the name exactly as the handler reads it.
     expect(asked).toContain('Anna\u200b Muster');
+    expect(asked).toContain('Anna\u00a0Muster');
     // No lookup, or one that throws: no name.
     expect(nameOf(deals('Anna%20Muster'), { thread: () => undefined, mail: () => undefined, workflow: () => undefined })).toBeUndefined();
     expect(nameOf(deals('Anna%20Muster'), { ...crm, contact: () => { throw new Error('crm down'); } })).toBeUndefined();

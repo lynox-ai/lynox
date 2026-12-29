@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
@@ -323,6 +323,18 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     return name;
   }
 
+  /**
+   * A newest backup the prune can show to be whole: made by an engine on this data dir, under the
+   * vault key the next start uses, which is then shut down. Its name, in the folder it went to.
+   */
+  async function wholeNewest(): Promise<string> {
+    const first = await boot();
+    const made = await first.getBackupManager()!.createBackup();
+    expect(made.success, 'the real backup was made and passed its check').toBe(true);
+    await first.shutdown();
+    return basename(made.path);
+  }
+
   it('a start prunes backups past the bound on a provisioned instance, whatever the retention setting', async () => {
     // The version the engine starts as, recorded as the last one: no version-change backup and
     // no prune of its own, so what goes here goes by the start's prune alone.
@@ -334,12 +346,32 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
       // The owner asked to keep backups forever; the setting does not reach the bound.
       writeUserConfig(dir, { backup_retention_days: 0 });
       const backupDir = join(dir, 'backups');
+      const newest = await wholeNewest();
       const old = seedBackup(backupDir, 45);
-      const newest = seedBackup(backupDir, 40);
-      await boot();
+      const pastToo = seedBackup(backupDir, 40);
+      const engine = await boot();
       expect(existsSync(join(backupDir, old)), provisioned ? 'past the bound' : 'self-host keeps its setting').toBe(!provisioned);
+      expect(existsSync(join(backupDir, pastToo)), provisioned ? 'past the bound as well' : 'self-host keeps its setting').toBe(!provisioned);
       expect(existsSync(join(backupDir, newest)), 'the newest backup stays').toBe(true);
+      if (provisioned) expect(engine.getBackupRetentionState(), 'nothing is left past the bound').toBe('ok');
     }
+  });
+
+  it('a start keeps what is past the bound beside a newest it cannot show to be whole, and says stalled', async () => {
+    // The newest is a manifest with no files and no proof of origin. Removing the older ones next
+    // to it could leave nothing good; they stay, and the health word tells the operator.
+    const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
+    const dir = freshDataDir('backup-bound-unproven');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0005');
+    writeFileSync(join(dir, '.last_version'), version);
+    const backupDir = join(dir, 'backups');
+    const old = seedBackup(backupDir, 45);
+    // Young, so it is not past the bound itself: the health word can only come from the older one.
+    const newest = seedBackup(backupDir, 2);
+    const engine = await boot();
+    expect(existsSync(join(backupDir, old)), 'the older one stays beside a newest that is not shown whole').toBe(true);
+    expect(existsSync(join(backupDir, newest)), 'the newest stays').toBe(true);
+    expect(engine.getBackupRetentionState(), 'and the health word says so').toBe('stalled');
   });
 
   it('after a version change the start keeps the way back within the bound', async () => {
@@ -366,7 +398,7 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0004');
     writeFileSync(join(dir, '.last_version'), version);
     writeUserConfig(dir, { backup_dir: join(dir, 'elsewhere') });
-    const inUse = seedBackup(join(dir, 'elsewhere'), 2);
+    const inUse = await wholeNewest();
     const formerDir = join(dir, 'backups');
     const old = seedBackup(formerDir, 45);
     const lastThere = seedBackup(formerDir, 40);

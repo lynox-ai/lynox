@@ -142,6 +142,7 @@ export const E6_MAX_ATTEMPTS = 12;
  * question that names the erasure is approved as binding text; while off, a store connection is
  * not removed at all, and the owner is told to ask lynox support.
  */
+// Before it goes on: an open erasure holds back the fresh backup, so the newest local backup can outlive its 30 days (`backup-age-sweep.ts`).
 let containmentErasure = false;
 
 export function containmentErasureEnabled(): boolean {
@@ -476,6 +477,29 @@ export class ContainmentErasure {
   begin(connectionId: string): ErasureBegin {
     const kind = 'api';
     // E6:pre
+    const pre = this.preconditions(kind, connectionId);
+    // The profile under this id could not be read: whose tokens it names, and what its delete
+    // would purge, cannot be told. Nothing is marked or erased; the record says so.
+    if (pre.kind === 'unreadable') return { kind: 'unreadable', id: this.writeUnreadableRecord(kind, connectionId) };
+    if (pre.kind !== 'go') return pre;
+    this.seams.betweenPreAndMark?.();
+    // E6:mark
+    const id = this.mark(kind, connectionId);
+    void this.runOnce(id);
+    return { kind: 'started', id };
+  }
+
+  /**
+   * Whether {@link begin} would start an erasure of `connectionId` now: the same preconditions,
+   * read without writing anything. What must happen while the connection can still send (its
+   * webhook subscriptions) waits for this, so a removal that is refused changes nothing.
+   */
+  wouldStart(connectionId: string): boolean {
+    return this.preconditions('api', connectionId).kind === 'go';
+  }
+
+  /** {@link begin}'s preconditions, in its order; writes nothing. */
+  private preconditions(kind: string, connectionId: string): Exclude<ErasureBegin, { readonly kind: 'unreadable' } | { readonly kind: 'started' }> | { readonly kind: 'unreadable' } | { readonly kind: 'go' } {
     if (!containmentErasureEnabled()) return { kind: 'off' };
     const open = this.openRowId(kind, connectionId);
     if (open !== null) return { kind: 'existing', id: open };
@@ -484,18 +508,10 @@ export class ContainmentErasure {
     const apiStore = this.deps.apiStore();
     if (!isStoreProfileId(apiStore, this.deps.containment(), connectionId)) return { kind: 'not_store' };
     const profile = apiStore?.storedProfile(connectionId);
-    if (profile === undefined && apiStore !== null && apiStore.unreadableSourceOf(connectionId) !== null) {
-      // The profile under this id could not be read: whose tokens it names, and what its delete
-      // would purge, cannot be told. Nothing is marked or erased; the record says so.
-      return { kind: 'unreadable', id: this.writeUnreadableRecord(kind, connectionId) };
-    }
+    if (profile === undefined && apiStore !== null && apiStore.unreadableSourceOf(connectionId) !== null) return { kind: 'unreadable' };
     const refusal = profile === undefined || apiStore === null ? null : apiStore.deleteRefusal(profile, this.deps.secretStore(), 'owner');
     if (refusal !== null) return { kind: 'refused', text: refusal };
-    this.seams.betweenPreAndMark?.();
-    // E6:mark
-    const id = this.mark(kind, connectionId);
-    void this.runOnce(id);
-    return { kind: 'started', id };
+    return { kind: 'go' };
   }
 
   /** The run of `id`: the one going, or a new one. Never rejects; a failure is logged. */
@@ -1276,13 +1292,18 @@ export function storeErasureRestoreRefusal(provisioned: boolean = isProvisionedI
  * a file that exists but cannot be read counts as holding one.
  */
 export function erasureOpenInFile(path: string): boolean {
-  if (!existsSync(path)) return false;
+  return erasureMarkInFile(path) !== 'none';
+}
+
+/** The same with an open mark and an unreadable file told apart, for a caller that names the cause. */
+export function erasureMarkInFile(path: string): 'open' | 'none' | 'unreadable' {
+  if (!existsSync(path)) return 'none';
   let db: Database.Database | null = null;
   try {
     db = new BetterSqlite3(path, { readonly: true, fileMustExist: true });
-    return db.prepare('SELECT 1 FROM containment_erasures WHERE released_at IS NULL LIMIT 1').get() !== undefined;
+    return db.prepare('SELECT 1 FROM containment_erasures WHERE released_at IS NULL LIMIT 1').get() !== undefined ? 'open' : 'none';
   } catch (err) {
-    return !(err instanceof Error && err.message === 'no such table: containment_erasures');
+    return err instanceof Error && err.message === 'no such table: containment_erasures' ? 'none' : 'unreadable';
   } finally {
     try { db?.close(); } catch { /* read-only handle */ }
   }
