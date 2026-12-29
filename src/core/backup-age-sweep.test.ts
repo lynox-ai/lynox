@@ -357,30 +357,41 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(existsSync(join(s.lynoxDir, FRESH_BACKUP_OWED))).toBe(false);
   });
 
-  it('a note that would be written through a link is not written, and nothing is removed', async () => {
+  it('a note that would be written through a link is not written, and the last backup goes all the same, with a line', async () => {
     const { manager, backupDir, lynoxDir } = setup();
-    const last = await made(manager);
+    await made(manager);
     const target = join(lynoxDir, '..', 'elsewhere');
     symlinkSync(target, join(lynoxDir, FRESH_BACKUP_OWED));
     forward(31 * DAY);
-    expect(() => manager.removePastBound(new Date())).toThrow(/EEXIST/);
-    expect(names(backupDir)).toEqual([last]);
-    expect(existsSync(target)).toBe(false);
-    // The control: without the link the note is written and the last backup goes.
-    rmSync(join(lynoxDir, FRESH_BACKUP_OWED));
-    expect(manager.removePastBound(new Date())).toBe(1);
+    const lines: string[] = [];
+    const log = vi.spyOn(process.stderr, 'write').mockImplementation((l) => { lines.push(String(l)); return true; });
+    try {
+      expect(manager.removePastBound(new Date())).toBe(1);
+    } finally {
+      log.mockRestore();
+    }
     expect(names(backupDir)).toEqual([]);
+    expect(existsSync(target)).toBe(false);
+    expect(lines.join('')).toBe('[lynox:backup] The note that a fresh backup is owed could not be written (EEXIST) — the backups at their age limit go anyway\n');
   });
 
-  it('a note that cannot be written fails the round with a line, and the last backup stays', async () => {
-    const { manager, backupDir, lynoxDir, sweep, lines } = setup();
-    const last = await made(manager);
+  it('a note owed that cannot be written does not hold the removal: the last backup goes at the bound, with a line, and the word is stalled', async () => {
+    const { manager, backupDir, lynoxDir, sweep, word } = setup();
+    await made(manager);
     openErasure(lynoxDir);
+    // A folder where the note goes: it cannot be written as a file.
     mkdirSync(join(lynoxDir, FRESH_BACKUP_OWED));
     forward(31 * DAY);
-    expect(await sweep()).toBe('failed');
-    expect(names(backupDir)).toEqual([last]);
-    expect(lines.join('')).toContain('The hourly backup age check failed');
+    const lines: string[] = [];
+    const log = vi.spyOn(process.stderr, 'write').mockImplementation((l) => { lines.push(String(l)); return true; });
+    try {
+      expect(await sweep()).toBe('failed');
+    } finally {
+      log.mockRestore();
+    }
+    expect(word()).toBe('stalled');
+    expect(names(backupDir)).toEqual([]);
+    expect(lines.join('')).toContain('[lynox:backup] The note that a fresh backup is owed could not be written (EEXIST) — the backups at their age limit go anyway\n');
   });
 
   it('an engine.db that cannot be read holds back the fresh copy too, and the last backup stays, however long', async () => {
