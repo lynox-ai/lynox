@@ -74,12 +74,13 @@ store connection stays out of backups, migration bundles and the debug log.
   sites, and a "Review sites" button on the workflow card confirms them for
   workflows stamped before. (#3492)
 - A scheduled workflow, scheduled task or webhook run that lynox did not let
-  read a page is now recorded as failed and is not tried again, instead of
-  ending as a success without that source. Its trigger card says "page not
-  read" where the refused page alone stopped the run, names the sites (ten at
-  most) and the way to get them read. A push no longer names the page's host
-  and no longer carries the run's own text; it says why the page was not read
-  and that the answer is in the chat. (#3463, #3520, #3531, #3572)
+  read a page is now recorded as failed and not retried (a recurring one runs
+  again at its next time), instead of ending as a success without that source.
+  Its trigger card says "page not read" where the refused page alone stopped
+  the run, names the sites (ten at most) and the way to get them read. A push
+  no longer names the page's host and no longer carries the run's own text; it
+  says why the page was not read and that the answer is in the chat. (#3463,
+  #3520, #3531, #3572)
 - A scheduled or webhook workflow that the budget or a check before the start
   refused before its first step is recorded as not run, not as failed. A
   one-time task stopped inside its run by the spending cap, a check before the
@@ -183,12 +184,12 @@ store connection stays out of backups, migration bundles and the debug log.
 ### Security
 
 - Once a run has read content from outside, it reads from a saved API
-  connection only if lynox can confirm the owner saved it. Otherwise it asks in
-  your chat, and a run no one can be asked in stops and says why. When the
-  owner's own workflow run was refused a page, its notice adds that a saved API
-  connection the owner set up can be released under Settings → API connections
-  with "Allow reading without asking"; the push points to that notice. (#3494,
-  #3611)
+  connection only if lynox can confirm the owner saved it. Otherwise it asks
+  the owner in their chat; anyone else, and a run no one can be asked in, is
+  refused and told why. When the owner's own workflow run was refused a page,
+  its notice adds that a saved API connection the owner set up can be released
+  under Settings → API connections with "Allow reading without asking"; the
+  push points to that notice. (#3494, #3611)
 - Under the `guarded` network policy, a host you typed in the chat no longer
   lets a page read pass without a question once the conversation took in
   outside content. The read question offers "Allow in this chat" in your own
@@ -259,8 +260,9 @@ store connection stays out of backups, migration bundles and the debug log.
   a clean chat counts everywhere, as before. Schedules and workflows that read
   a saved API connection after outside content need "Allow reading without
   asking" once on that connection (Settings → API connections); connections
-  whose host was accepted at a save before 2.26 no longer count on their own
-  after outside content; saving the connection again records it anew.
+  that count only through a host accepted at a save before 2.26 no longer
+  count on their own after outside content; saving the connection again
+  records it anew.
   (#3494, #3500)
 - A scheduled or granted workflow run, or a bulk run, that wrote to a plugin's
   own route without a question is refused from now on, until you treat that
@@ -272,10 +274,12 @@ store connection stays out of backups, migration bundles and the debug log.
   start of a judged bulk run needs the provider and model the page shows (400
   without them, 409 `judge_model_changed` when they differ). Resuming a bulk run
   whose undo has finished answers 409 `source_undone`. The health body's search
-  probe can report `limited`. New owner routes: `GET`/`PUT /api/backups/schedule`,
+  probe can report `limited`. New owner routes:
+  `GET`/`PUT /api/backups/schedule`,
   `POST /api/api-profiles/:id/release`,
   `POST /api/threads/:id/keyword-cards/:cardId/typed`,
-  `GET /api/plugin-door-allows`, `DELETE /api/plugin-door-allows/:host/:door/:name`,
+  `GET /api/plugin-door-allows`,
+  `DELETE /api/plugin-door-allows/:host/:door/:name`,
   and the admin route `GET /api/backups/restore-preview`.
   (#3466, #3505, #3567, #3561, #3527, #3500, #3504, #3563, #3551)
 - No new environment variable. `LYNOX_FEATURE_CONTAINED_TOOLS` now also covers
