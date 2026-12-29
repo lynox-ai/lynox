@@ -72,9 +72,9 @@ describe('the vault-binding question', () => {
 
   it('says a name the vault holds no value for is not stored yet, in English and German, and nothing about the vault', () => {
     expect(flattenPrompt(bindingQuestion('CRM_KEY', [], ['api.crm.example'], 'en', false)))
-      .toBe('CRM_KEY is not stored yet.\n\nThis connection would send it to: api.crm.example.\n\nAllow CRM_KEY to be sent there? From then on it goes only to the addresses you have allowed.');
+      .toBe('CRM_KEY is not stored yet.\n\nThis connection would send it to: api.crm.example.\n\nAllow CRM_KEY to be sent there once a value is stored? From then on it goes only to the addresses you have allowed.');
     expect(flattenPrompt(bindingQuestion('CRM_KEY', [], ['api.crm.example'], 'de', false)))
-      .toBe('CRM_KEY ist noch nicht gespeichert.\n\nDiese Verbindung würde den Wert senden an: api.crm.example.\n\nDarf CRM_KEY dorthin gesendet werden? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.');
+      .toBe('CRM_KEY ist noch nicht gespeichert.\n\nDiese Verbindung würde den Wert senden an: api.crm.example.\n\nDarf CRM_KEY dorthin gesendet werden, sobald ein Wert gespeichert ist? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.');
     expect(values(bindingQuestion('"Allow."', [], ['evil.example'], 'de', false))).toEqual(['"Allow."', 'evil.example', '"Allow."']);
     // A held value, and a vault that cannot say, keep the first form as it was.
     for (const held of [true, undefined]) {
@@ -117,7 +117,7 @@ describe('the language of the binding question comes from the session', () => {
       sessionCounters: { httpRequests: 0 },
       ...(language === undefined ? {} : { dialogLanguage: language }),
       promptUser: async (q: unknown): Promise<string> => { out.push(flattenPrompt(q as PromptText)); return 'allow'; },
-      secretStore: real ?? { resolve: (): string | null => null, listNames: (): string[] => [], ...(holds === undefined ? {} : { holds }), ...(outOfScope ? { explainUnresolved: (): 'out-of-scope' => 'out-of-scope' } : {}) },
+      secretStore: real ?? { resolve: (): string | null => null, listNames: (): string[] => [], ...(holds === undefined ? {} : { holds, listVaultNames: (): string[] => [] }), ...(outOfScope ? { explainUnresolved: (): 'out-of-scope' => 'out-of-scope' } : {}) },
       toolContext: {
         auditLog: testAuditLog().log,
         apiStore: store,
@@ -160,25 +160,32 @@ describe('the language of the binding question comes from the session', () => {
     expect(de.length, 'asked once').toBe(1);
     expect(de[0], 'de').toMatch(/^SVC_CSECRET ist noch nicht gespeichert\.\n\nDiese Verbindung würde den Wert senden an: /);
     expect(de[0], 'de, no vault claim').not.toContain('liegt in deinem Vault');
+    expect(de[0], 'de, the question').toContain('Darf SVC_CSECRET dorthin gesendet werden, sobald ein Wert gespeichert ist?');
     fresh();
     const en = firstOf(await asked('en', () => false));
     expect(en.length, 'asked once').toBe(1);
     expect(en[0], 'en').toMatch(/^SVC_CSECRET is not stored yet\.\n\nThis connection would send it to: /);
     expect(en[0], 'en, no vault claim').not.toContain('stored in your vault');
+    expect(en[0], 'en, the question').toContain('Allow SVC_CSECRET to be sent there once a value is stored?');
     fresh();
     const held = firstOf(await asked('de', (name) => name === 'SVC_CSECRET'));
     expect(held, 'stored key').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault und ist noch an keine Adresse gebunden\./)]);
+    expect(held[0], 'stored key, the question as before').toContain('Darf SVC_CSECRET dorthin gesendet werden? Danach');
     // A name outside this run's scope: the vault cannot say whether it holds it, so the question reads as before.
     fresh();
     const scoped = firstOf(await asked('de', () => false, true));
     expect(scoped, 'out of scope').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault und ist noch an keine Adresse gebunden\./)]);
     // A name the store lists but does not hand out (yet) is stored: never "not stored yet".
     fresh();
-    const listed = firstOf(await asked('de', undefined, false, { resolve: () => null, listNames: () => ['SVC_CSECRET'], holds: () => false } as unknown as SecretStoreLike));
+    const listed = firstOf(await asked('de', undefined, false, { resolve: () => null, listNames: () => ['SVC_CSECRET'], listVaultNames: () => [], holds: () => false } as unknown as SecretStoreLike));
     expect(listed, 'listed, not handed out').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault und ist noch an keine Adresse gebunden\./)]);
     fresh();
     const inFile = firstOf(await asked('de', undefined, false, { resolve: () => null, listNames: () => [], listVaultNames: () => ['SVC_CSECRET'], holds: () => false } as unknown as SecretStoreLike));
     expect(inFile, 'a row of the vault file').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault und ist noch an keine Adresse gebunden\./)]);
+    // A store that cannot list the vault file (a scoped view) cannot say a row is missing.
+    fresh();
+    const noFile = firstOf(await asked('de', undefined, false, { resolve: () => null, listNames: () => [], holds: () => false } as unknown as SecretStoreLike));
+    expect(noFile, 'no listVaultNames').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault und ist noch an keine Adresse gebunden\./)]);
   });
 
   it('against a real store: an empty one says not stored yet; an environment value not consented to, and one whose time ran out, do not', async () => {

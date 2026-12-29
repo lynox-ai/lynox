@@ -627,14 +627,14 @@ export const BINDING_DIALOG: Readonly<Record<DialogLanguage, BindingDialog>> = {
   en: {
     question: (name, bound, added, held) => bound.length === 0
       ? held === false
-        ? pv`${name} is not stored yet.\n\nThis connection would send it to: ${added.join(', ')}.\n\nAllow ${name} to be sent there? From then on it goes only to the addresses you have allowed.`
+        ? pv`${name} is not stored yet.\n\nThis connection would send it to: ${added.join(', ')}.\n\nAllow ${name} to be sent there once a value is stored? From then on it goes only to the addresses you have allowed.`
         : pv`${name} is stored in your vault and is not yet limited to any address.\n\nThis connection would send it to: ${added.join(', ')}.\n\nAllow ${name} to be sent there? From then on it goes only to the addresses you have allowed.`
       : pv`${name} is sent only to: ${bound.join(', ')}.\n\nThis connection would also send it to: ${added.join(', ')}.\n\nAllow ${name} to be sent there as well?`,
   },
   de: {
     question: (name, bound, added, held) => bound.length === 0
       ? held === false
-        ? pv`${name} ist noch nicht gespeichert.\n\nDiese Verbindung würde den Wert senden an: ${added.join(', ')}.\n\nDarf ${name} dorthin gesendet werden? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.`
+        ? pv`${name} ist noch nicht gespeichert.\n\nDiese Verbindung würde den Wert senden an: ${added.join(', ')}.\n\nDarf ${name} dorthin gesendet werden, sobald ein Wert gespeichert ist? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.`
         : pv`${name} liegt in deinem Vault und ist noch an keine Adresse gebunden.\n\nDiese Verbindung würde den Wert senden an: ${added.join(', ')}.\n\nDarf ${name} dorthin gesendet werden? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.`
       : pv`${name} wird nur gesendet an: ${bound.join(', ')}.\n\nDiese Verbindung würde den Wert auch senden an: ${added.join(', ')}.\n\nDarf ${name} auch dorthin gesendet werden?`,
   },

@@ -1969,19 +1969,22 @@ async function askBindingGrowth(agent: IAgent, profile: ApiProfile, act: 'saved'
  * it is not stored yet; asked without reading a value out and without an audit event.
  * `holds` alone does not say that: it answers whether a value would be handed out NOW, and a value
  * from the environment not yet consented to, or one whose time ran out, is there but not handed
- * out. So a name the store lists (`listNames`, and the rows of the vault file where the store can
- * list them) is never called not stored. `undefined` wherever the store cannot say it plainly (no
- * store, a store without `holds`, a name outside this run's scope), and the question then reads as
- * it did. Raw on purpose, not through a profile's view: only the owner is asked this question
- * (`askBindingGrowth`), and a value hidden from the profile is still stored.
+ * out. So a name the store lists (`listNames`, or a row of the vault file, `listVaultNames`, which
+ * also holds rows it could not decrypt) is never called not stored. `undefined` wherever the store
+ * cannot say it plainly: no store, a store without `holds` or without `listVaultNames` (a scoped
+ * view cannot see the file), a name outside this run's scope, or an infrastructure secret (never a
+ * profile's value); the question then reads as it did. Raw on purpose, not through a profile's
+ * view: only the owner is asked this question (`askBindingGrowth`), and a value hidden from the
+ * profile is still stored.
  */
 function heldForQuestion(agent: IAgent, name: string): boolean | undefined {
   const store = agent.secretStore;
-  if (!store || store.holds === undefined) return undefined;
+  if (!store || store.holds === undefined || isInfraSecret(name)) return undefined;
   if (store.explainUnresolved?.(name) === 'out-of-scope') return undefined;
-  if (store.holds(name)) return true;
+  if (store.holds(name)) return true; // heldForQuestion: owner-only binding question
   const fileRows = (store as { listVaultNames?: () => string[] }).listVaultNames;
-  if (store.listNames().includes(name) || (fileRows?.call(store).includes(name) ?? false)) return undefined;
+  if (fileRows === undefined) return undefined;
+  if (store.listNames().includes(name) || fileRows.call(store).includes(name)) return undefined;
   return false;
 }
 
