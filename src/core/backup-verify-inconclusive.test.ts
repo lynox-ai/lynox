@@ -109,5 +109,23 @@ describe('a check that fails: broken, or not checked', () => {
         chmodSync(path, 0o600);
       }
     });
+
+    it.skipIf(process.getuid?.() === 0)('a file in a folder this process cannot search could not be checked', () => {
+      const folder = join(backup, 'sub');
+      mkdirSync(folder);
+      writeFileSync(join(folder, 'a.txt'), 'a');
+      writeFileSync(join(backup, 'manifest.json'), JSON.stringify({ files: [{ path: 'sub/a.txt', size_bytes: 1, checksum_sha256: 'x', type: 'file' }] }));
+      chmodSync(folder, 0o600);
+      try {
+        expect(manager().verifyBackup(backup)).toEqual({
+          valid: false,
+          errors: ['sub/a.txt could not be checked inside the backup (EACCES)'],
+          files_checked: 0,
+          inconclusive: true,
+        });
+      } finally {
+        chmodSync(folder, 0o700);
+      }
+    });
   });
 });
