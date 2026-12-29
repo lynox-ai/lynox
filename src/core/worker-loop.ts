@@ -5479,11 +5479,7 @@ export class WorkerLoop {
     // not-run end without reading whether the run was taken (`#recordNotRun`). The refused sends go into
     // the record as for any thrown failure, never into the push; a run refused a page or a replay, or
     // one that held an overwrite, is not tried again, as below: the retry would meet the same hold.
-    // A run the admission refused (the hold, a cap, a check before the start) ran no step: one whose
-    // renewal only failed, and that no other process took, keeps the refusal's own not-run end and
-    // its retry time below; only a run another process took (`displaced`) ends here, untold.
-    const admissionRefused = !result.ok && (result.refusal?.code === 'hold_exhausted' || result.notStarted !== undefined);
-    if (leaseStop?.aborted === true && (!admissionRefused || this.activeTasks.get(task.id)?.displaced === true)) {
+    if (leaseStop?.aborted === true) {
       const failure = new Error(WORKFLOW_LEASE_LOST_RESULT);
       this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
       LEASE_ENDED_OF_ERROR.set(failure, { runId: result.runId, noRetry: readRefusedCause(result.originRefusals) !== null || result.replayRefused === true || (result.overwritesHeld?.length ?? 0) > 0 });

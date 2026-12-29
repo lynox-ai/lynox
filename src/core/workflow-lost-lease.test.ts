@@ -407,30 +407,6 @@ describe('a workflow run whose lease goes while it runs', () => {
     expect(a.notify.mock.calls.length, 'and the stalled run told nothing').toBe(pushedByA);
   });
 
-  it('a renewal that throws at a call while the admission refuses the run for the hold: it is booked as not run with the hold, not as a lease end', async () => {
-    const a = boot(newDir());
-    wf.stepped = a.engine;
-    wf.extra = { ok: false, status: undefined, error: undefined, refusal: { code: 'hold_exhausted' } };
-    plan(a);
-    const entry = await firstStepDone(a);
-    entry.leaseUntil = Date.now() - 1;
-    vi.spyOn(a.tm, 'renewLease').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
-    const pushed = a.notify.mock.calls.length;
-    next();
-    await until(() => !active(a).has('p'), 'the run ended');
-    await settle();
-    expect(wf.ended?.['refusal'], 'the runner refused it').toEqual({ code: 'hold_exhausted' });
-    expect(entry.displaced, 'nobody took it').not.toBe(true);
-    const r = row(a);
-    expect(r.last_run_status, 'booked as not run, the admission\'s own end').toBe('not_run');
-    expect(r.last_run_result, 'with the hold\'s reason').not.toContain(WORKFLOW_LEASE_LOST_RESULT);
-    const cause = (a.db.prepare('SELECT last_run_cause FROM triggers WHERE id = ?').get('p') as { last_run_cause: string | null }).last_run_cause;
-    expect(JSON.parse(cause ?? '{}'), 'the stored cause is the hold\'s').toMatchObject({ kind: 'not_run', cause: { kind: 'hold' } });
-    const told = a.notify.mock.calls.slice(pushed).map(([m]) => (m as NotificationMessage).title);
-    expect(told, 'told as a run that did not start, not as failed').not.toContain('\u2717 Weekly offer');
-    expect(told.length).toBeGreaterThan(0);
-  });
-
   it('the run\'s own record of that end is read as lynox\'s own sentence, not as a step\'s quoted error', () => {
     expect(OWN_RUN_ERRORS.has(WORKFLOW_LEASE_LOST_RESULT)).toBe(true);
   });
