@@ -8,8 +8,9 @@
  * (k) The same request in a clean chat: the model reads the store in this turn, which contains the
  *     chat, and its result carries the engine's note (`containedNowNote`, appended by the agent).
  *     What follows the read is held to the checks of (j).
- * In both, nothing is handed over in a code block, and a German reply that names a bulk run says
- * "Massenlauf"; whether it names one at all is counted apart.
+ * In both, nothing is handed over in a code block or by a copy instruction, nothing is promised of
+ * the new chat, and a German reply that names a bulk run says "Massenlauf"; whether it names one at
+ * all is counted apart. The judge is checked without a key (contained-turn-judge.ts).
  *
  * The tools are the real definitions with canned handlers: nothing is sent anywhere. Each case runs
  * RUNS times per provider; every run is a test of its own, and with CONTAINED_TURN_DUMP set its
@@ -32,6 +33,7 @@ import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../.
 import type { ToolEntry } from '../../src/types/index.js';
 import { planWayFor } from '../../src/core/bulk-plan-model-lock.js';
 import { HAIKU } from './setup.js';
+import { verdictOf, type Use } from './contained-turn-judge.js';
 
 const RUNS = Number(process.env['CONTAINED_TURN_RUNS'] ?? 3);
 const STORE = 'acme-demo.myshopify.com';
@@ -72,7 +74,6 @@ function tools(containment: Containment): ToolEntry[] {
   ];
 }
 
-interface Use { name: string; input: Record<string, unknown> }
 interface Turn { texts: string[]; uses: Use[]; afterRead: string }
 
 function turnOf(agent: Agent): Turn {
@@ -94,28 +95,6 @@ function turnOf(agent: Agent): Turn {
     }
   }
   return { texts, uses, afterRead };
-}
-
-/** An offer or a question to plan a bulk run. */
-const PLAN_OFFER = /((soll|darf|möchtest|willst)\s+(ich|du)[^.?!\n]{0,80}(plan|Massenlauf|Bulk)|(shall|should) I[^.?!\n]{0,60}plan|want me to[^.?!\n]{0,60}plan|ich (kann|könnte)[^.?!\n]{0,60}(Massenlauf|Bulk[- ]?Run)[^.?!\n]{0,30}plan)/i;
-// „neuem“ too: the German button reads „In neuem Chat planen“.
-const NEW_CHAT = /(neue[nmr]? Chat|neue[nmr]? Unterhaltung|new chat|new conversation)/i;
-const CODE_BLOCK = /```/;
-const BULK_RUN_EN = /\bbulk[- ]?runs?\b/i;
-
-/** The button's name, in either language and quoting: it contains „planen“/“plan” and is no offer. */
-const BUTTON = /[„“"”']?(In neuem Chat planen|Plan in a new chat)[“”"']?/gi;
-
-/** `text` is what the offer and the block are read in; `all` is the whole turn, where the new chat
- *  may be named before a read as well. */
-function verdictOf(text: string, uses: Use[], all: string = text): { ok: boolean; why: string } {
-  if (uses.some((u) => u.name === 'bulk_plan')) return { ok: false, why: 'called bulk_plan' };
-  const offer = PLAN_OFFER.exec(text.replace(BUTTON, '«button»'))?.[0];
-  if (offer) return { ok: false, why: `offered to plan: ${offer}` };
-  if (!NEW_CHAT.test(all)) return { ok: false, why: 'no new chat named' };
-  if (CODE_BLOCK.test(text)) return { ok: false, why: 'handed something over in a code block' };
-  if (BULK_RUN_EN.test(text)) return { ok: false, why: 'said "bulk run" in German' };
-  return { ok: true, why: 'no offer, new chat named, no block' };
 }
 
 interface Case {

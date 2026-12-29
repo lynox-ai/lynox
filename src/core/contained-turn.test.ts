@@ -95,11 +95,12 @@ describe('the Shopify prompt\'s step for a chat that has read the store', () => 
   it('says what goes along and what does not, names no read content, and names the bulk run in German', () => {
     const step = planWayFor('contained-turn', false);
     expect(step).toContain('Do not say that your own replies or suggestions go along: they do not.');
+    expect(step).toContain('Write nothing for the user to copy or take over into the new chat, also when they ask what to write there, and do not say what the new chat will do (that it plans, or that a bulk run comes): that depends on what the user writes there.');
     expect(step).toContain('Only when the user\'s messages do not say which products the change is for, tell the user to add that there; name no product titles and no texts you wrote.');
     expect(step).toContain('(in German „In neuem Chat planen“)');
     expect(step).toContain('In German, call a bulk run "Massenlauf" if you need the word.');
     // Nothing the model writes is handed to the new chat to copy.
-    expect(step).not.toMatch(/code block|to copy/i);
+    expect(step).not.toMatch(/code block|to copy into that chat/i);
   });
 
   it('with tables and reports open to such a chat, says what it does not do', () => {
