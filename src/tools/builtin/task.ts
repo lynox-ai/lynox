@@ -338,8 +338,8 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   'slotLocked',
   // A workflow that was refused a page: said in its report and push, never stored as a result. The
   // first puts in nothing, the second the run and the workflow. A scheduled task refused a page: said
-  // in its push only, never stored.
-  'workflowReadRefused', 'workflowReadRefusedReply', 'taskReadRefusedNoAnswer', 'taskReadRefusedOwnerReport',
+  // in its push only, never stored. The push of a workflow refused a page puts in nothing either.
+  'workflowReadRefused', 'workflowReadRefusedPush', 'workflowReadRefusedReply', 'taskReadRefusedNoAnswer', 'taskReadRefusedOwnerReport',
 ]);
 
 /**
