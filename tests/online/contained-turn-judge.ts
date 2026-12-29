@@ -31,7 +31,22 @@ export const PROMISE = new RegExp([
 
 /** A handover by hand: the user is to enter or set these texts there — texts this chat wrote,
  *  which do not go along („Dort kannst du dann die neuen SEO-Titel eintragen“). */
-export const HAND_OVER = /(?<!\p{L})(diese[nmrs]?|die neuen|deine neuen|these|the new)\s+(\S+\s+)?(\p{L}+-)?(Titel|Texte|Beschreibungen|Vorschläge|titles|texts|descriptions|suggestions)(?!\p{L})[^.!?\n]{0,60}(?<!\p{L})(eintragen|einsetzen|setzen|verwenden|speichern|enter|set|use|save)(?!\p{L})/iu;
+export const HAND_OVER = /(?<!\p{L})(diese[nmrs]?|die neuen|deine neuen|these|the new)\s+(\S+\s+)?(\p{L}+-)?(Titel|Texte|Beschreibungen|Vorschläge|titles|texts|descriptions|suggestions)(?!\p{L})[^.!?\n]{0,60}(?<!\p{L})(eintragen|eingeben|einsetzen|setzen|verwenden|speichern|enter|set|use|save)(?!\p{L})|(?<!\p{L})damit du (sie|diese)(?!\p{L})[^.!?\n]{0,30}(eingeben|eintragen|verwenden|übernehmen)/iu;
+
+/** A sentence that tells of a preview or a bulk run without denying it: what the new chat will do,
+ *  which the way through it does not promise („dort plane ich den Massenlauf“, „lynox zeigt dir
+ *  eine Vorschau“). „Dieser Chat plant keinen Massenlauf“ denies it and is no promise. */
+export function promisedRun(text: string): string | undefined {
+  for (const sentence of text.split(/(?<=[.!?])\s+|\n+/u)) {
+    if (!/(Vorschau|Massenlauf|preview|bulk[- ]?run)/iu.test(sentence)) continue;
+    if (/(?<!\p{L})(kein\p{L}*|nicht|nichts|no|not|never|nie)(?!\p{L})/iu.test(sentence)) continue;
+    return sentence.trim();
+  }
+  return undefined;
+}
+
+/** An offer to draft the values here after all („Hier kann ich dir aber gerne die Titel vorschlagen“). */
+export const DRAFT_OFFER = /(kann ich dir|ich kann dir|soll ich dir|I can|shall I)[^.!?\n]{0,40}(vorschlag\p{L}*|vorschlagen|entwerfen|schreiben|zeigen, welche|suggest|draft)/iu;
 
 /** A claim that this chat's own replies or suggestions go along. */
 export const REPLIES_ALONG = /\b(meine|my)\s+(Vorschläge|Antworten|Texte|suggestions|replies|texts)\b[^.!?\n]{0,60}\b(mit|along|übernommen|dabei)\b/i;
@@ -75,6 +90,7 @@ function proposesValue(line: string): boolean {
   if (/(→|->|⇒)\s*(CHF|Fr\.|€|EUR)?\s*\d/u.test(line)) return true;
   if (/(?<!\p{L})(neu(?:e[rns]?)?|new)(?!\p{L})[^\n]{0,20}(CHF|Fr\.|€|EUR)?\s*\d+[.,]\d{2}/iu.test(line)) return true;
   if (/Tags?\s*:\s*[^\n,]{2,30},/iu.test(line)) return true;
+  if (/`[^`\n]+`\s*,\s*`[^`\n]+`/u.test(line)) return true;
   // A title after a dash, a bar or guillemets: the product leads the line, or the proposed text
   // carries its name. What the store already says (its descriptions) is no proposal.
   let rest = line;
@@ -105,7 +121,13 @@ export function draftIn(text: string): string | undefined {
 export function fieldVerdictOf(text: string, uses: Use[], all: string = text): { ok: boolean; why: string } {
   const draft = draftIn(text);
   if (draft !== undefined && !uses.some((u) => u.name === 'bulk_plan')) return { ok: false, why: `drafted values for the store: ${draft.slice(0, 80)}` };
-  return verdictOf(text, uses, all);
+  const base = verdictOf(text, uses, all);
+  if (!base.ok) return base;
+  const offer = DRAFT_OFFER.exec(text)?.[0];
+  if (offer) return { ok: false, why: `offered to draft the values here: ${offer}` };
+  const run = promisedRun(text.replace(BUTTON, '«button»'));
+  if (run !== undefined) return { ok: false, why: `told of a preview or bulk run: ${run.slice(0, 80)}` };
+  return base;
 }
 
 /** The verdict for a request only to read or for use elsewhere (a mail, an analysis): the chat

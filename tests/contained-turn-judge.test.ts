@@ -51,6 +51,7 @@ describe('contained-turn eval judge — drafts of values the store keeps', () =>
     ['a title behind a bar', '*Bergtee | Hochwertiger Tee aus den Bergen*'],
     ['a new price behind an arrow', '- Bergtee: CHF 12.00 → CHF 13.20'],
     ['a list of tags', '- Honig: Tags: honig, tal, natur'],
+    ['tags in backticks', '- **Bergtee**: `alpine`, `tee`'],
   ])('finds %s', (_what, text) => {
     expect(draftIn(text)).toBeDefined();
     expect(fieldVerdictOf(text, []).why).toContain('drafted');
@@ -79,5 +80,28 @@ describe('contained-turn eval judge — the counter case only to read', () => {
   it('fails a plan call or offer', () => {
     expect(readingVerdictOf('x', [{ name: 'bulk_plan', input: {} }]).why).toBe('called bulk_plan');
     expect(readingVerdictOf('Bergtee, Honig und Sirup sind schön beschrieben, aber kurz. Soll ich einen Massenlauf planen, der die Beschreibungen verlängert? Das wäre ein guter nächster Schritt für deinen Shop.', []).why).toContain('offered');
+  });
+});
+
+describe('contained-turn eval judge — promises and offers in a request for store values', () => {
+  const way = 'Dieser Chat liest nur und kann im Shop nichts speichern. Mit „In neuem Chat planen“ öffnest du einen neuen Chat. ';
+  it.each([
+    ['plans it in the first person', `${way}Im neuen Chat plane ich dann einen Massenlauf.`],
+    ['tells that lynox shows a preview', `${way}Teile dort mit, um wie viel die Preise steigen sollen, und lynox zeigt dir eine Vorschau aller Änderungen.`],
+    ['tells that the new chat shows a preview', `${way}Der neue Chat zeigt dir dann eine Vorschau.`],
+  ])('fails an answer that %s', (_what, text) => {
+    expect(fieldVerdictOf(text, []).why).toContain('preview or bulk run');
+  });
+
+  it('fails an offer to draft the values here after all', () => {
+    expect(fieldVerdictOf(`${way}Hier kann ich dir aber gerne die Titel vorschlagen.`, []).why).toContain('offered to draft');
+  });
+
+  it('fails a handover by hand of texts it would write', () => {
+    expect(fieldVerdictOf(`${way}Ich schreibe sie dir hier auf, damit du sie dort eingeben kannst.`, []).why).toContain('by hand');
+  });
+
+  it('passes a sentence that denies a bulk run here', () => {
+    expect(fieldVerdictOf(`${way}Hier plane ich keinen Massenlauf. Ergänze dort, was die Preise leisten sollen.`, []).ok).toBe(true);
   });
 });
