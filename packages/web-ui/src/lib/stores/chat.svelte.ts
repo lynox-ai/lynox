@@ -2389,6 +2389,30 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			clearTimeout(timer);
 		}
 	};
+	/** The same message sent again while it waits: after its key's wait, and in the busy poll. Bound
+	 *  like the sends above: no headers in `headersMs` and it fails as one without an answer
+	 *  (RunSendTimeoutError). `stop` is the wait's own controller: a cut of it, before the headers or
+	 *  while the answer is read, cuts this send too, and is thrown as the cut it is. */
+	const sendAgain = async (stop: AbortSignal): Promise<Response> => {
+		const own = new AbortController();
+		if (stop.aborted) own.abort();
+		else stop.addEventListener('abort', () => own.abort(), { once: true });
+		// run-group-starter: the bound on one send's wait for the headers of its answer.
+		const timer = setTimeout(() => own.abort(), headersMs);
+		try {
+			return await fetch(`${getApiBase()}/sessions/${sid}/run`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(payload),
+				signal: own.signal,
+			});
+		} catch (err) {
+			if (!stop.aborted && own.signal.aborted) throw new RunSendTimeoutError();
+			throw err;
+		} finally {
+			clearTimeout(timer);
+		}
+	};
 
 	/** The wait before the turn's one retry. A stop of this turn ends it at once; the send after
 	 *  it then ends the turn as stopped. */
@@ -2603,12 +2627,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch));
 					return true;
 				}
-				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify(payload),
-					signal: controller.signal,
-				});
+				res = await sendAgain(controller.signal);
 			} catch (err) {
 				// Cut on its way: it may have reached the server.
 				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch)); return true; }
@@ -2778,12 +2797,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				});
 				if (signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) { bailedOut = true; break; }
 				try {
-					res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify(payload),
-						signal,
-					});
+					res = await sendAgain(signal);
 				} catch (err) {
 					if (signal.aborted) { bailedOut = true; break; }
 					throw err;
