@@ -5578,7 +5578,7 @@ export class WorkerLoop {
     // Nor is one that held an overwrite: the retry would be held the same way.
     this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${readRefused !== null || overwriteHeld !== null ? 'failed' : result.status ?? 'unknown'}${grantReport}`, 'failed', undefined,
       { runId: result.runId, ...(readRefused !== null ? { cause: { ...readRefused, ...(result.readsRefusedOnly === true && heldAny === null ? { only: true as const } : {}), ...(!readsAskedNoOne(result.originRefusals) && this.#chatStartAsksOwner(runHistory, planned.id) ? { asks: true as const } : {}) }, noRetry: true as const }
-        : overwriteHeld !== null ? { cause: overwriteHeldCause({ count: 0, held: result.overwritesHeld }, { only: heldOnly, asks: this.#chatStartAsksOwner(runHistory, planned.id) }) ?? overwriteHeld, noRetry: true as const }
+        : overwriteHeld !== null ? { cause: overwriteHeldCause({ count: 0, held: result.overwritesHeld }, { only: heldOnly, asks: this.#chatStartAsksOwner(runHistory, planned.id), limitStopped: result.limitStop !== undefined }) ?? overwriteHeld, noRetry: true as const }
         : result.replayRefused === true ? { noRetry: true as const } : {}) });
     // A webhook run's failure is told by the drain, from its event, and opens no chat thread:
     // its error can carry a third party's text, which a thread would hand the owner's next

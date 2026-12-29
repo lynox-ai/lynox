@@ -3543,6 +3543,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.run_cause.overwrite_rows': { de: 'mindestens {n} bestehende Zeilen', en: 'at least {n} existing rows' },
 	'triggers.run_cause.overwrite_row': { de: 'mindestens 1 bestehende Zeile', en: 'at least 1 existing row' },
 	'triggers.run_cause.overwrite_held_more': { de: 'und {n} weiteren', en: 'and {n} more' },
+	'triggers.run_cause.overwrite_held_limit_stopped': { de: 'Ausserdem hat ein Ausgabenlimit den Lauf angehalten. Die übrigen Schritte holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits.', en: 'A spending limit also stopped the run. lynox does not make up the remaining steps. You can change the limits under Settings → Limits.' },
 	'triggers.run_cause.overwrite_held_way': { de: 'Soll geschrieben werden, bitte lynox im Chat darum, dann fragt lynox dich vor dem Überschreiben.', en: 'If it should be written, ask lynox in the chat, and lynox will ask you before overwriting.' },
 	'triggers.run_cause.read_refused_way': { de: 'Soll die Seite gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.', en: 'If the page should be read, ask lynox in the chat, and lynox will ask you.' },
 	'triggers.run_cause.watch.blocked': { de: 'Die Adresse führt in ein privates oder internes Netz, das eine Beobachtung nicht liest.', en: 'The address leads into a private or internal network, which a watch does not read.' },

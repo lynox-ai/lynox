@@ -59,7 +59,7 @@ export type BlockedReason =
   | LimitStopCause
   // The tables in which a run held an overwrite of existing rows, as no one could be asked, and how
   // many existing rows it would have overwritten; `more`: how many tables it does not name.
-  | { kind: 'overwrite_held'; tables: readonly string[]; more?: number; rows: number; only?: true; asks?: true };
+  | { kind: 'overwrite_held'; tables: readonly string[]; more?: number; rows: number; only?: true; asks?: true; limitStopped?: true };
 
 type PolicyKind = 'watch_allow_list' | 'watch_deny_all' | 'watch_https';
 

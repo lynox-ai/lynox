@@ -157,6 +157,19 @@ describe('a scheduled workflow that held an overwrite', () => {
     expect(causeOf(t.row())).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 120, only: true });
   });
 
+  it.each(['en', 'de'] as const)('%s: on a workflow someone the owner let in wrote, a spending limit that also stopped the run is said after the held overwrite', async (lang) => {
+    const t = boot({ byMandate: true, lang });
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await t.run(held({ status: 'failed', error: 'stopped at the limit', limitStop: { limit: 'run', capUSD: 0.12, stepsDone: 1, stepsTotal: 2, spentUSD: 0.01, nextStepUSD: 0.12 } }));
+    expect(causeOf(t.row())).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 120, limitStopped: true });
+    const n = WORKER_NOTICES[lang];
+    const [report] = t.reports;
+    expect(report).toContain(`${n.workflowOverwriteHeld}\n\n${n.workflowOverwriteHeldLimitStopped}\n\n`);
+    // The owner's device gets the held overwrite only; no push carries the limit sentence.
+    expect(t.pushed.map((m) => m.body)).toContain(n.workflowOverwriteHeld);
+    expect(t.pushed.some((m) => m.body.includes(n.workflowOverwriteHeldLimitStopped))).toBe(false);
+  });
+
   it('a page it was refused is the cause it names first', async () => {
     const page: OriginRefusal = { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } };
     const t = boot();

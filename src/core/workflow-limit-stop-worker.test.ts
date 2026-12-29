@@ -212,7 +212,7 @@ describe('a scheduled workflow a spending limit stopped after step 1', () => {
       await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
       const r = row(p);
       expect(r.last_run_status).toBe('failed');
-      expect(storedRunCause({ last_run_status: r.last_run_status ?? undefined, last_run_cause: r.last_run_cause ?? undefined })).toMatchObject({ kind: 'overwrite_held', tables: ['products'], rows: 120 });
+      expect(storedRunCause({ last_run_status: r.last_run_status ?? undefined, last_run_cause: r.last_run_cause ?? undefined })).toMatchObject({ kind: 'overwrite_held', tables: ['products'], rows: 120, limitStopped: true });
       // Not the limit's card nor its push.
       const n = WORKER_NOTICES[language];
       expect(r.last_run_result ?? '').not.toContain(n.limitStopLead('run', 1, 2, '$0.12'));

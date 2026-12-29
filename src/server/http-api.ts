@@ -11668,7 +11668,7 @@ export class LynoxHTTPApi {
         const stored = refused ?? storedRunCause(trigger);
         // Whether the refused page alone ended the run and lynox would ask the owner are facts about
         // the owner's chat: someone the owner let in reads the cause without them.
-        // So are those of a held overwrite.
+        // So are those of a held overwrite, and whether a spending limit also stopped it.
         const reason = stored === null || isOwnerPrincipal(principal) ? stored
           : stored.kind === 'read_refused' ? { kind: stored.kind, hosts: stored.hosts, ...(stored.more === undefined ? {} : { more: stored.more }) }
           : stored.kind === 'overwrite_held' ? { kind: stored.kind, tables: stored.tables, rows: stored.rows, ...(stored.more === undefined ? {} : { more: stored.more }) }

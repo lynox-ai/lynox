@@ -436,7 +436,7 @@ export interface WorkerNotices {
    *  Names no table: it goes to devices; the Triggers view names them. */
   workflowOverwriteHeld: string;
   /** Added after `workflowOverwriteHeld` in the thread when a spending limit also stopped the run: the
-   *  held overwrite is the cause it names, and without this the owner would take the other steps for run. */
+   *  held overwrite is the cause it names, and without this the owner would think the other steps ran. */
   workflowOverwriteHeldLimitStopped: string;
   /** Why a scheduled task of its own failed that was refused a page, in the owner's push, which leaves the run's
    *  own text out (it may repeat the refused page's host): the reason, and that the answer is in the chat, so

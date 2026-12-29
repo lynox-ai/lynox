@@ -950,6 +950,12 @@
 								{#if viewer === 'owner' && trigger.blocked_reason.kind === 'read_refused' && trigger.blocked_reason.asks === true}
 								<p class="mt-1 text-xs text-text-muted break-words" data-read-refused-way>{t('triggers.run_cause.read_refused_way')}</p>
 								{/if}
+								<!-- A run that held an overwrite and was also stopped by a spending limit says so after the cause:
+								     the held overwrite is the cause named, and without this line the limit is told nowhere
+								     (a run started by hand opens no thread). The engine sends it to the owner only. -->
+								{#if trigger.blocked_reason.kind === 'overwrite_held' && trigger.blocked_reason.limitStopped === true}
+								<p class="mt-1 text-xs text-text-muted break-words" data-overwrite-held-limit-stopped>{t('triggers.run_cause.overwrite_held_limit_stopped')}</p>
+								{/if}
 								<!-- The same for a held overwrite: a run on its own is held again; in the chat lynox asks the
 								     owner before it overwrites. -->
 								{#if viewer === 'owner' && trigger.blocked_reason.kind === 'overwrite_held' && trigger.blocked_reason.asks === true}
