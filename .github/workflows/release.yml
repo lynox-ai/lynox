@@ -30,7 +30,7 @@ jobs:
     permissions:
       contents: read
     # A part runs about a quarter of the suite, but the parts are split by file count, not by time:
-    # part 4 ran up to 25 min, so 35, as in ci.yml.
+    # in ci.yml on main part 4 ran up to 25 min, so 35 here too.
     timeout-minutes: 35
     strategy:
       # Every part runs to its end: a failure in one must not hide the others' results.
