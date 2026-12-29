@@ -4907,8 +4907,6 @@ export class WorkerLoop {
       : text;
     const withRefusals = originRefused === null ? result : `${originRefused}\n\n${result}`;
     const truncatedResult = truncate(budgetCut === null ? withRefusals : `${budgetCut}\n\n${withRefusals}`);
-    // The owner's sentence only for the owner's run whose page waited for a yes: a run for someone the
-    // owner let in is refused its pages without a question, whatever the refusal says of itself.
     // The owner's lines in the result, with the lines a person with access reads in their place, as
     // the pushes below give them (`runEndFor`): after a refused page without the page, and without
     // the run's text (`read`). Plan and target only as the push below gives them to the person the
@@ -4920,6 +4918,8 @@ export class WorkerLoop {
         ...this.#refusedLines(task, originRefused, pushedRefusals, { named: refusedFor !== null && !this.#planHiddenFrom(task, runAs) && !errorTextReduced(this.engine.getToolContext().containment, { threadId: session.sessionId, bulkRunId: task.bulk_run_id ?? undefined }), read: readRefused !== null }),
         ...(refusedFor !== null ? { forMandate: refusedFor.mandateId } : {}),
       } };
+    // The owner's sentence only for the owner's run whose page waited for a yes: a run for someone the
+    // owner let in is refused its pages without a question, whatever the refusal says of itself.
     const ownerAsked = isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals);
 
     // Who ended the run, when an unanswered question is how it ended (see below).
