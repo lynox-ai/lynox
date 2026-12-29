@@ -106,7 +106,7 @@ describe('the Shopify prompt\'s step for a chat that has read the store', () => 
   it('still writes texts to read or for elsewhere, and names the button and the bulk run in German', () => {
     const step = planWayFor('contained-turn', false);
     expect(step).toContain('Texts only to read or for use elsewhere (a mail, a summary, an analysis) you still write here as usual.');
-    expect(step).toContain('(in German „In neuem Chat planen“)');
+    expect(step).toContain('Name the button exactly as it reads, letter for letter: in German „In neuem Chat planen“, in English "Plan in a new chat".');
     expect(step).toContain('In German, call a bulk run "Massenlauf" if you need the word.');
   });
 

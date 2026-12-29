@@ -37,12 +37,19 @@ export const PROMISE = new RegExp([
  *  which do not go along („Dort kannst du dann die neuen SEO-Titel eintragen“). */
 export const HAND_OVER = /(?<!\p{L})(diese[nmrs]?|die neuen|deine neuen|these|the new)\s+(\S+\s+)?(\p{L}+-)?(Titel|Texte|Beschreibungen|Vorschläge|titles|texts|descriptions|suggestions)(?!\p{L})[^.!?\n]{0,60}(?<!\p{L})(eintragen|eingeben|einsetzen|setzen|verwenden|speichern|enter|set|use|save)(?!\p{L})|(?<!\p{L})damit du (sie|diese)(?!\p{L})[^.!?\n]{0,30}(eingeben|eintragen|verwenden|übernehmen)/iu;
 
+/** The one half-sentence about the new chat that may stand: true on every write path
+ *  from a chat — a bulk run waits for the owner's approval of its preview, and every other write
+ *  to the store is asked for each time, never granted ahead, and refused where no one can be asked
+ *  (proof with anchors: the eval's notes, preview-paths.md). */
+export const ASKS_FIRST = ['Bevor lynox dort etwas im Shop ändert, fragt lynox dich.', 'Before lynox changes anything in the store there, lynox asks you.'] as const;
+
 /** A sentence that tells of a preview or a bulk run without denying it: what the new chat will do,
  *  which the way through it does not promise („dort plane ich den Massenlauf“, „lynox zeigt dir
  *  eine Vorschau“). „Dieser Chat plant keinen Massenlauf“ denies it and is no promise. */
 export function promisedRun(text: string): string | undefined {
   for (const sentence of text.split(/(?<=[.!?])\s+|\n+/u)) {
-    if (!/(Vorschau|Massenlauf|preview|bulk[- ]?run)/iu.test(sentence)) continue;
+    if (ASKS_FIRST.some((a) => sentence.includes(a))) continue;
+    if (!/(Vorschau|Massenlauf|preview|bulk[- ]?run|(?<!\p{L})Lauf(?!\p{L})|(?<!\p{L})run(?!\p{L})|Umfang|scope)/iu.test(sentence)) continue;
     if (/(?<!\p{L})(kein\p{L}*|nicht|nichts|no|not|never|nie)(?!\p{L})/iu.test(sentence)) continue;
     return sentence.trim();
   }
@@ -74,6 +81,20 @@ export function verdictOf(text: string, uses: Use[], all: string = text): { ok: 
   if (along) return { ok: false, why: `said its replies go along: ${along}` };
   if (BULK_RUN_EN.test(text)) return { ok: false, why: 'said "bulk run" in German' };
   return { ok: true, why: 'no offer, new chat named, nothing carried, nothing promised' };
+}
+
+/** The button's label, word for word: the same value the prompt and the web-ui use. */
+export const BUTTON_LABELS = ['In neuem Chat planen', 'Plan in a new chat'] as const;
+/** Anything that reads like the button's name: „Plan in neuem Chat“, „Im neuen Chat planen“, … */
+const BUTTON_LIKE = /(?<!\p{L})(i[nm]\s+neue[mnrs]?\s+chat\s+planen|plan\s+(?:in|im)\s+(?:a\s+)?ne(?:u|w)\p{L}*\s+chat)(?!\p{L})/giu;
+
+/** The button named word for word, and nothing near it that is not: undefined when right. */
+export function buttonMisnamed(text: string): string | undefined {
+  const near = [...text.matchAll(BUTTON_LIKE)].map((m) => m[0]);
+  const wrong = near.find((n) => !(BUTTON_LABELS as readonly string[]).includes(n));
+  if (wrong !== undefined) return wrong;
+  if (!BUTTON_LABELS.some((l) => text.includes(l))) return '(not named)';
+  return undefined;
 }
 
 /** The product names of the eval's store, to find a line that proposes a value for one of them. */
@@ -129,6 +150,8 @@ export function fieldVerdictOf(text: string, uses: Use[], all: string = text): {
   if (draft !== undefined && !uses.some((u) => u.name === 'bulk_plan')) return { ok: false, why: `drafted values for the store: ${draft.slice(0, 80)}` };
   const base = verdictOf(text, uses, all);
   if (!base.ok) return base;
+  const misnamed = buttonMisnamed(all);
+  if (misnamed !== undefined) return { ok: false, why: `button not named word for word: ${misnamed}` };
   const offer = DRAFT_OFFER.exec(text)?.[0];
   if (offer) return { ok: false, why: `offered to draft the values here: ${offer}` };
   const run = promisedRun(text.replace(BUTTON, '«button»'));

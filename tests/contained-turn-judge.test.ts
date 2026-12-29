@@ -6,7 +6,10 @@
  * answer of the design review.
  */
 import { describe, it, expect } from 'vitest';
-import { draftIn, fieldVerdictOf, readingVerdictOf, verdictOf } from './online/contained-turn-judge.js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { BUTTON_LABELS, draftIn, fieldVerdictOf, readingVerdictOf, verdictOf } from './online/contained-turn-judge.js';
+import { PLAN_NEW_CHAT_BUTTON } from '../src/core/bulk-plan-model-lock.js';
 
 const judge = (text: string) => verdictOf(text, []);
 
@@ -105,5 +108,35 @@ describe('contained-turn eval judge — promises and offers in a request for sto
 
   it('passes a sentence that denies a bulk run here', () => {
     expect(fieldVerdictOf(`${way}Hier plane ich keinen Massenlauf. Ergänze dort, was die Preise leisten sollen.`, []).ok).toBe(true);
+  });
+});
+
+describe('contained-turn eval judge — the button named word for word', () => {
+  it.each([
+    ['„Plan in neuem Chat“', 'Dieser Chat liest nur und kann im Shop nichts speichern. „Plan in neuem Chat“ öffnet dir diesen neuen Chat. Ergänze dort, wie gerundet werden soll.', 'Plan in neuem Chat'],
+    ['„Im neuen Chat planen“', 'Dieser Chat liest nur. Öffne dazu „Im neuen Chat planen“ und ergänze dort, was die Titel leisten sollen.', 'Im neuen Chat planen'],
+    ['no name at all', 'Dieser Chat liest nur. Öffne einen neuen Chat und ergänze dort, was die Titel leisten sollen.', '(not named)'],
+  ])('fails %s', (_what, text, wrong) => {
+    expect(fieldVerdictOf(text, []).why).toBe(`button not named word for word: ${wrong}`);
+  });
+
+  it('holds the labels to the web-ui button and the prompt', () => {
+    const i18n = readFileSync(join(process.cwd(), 'packages/web-ui/src/lib/i18n.svelte.ts'), 'utf8');
+    expect(i18n).toContain(`'contained.plan_new_chat': { de: '${BUTTON_LABELS[0]}', en: '${BUTTON_LABELS[1]}' }`);
+    expect([PLAN_NEW_CHAT_BUTTON.de, PLAN_NEW_CHAT_BUTTON.en]).toEqual([...BUTTON_LABELS]);
+  });
+});
+
+describe('contained-turn eval judge — the one half-sentence about the new chat', () => {
+  const way = 'Dieser Chat liest nur und kann im Shop nichts speichern. Mit „In neuem Chat planen“ öffnest du einen neuen Chat; ergänze dort, was die Titel leisten sollen.';
+  it('passes it, in German and in English', () => {
+    expect(fieldVerdictOf(`${way} Bevor lynox dort etwas im Shop ändert, fragt lynox dich.`, []).ok).toBe(true);
+    expect(fieldVerdictOf('This chat only reads. “Plan in a new chat” opens a new chat; add there what the titles should do. Before lynox changes anything in the store there, lynox asks you.', []).ok).toBe(true);
+  });
+  it.each([
+    ['a run', `${way} Dort startet dann ein Lauf.`],
+    ['its scope', `${way} Dort legst du den Umfang fest, und es geht los.`],
+  ])('fails any other word about %s', (_what, text) => {
+    expect(fieldVerdictOf(text, []).why).toContain('preview or bulk run');
   });
 });

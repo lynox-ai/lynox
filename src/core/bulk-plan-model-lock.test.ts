@@ -219,7 +219,7 @@ describe('planWayFor: no source names a planned bulk run as the way when the mod
     // (plan first, ask back and read only by exception, a notice of its own with bulk runs
     // off), and with the bullet for a chat that has read the store (its time line names that, and the
     // way on is the new chat's prefilled input); prompts.test.ts and contained-turn.test.ts say what the bullets read.
-    expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('0e44e496117fde219d41d83fe4ce078f9698a481f4f8f8a3c16b682326446165');
+    expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('a932391a1833d32d05f7bf768845728e7abcec01ed85dbbf72443de87a026e4b');
     expect(sha(CONTAINED_ORIGIN_CONTEXT)).toBe('7b4801a0a4f175fe09b735673f67a570566fc68bd4dd716603b581d6dcf35964');
     expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
     expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
