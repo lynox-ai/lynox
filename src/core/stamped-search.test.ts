@@ -207,6 +207,15 @@ describe('the owner\'s search over stamped data', () => {
     expect(search('u00fcller').tables.map((t) => t.recordIds)).toEqual([[1, 3]]);
   });
 
+  it('decodes escapes only in a json column: the same text in a text column is matched as it stands', () => {
+    ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'note', type: 'string' }] }, SHOP);
+    ds.insertRecords({ collection: 'shop_notes', records: [{ note: '{"who":"J\\u00fcrg M\\u00fcller"}' }], stamp: ROW }, SHOP);
+    const decoded = search('Müller');
+    expect(decoded.tables).toEqual([]);
+    expect(decoded.complete).toBe(true);
+    expect(search('u00fcller').tables.map((t) => t.recordIds)).toEqual(Array.of([1]));
+  });
+
   it('finds a json value written with escapes under a key that stands twice', () => {
     ds.createCollection({ name: 'shop_notes', scope: { type: 'context', id: '' }, columns: [{ name: 'payload', type: 'json' }] }, SHOP);
     ds.insertRecords({ collection: 'shop_notes', records: [{ payload: '{"who":"M\\u00fcller","who":"Otto"}' }], stamp: ROW }, SHOP);
