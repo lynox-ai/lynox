@@ -719,6 +719,7 @@ describe('env-ABI: a note that names the emit stance agrees with the policy', ()
 
   it('exactly these rows say a control plane emits them per instance, never fleet-wide', () => {
     expect(ENV_REGISTRY.filter(saysPerInstance).map((r) => r.name).sort()).toEqual([
+      'LYNOX_FEATURE_CONTAINED_TOOLS',
       'LYNOX_FEATURE_SHOPIFY_BULK_READ',
     ]);
   });

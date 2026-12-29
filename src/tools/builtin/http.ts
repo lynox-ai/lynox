@@ -42,7 +42,7 @@ import {
   MIN_USEFUL_EXTRACT_CHARS,
 } from '../../core/html-extract.js';
 import type { HtmlExtractResult } from '../../core/html-extract.js';
-import { joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
+import { afterBlocks, joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
 import { PRESET_WRITE_CONTEXT, WriteContextRefused, type PresetRead } from '../../core/preset-write-context.js';
 import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, currentCallHeldByContainment, type CallApiCost } from '../../core/call-connection.js';
@@ -4181,7 +4181,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         const queryBlock = sentQuery === '' ? pv``
           : query === undefined ? said.queryTooLarge(querySize)
             : query.unreadable ? said.queryUnreadable
-              : pv`${onBoxBlock(query.text)}${query.secret ? said.querySecret : pv``}`;
+              : afterBlocks([onBoxBlock(query.text), query.secret ? said.querySecret : pv``]);
         const fields = bodyFieldNames(repairedBody?.body ?? input.body, mask);
         // N12-4 (2026-10-09): the question shows the body's VALUES where it is answered on
         // the instance, masked; the copy that leaves the box (notification, mail) keeps the field
@@ -4331,7 +4331,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             const sentNote = alsoNamed.length === 0 ? pv``
               : said.sentNote(sentMethod, alsoNamed.join(', '));
             const answer = await promptUser(
-              HTTP_DIALOG[agent.dialogLanguage ?? 'en'].outbound(toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), shownMethod, hostname, path, fields, pv`${note}${sentNote}${contextBlock}${queryBlock}${headersBlock}${bodyBlock}`),
+              HTTP_DIALOG[agent.dialogLanguage ?? 'en'].outbound(toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), shownMethod, hostname, path, fields, afterBlocks([note, sentNote, contextBlock, queryBlock, headersBlock, bodyBlock])),
               consentOptions(consentKind),
               consentMeta(consentKind, doorOffer !== null ? { consentDoor: doorOffer } : undefined),
             );

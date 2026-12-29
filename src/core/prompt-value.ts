@@ -270,3 +270,28 @@ export function joinPrompts(parts: readonly PromptText[], separator: string): Pr
   // instead of leaving the wire shape dependent on how the caller sliced it.
   return pv`${{ [PROMPT_TEXT_BRAND]: true, segments } as PromptText}`;
 }
+
+/**
+ * Join parts of a question where some end in a block (`onBoxBlock`): a sentence right after a
+ * block's closing fence starts on the next line. On the same line as the fence, its words would
+ * keep the block open, and the fence would show as text (` ``` It sets the headers`). One line
+ * break is enough: the question field shows it one empty row below the block, as a second block
+ * stands below the first. The break is frame text that leaves the instance too, where the block
+ * does not: there it only starts the sentence on a new line.
+ */
+export function afterBlocks(parts: readonly PromptText[]): PromptText {
+  const segments: PromptSegment[] = [];
+  for (const part of parts) {
+    const first = part.segments[0];
+    const last = segments[segments.length - 1];
+    // Only lynox's own fence: a value that ends in backticks closes nothing, it stays a text node.
+    const closesBlock = last?.kind === 'frame' && last.text.endsWith('\n```');
+    if (closesBlock && first !== undefined && !first.text.startsWith('\n')) {
+      segments.push({ kind: 'frame', text: '\n' });
+      segments.push(first.kind === 'frame' ? { ...first, text: first.text.trimStart() } : first, ...part.segments.slice(1));
+    } else {
+      segments.push(...part.segments);
+    }
+  }
+  return pv`${{ [PROMPT_TEXT_BRAND]: true, segments } as PromptText}`;
+}

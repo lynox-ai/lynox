@@ -108,6 +108,19 @@ describe('keyword_expand', () => {
     expect(tool(() => json({})).entry.definition.description).toContain('Further terms the rounds find go to the card for the owner, may be sent in a later round, and are not returned.');
   });
 
+  it('names both profiles when two with a credential share the provider\'s host, sends nothing and keeps the card', async () => {
+    const card = decidedCard(['kerze'], fan());
+    const fetch = vi.fn(async () => json({}));
+    // The engine's own attach, so the refusal is the one http_request gives for the same host.
+    const entry = createKeywordExpandTool({ cards: () => cards, fetch: fetch as never, callSignal: () => undefined });
+    const profiles = new Map([['dfs-a', { id: 'dfs-a', auth: SPLIT }], ['dfs-b', { id: 'dfs-b', auth: { type: 'none' } }]]);
+    const apiStore = { getByHostname: () => undefined, getHostConflict: (h: string) => (h === DATAFORSEO_HOST ? ['dfs-a', 'dfs-b'] : undefined), get: (id: string) => profiles.get(id) };
+    const owner = { ...agent(), toolContext: { apiStore }, secretStore: {} } as unknown as IAgent;
+    expect(await entry.handler({ card_id: card.id }, owner)).toMatch(/^Error: more than one api_profile maps to api\.dataforseo\.com \(dfs-a, dfs-b\)/);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(cards.get(card.id)!.state).toBe('decided');
+  });
+
   it('runs the decided rounds on the fixed endpoint, carrying only term, location and language, and gives the model numbers for decided terms only', async () => {
     const card = decidedCard(['kerze', 'lampe'], fan());
     const { entry, fetch } = tool((term) => relatedAnswer(String(term), RELATED[String(term)] ?? []));

@@ -47,6 +47,7 @@ import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reaso
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
 import { parseNotRunNext, parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
 import { parseReadRefusedReason, type ReadRefusedReason } from './read-refused-cause.js';
+import { parseOverwriteHeldReason, type OverwriteHeldReason } from './overwrite-held-cause.js';
 
 
 /**
@@ -1604,9 +1605,10 @@ const MAX_RUN_RESULT_CHARS = 10_000;
 /**
  * Why a trigger's last run failed or never started, as a cause lynox knows: stored with the run
  * (`last_run_cause`) and never read from its result, which can carry a model's reply or a page's
- * text. Its only strings are the hosts of `read_refused`, each checked for a host's form.
+ * text. Its only strings are the hosts of `read_refused`, each checked for a host's form, and the
+ * tables of `overwrite_held`, each checked for a table name's form.
  */
-export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause | ReadRefusedReason;
+export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause | ReadRefusedReason | OverwriteHeldReason;
 
 /**
  * Why a trigger's run does not do its work, for the Triggers view (`blocked_reason` in
@@ -1617,12 +1619,12 @@ export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunR
 export type BlockedReason = { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | RunCause;
 
 /** The run status each kind of stored cause explains; after any other it is not shown. */
-const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run', read_refused: 'failed' };
+const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run', read_refused: 'failed', overwrite_held: 'failed' };
 
 /**
  * The stored cause of a trigger's last run, or null: none stored, the last run ended in another
  * status than the cause explains, or the column holds anything but a cause lynox writes
- * (`parseWatchFetchCause`, `parseStoredNotRunCause`, `parseReadRefusedReason`).
+ * (`parseWatchFetchCause`, `parseStoredNotRunCause`, `parseReadRefusedReason`, `parseOverwriteHeldReason`).
  */
 export function storedRunCause(trigger: { readonly last_run_status?: string | undefined; readonly last_run_cause?: string | undefined }): RunCause | null {
   if (trigger.last_run_cause === undefined) return null;
@@ -1648,6 +1650,9 @@ export function storedRunCause(trigger: { readonly last_run_status?: string | un
   }
   if (v['kind'] === 'read_refused') {
     return trigger.last_run_status === CAUSE_SHOWN_AFTER.read_refused ? parseReadRefusedReason(v) : null;
+  }
+  if (v['kind'] === 'overwrite_held') {
+    return trigger.last_run_status === CAUSE_SHOWN_AFTER.overwrite_held ? parseOverwriteHeldReason(v) : null;
   }
   return null;
 }
