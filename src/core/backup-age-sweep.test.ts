@@ -285,19 +285,101 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
       expect(names(backupDir)).toEqual([newest]);
     });
 
-    it.skipIf(process.getuid?.() === 0)('a check that could not run removes nothing, itself included', async () => {
+    it.skipIf(process.getuid?.() === 0)('a backup whose check could not run stays, and so does the usable one before it; a broken one between goes', async () => {
       const { backupDir, oldest, older, newest, fresh, file } = await three();
       writeFileSync(file(older), 'changed since');
       chmodSync(file(newest), 0o000);
       try {
-        expect(fresh().pruneBackups()).toBe(0);
-        expect(names(backupDir)).toEqual([oldest, older, newest]);
+        expect(fresh().pruneBackups()).toBe(1);
+        expect(names(backupDir)).toEqual([oldest, newest]);
       } finally {
         chmodSync(file(newest), 0o600);
       }
     });
 
-    it.skipIf(process.getuid?.() === 0)('by day 25 the hourly check fails with a line when a check that could not run would keep a backup past the bound', async () => {
+    it.skipIf(process.getuid?.() === 0)('a folder inside a backup that cannot be searched is not checked, not broken: that backup stays', async () => {
+      const { backupDir, oldest, older, newest, fresh, file } = await three();
+      writeFileSync(file(newest), 'changed since');
+      const folder = join(backupDir, older, 'memory');
+      chmodSync(folder, 0o000);
+      try {
+        expect(fresh().pruneBackups()).toBe(0);
+        expect(names(backupDir)).toEqual([oldest, older, newest]);
+      } finally {
+        chmodSync(folder, 0o700);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('with none usable the newest stays, and one that could not be checked; broken ones go', async () => {
+      const { backupDir, oldest, older, newest, fresh, file } = await three();
+      writeFileSync(file(newest), 'changed since');
+      writeFileSync(file(oldest), 'changed since');
+      chmodSync(file(older), 0o000);
+      try {
+        expect(fresh().pruneBackups()).toBe(1);
+        expect(names(backupDir)).toEqual([older, newest]);
+      } finally {
+        chmodSync(file(older), 0o600);
+      }
+    });
+
+    it('a newest found broken gets a fresh one, and then what is past the bound goes', async () => {
+      const { backupDir, lynoxDir, newest, fresh, file } = await three();
+      writeFileSync(file(newest), 'changed since');
+      expect(await sweepBackupAge(fresh(), lynoxDir, () => undefined)).toBe('ok');
+      const left = names(backupDir);
+      expect(left).toHaveLength(2);
+      expect(left[0]).toBe(newest);
+    });
+
+    it('with none usable here, a former folder with a backup past the bound holds the prune', async () => {
+      const { manager, backupDir, lynoxDir } = setup();
+      const former = await made(manager);
+      forward(10 * DAY);
+      const inUse = join(lynoxDir, '..', 'moved');
+      const moved = (): Manager => new Manager(lynoxDir, { backupDir: inUse, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [backupDir] }, null);
+      const a = await made(moved());
+      forward(5 * DAY);
+      const b = await made(moved());
+      for (const name of [a, b]) writeFileSync(join(inUse, name, 'memory', 'facts.md'), 'changed since');
+      forward(20 * DAY);
+      expect(moved().pruneBackups()).toBe(0);
+      expect(names(backupDir)).toEqual([former]);
+      expect(names(inUse)).toEqual([a, b]);
+    });
+
+    it('each backup is checked once per process, and one that could not be checked again only after half an hour', async () => {
+      const { fresh, file, newest } = await three();
+      writeFileSync(file(newest), 'changed since');
+      const m = fresh();
+      const verify = vi.spyOn(m, 'verifyBackup');
+      m.pruneBackups();
+      const first = verify.mock.calls.length;
+      expect(first).toBe(2);
+      m.pruneBackups();
+      expect(verify.mock.calls.length).toBe(first);
+    });
+
+    it.skipIf(process.getuid?.() === 0)('one that could not be checked is checked again after half an hour', async () => {
+      const { fresh, file, newest } = await three();
+      chmodSync(file(newest), 0o000);
+      try {
+        const m = fresh();
+        const verify = vi.spyOn(m, 'verifyBackup');
+        m.pruneBackups();
+        const first = verify.mock.calls.length;
+        forward(29 * 60_000);
+        m.pruneBackups();
+        expect(verify.mock.calls.length).toBe(first);
+        forward(2 * 60_000);
+        m.pruneBackups();
+        expect(verify.mock.calls.length).toBeGreaterThan(first);
+      } finally {
+        chmodSync(file(newest), 0o600);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('by day 25 a check that could not run makes a fresh backup due, and a failing one is a failure with a line', async () => {
       const { manager, backupDir, lynoxDir } = setup();
       const older = await made(manager);
       forward(10 * DAY);
@@ -305,18 +387,46 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
       const file = join(backupDir, newest, 'memory', 'facts.md');
       chmodSync(file, 0o000);
       const lines: string[] = [];
+      const m = new Manager(lynoxDir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS }, null);
+      const round = (): Promise<BackupAgeSweepOutcome> => sweepBackupAge(m, lynoxDir, (l) => lines.push(l));
+      try {
+        forward(14 * DAY);
+        expect(await round(), 'day 24: not yet').toBe('ok');
+        expect(names(backupDir)).toEqual([older, newest]);
+        forward(DAY);
+        m.free = 0;
+        expect(await round(), 'day 25, no room for a fresh one').toBe('failed');
+        expect(lines.join('')).toContain('A fresh backup is due, and making it failed');
+        expect(names(backupDir)).toEqual([older, newest]);
+        m.free = undefined;
+        forward(HOUR);
+        expect(await round(), 'with room').toBe('ok');
+        expect(names(backupDir)).toHaveLength(3);
+      } finally {
+        chmodSync(file, 0o600);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('a backup whose manifest cannot be read stays past the bound, and from day 25 the check fails with a line', async () => {
+      const { manager, backupDir, lynoxDir } = setup();
+      const older = await made(manager);
+      forward(10 * DAY);
+      const newest = await made(manager);
+      const manifest = join(backupDir, older, 'manifest.json');
+      chmodSync(manifest, 0o000);
+      const lines: string[] = [];
       const round = (): Promise<BackupAgeSweepOutcome> => sweepBackupAge(new Manager(lynoxDir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS }, null), lynoxDir, (l) => lines.push(l));
       try {
         forward(14 * DAY);
         expect(await round(), 'day 24: not yet').toBe('ok');
         forward(DAY);
         expect(await round(), 'day 25').toBe('failed');
-        expect(lines.join('')).toContain('a newer one could not be checked');
-        expect(names(backupDir)).toEqual([older, newest]);
-        chmodSync(file, 0o600);
-        expect(await round(), 'once the check runs again').toBe('ok');
+        expect(lines.join('')).toContain('could not be checked');
+        forward(10 * DAY);
+        expect(await round(), 'past the bound').toBe('failed');
+        expect(names(backupDir)).toContain(older);
       } finally {
-        chmodSync(file, 0o600);
+        chmodSync(manifest, 0o600);
       }
     });
   });

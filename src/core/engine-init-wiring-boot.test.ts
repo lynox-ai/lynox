@@ -373,9 +373,9 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     expect(engine.getBackupRetentionState(), 'nothing is left past the bound').toBe('ok');
   });
 
-  it.skipIf(process.getuid?.() === 0)('a start keeps what is past the bound beside a newest whose check cannot run, and says stalled', async () => {
+  it.skipIf(process.getuid?.() === 0)('a start keeps a newest whose check cannot run, and removes a broken one past the bound beside it', async () => {
     // The newest is a real backup with one file this process cannot read: the check cannot run, so
-    // it is not shown broken, and the older one stays. The health word tells the operator.
+    // it is not shown broken and stays. The older one has no proof of origin: broken, and past the bound.
     const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
     const dir = freshDataDir('backup-bound-unchecked');
     setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0006');
@@ -388,9 +388,9 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     expect(file, 'the backup holds a file to make unreadable').toBeDefined();
     chmodSync(join(backupDir, newest, file!.path), 0o000);
     const engine = await boot();
-    expect(existsSync(join(backupDir, old)), 'the older one stays beside a newest whose check could not run').toBe(true);
-    expect(existsSync(join(backupDir, newest)), 'the newest stays').toBe(true);
-    expect(engine.getBackupRetentionState(), 'and the health word says so').toBe('stalled');
+    expect(existsSync(join(backupDir, old)), 'the broken one past the bound goes').toBe(false);
+    expect(existsSync(join(backupDir, newest)), 'the newest whose check could not run stays').toBe(true);
+    expect(engine.getBackupRetentionState(), 'nothing is left past the bound').toBe('ok');
   });
 
   it('after a version change the start keeps the way back within the bound', async () => {

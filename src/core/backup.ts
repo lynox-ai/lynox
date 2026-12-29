@@ -104,6 +104,12 @@ function unrestorableEntry(files: unknown): string | null {
  * to ask refuses: what cannot be checked is not read.
  */
 export function backupSourceProblem(backupPath: string, entry: Pick<BackupFileEntry, 'path' | 'type'>): string | null {
+  return sourceProblem(backupPath, entry)?.text ?? null;
+}
+
+/** {@link backupSourceProblem}, with `unchecked` when the reason is that a component could not be asked. */
+function sourceProblem(backupPath: string, entry: Pick<BackupFileEntry, 'path' | 'type'>): { text: string; unchecked: boolean } | null {
+  const shownAs = (text: string): { text: string; unchecked: boolean } => ({ text, unchecked: false });
   const parts = entry.path.split('/');
   let at = backupPath;
   for (let i = 0; i < parts.length; i++) {
@@ -115,14 +121,14 @@ export function backupSourceProblem(backupPath: string, entry: Pick<BackupFileEn
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') return null;
-      return `${shown} could not be checked inside the backup (${typeof code === 'string' ? code : 'unknown error'})`;
+      return { text: `${shown} could not be checked inside the backup (${typeof code === 'string' ? code : 'unknown error'})`, unchecked: true };
     }
-    if (st.isSymbolicLink()) return `${shown} is a link inside the backup`;
+    if (st.isSymbolicLink()) return shownAs(`${shown} is a link inside the backup`);
     const last = i === parts.length - 1;
     if (!last || entry.type === 'directory') {
-      if (!st.isDirectory()) return `${shown} is not a folder inside the backup`;
+      if (!st.isDirectory()) return shownAs(`${shown} is not a folder inside the backup`);
     } else if (!st.isFile()) {
-      return `${shown} is not a plain file inside the backup`;
+      return shownAs(`${shown} is not a plain file inside the backup`);
     }
   }
   return null;
@@ -176,6 +182,12 @@ function readManifestFile(manifestPath: string, max: number): ManifestRead {
   }
 }
 
+/** Whether a folder has a `manifest.json` that could not be read for want of access or an I/O error. */
+function manifestUnreadable(dir: string): boolean {
+  const read = readManifestFile(join(dir, 'manifest.json'), MANIFEST_MAX_BYTES);
+  return !read.ok && read.why === 'unreadable';
+}
+
 /** What the restore and the verify say about a `manifest.json` they could not take. */
 function manifestRefusal(why: 'missing' | 'link' | 'too-large' | 'not-file' | 'unreadable', max: number): string {
   if (why === 'link') return 'manifest.json is a link inside the backup';
@@ -183,13 +195,19 @@ function manifestRefusal(why: 'missing' | 'link' | 'too-large' | 'not-file' | 'u
   return 'Invalid manifest.json';
 }
 
-/** The first entry `backupSourceProblem` refuses, as its reason, or null. */
-function backupSourceRefusal(backupPath: string, files: readonly BackupFileEntry[]): string | null {
+/**
+ * The first entry `backupSourceProblem` refuses, as its reason, or null. A reason that is only a
+ * component that could not be asked (`unchecked`) gives way to a later one that is shown.
+ */
+function backupSourceRefusal(backupPath: string, files: readonly BackupFileEntry[]): { text: string; unchecked: boolean } | null {
+  let first: { text: string; unchecked: boolean } | null = null;
   for (const entry of files) {
-    const problem = backupSourceProblem(backupPath, entry);
-    if (problem !== null) return problem;
+    const problem = sourceProblem(backupPath, entry);
+    if (problem === null) continue;
+    if (!problem.unchecked) return problem;
+    first ??= problem;
   }
-  return null;
+  return first;
 }
 
 /**
@@ -462,12 +480,21 @@ export const BACKUP_BOUND_MARGIN_MS = 2 * 60 * 60_000;
 export const BACKUP_HOLD_WARN_MS = 5 * 24 * 60 * 60_000;
 
 /**
- * Which backup a prune under the bound keeps past it, from {@link BackupManager.keeper}: `newest`,
+ * Which backups a prune under the bound keeps past it, from {@link BackupManager.keeper}: `newest`,
  * the newest, because it is usable or nothing is past the bound; `older`, the newest usable one,
- * named, because the ones after it are found broken; `none`, the newest, because every one is
- * found broken; `hold`, none goes, because a check it depends on could not run.
+ * named, because the ones after it are found broken or could not be checked; `none`, the newest,
+ * because none checked is usable; `hold`, none goes, because a former folder holds one past the
+ * bound while none here is usable. `unchecked` names the ones after the kept one whose check could
+ * not run: they stay too, whatever their age.
  */
-type Keeper = { kind: 'newest' } | { kind: 'older'; name: string } | { kind: 'none' } | { kind: 'hold' };
+type Keeper =
+  | { kind: 'newest' }
+  | { kind: 'older'; name: string; unchecked: readonly string[] }
+  | { kind: 'none'; unchecked: readonly string[] }
+  | { kind: 'hold' };
+
+/** How long a check that could not run is not tried again: once per hourly round, not once per question. */
+const UNCHECKED_RETRY_MS = 30 * 60_000;
 
 // DERIVED, not restated. These three lists and the migration set used to be maintained
 // independently and drifted: on 2026-08-20 the merge ledger was in neither, `artifacts/`
@@ -913,6 +940,8 @@ export class BackupManager {
   private readonly _whole = new Set<string>();
   /** Names of backups in the folder in use found broken in this process; a backup is never written again. */
   private readonly _broken = new Set<string>();
+  /** Backups in the folder in use whose check could not run, by when (ms) it did not. */
+  private readonly _unchecked = new Map<string, number>();
 
   private _uploading = 0;
   private _uploadsPaused = 0;
@@ -1344,7 +1373,7 @@ export class BackupManager {
     // backup may lead a read to a file of this machine.
     const linked = backupSourceRefusal(backupPath, manifest.files);
     if (linked !== null) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Refusing to restore: ${linked}. Nothing was replaced.` };
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Refusing to restore: ${linked.text}. Nothing was replaced.` };
     }
 
     // Written only where `isBackedUpEntryPath` allows. The rest is named in the result, not refused: a
@@ -1809,7 +1838,7 @@ export class BackupManager {
     const keeper: Keeper = max === undefined ? { kind: 'newest' } : this.keeper(cutoff);
     if (keeper.kind === 'hold') return 0;
 
-    const inUse = this.pruneFolder(this.backupDir, cutoff, maxCutoff, keepVersions, false, true, keeper.kind === 'older' ? keeper.name : undefined);
+    const inUse = this.pruneFolder(this.backupDir, cutoff, maxCutoff, keepVersions, false, true, keeper.kind === 'older' ? keeper.name : undefined, keeper.kind === 'newest' ? [] : keeper.unchecked);
     let pruned = inUse.pruned;
     if (max !== undefined) {
       for (const dir of this.formerBackupDirs) {
@@ -1840,11 +1869,10 @@ export class BackupManager {
   }
 
   /**
-   * Which backup stays past the bound in the folder in use when the prune removes what is past
+   * Which backups stay past the bound in the folder in use when the prune removes what is past
    * `cutoff` ({@link Keeper}). The newest is checked first and then each one before it, until one is
-   * usable; one that is found broken is passed over, one whose check could not run ends the search
-   * with `hold`. So does a former folder with a backup past `cutoff` while none here is usable: that
-   * one may be. The checks run only when something would go.
+   * usable; one found broken is passed over, one whose check could not run is passed over and kept.
+   * The checks run only when something would go.
    */
   private keeper(cutoff: Date): Keeper {
     const { backups } = this.scanFolder(this.backupDir, false);
@@ -1855,23 +1883,29 @@ export class BackupManager {
       try { return this.scanFolder(dir, true).backups.some((b) => b.createdAt < cutoff); } catch { return false; }
     });
     if (!formerPast && !backups.slice(0, -1).some((b) => b.createdAt < cutoff)) return { kind: 'newest' };
+    const unchecked: string[] = [];
     for (let i = backups.length - 1; i >= 0; i--) {
-      const state = this.checkState(backups[i]!.name);
-      if (state === 'unknown') return { kind: 'hold' };
-      if (state === 'usable') return i === backups.length - 1 ? { kind: 'newest' } : { kind: 'older', name: backups[i]!.name };
+      const name = backups[i]!.name;
+      const state = this.checkState(name);
+      if (state === 'unknown') unchecked.push(name);
+      if (state !== 'usable') continue;
+      return i === backups.length - 1 ? { kind: 'newest' } : { kind: 'older', name, unchecked };
     }
-    return formerPast ? { kind: 'hold' } : { kind: 'none' };
+    // None here is usable; one in a former folder may be, and its folder is pruned without a check.
+    return formerPast ? { kind: 'hold' } : { kind: 'none', unchecked };
   }
 
   /**
    * What the check of a backup in the folder in use finds: `usable`, shown whole, by its proof of
    * origin where there is a vault key and by the check of its files; `broken`, something in it is
    * shown broken or not of this instance; `unknown`, the check could not run. Asked once per backup
-   * and process, but for `unknown`.
+   * and process; `unknown` again after {@link UNCHECKED_RETRY_MS}.
    */
   private checkState(name: string): 'usable' | 'broken' | 'unknown' {
     if (this._whole.has(name)) return 'usable';
     if (this._broken.has(name)) return 'broken';
+    const since = this._unchecked.get(name);
+    if (since !== undefined && Date.now() - since < UNCHECKED_RETRY_MS) return 'unknown';
     const path = join(this.backupDir, name);
     let state: 'usable' | 'broken' | 'unknown';
     try {
@@ -1891,19 +1925,40 @@ export class BackupManager {
       // A manifest that is no JSON is broken; anything else stopped the check.
       state = err instanceof SyntaxError ? 'broken' : 'unknown';
     }
+    this._unchecked.delete(name);
     if (state === 'usable') this._whole.add(name);
     if (state === 'broken') this._broken.add(name);
+    if (state === 'unknown') this._unchecked.set(name, Date.now());
     return state;
   }
 
+  /** The cutoff {@link BACKUP_HOLD_WARN_MS} before the bound at `at`. */
+  private warnAt(at: Date): Date {
+    return new Date(this.boundAt(at).getTime() + BACKUP_HOLD_WARN_MS);
+  }
+
+  /** Whether, at `at`, a check that could not run keeps a backup within {@link BACKUP_HOLD_WARN_MS} of the bound, or past it. */
+  private heldByChecks(at: Date): boolean {
+    const keeper = this.keeper(this.warnAt(at));
+    return keeper.kind === 'hold' || (keeper.kind !== 'newest' && keeper.unchecked.length > 0);
+  }
+
   /**
-   * Whether, at `at`, a backup is within {@link BACKUP_HOLD_WARN_MS} of the bound or past it while a
-   * check that could not run keeps the prune from removing it: the prune then removes nothing, so
-   * the term is kept by hand, and the caller says so early enough for that.
+   * Whether, at `at`, a backup within {@link BACKUP_HOLD_WARN_MS} of the bound or past it stays
+   * because something could not be checked: a newer backup's check, or its own manifest, which this
+   * process cannot read. The prune removes none of them, so the term is kept by hand, and the caller
+   * says so early enough for that.
    */
   checksHeld(at: Date): boolean {
     if (this.maxAgeDays === undefined) return false;
-    return this.keeper(new Date(this.boundAt(at).getTime() + BACKUP_HOLD_WARN_MS)).kind === 'hold';
+    if (this.heldByChecks(at)) return true;
+    const warn = this.warnAt(at);
+    const unreadable = (dir: string, namedOnly: boolean): boolean => {
+      try {
+        return this.scanFolder(dir, namedOnly).unread.some((name) => manifestUnreadable(join(dir, name)) && unreadSince(dir, name) < warn);
+      } catch { return false; }
+    };
+    return unreadable(this.backupDir, false) || this.formerBackupDirs.some((dir) => !sameBackupFolder(dir, this.backupDir) && unreadable(dir, true));
   }
 
   /** One folder's backups, oldest first, and the folders with a backup's name that cannot be read as one. */
@@ -1969,7 +2024,9 @@ export class BackupManager {
     const newest = backups[backups.length - 1];
     if (newest !== undefined) {
       const young = Date.now() - newest.createdAt.getTime() < Math.max(max - 1, max / 2) * 24 * 60 * 60_000;
-      if (young && this.keeper(this.cutoffAt(new Date(), this.retentionDays)).kind === 'newest') return { status: 'not_due' };
+      // Due as well once a check that could not run holds a backup near the bound: a fresh one ends that.
+      const now = new Date();
+      if (young && this.keeper(this.cutoffAt(now, this.retentionDays)).kind === 'newest' && !this.heldByChecks(now)) return { status: 'not_due' };
     } else if (unread.length === 0 && !this.formerBackupDirs.some((dir) => {
       const former = this.scanFolder(dir, true);
       return former.backups.length > 0 || former.unread.length > 0;
@@ -2048,9 +2105,10 @@ export class BackupManager {
    * One folder's part of {@link pruneBackups}. `namedOnly`: only folders with a backup's name are
    * touched, for a folder that is not the one in use and may hold other things. `keepNewest`: the
    * folder's newest outlives the bound, or `stays` in its place, a usable one before a newest that
-   * is found broken. `hasBackup`: the folder held a backup it could read.
+   * is not, and every one named in `unchecked`, whose check could not run. `hasBackup`: the folder
+   * held a backup it could read. A folder whose manifest this process cannot read stays too.
    */
-  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean, keepNewest: boolean, stays?: string): { pruned: number; hasBackup: boolean } {
+  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean, keepNewest: boolean, stays?: string, unchecked: readonly string[] = []): { pruned: number; hasBackup: boolean } {
     const max = this.maxAgeDays;
     if (!existsSync(dir)) return { pruned: 0, hasBackup: false };
     const { backups, unread } = this.scanFolder(dir, namedOnly);
@@ -2082,7 +2140,7 @@ export class BackupManager {
       // Under a bound only the newest outlives it, or the usable one before a broken newest; the way
       // back across a version change holds within it.
       const kept = keep.has(backup.name) && (max === undefined || (backup.name === outlives && keepNewest) || !(backup.createdAt < maxCutoff));
-      if (kept || !(backup.createdAt < cutoff)) continue;
+      if (kept || unchecked.includes(backup.name) || !(backup.createdAt < cutoff)) continue;
       try {
         rmSync(join(dir, backup.name), { recursive: true, force: true });
         pruned++;
@@ -2102,6 +2160,8 @@ export class BackupManager {
       try {
         // By its name or its own age, whichever is older; a link was never listed as a folder (`withFileTypes` does not follow it).
         if (!(unreadSince(dir, name) < maxCutoff)) continue;
+        // Not read because this process may not, which says nothing about the backup: it stays.
+        if (manifestUnreadable(path)) continue;
         rmSync(path, { recursive: true, force: true });
         pruned++;
       } catch { /* best effort */ }
@@ -2125,7 +2185,7 @@ export class BackupManager {
       const unrestorable = unrestorableEntry(manifest.files);
       if (unrestorable !== null) return { valid: false, errors: [`Path outside the backup: ${unrestorable}`], files_checked: 0 };
       const linked = backupSourceRefusal(backupPath, manifest.files);
-      if (linked !== null) return { valid: false, errors: [linked], files_checked: 0 };
+      if (linked !== null) return { valid: false, errors: [linked.text], files_checked: 0, ...(linked.unchecked ? { inconclusive: true as const } : {}) };
       const verifiableFiles = manifest.files.filter(f => f.type !== 'directory');
       // The sqlite→file relabel, which this method used to omit while `createBackup` step 9 and
       // `restoreBackup` both carried it. One question asked in several places, and the one that

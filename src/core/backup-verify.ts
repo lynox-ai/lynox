@@ -4,7 +4,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -55,8 +55,8 @@ export function verifySqliteIntegrity(dbPath: string): boolean {
   return sqliteIntegrity(dbPath) === 'ok';
 }
 
-/** What SQLite says when the file it is given is not a sound database. */
-const BROKEN_DATABASE = new Set(['SQLITE_CORRUPT', 'SQLITE_NOTADB']);
+/** What SQLite says when the file it is given is not a sound database, with its extended codes (`SQLITE_CORRUPT_INDEX`). */
+const BROKEN_DATABASE = /^SQLITE_(CORRUPT|NOTADB)(_|$)/;
 
 /**
  * {@link verifySqliteIntegrity}, telling a database found broken from a check that could not run:
@@ -71,7 +71,7 @@ function sqliteIntegrity(dbPath: string): 'ok' | 'broken' | 'unknown' {
     return result.length === 1 && result[0]?.integrity_check === 'ok' ? 'ok' : 'broken';
   } catch (err) {
     const code = (err as { code?: unknown }).code;
-    return typeof code === 'string' && BROKEN_DATABASE.has(code) ? 'broken' : 'unknown';
+    return typeof code === 'string' && BROKEN_DATABASE.test(code) ? 'broken' : 'unknown';
   } finally {
     try { db?.close(); } catch { /* ignore */ }
   }
@@ -313,9 +313,13 @@ export function verifyBackup(backupDir: string, files: BackupFileEntry[], checkD
     const fullPath = `${backupDir}/${entry.path}`;
 
     if (entry.type === 'directory') {
-      if (!existsSync(fullPath)) {
+      try {
+        statSync(fullPath);
+      } catch (err) {
         errors.push(`Missing directory: ${entry.path}`);
-        found = true;
+        // Only a folder that is not there is shown missing; one that could not be asked is not checked.
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') found = true;
       }
       filesChecked++;
       continue;

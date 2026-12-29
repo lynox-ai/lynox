@@ -90,7 +90,7 @@ export async function sweepBackupAge(
       return 'failed';
     }
     if (manager.checksHeld(at)) {
-      log('[lynox:backup] A backup is close to its age limit, and a newer one could not be checked — nothing is removed while that check cannot run, next attempt in an hour\n');
+      log('[lynox:backup] A backup close to its age limit stays because it or a newer one could not be checked — nothing is removed while that check cannot run, next attempt in an hour\n');
       return 'failed';
     }
     return 'ok';
