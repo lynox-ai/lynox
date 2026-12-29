@@ -110,6 +110,37 @@ describe('a check that fails: broken, or not checked', () => {
       }
     });
 
+    it.skipIf(process.getuid?.() === 0)('a backup folder this process cannot search is not checked, not missing its manifest', () => {
+      writeFileSync(join(backup, 'manifest.json'), JSON.stringify({ files: [] }));
+      chmodSync(backup, 0o600);
+      try {
+        expect(manager().verifyBackup(backup)).toEqual({
+          valid: false,
+          errors: ['manifest.json could not be checked inside the backup (EACCES)'],
+          files_checked: 0,
+          inconclusive: true,
+        });
+      } finally {
+        chmodSync(backup, 0o700);
+      }
+    });
+
+    it.skipIf(process.getuid?.() === 0)('a folder the manifest names that cannot be asked is not checked, and not called missing', () => {
+      const folder = join(backup, 'outer');
+      mkdirSync(join(folder, 'inner'), { recursive: true });
+      chmodSync(folder, 0o600);
+      try {
+        expect(verifyBackup(backup, [{ path: 'outer/inner', size_bytes: 0, checksum_sha256: '', type: 'directory' }])).toEqual({
+          valid: false,
+          errors: ['outer/inner could not be checked inside the backup (EACCES)'],
+          files_checked: 1,
+          inconclusive: true,
+        });
+      } finally {
+        chmodSync(folder, 0o700);
+      }
+    });
+
     it.skipIf(process.getuid?.() === 0)('a file in a folder this process cannot search could not be checked', () => {
       const folder = join(backup, 'sub');
       mkdirSync(folder);

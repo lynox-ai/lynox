@@ -2255,8 +2255,13 @@ export class BackupManager {
 
   verifyBackup(backupPath: string): VerifyResult {
     const manifestPath = join(backupPath, 'manifest.json');
-    if (!existsSync(manifestPath)) {
-      return { valid: false, errors: ['Missing manifest.json'], files_checked: 0 };
+    try {
+      statSync(manifestPath);
+    } catch (err) {
+      // Only a manifest that is not there is missing; one that could not be asked is not checked.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') return { valid: false, errors: ['Missing manifest.json'], files_checked: 0 };
+      return { valid: false, errors: [`manifest.json could not be checked inside the backup (${typeof code === 'string' ? code : 'unknown error'})`], files_checked: 0, inconclusive: true };
     }
     const read = readManifestFile(manifestPath, this.manifestMax);
     if (!read.ok) {

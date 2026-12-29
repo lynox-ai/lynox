@@ -85,12 +85,17 @@ export async function sweepBackupAge(
     }
     if (refreshed.status === 'disturbed') return 'waited';
     const past = manager.pastBound(at);
+    // A backup the prune keeps on purpose, because it or a newer one could not be checked or shown
+    // usable, is counted past the bound too: the line names that cause, not a removal that failed.
+    const checks = manager.checksHeld(at);
     if (past > 0) {
-      log(`[lynox:backup] ${String(past)} backup(s) past their age limit could not be removed, next attempt in an hour\n`);
+      log(checks
+        ? `[lynox:backup] ${String(past)} backup(s) past their age limit are still there, at least one because it or a newer one could not be checked or shown usable, next attempt in an hour\n`
+        : `[lynox:backup] ${String(past)} backup(s) past their age limit could not be removed, next attempt in an hour\n`);
       return 'failed';
     }
-    if (manager.checksHeld(at)) {
-      log('[lynox:backup] A backup close to its age limit stays because it or a newer one could not be checked — nothing is removed while that check cannot run, next attempt in an hour\n');
+    if (checks) {
+      log('[lynox:backup] A backup close to its age limit stays because it or a newer one could not be checked or shown usable, and stays while that holds, next attempt in an hour\n');
       return 'failed';
     }
     return 'ok';
