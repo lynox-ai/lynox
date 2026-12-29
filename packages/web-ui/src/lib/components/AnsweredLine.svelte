@@ -27,6 +27,8 @@
 	const VALUE_CLASS = 'rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono';
 	/** A line of the engine's code block, as on the card (PromptQuestionField's BLOCK_LINE_CLASS). */
 	const BLOCK_LINE_CLASS = 'block font-mono bg-bg-muted border-l-2 border-border px-2';
+	/** Ends a line that is not the last, so a copy keeps the break (as PromptQuestionField). */
+	const LINE_END = '\n';
 	const line = $derived(answeredLine(question, segments));
 	const hasSegments = $derived(segments !== undefined && segments.length > 0);
 	/** The opened text in the shape the open card had. A card drawn as markdown: its renderer,
@@ -61,6 +63,6 @@
 	<!-- As the card's field: its head, then a line per line (a line that is not the last ends in a
 	     newline, an empty one is a break), the lines of the engine's code block on one ground. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-	<div role="region" aria-label={t(ANSWERED_STATE_KEY[decided])} tabindex="0" class="relative max-h-[30dvh] overflow-y-auto scrollbar-thin [white-space:break-spaces] pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-whole>{#if split.head.length > 0}<span data-prompt-head class="block">{@render words(split.head, false)}</span>{/if}{#each split.lines as ln, i (i)}<span data-prompt-line data-prompt-block-line={split.block.at(i) === true ? '' : undefined} class={split.block.at(i) === true ? BLOCK_LINE_CLASS : 'block'}>{#if ln.length === 0}<br />{:else}{@render words(ln, false)}{#if i < split.lines.length - 1}{'\n'}{/if}{/if}</span>{/each}</div>
+	<div role="region" aria-label={t(ANSWERED_STATE_KEY[decided])} tabindex="0" class="relative max-h-[30dvh] overflow-y-auto scrollbar-thin [white-space:break-spaces] pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-whole>{#if split.head.length > 0}<span data-prompt-head class="block">{@render words(split.head, false)}</span>{/if}{#each split.lines as ln, i (i)}<span data-prompt-line data-prompt-block-line={split.block.at(i) === true ? '' : undefined} class={split.block.at(i) === true ? BLOCK_LINE_CLASS : 'block'}>{#if ln.length === 0}<br />{:else}{@render words(ln, false)}{#if i < split.lines.length - 1}{LINE_END}{/if}{/if}</span>{/each}</div>
 	{/if}
 </details>
