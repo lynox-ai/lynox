@@ -854,6 +854,22 @@ describe('prepareArchive', () => {
     expect((await prepareArchive(dir, opts(taken.slot))).manifest.store_connection_data?.containers?.threads).toEqual(['same-second-chat']);
   });
 
+  it('does not name a list job the finished erasure froze, while its audit and host-check rows are carried', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-contained-frozen-bulk-'));
+    const f = containedFixture(dir);
+    leaveRunsAndAudit(dir, f, 'done');
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    engine.getDb().prepare(`INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_by, confirmed_at) VALUES ('shop.example.invalid', 'PUT', 'products', ?, 'owner', datetime('now'))`).run(f.bulk);
+    engine.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    // The archive still carries rows keyed by the job, so only the frozen list takes it off.
+    expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/bulk_host_probes.jsonl'], { encoding: 'utf8' }).stdout).toContain(f.bulk);
+    expect(prepared.manifest.store_connection_data?.containers_unknown).toBeUndefined();
+    expect(prepared.manifest.store_connection_data?.containers?.bulk_runs ?? []).toEqual([]);
+  });
+
   it.each([
     ['a list the mark never stamped', '{}'],
     ['a list without its list jobs', JSON.stringify({ threads: ['shop-chat'] })],
