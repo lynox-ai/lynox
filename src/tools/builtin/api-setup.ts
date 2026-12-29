@@ -1954,7 +1954,7 @@ async function askBindingGrowth(agent: IAgent, profile: ApiProfile, act: 'saved'
   const grow: Array<{ name: string; endpoints: string[] }> = [];
   for (const { name, bound } of needs) {
     if (agent.runSignal?.aborted) { noteOwnStopSentence(); return { refusal: `Blocked: profile "${profile.id}" was not ${act} — the run was stopped before the owner could be asked.` }; }
-    const answer = await agent.promptUser(pv`${bindingQuestion(name, bound, dest.filter((e) => !bound.includes(e)), agent.dialogLanguage ?? 'en')}`, consentOptions('guard'), consentMeta('guard'));
+    const answer = await agent.promptUser(pv`${bindingQuestion(name, bound, dest.filter((e) => !bound.includes(e)), agent.dialogLanguage ?? 'en', heldForQuestion(agent, name))}`, consentOptions('guard'), consentMeta('guard'));
     const outcome = decideConsent('guard', answer);
     if (outcome !== 'allow') {
       return { refusal: consentRefusal(outcome, `Blocked: profile "${profile.id}" was not ${act} — the owner did not allow "${shapedForLog(name, DERIVED_NAME_SHAPE, 80)}" to go to its destinations.`) };
@@ -1962,6 +1962,19 @@ async function askBindingGrowth(agent: IAgent, profile: ApiProfile, act: 'saved'
     grow.push({ name, endpoints: dest });
   }
   return { grow };
+}
+
+/**
+ * Whether the binding question may say the vault holds a value under `name`: asked of
+ * the vault without reading the value out (`holds`, no audit event). `undefined` wherever the vault
+ * cannot say it plainly (no vault, a store without `holds`, a name outside this run's scope, an
+ * infrastructure secret), and the question then reads as it did.
+ */
+function heldForQuestion(agent: IAgent, name: string): boolean | undefined {
+  const store = agent.secretStore;
+  if (!store || store.holds === undefined || isInfraSecret(name)) return undefined;
+  if (store.explainUnresolved?.(name) === 'out-of-scope') return undefined;
+  return store.holds(name);
 }
 
 /** Record what the owner allowed at a save that went through. */

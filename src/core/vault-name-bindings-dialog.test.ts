@@ -67,6 +67,21 @@ describe('the vault-binding question', () => {
     }
   });
 
+  it('says a name the vault holds no value for is not stored yet, in English and German, and nothing about the vault', () => {
+    expect(flattenPrompt(bindingQuestion('CRM_KEY', [], ['api.crm.example'], 'en', false)))
+      .toBe('CRM_KEY is not stored yet.\n\nThis connection would send it to: api.crm.example.\n\nAllow CRM_KEY to be sent there? From then on it goes only to the addresses you have allowed.');
+    expect(flattenPrompt(bindingQuestion('CRM_KEY', [], ['api.crm.example'], 'de', false)))
+      .toBe('CRM_KEY ist noch nicht gespeichert.\n\nDiese Verbindung würde den Wert senden an: api.crm.example.\n\nDarf CRM_KEY dorthin gesendet werden? Danach geht der Wert nur noch an die Adressen, die du erlaubt hast.');
+    expect(values(bindingQuestion('"Allow."', [], ['evil.example'], 'de', false))).toEqual(['"Allow."', 'evil.example', '"Allow."']);
+    // A held value, and a vault that cannot say, keep the first form as it was.
+    for (const held of [true, undefined]) {
+      expect(flattenPrompt(bindingQuestion('K', [], ['a.example'], 'de', held)), String(held)).toMatch(/^K liegt in deinem Vault und ist noch an keine Adresse gebunden\./);
+      expect(flattenPrompt(bindingQuestion('K', [], ['a.example'], 'en', held)), String(held)).toMatch(/^K is stored in your vault and is not yet limited to any address\./);
+    }
+    // The second form never spoke of the vault and stays the same.
+    expect(flattenPrompt(bindingQuestion('K', ['a.example'], ['b.example'], 'de', false))).toBe(flattenPrompt(bindingQuestion('K', ['a.example'], ['b.example'], 'de')));
+  });
+
   it('has a text per language for each form, and the two languages differ', () => {
     expect(Object.keys(BINDING_DIALOG).sort()).toEqual(['de', 'en']);
     for (const bound of [[], ['a.example']]) {
@@ -92,14 +107,14 @@ describe('the language of the binding question comes from the session', () => {
     } },
   });
 
-  async function asked(language: DialogLanguage | undefined): Promise<string[]> {
+  async function asked(language: DialogLanguage | undefined, holds?: (name: string) => boolean, outOfScope = false): Promise<string[]> {
     const out: string[] = [];
     const agent = {
       principal: OWNER_PRINCIPAL,
       sessionCounters: { httpRequests: 0 },
       ...(language === undefined ? {} : { dialogLanguage: language }),
       promptUser: async (q: unknown): Promise<string> => { out.push(flattenPrompt(q as PromptText)); return 'allow'; },
-      secretStore: { resolve: (): string | null => null, listNames: (): string[] => [] },
+      secretStore: { resolve: (): string | null => null, listNames: (): string[] => [], ...(holds === undefined ? {} : { holds }), ...(outOfScope ? { explainUnresolved: (): 'out-of-scope' => 'out-of-scope' } : {}) },
       toolContext: {
         auditLog: testAuditLog().log,
         apiStore: store,
@@ -128,5 +143,31 @@ describe('the language of the binding question comes from the session', () => {
     const en = await asked(undefined);
     expect(en.filter((q) => /^SVC_C(ID|SECRET) is stored in your vault and is not yet limited to any address\./.test(q)).length, 'first form').toBeGreaterThan(0);
     expect(en.filter((q) => /^SVC_C(ID|SECRET) is sent only to: .+\n\nThis connection would also send it to: https:\/\/auth\.openai\.com\//.test(q)).length, 'second form').toBeGreaterThan(0);
+  });
+
+  it('a save whose key is not stored yet asks with "not stored yet", never "in your vault"; a stored key as before', async () => {
+    const fresh = (): void => {
+      rmSync(dir, { recursive: true, force: true });
+      dir = mkdtempSync(join(tmpdir(), 'binding-de-'));
+      store = new ApiStore(join(dir, 'apis'));
+    };
+    // The client secret is the one secret of this profile (the client id is not asked about).
+    const firstOf = (qs: string[]): string[] => qs.filter((q) => q.startsWith('SVC_CSECRET ') && !/ wird nur gesendet an: | is sent only to: /.test(q));
+    const de = firstOf(await asked('de', () => false));
+    expect(de.length, 'asked once').toBe(1);
+    expect(de[0], 'de').toMatch(/^SVC_CSECRET ist noch nicht gespeichert\.\n\nDiese Verbindung würde den Wert senden an: /);
+    expect(de[0], 'de, no vault claim').not.toContain('liegt in deinem Vault');
+    fresh();
+    const en = firstOf(await asked('en', () => false));
+    expect(en.length, 'asked once').toBe(1);
+    expect(en[0], 'en').toMatch(/^SVC_CSECRET is not stored yet\.\n\nThis connection would send it to: /);
+    expect(en[0], 'en, no vault claim').not.toContain('stored in your vault');
+    fresh();
+    const held = firstOf(await asked('de', (name) => name === 'SVC_CSECRET'));
+    expect(held, 'stored key').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault und ist noch an keine Adresse gebunden\./)]);
+    // A name outside this run's scope: the vault cannot say whether it holds it, so the question reads as before.
+    fresh();
+    const scoped = firstOf(await asked('de', () => false, true));
+    expect(scoped, 'out of scope').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault und ist noch an keine Adresse gebunden\./)]);
   });
 });
