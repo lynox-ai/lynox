@@ -17,6 +17,7 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/threads/:id/messages': 'thread_messages',
 	'GET /api/threads/:id/keyword-cards': 'keyword_cards',
 	'GET /api/keyword-settings': 'keyword_settings',
+	'GET /api/plugin-door-allows': 'plugin_door_allows',
 	'GET /api/threads': 'threads',
 	'GET /api/threads/:id': 'thread',
 	'GET /api/knowledge/queue': 'knowledge_queue',
@@ -117,6 +118,7 @@ const SETTINGS_PAGES: Readonly<Record<string, string>> = {
 	'GET /api/google/status': 'settings.channels.google',
 	'GET /api/search/reranker/capability': 'settings.channels.search',
 	'GET /api/backups': 'settings.workspace.backups',
+	'GET /api/backups/schedule': 'settings.workspace.backups',
 	'GET /api/migration/preview': 'settings.account.migration',
 };
 
@@ -182,7 +184,8 @@ export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de
 	thinking: { de: /Gedankengang/, en: /reasoning/i },
 	// A person's address: a login, a mailbox. A service's address is `host`, and does not count here.
 	address: { de: /Adressen?(?![a-zß]| de[rs] Dienste?s?)/, en: /(?<!service's |services' )address(?!es of services)/i },
-	host: { de: /Adressen? des Dienstes|Adressen der Dienste/, en: /service's address|services' addresses|addresses of services/ },
+	// A shop is the service a plugin route is on: its address is the host.
+	host: { de: /Adressen? des Dienstes|Adressen der Dienste|ihrem Shop/, en: /service's address|services' addresses|addresses of services|its shop/ },
 };
 
 /** What each worded route returns (U-306 N1). Every key of `WORDS` and `SETTINGS_PAGES`, no other. */
@@ -194,8 +197,9 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/threads/:id/messages': ['messages'],
 	'GET /api/threads/:id/keyword-cards': ['terms'],
 	'GET /api/keyword-settings': ['state'],
-	'GET /api/threads': ['title', 'summary', 'cost'],
-	'GET /api/threads/:id': ['title', 'summary', 'cost'],
+	'GET /api/plugin-door-allows': ['host'],
+	'GET /api/threads': ['title', 'summary', 'cost', 'address'],
+	'GET /api/threads/:id': ['title', 'summary', 'cost', 'address'],
 	'GET /api/knowledge/queue': ['memory'],
 	'GET /api/knowledge/queue/count': ['state'],
 	'GET /api/runs/:runId/stream': ['answer', 'thinking', 'io', 'cost', 'workflow', 'steps', 'task', 'result', 'summary', 'memory'],
@@ -236,7 +240,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/inbox/items/:id/full': ['mail'],
 	'GET /api/inbox/items/:id/thread': ['mail', 'interaction'],
 	'GET /api/inbox/items/:id/context': ['other_mails'],
-	'GET /api/threads/:id/debug-export': ['export', 'title', 'summary', 'messages', 'task', 'answer', 'io', 'cost', 'memory', 'tasks'],
+	'GET /api/threads/:id/debug-export': ['export', 'title', 'summary', 'messages', 'task', 'answer', 'io', 'cost', 'memory', 'tasks', 'address'],
 	'GET /api/history/runs/:id/tool-calls': ['io', 'cost'],
 	'GET /api/files/read': ['content', 'file'],
 	'GET /api/files/download': ['file'],
@@ -246,14 +250,14 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/kg/entities/:id': ['graph'],
 	'GET /api/crm/contacts/:name/interactions': ['contact', 'interaction'],
 	'GET /api/crm/contacts/:name/deals': ['contact', 'deals'],
-	'GET /api/subjects/:id/footprint': ['names', 'rows', 'title', 'summary', 'cost', 'memory', 'tasks'],
+	'GET /api/subjects/:id/footprint': ['names', 'rows', 'title', 'summary', 'cost', 'memory', 'tasks', 'address'],
 	'GET /api/datastore/:collection': ['content', 'rows'],
 	'GET /api/auth/token': ['state'],
 	'GET /api/push/vapid-key': ['state'],
 	'GET /api/access-trail': ['state'],
 	'GET /api/config': ['state'],
 	'GET /api/runs/active': ['state'],
-	'GET /api/tasks': ['tasks'],
+	'GET /api/tasks': ['tasks', 'address'],
 	'GET /api/providers/status': ['state'],
 	'GET /api/provider/status': ['state'],
 	'GET /api/history/cost/daily': ['cost'],
@@ -289,6 +293,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/inbox/notification-prefs': ['names', 'address'],
 	'GET /api/api-profiles': ['task', 'address', 'host'],
 	'GET /api/backups': ['state'],
+	'GET /api/backups/schedule': ['state'],
 	'GET /api/migration/preview': ['state'],
 };
 

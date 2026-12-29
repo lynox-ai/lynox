@@ -282,7 +282,9 @@ describe('every request that carries a store credential contains the chat; no ot
       auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'beta' }, scope: 'read_products' } },
     } });
     expect(created).not.toMatch(/^(Error|Blocked|Validation|Profile is incomplete)/);
-    expect(ctx.apiStore!.get('shop-beta')).toBeDefined();
+    // A new store connection is saved under an id of its own, not the written "shop-beta".
+    const beta = ctx.apiStore!.getAll().find((p) => p.base_url.includes('beta.myshopify.com'));
+    expect(beta?.id).toMatch(/^store-[0-9a-f]{12}$/);
     const { oauth_grant: _grant, ...stored } = shopProfile();
     const updated = await setup({ action: 'update', profile: { ...stored, description: 'The admin API of Acme' } });
     expect(updated).not.toMatch(/^(Error|Blocked|Validation|Profile is incomplete)/);

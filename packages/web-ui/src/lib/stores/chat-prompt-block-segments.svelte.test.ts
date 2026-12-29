@@ -53,3 +53,22 @@ it('keeps the mark of the engine\'s code block on the segments, and only when it
 		{ kind: 'frame', text: '\n```' },
 	]);
 });
+
+it('keeps the mark of a sentence the folded line keeps, and only when it is true', async () => {
+	pending = {
+		pending: true, promptId: 'p1', promptType: 'ask_user', question: 'Q', options: ['allow', 'deny'],
+		segments: [
+			{ kind: 'frame', text: 'Read the page on ' },
+			{ kind: 'value', text: 'a.ch', shortLine: true },
+			{ kind: 'frame', text: ' This address carries another address.', shortLine: true },
+			{ kind: 'frame', text: ' Rest.', shortLine: 1 },
+		],
+	};
+	await store.checkPendingPrompt();
+	expect(store.getPendingPermission()?.segments).toEqual([
+		{ kind: 'frame', text: 'Read the page on ' },
+		{ kind: 'value', text: 'a.ch', shortLine: true },
+		{ kind: 'frame', text: ' This address carries another address.', shortLine: true },
+		{ kind: 'frame', text: ' Rest.' },
+	]);
+});

@@ -1,11 +1,11 @@
 <script lang="ts">
-	import { consentAnswer, consentTakesText } from '../contract/prompt.js';
+	import { consentAnswer, consentDoorRoute, consentTakesText } from '../contract/prompt.js';
 	import { ANSWERED_RUNNING_KEY, ANSWERED_STATE_KEY, answeredState, type AnsweredState, type RunningState } from '../utils/answered-state.js';
 	import { getLinkPolicy } from '../stores/chat.svelte.js';
 	import { uncheckedWordsIn } from '../stores/link-policy.js';
 	import { isAccessEnded } from '../stores/session.svelte.js';
 	import { insertChecked } from '../utils/allowed-targets.js';
-	import { consentButtons, isToolConsent } from '../utils/consent-buttons.js';
+	import { consentButtons, isGuardConsent, isToolConsent } from '../utils/consent-buttons.js';
 	import {
 		sendMessage,
 		retryFailedTurn,
@@ -98,7 +98,7 @@
 	import { formatCompactionDelta } from '../stores/compaction-result.js';
 	import { shownFollowUps as chipsAsShown, taskPreview } from '../stores/follow-ups.js';
 	import { bulkRunHref, followUpsWithoutRun } from '../stores/planned-bulk-run.js';
-	import { batchTotals, foldToolRows, worstStatus } from '../stores/chat-attribution.js';
+	import { batchTotals, foldToolRows, joinsToolRow, toolOutcome, worstStatus } from '../stores/chat-attribution.js';
 	import { approvalNoteLines } from './approvals.js';
 	import { getApprovalsViewer } from '../stores/approvals.svelte.js';
 	import { containedLineText, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget } from '../stores/contained-way-out.js';
@@ -121,11 +121,11 @@
 	import { getToolIcon } from '../utils/tool-icons.js';
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import { promptExpiry } from '../utils/time.js';
-	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS } from '../utils/tool-call-label.js';
+	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS, type ToolOutcome } from '../utils/tool-call-label.js';
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
-	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
+	import { contentBottomOf, contentLeftBelow, linesLeftBelow, readOnStep, splitPromptHead } from '../utils/prompt-head.js';
 	import ChatBulkRuns from './ChatBulkRuns.svelte';
 	import ChatKeywordCards from './ChatKeywordCards.svelte';
 	import PromptQuestionField from './PromptQuestionField.svelte';
@@ -146,6 +146,7 @@
 	import { canChooseModel, isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ProviderResetLine from './ProviderResetLine.svelte';
 	import { t, tf, tIn, tfIn, getLocale, type Locale } from '../i18n.svelte.js';
+	import { VALUE_BOX_CLASS } from '../utils/value-box.js';
 	import { tierName } from '../utils/tier-words.js';
 	import { budgetNoteLines, splitAtLink, type BudgetNoteRef } from '../utils/budget-note.js';
 	import { speakHttpFailureText, transcribeFailureText } from './voice-failure.js';
@@ -558,15 +559,15 @@
 	/** Tool call label: returns { action, subject } or null if hidden.
 	 *  Logic lives in `utils/tool-call-label.ts` so the per-tool rules
 	 *  (the subject each tool shows, and the bounds on it) are unit-tested
-	 *  outside this component. */
-	function toolCallLabel(tc: ToolCallInfo): { action: string; subject: string } | null {
-		return resolveToolCallLabel(tc.name, tc.input, t);
+	 *  outside this component. A call that did not succeed reads its failed form. */
+	function toolCallLabel(tc: ToolCallInfo): { action: string; subject: string; failed?: true } | null {
+		return resolveToolCallLabel(tc.name, tc.input, t, toolOutcome(tc));
 	}
 
 	type GroupedBlock =
 		| { type: 'text'; text: string }
 		| { type: 'thinking'; text: string; startedAt?: number | undefined; live: boolean }
-		| { type: 'tools'; action: string; subjects: string[]; toolName: string; status: ToolCallInfo['status']; unsuccessful: boolean }
+		| { type: 'tools'; action: string; subjects: string[]; toolName: string; status: ToolCallInfo['status']; outcome: ToolOutcome; failedWord: boolean }
 		| { type: 'plan'; summary: string; phases: Array<{ name: string; steps: string[] }> }
 		| { type: 'spawn'; spawnId: string }
 		| { type: 'notice'; code: string; text: string; budget?: BudgetNoteRef };
@@ -609,10 +610,10 @@
 		return `${parsed.toLocaleDateString(locale, { day: 'numeric', month: 'short' })} ${time}`;
 	}
 
-	// `worstStatus` and the rank table it reads now live in `chat-attribution.ts`,
-	// beside `foldToolRows`. It is the ONLY thing the transcript's fold below and
-	// the sub-agent panel's share — the two loops are separate implementations.
-	// Two copies of "which status wins" was one copy too many.
+	// `joinsToolRow` (which call folds into the row before it) and `worstStatus` live in
+	// `chat-attribution.ts`, beside `foldToolRows`. They are what the transcript's fold below
+	// and the sub-agent panel's share — the two loops are separate implementations, the rule
+	// is one.
 
 	/** Group consecutive tool calls with same action, extract plan + step blocks */
 	function groupedToolCalls(blocks: import('../stores/chat.svelte.js').ContentBlock[], toolCalls: ToolCallInfo[]): GroupedBlock[] {
@@ -699,19 +700,19 @@
 					continue;
 				}
 
-				// Regular tool call — group by action, dedup subjects. Track the
-				// "worst" status across the group so a single still-running call
-				// keeps the row in the running state while the rest are done.
+				// Regular tool call — group by action and outcome, dedup subjects. Track
+				// the "worst" status across the group so a single still-running call
+				// keeps the row in the running state while the rest are done. A failed
+				// call never folds with one that worked (`joinsToolRow`).
 				const label = toolCallLabel(tc);
 				if (!label) continue;
+				const outcome = toolOutcome(tc);
 				const last = result[result.length - 1];
-				if (last && last.type === 'tools' && last.action === label.action) {
+				if (last && last.type === 'tools' && joinsToolRow(last, label, outcome)) {
 					if (label.subject && !last.subjects.includes(label.subject)) last.subjects.push(label.subject);
 					last.status = worstStatus(last.status, tc.status);
-					// One member that did not succeed makes the row say so, as one error makes it ✗.
-					if (tc.unsuccessful === true) last.unsuccessful = true;
 				} else {
-					result.push({ type: 'tools', action: label.action, subjects: label.subject ? [label.subject] : [], toolName: tc.name, status: tc.status, unsuccessful: tc.unsuccessful === true });
+					result.push({ type: 'tools', action: label.action, subjects: label.subject ? [label.subject] : [], toolName: tc.name, status: tc.status, outcome, failedWord: label.failed === true });
 				}
 			}
 		}
@@ -814,6 +815,104 @@
 		return () => {
 			disposed = true;
 			ro?.disconnect();
+			if (typeof window !== 'undefined') window.removeEventListener('resize', schedule);
+			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
+		};
+	});
+	/** Pixels by which the open question's last answer button lies below what is seen of the stack
+	 *  (its visible bottom, or the window's when the stack reaches below it). Something opened above
+	 *  (a step's task, an answered line) can push the buttons out of a phone's view, whatever the
+	 *  question's own count says. 0 for a question without buttons: its answer goes in the field. */
+	let cardBelow = $state(0);
+	/** The question `cardBelow` was measured for: a value from the one before never counts. */
+	let cardBelowFor = $state<string | null>(null);
+	/** Set for a moment after a click on the cue: the cue stays where it is, so a second tap of a
+	 *  double tap lands on it and not on an answer button the scroll brought under the finger. */
+	let cueHeldFor = $state<string | null>(null);
+	let cueHoldTimer: ReturnType<typeof setTimeout> | undefined;
+	const CUE_HOLD_MS = 600;
+	/** The question the cue stood for once. Its row then keeps its height until the card goes, shown
+	 *  or not: a row that left would move the stack and its buttons down by its height, under a
+	 *  finger aimed at one of them (wrapped rows put an approve over the exit). */
+	let cueSeenFor = $state<string | null>(null);
+	function answerButtonsBelow(): { below: number; stack: HTMLElement | null } {
+		if (typeof document === 'undefined') return { below: 0, stack: null };
+		const card = document.querySelector<HTMLElement>('[data-pending-prompt][data-prompt-kind="permission"]');
+		const stack = card?.closest<HTMLElement>('[data-chat-stack]') ?? null;
+		const buttons = card?.querySelectorAll<HTMLElement>('[data-prompt-actions] button');
+		const last = buttons && buttons.length > 0 ? buttons[buttons.length - 1] : undefined;
+		if (!stack || !last) return { below: 0, stack };
+		const seenBottom = typeof window === 'undefined' ? stack.getBoundingClientRect().bottom : Math.min(stack.getBoundingClientRect().bottom, window.innerHeight);
+		const below = last.getBoundingClientRect().bottom - seenBottom;
+		return { below: below >= 1 ? below : 0, stack };
+	}
+	function measureCard(): void {
+		cardBelow = answerButtonsBelow().below;
+		cardBelowFor = cueKey;
+	}
+	/** One step down the stack, by the whole lines seen in it, at most until the last button is in
+	 *  view: no line of the question is passed over on the way to its buttons. On the last step focus
+	 *  moves to the card, as "read more" does, so it does not fall to the page when the cue goes. */
+	function readOnToAnswer(): void {
+		const { below, stack } = answerButtonsBelow();
+		clearTimeout(cueHoldTimer);
+		cueHeldFor = cueKey;
+		cueHoldTimer = setTimeout(() => { cueHeldFor = null; }, CUE_HOLD_MS);
+		if (!stack || below === 0) return;
+		const step = Math.min(below, readOnStep(stack.clientHeight, 22, 0));
+		stack.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+		// The last step: the cue goes once its hold ends, the buttons are in view.
+		if (step >= below) stack.querySelector<HTMLElement>('[data-pending-prompt]')?.focus({ preventScroll: true });
+	}
+	$effect(() => {
+		void pendingPermission?.promptId;
+		void pendingPermission?.question;
+		void inBatchMode;
+		void questionOpen;
+		let frame = 0;
+		const schedule = (): void => {
+			if (typeof requestAnimationFrame === 'undefined') { measureCard(); return; }
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(measureCard);
+		};
+		cardBelow = 0;
+		// Nothing to measure without an open question: no observer, no scroll listener.
+		if (!pendingPermission || inBatchMode) return;
+		let ro: ResizeObserver | null = null;
+		let mo: MutationObserver | null = null;
+		let stack: HTMLElement | null = null;
+		let disposed = false;
+		void tick().then(() => {
+			if (disposed) return;
+			measureCard();
+			stack = typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-chat-stack]');
+			if (!stack) return;
+			stack.addEventListener('scroll', schedule, { passive: true });
+			const observeAll = (): void => {
+				if (!ro || !stack) return;
+				ro.disconnect();
+				ro.observe(stack);
+				// What opens above the buttons, inside the card or beside it, changes a child's size.
+				for (const child of stack.children) ro.observe(child);
+				const card = stack.querySelector<HTMLElement>('[data-pending-prompt]');
+				if (card) for (const child of card.querySelectorAll<HTMLElement>(':scope > div > *')) ro.observe(child);
+			};
+			if (typeof ResizeObserver !== 'undefined') {
+				ro = new ResizeObserver(schedule);
+				observeAll();
+			}
+			// A block mounted above the card later (a workflow's progress) is observed too.
+			if (typeof MutationObserver !== 'undefined') {
+				mo = new MutationObserver(() => { observeAll(); schedule(); });
+				mo.observe(stack, { childList: true });
+			}
+		});
+		if (typeof window !== 'undefined') window.addEventListener('resize', schedule);
+		return () => {
+			disposed = true;
+			ro?.disconnect();
+			mo?.disconnect();
+			stack?.removeEventListener('scroll', schedule);
 			if (typeof window !== 'undefined') window.removeEventListener('resize', schedule);
 			if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
 		};
@@ -1455,7 +1554,7 @@
 	 * bar never allows anything: it leaves out what the card says.
 	 */
 	function denyFromBar(promptId: string): void {
-		if (inBatchMode || pendingPermission?.consent !== 'guard' || pendingPermission.promptId !== promptId) return;
+		if (inBatchMode || !isGuardConsent(pendingPermission?.consent) || pendingPermission?.promptId !== promptId) return;
 		answerPrompt('deny', t('chat.deny'));
 	}
 
@@ -1809,6 +1908,13 @@
 	});
 	const queueLength = $derived(getQueueLength());
 	const pendingPermission = $derived(getPendingPermission());
+	// The answer cue under the stack (cardBelow, readOnToAnswer): which question it is for, and whether it shows.
+	const cueKey = $derived(pendingPermission && !inBatchMode ? `${pendingPermission.promptId ?? ''}\u0000${pendingPermission.question}` : null);
+	const cueShown = $derived(cueKey !== null && ((cardBelow > 0 && cardBelowFor === cueKey) || cueHeldFor === cueKey));
+	$effect(() => {
+		if (cueShown) cueSeenFor = cueKey;
+	});
+	$effect(() => () => clearTimeout(cueHoldTimer));
 	/** The language of the open confirmation's card: the one the engine worded it in, so its buttons
 	 *  and its other words match its text, also after a reload or a switch of the page's language.
 	 *  Any other question, and a confirmation from an engine that does not say: the page's. */
@@ -1851,6 +1957,12 @@
 	const ctxBudget = $derived(getContextBudget());
 	const compactionOffer = $derived(getCompactionOffer());
 	const threadContained = $derived(getThreadContained());
+	/** Why a message shows no frame: only an answer of the engine that delivered it may allow one. */
+	function heldFrames(m: ChatMessage): 'loading' | 'reload' | 'code' | false {
+		if (m.frames === 'ok' || m.frames === 'contained') return false;
+		if (m.frames === 'code') return 'code';
+		return m.frames === 'reload' ? 'reload' : 'loading';
+	}
 	// Set when the engine could not read whether this chat read store data (`contained-text.ts`):
 	// every chat is locked then, so a new one does not help and is not offered.
 	const threadContainedUnknown = $derived(getThreadContainedUnknown());
@@ -2384,10 +2496,20 @@
 				{#if running.length > 0}
 					<span class="inline-block h-1.5 w-1.5 rounded-full bg-warning animate-pulse" aria-hidden="true"></span>
 					<span>{running.length} {t('spawn.active')}</span>
+				{:else if totals.refused.length > 0}
+					<!-- A refused child ended its turn but did none of its work, so it is not
+					     counted as done: "0 of 9 done, 9 refused", never "done 9/9". -->
+					<span data-testid="spawn-refused-sum">{tf('spawn.done_with_refused', {
+						done: String(children.length - totals.refused.length),
+						total: String(children.length),
+						refused: String(totals.refused.length),
+					})}</span>
 				{:else}
 					<span>{t('spawn.done')}</span>
 				{/if}
-				<span class="text-text-subtle/50">{children.length - running.length}/{children.length}</span>
+				{#if running.length > 0 || totals.refused.length === 0}
+					<span class="text-text-subtle/50">{children.length - running.length}/{children.length}</span>
+				{/if}
 				<!-- Spend when it is known, otherwise the engine's CEILING while the
 				     batch is still running — `≤`, never `~`, because that figure is
 				     maxIterations × a full output fill and the real bill is usually a
@@ -2412,7 +2534,7 @@
 				     with merged subjects. A SECOND implementation of the transcript's
 				     inline fold, not a shared one — `groupedToolCalls` above keeps its
 				     own loop (it interleaves `plan_task` / `artifact_save` and emits a
-				     richer row), and the two share only `worstStatus`. They can drift.
+				     richer row); the two share `joinsToolRow` and `worstStatus`.
 				     Before the fold, a child that read forty files rendered forty rows
 				     here, where the identical forty fold into one in the parent's
 				     list. -->
@@ -2421,6 +2543,8 @@
 					<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
 						{#if isRunning}
 							<span class="inline-block h-1.5 w-1.5 rounded-full bg-warning animate-pulse shrink-0" aria-hidden="true"></span>
+						{:else if child.status === 'refused'}
+							<span class="shrink-0 text-warning" aria-hidden="true">✗</span>
 						{:else}
 							<span
 								class="shrink-0 {child.status === 'error' ? 'text-danger' : 'text-success'}"
@@ -2428,6 +2552,9 @@
 							>{child.status === 'error' ? '✗' : '✓'}</span>
 						{/if}
 						<span class="text-text truncate min-w-0">{child.name}</span>
+						{#if child.status === 'refused'}
+							<span class="text-warning shrink-0" data-testid="spawn-child-refused">{t('spawn.status_refused')}</span>
+						{/if}
 						<!-- The model usually names its child after the role it picked, so
 						     showing both gives "researcher · researcher". Only add the role
 						     when it says something the name does not. -->
@@ -2544,9 +2671,11 @@
 				{#if origin.stepTask}
 					<!-- The readable half. It was hover-only `title` first, which is
 					     invisible on touch — where most of these prompts are answered. -->
-					<!-- One line, in full on a click: the question stands below it. -->
-					<details class="group mt-0.5 ml-5 text-text-subtle/80" data-step-task>
-						<summary class="cursor-pointer list-none truncate group-open:whitespace-normal group-open:[overflow-wrap:anywhere] [&::-webkit-details-marker]:hidden">{origin.stepTask}</summary>
+					<!-- Behind a click, in full when opened: the question stands below it, and the task can
+					     be long (U-803). -->
+					<details class="mt-0.5 ml-5 text-text-subtle/80" data-step-task>
+						<summary class="cursor-pointer list-none underline decoration-dotted underline-offset-2 [&::-webkit-details-marker]:hidden">{tIn(lang, 'chat.prompt_step_task')}</summary>
+						<p class="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere]" data-step-task-text>{origin.stepTask}</p>
 					</details>
 				{/if}
 			{/if}
@@ -3116,6 +3245,11 @@
 					</div>
 				{:else if msg.role === 'user'}
 					{@const userText = stripLoadedContext(stripNowMarker(msg.content))}
+					{#if msg.reference !== undefined}
+						<!-- The bulk target this chat was opened on (U-843): on screen only, the server loads the target itself. -->
+						{@const [refBefore = '', refAfter = ''] = t('bulk.discuss.reference').split('{name}')}
+						<p class="flex justify-end text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="chat-bulk-reference"><span>{refBefore}<bdi dir="ltr" data-foreign-value class={VALUE_BOX_CLASS}>{msg.reference}</bdi>{refAfter}</span></p>
+					{/if}
 					<div class="flex justify-end items-start gap-1.5">
 						<!-- Timestamp on the operator's own row, pushed hard-left (mr-auto)
 						     so it sits opposite the right-aligned bubble on the same line.
@@ -3230,10 +3364,16 @@
 									<span>{gBlock.action}{gBlock.subjects.length > 0 ? ': ' + gBlock.subjects.join(', ') : ''}</span>
 									{#if isError}
 										<span aria-hidden="true" class="ml-auto md:ml-1 text-[11px] md:text-[10px] text-danger">✗</span><span class="sr-only">{t('chat.tool.status_error')}</span>
-									{:else if !isRunning && gBlock.unsuccessful}
-										<!-- A call that returned without doing what was asked: muted, in the row's own colour,
-										     not danger. The model reads the failure and usually deals with it in its answer. -->
-										<span class="ml-auto md:ml-1 text-[11px] md:text-[10px]">{t('chat.tool.unsuccessful')}</span>
+									{:else if !isRunning && gBlock.outcome === 'unsuccessful'}
+										<!-- A call that returned without doing what was asked: no mark, not danger. A row
+										     that reads its failed form says it already, so the words are for a screen reader
+										     only and soft and hard still differ there; a noun says nothing either way, so
+										     its row shows them. The model usually deals with it in its answer. -->
+										{#if gBlock.failedWord}
+											<span class="sr-only">{t('chat.tool.unsuccessful')}</span>
+										{:else}
+											<span class="ml-auto md:ml-1 text-[11px] md:text-[10px]">{t('chat.tool.unsuccessful')}</span>
+										{/if}
 									{:else if !isRunning}
 										<span aria-hidden="true" class="ml-auto md:ml-1 text-[11px] md:text-[10px] text-success">✓</span><span class="sr-only">{t('chat.tool.status_done')}</span>
 									{/if}
@@ -3254,7 +3394,7 @@
 										aria-label={t('chat.ai_generated_aria')}
 									>{t('chat.ai_generated_badge')}</span>
 								{/if}
-								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
 						{/if}
 						{/each}
 						<!-- One footer per logical reply, not per text-block. A single
@@ -3291,12 +3431,12 @@
 									<!-- Artifact card (the only non-prose text group here) the
 									     pre-blocks path used to drop. Prose (=== msg.content)
 									     renders once below, so it's skipped here. -->
-									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
 								{/if}
 							{/each}
 							{#if msg.content}
 								{@const hasArtifact = msg.content.includes('```html') && (msg.content.includes('<!DOCTYPE') || msg.content.includes('<html'))}
-								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained || msg.frames === 'contained'} framesHeld={heldFrames(msg)} />
 								{@render messageActions(`msg-${msgIdx}`, msg.content, hasArtifact, msg.usage, isStreaming && msgIdx === messages.length - 1, msgIdx === messages.length - 1)}
 							{/if}
 						{/if}
@@ -3754,7 +3894,7 @@
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-1">
 				{#each answeredPrompts as ap}
 					<div class="flex items-center gap-2 text-xs group" data-answered-row>
-						{#if ap.decided === 'allowed' || ap.decided === 'denied'}
+						{#if ap.decided === 'allowed' || ap.decided === 'allowed-in-chat' || ap.decided === 'denied'}
 						<AnsweredLine question={ap.question} segments={ap.segments} state={ap.decided} />
 						{:else}
 						<span class="text-text-subtle flex-1">{ap.question}</span>
@@ -3808,7 +3948,7 @@
 		{@const opts = pendingPermission.options ?? []}
 		<!-- The engine's own confirmation is known by its marker alone, never by its option texts:
 		     a question the model writes may offer "Allow" and "Deny" and stays an ordinary one. -->
-		{@const isPermissionGuard = pendingPermission.consent === 'guard'}
+		{@const isPermissionGuard = isGuardConsent(pendingPermission.consent)}
 		{@const isDeepConsent = pendingPermission.consent === 'deep'}
 		<!-- A tool's own confirmation (mail, Google, memory, plan): its question is markdown, its
 		     buttons send keys and show them in the words of the language it is worded in (`cardLang`). -->
@@ -3869,6 +4009,8 @@
 					</div>
 				</div>
 
+				<!-- The answer controls, measured for the cue under the stack (cardBelow): their last button. -->
+				<div data-prompt-actions class="space-y-2">
 				{#if isDeepConsent}
 					<div class="flex flex-wrap gap-2">
 						<button onclick={() => answerPrompt('deep', ct('chat.consent_allow_deep'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{ct('chat.consent_allow_deep')}</button>
@@ -3878,8 +4020,20 @@
 				{:else if isPermissionGuard}
 					<div class="flex flex-wrap gap-2">
 						<button onclick={() => answerPrompt('allow', ct('chat.allow'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{ct('chat.allow')}</button>
+						{#if pendingPermission.consent === 'guard-read'}
+							<!-- A yes for further reads of the host in this chat: only this button sets it, never typed text. -->
+							<button data-consent-key="allow-host" onclick={() => answerPrompt('allow-host', ct('chat.allow_host_in_chat'))} class="rounded-[var(--radius-sm)] border border-success/30 bg-bg px-3 py-1.5 text-sm text-success hover:bg-success/15 transition-opacity">{ct('chat.allow_host_in_chat')}</button>
+						{/if}
+						{#if pendingPermission.consent === 'guard-door' && pendingPermission.consentDoor && !isMandateSession()}
+							<!-- This door on this shop treated like other writes from now on: only this button sets it,
+							     and only the owner in the browser; the server stores the door it asked about. -->
+							<button data-consent-key="allow-door" onclick={() => answerPrompt('allow-door', ctf('chat.allow_door', { route: consentDoorRoute(pendingPermission!.consentDoor!) }))} class="rounded-[var(--radius-sm)] border border-success/30 bg-bg px-3 py-1.5 text-sm text-success hover:bg-success/15 transition-opacity">{ctf('chat.allow_door', { route: consentDoorRoute(pendingPermission.consentDoor) })}</button>
+						{/if}
 						<button onclick={() => answerPrompt('deny', ct('chat.deny'))} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{ct('chat.deny')}</button>
 					</div>
+					{#if pendingPermission.consent === 'guard-door' && pendingPermission.consentDoor && !isMandateSession()}
+						<p class="text-xs text-text-subtle" data-consent-hint>{ct('chat.allow_door_hint')}</p>
+					{/if}
 				{:else if toolConsent}
 					<div class="flex flex-wrap gap-2" data-consent-buttons={toolConsent}>
 						{#each consentButtons(toolConsent, pendingPermission.consentAction) as button (button.key)}
@@ -3927,6 +4081,7 @@
 					<!-- Open-ended: user types in normal chat input below -->
 					<p class="text-xs text-text-subtle">{t('chat.hint')}</p>
 				{/if}
+				</div>
 			</div>
 		</div>
 	{/if}
@@ -4174,6 +4329,20 @@
 	     itself can only refuse a yes/no confirmation, never allow one. `secret`/`mail` stay excluded — surfacing a credential
 	     prompt's context in a persistent bar risks leaking it (pipeline-status.ts). -->
 	</div>
+
+	<!-- While the open question's answer buttons lie below what is seen of the stack, a row under the
+	     stack says the answer is further down. Under it, not over it: an overlay hid part of the
+	     question it points to. Once it stood for a question, its row stays until the card goes; with
+	     nothing below it is an empty band of the same height, with no button to hit. -->
+	{#if cueShown || (cueKey !== null && cueSeenFor === cueKey)}
+		<div data-prompt-answer-row class="flex shrink-0 justify-center border-t border-border bg-bg-subtle py-1">
+			{#if cueShown}
+				<button data-prompt-answer-below type="button" onclick={readOnToAnswer} class="whitespace-nowrap rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-xs text-text-muted hover:text-text">{ct('chat.prompt_answer_below')} <span aria-hidden="true">↓</span></button>
+			{:else}
+				<span aria-hidden="true" class="invisible inline-block whitespace-nowrap rounded-[var(--radius-sm)] border border-transparent px-2 py-0.5 text-xs">{ct('chat.prompt_answer_below')} ↓</span>
+			{/if}
+		</div>
+	{/if}
 
 	<!-- OUTSIDE the scrollable stack on purpose: both of these exist to be
 		 GUARANTEED visible (the anchor locates a waiting prompt, the activity

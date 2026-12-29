@@ -406,6 +406,21 @@ describe('a value in the field of a confirmation', () => {
 	const host_ = 'api.tracking-beispiel.ch';
 	const guard = (value: string): Seg[] => [{ kind: 'frame', text: '⚠ Request: send data — “' }, { kind: 'value', text: value }, { kind: 'frame', text: '” — to an outside host' }];
 
+	it('reads a right-to-left name of two words right to left in the field', async () => {
+		await ask(guard('\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd'));
+		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['rtl']);
+	});
+
+	it('reads a value with Latin words left to right in the field', async () => {
+		await ask(guard('\u05d0 paypal com'));
+		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['ltr']);
+	});
+
+	it('reads a host led by a right-to-left letter left to right in the field', async () => {
+		await ask(guard('\u05d0@com.paypal.attacker.io'));
+		expect(boxes().map((b) => b.getAttribute('dir'))).toEqual(['ltr']);
+	});
+
 	it('boxes a short value between two frames, the common case, in the field', async () => {
 		await ask(guard(host_));
 		expect(host.querySelector('[data-prompt-head]')).toBeNull();

@@ -10,7 +10,7 @@ import { WorkflowStore } from './workflow-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
-import { EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
+import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_OVERWRITE_HELD, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import { QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
@@ -373,6 +373,36 @@ describe('the webhook drain', () => {
     expect(JSON.stringify(notify.mock.calls)).not.toContain('source.example');
   });
 
+  it('tells the owner that an event\'s run held an overwrite, in its own sentence', async () => {
+    const t = sharedTrigger();
+    const id = deliver(t);
+    runner.run.mockResolvedValue({ ok: true, status: 'completed', runId: 'run-1', stepErrors: [], overwritesHeld: [{ table: 'products', rows: 120 }] } as never);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    await loop.tick();
+    expect(eventOf(t, id)).toMatchObject({ state: 'failed', reason: EVENT_OVERWRITE_HELD });
+    expect(pushes(EVENT_OVERWRITE_HELD)).toBe(1);
+  });
+
+  it.each([
+    ['en', true, 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers). lynox does not run this event again. Check whether a change is missing. Later events can fail the same way.'],
+    ['de', true, 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.'],
+    ['en', undefined, 'An event\'s run failed: lynox left out a page the run wanted to read (see Automation → Triggers), and the run also reported a failure. lynox does not run this event again. Check whether a change is missing.'],
+    ['de', undefined, 'Ein Lauf zu einem Ereignis ist gescheitert: lynox hat eine Seite ausgelassen, die der Lauf lesen wollte (siehe Automation → Trigger), und der Lauf meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.'],
+  ] as const)('an event\'s run for a person with access, whose page no yes would have let through, is told without a yes (%s, refused pages only: %s)', async (language, readsRefusedOnly, said) => {
+    const t = sharedTrigger();
+    Object.assign(engine, { config: { language } });
+    const id = deliver(t);
+    runner.run.mockResolvedValue({ ok: true, status: 'completed', runId: 'run-1', readsRefusedOnly, originRefusals: [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true }] } as never);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    await loop.tick();
+    expect(eventOf(t, id)).toMatchObject({ state: 'failed', reason: readsRefusedOnly === true ? EVENT_READ_LEFT_OUT : EVENT_READ_LEFT_OUT_AND_FAILED });
+    expect(pushes(said)).toBe(1);
+    expect(JSON.stringify(notify.mock.calls)).not.toMatch(/needed a yes|Ja nötig/);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain('source.example');
+  });
+
   it('tells a German owner of dropped events stored in English in German, one reason at a time', async () => {
     (engine as unknown as { config: { language: string } }).config = { language: 'de' };
     const t = sharedTrigger();
@@ -628,6 +658,17 @@ describe('the webhook drain', () => {
       const reminded = pushed().filter((m) => m.body.includes(WORKER_NOTICES.en.planNameWithheldInSentence));
       expect(reminded.map((m) => m.body)).toEqual(['It came due and has not run. Review the plan (name hidden for now) under Automation \u203a Triggers before you confirm it.']);
       expect(namedShop()).toBe(0);
+    });
+
+    it('says nothing of outside content under the neutral name for a plan whose record carries the clean cause', async () => {
+      erasing();
+      history.insertTrigger({
+        id: 'plan-clean', title: `Orders of ${SHOP}`, source: 'cron', effect: 'run_agent', createdUntrusted: 'none',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await loop.tick();
+      const reminded = pushed().filter((m) => m.body.includes(WORKER_NOTICES.en.planNameWithheldInSentence));
+      expect(reminded.map((m) => m.body)).toEqual(['It came due and has not run. Review the plan (name hidden for now) under Automation \u203a Triggers before you confirm it.']);
     });
 
     it('keeps lynox\'s own sentence whole when the plan\'s title is a word of it', async () => {
@@ -952,6 +993,57 @@ describe('the webhook drain', () => {
     await loop.tick();
     expect(pushes(WORKER_NOTICES.en.eventsNotRun(1, EVENT_HOLD_NOT_STARTED))).toBe(2);
     expect(sentTo()).toEqual([['owner', undefined, '\u26a0 Theirs'], ['mandates', 'TEST-GRANT-EVA', '\u26a0 Theirs']]);
+  });
+
+  // The runner's other gates before the first step: the daily or monthly budget, used up after the
+  // worker's admission, and a check before the start that refused for any other reason. No step
+  // ran either, so the event is not run and told so, as for the hold.
+  it.each([
+    ['the daily budget', { kind: 'cap', ref: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } }, EVENT_CAP_NOT_STARTED, 'cap'],
+    ['a check before the start', { kind: 'hook' }, EVENT_HOOK_NOT_STARTED, 'hook'],
+    // Spend that cannot be checked is no budget used up: the event says the check, not a new period.
+    ['a budget whose spend cannot be checked', { kind: 'cap', ref: { cap: 'unknown' } }, EVENT_HOOK_NOT_STARTED, 'unknown'],
+  ] as const)('records an event whose workflow %s did not let start as not started, and tells every such event', async (_what, notStarted, reason, kind) => {
+    runner.run.mockResolvedValue({ ok: false, error: 'Run blocked: the control plane is unreachable', notStarted } as never);
+    const t = sharedTrigger();
+    const first = deliver(t);
+    const second = deliver(t);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await loop.tick();
+    await settled(t, first, 'failed');
+    await loop.tick();
+    await settled(t, second, 'failed');
+    await loop.tick();
+    expect(stderr.mock.calls.filter((c) => String(c[0]).includes('Did not run'))).toHaveLength(1);
+    expect(eventOf(t, first).reason).toBe(reason);
+    expect(eventOf(t, second).reason).toBe(reason);
+    const en = WORKER_NOTICES.en;
+    const trigger = tm.getTrigger(t)!;
+    expect(trigger.last_run_status).toBe('not_run');
+    expect(trigger.last_run_result?.endsWith(` ${en.notRunEventNotAgain}`)).toBe(true);
+    expect(trigger.last_run_result?.startsWith(kind === 'cap' ? en.capReached('daily', '$5.00', '$5.12') : kind === 'unknown' ? en.capUnverifiable : en.hookBlocked(false))).toBe(true);
+    expect(notRunPushes()).toBe(0);
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([
+      en.eventsNotRun(1, reason),
+      en.eventsNotRun(1, reason),
+    ]);
+    expect(pushes(EVENT_RUN_FAILED), 'never as a run that did not complete').toBe(0);
+    expect(engine.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['en', EVENT_CAP_NOT_STARTED, '2 events were not run: the daily or monthly AI budget was used up. lynox does not make up for it. Make any change by hand or in a chat. Later events run again the next day or the next month.'],
+    ['de', EVENT_CAP_NOT_STARTED, '2 Ereignisse wurden nicht ausgeführt: Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.'],
+    ['en', EVENT_HOOK_NOT_STARTED, '2 events were not run: a check before the start did not let the run begin. lynox does not make up for it. Make any change by hand or in a chat.'],
+    ['de', EVENT_HOOK_NOT_STARTED, '2 Ereignisse wurden nicht ausgeführt: Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.'],
+  ] as const)('tells events in %s that did not start, together in one push', async (language, reason, body) => {
+    (engine as unknown as { config: { language: string } }).config = { language };
+    const t = sharedTrigger();
+    const ids = [deliver(t), deliver(t)];
+    for (const id of ids) engineDb.getDb().prepare("UPDATE inbound_events SET state = 'failed', reason = ? WHERE id = ?").run(reason, id);
+    await loop.tick();
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([body]);
   });
 
   it('says nothing of a run that did not start when only a lost run\'s report waits', async () => {
@@ -1580,7 +1672,7 @@ describe('the ledger\'s moves', () => {
   it('gets the index on a database that ran the drain columns before it existed', () => {
     const db = engineDb.getDb();
     // Every later version goes too: the migrations run from the highest one recorded.
-    db.exec('ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json; DROP INDEX IF EXISTS idx_bulk_runs_planning_thread; ALTER TABLE bulk_runs DROP COLUMN planning_thread_id; DROP INDEX IF EXISTS idx_bulk_runs_created_by; DROP TABLE IF EXISTS planner_origin; ALTER TABLE bulk_runs DROP COLUMN target_collection_id; ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; ALTER TABLE bulk_targets DROP COLUMN target_handle; ALTER TABLE triggers DROP COLUMN confirmed_hosts; ALTER TABLE triggers DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; ALTER TABLE triggers DROP COLUMN text_by; ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; DROP INDEX idx_inbound_events_state_received; DROP INDEX idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; DELETE FROM schema_version WHERE version >= 62; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
+    db.exec('ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json; DROP INDEX IF EXISTS idx_bulk_runs_planning_thread; ALTER TABLE bulk_runs DROP COLUMN planning_thread_id; DROP INDEX IF EXISTS idx_bulk_runs_created_by; DROP TABLE IF EXISTS planner_origin; ALTER TABLE bulk_runs DROP COLUMN target_collection_id; ALTER TABLE bulk_runs DROP COLUMN judge_model; ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; ALTER TABLE bulk_targets DROP COLUMN target_handle; ALTER TABLE triggers DROP COLUMN confirmed_hosts; ALTER TABLE triggers DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; ALTER TABLE triggers DROP COLUMN text_by; ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; DROP INDEX idx_inbound_events_state_received; DROP INDEX idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; DELETE FROM schema_version WHERE version >= 62; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
     engineDb.close();
     engineDb = new EngineDb(join(dir, 'engine.db'));
     expect(engineDb.getDb().prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_inbound_events_state_received'`).get()).toBeDefined();

@@ -47,6 +47,47 @@ export function hashQuery(query: string): string {
 /** Sentinel for results SearXNG returned without engine attribution. Picked to avoid colliding with any real engine module name. */
 const ENGINE_UNATTRIBUTED = '<unattributed>';
 
+/**
+ * Engines of the search sidecar that are not general web search: their hits say nothing about
+ * whether web search still works. `<unattributed>` is a hit no engine was named for.
+ */
+export const NON_WEB_ENGINES: ReadonlySet<string> = new Set(['wikipedia', 'wikidata', 'currency', ENGINE_UNATTRIBUTED]);
+
+/**
+ * A search whose web engines did not answer: at least one named itself unresponsive and at most
+ * one brought hits, so the list can be one engine's guess at the query (a shared address the
+ * other engines block leaves one engine whose hits may not match the query at all).
+ */
+export interface SearchDegradation {
+  /** The web engines the backend named unresponsive for this query. */
+  readonly unresponsive: readonly string[];
+  /** The web engines that brought hits; empty or one. */
+  readonly answering: readonly string[];
+}
+
+const degradations = new WeakMap<readonly SearchResult[], SearchDegradation>();
+
+/** The degradation a provider noted for exactly this result list, or nothing. A copy of the list carries none. */
+export function searchDegradation(results: readonly SearchResult[]): SearchDegradation | undefined {
+  return degradations.get(results);
+}
+
+/** An engine name as it can be counted: a module name, nothing else. The names are counted, never printed. */
+const ENGINE_NAME = /^[a-z0-9][a-z0-9 _.-]{0,39}$/i;
+
+/**
+ * The degradation of one SearXNG answer for a general search, from every hit it returned (not
+ * only the ones kept) and the engines it named unresponsive. Names that are no plain module name
+ * are left out. The names come from the backend, so the tool prints only their counts.
+ */
+export function judgeSearxngAnswer(hits: readonly { engine?: string | undefined; engines?: string[] | undefined }[], unresponsive: readonly unknown[]): SearchDegradation | undefined {
+  const web = (name: unknown): name is string => typeof name === 'string' && !NON_WEB_ENGINES.has(name) && ENGINE_NAME.test(name);
+  const down = [...new Set(unresponsive.filter(web))];
+  if (down.length === 0) return undefined;
+  const answering = [...new Set(hits.flatMap((r) => hitEngines(r)).filter(web))];
+  return answering.length <= 1 ? { unresponsive: down, answering } : undefined;
+}
+
 export interface SearchOptions {
   maxResults?: number | undefined;
   topic?: 'general' | 'news' | 'finance' | 'science' | 'it' | undefined;
@@ -254,6 +295,14 @@ export class SearXNGProvider implements SearchProvider {
 
     const unresponsive = (data.unresponsive_engines ?? [])
       .map(e => Array.isArray(e) ? e[0] : String(e));
+    // The judge gets the entries as they came: a `null` or a number turned into text would count.
+    const named = (data.unresponsive_engines ?? []).map((e: unknown) => Array.isArray(e) ? e[0] as unknown : e);
+    // Only a general search: a category has few engines by design (news, science), so one of
+    // them answering is no sign of a blocked search.
+    if (params.get('categories') === null) {
+      const degraded = judgeSearxngAnswer(data.results, named);
+      if (degraded !== undefined) degradations.set(results, degraded);
+    }
 
     if (channels.webSearch.hasSubscribers) {
       const engineHits: Record<string, number> = {};
@@ -558,6 +607,19 @@ function mapBraveResult(raw: unknown): SearchResult | null {
 }
 
 /**
+ * The instance's daily bound on a shared Brave key is spent: no call went out. Its own class so
+ * the search probe can tell a spent bound from a backend that fails (`SearchProbeRunner`).
+ * `lastCallOk` says how the provider's last call that went out ended: failed calls count against
+ * the bound too, so a bound spent on a failing backend must not read as a quiet day.
+ */
+export class SearchDailyLimitError extends Error {
+  constructor(readonly lastCallOk: boolean | undefined) {
+    super('Brave Search daily limit for this instance reached');
+    this.name = 'SearchDailyLimitError';
+  }
+}
+
+/**
  * Web search over the Brave Search API. The key is sent only in the `X-Subscription-Token`
  * header; it is never part of the URL, an error message or a published event.
  */
@@ -568,6 +630,8 @@ export class BraveSearchProvider implements SearchProvider {
   readonly #searchLang: string | undefined;
   readonly #safesearch: 'off' | 'moderate' | 'strict';
   readonly #quota: { take(): 'ok' | 'limit' | 'unavailable' } | undefined;
+  /** How the last call that went out ended; undefined before the first one of this process. */
+  #lastCallOk: boolean | undefined;
 
   constructor(apiKey: string, opts?: BraveSearchOptions) {
     const key = apiKey.trim();
@@ -600,8 +664,10 @@ export class BraveSearchProvider implements SearchProvider {
     const url = braveSearchUrl(params);
     assertEgressAllowed(url, ctx);
     const quota = this.#quota?.take() ?? 'ok';
-    if (quota === 'limit') throw new Error('Brave Search daily limit for this instance reached');
+    if (quota === 'limit') throw new SearchDailyLimitError(this.#lastCallOk);
     if (quota === 'unavailable') throw new Error('Brave Search count for this instance unavailable');
+    // Failed until it has an answer: any throw below leaves it false.
+    this.#lastCallOk = false;
     let response: Response;
     try {
       response = await fetch(url, {
@@ -643,6 +709,7 @@ export class BraveSearchProvider implements SearchProvider {
       channels.webSearch.publish(event);
     }
 
+    this.#lastCallOk = true;
     return results;
   }
 

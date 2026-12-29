@@ -36,6 +36,7 @@ import { STEP_READ_REFUSED_ERROR, failedOnlyOnRefusedReads, type Manifest } from
 import { runManifest } from '../orchestrator/runner.js';
 import { newRunTaint } from '../orchestrator/runtime-adapter.js';
 import { originRunNotice, type OriginRefusal } from './origin-notices.js';
+import type { UntrustedCause } from './untrusted-signals.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -89,11 +90,13 @@ const STEPS = [
   { id: 'send', task: 'Send the report', tools: ['http_request'], input_from: ['fetch'] },
 ];
 
-function run(o: { onFailure?: 'stop' | 'continue'; principal?: RequestPrincipal; answer?: string; sent?: string[]; steps?: unknown[]; seed?: 'external-tool' } = {}) {
+/** `takenIn`: what the chat that saved the workflow had read; 'none' unless a case says otherwise,
+ *  `null` for a save that records nothing. */
+function run(o: { onFailure?: 'stop' | 'continue'; principal?: RequestPrincipal; answer?: string; sent?: string[]; steps?: unknown[]; seed?: 'external-tool'; takenIn?: UntrustedCause | null } = {}) {
   history.insertPlannedPipeline({
     id: 'wf', name: 'Research', goal: 'g', steps: o.steps ?? STEPS, reasoning: '', estimatedCost: 0, createdAt: new Date().toISOString(), executed: false,
     executionMode: 'orchestrated', template: true, mode: 'autonomous', parameters: [], on_failure: o.onFailure ?? 'stop',
-  } as never, OWNER_PRINCIPAL);
+  } as never, OWNER_PRINCIPAL, undefined, undefined, o.takenIn === null ? undefined : (o.takenIn ?? 'none'));
   return runSavedWorkflow('wf', history, CONFIG, undefined, {
     principal: o.principal ?? OWNER_PRINCIPAL, tools: [httpTool(o.sent ?? [], o.answer)], toolContext: context(), ...(o.seed !== undefined ? { seed: o.seed } : {}),
   });
@@ -190,6 +193,86 @@ describe('a step of a run nobody watches that is refused a page', () => {
     expect((result.originRefusals ?? []).every((r) => r.noun !== 'page')).toBe(true);
   });
 });
+
+describe('a run of a saved workflow whose origin nothing records', () => {
+  /** Step one asks for a page on a host nobody named, then answers all the same. */
+  const readsFirst = (): void => {
+    mockProcess.mockResolvedValueOnce(get(PAGE)).mockResolvedValueOnce(say('read')).mockResolvedValue(say('done'));
+  };
+  /** Steps that name the page's host, as the workflow's stamp preview would list it. */
+  const NAMING = [{ id: 'read', task: `Read ${PAGE}`, tools: ['http_request'] }];
+  const LONG = 'QmFzZTY0IGVuY29kZWQgZGF0YSB0aGF0IGlzIGxvbmcgZW5vdWdoIHRvIGJlIGZsYWdnZWQ';
+  const readsWith = (input: Record<string, unknown>): void => {
+    mockProcess.mockResolvedValueOnce({ ...get(PAGE), content: [{ type: 'tool_use', id: `tu_${++seq}`, name: 'http_request', input }] })
+      .mockResolvedValueOnce(say('read')).mockResolvedValue(say('done'));
+  };
+
+  it('starts as after outside content: its first read is refused, and the notice names the owner\'s way, in German and in English', async () => {
+    const sent: string[] = [];
+    readsFirst();
+    const result = await run({ takenIn: null, sent, steps: NAMING });
+    expect({ sent, status: result.status, error: result.error }).toEqual({ sent: [], status: 'failed', error: STEP_READ_REFUSED_ERROR });
+    expect(result.originRefusals).toHaveLength(1);
+    const [refusal] = result.originRefusals!;
+    expect(refusal).toMatchObject({ noun: 'page', targets: { values: ['news.example.org'], unreadable: false }, reason: 'originUnrecorded' });
+    expect(originRunNotice('Weekly', refusal!, 'de')).toBe(DE_UNRECORDED);
+    expect(originRunNotice('Weekly', refusal!, 'en')).toBe(EN_UNRECORDED);
+  });
+
+  it('names no way through the stamp for a host its steps do not name: the stamp would not list it', async () => {
+    readsFirst();
+    const result = await run({ takenIn: null, steps: [STEPS[0]] });
+    expect(result.status).toBe('failed');
+    expect(result.originRefusals).toHaveLength(1);
+    expect(result.originRefusals![0]!.reason).toBeUndefined();
+  });
+
+  it.each([
+    ['an address that may carry data', { url: `${PAGE}/${LONG}` }, 'data'],
+    ['headers that may carry data', { url: PAGE, headers: { 'X-Note': LONG } }, 'headerData'],
+  ] as const)('keeps its own reason for a read with %s, on a host its steps name', async (_what, input, reason) => {
+    readsWith(input);
+    const result = await run({ takenIn: null, steps: NAMING });
+    expect(result.originRefusals).toHaveLength(1);
+    expect(result.originRefusals![0]!.reason).toBe(reason);
+  });
+
+  it('names no owner\'s way in a run for a person the owner let in', async () => {
+    readsFirst();
+    const result = await run({ takenIn: null, steps: NAMING, principal: MANDATE });
+    expect(result.status).toBe('failed');
+    expect(result.originRefusals).toHaveLength(1);
+    expect(result.originRefusals![0]!.reason).toBeUndefined();
+    expect(originRunNotice('Weekly', result.originRefusals![0]!, 'en')).not.toContain('Review sites');
+  });
+
+  it('CONTROL: one a save marked clean runs clean: its first read goes through', async () => {
+    const sent: string[] = [];
+    readsFirst();
+    const result = await run({ takenIn: 'none', sent, steps: [STEPS[0]] });
+    expect({ sent, status: result.status }).toEqual({ sent: [PAGE], status: 'completed' });
+    expect(result.originRefusals).toBeUndefined();
+  });
+
+  it('CONTROL: one a save marked as after outside content stays so, and its notice gives no reason of its own', async () => {
+    readsFirst();
+    const result = await run({ takenIn: 'conversation', steps: NAMING });
+    expect(result.status).toBe('failed');
+    expect(result.originRefusals).toHaveLength(1);
+    expect(result.originRefusals![0]!.reason).toBeUndefined();
+    expect(originRunNotice('Weekly', result.originRefusals![0]!, 'en')).not.toContain('Review sites');
+  });
+
+  it('CONTROL: where the scheduling trigger had read outside content too, its notice gives no reason of its own', async () => {
+    readsFirst();
+    const result = await run({ takenIn: null, seed: 'external-tool', steps: NAMING });
+    expect(result.originRefusals).toHaveLength(1);
+    expect(result.originRefusals![0]!.reason).toBeUndefined();
+  });
+});
+
+const DE_UNRECORDED = 'Der Trigger "Weekly" hat die Seite auf "news.example.org" nicht gelesen: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum gilt diese Adresse als nicht von dir genannt. Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, gelten danach als von dir genannt. Ein Lauf ohne dich kann nicht nachfragen. Soll die Seite trotzdem gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.';
+const EN_UNRECORDED = 'The trigger "Weekly" did not read the page on "news.example.org": where its workflow comes from is not recorded, because it was saved before an update, so this address counts as not named by you. Open the workflow under Automation → Workflows and choose “Review sites”. Sites you confirm there then count as named by you. A run without you cannot ask. If the page should be read anyway, ask lynox in the chat, and lynox will ask you.';
 
 /** A run of a manifest the way a headless run seeds one: after outside content, with no one to ask. */
 async function manifestRun(agents: unknown[], o: { watched?: boolean; prompt?: 'no'; principal?: RequestPrincipal; execution?: 'parallel' } = {}) {

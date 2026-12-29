@@ -237,6 +237,11 @@ const NOT_IN_SET_TEXT = {
     + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands and, '
     + 'as far as the network policy allows, other tools in this chat may then reach it, sending data to it included, '
     + 'so the owner should write it only if they trust that host',
+  // Under `guarded` a typed host lets no other tool's read pass after content from outside
+  // (`typedHostNamesRead`, src/core/network-guard.ts): the line names shell commands only.
+  admitsShellOnly: 'not reachable from shell commands under the current network policy. Do not try other spellings. '
+    + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands in this chat '
+    + 'may then reach it, sending data to it included, so the owner should write it only if they trust that host',
   doesNotAdmit: 'not reachable from shell commands under the current network policy. Do not try other spellings. '
     + 'Tell the user in one sentence that writing it in the chat would not make it reachable for shell commands in this chat, '
     + 'and that only the operator of this instance decides that',
@@ -245,7 +250,8 @@ const NOT_IN_SET_TEXT = {
 /** The reason a line gives. A host outside the set says whether writing it in the chat would change that. */
 function reasonText(reason: DenialReason, host: string, input: ShellPolicyInput): string {
   if (reason !== 'not-in-set') return REASON_TEXT[reason];
-  return typedHostAdmits(host, input) ? NOT_IN_SET_TEXT.admits : NOT_IN_SET_TEXT.doesNotAdmit;
+  if (!typedHostAdmits(host, input)) return NOT_IN_SET_TEXT.doesNotAdmit;
+  return input.networkPolicy === 'guarded' ? NOT_IN_SET_TEXT.admitsShellOnly : NOT_IN_SET_TEXT.admits;
 }
 
 function shownHost(raw: string): string {

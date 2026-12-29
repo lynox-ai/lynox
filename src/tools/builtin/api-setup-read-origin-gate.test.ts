@@ -18,6 +18,7 @@ vi.mock('../../core/stream.js', () => ({ StreamProcessor: vi.fn() }));
 import { Agent } from '../../core/agent.js';
 import { OwnerKnownTargets } from '../../core/owner-known-targets.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
+import { createToolContext } from '../../core/tool-context.js';
 import { flattenPrompt } from '../../core/prompt-value.js';
 import { apiSetupTool } from './api-setup.js';
 
@@ -47,6 +48,9 @@ function agentOf(tool: ToolEntry, promptUser: ((q: string | PromptText) => Promi
     tools: [tool], promptUser,
     ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => [ownerText] }),
     conversationLatch: ConversationLatch.detached(),
+    // A context that carries the instance's policy, not `guarded`: a host the owner typed names a
+    // read (`typedHostNamesRead`); `guarded` has its own tests (`web-read-guarded-typed-host.test.ts`).
+    toolContext: createToolContext({}),
     ...extra,
   } as ConstructorParameters<typeof Agent>[0]);
   if (tainted) agent.restoreConversationTaint();

@@ -150,11 +150,15 @@ export function pv(strings: TemplateStringsArray, ...values: unknown[]): PromptT
     if (segment.text === '') return;
     const last = segments[segments.length - 1];
     // Merged only within one visibility: a frame shown on the instance only (`onBoxBlock`)
-    // never runs into one that leaves it.
-    if (last?.kind === 'frame' && segment.kind === 'frame' && last.onBoxOnly === segment.onBoxOnly) {
-      segments[segments.length - 1] = segment.onBoxOnly === true
-        ? { kind: 'frame', text: last.text + segment.text, onBoxOnly: true }
-        : { kind: 'frame', text: last.text + segment.text };
+    // never runs into one that leaves it. Nor does a sentence the folded line keeps
+    // (`shortLinePrompt`) run into the text around it.
+    if (last?.kind === 'frame' && segment.kind === 'frame' && last.onBoxOnly === segment.onBoxOnly && last.shortLine === segment.shortLine) {
+      segments[segments.length - 1] = {
+        kind: 'frame',
+        text: last.text + segment.text,
+        ...(segment.onBoxOnly === true ? { onBoxOnly: true as const } : {}),
+        ...(segment.shortLine === true ? { shortLine: true as const } : {}),
+      };
       return;
     }
     segments.push(segment);
@@ -195,6 +199,18 @@ export function promptValue(text: string): PromptText {
  */
 export function promptFrame(text: string): PromptText {
   return { [PROMPT_TEXT_BRAND]: true, segments: text === '' ? [] : [{ kind: 'frame', text }] };
+}
+
+/**
+ * Mark a sentence the folded line of the answered question must keep: a fact, in a sentence lynox
+ * wrote, that stands after the first line or after its question mark, which the web UI would
+ * otherwise cut (a reply that goes
+ * to another address than the sender, every guest removed). The engine decides which sentence
+ * that is, because the web UI cannot tell it from the rest of the text. Frame and value keep
+ * their kind; only the mark is added.
+ */
+export function shortLinePrompt(prompt: PromptText): PromptText {
+  return { [PROMPT_TEXT_BRAND]: true, segments: prompt.segments.map((s) => ({ ...s, shortLine: true as const })) };
 }
 
 /**
@@ -252,5 +268,30 @@ export function joinPrompts(parts: readonly PromptText[], separator: string): Pr
   });
   // Re-run through `pv` so adjacent frames merge exactly as they do there,
   // instead of leaving the wire shape dependent on how the caller sliced it.
+  return pv`${{ [PROMPT_TEXT_BRAND]: true, segments } as PromptText}`;
+}
+
+/**
+ * Join parts of a question where some end in a block (`onBoxBlock`): a sentence right after a
+ * block's closing fence starts on the next line. On the same line as the fence, its words would
+ * keep the block open, and the fence would show as text (` ``` It sets the headers`). One line
+ * break is enough: the question field shows it one empty row below the block, as a second block
+ * stands below the first. The break is frame text that leaves the instance too, where the block
+ * does not: there it only starts the sentence on a new line.
+ */
+export function afterBlocks(parts: readonly PromptText[]): PromptText {
+  const segments: PromptSegment[] = [];
+  for (const part of parts) {
+    const first = part.segments[0];
+    const last = segments[segments.length - 1];
+    // Only lynox's own fence: a value that ends in backticks closes nothing, it stays a text node.
+    const closesBlock = last?.kind === 'frame' && last.text.endsWith('\n```');
+    if (closesBlock && first !== undefined && !first.text.startsWith('\n')) {
+      segments.push({ kind: 'frame', text: '\n' });
+      segments.push(first.kind === 'frame' ? { ...first, text: first.text.trimStart() } : first, ...part.segments.slice(1));
+    } else {
+      segments.push(...part.segments);
+    }
+  }
   return pv`${{ [PROMPT_TEXT_BRAND]: true, segments } as PromptText}`;
 }

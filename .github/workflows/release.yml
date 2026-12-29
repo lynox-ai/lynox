@@ -29,8 +29,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    # A part runs about a quarter of the suite; 25 sits well above it, as in ci.yml.
-    timeout-minutes: 25
+    # A part runs about a quarter of the suite, but the parts are split by file count, not by time:
+    # in ci.yml on main part 4 ran up to 25 min, so 35 here too.
+    timeout-minutes: 35
     strategy:
       # Every part runs to its end: a failure in one must not hide the others' results.
       fail-fast: false
