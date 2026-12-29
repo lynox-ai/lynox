@@ -13,7 +13,7 @@
  */
 
 import { stripNowMarker, stripLoadedContext } from './now-marker.js';
-import { collapseKeyedRetries, rowKey } from './chat-turn-key.js';
+import { collapseKeyedRetries, rowKey, speaksOfAnotherMatter } from './chat-turn-key.js';
 import { isChatRunClientKey } from '../contract/http.js';
 
 /** The run states the UI surfaces. `awaiting_input` is derived server-side from
@@ -263,12 +263,20 @@ export interface TurnNote {
  * note may be theirs. Both are refused, never guessed — the cost of refusing is
  * today's behaviour (no note until a reload). Blank user rows are left out of the
  * server's count, because the client drops them too (they are ask_user answers).
+ * Assistant rows at the end whose note is about another matter (an approved mail's
+ * outcome, a compaction) are passed over, and the row just before them is read as
+ * above: when it is not an assistant row with a note, there is none.
  */
 export function trailingTurnNote(body: unknown, localUserTurns: number): TurnNote | null {
 	if (typeof body !== 'object' || body === null) return null;
 	const rows = (body as { messages?: unknown }).messages;
 	if (!Array.isArray(rows) || rows.length === 0) return null;
-	const last: unknown = rows[rows.length - 1];
+	// A note about another matter (an approved mail's outcome, a compaction) written behind the
+	// turn's own note says nothing about this turn: the row just before it is the one to read.
+	let end = rows.length - 1;
+	while (end >= 0 && isOtherMatterRow(rows[end])) end--;
+	if (end < 0) return null;
+	const last: unknown = rows[end];
 	if (typeof last !== 'object' || last === null) return null;
 	const { role, note } = last as { role?: unknown; note?: unknown };
 	if (role !== 'assistant' || typeof note !== 'object' || note === null) return null;
@@ -282,6 +290,13 @@ export function trailingTurnNote(body: unknown, localUserTurns: number): TurnNot
 	}).length;
 	if (userRows !== localUserTurns) return null;
 	return typeof detail === 'string' ? { code, detail } : { code };
+}
+
+/** An assistant row whose note is about another matter than the turn before it. */
+function isOtherMatterRow(row: unknown): boolean {
+	if (typeof row !== 'object' || row === null) return false;
+	const { role, note } = row as { role?: unknown; note?: unknown };
+	return role === 'assistant' && speaksOfAnotherMatter(note);
 }
 
 /**
