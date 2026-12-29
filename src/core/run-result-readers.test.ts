@@ -111,7 +111,7 @@ describe("a run's end with member lines, by reader", () => {
     const migrated = new EngineDb(path, '');
     const rows = migrated.getDb().prepare('SELECT id, last_run_result, last_run_member_notes FROM triggers ORDER BY id').all();
     migrated.close();
-    // v111's mark on a result v80 left as it was (`MEMBER_LINES_WITHHELD`).
+    // v112's mark on a result v80 left as it was (`MEMBER_LINES_WITHHELD`).
     const mark = MEMBER_LINES_WITHHELD;
     expect(rows).toEqual([
       // A bulk run's trigger keeps its result as it is, marked.
@@ -247,13 +247,13 @@ describe("a run's end with member lines, by reader", () => {
     const byOwner = await taskUpdateTool.handler({ task_id: 'a', title: 'Renamed again' }, agent(OWNER_PRINCIPAL));
     expect(byOwner).toContain(`• ${LINE}`);
   });
-  it('v111 marks, by end, only a result v80 left that may hold lines; the owner reads it as stored, a mandate the sentence; a second start changes nothing', () => {
-    // A v110 database: the current schema with v111's version taken back out, results as a run end
+  it('v112 marks, by end, only a result v80 left that may hold lines; the owner reads it as stored, a mandate the sentence; a second start changes nothing', () => {
+    // A v111 database: the current schema with v112's version taken back out, results as a run end
     // stored them before the lines had their own column.
-    const path = join(dir, 'v110.db');
+    const path = join(dir, 'v111.db');
     new EngineDb(path, '').close();
     const raw = new Database(path);
-    raw.exec('DELETE FROM schema_version WHERE version >= 111;');
+    raw.exec('DELETE FROM schema_version WHERE version >= 112;');
     const withLines = `${REPLY}\n• ${LINE}`;
     const insert = raw.prepare('INSERT INTO triggers (id, title, source, effect, last_run_result, last_run_status, last_run_member_notes) VALUES (?, ?, ?, ?, ?, ?, ?)');
     for (const status of ['failed', 'timeout', 'stopped', 'interrupted']) insert.run(status, status, 'cron', 'run_agent', withLines, status, null);
@@ -301,7 +301,7 @@ describe("a run's end with member lines, by reader", () => {
       }
       // A result left alone reads as it is, for a mandate too.
       expect((triggerForRoute(record('plain-failed'), MANDATE) as Record<string, unknown>)['last_run_result']).toBe('It failed.');
-      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(111);
+      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(112);
     } finally { e.close(); }
     // A second start finds the version and changes nothing.
     expect(columns()).toEqual(first);

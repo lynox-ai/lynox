@@ -2215,7 +2215,22 @@ const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO schema_version (version) VALUES (110);
    ALTER TABLE bulk_runs ADD COLUMN judge_model TEXT;
    UPDATE bulk_runs SET judge_model = '' WHERE judge_rule IS NOT NULL AND judge_started_at IS NOT NULL AND phase = 'planned';`,
-  // v111: the results v80 left as they were. Before v80 a run end put its member-connection lines
+  // v111: the plugin doors the owner lets be treated like any other write, each on one shop
+  // (`plugin-door-allow.ts`): the service as an approval names it, the kind of door and its name, as
+  // the engine read them from the request. Rows are only added and removed; the trigger refuses any
+  // change to one. No row is written here.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (111);
+   CREATE TABLE IF NOT EXISTS plugin_door_allow (
+     host       TEXT NOT NULL CHECK (host <> ''),
+     door       TEXT NOT NULL CHECK (door IN ('wc_ajax', 'admin_ajax', 'rest')),
+     name       TEXT NOT NULL CHECK (name <> ''),
+     created_at TEXT NOT NULL,
+     created_by TEXT NOT NULL,
+     PRIMARY KEY (host, door, name)
+   ) WITHOUT ROWID;
+   CREATE TRIGGER IF NOT EXISTS plugin_door_allow_unchanged BEFORE UPDATE ON plugin_door_allow
+   BEGIN SELECT RAISE(ABORT, 'a plugin door is only added or removed'); END;`,
+  // v112: the results v80 left as they were. Before v80 a run end put its member-connection lines
   // under its result whatever the end (failed, timed out, stopped, interrupted, no status, a bulk
   // run's trigger), and v80 split only a halted, non-bulk one: splitting the others would cut off
   // lines of their own in the same form (a failed workflow's grant notes, a model's list, a bulk
@@ -2227,7 +2242,7 @@ const MIGRATIONS: string[] = [
   // never carried lines (they turned it into a halt), an empty or absent result has no separator to
   // find, and a row whose column holds lines (v80's split, a later run end's) is left alone. The next
   // run end writes the column anew.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (111);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (112);
    UPDATE triggers SET last_run_member_notes = '{"withheld":true}'
    WHERE last_run_member_notes IS NULL AND instr(last_run_result, char(10) || '• ') > 0
      AND (last_run_status IS NULL OR last_run_status <> 'success');`,

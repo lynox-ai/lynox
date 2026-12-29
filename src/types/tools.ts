@@ -322,8 +322,9 @@ export interface ToolEntry<TInput = unknown> {
   readUrl?: ((input: TInput) => string | null) | undefined;
   /**
    * Set on a tool whose handler checks a read's query for data itself, for every GET and HEAD on
-   * every host, with its own question: the origin check then reads only the path, so the query is not
-   * asked about twice.
+   * every host, with its own question: in an owner's run that can ask them, the origin check then reads
+   * only the path, so the query is not asked about twice. In a run of someone the owner let in, or one
+   * that cannot ask anyone, the origin check reads the query too.
    */
   readQueryCheckedByHandler?: true | undefined;
   /**
@@ -481,8 +482,10 @@ export type StreamEvent =
   // whether it finished, failed, or was aborted — a child that died halfway
   // still spent what it spent. It is already counted in the turn's aggregate;
   // this breaks that aggregate down to where the money went.
+  // `refused`: set only with `ok: true`, when the child made at least one tool call and every
+  // one was refused because the chat read data through a store connection (`contained`).
   | { type: 'spawn_child_done'; spawnId: string; subAgent: string; subAgentId: string;
-      ok: boolean; elapsedS: number; costUsd: number;              agent: string }
+      ok: boolean; elapsedS: number; costUsd: number;              agent: string; refused?: true | undefined }
   | { type: 'turn_end';    stop_reason: string; usage: BetaUsage;  model?: string | undefined; contextWindow?: number | undefined; agent: string }
   // `fatal` separates two meanings this channel used to carry under one name:
   // `the run is dead` (agent.ts, iteration limit) and `something went wrong and

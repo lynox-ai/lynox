@@ -67,6 +67,17 @@ describe('durable wait state — the park (§0 T1/T2/A5/A6/A8/A11/A12)', () => {
    *  only way to tell "read the row back" apart from "compute 24h yourself":
    *  both produce the same instant to the millisecond, so an equality assertion
    *  between them passes either way. A value no clock would produce does not. */
+  /**
+   * The run's lease runs out with its deadline: the expiry sweep leaves a wait alone while the
+   * lease of the run that asked lives (that run ends its own wait), so a wait it is to end here
+   * has lost its lease too. The run stays this loop's own, so the lost-wait sweep leaves it.
+   */
+  function lapseLease(manager: TaskManager, id: string): void {
+    const holder = manager.leaseOf(id)?.holder;
+    expect(holder, 'the run holds a lease').toEqual(expect.any(String));
+    expect(manager.renewLease(id, holder!, new Date(Date.now() - 1000).toISOString())).toBe(true);
+  }
+
   function makeHarness(opts?: { doctorExpiry?: string; unreadableRow?: boolean; secretValues?: string[]; maxToolResultChars?: number; question?: string; channels?: boolean; throwAfterAnswer?: boolean }): Harness {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-park-'));
     tmpDirs.push(dir);
@@ -582,6 +593,7 @@ describe('durable wait state — the park (§0 T1/T2/A5/A6/A8/A11/A12)', () => {
     const promptId = h.promptIdOf()!;
     // Backdate the deadline: the shape a process that died mid-question leaves.
     h.history.updateTrigger('trg-1', { waitingUntil: '2020-01-01T00:00:00.000Z' });
+    lapseLease(h.manager, 'trg-1');
 
     await h.loop.tick();
 
@@ -616,6 +628,7 @@ describe('durable wait state — the park (§0 T1/T2/A5/A6/A8/A11/A12)', () => {
     const h = makeHarness();
     await h.parked;
     h.history.updateTrigger('trg-1', { waitingUntil: '2020-01-01T00:00:00.000Z' });
+    lapseLease(h.manager, 'trg-1');
 
     // Both spies DELEGATE. A recording no-op would have left the prompt pending,
     // so the run never resolves and hangs to the end of the suite — invisible
@@ -660,6 +673,7 @@ describe('durable wait state — the park (§0 T1/T2/A5/A6/A8/A11/A12)', () => {
     const h = makeHarness();
     await h.parked;
     h.history.updateTrigger('trg-1', { waitingUntil: '2020-01-01T00:00:00.000Z' });
+    lapseLease(h.manager, 'trg-1');
     const lost = vi.spyOn(h.manager, 'endWait').mockReturnValue(false);
     const recorded = vi.spyOn(h.manager, 'recordTaskRun');
 
@@ -707,6 +721,7 @@ describe('durable wait state — the park (§0 T1/T2/A5/A6/A8/A11/A12)', () => {
     const h = makeHarness();
     await h.parked;
     h.history.updateTrigger('trg-1', { waitingUntil: '2020-01-01T00:00:00.000Z' });
+    lapseLease(h.manager, 'trg-1');
 
     await h.loop.tick();
 

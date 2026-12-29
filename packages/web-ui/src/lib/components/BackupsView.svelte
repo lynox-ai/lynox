@@ -4,8 +4,9 @@
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
-	import { backupCoverageNotice, type BackupCoverageFields } from '../backup-coverage.js';
+	import { pickBackupConfig, fetchBackupConfig, fetchRestorePreview, requestRestore, restoreSkippedLines, retentionChangeFromNever, backupFailedKey, retentionConfirmKey, type BackupConfigFields } from '../backup-config.js';
+	import { backupCoverageNotice, stampedLeftOutLine, type BackupCoverageFields } from '../backup-coverage.js';
+	import { BACKUP_PLANS, readBackupPlan, planLabelKey, planConfirmKey, planConfirmVars, type BackupPlan, type BackupPlanView } from '../backup-plan.js';
 	import { isManaged, managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
@@ -32,10 +33,30 @@
 	let creating = $state(false);
 	let restoring = $state<string | null>(null);
 	let confirmRestore = $state<string | null>(null);
+	/**
+	 * The live stamped data a restore would take away, read when the confirmation opens:
+	 * `'checking'` until the preview answered, and the confirm button stays locked until then.
+	 */
+	let restoreLoss = $state<{ tables: number; cards: number } | 'unknown' | 'checking' | null>(null);
+
+	/** Counts the openings of the confirmation, so an answer can tell whether it is for the one still open. */
+	let restoreOpening = 0;
+
+	async function openRestoreConfirm(backupId: string): Promise<void> {
+		const opening = ++restoreOpening;
+		restoreLoss = 'checking';
+		confirmRestore = backupId;
+		const loss = await fetchRestorePreview(getApiBase());
+		// Only for this opening, still open: a slow answer lands neither on another backup's
+		// confirmation nor on a later opening of the same one.
+		if (opening === restoreOpening && confirmRestore === backupId) restoreLoss = loss;
+	}
 	/** A restore the engine refused for want of a proof of origin, with its reason, awaiting a second yes. */
 	let unverified = $state<{ id: string; reason: string; mismatch: boolean } | null>(null);
 	/** After a restore that left entries out: what was not written and where it still is (U-132). Stays until closed. */
 	let skippedNotice = $state<string[] | null>(null);
+	/** After a restore of a backup that left stamped data out: the line saying so. */
+	let restoredStampedLine = $state<string | null>(null);
 	/** A restore refused by a lock holder the engine cannot check: it names a file to remove on the host, so it stays until closed or the next restore starts. */
 	let lockNotice = $state(false);
 	/** The lock file the notice names, as the engine calls it. */
@@ -56,6 +77,56 @@
 	/** Days the user entered from "never delete", awaiting the yes that older backups go. */
 	let confirmDays = $state<number | null>(null);
 	let retentionInput = $state<HTMLInputElement>();
+
+	// The backup plan (`backup-plan.ts`). No control until the engine's answer was read: a control
+	// drawn from a guess would let a save replace a plan the page never saw.
+	let planView = $state<BackupPlanView>({ kind: 'none' });
+	let chosenPlan = $state<BackupPlan>('off');
+	/** The plan the owner chose and saved, awaiting the yes; the save is the plan's confirmation. */
+	let confirmPlan = $state<BackupPlan | null>(null);
+	let savingPlan = $state(false);
+	// An unconfirmed row counts as no stored plan: every choice, Off included, can be saved over it.
+	const storedPlan = $derived(planView.kind === 'plan' && planView.confirmed ? planView.plan : null);
+
+	function showPlan(view: BackupPlanView): void {
+		planView = view;
+		if (view.kind === 'plan') chosenPlan = view.plan;
+	}
+
+	async function loadPlan() {
+		try {
+			const res = await fetch(`${getApiBase()}/backups/schedule`);
+			showPlan(res.ok ? readBackupPlan(await res.json()) : { kind: 'none' });
+		} catch { showPlan({ kind: 'none' }); }
+	}
+
+	async function applyPlan() {
+		if (confirmPlan === null) return;
+		savingPlan = true;
+		try {
+			const res = await fetch(`${getApiBase()}/backups/schedule`, {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ plan: confirmPlan })
+			});
+			await throwIfRefused(res);
+			showPlan(readBackupPlan(await res.json()));
+			confirmPlan = null;
+			addToast(t('backups.plan_saved'), 'success');
+		} catch (e) {
+			addToast(saveFailedText(e, t('common.save_failed')), 'error');
+		}
+		savingPlan = false;
+	}
+
+	const dateLocale = (): string => (getLocale() === 'de' ? 'de-CH' : 'en-US');
+	function formatWhen(iso: string): string {
+		return new Date(iso).toLocaleString(dateLocale(), { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+	}
+	// The question names the time, and for a weekly plan the day, where the owner is.
+	function confirmText(plan: BackupPlan): string {
+		return plan === 'off' ? t(planConfirmKey(plan)) : tf(planConfirmKey(plan), planConfirmVars(plan, new Date(), dateLocale()));
+	}
 
 	async function loadBackups() {
 		loading = true; error = '';
@@ -156,6 +227,9 @@
 			const outcome = await requestRestore(getApiBase(), backupId, allowUnverified);
 			unverified = null;
 			if (outcome.kind === 'restored') {
+				// What the backup left out of stamped data: a muted line of its own, not part of the
+				// warning about skipped entries, in the tone the list uses.
+				restoredStampedLine = outcome.stampedLeftOut !== undefined ? stampedLeftOutLine(outcome.stampedLeftOut, 'backup', tf) : null;
 				if (outcome.skipped.length > 0) {
 					// A list of paths is not read in a toast's six seconds: it stays in the view instead.
 					const encrypted = backups.find((b) => b.backup_id === backupId)?.encrypted === true;
@@ -193,7 +267,7 @@
 		return `${(bytes / 1048576).toFixed(1)} MB`;
 	}
 
-	$effect(() => { void loadBackups(); /* catches and sets its error */ void loadConfig(); /* never rejects; a failed read hides the settings and shows an error */ void loadManagedStatus(); /* never rejects; picks the way out a coverage notice names */ void loadSettingsViewer(); /* never rejects; a mandate gets the settings as text */ });
+	$effect(() => { void loadBackups(); /* catches and sets its error */ void loadConfig(); /* never rejects; a failed read hides the settings and shows an error */ void loadPlan(); /* never rejects; no answer it reads shows no plan control */ void loadManagedStatus(); /* never rejects; picks the way out a coverage notice names */ void loadSettingsViewer(); /* never rejects; a mandate gets the settings as text */ });
 
 	const inputClass = 'w-full rounded-[var(--radius-md)] border border-border bg-bg px-3 py-2 text-sm focus:border-accent focus:outline-none';
 	const cardClass = 'rounded-[var(--radius-md)] border border-border bg-bg-subtle p-4';
@@ -235,6 +309,16 @@
 		</div>
 	{/if}
 
+	{#if restoredStampedLine}
+		<div class="rounded-[var(--radius-md)] border border-border px-4 py-3 text-xs text-text-muted mb-4" role="status" data-testid="restore-stamped-left-out">
+			<p class="mb-1">{restoredStampedLine}</p>
+			<button onclick={() => restoredStampedLine = null}
+				class="mt-1 rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs hover:bg-bg-subtle">
+				{t('common.dismiss')}
+			</button>
+		</div>
+	{/if}
+
 	{#if lockNotice}
 		<div class="rounded-[var(--radius-md)] bg-warning/10 border border-warning/20 px-4 py-3 text-sm mb-4" role="status" data-testid="restore-lock-unchecked">
 			<!-- The file name is kept on one line: broken at its hyphen it no longer reads as one name. -->
@@ -262,16 +346,20 @@
 							{#if backup.encrypted}
 								<span class="text-xs rounded-[var(--radius-sm)] bg-success/15 text-success px-1.5 py-0.5">{t('backups.encrypted')}</span>
 							{/if}
-							{#if coverage}
+							{#if coverage?.badge}
 								<span data-testid="backup-coverage-badge" class="text-xs rounded-[var(--radius-sm)] px-1.5 py-0.5 {coverage.tone === 'warning' ? 'bg-warning/15 text-warning' : 'bg-border text-text-muted'}">{t(coverage.badge)}</span>
 							{/if}
 							<span class="text-xs text-text-muted">{fileCount(backup)} {t(fileCount(backup) === 1 ? 'backups.files_one' : 'backups.files')}</span>
 						</div>
 					</div>
-					{#if coverage}
+					{#if coverage && coverage.lines.length > 0}
 						<p data-testid="backup-coverage-line" class="mt-1.5 text-xs {coverage.tone === 'warning' ? 'text-warning' : 'text-text-muted'}">{coverage.lines.map((key) => t(key)).join(' ')}</p>
 					{/if}
-					<div class="flex items-center justify-between mt-1.5">
+					{#if coverage?.stamped}
+						<p data-testid="backup-stamped-left-out" class="mt-1.5 text-xs text-text-muted">{stampedLeftOutLine(coverage.stamped, 'backup', tf)}</p>
+					{/if}
+					<!-- Wraps: the restore's confirmation takes a line of its own, full width. -->
+					<div class="flex flex-wrap items-center justify-between gap-y-1.5 mt-1.5">
 						<div class="flex gap-2 text-xs text-text-subtle">
 							<span>v{backup.version}</span>
 							<span>{formatSize(totalBytes(backup))}</span>
@@ -298,25 +386,32 @@
 								</div>
 							</div>
 						{:else if confirmRestore === backup.backup_id}
-							<div class="flex items-center gap-2">
-								<span class="text-xs text-warning">{t('backups.restore_confirm')}</span>
-								<button
-									onclick={() => restoreBackup(backup.backup_id)}
-									disabled={restoring !== null}
-									class="rounded-[var(--radius-sm)] bg-warning/15 border border-warning/30 px-2 py-0.5 text-xs text-warning hover:bg-warning/25 disabled:opacity-50"
-								>
-									{restoring === backup.backup_id ? t('backups.restoring') : t('backups.restore')}
-								</button>
-								<button
-									onclick={() => confirmRestore = null}
-									class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text"
-								>
-									{t('backups.cancel')}
-								</button>
+							<div class="w-full flex flex-col gap-1.5" data-testid="restore-confirm-block">
+								{#if restoreLoss !== null && restoreLoss !== 'checking'}
+									<p data-testid="restore-stamped-lost" class="text-xs text-warning">{restoreLoss === 'unknown' ? t('backups.restore_stamped_unknown') : stampedLeftOutLine(restoreLoss, 'restore', tf)}</p>
+								{/if}
+								<div class="flex flex-wrap items-center justify-end gap-2">
+									<span class="text-xs text-warning">{t('backups.restore_confirm')}</span>
+									<button
+										onclick={() => restoreBackup(backup.backup_id)}
+										disabled={restoring !== null || restoreLoss === 'checking'}
+										aria-busy={restoreLoss === 'checking'}
+										data-testid="restore-confirm"
+										class="rounded-[var(--radius-sm)] bg-warning/15 border border-warning/30 px-2 py-0.5 text-xs text-warning hover:bg-warning/25 disabled:opacity-50"
+									>
+										{restoring === backup.backup_id ? t('backups.restoring') : t('backups.restore')}
+									</button>
+									<button
+										onclick={() => confirmRestore = null}
+										class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text"
+									>
+										{t('backups.cancel')}
+									</button>
+								</div>
 							</div>
 						{:else}
 							<button
-								onclick={() => confirmRestore = backup.backup_id}
+								onclick={() => openRestoreConfirm(backup.backup_id)}
 								disabled={restoring !== null}
 								class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text hover:border-border-hover transition-all disabled:opacity-50"
 							>
@@ -329,6 +424,60 @@
 		</div>
 	{/if}
 
+	<!-- Backup plan: the owner sets it here and nowhere else; a hosted instance has none -->
+	{#if planView.kind === 'plan' && isOwnerSession()}
+		<h2 class="text-xs font-mono uppercase tracking-widest text-text-subtle mt-8 mb-3">{t('backups.plan')}</h2>
+		<div class={cardClass} data-testid="backup-plan">
+			<p id="backup-plan-desc" class="text-xs text-text-muted mb-3">{t('backups.plan_desc')}</p>
+			{#if !planView.confirmed}
+				<p class="text-xs text-warning mb-3" data-testid="backup-plan-unconfirmed">{t('backups.plan_unconfirmed')}</p>
+			{/if}
+			<div role="radiogroup" aria-label={t('backups.plan')} aria-describedby="backup-plan-desc" class="flex flex-wrap gap-2">
+				{#each BACKUP_PLANS as plan (plan)}
+					<button
+						role="radio"
+						aria-checked={chosenPlan === plan}
+						onclick={() => { chosenPlan = plan; confirmPlan = null; }}
+						class="rounded-[var(--radius-sm)] border px-3 py-1 text-sm {chosenPlan === plan ? 'border-accent bg-accent/10 text-text' : 'border-border text-text-muted hover:text-text'}"
+					>
+						{t(planLabelKey(plan))}
+					</button>
+				{/each}
+			</div>
+			{#if planView.nextRunAt}
+				<p class="mt-3 text-xs text-text-muted" data-testid="backup-plan-next">{tf('backups.plan_next', { when: formatWhen(planView.nextRunAt) })}</p>
+			{/if}
+			<!-- Present for as long as the card is, so the question is announced when its text appears. -->
+			<!-- The warning colour only where backups end: switching off. -->
+			<span role="status" class="block text-xs {confirmPlan === 'off' ? 'text-warning' : 'text-text'}">{#if confirmPlan !== null}<span class="block mt-3">{confirmText(confirmPlan)}</span>{/if}</span>
+			<div class="mt-3 flex items-center gap-2">
+				{#if confirmPlan !== null}
+					<button
+						onclick={applyPlan}
+						disabled={savingPlan}
+						class="rounded-[var(--radius-sm)] px-2 py-0.5 text-xs disabled:opacity-50 {confirmPlan === 'off' ? 'bg-warning/15 border border-warning/30 text-warning hover:bg-warning/25' : 'border border-border text-text hover:bg-bg-muted'}"
+					>
+						{t('backups.retention_apply')}
+					</button>
+					<button
+						onclick={() => (confirmPlan = null)}
+						class="rounded-[var(--radius-sm)] border border-border px-2 py-0.5 text-xs text-text-muted hover:text-text"
+					>
+						{t('backups.cancel')}
+					</button>
+				{:else}
+					<button
+						onclick={() => (confirmPlan = chosenPlan)}
+						disabled={chosenPlan === storedPlan}
+						class="rounded-[var(--radius-sm)] bg-accent px-4 py-2 text-sm font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
+					>
+						{t('backups.plan_save')}
+					</button>
+				{/if}
+			</div>
+		</div>
+	{/if}
+
 	<!-- Backup Settings -->
 	{#if configError}
 		<p role="alert" class="mt-8 text-sm text-danger">{configError}</p>
@@ -337,6 +486,7 @@
 
 		{#if isMandateSession()}
 			<ReadOnlyRows rows={[
+				...(planView.kind === 'plan' ? [{ label: t('backups.plan'), value: t(planLabelKey(planView.plan)) }] : []),
 				{ label: t('config.backup_retention'), value: shownRetention() },
 				{ label: t('config.backup_encrypt'), value: onOff(config.backup_encrypt) },
 			]} />

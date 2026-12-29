@@ -23,7 +23,7 @@ import * as persistence from './run-history-persistence.js';
 import type { EngineDb } from './engine-db.js';
 import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow, type WorkflowRunReads } from './workflow-store.js';
 import { migratePipelineBlob, CURRENT_PIPELINE_SCHEMA_VERSION } from './pipeline-schema-migration.js';
-import { TriggerStore } from './trigger-store.js';
+import { TriggerStore, type LostWait } from './trigger-store.js';
 import type { ContentChatKind, WritingChats } from './content-chats.js';
 import { TaskStore, taskRecordToRow } from './task-store.js';
 import { HISTORY_MARKERS_DDL } from './history-markers.js';
@@ -1781,6 +1781,21 @@ const MIGRATIONS: string[] = [
      host TEXT NOT NULL,
      first_at TEXT NOT NULL DEFAULT (datetime('now')),
      PRIMARY KEY (thread_id, host)
+   );`,
+  // v84: the hosts of saved connections the owner allowed for further reads in one chat, with the
+  // button of the read question (`ConnectionHostYes`), each with the connections that read from the
+  // host when the owner answered. Bound to the thread, the exact host and those connections:
+  // written by the engine when that answer comes in, never from a tool's input or typed text. A row
+  // counts only while one of its connections still reads from the host and none there came from a
+  // mandate (`ApiStore.chatYesHolds`), checked at each read. Only ever inserted, deleted with its
+  // thread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (84);
+   CREATE TABLE IF NOT EXISTS thread_connection_host_yes (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     host TEXT NOT NULL,
+     profile_id TEXT NOT NULL,
+     first_at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (thread_id, host, profile_id)
    );`,
 ];
 
@@ -4269,6 +4284,31 @@ export class RunHistory {
 
   releaseTriggerLease(id: string, holder: string): void {
     this._requireTriggerStore().releaseLease(id, holder);
+  }
+
+  /** See {@link TriggerStore.heldByAskingRun}. False without a trigger store. */
+  triggerHeldByAskingRun(id: string): boolean {
+    return this._triggerStore?.heldByAskingRun(id) ?? false;
+  }
+
+  /** See {@link TriggerStore.askingRunLeaseLives}. False without a trigger store. */
+  triggerAskingRunLeaseLives(id: string, now?: string): boolean {
+    return this._triggerStore?.askingRunLeaseLives(id, now) ?? false;
+  }
+
+  /** See {@link TriggerStore.getLostWaiting}. Empty without a trigger store. */
+  getLostWaitingTriggers(now?: string): TriggerRecord[] {
+    return this._triggerStore?.getLostWaiting(now) ?? [];
+  }
+
+  /** See {@link TriggerStore.isLostWait}. False without a trigger store. */
+  isLostTriggerWait(id: string, now?: string): boolean {
+    return this._triggerStore?.isLostWait(id, now) ?? false;
+  }
+
+  /** See {@link TriggerStore.settleLostWait}. */
+  settleLostTriggerWait<T>(id: string, now: string, book: (lost: LostWait) => T): { settled: true; value: T } | { settled: false } {
+    return this._requireTriggerStore().settleLostWait(id, now, book);
   }
 
   /** Unconfirmed `run_agent` triggers that came due and whose owner was not told yet —

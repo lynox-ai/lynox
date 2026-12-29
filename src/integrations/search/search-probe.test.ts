@@ -7,7 +7,7 @@ import {
 } from './search-probe.js';
 import type { ProbeObservation } from './search-probe.js';
 import type { SearchProvider, SearchResult } from './search-provider.js';
-import { BraveSearchProvider, FallbackSearchProvider, SearXNGProvider, hashQuery } from './search-provider.js';
+import { BraveSearchProvider, FallbackSearchProvider, SearchDailyLimitError, SearXNGProvider, hashQuery } from './search-provider.js';
 import { channels } from '../../core/observability.js';
 
 const hit = (url: string): SearchResult => ({ title: 't', url, snippet: 's' });
@@ -145,13 +145,113 @@ describe('the timed search probe', () => {
 		expect(p.search).toHaveBeenCalledTimes(2);
 	});
 
-	it('on a shared key, a probe that fails still counts as the day\'s one call', async () => {
+	it('on a shared key, a probe that hits the spent bound still counts as the day\'s one call', async () => {
 		const now = new Date('2026-12-18T01:00:00Z');
-		const p = provider('brave', async () => { throw new Error('Brave Search daily limit for this instance reached'); });
+		const p = provider('brave', async () => { throw new SearchDailyLimitError(true); });
+		const runner = new SearchProbeRunner({ provider: p, log: () => {}, oncePerUtcDay: true, now: () => now });
+		expect(await runner.runOnce()).toBe('limited');
+		expect(await runner.runOnce()).toBe('limited');
+		expect(p.search).toHaveBeenCalledTimes(1);
+	});
+
+	it('on a shared key, a probe whose backend fails still counts as the day\'s one call', async () => {
+		const now = new Date('2026-12-18T01:00:00Z');
+		const p = provider('brave', async () => { throw new Error('Brave Search API error 503'); });
 		const runner = new SearchProbeRunner({ provider: p, log: () => {}, oncePerUtcDay: true, now: () => now });
 		expect(await runner.runOnce()).toBe('degraded');
 		expect(await runner.runOnce()).toBe('degraded');
 		expect(p.search).toHaveBeenCalledTimes(1);
+	});
+
+	it('reads a spent daily bound as limited, not degraded, and logs only the word', async () => {
+		const lines: string[] = [];
+		const runner = new SearchProbeRunner({ provider: provider('brave', async () => { throw new SearchDailyLimitError(true); }), log: (l) => lines.push(l) });
+		expect(await runner.runOnce()).toBe('limited');
+		expect(lines).toEqual(['[lynox] search probe: limited provider=brave']);
+	});
+
+	it('a bound spent while the last call failed, or with no call since boot, stays degraded', async () => {
+		for (const lastCallOk of [false, undefined]) {
+			const lines: string[] = [];
+			const runner = new SearchProbeRunner({ provider: provider('brave', async () => { throw new SearchDailyLimitError(lastCallOk); }), log: (l) => lines.push(l) });
+			expect(await runner.runOnce()).toBe('degraded');
+			expect(lines).toEqual(['[lynox] search probe: degraded provider=brave error=SearchDailyLimitError']);
+		}
+	});
+
+	it('the real Brave provider: a bound spent on failing calls reads degraded, one spent on answered calls limited', async () => {
+		for (const [status, want] of [[503, 'degraded'], [200, 'limited']] as const) {
+			let left = 1;
+			vi.stubGlobal('fetch', vi.fn(async () => ({ ok: status === 200, status, json: async () => ({ web: { results: [] } }) })));
+			try {
+				const brave = new BraveSearchProvider('BSA-probe-test-key', { quota: { take: () => (left-- > 0 ? 'ok' : 'limit') } });
+				await brave.search('a user search').catch(() => undefined);
+				const runner = new SearchProbeRunner({ provider: brave, log: () => {}, oncePerUtcDay: true, now: () => new Date('2026-12-18T09:00:00Z') });
+				expect(await runner.runOnce()).toBe(want);
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		}
+	});
+
+	it('the real Brave provider: an answered call, then failing calls spend the bound, reads degraded', async () => {
+		let left = 2;
+		let status = 200;
+		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: status === 200, status, json: async () => ({ web: { results: [] } }) })));
+		try {
+			const brave = new BraveSearchProvider('BSA-probe-test-key', { quota: { take: () => (left-- > 0 ? 'ok' : 'limit') } });
+			await brave.search('answered');
+			status = 503;
+			await brave.search('failed').catch(() => undefined);
+			const runner = new SearchProbeRunner({ provider: brave, log: () => {}, oncePerUtcDay: true, now: () => new Date('2026-12-18T09:00:00Z') });
+			expect(await runner.runOnce()).toBe('degraded');
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('the first take on an unreadable count reads degraded: a fault on the instance, not a quiet day', async () => {
+		vi.stubGlobal('fetch', vi.fn());
+		try {
+			const brave = new BraveSearchProvider('BSA-probe-test-key', { quota: { take: () => 'unavailable' } });
+			const runner = new SearchProbeRunner({ provider: brave, log: () => {} });
+			expect(await runner.runOnce()).toBe('degraded');
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('a plain error with the limit wording is still degraded: only the provider\'s own class says limited', async () => {
+		const runner = new SearchProbeRunner({ provider: provider('brave', async () => { throw new Error('Brave Search daily limit for this instance reached'); }), log: () => {} });
+		expect(await runner.runOnce()).toBe('degraded');
+	});
+
+	it('on the managed key with the bound spent before the probe: the real Brave provider reads limited and sends nothing', async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal('fetch', fetchMock);
+		try {
+			let left = 1;
+			fetchMock.mockImplementation(async () => ({ ok: true, status: 200, json: async () => ({ web: { results: [] } }) }));
+			const pair = new FallbackSearchProvider(new BraveSearchProvider('BSA-probe-test-key', { quota: { take: () => (left-- > 0 ? 'ok' : 'limit') } }), null);
+			await pair.search('the user search that spent the bound');
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			const runner = new SearchProbeRunner({ provider: probeTarget(pair), log: () => {}, oncePerUtcDay: true, now: () => new Date('2026-12-18T09:00:00Z') });
+			expect(await runner.runOnce()).toBe('limited');
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('the next UTC day after a spent bound probes again and can turn ok', async () => {
+		let now = new Date('2026-12-18T09:00:00Z');
+		let spent = true;
+		const p = provider('brave', async () => { if (spent) throw new SearchDailyLimitError(true); return answer; });
+		const runner = new SearchProbeRunner({ provider: p, log: () => {}, oncePerUtcDay: true, now: () => now });
+		expect(await runner.runOnce()).toBe('limited');
+		now = new Date('2026-12-19T00:05:00Z');
+		spent = false;
+		expect(await runner.runOnce()).toBe('ok');
 	});
 
 	it('without the shared-key setting, probes on every run', async () => {

@@ -21,7 +21,7 @@ export const MEMBER_CONNECTION_PREFIX = 'Connection not used:';
 
 /**
  * `triggers.last_run_member_notes` when a result may hold member-connection lines that were never
- * stored apart (`last_run_withheld`): set by the v111 migration and by a store erasure that removes
+ * stored apart (`last_run_withheld`): set by the v112 migration and by a store erasure that removes
  * the lines. Carries nothing of the lines themselves; the next run end writes the column anew.
  */
 export const MEMBER_LINES_WITHHELD = '{"withheld":true}';

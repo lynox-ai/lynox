@@ -11,6 +11,7 @@
 	import { escalationNotice, escalationChatLink } from '../utils/trigger-escalation.js';
 	import WatchAddress from './WatchAddress.svelte';
 	import HyphenGlue from './HyphenGlue.svelte';
+	import { planOfBackupCron } from '../backup-plan.js';
 	import { awaitsConfirmation, displaySafe, instructionOf, markHidden, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf } from '../utils/trigger-consent.js';
 	import { endedNotices, pausedTitleLine, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
 	import { runNowRefusalText } from '../utils/run-now-refusal.js';
@@ -135,6 +136,10 @@
 	// The host is the planner's, so it stands boxed as code on its own line under the stage, never as
 	// part of the title.
 	function shownTitle(trigger: Trigger): string {
+		// The backup plan by its kind, in the viewer's language, not by the title it was stored under;
+		// a backup trigger with any other schedule keeps its stored title.
+		const plan = trigger.effect === 'backup' ? planOfBackupCron(trigger.schedule_cron) : undefined;
+		if (plan !== undefined) return t(plan === 'daily' ? 'triggers.backup_title_daily' : 'triggers.backup_title_weekly');
 		const key = trigger.effect === undefined ? undefined : BULK_STAGE_KEYS[trigger.effect];
 		return key === undefined ? planTitle(trigger) : t(key);
 	}
@@ -276,6 +281,7 @@
 		if (!ownerActs) return 'triggers.confirm_owner_only_notice';
 		if (stampable(trigger)) return 'triggers.awaiting_hint';
 		if ((trigger.effect ?? '').startsWith('bulk_')) return 'triggers.awaiting_hint_bulk';
+		if (managedOnBackupsPage(trigger)) return 'triggers.awaiting_hint_backup';
 		return 'triggers.awaiting_hint_paused';
 	}
 	// A helper at an open paused plan is told who lets it run again by the paused line above
@@ -694,6 +700,17 @@
 		}
 	}
 
+	/** The backup plan's trigger: the engine refuses every task write to it (409), and the Backups
+	 *  page is where it is set, so this view offers none of them. */
+	function managedOnBackupsPage(trigger: Trigger): boolean {
+		return trigger.effect === 'backup';
+	}
+	// The plan the Backups page wrote: titled by its kind (`shownTitle`), so its stored title is never shown.
+	// A backup row on any other schedule keeps its stored title, set apart when someone else wrote it.
+	function isBackupPlan(trigger: Trigger): boolean {
+		return trigger.effect === 'backup' && planOfBackupCron(trigger.schedule_cron) !== undefined;
+	}
+
 	function typeLabel(trigger: Trigger): string {
 		// Label from the clean effect·source axes (S3-behaviour-a). effect='run_workflow'
 		// covers an FK-nulled workflow trigger too (pipeline_id undefined but effect kept),
@@ -746,19 +763,30 @@
 		// The spending cap or a check before the run kept it from starting. Nothing went
 		// wrong in it and nothing of it happened: amber, never the success colour.
 		not_run: 'text-warning',
+		// A run the refused page alone kept from its work: lynox chose not to read, nothing broke.
+		// Amber, as a run that did not start, never the danger colour.
+		page_not_read: 'text-warning',
 	};
 	// Colour alone does not tell these apart from the rest (and not at all to a reader
 	// who does not see colour), so every run that did not succeed carries a word. `stopped`
 	// and `halted` share the muted colour, which makes the word the only thing that
 	// separates them; `failed` and `timeout` share the danger colour.
-	const runStatusWord: Record<string, 'tasks.run_failed' | 'tasks.run_timeout' | 'tasks.run_halted' | 'tasks.run_interrupted' | 'tasks.run_stopped' | 'tasks.run_not_run'> = {
+	const runStatusWord: Record<string, 'tasks.run_failed' | 'tasks.run_timeout' | 'tasks.run_halted' | 'tasks.run_interrupted' | 'tasks.run_stopped' | 'tasks.run_not_run' | 'tasks.run_page_not_read'> = {
 		failed: 'tasks.run_failed',
 		timeout: 'tasks.run_timeout',
 		halted: 'tasks.run_halted',
 		interrupted: 'tasks.run_interrupted',
 		stopped: 'tasks.run_stopped',
 		not_run: 'tasks.run_not_run',
+		page_not_read: 'tasks.run_page_not_read',
 	};
+	// The engine stores a run that refused a read as failed, and its cause beside it. Where the cause
+	// says the refused page was all that kept the run from its work (`only`), the card shows the run
+	// by it; a run that also failed for something else stays failed.
+	function shownRunStatus(trigger: Trigger): string {
+		const reason = trigger.blocked_reason;
+		return trigger.last_run_status === 'failed' && reason?.kind === 'read_refused' && reason.only === true ? 'page_not_read' : trigger.last_run_status ?? '';
+	}
 
 	$effect(() => { void loadTriggers(); void loadSettingsViewer(); /* both catch their errors */ });
 
@@ -811,8 +839,12 @@
 								<!-- A plan to take over, or, in the owner's view, one a person with access set up or changed:
 								     its title is someone else's value, as in the notice above (`pausedTitleLine`). A bulk run's trigger is named by its
 								     stage instead (`shownTitle`), its host on a line of its own below; it offers no takeover. -->
-								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if trigger.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-trigger-unreadable>{t('triggers.unreadable_chat_title')}</span>{:else if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_')}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
+								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if trigger.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-trigger-unreadable>{t('triggers.unreadable_chat_title')}</span>{:else if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_') && !isBackupPlan(trigger)}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
 								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted">{typeLabel(trigger)}</span>
+								<!-- The backup plan: only the Backups page writes it, so it has no pause, chat or delete here. -->
+								{#if managedOnBackupsPage(trigger)}
+									<span class="shrink-0 text-[10px] text-text-muted" data-trigger-backup-plan>{t('triggers.managed_by_backups')}</span>
+								{/if}
 								<!-- Not at a completed plan: its own mark says it does not run, and it has no switch
 								     that "Paused" would offer to resume (U-275 N6). -->
 								{#if trigger.enabled === 0 && trigger.status !== 'completed'}
@@ -877,7 +909,7 @@
 									<span data-next-run={due ? 'due' : 'next'}>{due ? t('tasks.due_since') : t('tasks.next_run')}: {fmtDate(trigger.next_run_at)}</span>
 								{/if}
 								{#if trigger.last_run_at}
-									<span class={runStatusColor[trigger.last_run_status ?? ''] ?? ''} data-run-status={trigger.last_run_status}>{t('tasks.last_run')}: {fmtDate(trigger.last_run_at)}{#if Object.hasOwn(runStatusWord, trigger.last_run_status ?? '')}&nbsp;· {t(runStatusWord[trigger.last_run_status ?? '']!)}{/if}</span>
+									<span class={runStatusColor[shownRunStatus(trigger)] ?? ''} data-run-status={trigger.last_run_status} data-run-shown={shownRunStatus(trigger)}>{t('tasks.last_run')}: {fmtDate(trigger.last_run_at)}{#if Object.hasOwn(runStatusWord, shownRunStatus(trigger))}&nbsp;· {t(runStatusWord[shownRunStatus(trigger)]!)}{/if}</span>
 								{/if}
 								{#if escalationNotice(trigger)}
 									{@const notice = escalationNotice(trigger)!}
@@ -902,11 +934,17 @@
 								{#if parts.before !== '' || parts.hosts.length > 0}
 								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#each parts.hosts as host, h (h)}{h > 0 ? ' ' : ''}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/each}{parts.after}</p>
 								{/if}
+								<!-- A run that needed a yes is refused again when it runs on its own, so "Run now" is no
+								     way there; the way is a chat, where lynox asks the owner (U-845). Only where the
+								     engine says it would ask (`asks`), and only to the owner, whom it asks. -->
+								{#if viewer === 'owner' && trigger.blocked_reason.kind === 'read_refused' && trigger.blocked_reason.asks === true}
+								<p class="mt-1 text-xs text-text-muted break-words" data-read-refused-way>{t('triggers.run_cause.read_refused_way')}</p>
+								{/if}
 							{/if}
 							<!-- A failed workflow run: its error is the run's own text, which this list never shows; the
 							     line points to the run, where it is shown. Only where the engine named a run the reader
 							     may open. -->
-							{#if failedRunLink(trigger)}
+							{#if failedRunLink(trigger) && shownRunStatus(trigger) !== 'page_not_read'}
 								{@const runHref = failedRunLink(trigger)!}
 								<p class="mt-1 text-xs text-text-muted break-words" data-failed-run-link>{t('tasks.run_error_in_run')} <a class="text-accent-text underline" href={runHref}>{t('tasks.open_run')}</a></p>
 							{/if}
@@ -1029,14 +1067,14 @@
 							     someone else's paused plan the resume would be refused, so the line says who resumes it. -->
 							{#if trigger.paused !== true && trigger.status !== 'completed' && trigger.enabled === 0 && trigger.owner_switches_on === true}
 								<span data-trigger-resume-owner-only class="text-[10px] text-text-muted">{t('triggers.resume_owner_only_notice')}</span>
-							{:else if trigger.paused !== true && trigger.status !== 'completed'}
+							{:else if trigger.paused !== true && trigger.status !== 'completed' && !managedOnBackupsPage(trigger)}
 								<button onclick={() => togglePause(trigger)} disabled={busy[trigger.id]} data-trigger-toggle class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity disabled:opacity-40">{trigger.enabled === 0 ? t('triggers.resume') : t('triggers.pause')}</button>
 							{/if}
 							<!-- Not for a plan from a chat this person cannot read: the chat would be asked about words it was not shown. -->
-							{#if trigger.chat_unreadable !== true}
+							{#if trigger.chat_unreadable !== true && !managedOnBackupsPage(trigger)}
 								<button onclick={() => manageInChat(trigger)} aria-label={t('triggers.manage_in_chat')} title={t('triggers.manage_in_chat')} class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity"><Icon name="chat" size="xs" /></button>
 							{/if}
-							{#if !ownerOnlyHere(trigger)}
+							{#if !ownerOnlyHere(trigger) && !managedOnBackupsPage(trigger)}
 								<button onclick={() => deleteTrigger(trigger)} disabled={busy[trigger.id]} data-trigger-delete class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-danger/30 bg-danger/10 px-2 py-0.5 text-[10px] text-danger hover:bg-danger/20 transition-opacity disabled:opacity-40">{t('triggers.delete')}</button>
 							{/if}
 							{#if offersCheck(trigger)}

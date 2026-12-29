@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EngineDb } from './engine-db.js';
 import { AuditLog, TARGET_MAX, type AuditEntry } from './audit-log.js';
 import { CP_ADMIN_PRINCIPAL } from './request-principal.js';
+import { CP_EXPORT_REQUEST_HEADER, CP_EXPORT_REQUEST_ID_PATTERN, isCpExportRequestId } from '../contract/http.js';
+import { MIGRATED } from '../contract/migrated.js';
 import {
   CP_REFUSAL_ROWS_PER_DAY, CP_TRAIL_PENDING_MAX, CpRefusalTally, CpTrail,
   cpExportOnAuditFailure, cpExportTarget, cpRequestTarget,
@@ -119,6 +121,23 @@ describe('the targets of the control plane\'s acts', () => {
     expect(cpExportTarget(undefined)).toEqual({ kind: 'no-request-id', value: 'no-request-id' });
     for (const bad of ['A'.repeat(32), 'a'.repeat(31), 'a'.repeat(33), `${'a'.repeat(31)}g`, '', [id, id]]) {
       expect(cpExportTarget(bad)).toEqual({ kind: 'invalid-request-id', value: 'invalid-request-id' });
+    }
+  });
+
+  it('reads the id under the contract\'s header name and form, the ones the control plane sends', () => {
+    expect(CP_EXPORT_REQUEST_HEADER).toBe('x-lynox-cp-request');
+    expect(CP_EXPORT_REQUEST_ID_PATTERN.source).toBe('^[0-9a-f]{32}$');
+    expect(CP_EXPORT_REQUEST_ID_PATTERN.flags).toBe('');
+    // A repeated header arrives as a list; even a list of one well-formed id is not an id.
+    expect(isCpExportRequestId(['a'.repeat(32)])).toBe(false);
+    expect(isCpExportRequestId('a'.repeat(32))).toBe(true);
+    // A local copy of any of the three would drift from the contract unseen if the sweep did not watch
+    // it: each has a row, and its pattern finds the contract's own declaration of it.
+    const contract = readFileSync(new URL('../contract/http.ts', import.meta.url), 'utf8').split('\n');
+    for (const name of ['CP_EXPORT_REQUEST_HEADER', 'CP_EXPORT_REQUEST_ID_PATTERN', 'isCpExportRequestId']) {
+      const row = MIGRATED.find((m) => m.name === name && m.contractFile === 'http.ts');
+      expect(row, name).toBeDefined();
+      expect(contract.filter((line) => new RegExp(row!.twinPattern).test(line)), name).toHaveLength(1);
     }
   });
 

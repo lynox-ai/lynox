@@ -744,6 +744,9 @@ export const APPROVING_KEY: { readonly [K in ConsentKind]: (typeof CONSENT_KEYS)
   guard: 'allow',
   // The widest approving answer: further reads of the host in this chat, not this one read only.
   'guard-read': 'allow-host',
+  // The widest approving answer: this door on this shop treated like other writes. Here it allows
+  // the one write: the door itself is stored only by the reply route, in the owner's session.
+  'guard-door': 'allow-door',
   deep: 'deep',
   send: 'send',
   google: 'confirm',

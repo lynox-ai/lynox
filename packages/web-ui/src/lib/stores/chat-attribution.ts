@@ -44,7 +44,9 @@ export interface SubAgentActivity {
 	tier?: ModelTier | undefined;
 	/** True when the user chose "Run on balanced" and this child was clamped down from deep. */
 	downgraded?: boolean | undefined;
-	status: 'running' | 'done' | 'error';
+	/** `refused`: the child ended its turn, but every tool call it made was refused because
+	 *  the chat read data through a store connection (`refused` on `spawn_child_done`). */
+	status: 'running' | 'done' | 'error' | 'refused';
 	/** Wall-clock, filled in when the child finishes. */
 	elapsedS?: number | undefined;
 	/** What this child actually spent. Set on completion — including on failure,
@@ -381,7 +383,7 @@ export function applySpawnProgress(state: AttributionState, data: Record<string,
 export function applyChildDone(state: AttributionState, data: Record<string, unknown>): void {
 	const child = childFor(state, data['subAgentId']);
 	if (!child) return;
-	child.status = data['ok'] === true ? 'done' : 'error';
+	child.status = data['ok'] !== true ? 'error' : data['refused'] === true ? 'refused' : 'done';
 	child.elapsedS = Number(data['elapsedS'] ?? 0);
 	const costUsd = reportableUsd(data['costUsd']);
 	if (costUsd !== undefined) child.costUsd = costUsd;
@@ -398,6 +400,8 @@ export function applyChildDone(state: AttributionState, data: Record<string, unk
 export function batchTotals(state: AttributionState, spawnId: string): {
 	children: SubAgentActivity[];
 	running: SubAgentActivity[];
+	/** Children whose every tool call was refused because the chat read data through a store connection. */
+	refused: SubAgentActivity[];
 	/** What the batch has actually spent so far. Never an estimate. */
 	costUsd: number;
 	/**
@@ -412,6 +416,7 @@ export function batchTotals(state: AttributionState, spawnId: string): {
 		.map((id) => state.subAgents?.[id])
 		.filter((c): c is SubAgentActivity => !!c);
 	const running = children.filter((c) => c.status === 'running');
+	const refused = children.filter((c) => c.status === 'refused');
 	const spent = children.reduce((sum, c) => sum + (c.costUsd ?? 0), 0);
 	// Two different numbers, never merged into one. The engine's figure is a
 	// CEILING — `estimateSpawnCost` prices maxIterations × a full output fill —
@@ -429,6 +434,7 @@ export function batchTotals(state: AttributionState, spawnId: string): {
 	return {
 		children,
 		running,
+		refused,
 		costUsd: spent,
 		estimateMaxUsd: spent === 0 && running.length > 0 && estimate !== undefined ? estimate : null,
 		settledElapsedS: running.length > 0 || children.length === 0

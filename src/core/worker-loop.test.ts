@@ -8,10 +8,12 @@ import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
 import { PLAN_ENDED_RESULT } from './plan-pause.js';
 import { onBoxBlock, pv } from './prompt-value.js';
 import { isErrorTextReducedForProcess, reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import Database from 'better-sqlite3';
+import { BackupManager } from './backup.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload, consentLanguageOfPayload } from './prompt-store.js';
+import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload, consentDoorOfPayload, consentLanguageOfPayload } from './prompt-store.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { AuditLog, TRAIL_FORM, newCorrelationId } from './audit-log.js';
@@ -2661,6 +2663,17 @@ describe('WorkerLoop', () => {
       expect(call?.[1], 'and not the constant it would have had unbudgeted').not.toContain('$15.00');
     });
 
+    it('a run a cap ended after it was refused a page is booked with the page, not as refused alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 });
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
+    });
+
     it('keeps the reason when the result is long enough to be truncated', async () => {
       // The reason is composed BEFORE the truncation so it survives a long result rather
       // than being the thing that gets cut. A mutant that truncates first and prefixes
@@ -3110,9 +3123,9 @@ describe('WorkerLoop', () => {
   });
 
   it.each([
-    ['the owner\'s run, which could not ask', undefined, WORKER_NOTICES.en.taskReadRefused(true)],
-    ['a run for a person with access, whom no one asks', true, WORKER_NOTICES.en.taskReadRefused(false)],
-  ] as const)('a page the run was refused (%s) books it failed, not again, with the host in the stored result and none in the push', async (_who, asksNoOne, sentence) => {
+    ['the owner\'s run, which could not ask', undefined, WORKER_NOTICES.en.taskReadRefusedNoAnswer(true), { only: true, asks: true }],
+    ['a run for a person with access, whom no one asks', true, WORKER_NOTICES.en.taskReadRefusedNoAnswer(false), { only: true }],
+  ] as const)('a page the run was refused (%s) books it failed, not again, with the host and the run\'s text in the stored result and neither in the push', async (_who, asksNoOne, sentence, flags) => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
     const session = makeSession('Bericht erstellt.');
@@ -3127,24 +3140,46 @@ describe('WorkerLoop', () => {
     const [, recorded, status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     expect(status).toBe('failed');
     expect(record).toMatchObject({ noRetry: true, cause: { kind: 'read_refused', hosts: ['source.example.net'] } });
+    // The refused page alone kept the run from its work; lynox asks in the chat only for the owner's run.
+    expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], ...flags });
     expect(String(recorded)).toContain('source.example.net');
     expect(String(recorded)).toMatch(/Bericht erstellt\.$/);
     const pushed = vi.mocked(router.notify).mock.calls[0]![0] as { title: string; body: string; priority: string };
     expect(pushed.title).toBe('\u2717 Daily Report');
     expect(pushed.priority).toBe('high');
+    // The run's text can repeat the host the refusal named to the model: the push says where the answer is instead.
     expect(pushed.body.startsWith(`${sentence}\n\n`)).toBe(true);
     expect(pushed.body).not.toContain('source.example');
     expect(pushed.body, 'a refused send is still told in the push').toContain('did not send to "x@evil.example"');
-    expect(pushed.body).toMatch(/Bericht erstellt\.$/);
+    expect(pushed.body, 'without the run\'s text').not.toContain('Bericht erstellt');
+  });
+
+  it('the owner\'s push after a refused page leaves out the run\'s text that repeats the host, and says the answer is in the chat', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const REPLY = 'Bericht erstellt, source.example.net konnte ich nicht lesen.';
+    const session = makeSession(REPLY);
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const N = WORKER_NOTICES.en;
+    expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.body])).toEqual([
+      ['owner', N.taskReadRefusedNoAnswer(true)],
+    ]);
+    // The run keeps its text where it is recorded.
+    expect(String(vi.mocked(tm.recordTaskRun).mock.calls[0]![1])).toContain(REPLY);
   });
 
   it.each([
-    ['en', true, 'The run did not read a page. lynox needed your yes for that, and a scheduled run cannot ask you. The website is shown under Automation → Triggers. If the page should be read, ask lynox in the chat.'],
-    ['de', true, 'Der Lauf hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und ein geplanter Lauf kann dich nicht fragen. Die Website steht unter Automation → Trigger. Soll die Seite gelesen werden, bitte lynox im Chat darum.'],
-    ['en', false, 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. The website is shown under Automation → Triggers.'],
-    ['de', false, 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Die Website steht unter Automation → Trigger.'],
-  ] as const)('the sentence of a scheduled task refused a page (%s, the owner\'s run: %s) is lynox\'s own and fits a push', (lang, ownerAsked, said) => {
-    expect(WORKER_NOTICES[lang].taskReadRefused(ownerAsked)).toBe(said);
+    ['en', true, 'The run did not read a page: it needed your yes, and a scheduled run cannot ask. Its answer is in the chat, not here, as it can name the page. To have the page read, ask lynox in the chat.'],
+    ['de', true, 'Der Lauf hat eine Seite nicht gelesen: Er brauchte dein Ja, und ein geplanter Lauf kann nicht fragen. Seine Antwort steht im Chat, nicht hier, weil sie die Seite nennen kann. Soll die Seite gelesen werden, bitte lynox im Chat darum.'],
+    ['en', false, 'The run did not read a page: in runs for a person with access, lynox reads no page that would need a yes. Its answer is in the chat, not here, as it can name the page.'],
+    ['de', false, 'Der Lauf hat eine Seite nicht gelesen: In Läufen für eine Person mit Zugang liest lynox keine Seite, die ein Ja bräuchte. Seine Antwort steht im Chat, nicht hier, weil sie die Seite nennen kann.'],
+  ] as const)('the owner\'s sentence of a scheduled task refused a page (%s, the owner\'s run: %s) is lynox\'s own and fits a web push whole', (lang, ownerAsked, said) => {
+    expect(WORKER_NOTICES[lang].taskReadRefusedNoAnswer(ownerAsked)).toBe(said);
+    // A web push cuts its body at 240 (web-push-channel): the sentence is all the owner's push says of the run.
     expect(said.length).toBeLessThanOrEqual(240);
   });
 
@@ -3155,6 +3190,7 @@ describe('WorkerLoop', () => {
     expect(WORKER_NOTICES[lang].taskReadRefusedOwnerReport).toBe(said);
     expect(said.length).toBe(length);
   });
+
 
   it('a mandate\'s plan refused a page by a check that marks no one asked gets the access sentence, not a yes it could not have given', async () => {
     const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
@@ -3169,9 +3205,11 @@ describe('WorkerLoop', () => {
     // The owner reads the access sentence; the person the run is for reads why the report is the owner's.
     const sent = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string });
     expect(sent.map((m) => m.audience === 'owner')).toEqual([true, false]);
-    expect(sent[0]!.body.startsWith(WORKER_NOTICES.en.taskReadRefused(false))).toBe(true);
+    expect(sent[0]!.body.startsWith(WORKER_NOTICES.en.taskReadRefusedNoAnswer(false))).toBe(true);
     expect(sent[1]!.body).toBe(WORKER_NOTICES.en.taskReadRefusedOwnerReport);
     for (const { body } of sent) expect(body).not.toContain('source.example');
+    // Its cause promises no question in the chat either: the run was not the owner's.
+    expect((vi.mocked(tm.recordTaskRun).mock.calls[0]![3] as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], only: true });
   });
 
   it('the push to the person a mandate\'s plan runs for leads with the sentence, keeps a refused send and has no line for the page', async () => {
@@ -3196,13 +3234,13 @@ describe('WorkerLoop', () => {
     expect(body).not.toContain('source.example');
     expect(body, 'no line of its own for the page').not.toContain('A plan did not carry out a step.');
     expect(body, 'without the run\'s text').not.toContain('Bericht erstellt');
-    // The owner, whose run and refusal it is, reads the run's text.
+    // The owner reads where the answer is, not the run's text: it repeats the host, and a push lands on a lock screen.
     const owner = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string }).find((m) => m.audience === 'owner')!;
-    expect(owner.body).toContain(REPLY);
-    expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefused(false)}\n\n`)).toBe(true);
+    expect(owner.body).not.toContain('source.example');
+    expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefusedNoAnswer(false)}\n\n`)).toBe(true);
   });
 
-  it('a contained run for a mandate refused a page: the person reads the sentence alone, not the chat sentence; the owner reads both', async () => {
+  it('a contained run for a mandate refused a page: the person reads the sentence alone; the owner reads it and where the answer is', async () => {
     const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
     const tm = makeTaskManager([task]);
     const session = makeSession('Bericht erstellt, source.example.net konnte ich nicht lesen.');
@@ -3213,7 +3251,7 @@ describe('WorkerLoop', () => {
     await vi.advanceTimersByTimeAsync(0);
     const N = WORKER_NOTICES.en;
     expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.body])).toEqual([
-      ['owner', `${N.taskReadRefused(false)}\n\n${N.containedResult}`],
+      ['owner', N.taskReadRefusedNoAnswer(false)],
       ['mandates', N.taskReadRefusedOwnerReport],
     ]);
   });
@@ -3234,7 +3272,7 @@ describe('WorkerLoop', () => {
     const sent = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { title: string; body: string; audience?: string });
     const owner = sent.find((m) => m.audience === 'owner')!;
     expect(owner.title).toBe(`\u2717 ${task.title}`);
-    expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefused(true)}\n\n`)).toBe(true);
+    expect(owner.body, 'the sentence, then the member line, without the run\'s text').toBe(`${WORKER_NOTICES.en.taskReadRefusedNoAnswer(true)}\n\u2022 ${LINE}`);
     expect(owner.body).not.toContain('source.example');
     expect(sent.find((m) => m.audience === 'all_mandates')!.body).toBe(WORKER_NOTICES.en.memberEndForMandates('failed'));
   });
@@ -3250,7 +3288,27 @@ describe('WorkerLoop', () => {
     const [, recorded, status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
     expect(status).toBe('failed');
     expect(record).toMatchObject({ noRetry: true, cause: { kind: 'read_refused', hosts: ['source.example.net'] } });
+    // It also failed for something else: not the refused page alone.
+    expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
     expect(String(recorded)).toContain('provider down');
+  });
+
+  it.each([
+    // The owner's run never has a page refused without a question (only a run for someone else does);
+    // the shape pins the second half of the condition on its own.
+    ['a refusal marked as asking no one', {}, { asksNoOne: true, reader: true }],
+    ['a mandate\'s plan', { id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' }, {}],
+  ] as const)('a run that throws after it was refused a page (%s) promises no question in the chat', async (_who, over, mark) => {
+    const task = makeTask(over);
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, ...mark }];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(status).toBe('failed');
+    expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'] });
   });
 
   it('CONTROL: a run that throws after only a refused send keeps its retry and no cause', async () => {
@@ -4566,6 +4624,39 @@ describe('WorkerLoop', () => {
       expect(consentActionOfPayload(row.payload_json)).toBe('delete');
       // and the language it is worded in, for the card it is answered on.
       expect(consentLanguageOfPayload(row.payload_json)).toBe('de');
+      loop.stop();
+    } finally {
+      history.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A door is treated like other writes only from the owner's browser session, so a notification
+  // never offers that yes: the door question goes out with the plain two, and the door stays stored.
+  it('a door question asked from a task goes out without the yes that treats the door like other writes', async () => {
+    vi.useRealTimers();
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-wl-consent-door-'));
+    const history = new RunHistory(join(dir, 'history.db'));
+    vi.spyOn(history, 'workflowStampState').mockImplementation((p) => (p.confirmedAt ? 'holds' : 'unconfirmed'));
+    const store = new PromptStore(history.getDb());
+    const door = { host: 'shop.example.com', door: 'rest', name: 'acme-pay/v1' };
+    try {
+      const session = {
+        sessionId: 'thread-consent-door',
+        _recreateAgent: vi.fn(),
+        promptUser: undefined as ((q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>) | undefined,
+        run: vi.fn(async () => { await session.promptUser!('POST shop.example.com', ['allow', 'allow-door', 'deny'], { consent: 'guard-door', consentDoor: door, consentLanguage: 'en' }); return 'Done.'; }),
+      };
+      const task = makeTask();
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: session as unknown as Session, promptStore: store });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await loop.tick();
+      for (let i = 0; i < 200 && !store.getPending('thread-consent-door'); i++) await new Promise((r) => setTimeout(r, 5));
+      expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ inquiry: { question: 'POST shop.example.com', options: ['Allow', 'Deny'] } }));
+      const row = store.getPending('thread-consent-door')!;
+      expect(consentOfPayload(row.payload_json)).toBe('guard-door');
+      expect(consentDoorOfPayload(row.payload_json)).toEqual(door);
       loop.stop();
     } finally {
       history.close();
@@ -6245,6 +6336,52 @@ describe('WorkerLoop', () => {
     }
   });
 
+  it('a failed backup of the backup plan reaches the owner, and a successful one does not', async () => {
+    for (const success of [false, true]) {
+      const task = makeTask({ id: `plan-${String(success)}`, title: 'Daily backup', description: undefined, effect: 'backup', schedule_cron: '0 3 * * *' });
+      const manager = {
+        createBackup: vi.fn(async () => (success ? { success: true, path: '/b', duration_ms: 1 } : { success: false, error: 'disk full', duration_ms: 1 })),
+        pruneBackups: vi.fn(() => 0),
+      };
+      const engine = makeEngine({ taskManager: makeTaskManager([task]) });
+      Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 30 })) });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await (loop as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+      const sent = (router.notify as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as NotificationMessage);
+      if (success) {
+        expect(sent.filter((m) => m.title.includes('\u2717'))).toEqual([]);
+      } else {
+        const toOwner = sent.filter((m) => m.audience === 'owner');
+        expect(toOwner).toHaveLength(1);
+        expect(toOwner[0]!.title).toContain('Daily backup');
+        expect(toOwner[0]!.body).toContain('disk full');
+      }
+    }
+  });
+
+  it('a scheduled backup whose copy cannot be stripped of stamped data fails loudly: the owner is told, no backup is kept', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'lynox-wl-strip-'));
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+    mkdirSync(join(dataDir, 'memory'));
+    const store = new Database(join(dataDir, 'datastore.db'));
+    store.exec("CREATE TABLE ds_collections (name TEXT); CREATE VIEW collection_stamps AS SELECT 'orders' AS collection;");
+    store.close();
+    const backupDir = join(dataDir, 'backups');
+    const manager = new BackupManager(dataDir, { backupDir, retentionDays: 30, encrypt: false }, null);
+    const task = makeTask({ id: 'plan-strip', title: 'Daily backup', effect: 'backup', schedule_cron: '0 3 * * *' });
+    const engine = makeEngine({ taskManager: makeTaskManager([task]) });
+    Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 30 })) });
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(engine, router, 60_000);
+    await (loop as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+    const toOwner = (router.notify as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as NotificationMessage).filter((m) => m.audience === 'owner');
+    expect(toOwner).toHaveLength(1);
+    expect(toOwner[0]!.title).toContain('\u2717');
+    expect(toOwner[0]!.body).toContain('not a plain table');
+    expect(readdirSync(backupDir)).toEqual([]);
+  });
+
   // ---- run-now (manual off-schedule dispatch, the Triggers-home control) ----
 
   it('runTriggerNow dispatches a trigger via the same execute path', async () => {
@@ -6946,8 +7083,9 @@ describe('WorkerLoop — background prompt via PromptStore', () => {
     expect(store.answerUser(row!.id, 'A', OWNER_PRINCIPAL)).toBe(true);
     await expect(answered).resolves.toBe('A');
     for (let i = 0; i < 200 && (tm.recordTaskRun as ReturnType<typeof vi.fn>).mock.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
-    // A run a mandate started by hand is never retried (§3.12 point 6, once per request).
-    expect(tm.recordTaskRun).toHaveBeenCalledWith('hr-ask', 'Tested with list A.', 'success', { noRetry: true });
+    // A run a mandate started by hand is never retried (§3.12 point 6, once per request). A run
+    // that parked on a question books its end under its run lease.
+    expect(tm.recordTaskRun).toHaveBeenCalledWith('hr-ask', 'Tested with list A.', 'success', { noRetry: true, leaseHolder: expect.any(String), onLeaseLost: expect.any(Function) });
     expect(session.run).toHaveBeenCalledTimes(1);
   });
 
@@ -7581,10 +7719,15 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     const loop = new WorkerLoop(engine, makeNotificationRouter(false), 60_000);
     return { loop, store, t, answered, finished: () => done };
   }
+  /** The run lease, taken as the tick and "Run now" take it before a run: a run parks only under its own lease. */
+  const takeLease = (loop: WorkerLoop, row: TriggerRecord): void => {
+    expect((loop as unknown as { takeLease: (id: string, effect: string | undefined) => string }).takeLease(row.id, row.effect)).toBe('claimed');
+  };
   async function startParked(owner: boolean): Promise<ReturnType<typeof parkingLoop>> {
     const h = parkingLoop(owner);
     const exec = h.loop as unknown as { executeTask: (x: TriggerRecord, c: number | null, m?: HandRunMarker) => Promise<void> };
     const row = tm.getTrigger(h.t.id)!;
+    takeLease(h.loop, row);
     void exec.executeTask(row, null, owner ? undefined : h.loop.claimHandRunMinter()(h.t.id, EVA));
     await until(() => tm.getTrigger(h.t.id)?.status === 'waiting');
     return h;
@@ -7594,6 +7737,7 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     const h = parkingLoop(false);
     tm.confirmTrigger(h.t.id, undefined, 'owner');
     const exec = h.loop as unknown as { executeTask: (x: TriggerRecord, c: number | null) => Promise<void> };
+    takeLease(h.loop, tm.getTrigger(h.t.id)!);
     void exec.executeTask(tm.getTrigger(h.t.id)!, null);
     await until(() => tm.getTrigger(h.t.id)?.status === 'waiting');
     const row = h.store.getPending(`ask-${h.t.id}`)!;
@@ -7629,25 +7773,28 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     h.loop.stop();
   });
 
-  it('twin: an ORDINARY run parked on a question is swept and re-armed as before', async () => {
+  it('twin: an ORDINARY run parked on a question is swept as before once its lease ran out too, and its live run takes its own answer without a re-arm', async () => {
     const a = await startParked(true);
     history.updateTrigger(a.t.id, { waitingUntil: '2020-01-01T00:00:00.000Z' });
+    // While the lease of the run that asked lives, the sweep leaves its wait to that run.
+    const holder = tm.leaseOf(a.t.id)?.holder;
+    expect(holder).toEqual(expect.any(String));
+    expect(tm.renewLease(a.t.id, holder!, new Date(Date.now() - 1000).toISOString())).toBe(true);
     await a.loop.tick();
     expect(tm.getTrigger(a.t.id)!.last_run_status).toBe('failed');
     a.loop.stop();
     const b = await startParked(true);
     const row = b.store.getPending(`ask-${b.t.id}`)!;
     expect(b.store.answerUser(row.id, 'A', OWNER_PRINCIPAL)).toBe(true);
-    const before = Date.now();
     const tick = b.loop.tick();
-    // Read in the same synchronous turn: the re-arm has run, the run's own continuation
-    // (which records the run and would move next_run_at too) has not.
-    const rearmed = tm.getTrigger(b.t.id)!.next_run_at;
+    // Read in the same synchronous turn: the re-arm has passed this row, the run's own
+    // continuation (which records the run and would move next_run_at too) has not. The run is
+    // this loop's own and alive, so the re-arm leaves it: the run takes its answer itself.
+    const rearmed = tm.getTrigger(b.t.id)!;
     await tick;
-    expect(rearmed).not.toBeNull();
-    expect(Date.parse(rearmed!)).toBeGreaterThanOrEqual(before - 1000);
-    expect(Date.parse(rearmed!)).toBeLessThan(Date.now() + 60_000);
-    expect(rearmed).not.toBe('2030-01-01T00:00:00.000Z');
+    expect(rearmed.next_run_at).toBe('2030-01-01T00:00:00.000Z');
+    expect(rearmed.status).toBe('waiting');
+    await expect(b.answered).resolves.toBe('A');
     b.loop.stop();
   });
 

@@ -387,6 +387,27 @@ describe('progress and completion', () => {
 
 });
 
+describe('refused sub-agent', () => {
+	it('files a child the engine reports as refused as refused, not done', () => {
+		const state = withDelegation();
+		applyChildDone(state, { subAgentId: 's1:0', ok: true, refused: true, elapsedS: 3, costUsd: 0.001 });
+		expect(state.subAgents!['s1:0']!.status).toBe('refused');
+	});
+
+	it('keeps a failed child an error even when refused is set', () => {
+		const state = withDelegation();
+		applyChildDone(state, { subAgentId: 's1:0', ok: false, refused: true, elapsedS: 3, costUsd: 0 });
+		expect(state.subAgents!['s1:0']!.status).toBe('error');
+	});
+
+	it('counts refused children apart in the batch totals', () => {
+		const state = withDelegation();
+		applyChildDone(state, { subAgentId: 's1:0', ok: true, refused: true, elapsedS: 3, costUsd: 0 });
+		applyChildDone(state, { subAgentId: 's1:1', ok: true, elapsedS: 3, costUsd: 0 });
+		expect(batchTotals(state, 's1').refused.map((c) => c.id)).toEqual(['s1:0']);
+	});
+});
+
 describe('cost per sub-agent', () => {
 	it('records what a child spent when it finishes', () => {
 		const state = withDelegation();

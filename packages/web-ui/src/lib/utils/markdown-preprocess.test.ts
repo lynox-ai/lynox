@@ -167,3 +167,52 @@ describe('repairCodeFences', () => {
 		expect(out).toBe(input + '\n```');
 	});
 });
+
+describe('fixMarkdownPreprocessing leaves quotes and links whole', () => {
+	it('leaves a quote line untouched, up to 3 leading spaces', () => {
+		expect(fixMarkdownPreprocessing('> price fell.Lynox says')).toBe('> price fell.Lynox says');
+		expect(fixMarkdownPreprocessing('   > price fell.Lynox says')).toBe('   > price fell.Lynox says');
+		expect(fixMarkdownPreprocessing('>###2. Foo')).toBe('>###2. Foo');
+	});
+
+	it('still splits a 4-space line that starts with `>` (indented code, not a quote)', () => {
+		expect(fixMarkdownPreprocessing('    > a test.This')).toBe('    > a test.\n\nThis');
+	});
+
+	it('judges a quote line by its start even after an inline ``` span', () => {
+		const input = '> a ```x``` b test.This';
+		expect(fixMarkdownPreprocessing(input)).toBe(input);
+		expect(fixMarkdownPreprocessing('a ```x``` b test.This')).toBe('a ```x``` b test.\n\nThis');
+	});
+
+	it('splits the line after a quote as before', () => {
+		expect(fixMarkdownPreprocessing('> quoted.Text\nmine test.This')).toBe('> quoted.Text\nmine test.\n\nThis');
+	});
+
+	it('never splits inside a link text or a target with at most one level of parentheses', () => {
+		const link = '[GOLD.DE – Goldpreis](https://www.gold.de/kurse/goldpreis.Html)';
+		expect(fixMarkdownPreprocessing(link)).toBe(link);
+		expect(fixMarkdownPreprocessing(`see ${link} now`)).toBe(`see ${link} now`);
+		const paren = '[wiki](https://en.example.org/wiki/Gold_(metal).Html)';
+		expect(fixMarkdownPreprocessing(`see ${paren} now`)).toBe(`see ${paren} now`);
+	});
+
+	it('still splits after a long line of unclosed `[`, `<` or `(` in a target (correctness only, not speed)', () => {
+		const brackets = '['.repeat(20_000);
+		expect(fixMarkdownPreprocessing(`${brackets} test.This`)).toBe(`${brackets} test.\n\nThis`);
+		const angles = '<'.repeat(20_000);
+		expect(fixMarkdownPreprocessing(`${angles} test.This`)).toBe(`${angles} test.\n\nThis`);
+		const parens = `[a](${'('.repeat(20_000)}`;
+		expect(fixMarkdownPreprocessing(`${parens} test.This`)).toBe(`${parens} test.\n\nThis`);
+	});
+
+	it('never splits inside an autolink or a bare URL', () => {
+		expect(fixMarkdownPreprocessing('<https://x.io/path.Html>')).toBe('<https://x.io/path.Html>');
+		expect(fixMarkdownPreprocessing('go https://x.io/path.Html now')).toBe('go https://x.io/path.Html now');
+		expect(fixMarkdownPreprocessing('<info@shop.Example.com>')).toBe('<info@shop.Example.com>');
+	});
+
+	it('still splits a run-on right after a link', () => {
+		expect(fixMarkdownPreprocessing('[a](https://x.io) test.This')).toBe('[a](https://x.io) test.\n\nThis');
+	});
+});
