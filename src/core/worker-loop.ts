@@ -794,7 +794,7 @@ export type RunTriggerNowOutcome =
   | { ok: true }
   | { ok: false; reason: 'already_running'; leaseUntil?: string }
   | { ok: false; reason: 'awaiting_hand_test'; asker: string; askerGrant: string | null; tester?: string }
-  | { ok: false; reason: 'not_found' | 'awaiting_answer' | 'awaits_owner_stamp' | 'runs_on_events' | 'paused' };
+  | { ok: false; reason: 'not_found' | 'awaiting_answer' | 'awaits_owner_stamp' | 'runs_on_events' | 'paused' | 'provider_switch_held' };
 
 export type StopHandle = 'wait' | 'session' | 'signal';
 
@@ -2037,6 +2037,10 @@ export class WorkerLoop {
     // A paused plan (`plan-pause.ts`) waits for its takeover, by hand as well: refused before
     // anything is recorded, read fresh.
     if (this.#pausedNow(trigger.id)) return { ok: false, reason: 'paused' };
+    // Model calls are held until the owner decides on the switch to Anthropic: a start by hand would
+    // be refused at its first call, so it is refused here, before a lease or a record, and the
+    // trigger's schedule stays as it was.
+    if (this.#providerSwitchHeldNow()) return { ok: false, reason: 'provider_switch_held' };
     // A proposal a mandate made waits for the owner's stamp (PRD customer-granted-operator-
     // access §3.12). Refused here, before any run is recorded: the dispatch backstop would
     // refuse it too, but by recording a failed run, and a one-shot proposal recorded as

@@ -12671,6 +12671,11 @@ export class LynoxHTTPApi {
           errorResponse(res, 409, pausedRefusal(engine.getRunHistory()?.getTrigger(params['id']!), pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), principal, (id) => this._runWorkflowUnreadable(principal, id))), 'paused');
           return;
         }
+        if (outcome.reason === 'provider_switch_held') {
+          const { PROVIDER_SWITCH_HELD } = await import('../core/exchange-provider-reset.js');
+          errorResponse(res, 409, PROVIDER_SWITCH_HELD, 'provider_switch_held');
+          return;
+        }
         errorResponse(res, 404, 'Trigger not found'); return;
       }
       jsonResponse(res, 202, { started: true });

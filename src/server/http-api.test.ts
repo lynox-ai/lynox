@@ -15142,6 +15142,17 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
+    it('POST /api/triggers/:id/run says a start by hand is held until the owner decides on the switch, with its own code', async () => {
+      const { PROVIDER_SWITCH_HELD } = await import('../core/exchange-provider-reset.js');
+      await withLoop(() => Promise.resolve({ ok: false, reason: 'provider_switch_held' }), async () => {
+        const res = await jsonFetch('/api/triggers/trg-1/run', { method: 'POST' });
+        expect(res.status).toBe(409);
+        const body = await res.json() as { code?: string; error?: string };
+        expect(body.code).toBe('provider_switch_held');
+        expect(body.error).toBe(PROVIDER_SWITCH_HELD);
+      });
+    });
+
     it('POST /api/triggers/:id/run carries a CODE for the waiting case, not just a sentence', async () => {
       await withLoop(() => Promise.resolve({ ok: false, reason: 'awaiting_answer' }), async () => {
         const res = await jsonFetch('/api/triggers/trg-1/run', { method: 'POST' });

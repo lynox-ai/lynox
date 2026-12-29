@@ -19,7 +19,7 @@ export interface RunNowRow {
  * binds this list to the codes the route sends: a code the route adds must land here or on
  * `RUN_NOW_409_FALLBACK`, or the test fails.
  */
-export const RUN_NOW_409_LINES = ['already_running', 'awaiting_answer', 'awaiting_hand_test', 'paused', 'awaits_owner_stamp', 'runs_on_events'] as const;
+export const RUN_NOW_409_LINES = ['already_running', 'awaiting_answer', 'awaiting_hand_test', 'paused', 'awaits_owner_stamp', 'runs_on_events', 'provider_switch_held'] as const;
 
 /** Codes the route sends that are left on the neutral line on purpose. None today. */
 export const RUN_NOW_409_FALLBACK: readonly string[] = [];
@@ -48,6 +48,10 @@ export function runNowRefusalText(body: unknown, row: RunNowRow): string {
 			return row.bulk ? t('triggers.awaiting_hint_bulk') : tf('triggers.run_awaits_stamp', { button: t('triggers.confirm') });
 		case 'runs_on_events':
 			return t('triggers.run_on_events');
+		case 'provider_switch_held':
+			// Held until the owner decides on the switch to Anthropic: the owner reads where to decide,
+			// anyone else that the owner decides first.
+			return row.ownerActs ? t('triggers.run_provider_switch_held') : t('llm.provider_switch.member');
 		default:
 			return t('triggers.run_not_started');
 	}

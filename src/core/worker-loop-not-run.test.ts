@@ -238,6 +238,18 @@ describe('a run while model calls are held until the owner decides on the switch
     expect(lines.join('')).toContain('reading whether model calls are held failed');
   });
 
+  it('a start by hand is refused before anything is recorded, and the schedule stays as it was', async () => {
+    switchHold.held = true;
+    const tm = makeTaskManager([makeTask()]);
+    const router = makeRouter();
+    const engine = makeEngine(tm, ranSession());
+    const loop = new WorkerLoop(engine, router, 60_000);
+    expect(await loop.runTriggerNow('task-1')).toEqual({ ok: false, reason: 'provider_switch_held' });
+    expect(engine.createSession).not.toHaveBeenCalled();
+    expect(tm.claimLease).not.toHaveBeenCalled();
+    expect(tm.recordTaskRun).not.toHaveBeenCalled();
+  });
+
   it('positive control: without the hold the same plan runs and nothing is pushed of a hold', async () => {
     const tm = makeTaskManager([makeTask()]);
     const router = makeRouter();

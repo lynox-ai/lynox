@@ -25,6 +25,9 @@ describe('Run now\'s toast for a 409', () => {
 		['en', 'runs_on_events', OWNER, 'This plan starts when its service sends an event. It cannot be started by hand.'],
 		['de', 'awaiting_answer', OWNER, 'Diese Aufgabe wartet auf deine Antwort — beantworte ihre Frage, statt sie neu zu starten.'],
 		['en', 'awaiting_answer', OWNER, 'This task is waiting for your answer — answer its question instead of starting it again.'],
+		['de', 'provider_switch_held', OWNER, 'Nicht gestartet: Du hast noch nicht entschieden, ob lynox für Shopify zu Anthropic wechselt. Die Karte dazu steht im Chat über dem Eingabefeld.'],
+		['en', 'provider_switch_held', OWNER, 'Not started: you have not yet decided whether lynox switches to Anthropic for Shopify. The card for it is in the chat above the input field.'],
+		['de', 'provider_switch_held', HELPER, 'Auf dieser Instanz ist Shopify eingerichtet. Dafür muss alles, was lynox bisher an Mistral geschickt hat, an Anthropic gehen, und darüber entscheidet zuerst der Inhaber dieser Instanz. Bis dahin antwortet lynox nicht, und geplante Läufe laufen nicht.'],
 	] as const)('%s, %s', (loc, code, row, text) => {
 		setLocale(loc);
 		expect(runNowRefusalText({ code }, row)).toBe(text);
