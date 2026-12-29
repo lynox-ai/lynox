@@ -14,6 +14,7 @@
  */
 
 import type { BudgetNoteRef } from '../utils/budget-note.js';
+import type { ToolOutcome } from '../utils/tool-call-label.js';
 
 import { normalizeTier, type ModelTier } from '../contract/vocab.js';
 import { containedReason, type ContainedRefusalReason } from './contained-way-out.js';
@@ -456,16 +457,43 @@ export function worstStatus(a: ToolCallInfo['status'], b: ToolCallInfo['status']
 	return TOOL_STATUS_RANK[a] >= TOOL_STATUS_RANK[b] ? a : b;
 }
 
-/** One rendered row: consecutive calls of the same action, their subjects merged. */
+/** How a call ended, as its line shows it; see {@link ToolOutcome}. */
+export function toolOutcome(tc: ToolCallInfo): ToolOutcome {
+	if (tc.status === 'error') return 'error';
+	return tc.unsuccessful === true ? 'unsuccessful' : 'ok';
+}
+
+/**
+ * Whether a call joins the row before it: the same action, the same outcome, and a subject on
+ * both or on neither. A failed call never folds with one that worked: folded, the worst status
+ * won, and a finished write under an earlier failed one read as failed. A call without a subject
+ * never folds into a row with subjects (nor the other way): it would leave no trace there.
+ * Running and done share the outcome `ok`, so a row still running stays one row while it runs.
+ *
+ * The ONE rule both folds use: the sub-agent panel's ({@link foldToolRows}) and the transcript's
+ * (`groupedToolCalls` in ChatView).
+ */
+export function joinsToolRow(
+	row: { action: string; subjects: readonly string[]; outcome: ToolOutcome },
+	label: { action: string; subject: string },
+	outcome: ToolOutcome,
+): boolean {
+	return row.action === label.action
+		&& row.outcome === outcome
+		&& (row.subjects.length === 0) === (label.subject === '');
+}
+
+/** One rendered row: consecutive calls of the same action and outcome, their subjects merged. */
 export interface ToolRow {
 	action: string;
 	subjects: string[];
 	status: ToolCallInfo['status'];
+	outcome: ToolOutcome;
 }
 
 /**
- * Fold a flat run of tool calls into rows — consecutive same-action calls become
- * one row with deduped subjects.
+ * Fold a flat run of tool calls into rows — consecutive calls that {@link joinsToolRow}
+ * become one row with deduped subjects.
  *
  * WHY THIS IS HERE AND NOT IN THE COMPONENT. The parent transcript has folded its
  * tool calls since long before sub-agents existed: forty `read_file` calls render
@@ -475,7 +503,7 @@ export interface ToolRow {
  * delegation into the longest thing in the transcript. Same data, same intent —
  * but NOT literally the transcript's fold: `groupedToolCalls` in ChatView keeps
  * its own loop, because it also interleaves `plan_task` / `artifact_save` blocks
- * and emits a richer row. The two share only `worstStatus`, and can drift. What
+ * and emits a richer row. The two share `joinsToolRow` and `worstStatus`. What
  * this placement buys is that the PANEL's fold sits in a tested module instead
  * of a template, where a deleted branch is invisible to CI.
  *
@@ -492,12 +520,13 @@ export function foldToolRows(
 	for (const tc of calls) {
 		const label = labelOf(tc);
 		if (!label) continue;
+		const outcome = toolOutcome(tc);
 		const last = rows[rows.length - 1];
-		if (last && last.action === label.action) {
+		if (last && joinsToolRow(last, label, outcome)) {
 			if (label.subject && !last.subjects.includes(label.subject)) last.subjects.push(label.subject);
 			last.status = worstStatus(last.status, tc.status);
 		} else {
-			rows.push({ action: label.action, subjects: label.subject ? [label.subject] : [], status: tc.status });
+			rows.push({ action: label.action, subjects: label.subject ? [label.subject] : [], status: tc.status, outcome });
 		}
 	}
 	return rows;

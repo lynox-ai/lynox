@@ -74,7 +74,7 @@ import { buildTierPresetSignal } from '../core/tier-preset-signal.js';
 import { readEnvAlias } from '../core/env.js';
 import { shellIsolation, type ShellIsolation } from '../core/shell-isolation.js';
 import { billingTierSet, eraseRefusal, importRefusal } from '../core/sidecar-refusals.js';
-import { RESTORE_STAMPED_REFUSAL } from '../core/stamped-presence.js';
+import { RESTORE_STAMPED_REFUSAL, presentAt as stampedPresentAt } from '../core/stamped-presence.js';
 import { isProvisionedInstance } from '../core/wire-capture.js';
 import { isBackupPlan } from '../core/backup-schedule.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, type ChatApprovalReader, type ChatContextRef, type ContainedWayOutState } from '../core/chat-context.js';
@@ -149,6 +149,7 @@ import {
   PERSON_ERASURE_CONFIRM, erasePerson, personErasureSetAsideCopies, previewPersonErasure,
   type PersonErasureDeps, type PersonErasurePreview, type PersonErasureSetAsideCopy, type PersonErasureRefusal, type PersonErasureResult,
 } from '../core/person-erasure.js';
+import { STAMPED_ERASURE_CONFIRM, StampedErasureBlocked, searchStamped } from '../core/stamped-search.js';
 import { durableMemoryState } from '../core/memory-tool-set.js';
 import { migrationCeiling } from '../core/migration-ceiling.js';
 import { MIGRATION_STOP_RETRY, MigrationStop, type MigrationStopCode, type MigrationStopParams } from '../core/migration-stop.js';
@@ -167,7 +168,7 @@ import type {
 } from '../contract/http.js';
 import { readMandateRevocation, MANDATE_REVOCATION_MAX, isChatRunClientKey, CP_EXPORT_REQUEST_HEADER, type ChatRunConflictCode } from '../contract/http.js';
 import { WallClockBudget } from './wall-clock-budget.js';
-import { resolveClientIp } from './client-ip.js';
+import { resolveClientIp, trustedProxyInterfaceProblem } from './client-ip.js';
 import { awaitsOwnQuestion } from './own-question.js';
 import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
@@ -210,7 +211,8 @@ import type { StagedArchive, WorkspaceManifest } from '../core/workspace-export.
 import { RESTORE_LOCK_FILE, RESTORE_LOCK_UNCHECKED_CODE, releaseRestoreLock, restoreLockCode, restoreLockRefusal, restoreLockState, takeRestoreLock } from '../core/restore-lock.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { quiesceBoundedJsonl } from '../core/bounded-jsonl-log.js';
-import { ArtifactFileRefusedError, ArtifactPlaceholderError } from '../core/artifact-store.js';
+import { ArtifactFileRefusedError, ArtifactPlaceholderError, isArtifactId } from '../core/artifact-store.js';
+import { stampedArtifactsDir } from '../core/stamped-paths.js';
 import { findHiddenChar } from '../core/hidden-text.js';
 import { ToolSilenceClock } from '../core/tool-silence.js';
 
@@ -700,7 +702,7 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
 /** Whether a reason names no host, so a reader who may not read the plan's chat keeps it. A kind this
  *  list does not name leaves with the plan's words. */
 const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
-  watch_allow_list: false, read_refused: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
+  watch_allow_list: false, read_refused: false, overwrite_held: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
 };
 
 /**
@@ -3100,6 +3102,7 @@ export class LynoxHTTPApi {
     } catch {
       auditRetention = 'stalled';
     }
+    const backupRetention = engine?.getBackupRetentionState();
 
     // BUILD_SHA is baked into the production Dockerfile via --build-arg.
     // Empty in dev images and any locally-built container that didn't pass
@@ -3134,6 +3137,7 @@ export class LynoxHTTPApi {
         total_threads: threadCount,
         ...(engine !== null ? { durable_memory: durableMemoryState(engine.getLegacyMemoryReason()) } : {}),
         ...(auditRetention !== undefined ? { audit_retention: auditRetention } : {}),
+        ...(backupRetention !== undefined ? { backup_retention: backupRetention } : {}),
         ...(engine !== null ? { search: engine.getSearchProbeState() } : {}),
       },
       // What a migration into this instance may hold in memory; a source reads it before it
@@ -4050,6 +4054,51 @@ export class LynoxHTTPApi {
     return out;
   }
 
+  /**
+   * The history list's entries for `principal`: each sub-agent of a workflow step with the workflow
+   * run it ran in, as `workflow_run` (the outermost run's id and name, as
+   * `workflowRunOfSpawnChild` finds it from the run history). A step's own entry is not listed, so
+   * without it the list cannot show a sub-agent with its run, and its parent run points at nothing.
+   * A run the reader may not read (`_unreadableChats` on its id) is not named, nor one with no row;
+   * a history that fails while it is read names none. Every other entry is sent as it is.
+   */
+  private _withWorkflowRuns(principal: RequestPrincipal, history: RunHistory, runs: RunRecord[]): Array<RunRecord & { workflow_run?: { id: string; name: string } }> {
+    const runOf = new Map<string, string | undefined>();
+    // Sub-agents of one run share their chain: each row and parent is read once per answer.
+    const links = new Map<string, ReturnType<RunHistory['getSpawnLink']>>();
+    const parents = new Map<string, ReturnType<RunHistory['getPipelineRunParent']>>();
+    const linkOf = (id: string): ReturnType<RunHistory['getSpawnLink']> => {
+      if (!links.has(id)) links.set(id, history.getSpawnLink(id));
+      return links.get(id);
+    };
+    const parentOf = (id: string): ReturnType<RunHistory['getPipelineRunParent']> => {
+      if (!parents.has(id)) parents.set(id, history.getPipelineRunParent(id));
+      return parents.get(id);
+    };
+    try {
+      for (const run of runs) {
+        if (run.run_type !== 'single' || !run.spawn_parent_id) continue;
+        runOf.set(run.id, workflowRunOfSpawnChild(run, linkOf, parentOf));
+      }
+      const ids = [...new Set([...runOf.values()].filter((id): id is string => id !== undefined))];
+      if (ids.length === 0) return runs;
+      const unreadable = this._unreadableChats(principal, ids);
+      const names = new Map<string, string>();
+      for (const id of ids) {
+        if (unreadable.has(id)) continue;
+        const name = history.getPipelineRun(id, principal)?.manifest_name;
+        if (name !== undefined) names.set(id, name);
+      }
+      return runs.map((run) => {
+        const id = runOf.get(run.id);
+        const name = id === undefined ? undefined : names.get(id);
+        return id === undefined || name === undefined ? run : { ...run, workflow_run: { id, name } };
+      });
+    } catch {
+      return runs;
+    }
+  }
+
   /** {@link _unreadableChats} by the chats alone: contained and not the reader's. */
   private _unreadableChatsOnly(principal: RequestPrincipal, threadIds: readonly string[]): Set<string> {
     if (isOwnerPrincipal(principal) || threadIds.length === 0) return new Set();
@@ -4633,8 +4682,9 @@ export class LynoxHTTPApi {
    * the Web UI's owner session (`ownerSession`): `<nonce>.<owner principal>.<ts>.<hmac>`,
    * so a refresh also moves a self-hosted cookie without a principal to the owner's form.
    *
-   * `trustProxy` mirrors the gate used for `x-forwarded-for` (managed
-   * deployments behind Traefik) — without it, an unprotected self-hosted
+   * `trustProxy` is the LYNOX_TRUST_PROXY switch that also gates `x-forwarded-for`
+   * (managed deployments behind Traefik), without the interface check
+   * LYNOX_TRUSTED_PROXY_INTERFACE adds there — without it, an unprotected self-hosted
    * instance could be tricked by a client-supplied `X-Forwarded-Proto:
    * http` header to drop the `Secure` attribute, enabling MITM cookie
    * theft. When the proxy isn't trusted we still detect TLS via
@@ -5109,6 +5159,9 @@ export class LynoxHTTPApi {
     const secret = process.env['LYNOX_HTTP_SECRET'];
 
     const trustProxy = process.env['LYNOX_TRUST_PROXY'] === 'true';
+    // Loud once at start: a proxy interface that cannot be used makes all clients share one window.
+    const proxyProblem = trustedProxyInterfaceProblem(trustProxy);
+    if (proxyProblem !== null) process.stderr.write(`[lynox] client address: ${proxyProblem}\n`);
 
     const handler = async (req: IncomingMessage, res: ServerResponse) => {
       const start = Date.now();
@@ -10641,8 +10694,9 @@ export class LynoxHTTPApi {
       if (q) {
         const runs = history.searchRuns(q, limit, offset);
         // A search reads run texts: another person's contained chat is left out (register 1112).
-        const unreadable = this._unreadableChats(this._principalOf(req), runs.map((r) => r.session_id));
-        jsonResponse(res, 200, { runs: runs.filter((r) => !unreadable.has(r.session_id)) });
+        const principal = this._principalOf(req);
+        const unreadable = this._unreadableChats(principal, runs.map((r) => r.session_id));
+        jsonResponse(res, 200, { runs: this._withWorkflowRuns(principal, history, runs.filter((r) => !unreadable.has(r.session_id))) });
       } else {
         const filters: { status?: string; model?: string; dateFrom?: string; dateTo?: string; sessionId?: string } = {};
         const status = url.searchParams.get('status');
@@ -10666,8 +10720,9 @@ export class LynoxHTTPApi {
         const runs = history.getRecentRuns(limit, offset, Object.keys(filters).length > 0 ? filters : undefined);
         // Unfiltered, the list holds every chat's runs: another person's contained chat is left
         // out (register 1112). Filtered by one chat, the dispatcher has checked that chat already.
-        const unreadable = this._unreadableChats(this._principalOf(req), runs.map((r) => r.session_id));
-        jsonResponse(res, 200, { runs: runs.filter((r) => !unreadable.has(r.session_id)) });
+        const principal = this._principalOf(req);
+        const unreadable = this._unreadableChats(principal, runs.map((r) => r.session_id));
+        jsonResponse(res, 200, { runs: this._withWorkflowRuns(principal, history, runs.filter((r) => !unreadable.has(r.session_id))) });
       }
     }, readsThread((_p, q) => { const id = q.get('q') ? null : (q.get('sessionId') ?? q.get('thread_id')); return id ? { thread: id } : null; }));
 
@@ -11533,6 +11588,10 @@ export class LynoxHTTPApi {
       // Compared and written in one transaction (`WorkflowStore.stampCurrent`): what is stamped is
       // what was compared. A stamp over the same steps moves nothing but the hosts the preview
       // showed, which the store takes from the definition it compared, never from this request.
+      // Whether the stamp held before it is read here, on the definition just compared: an edit of
+      // the goal alone clears the stamp without moving the steps, and the confirm then writes a new
+      // one, which the page names as such, whatever the preview showed.
+      const sitesOnly = history.workflowStampState(planned) === 'holds';
       if (!history.setWorkflowConfirmedAt(id, new Date().toISOString(), shown.steps, true)) {
         errorResponse(res, 409, 'The steps of this workflow changed since you looked. Look at them again, then stamp.', 'steps_changed');
         return;
@@ -11545,7 +11604,7 @@ export class LynoxHTTPApi {
       // Counted so the page can say so; a schedule (cron, watch) stayed on and needs nothing.
       const stillOff = (engine.getTaskManager()?.listTriggers?.() ?? [])
         .filter((t) => t.pipeline_id === id && t.enabled === 0 && (t.last_run_result ?? '').startsWith(workflowAwaitsStampResult(id))).length;
-      jsonResponse(res, 200, { stampedAt: now?.confirmedAt ?? null, awaitsStamp: false, stillOff });
+      jsonResponse(res, 200, { stampedAt: now?.confirmedAt ?? null, awaitsStamp: false, stillOff, sitesOnly });
     }, ownerOnly('stamp a workflow')));
 
     // The owner's takeover of a workflow a mandate set up or changed, once that mandate's access
@@ -11659,10 +11718,15 @@ export class LynoxHTTPApi {
       const blockedReasonOf = (trigger: TriggerRecord): { blocked_reason: BlockedReason } | null => {
         let refused: BlockedReason | null = null;
         try { refused = watchRefusedNow(trigger, policyContext); } catch { refused = null; }
-        const reason = refused ?? storedRunCause(trigger);
+        const stored = refused ?? storedRunCause(trigger);
         // A page a run was refused is the owner's to read by its host: no push names it to anyone else,
         // so nobody else reads it here either, whatever the run (agent run or workflow).
-        if (reason?.kind === 'read_refused' && !isOwnerPrincipal(principal)) return null;
+        if (stored?.kind === 'read_refused' && !isOwnerPrincipal(principal)) return null;
+        // Whether a held overwrite alone ended the run and lynox would ask the owner are facts about
+        // the owner's chat: someone the owner let in reads the cause without them.
+        const reason = stored === null || isOwnerPrincipal(principal) ? stored
+          : stored.kind === 'overwrite_held' ? { kind: stored.kind, tables: stored.tables, rows: stored.rows, ...(stored.more === undefined ? {} : { more: stored.more }) }
+          : stored;
         return reason === null ? null : { blocked_reason: reason };
       };
       // The run a workflow plan's failed last run is, for a link to where that run shows its error:
@@ -13920,6 +13984,162 @@ export class LynoxHTTPApi {
       }
       noStoreJson(res, 200, rest);
     }, ownerOnly('erase a person\'s data'));
+
+    // ── Privacy & Data — stamped data, one entry at a time ──
+    // Reports and tables that hold data read through a store connection ("stamped",
+    // `stamp-read-rule.ts`) otherwise go only all together, with the connection. Here the owner
+    // searches them for one identifier and erases ONE report (with its versions and the notes of
+    // which run saved it) or ONE table. Owner-only, and refused to every bearer on a provisioned
+    // instance, as the person erasure is. Only these routes call the store methods: no tool, so
+    // neither a chat nor a writer without one reaches them (source-scanned in the route's test).
+    // The search term and a table's name never reach the trail or the log: both can come from
+    // what a chat read.
+    const refuseBearerOnProvisionedStamped = (req: IncomingMessage, res: ServerResponse): boolean => {
+      if (!isProvisionedInstance() || !(this._authOrigin.get(req) ?? '').startsWith('bearer')) return false;
+      noStoreJson(res, 403, { error: 'On a managed instance this is done in the web app, signed in as the owner.', code: 'session_required' });
+      return true;
+    };
+    const readStampedTerm = (body: unknown): string | null => {
+      const v = (body as Record<string, unknown> | null)?.['term'];
+      return typeof v === 'string' && v.length > 0 && v.length <= 200 ? v : null;
+    };
+    const stampedOnDisk = (): { stampedDir: string; datastoreDb: string } => ({
+      stampedDir: stampedArtifactsDir(),
+      datastoreDb: join(getLynoxDir(), 'datastore.db'),
+    });
+
+    this.addStatic('user', 'POST /api/privacy/stamped/search', async (req, res, _params, body) => {
+      if (refuseBearerOnProvisionedStamped(req, res)) return;
+      const term = readStampedTerm(body);
+      if (term === null) { noStoreJson(res, 400, { error: '"term" is required (at most 200 characters).' }); return; }
+      let result: ReturnType<typeof searchStamped>;
+      try {
+        result = searchStamped({ artifacts: engine.getArtifactStore(), datastore: engine.getDataStore(), onDisk: stampedOnDisk() }, term);
+      } catch (err: unknown) {
+        process.stderr.write(`[privacy] stamped search: failed (${err instanceof Error ? err.name : 'unknown'})\n`);
+        noStoreJson(res, 503, { error: 'The data read through a store connection cannot be read right now. Try again later.', code: 'stores_unavailable' });
+        return;
+      }
+      if ('refused' in result) { noStoreJson(res, 400, { error: 'The term is too short to search for. Use at least 3 characters.', code: 'term_too_short' }); return; }
+      // Counts only: never the term, never a table's name.
+      const recordCount = result.tables.reduce((n, t) => n + t.recordIds.length, 0);
+      try {
+        engine.getAuditLog()?.record({
+          principal: this._principalOf(req), action: 'stamped-search',
+          target: `reports:${String(result.reports.length)} tables:${String(result.tables.length)} records:${String(recordCount)} unreadable:${String(result.unreadable.reports + result.unreadable.tables)}`,
+          phase: 'read', correlationId: newCorrelationId(),
+        });
+      } catch { /* the search changes nothing; its answer does not depend on the row */ }
+      noStoreJson(res, 200, result);
+    }, ownerOnly('search data read through a store connection'));
+
+    this.addStatic('user', 'POST /api/privacy/stamped/erase', async (req, res, _params, body) => {
+      if (refuseBearerOnProvisionedStamped(req, res)) return;
+      const b = body as Record<string, unknown> | null;
+      const kind = b?.['kind'];
+      const id = b?.['id'];
+      if ((kind !== 'report' && kind !== 'table') || typeof id !== 'string' || id.length === 0 || id.length > 200) {
+        noStoreJson(res, 400, { error: '"kind" ("report" or "table") and "id" are required.' });
+        return;
+      }
+      if (b?.['confirm'] !== STAMPED_ERASURE_CONFIRM) {
+        noStoreJson(res, 400, { error: `Confirmation required: send { "confirm": "${STAMPED_ERASURE_CONFIRM}" }` });
+        return;
+      }
+      const notFound = (): void => {
+        noStoreJson(res, 404, {
+          error: kind === 'report' ? 'No report with this id holds data read through a store connection.' : 'No table with this name holds data read through a store connection.',
+          code: 'not_found',
+        });
+      };
+      // Checked before any trail row: the trail names a report by its id, and only an id of the
+      // store's own shape (random, read from nowhere) may go there.
+      if (kind === 'report' && !isArtifactId(id)) { notFound(); return; }
+      const artifacts = kind === 'report' ? engine.getArtifactStore() : null;
+      const datastore = kind === 'table' ? engine.getDataStore() : null;
+      if (artifacts === null && datastore === null) {
+        noStoreJson(res, 503, { error: 'The storage for this data is not open on this instance, so nothing was erased.', code: 'stores_unavailable' });
+        return;
+      }
+      // As the person erasure: no await from here to the answer, so nothing checked below changes
+      // before the erasure has run.
+      const erasureRunning = { error: 'An erasure is already running, so nothing was erased. Try again when it has finished.', code: 'erasure_in_progress' };
+      const exportRunning = { error: 'An export is running, so nothing was erased. Try again when its download has finished.', code: 'export_running' };
+      if (this.erasureInProgress) { noStoreJson(res, 409, erasureRunning); return; }
+      const dataDir = getLynoxDir();
+      {
+        const slot = readSlot(dataDir);
+        if (slot !== null && slot.kind === 'export') { noStoreJson(res, 409, exportRunning); return; }
+      }
+      // A running chat may write the same entry again right after it went.
+      if (this.runningSessions.size > 0) {
+        noStoreJson(res, 409, { error: 'A chat is running, so nothing was erased. Stop it or let it finish, then try again.', code: 'runs_active' });
+        return;
+      }
+      const log = engine.getAuditLog();
+      if (log === null) { noStoreJson(res, 503, { error: 'This erasure cannot be recorded in the instance log right now, so nothing was erased.', code: 'audit_unavailable' }); return; }
+      // The trail names a report by its id and a table by its opaque collection id, never by its name.
+      let trailTarget: string;
+      try {
+        trailTarget = kind === 'report' ? `stamped-report:${id}` : `stamped-table:${datastore?.collectionIdOf(id) ?? 'no-id'}`;
+      } catch {
+        trailTarget = `stamped-${kind}:no-id`;
+      }
+      const erasureSlot = acquireSlot(dataDir, 'erasure', 'http');
+      if (!erasureSlot.ok) { noStoreJson(res, 409, erasureSlot.held.kind === 'export' ? exportRunning : erasureRunning); return; }
+      type Outcome = 'not_found' | 'ambiguous' | 'erased' | 'erased_leftovers_owed' | 'erased_scrub_owed';
+      let outcome: Outcome;
+      const attempt: AuditEntry = { principal: this._principalOf(req), action: 'stamped-erasure', target: trailTarget, phase: 'attempt', correlationId: newCorrelationId() };
+      try {
+        sweepStaleExports(dataDir);
+        try {
+          log.record(attempt);
+        } catch {
+          noStoreJson(res, 503, { error: 'This erasure cannot be recorded in the instance log right now, so nothing was erased.', code: 'audit_unavailable' });
+          return;
+        }
+        try {
+          if (artifacts !== null) {
+            const historyDb = join(dataDir, 'history.db');
+            // The notes of which run saved it go first; with run history not open while its
+            // database is there, nothing goes (as the connection's erasure, `stamped-sinks.ts`).
+            outcome = artifacts.eraseStampedReport(id, (reportId) => {
+              const runs = engine.getRunHistory();
+              if (runs !== null) runs.forgetArtifactRuns(reportId);
+              else if (stampedPresentAt(historyDb)) throw new StampedErasureBlocked('run history is not open');
+            });
+          } else {
+            outcome = datastore!.eraseStampedCollection(id);
+          }
+        } catch (err: unknown) {
+          try { log.record({ ...attempt, phase: 'failed', target: `${trailTarget} erased:0` }); } catch { /* the attempt row stands alone */ }
+          process.stderr.write(`[privacy] stamped erasure: kind=${kind} failed (${err instanceof Error ? err.name : 'unknown'})\n`);
+          if (err instanceof StampedErasureBlocked) {
+            noStoreJson(res, 503, { error: 'Run history is not open, so nothing was erased. Try again later.', code: 'stores_unavailable' });
+            return;
+          }
+          noStoreJson(res, 500, { error: 'The erasure did not finish. Try again: it continues with what is left.', code: 'erasure_failed' });
+          return;
+        }
+      } finally {
+        erasureSlot.slot.release();
+      }
+      // Gone, with only the cleanup after it owed, is erased: the trail and the answer say so.
+      const erased = outcome === 'erased' || outcome === 'erased_leftovers_owed' || outcome === 'erased_scrub_owed';
+      const owed = outcome === 'erased_scrub_owed' ? ' scrub:owed' : outcome === 'erased_leftovers_owed' ? ' leftovers:owed' : '';
+      try { log.record({ ...attempt, phase: erased ? 'done' : 'refused', target: `${trailTarget} erased:${erased ? '1' : '0'}${owed}` }); } catch { /* the attempt row stands alone, which reads as "did not finish" */ }
+      process.stderr.write(`[privacy] stamped erasure: kind=${kind} outcome=${outcome}\n`);
+      if (outcome === 'ambiguous') {
+        noStoreJson(res, 409, { error: 'Both kinds of report storage hold this id, so nothing was erased. Write to support@lynox.ai.', code: 'ambiguous' });
+        return;
+      }
+      if (!erased) { notFound(); return; }
+      noStoreJson(res, 200, {
+        erased: true, kind,
+        ...(outcome === 'erased_scrub_owed' ? { scrub_owed: true } : {}),
+        ...(outcome === 'erased_leftovers_owed' ? { leftovers_owed: true } : {}),
+      });
+    }, ownerOnly('erase data read through a store connection'));
 
     // ── Available tools (T5 — Tool Toggles UI) ──
     // Drives the categorised Tool Toggles surface (P3-FOLLOWUP-HOTFIX).

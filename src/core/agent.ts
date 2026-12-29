@@ -3153,13 +3153,25 @@ export class Agent implements IAgent {
   /**
    * Upper bounds that {@link _bookStoppedCall} added to the session counter (`sessionCounters.costUSD`,
    * the session cap) in the current run; reset at the start of each `send`. Read by `spawn.ts`
-   * only: a spawned child's session-cap share is the spawn's reservation, so once the child has
+   * (the workflow step spawns read {@link _stoppedCallUncountedUsd} instead): a spawned child's session-cap share is the spawn's reservation, so once the child has
    * settled the spawn takes these bounds back off the shared counter.
    */
   private _stoppedCallSessionUsd = 0;
 
   /** {@link _stoppedCallSessionUsd} for the run that just finished. */
   getStoppedCallSessionCostUsd(): number { return this._stoppedCallSessionUsd; }
+
+  /**
+   * The part of {@link _stoppedCallSessionUsd} for calls whose `turn_end` was never handed on:
+   * calls whose usage no stream consumer has seen. A call stopped after its `turn_end` went out
+   * is left out, because a consumer that counts turn-end usage already has that call in full.
+   * Reset at the start of each `send`. Read by the workflow step spawns, which book a step's
+   * spend from its turn-end usage plus this.
+   */
+  private _stoppedCallUncountedUsd = 0;
+
+  /** {@link _stoppedCallUncountedUsd} for the run that just finished. */
+  getStoppedCallUncountedCostUsd(): number { return this._stoppedCallUncountedUsd; }
 
   async send(
     userMessage: string | unknown[],
@@ -3193,6 +3205,7 @@ export class Agent implements IAgent {
     // the chip call (`Session.followUpsAfterRun`).
     this._helperCostUsd = 0;
     this._stoppedCallSessionUsd = 0;
+    this._stoppedCallUncountedUsd = 0;
     this._askedNobodyInRun = undefined;
     // F5: everything already in the buffer is a PREVIOUS turn — replace the
     // bodies of successfully saved artifacts with a reference (next-turn
@@ -4543,16 +4556,18 @@ export class Agent implements IAgent {
   ): void {
     let partial: PartialReply | undefined;
     let estimate: boolean;
+    let turnEndHandedOn = false;
     try {
       const answered = processor?.answered() === true;
       if (opts.onlyIfAnswered === true && !answered) return;
-      estimate = answered && !(this.turnEndUsageCounted && processor?.turnEnded() === true);
+      turnEndHandedOn = processor?.turnEnded() === true;
+      estimate = answered && !(this.turnEndUsageCounted && turnEndHandedOn);
       partial = processor?.partial();
     } catch {
       partial = undefined;
       estimate = false;
     }
-    this._bookStoppedCall(site, partial, request, { estimate });
+    this._bookStoppedCall(site, partial, request, { estimate, turnEndHandedOn });
   }
 
   /**
@@ -4570,14 +4585,17 @@ export class Agent implements IAgent {
     site: 'agent.tool_call_imitation' | 'agent.user_abort' | 'agent.stream_timeout' | 'agent.stream_error',
     partial: PartialReply | undefined,
     request: unknown,
-    opts: { estimate: boolean },
+    opts: { estimate: boolean; turnEndHandedOn?: boolean },
   ): void {
     try {
       const cost = abortedCallCost({ model: this.model, maxTokens: this.maxTokens, request, partial });
       this.costGuard?.recordCapOnlyCost(cost.upperBoundUsd);
       recordSessionCost(this.sessionCounters, cost.upperBoundUsd);
       // The same amount `recordSessionCost` just added (it adds only a finite figure above 0).
-      if (Number.isFinite(cost.upperBoundUsd) && cost.upperBoundUsd > 0) this._stoppedCallSessionUsd += cost.upperBoundUsd;
+      if (Number.isFinite(cost.upperBoundUsd) && cost.upperBoundUsd > 0) {
+        this._stoppedCallSessionUsd += cost.upperBoundUsd;
+        if (opts.turnEndHandedOn !== true) this._stoppedCallUncountedUsd += cost.upperBoundUsd;
+      }
       if (!opts.estimate) return;
       this._helperCostUsd += cost.estimateUsd;
       reportAbortedCall(site, this.model, cost);

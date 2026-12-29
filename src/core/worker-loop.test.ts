@@ -2675,6 +2675,62 @@ describe('WorkerLoop', () => {
       expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
     });
 
+    it('a run that held an overwrite is booked failed with the tables and rows, not tried again', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 40, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect(record).toEqual(expect.objectContaining({ noRetry: true, cause: { kind: 'overwrite_held', tables: ['products'], rows: 120, only: true, asks: true } }));
+    });
+
+    it.each([
+      ['held an overwrite', { count: 0, held: [{ table: 'products', rows: 120 }] }],
+      ['CONTROL: held nothing', { count: 0 }],
+    ] as const)('a run that %s and then threw is booked with what it held, not tried again', async (_how, tally) => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession(new Error('boom'));
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => tally;
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      if (tally.held === undefined) expect((record as { cause?: unknown } | undefined)?.cause).toBeUndefined();
+      else expect(record).toEqual(expect.objectContaining({ noRetry: true, cause: { kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true } }));
+    });
+
+    it('a run a cap ended after it held an overwrite is booked with it, not as held alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 });
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect((record as { cause: unknown }).cause).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true });
+    });
+
+    it('a run refused a page that also held an overwrite is booked with the page, not as refused alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect((vi.mocked(tm.recordTaskRun).mock.calls[0]![3] as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
+    });
+
+    it('CONTROL: a run whose tally held nothing stays a success', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 90 });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('success');
+    });
+
     it('keeps the reason when the result is long enough to be truncated', async () => {
       // The reason is composed BEFORE the truncation so it survives a long result rather
       // than being the thing that gets cut. A mutant that truncates first and prefixes
@@ -3276,6 +3332,21 @@ describe('WorkerLoop', () => {
     expect(owner.body, 'the sentence, then the member line, without the run\'s text').toBe(`${WORKER_NOTICES.en.taskReadRefusedNoAnswer(true)}\n\u2022 ${LINE}`);
     expect(owner.body).not.toContain('source.example');
     expect(sent.find((m) => m.audience === 'all_mandates')!.body).toBe(WORKER_NOTICES.en.memberEndForMandates('failed'));
+  });
+
+  it('a run that met a member\'s connection and held an overwrite is told, even after a run that halted on the same line', async () => {
+    const { noteMemberConnection } = await import('./member-connection-notes.js');
+    const LINE = 'Connection not used: setup@example.org set up this connection (api.crm.example, profile "CRM" (id crm-api)) with their own login, so lynox does not use it for you.';
+    const task = makeTask({ last_run_status: 'halted', last_run_result: 'All done.', last_run_member_notes: [LINE] });
+    const tm = makeTaskManager([task]);
+    const session = makeSession('All done.');
+    vi.mocked(session.run).mockImplementation(async () => { noteMemberConnection(LINE); return 'All done.'; });
+    (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+    const router = makeNotificationRouter();
+    await new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000).tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const owner = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { title: string; audience?: string }).find((m) => m.audience === 'owner');
+    expect(owner?.title).toBe(`\u2717 ${task.title}`);
   });
 
   it('a run that throws after it was refused a page is booked with the page\'s cause and not tried again', async () => {

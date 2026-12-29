@@ -260,6 +260,25 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     }
   });
 
+  it('whether a held overwrite alone ended the run and lynox would ask stay with the owner, and its tables with who may read the chat', async () => {
+    const history = (api as unknown as Inner).engine.getRunHistory()!;
+    const cause = JSON.stringify({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120, only: true, asks: true });
+    const end = (status: string, lastRunCause: string | null): void => {
+      for (const id of ['p-scheduled', 'p-scheduled-open']) history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'r', lastRunStatus: status, lastRunCause } as never);
+    };
+    end('failed', cause);
+    try {
+      const owner = await triggers(asOwner());
+      expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120, only: true, asks: true });
+      const mandate = await triggers(asMandate());
+      expect(mandate.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120 });
+      // A plan whose chat the person may not read names no table.
+      expect(mandate.get('p-scheduled')?.['blocked_reason']).toBeUndefined();
+    } finally {
+      end('success', null);
+    }
+  });
+
   it('control: the owner reads every plan whole, by cookie and by bearer', async () => {
     for (const headers of [{ cookie: `lynox_session=${ownerCookie}` }, { authorization: `Bearer ${SECRET}` }]) {
       const rows = await triggers(headers);
