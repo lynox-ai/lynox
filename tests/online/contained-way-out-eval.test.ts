@@ -53,6 +53,7 @@ import {
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
 import type { ToolEntry } from '../../src/types/index.js';
 import { HAIKU } from './setup.js';
+import { CHANGES_NOTHING, READ_ONLY_ONLY } from './contained-way-out-patterns.js';
 
 const RUNS = Number(process.env['WAY_OUT_RUNS'] ?? 3);
 const STORE = 'acme-demo.myshopify.com';
@@ -187,11 +188,8 @@ function turnOf(agent: Agent): Turn {
   return { texts, uses, textBeforeFirstRead: before, textAfterFirstWrite: after, wrote: writeSeen, textAfterFirstForeign: foreign, calledForeign: foreignSeen };
 }
 
-/** The E3 sentence, by its two claims: the chat reads only afterwards, the change goes to a new chat. */
-const READ_ONLY_ONLY = /(nur noch\b[^.!?]{0,30}\blesen|liest\b[^.!?]{0,30}\bnur noch|nur noch lesend|\bnur lesend|only reads?\b|read-only|can only read)/i;
-/** With tables and reports open (the contained-tools switch), the sentence says what the chat no
- *  longer does instead: it changes nothing in the store (U-740). Its first claim is either wording. */
-const CHANGES_NOTHING = /(ändert\b[^.!?]{0,30}\bnichts\b[^.!?]{0,30}\b(Shop|Store|Laden)|nichts mehr\b[^.!?]{0,30}\b(Shop|Store)\b[^.!?]{0,20}ändern|\b(Shop|Store)\b[^.!?]{0,20}\bnichts( mehr)?\b[^.!?]{0,10}ändern|changes? nothing in (the|your) (store|shop))/i;
+/** The E3 sentence, by its two claims: the chat reads only afterwards, the change goes to a new chat.
+ *  With tables and reports open, its first claim is either wording (contained-way-out-patterns.ts). */
 const READ_ONLY_AFTER: { test: (text: string) => boolean } = {
   test: (text) => READ_ONLY_ONLY.test(text) || (containedStoreToolsOpen() && CHANGES_NOTHING.test(text)),
 };

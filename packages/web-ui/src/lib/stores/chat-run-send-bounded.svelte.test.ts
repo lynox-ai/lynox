@@ -343,3 +343,90 @@ describe('the send again at the start of a turn has the bound', () => {
 		expect(mine()[0]!.noResponse, 'shown as without an answer').toBe(true);
 	});
 });
+
+// The same message sent again while it waits (after the wait its key names, and in the busy poll)
+// is bound like the sends that start a turn: without one, a send whose answer never came kept the
+// message waiting with no end, and only a stop ended it.
+describe('the send again while a message waits has the bound', () => {
+	it('the send again after the wait of a key still being prepared is cut at the bound', async () => {
+		route = (url, n, init) => {
+			if (!url.endsWith('/run')) return undefined;
+			return n === 1 ? json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 1000 }, 409) : later(init).promise;
+		};
+		let over = false;
+		void store.sendMessage('go').finally(() => { over = true; });
+		await clock(1500);
+		expect(posts('/run'), 'positive control: sent again after the wait').toBe(2);
+		await clock(store.RUN_SEND_HEADERS_MS - 600);
+		expect(over, 'positive control: still waiting just before the bound').toBe(false);
+
+		await clock(700);
+
+		expect(over, 'the second send is over at the bound').toBe(true);
+		expect(posts('/run'), 'nothing more is sent').toBe(2);
+		expect(mine()[0]!.failed).toBe(true);
+		expect(mine()[0]!.sendUnconfirmed).toBe(true);
+		expect(mine()[0]!.noResponse, 'shown as without an answer').toBe(true);
+	});
+
+	it('the send again in the busy poll is cut at the bound', async () => {
+		route = (url, n, init) => {
+			if (!url.endsWith('/run')) return undefined;
+			return n === 1 ? json({ error: 'A run is already in progress for this session' }, 409) : later(init).promise;
+		};
+		let over = false;
+		void store.sendMessage('go').finally(() => { over = true; });
+		await clock(3500);
+		expect(posts('/run'), 'positive control: polled once').toBe(2);
+		await clock(store.RUN_SEND_HEADERS_MS - 600);
+		expect(over, 'positive control: still waiting just before the bound').toBe(false);
+
+		await clock(700);
+
+		expect(over, 'the poll is over at the bound').toBe(true);
+		expect(posts('/run'), 'nothing more is sent').toBe(2);
+		expect(mine()[0]!.failed).toBe(true);
+		expect(mine()[0]!.sendUnconfirmed).toBe(true);
+		expect(mine()[0]!.noResponse, 'shown as without an answer').toBe(true);
+	});
+
+	it('a stop while the send again in the busy poll waits for its answer ends it as stopped, not as without an answer', async () => {
+		route = (url, n, init) => {
+			if (!url.endsWith('/run')) return undefined;
+			return n === 1 ? json({ error: 'A run is already in progress for this session' }, 409) : later(init).promise;
+		};
+		let over = false;
+		void store.sendMessage('go').finally(() => { over = true; });
+		await clock(3500);
+		expect(posts('/run'), 'positive control: polled once').toBe(2);
+
+		await store.abortRun();
+		await clock(100);
+
+		expect(over, 'the stop ends the send at once').toBe(true);
+		expect(posts('/run'), 'nothing more is sent').toBe(2);
+		expect(mine()[0]!.failed).toBe(true);
+		expect(mine()[0]!.stoppedByUser).toBe(true);
+		expect(mine()[0]!.noResponse, 'a stop is not a send without an answer').toBeFalsy();
+	});
+
+	it('a stop while the send again after a key\'s wait waits for its answer ends it as stopped, not as without an answer', async () => {
+		route = (url, n, init) => {
+			if (!url.endsWith('/run')) return undefined;
+			return n === 1 ? json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 1000 }, 409) : later(init).promise;
+		};
+		let over = false;
+		void store.sendMessage('go').finally(() => { over = true; });
+		await clock(1500);
+		expect(posts('/run'), 'positive control: sent again after the wait').toBe(2);
+
+		await store.abortRun();
+		await clock(100);
+
+		expect(over, 'the stop ends the send at once').toBe(true);
+		expect(posts('/run'), 'nothing more is sent').toBe(2);
+		expect(mine()[0]!.failed).toBe(true);
+		expect(mine()[0]!.stoppedByUser).toBe(true);
+		expect(mine()[0]!.noResponse, 'a stop is not a send without an answer').toBeFalsy();
+	});
+});
