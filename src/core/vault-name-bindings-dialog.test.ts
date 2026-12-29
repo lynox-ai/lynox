@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,9 @@ import { BINDING_DIALOG, type DialogLanguage } from '../tools/dialog-text.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { testAuditLog } from '../../tests/helpers/audit-log.js';
 import type { PromptText } from '../types/agent.js';
+import type { SecretStoreLike } from '../types/security.js';
+import { SecretStore } from './secret-store.js';
+import { SecretVault } from './secret-vault.js';
 
 // The question before a vault secret may go to more addresses, in the session's language. The
 // English is the approved text as it was; the German says the same with the same values.
@@ -107,14 +110,14 @@ describe('the language of the binding question comes from the session', () => {
     } },
   });
 
-  async function asked(language: DialogLanguage | undefined, holds?: (name: string) => boolean, outOfScope = false): Promise<string[]> {
+  async function asked(language: DialogLanguage | undefined, holds?: (name: string) => boolean, outOfScope = false, real?: SecretStoreLike): Promise<string[]> {
     const out: string[] = [];
     const agent = {
       principal: OWNER_PRINCIPAL,
       sessionCounters: { httpRequests: 0 },
       ...(language === undefined ? {} : { dialogLanguage: language }),
       promptUser: async (q: unknown): Promise<string> => { out.push(flattenPrompt(q as PromptText)); return 'allow'; },
-      secretStore: { resolve: (): string | null => null, listNames: (): string[] => [], ...(holds === undefined ? {} : { holds }), ...(outOfScope ? { explainUnresolved: (): 'out-of-scope' => 'out-of-scope' } : {}) },
+      secretStore: real ?? { resolve: (): string | null => null, listNames: (): string[] => [], ...(holds === undefined ? {} : { holds }), ...(outOfScope ? { explainUnresolved: (): 'out-of-scope' => 'out-of-scope' } : {}) },
       toolContext: {
         auditLog: testAuditLog().log,
         apiStore: store,
@@ -169,5 +172,38 @@ describe('the language of the binding question comes from the session', () => {
     fresh();
     const scoped = firstOf(await asked('de', () => false, true));
     expect(scoped, 'out of scope').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault und ist noch an keine Adresse gebunden\./)]);
+    // A name the store lists but does not hand out (yet) is stored: never "not stored yet".
+    fresh();
+    const listed = firstOf(await asked('de', undefined, false, { resolve: () => null, listNames: () => ['SVC_CSECRET'], holds: () => false } as unknown as SecretStoreLike));
+    expect(listed, 'listed, not handed out').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault und ist noch an keine Adresse gebunden\./)]);
+    fresh();
+    const inFile = firstOf(await asked('de', undefined, false, { resolve: () => null, listNames: () => [], listVaultNames: () => ['SVC_CSECRET'], holds: () => false } as unknown as SecretStoreLike));
+    expect(inFile, 'a row of the vault file').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault und ist noch an keine Adresse gebunden\./)]);
+  });
+
+  it('against a real store: an empty one says not stored yet; an environment value not consented to, and one whose time ran out, do not', async () => {
+    const fresh = (): void => {
+      rmSync(dir, { recursive: true, force: true });
+      dir = mkdtempSync(join(tmpdir(), 'binding-de-'));
+      store = new ApiStore(join(dir, 'apis'));
+    };
+    const firstOf = (qs: string[]): string[] => qs.filter((q) => q.startsWith('SVC_CSECRET ') && !/ wird nur gesendet an: /.test(q));
+    expect(firstOf(await asked('de', undefined, false, new SecretStore())), 'empty').toEqual([expect.stringMatching(/^SVC_CSECRET ist noch nicht gespeichert\./)]);
+    fresh();
+    vi.stubEnv('LYNOX_SECRET_SVC_CSECRET', 'from-env-not-consented');
+    try {
+      const env = new SecretStore();
+      expect(env.holds('SVC_CSECRET'), 'not handed out before consent').toBe(false);
+      expect(firstOf(await asked('de', undefined, false, env)), 'environment').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault/)]);
+    } finally { vi.unstubAllEnvs(); }
+    fresh();
+    const vault = new SecretVault({ path: join(dir, 'vault.db'), masterKey: 'binding-question-test-key-123456' });
+    try {
+      const timed = new SecretStore(undefined, vault);
+      timed.set('SVC_CSECRET', 'short-lived', 'any', 1);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(timed.holds('SVC_CSECRET'), 'expired').toBe(false);
+      expect(firstOf(await asked('de', undefined, false, timed)), 'expired').toEqual([expect.stringMatching(/^SVC_CSECRET liegt in deinem Vault/)]);
+    } finally { vault.close(); }
   });
 });

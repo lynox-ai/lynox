@@ -242,8 +242,8 @@ export function hasInvisibleCharacters(value: string): boolean {
 /**
  * The question the owner answers before `name` may go to more destinations. Built only from
  * stored and validated state: the vault name from the profile being saved, `bound` from the
- * stored binding, `added` from {@link credentialEndpoints} of that profile, `held` from the vault
- * (whether it holds a value under `name`; `undefined` where the vault cannot say).
+ * stored binding, `added` from {@link credentialEndpoints} of that profile, `held` from the store
+ * (`false` only where it knows no value under `name` at all; `undefined` where it cannot say).
  *
  * Customer-visible copy (the English is the text the business owner approved), in the language of
  * the session that asks

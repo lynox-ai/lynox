@@ -613,8 +613,9 @@ export const SECRET_DIALOG: Readonly<Record<DialogLanguage, SecretDialog>> = {
 /**
  * The question before a vault secret may go to more addresses than it is bound to. `name`, `bound`
  * and `added` are values (the vault name and the addresses); `bound` empty: the secret is bound to
- * no address yet. `held`: whether the vault holds a value under `name`, as the vault says it
- * (`false`: it holds none; `undefined`: it cannot tell, and the first form stays as it was).
+ * no address yet. `held`: `false` only where the store knows no value under `name` at all (not
+ * one it merely does not hand out yet); `true` or `undefined` (it cannot tell) keep the first form
+ * as it was.
  * Customer-visible copy; the English is the text the business owner approved.
  *
  */

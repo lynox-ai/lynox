@@ -1965,16 +1965,24 @@ async function askBindingGrowth(agent: IAgent, profile: ApiProfile, act: 'saved'
 }
 
 /**
- * Whether the binding question may say the vault holds a value under `name`: asked of
- * the vault without reading the value out (`holds`, no audit event). `undefined` wherever the vault
- * cannot say it plainly (no vault, a store without `holds`, a name outside this run's scope, an
- * infrastructure secret), and the question then reads as it did.
+ * `false` only where the store knows no value under `name` at all, so the binding question may say
+ * it is not stored yet; asked without reading a value out and without an audit event.
+ * `holds` alone does not say that: it answers whether a value would be handed out NOW, and a value
+ * from the environment not yet consented to, or one whose time ran out, is there but not handed
+ * out. So a name the store lists (`listNames`, and the rows of the vault file where the store can
+ * list them) is never called not stored. `undefined` wherever the store cannot say it plainly (no
+ * store, a store without `holds`, a name outside this run's scope), and the question then reads as
+ * it did. Raw on purpose, not through a profile's view: only the owner is asked this question
+ * (`askBindingGrowth`), and a value hidden from the profile is still stored.
  */
 function heldForQuestion(agent: IAgent, name: string): boolean | undefined {
   const store = agent.secretStore;
-  if (!store || store.holds === undefined || isInfraSecret(name)) return undefined;
+  if (!store || store.holds === undefined) return undefined;
   if (store.explainUnresolved?.(name) === 'out-of-scope') return undefined;
-  return store.holds(name);
+  if (store.holds(name)) return true;
+  const fileRows = (store as { listVaultNames?: () => string[] }).listVaultNames;
+  if (store.listNames().includes(name) || (fileRows?.call(store).includes(name) ?? false)) return undefined;
+  return false;
 }
 
 /** Record what the owner allowed at a save that went through. */
