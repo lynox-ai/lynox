@@ -2560,6 +2560,11 @@ export class Session {
     return [...this._originRefusals];
   }
 
+  /** The current run's tally of overwritten table rows, with the calls it held (`OverwriteTally`). */
+  getOverwriteTally(): import('../types/index.js').OverwriteTally | undefined {
+    return this._sessionCounters.dataStoreOverwrites;
+  }
+
   /** The conversation's owner-known targets, built on first use from the engine's stores. */
   private _ownerKnownSet(): OwnerKnownTargets {
     if (this._ownerKnownBase === undefined) {
