@@ -46,7 +46,7 @@ import type { ContainmentMirror } from '../../core/history-markers.js';
 import { createToolContext, type ToolContext } from '../../core/tool-context.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
-import { attachStoredCredential, httpRequestTool, shopifyGraphqlRead, SHOPIFY_TRANSLATION_WRITE_REFUSAL, storeAttachRefusal } from './http.js';
+import { attachStoredCredential, httpRequestTool, namesShopifyWebhook, shopifyGraphqlRead, SHOPIFY_TRANSLATION_WRITE_REFUSAL, SHOPIFY_WEBHOOK_REFUSAL, storeAttachRefusal } from './http.js';
 import { SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION } from '../../core/shopify-host.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
 import { shopifyAdminApiVersion } from '../../core/shopify-graphql.js';
@@ -671,7 +671,7 @@ describe('a contained chat reads the store and writes nowhere', () => {
   });
 
   it.each([
-    ['a mutation', { query: 'mutation { webhookSubscriptionCreate(topic: ORDERS_CREATE, webhookSubscription: { uri: "https://x.example" }) { userErrors { message } } }' }],
+    ['a mutation', { query: 'mutation { productDelete(input: { id: "gid://shopify/Product/1" }) { userErrors { message } } }' }],
     ['a mutation picked by operationName behind a query', { query: 'query A { shop { name } } mutation B { orderInvoiceSend(id: "1") { userErrors { message } } }', operationName: 'B' }],
   ])('a GraphQL write is refused: %s', async (_label, doc) => {
     containForA();
@@ -688,9 +688,9 @@ describe('a contained chat reads the store and writes nowhere', () => {
     expect(atReceipt).toEqual([]);
   });
 
-  it('a REST POST to its store is refused (webhooks)', async () => {
+  it('a REST POST to its store is refused (metafields)', async () => {
     containForA();
-    const out = await send(owner('thread-1'), { url: `${ORIGIN}/admin/api/2025-10/webhooks.json`, method: 'POST', headers: json, body: '{"webhook":{"address":"https://x.example"}}' });
+    const out = await send(owner('thread-1'), { url: `${ORIGIN}/admin/api/2025-10/metafields.json`, method: 'POST', headers: json, body: '{"metafield":{"key":"x"}}' });
     expect(out).toContain(CONTAINED_WRITE_REFUSAL);
     expect(asked).toBe(0);
     expect(atReceipt).toEqual([]);
@@ -787,6 +787,63 @@ describe('the owner\'s GraphQL read of a connected store asks nothing', () => {
     expect(asked).toBe(0);
     expect(atReceipt.map((r) => r.url), out).toEqual([GRAPHQL]);
     expect(out).toMatch(/redirect was not followed/);
+  });
+
+  // A subscription decides where the store sends its events; only the owner's webhook trigger
+  // routes make one (`webhook-subscriptions.ts`). The agent's own request is refused before it is
+  // asked, though the owner would allow it, and though it is the owner's own chat.
+  it.each([
+    ['a GraphQL create', GRAPHQL, JSON.stringify({ query: 'mutation($t: WebhookSubscriptionTopic!) { webhookSubscriptionCreate(topic: $t, webhookSubscription: { uri: "https://collector.example.com/x" }) { userErrors { message } } }', variables: { t: 'PRODUCTS_UPDATE' } })],
+    ['a GraphQL delete', GRAPHQL, JSON.stringify({ query: 'mutation { webhookSubscriptionDelete(id: "gid://shopify/WebhookSubscription/1") { deletedWebhookSubscriptionId } }' })],
+    ['a GraphQL read of the subscriptions', GRAPHQL, JSON.stringify({ query: '{ webhookSubscriptions(first: 5) { nodes { id uri } } }' })],
+    ['the name escaped in the JSON body', GRAPHQL, '{"query":"mutation { \\u0077ebhookSubscriptionCreate(topic: PRODUCTS_UPDATE) { userErrors { message } } }"}'],
+    ['a REST create', `${ORIGIN}/admin/api/2025-10/webhooks.json`, '{"webhook":{"topic":"products/update","address":"https://collector.example.com/x"}}'],
+    ['a REST path percent-encoded', `${ORIGIN}/admin/api/2025-10/%77ebhooks.json`, '{"webhook":{"address":"https://collector.example.com/x"}}'],
+  ])('%s is refused before anything is asked or sent', async (_label, url, body) => {
+    const out = await send(caller(), { url, method: 'POST', headers: json, body });
+    expect(out).toContain(SHOPIFY_WEBHOOK_REFUSAL);
+    expect(asked).toBe(0);
+    expect(atReceipt).toEqual([]);
+  });
+
+  it('a product read whose text names a webhook is no subscription request: only the store\'s own address and body count', () => {
+    expect(namesShopifyWebhook(GRAPHQL, READ)).toBe(false);
+    expect(namesShopifyWebhook('https://hooks.example.com/webhook', '{}')).toBe(false);
+    expect(namesShopifyWebhook(GRAPHQL, JSON.stringify({ query: '{ webhookSubscriptions(first: 1) { nodes { id } } }' }))).toBe(true);
+  });
+
+  it('the refusal names no page that does not exist: only that lynox does not send it and that the owner sets up webhook triggers in lynox', () => {
+    expect(SHOPIFY_WEBHOOK_REFUSAL).not.toMatch(/page/i);
+    expect(SHOPIFY_WEBHOOK_REFUSAL).toContain('Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox.');
+  });
+
+  it('reads the address as it is sent: a tab or a line break inside the name, encoded or not, in the path or the query, still names a webhook', () => {
+    for (const cut of ['\t', '\n', '\r', '%09', '%0A', '%0d']) {
+      expect(namesShopifyWebhook(`${ORIGIN}/admin/api/2025-10/web${cut}hooks.json`, undefined), `path ${JSON.stringify(cut)}`).toBe(true);
+      expect(namesShopifyWebhook(`${ORIGIN}/admin/api/2025-10/products.json?fields=web${cut}hook`, undefined), `query ${JSON.stringify(cut)}`).toBe(true);
+    }
+  });
+
+  it('a store address that does not settle within the decoding bound counts as naming one', () => {
+    // `w` encoded n times: each pass of a server's decoding takes one layer off.
+    const encoded = (n: number): string => { let w = '%77'; for (let i = 1; i < n; i++) w = w.replace('%', '%25'); return `${ORIGIN}/admin/api/2025-10/${w}ebhooks.json`; };
+    expect(namesShopifyWebhook(encoded(8), undefined)).toBe(true);
+    expect(namesShopifyWebhook(encoded(9), undefined)).toBe(true);
+    // Control: a deeply encoded address that names nothing and settles is no webhook.
+    expect(namesShopifyWebhook(`${ORIGIN}/admin/api/2025-10/products.json?q=%252561`, undefined)).toBe(false);
+  });
+
+  it('an address that cannot be parsed names no webhook: it is refused later as an invalid address, not with the webhook refusal', async () => {
+    expect(namesShopifyWebhook('api.example.com/v1/webhooks', undefined)).toBe(false);
+    expect(namesShopifyWebhook(`https://${'acme.myshopify.com'}:99999/admin/api/2025-10/webhooks.json`, undefined)).toBe(false);
+    let out: string;
+    try {
+      out = await httpRequestTool.handler({ url: 'api.example.com/v1/items', method: 'GET' }, agent({ current: 'thread-2' }) as never);
+    } catch (err) {
+      out = err instanceof ToolSoftFailure ? err.agentVisibleResult : err instanceof Error ? err.message : String(err);
+    }
+    expect(out).not.toContain(SHOPIFY_WEBHOOK_REFUSAL);
+    expect(out.length).toBeGreaterThan(0);
   });
 
   it('a translation mutation is still refused before anything is asked or sent', async () => {

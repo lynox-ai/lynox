@@ -2254,6 +2254,12 @@ describe('what the preview says about a target lynox leaves out', () => {
 			expect(i18nSource, reason).toMatch(new RegExp(`'${key.replace(/\./g, '\\.')}': \\{ de: .+, en: .+ \\}`));
 		}
 	});
+
+	it('gives every translation reason the sentence of its own name, not a neighbour\'s', () => {
+		const translation = reasons.filter((r) => r.startsWith('translation_'));
+		expect(translation).toContain('translation_seo_mark');
+		for (const reason of translation) expect(bulkInvalidText(reason, true, false, i18n), reason).toBe(`bulk.invalid.${reason}`);
+	});
 	it('has a sentence for every workspace and data-store reason on any run, in both languages', () => {
 		for (const reason of LOCAL) {
 			expect(reasons, reason).toContain(reason);

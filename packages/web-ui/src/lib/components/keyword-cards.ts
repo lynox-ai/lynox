@@ -234,6 +234,8 @@ const TYPED_REFUSAL_KEYS: Readonly<Record<string, string>> = {
 	busy: 'keyword_card.typed.refusal.busy',
 	rate_limited: 'keyword_card.typed.refusal.rate_limited',
 	connection_refused: 'keyword_card.typed.refusal.connection_refused',
+	connection_scopes: 'keyword_card.typed.refusal.scopes_unknown',
+	store_unavailable: 'keyword_card.typed.refusal.store_unavailable',
 	read_failed: 'keyword_card.typed.refusal.read_failed',
 	timeout: 'keyword_card.typed.refusal.read_failed',
 	aborted: 'keyword_card.typed.refusal.read_failed',
@@ -244,6 +246,51 @@ export function typedTermsRefusalKey(status: number, code: unknown): string {
 	if (typeof code === 'string' && Object.hasOwn(TYPED_REFUSAL_KEYS, code)) return TYPED_REFUSAL_KEYS[code]!;
 	if (status === 403) return 'keyword_card.typed.owner_only';
 	return 'keyword_card.typed.refusal.other';
+}
+
+/** How many scopes a refusal names on the card; any more are said as "and more". */
+export const TYPED_SCOPES_NAMED_MAX = 3;
+/** A scope as Shopify spells one; anything else is not shown, only counted as more. */
+const SCOPE_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** A refused check of typed terms as the card says it: the key, and for a connection's scopes the ones it names. */
+export interface TypedRefusal {
+	readonly key: string;
+	/** Set for `connection_scopes` when the connection records its scopes: at most {@link TYPED_SCOPES_NAMED_MAX}, and whether there are more. */
+	readonly scopes?: { readonly named: readonly string[]; readonly more: boolean };
+}
+
+/**
+ * The refusal of `POST …/typed` from its status and body. Beyond the code: the scopes a connection
+ * holds beyond the list (`scopes`), and whether the catalog was read in part before the refusal
+ * (`partly`), so the card does not say nothing was read.
+ */
+export function typedTermsRefusal(status: number, body: unknown): TypedRefusal {
+	const b = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+	const code = b['code'];
+	const partly = b['partly'] === true;
+	if (code === 'erasing') return { key: partly ? 'keyword_card.typed.refusal.erasing_partly' : 'keyword_card.typed.refusal.erasing' };
+	if (code === 'connection_scopes') {
+		const sc = b['scopes'];
+		const listed = typeof sc === 'object' && sc !== null ? (sc as Record<string, unknown>)['named'] : undefined;
+		if (!Array.isArray(listed)) return { key: partly ? 'keyword_card.typed.refusal.scopes_unknown_partly' : 'keyword_card.typed.refusal.scopes_unknown' };
+		const spelled = listed.filter((s): s is string => typeof s === 'string' && SCOPE_NAME.test(s));
+		const others = (sc as Record<string, unknown>)['others'] === true || spelled.length < listed.length;
+		const named = spelled.slice(0, TYPED_SCOPES_NAMED_MAX);
+		return {
+			key: partly ? 'keyword_card.typed.refusal.scopes_partly' : 'keyword_card.typed.refusal.scopes',
+			scopes: { named, more: others || named.length < spelled.length },
+		};
+	}
+	return { key: typedTermsRefusalKey(status, code) };
+}
+
+/** The card's sentence for a refusal, with `t`/`tf` of the i18n store: the scopes in brackets, or none where none is named. */
+export function typedRefusalText(r: TypedRefusal, t: (key: string) => string, tf: (key: string, vars: Record<string, string>) => string): string {
+	if (r.scopes === undefined) return t(r.key);
+	const list = r.scopes.named.join(', ');
+	const shown = r.scopes.named.length === 0 ? '' : tf('keyword_card.typed.refusal.scopes_list', { list: r.scopes.more ? tf('keyword_card.typed.refusal.scopes_more', { list }) : list });
+	return tf(r.key, { scopes: shown });
 }
 
 /**

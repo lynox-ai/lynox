@@ -34,11 +34,16 @@ describe('the cause of a run that held an overwrite', () => {
   it('reads back what it stores, and nothing else', () => {
     const stored = { kind: 'overwrite_held', tables: ['orders', 'products'], more: 2, rows: 155, only: true, asks: true };
     expect(parseOverwriteHeldReason(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
+    const limited = { ...stored, limitStopped: true };
+    expect(parseOverwriteHeldReason(JSON.parse(JSON.stringify(limited)))).toEqual(limited);
+    expect(overwriteHeldCause({ count: 0, held: [{ table: 'products', rows: 1 }] }, { limitStopped: true })).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 1, limitStopped: true });
+    expect(overwriteHeldCause({ count: 0, held: [{ table: 'products', rows: 1 }] }, { limitStopped: false })).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 1 });
     for (const bad of [
       { ...stored, kind: 'read_refused' },
       { ...stored, extra: 1 },
       { ...stored, only: false },
       { ...stored, asks: 'yes' },
+      { ...stored, limitStopped: false },
       { ...stored, tables: ['products', 'orders'] },
       { ...stored, tables: ['orders', 'orders'] },
       { ...stored, tables: ['Bad Name'] },

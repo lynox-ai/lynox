@@ -177,10 +177,14 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(names(backupDir)).toHaveLength(1);
   });
 
-  /** An engine.db with one open erasure of a store connection; the returned call finishes it. */
+  /**
+   * An engine.db with one open erasure of a store connection; the returned call finishes it. The
+   * table carries the two record columns a backup reads to leave contained copies out: a backup
+   * that cannot read them fails rather than copying.
+   */
   function openErasure(dir: string): () => void {
     const db = new Database(join(dir, 'engine.db'));
-    db.exec('CREATE TABLE containment_erasures (released_at TEXT); INSERT INTO containment_erasures VALUES (NULL)');
+    db.exec("CREATE TABLE containment_erasures (released_at TEXT, containers_json TEXT NOT NULL DEFAULT '{}', derived_json TEXT NOT NULL DEFAULT '{}'); INSERT INTO containment_erasures (released_at) VALUES (NULL)");
     return () => { db.exec("UPDATE containment_erasures SET released_at = 'x'"); db.close(); };
   }
 

@@ -299,6 +299,14 @@ export class ConnectionStore {
         if (superseded.length > 0) onSuperseded?.(superseded);
       }
       writeConnectionRecord(this.db, id, kind, now);
+      // Its webhook triggers refuse every delivery from now on, in the delete's own transaction:
+      // the foreign key only empties `source_connection_id`, and a subscription the instance could
+      // not delete still carries their route tokens. The state stays when the row loses the id, so
+      // the trigger shows why it no longer runs.
+      this.db.prepare(
+        `UPDATE triggers SET condition_json = json_set(condition_json, '$.webhook.state', 'connection_removed'), updated_at = datetime('now')
+         WHERE source = 'webhook' AND source_connection_id = ? AND json_type(condition_json, '$.webhook') = 'object'`,
+      ).run(id);
       const deleted = this.db.prepare("DELETE FROM connections WHERE id = ? AND kind = 'api'").run(id).changes > 0;
       if (deleted) this.db.prepare('INSERT OR REPLACE INTO api_removed_ids (id, removed_at) VALUES (?, ?)').run(id, now.toISOString());
       return deleted;

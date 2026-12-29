@@ -1,5 +1,6 @@
 import { planWayFor } from './bulk-plan-model-lock.js';
 import type { RunHistory } from './run-history.js';
+import { LIMIT_STOPPED_RUN } from '../types/orchestration.js';
 import type { InboxItem, PlannedPipeline } from '../types/index.js';
 import { detectInjectionAcross, wrapChannelMessage, wrapUntrustedData } from './data-boundary.js';
 import { CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained, type Containment } from './containment.js';
@@ -756,7 +757,10 @@ export function resolveChatContext(
   const trace = stepResults
     .map(s => `  [${s.status}] ${isStepIdShape(s.step_id) && !stored?.length ? storedName(s.step_id, MAX_STEP_ID_CHARS) : shownRunStepId(s.step_id, stored)}${s.error ? ` — ${storedLine(s.error, MAX_ERR_CHARS)}` : ''}`)
     .join('\n');
-  const hasFailure = run.status === 'failed' || stepResults.some(s => s.status === 'failed' || s.error);
+  // A run a spending limit stopped is its own end: its stopped step's row is no failure to diagnose,
+  // and running it again would meet the same limit.
+  const limitStopped = run.status === LIMIT_STOPPED_RUN;
+  const hasFailure = !limitStopped && (run.status === 'failed' || stepResults.some(s => s.status === 'failed' || s.error));
   // Only point at the editable workflow if it still exists — a run can outlive a
   // deleted workflow, and naming a gone id would dead-end the fix.
   const wfExists = !!run.workflow_id && runHistory.getPlannedPipeline(run.workflow_id) !== undefined;
@@ -773,7 +777,9 @@ export function resolveChatContext(
         ? `\nThis chat has read data through a store connection, so it can only read and explain this run here; changing the workflow is not available in it.`
         : `\nDiagnose with diagnose_workflow_run (run_id "${run.id}")` +
           (wfExists ? `, fix with update_workflow_steps (workflow_id "${run.workflow_id}"), then re-run with run_workflow.` : '.')
-      : '')
+      : limitStopped
+        ? `\nThis run stopped at a spending limit before a step. It did not fail. The steps that finished keep their results. Do not diagnose it or run it again now: it would stop at the same limit. The limits can be changed under Settings → Limits.`
+        : '')
   );
 }
 
