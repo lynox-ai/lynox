@@ -1042,7 +1042,7 @@ describe('S1: every way a backup or a bundle is made goes through the strip', ()
   });
 
   it('the backup strips after the last copy and before the checksums, the manifest, the encryption, the verification and the upload', () => {
-    const create = body(source('core/backup.ts'), 'private async _createBackup(): Promise<BackupResult> {');
+    const create = body(source('core/backup.ts'), 'private async _createBackup(keepUnverified: boolean): Promise<BackupResult> {');
     const at = (needle: string): number => {
       const i = create.indexOf(needle);
       expect(i, needle).toBeGreaterThanOrEqual(0);
@@ -1059,12 +1059,13 @@ describe('S1: every way a backup or a bundle is made goes through the strip', ()
       const text = readFileSync(p, 'utf-8');
       return [...text.matchAll(/(\S*)createBackup\(/g)].map((m) => `${p.slice(ROOT.length + 1)}: ${m[1] ?? ''}`);
     });
-    // The pre-update backup and the safety backup before a restore are in backup.ts; the nightly
-    // task and the route call the manager.
+    // The pre-update backup, the safety backup before a restore and the fresh backup before the
+    // newest passes its age bound are in backup.ts; the nightly task and the route call the manager.
     expect(calls.sort()).toEqual([
       'core/backup.ts: _',
       'core/backup.ts: ',
       'core/backup.ts: this._',
+      'core/backup.ts: this.',
       'core/backup.ts: this.',
       'core/backup.ts: this.',
       'core/worker-loop.ts: backupManager.',
