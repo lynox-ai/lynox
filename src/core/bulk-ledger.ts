@@ -252,6 +252,8 @@ export type BulkInvalidReason =
   // before-image; `translationRefusal`, bulk-translation-checks.ts). Never against the plan or a model.
   /** a translation states a link (a script scheme such as `javascript:` included), an e-mail address, a phone number or a character reference its source does not */
   | 'translation_new_mark'
+  /** a translated title or SEO text holds a link, an e-mail address or a bare domain its source does not (`checkSeoText`): a link and an address are refused even where the source states them */
+  | 'translation_seo_mark'
   /** a translation states a number its source does not, as often and with the same unit */
   | 'translation_new_number'
   /** the text to translate or its translation names a price (`namesPrice`): left out, before a model is called where the text to translate does */
