@@ -38,7 +38,7 @@ import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
 import type { LynoxConfig } from '../types/index.js';
 import {
-  CONTAINED_COPY_TABLE, containedCopyGaps, containedLeftOutOf, copyEngine, stripContainedFromCopies, ledgersInDir, reportIdsInDir, type ContainedCopies,
+  CONTAINED_COPY_TABLE, containedCopyGaps, containedLeftOutOf, copyEngine, liveStampedReportIds, notesKeptFor, stripContainedFromCopies, ledgersInDir, reportIdsInDir, type ContainedCopies,
 } from './contained-copy.js';
 
 /** Every value of a contained container carries this; no copy may hold it. */
@@ -551,6 +551,7 @@ describe('an encrypted engine.db: the seeded profile line of a contained chat is
 describe('a copy of history.db keeps the run notes of the clean reports it carries only', { timeout: 30_000 }, () => {
   const STAMPED = 'aaaa1111';
   const CLEAN = 'bbbb2222';
+  const NOFILE = 'cccc3333';
   const BUNDLE_KEY = Buffer.alloc(32, 5);
 
   /**
@@ -648,17 +649,91 @@ describe('a copy of history.db keeps the run notes of the clean reports it carri
     expect(readFileSync(join(result.path, 'history.db')).equals(manager.copied!)).toBe(true);
   });
 
-  for (const [what, index] of [['does not read', '{not json'], ['is not a list', JSON.stringify({ id: CLEAN })]] as const) {
-    it(`fails, and keeps no backup, when the index of the copied reports ${what}`, async () => {
+  for (const [what, index] of [['does not read', '{not json'], ['is not a list', JSON.stringify({ id: NOFILE })]] as const) {
+    it(`backup succeeds when the index of the copied reports ${what}: the note of the report without a file goes, the one with a file stays`, async () => {
+      const src = withReportNotes({ contained: false });
+      const h = new RunHistory(join(src, 'history.db'));
+      try { h.recordArtifactRun(NOFILE, 1, 'run-without-chat', `${KEPT}report without a file`); } finally { h.close(); }
+      writeFileSync(join(src, 'artifacts', 'index.json'), index);
+      const result = await new BackupManager(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
+      expect(result.error).toBeUndefined();
+      expect(notesIn(join(result.path, 'history.db'))).toEqual([CLEAN]);
+    });
+
+    it(`bundle when the index of the reports ${what}: no note stays`, () => {
       const src = withReportNotes({ contained: false });
       writeFileSync(join(src, 'artifacts', 'index.json'), index);
-      const backupDir = join(dir, 'backups');
-      const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
-      expect(result.success).toBe(false);
-      expect(result.error).toMatch(/index of the copied reports/);
-      expect(readdirSync(backupDir)).toEqual([]);
+      const result = new MigrationExporter({ lynoxDir: src, vaultKey: 'a-src-vault-key-for-the-report-notes' }).export(BUNDLE_KEY);
+      expect(notesInImage(historyImage(result))).toEqual([]);
     });
   }
+
+  it('bundle without artifacts/: no note stays', () => {
+    const src = withReportNotes({ contained: false });
+    rmSync(join(src, 'artifacts'), { recursive: true });
+    const result = new MigrationExporter({ lynoxDir: src, vaultKey: 'a-src-vault-key-for-the-report-notes' }).export(BUNDLE_KEY);
+    expect(notesInImage(historyImage(result))).toEqual([]);
+  });
+
+  // An id in both roots: the store never takes such a file or entry in as clean (artifact-store.ts).
+  for (const contained of [true, false]) {
+    const where = contained ? 'with contained containers' : 'without any contained container';
+    for (const [how, put] of [
+      ['a file artifacts/<id>.html', (src: string): void => { writeFileSync(join(src, 'artifacts', `${STAMPED}.html`), 'x'); }],
+      ['an entry in the clean index', (src: string): void => {
+        writeFileSync(join(src, 'artifacts', 'index.json'), JSON.stringify([{ id: CLEAN, title: 'c', type: 'markdown', version: 1 }, { id: STAMPED, title: 's', type: 'markdown', version: 1 }]));
+      }],
+    ] as const) {
+      it(`backup, ${where}: a stamped id that artifacts/ also names by ${how} keeps no note`, async () => {
+        const src = withReportNotes({ contained });
+        put(src);
+        const result = await new BackupManager(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
+        expect(result.error).toBeUndefined();
+        expect(notesIn(join(result.path, 'history.db'))).toEqual([CLEAN]);
+      });
+
+      it(`bundle, ${where}: a stamped id that artifacts/ also names by ${how} keeps no note`, () => {
+        const src = withReportNotes({ contained });
+        put(src);
+        const result = new MigrationExporter({ lynoxDir: src, vaultKey: 'a-src-vault-key-for-the-report-notes' }).export(BUNDLE_KEY);
+        expect(notesInImage(historyImage(result))).toEqual([CLEAN]);
+      });
+    }
+  }
+
+  for (const [what, damage] of [
+    ['does not read', (src: string): void => { writeFileSync(join(src, 'artifacts-contained', 'index.json'), '{not json'); }],
+    ['is not a list', (src: string): void => { writeFileSync(join(src, 'artifacts-contained', 'index.json'), JSON.stringify({ id: STAMPED })); }],
+    ['is a link', (src: string): void => {
+      rmSync(join(src, 'artifacts-contained', 'index.json'));
+      symlinkSync(join(dir, 'nowhere.json'), join(src, 'artifacts-contained', 'index.json'));
+    }],
+  ] as const) {
+    it(`the live stamped index ${what}: backup and bundle succeed and keep no note`, async () => {
+      const src = withReportNotes({ contained: false });
+      damage(src);
+      const result = await new BackupManager(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
+      expect(result.error).toBeUndefined();
+      expect(notesIn(join(result.path, 'history.db'))).toEqual([]);
+      const bundle = new MigrationExporter({ lynoxDir: src, vaultKey: 'a-src-vault-key-for-the-report-notes' }).export(BUNDLE_KEY);
+      expect(notesInImage(historyImage(bundle))).toEqual([]);
+    });
+  }
+
+  it('without a live stamped directory nothing is taken off: the clean note stays', async () => {
+    const src = withReportNotes({ contained: false });
+    rmSync(join(src, 'artifacts-contained'), { recursive: true });
+    const result = await new BackupManager(src, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null).createBackup();
+    expect(result.error).toBeUndefined();
+    expect(notesIn(join(result.path, 'history.db'))).toEqual([CLEAN]);
+    expect(liveStampedReportIds(join(src, 'artifacts-contained'))).toEqual([]);
+  });
+
+  it('the kept notes: carried minus stamped, none when the stamped ids cannot be read', () => {
+    expect(notesKeptFor([CLEAN, STAMPED], [STAMPED])).toEqual([CLEAN]);
+    expect(notesKeptFor([CLEAN], [])).toEqual([CLEAN]);
+    expect(notesKeptFor([CLEAN], 'unreadable')).toEqual([]);
+  });
 
   it('reads the copied reports with lstat: a link where the folder, the index or the versions are throws, absent is absent', () => {
     const at = join(dir, 'reports');
@@ -669,16 +744,16 @@ describe('a copy of history.db keeps the run notes of the clean reports it carri
     expect(reportIdsInDir(at).sort()).toEqual([STAMPED, CLEAN].sort());
     // A dangling link as the index.
     symlinkSync(join(dir, 'nowhere.json'), join(at, 'index.json'));
-    expect(() => reportIdsInDir(at)).toThrow(/index of the copied reports is not a plain file/);
+    expect(() => reportIdsInDir(at)).toThrow(/index of a directory of reports is not a plain file/);
     rmSync(join(at, 'index.json'));
     // A link to a folder as versions/.
     rmSync(join(at, 'versions'), { recursive: true });
     mkdirSync(join(dir, 'elsewhere'));
     symlinkSync(join(dir, 'elsewhere'), join(at, 'versions'));
-    expect(() => reportIdsInDir(at)).toThrow(/versions of the copied reports are not a directory/);
+    expect(() => reportIdsInDir(at)).toThrow(/versions of a directory of reports are not a directory/);
     // A link to a folder as the folder itself.
     symlinkSync(at, join(dir, 'reports-link'));
-    expect(() => reportIdsInDir(join(dir, 'reports-link'))).toThrow(/copy of artifacts\/ is not a directory/);
+    expect(() => reportIdsInDir(join(dir, 'reports-link'))).toThrow(/A directory of reports is not a directory/);
   });
 
   it('the table names both parts for the sink', () => {
@@ -767,7 +842,7 @@ describe('S3: per sink, what the sink erases live is not in the copy', () => {
     mkdirSync(join(copies, 'sweeps'), { recursive: true });
     for (const store of ['engine.db', 'history.db', 'agent-memory.db']) snapshotSqlite(join(src, store), join(copies, store));
     for (const name of readdirSync(join(src, 'sweeps'))) writeFileSync(join(copies, 'sweeps', name), readFileSync(join(src, 'sweeps', name)));
-    const live = { engine: join(src, 'engine.db'), history: join(src, 'history.db'), vaultKey: null };
+    const live = { engine: join(src, 'engine.db'), history: join(src, 'history.db'), vaultKey: null, stampedArtifacts: join(src, 'artifacts-contained') };
     const at: ContainedCopies = { engine: join(copies, 'engine.db'), history: join(copies, 'history.db'), agentMemory: join(copies, 'agent-memory.db'), sweeps: ledgersInDir(join(copies, 'sweeps')), carriedReports: [] };
     stripContainedFromCopies(at, live);
 
