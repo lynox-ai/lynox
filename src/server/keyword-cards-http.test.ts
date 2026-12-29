@@ -10,7 +10,7 @@ import type { Engine } from '../core/engine.js';
 import { keywordCardChecksum, type KeywordCardParams, type KeywordFanout } from '../core/keyword-cards.js';
 import type { Stamp } from '../core/containment.js';
 import type { CatalogMatch } from '../core/shop-catalog-terms.js';
-import { KEYWORD_TYPED_REFUSALS, TypedTermsCheck, TYPED_CHECKS_PER_WINDOW } from './keyword-card-typed.js';
+import { KEYWORD_TYPED_PARTLY_TEXT, KEYWORD_TYPED_REFUSALS, TypedTermsCheck, TYPED_CHECKS_PER_WINDOW } from './keyword-card-typed.js';
 
 /**
  * The catalog read the typed-terms route calls, counted and, where a test sets `instead`, answered
@@ -602,8 +602,8 @@ describe('the keyword card routes (real engine)', () => {
       catalogRead.instead = async () => { erasing.mockReturnValue(true); return { ok: true, match: found([['kerze', 'kerze']], []) }; };
       const r2 = await typed(c, { version: c.version, terms: ['kerze'] });
       expect(r2.status).toBe(409);
-      // After the read: the card does not say that nothing was read.
-      expect(await r2.json()).toMatchObject({ code: 'erasing', partly: true });
+      // After the read: neither the card nor the message says that nothing was read.
+      expect(await r2.json()).toMatchObject({ code: 'erasing', partly: true, error: KEYWORD_TYPED_PARTLY_TEXT.erasing });
       expect(catalogRead.calls).toHaveLength(1);
       expect(stored(c.id)).toEqual(before);
     });
@@ -613,6 +613,7 @@ describe('the keyword card routes (real engine)', () => {
       vi.spyOn(containment(), 'erasing').mockReturnValue(true);
       const body = await (await typed(c, { version: c.version, terms: ['kerze'] })).json() as Record<string, unknown>;
       expect(body['code']).toBe('erasing');
+      expect(body['error']).toBe(KEYWORD_TYPED_REFUSALS.erasing[1]);
       expect('partly' in body).toBe(false);
     });
 
@@ -640,7 +641,8 @@ describe('the keyword card routes (real engine)', () => {
       expect(b1).toMatchObject({ code: 'connection_scopes', scopes: { named: ['read_orders', 'read_customers'], others: false } });
       expect('partly' in b1).toBe(false);
       catalogRead.instead = async () => ({ ok: false, refusal: 'connection_scopes', beyond: null, partly: true });
-      expect(await (await typed(c, { version: c.version, terms: ['kerze'] })).json()).toMatchObject({ code: 'connection_scopes', scopes: null, partly: true });
+      expect(b1['error']).toBe(KEYWORD_TYPED_REFUSALS.connection_scopes[1]);
+      expect(await (await typed(c, { version: c.version, terms: ['kerze'] })).json()).toMatchObject({ code: 'connection_scopes', scopes: null, partly: true, error: KEYWORD_TYPED_PARTLY_TEXT.connection_scopes });
       expect(stored(c.id)).toEqual(before);
     });
 

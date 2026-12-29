@@ -55,6 +55,15 @@ export const KEYWORD_TYPED_REFUSALS: Readonly<Record<TypedTermsRefusal, readonly
   aborted: [503, 'The check was stopped before the catalog was read. Nothing was added.'],
 };
 
+/**
+ * The text of a refusal that came after the catalog was read in part or whole (`partly`), where the
+ * text above says nothing was read. The web UI words these itself; this is what other clients get.
+ */
+export const KEYWORD_TYPED_PARTLY_TEXT: Readonly<Record<'erasing' | 'connection_scopes', string>> = {
+  erasing: 'This store connection is being removed. Nothing was sent or added. To keep using the store, connect it again once the removal is complete.',
+  connection_scopes: 'The connection to this store may read more than a chat may read through it, so nothing was sent or added. Limit the store\'s app in Shopify to scopes for products, files, inventory and translations, then connect the store again.',
+};
+
 /** The text of a `terms_invalid` refusal, by what is wrong with the terms. */
 export const TYPED_TERMS_PROBLEM_TEXT: Readonly<Record<TermsProblem, string>> = {
   none: 'Type at least one search term.',

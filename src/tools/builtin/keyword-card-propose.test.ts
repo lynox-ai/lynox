@@ -398,6 +398,17 @@ describe('a catalog read refused for a cause connecting again does not help with
     expect(received).toEqual([]);
   });
 
+  it('a removal found on a later page says the read stopped, and stores no card', async () => {
+    const first = JSON.stringify({ data: { products: { nodes: [product(1, 'Kerze Rot', 'Kerze')], pageInfo: { hasNextPage: true, endCursor: 'c1' } } } });
+    respond = async () => new Response(first, { status: 200, headers: { 'content-type': 'application/json' } });
+    // The handler and the first page's attach see no removal; the second page's attach does.
+    vi.spyOn(containment, 'erasing').mockImplementation(() => received.length > 0);
+    const out = await propose(chat('chat-1'));
+    expect(received).toHaveLength(1);
+    expect(out).toBe('Not run: this store connection is being removed. lynox stopped reading the catalog and sent nothing. No keyword card was made. Tell the user that to keep using the store, they connect it again once the removal is complete (api_setup action "connect").');
+    expect(cards.listForThread('chat-1')).toEqual([]);
+  });
+
   it('a self-hosted instance is refused by that cause: connecting again does not change it', async () => {
     vi.stubEnv('LYNOX_MANAGED_CONTROL_PLANE_URL', '');
     const out = await propose(chat('chat-1'));
@@ -412,7 +423,7 @@ describe('after the read', () => {
     vi.spyOn(containment, 'erasing').mockImplementation(() => received.length > 0);
     const out = await propose(chat('chat-1'));
     expect(received).toHaveLength(1);
-    expect(out).toBe('Not run: this store connection is being removed. lynox stopped reading the catalog and sent nothing. No keyword card was made. Tell the user that to keep using the store, they connect it again once the removal is complete (api_setup action "connect").');
+    expect(out).toBe('Not run: this store connection is being removed. lynox read the catalog but sent nothing. No keyword card was made. Tell the user that to keep using the store, they connect it again once the removal is complete (api_setup action "connect").');
     expect(cards.listForThread('chat-1')).toEqual([]);
   });
 

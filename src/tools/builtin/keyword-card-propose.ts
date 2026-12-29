@@ -87,9 +87,16 @@ function scopesRefusal(beyond: CatalogScopesBeyond, owner: boolean, partly: bool
   return `${head} ${NOTHING_STORED} ${owner ? SCOPES_WAY_OWNER : SCOPES_WAY_ACCESS}${alone}`;
 }
 
-/** The refusal for a connection being removed: before the read, or found by it or after it (`partly`). */
-function erasingRefusal(owner: boolean, partly: boolean): string {
-  return `Not run: this store connection is being removed. ${partly ? 'lynox stopped reading the catalog and sent nothing.' : 'Nothing was read or sent.'} ${NOTHING_STORED} `
+/** What a connection being removed stopped: the read before it began, on a later page, or nothing after the read was done. */
+const ERASING_DONE = {
+  before: 'Nothing was read or sent.',
+  during: 'lynox stopped reading the catalog and sent nothing.',
+  after: 'lynox read the catalog but sent nothing.',
+} as const;
+
+/** The refusal for a connection being removed, by when the removal was found. */
+function erasingRefusal(owner: boolean, when: keyof typeof ERASING_DONE): string {
+  return `Not run: this store connection is being removed. ${ERASING_DONE[when]} ${NOTHING_STORED} `
     + (owner
       ? 'Tell the user that to keep using the store, they connect it again once the removal is complete (api_setup action "connect").'
       : 'Tell the user that for the store to be used further, the owner of this lynox instance has to connect it again once the removal is complete.');
@@ -103,7 +110,7 @@ function readRefusal(outcome: Extract<CatalogMatchResult, { ok: false }>, owner:
     case 'connection_refused': return `Not run: the store refused to let its catalog be read with this connection. ${NOTHING_STORED} `
       + (owner ? 'Tell the user that the store has to be connected again (api_setup action "connect"), then they can try again.' : 'Tell the user that the owner of this lynox instance has to connect the store again.');
     case 'connection_scopes': return scopesRefusal(outcome.beyond, owner, outcome.partly === true);
-    case 'connection_erasing': return erasingRefusal(owner, outcome.partly === true);
+    case 'connection_erasing': return erasingRefusal(owner, outcome.partly === true ? 'during' : 'before');
     case 'store_unavailable': return `Not run: lynox reaches Shopify stores only on an instance that lynox runs, so nothing was read or sent. ${NOTHING_STORED} Connecting again does not change that. Tell the user that on this instance the terms cannot be checked against the store's catalog.`;
     case 'read_failed': return `Not run: the store's catalog could not be read. ${NOTHING_STORED} Tell the user to try again in a new chat.`;
     case 'timeout': return `Not run: reading the store's catalog took too long. ${NOTHING_STORED} Tell the user to try again in a new chat.`;
@@ -199,7 +206,7 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     }
     const connection: StoreConnection = { kind: 'api', connectionId: profile.id, host: storeHost };
     const owner = isOwnerPrincipal(agent.principal);
-    if (containment.erasing(connection)) return erasingRefusal(owner, false);
+    if (containment.erasing(connection)) return erasingRefusal(owner, 'before');
     if (open) {
       // A contained chat proposes again only for the one connection it is contained for: anything
       // else would mix a second store into it. Asked again from the record after the read.
@@ -231,7 +238,7 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     // chat deleted (`ThreadStore.deleteThread`, thread-store.ts:363), with no await between the
     // two. So a card stored before that erasure is taken by it, and a card asked for after it
     // finds the chat marked deleted here and is not stored.
-    if (containment.erasing(connection)) return erasingRefusal(owner, true);
+    if (containment.erasing(connection)) return erasingRefusal(owner, 'after');
     if (threadStore.isDeleted(threadId)) return KEYWORD_CARD_CHAT_DELETED;
     // Off, one card per chat; on, one open card and at most the limit. Also for two calls of one
     // turn that both read the catalog before either stored.
