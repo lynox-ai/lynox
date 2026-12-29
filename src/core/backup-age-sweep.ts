@@ -87,7 +87,8 @@ export async function sweepBackupAge(
     }
     if (held === 'open') {
       // Only a mark that was read: one that cannot be read leaves the last backup as the way back.
-      const removed = manager.removePastBound(at);
+      // Read again just before: an erasure released since the first read removes nothing.
+      const removed = mark() === 'open' ? manager.removePastBound(at) : 0;
       if (removed > 0) {
         log(`[lynox:backup] Removed ${String(removed)} backup(s) at their age limit without a fresh one: the open deletion of a store connection's data holds it back. A fresh one follows once the deletion has finished\n`);
         return 'failed';

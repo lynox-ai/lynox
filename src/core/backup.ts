@@ -19,7 +19,7 @@ import { leaseWorkspaceFor } from './workspace-access.js';
 import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
-import { erasureOpenInFile, storeErasureBackupRefusal, storeErasureRestoreRefusal } from './containment-erasure.js';
+import { erasureOpenInFile, erasureStampInFile, storeErasureBackupRefusal, storeErasureRestoreRefusal } from './containment-erasure.js';
 import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 import { oneLineForLog } from './profile-value-shape.js';
@@ -992,14 +992,15 @@ export class BackupManager {
    * Refused while a store connection's data is being erased, whoever asks: a scheduled backup, the
    * one before an update, the owner's, the hourly one. The copy would carry that data on past the
    * erasure, for as long as the backup is kept. A mark that cannot be read counts as open. The
-   * erasure takes no lock, so the mark is asked again just before the copy is kept, and a copy it
-   * finds open then is removed.
+   * erasure takes no lock, so the record is read again once the copy is written, before it is
+   * checked or kept: a mark open then, or an erasure marked and released meanwhile, removes the copy.
    */
   async createBackup(opts: { readonly keepUnverified?: boolean } = {}): Promise<BackupResult> {
     this._running++;
     try {
-      if (this.storeErasureOpen()) return erasureRefused(this.lynoxDir, Date.now());
-      return await this._createBackup(opts.keepUnverified === true);
+      const seen = this.storeErasureSeen();
+      if (seen === null) return erasureRefused(this.lynoxDir, Date.now());
+      return await this._createBackup(opts.keepUnverified === true, seen);
     } finally {
       this._running--;
     }
@@ -1030,7 +1031,7 @@ export class BackupManager {
     return { ...result, pruned: this.pruneBackups(undefined, [previousVersion, result.manifest.version]) };
   }
 
-  private async _createBackup(keepUnverified: boolean): Promise<BackupResult> {
+  private async _createBackup(keepUnverified: boolean, seen: string): Promise<BackupResult> {
     const start = Date.now();
     const now = new Date();
     let timestamp = now.toISOString().replace(/[:.]/g, '').slice(0, 19) + 'Z';
@@ -1149,6 +1150,16 @@ export class BackupManager {
       // 8. Atomic rename tmp → final
       renameSync(tmpDir, finalDir);
 
+      // An erasure that began while the copy was made: the copy does not stay, checked or not, nor go up to Drive.
+      if (this.storeErasureSeen() !== seen) {
+        try {
+          rmSync(finalDir, { recursive: true, force: true });
+        } catch (err) {
+          process.stderr.write(`[lynox:backup] A backup made while a store connection's data began to be erased could not be removed (${(err as NodeJS.ErrnoException).code ?? 'unknown error'}) — remove the newest backup folder by hand\n`);
+        }
+        return erasureRefused(this.lynoxDir, start);
+      }
+
       // 9. Verify (skip SQLite integrity for encrypted backups — files are ciphertext)
       const verifiableFiles = files.filter(f => f.type !== 'directory');
       const verifyFiles = this.encrypt
@@ -1170,11 +1181,6 @@ export class BackupManager {
           duration_ms: Date.now() - start,
           error: `Verification failed: ${verification.errors.join('; ')}`,
         };
-      }
-      // An erasure that began while the copy was made: it does not stay, nor go up to Drive.
-      if (this.storeErasureOpen()) {
-        rmSync(finalDir, { recursive: true, force: true });
-        return erasureRefused(this.lynoxDir, start);
       }
       this._whole.add(timestamp);
 
@@ -1285,9 +1291,9 @@ export class BackupManager {
     }
   }
 
-  /** Whether engine.db holds an open store erasure mark, or cannot be read; a seam for tests. */
-  protected storeErasureOpen(): boolean {
-    return erasureOpenInFile(join(this.lynoxDir, 'engine.db'));
+  /** engine.db's erasure record as a backup compares it (`erasureStampInFile`): null while a mark is open or it cannot be read; a seam for tests. */
+  protected storeErasureSeen(): string | null {
+    return erasureStampInFile(join(this.lynoxDir, 'engine.db'));
   }
 
   // ── Restore ──
@@ -2103,14 +2109,15 @@ export class BackupManager {
   }
 
   /**
-   * When the last backup passes the bound and goes, {@link BACKUP_BOUND_MARGIN_MS} before
-   * {@link BackupConfig.maxAgeDays} is reached: the newest in the folder in use, or, while that holds
-   * none, the newest in a former folder, which is kept in its place. Null without a bound or a backup.
+   * When the last usable backup passes the bound and goes, {@link BACKUP_BOUND_MARGIN_MS} before
+   * {@link BackupConfig.maxAgeDays} is reached: the newest in the folder in use that is not found
+   * broken (one whose check could not run counts), or, while that holds none, the newest in a former
+   * folder, which is kept in its place. Null without a bound or a backup.
    */
   lastGoesAt(): Date | null {
     const max = this.maxAgeDays;
     if (max === undefined) return null;
-    let newest = this.scanFolder(this.backupDir, false).backups.at(-1)?.createdAt;
+    let newest = this.scanFolder(this.backupDir, false).backups.filter((b) => this.checkState(b.name) !== 'broken').at(-1)?.createdAt;
     if (newest === undefined) {
       for (const dir of this.formerBackupDirs) {
         if (sameBackupFolder(dir, this.backupDir)) continue;

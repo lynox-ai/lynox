@@ -542,7 +542,7 @@ describe('a backup while a store connection\'s erasure is open', () => {
     const { BackupManager, backupOnVersionChange } = await import('./backup.js');
     const { storeErasureBackupRefusal } = await import('./containment-erasure.js');
     const backupDir = join(dir, 'backups');
-    class Unmarked extends BackupManager { protected override storeErasureOpen(): boolean { return false; } }
+    class Unmarked extends BackupManager { protected override storeErasureSeen(): string | null { return 'none'; } }
     erasureWith().begin(X);
     // The control: the same data with the mark not asked is backed up.
     const made = await new Unmarked(dir, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
@@ -574,7 +574,7 @@ describe('a backup while a store connection\'s erasure is open', () => {
   it('refused at the hourly fresh copy reads as disturbed, not as a failed copy', async () => {
     const { BackupManager } = await import('./backup.js');
     const backupDir = join(dir, 'backups');
-    class Unmarked extends BackupManager { protected override storeErasureOpen(): boolean { return false; } }
+    class Unmarked extends BackupManager { protected override storeErasureSeen(): string | null { return 'none'; } }
     await new Unmarked(dir, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
     erasureWith().begin(X);
     vi.useFakeTimers({ now: Date.now() + 40 * 24 * 60 * 60_000, toFake: ['Date'] });
@@ -593,13 +593,39 @@ describe('a backup while a store connection\'s erasure is open', () => {
     // The mark as the erasure would set it between the start and the end of the copy: it takes no lock.
     class MarkedMidway extends BackupManager {
       asked = 0;
-      protected override storeErasureOpen(): boolean { return ++this.asked > 1; }
+      readonly after: string | null;
+      constructor(after: string | null, ...args: ConstructorParameters<typeof BackupManager>) { super(...args); this.after = after; }
+      protected override storeErasureSeen(): string | null { return ++this.asked > 1 ? this.after : 'none'; }
     }
-    const backups = new MarkedMidway(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
-    expect(await backups.createBackup()).toMatchObject({ success: false, path: '', code: 'store_erasure_open' });
-    expect(backups.asked).toBe(2);
+    // Open at the second look; and one marked and released in between, which the record still shows.
+    for (const after of [null, '1:1']) {
+      const backups = new MarkedMidway(after, dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+      expect(await backups.createBackup()).toMatchObject({ success: false, path: '', code: 'store_erasure_open' });
+      expect(backups.asked).toBe(2);
+      expect(readdirSync(backupDir)).toEqual([]);
+      expect(backups.listBackups()).toEqual([]);
+    }
+    // Without a bound, and for the copy a restore keeps even when its check fails: the look comes before the check.
+    const unbound = new MarkedMidway(null, dir, { backupDir, retentionDays: 30, encrypt: false }, null);
+    expect(await unbound.createBackup({ keepUnverified: true })).toMatchObject({ code: 'store_erasure_open' });
     expect(readdirSync(backupDir)).toEqual([]);
-    expect(backups.listBackups()).toEqual([]);
+    // The control: the same record at both looks keeps the copy.
+    const same = new MarkedMidway('none', dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+    expect((await same.createBackup()).success).toBe(true);
+  });
+
+  it('reads an erasure that was marked and released as a change of the record', async () => {
+    const { erasureStampInFile } = await import('./containment-erasure.js');
+    const path = join(dir, 'engine.db');
+    const before = erasureStampInFile(path);
+    expect(before).not.toBeNull();
+    erasureWith().begin(X);
+    expect(erasureStampInFile(path)).toBeNull();
+    engine.getDb().prepare("UPDATE containment_erasures SET released_at = 'x'").run();
+    const after = erasureStampInFile(path);
+    expect(after).not.toBeNull();
+    expect(after).not.toBe(before);
+    expect(erasureStampInFile(join(dir, 'missing.db'))).toBe('none');
   });
 });
 
@@ -608,38 +634,32 @@ describe('the erasure view\'s word on the last local backup', () => {
   const now = new Date('2026-01-26T00:00:00Z');
   const goes = new Date('2026-01-30T23:00:00Z');
 
-  it('is not there while the retry cannot be reached from the app, which is so today', async () => {
+  it('is not there while the retry cannot be reached from the app, which is so today, and the backups are not read for it', async () => {
     const { ERASURE_RETRY_REACHABLE, lastBackupNotice } = await import('./containment-erasure.js');
     expect(ERASURE_RETRY_REACHABLE).toBe(false);
-    expect(lastBackupNotice(failed, goes, true, now)).toBeNull();
+    expect(lastBackupNotice(failed, () => { throw new Error('read'); }, true, now)).toBeNull();
     // The control: once reachable, the same erasure carries it.
-    expect(lastBackupNotice(failed, goes, true, now, true)).not.toBeNull();
+    expect(lastBackupNotice(failed, () => goes, true, now, true)).not.toBeNull();
   });
 
   it('names the day and the way out for a failed erasure on a provisioned instance, and nothing that names the store', async () => {
     const { lastBackupNotice } = await import('./containment-erasure.js');
-    expect(lastBackupNotice(failed, goes, true, now, true)).toEqual({
+    expect(lastBackupNotice(failed, () => goes, true, now, true)).toEqual({
       lastBackupGoesAt: '2026-01-30T23:00:00.000Z',
       lastBackupNote: 'On 2026-01-30, lynox deletes this instance\'s last local backup. lynox makes no new one until the erasure of the store data is through, or the backup would carry that data on. The erasure failed and has stopped. Ask lynox in the chat to start it again. Once it is through, lynox makes backups again.',
     });
   });
 
-  it('for an erasure whose settings could not be read names support, not the retry', async () => {
-    const { lastBackupNotice, storeUnreadableText } = await import('./containment-erasure.js');
-    const note = lastBackupNotice({ state: 'failed', failedStep: 'profile_unreadable' }, goes, true, now, true)?.lastBackupNote;
-    expect(note).toBe(`On 2026-01-30, lynox deletes this instance's last local backup. lynox makes no new one until the erasure of the store data is through, or the backup would carry that data on. ${storeUnreadableText(true)}`);
-    expect(note).not.toContain('start it again');
-  });
-
   it.each([
     ['a running erasure', { state: 'running' as const, failedStep: null }, goes, true],
     ['a finished erasure', { state: 'done' as const, failedStep: null }, goes, true],
+    ['an erasure whose settings could not be read, released at once', { state: 'failed' as const, failedStep: 'profile_unreadable' }, goes, true],
     ['a self-hosted instance', failed, goes, false],
     ['no backup', failed, null, true],
     ['a day already past', failed, new Date('2026-01-25T00:00:00Z'), true],
   ])('is not there for %s', async (_what, view, at, provisioned) => {
     const { lastBackupNotice } = await import('./containment-erasure.js');
-    expect(lastBackupNotice(view, at, provisioned, now, true)).toBeNull();
+    expect(lastBackupNotice(view, () => at, provisioned, now, true)).toBeNull();
   });
 });
 

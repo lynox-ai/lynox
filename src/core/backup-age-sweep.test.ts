@@ -213,6 +213,34 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(existsSync(join(lynoxDir, FRESH_BACKUP_OWED))).toBe(false);
   });
 
+  it('a newest found broken does not hide the last usable one: the word warns five days before that one goes', async () => {
+    const { manager, backupDir, lynoxDir, sweep, lines } = setup();
+    const usable = await made(manager);
+    openErasure(lynoxDir);
+    forward(10 * DAY);
+    // A newer backup another process made, whose files changed since.
+    const other = new Manager(lynoxDir, { backupDir, retentionDays: 30, encrypt: false }, null);
+    vi.spyOn(other as unknown as { storeErasureSeen(): string | null }, 'storeErasureSeen').mockReturnValue('none');
+    const spoilt = basename((await other.createBackup()).path);
+    writeFileSync(join(backupDir, spoilt, 'memory', 'facts.md'), 'changed');
+    forward(15 * DAY);
+    expect(await sweep()).toBe('failed');
+    expect(lines.at(-1)).toContain('The last backup goes at its age limit on 2026-01-30');
+    expect(names(backupDir)).toEqual([usable, spoilt]);
+  });
+
+  it('an erasure released while the round ran removes nothing at the bound', async () => {
+    const { manager, backupDir, lynoxDir, sweep } = setup();
+    const last = await made(manager);
+    const finish = openErasure(lynoxDir);
+    forward(31 * DAY);
+    const prune = manager.pruneBackups.bind(manager);
+    vi.spyOn(manager, 'pruneBackups').mockImplementationOnce((...a) => { finish(); return prune(...a); });
+    await sweep();
+    expect(names(backupDir)).toContain(last);
+    expect(existsSync(join(lynoxDir, FRESH_BACKUP_OWED))).toBe(false);
+  });
+
   it('with the folder in use empty, the last backup in a former folder is the one the word warns of', async () => {
     const s = setup();
     await made(s.manager);

@@ -1242,27 +1242,29 @@ export function storeErasureImportRefusal(provisioned: boolean = isProvisionedIn
 export const ERASURE_RETRY_REACHABLE: boolean = false;
 
 // owner text: the last local backup goes at its age limit while a store connection's erasure stays failed.
-export function lastBackupGoesText(goesAt: Date, profileUnreadable: boolean): string {
-  const head = `On ${goesAt.toISOString().slice(0, 10)}, lynox deletes this instance's last local backup. lynox makes no new one until the erasure of the store data is through, or the backup would carry that data on.`;
-  if (profileUnreadable) return `${head} ${storeUnreadableText(true)}`;
-  return `${head} The erasure failed and has stopped. Ask lynox in the chat to start it again. Once it is through, lynox makes backups again.`;
+export function lastBackupGoesText(goesAt: Date): string {
+  return `On ${goesAt.toISOString().slice(0, 10)}, lynox deletes this instance's last local backup. lynox makes no new one until the erasure of the store data is through, or the backup would carry that data on. The erasure failed and has stopped. Ask lynox in the chat to start it again. Once it is through, lynox makes backups again.`;
 }
 
 /**
  * What the erasure's view adds for its owner about the last local backup: only on an instance the
- * hosting provisioned, whose backups are bound; only for an erasure that ended failed, which holds
- * the fresh backup back until the owner starts it again; only while that backup has not gone yet;
- * and only once the retry is reachable ({@link ERASURE_RETRY_REACHABLE}).
+ * hosting provisioned, whose backups are bound; only for an erasure that ended failed and keeps its
+ * mark, which holds the fresh backup back until the owner starts it again (one whose settings could
+ * not be read is released at once and holds nothing back); only while that backup has not gone yet;
+ * and only once the retry is reachable ({@link ERASURE_RETRY_REACHABLE}). `goesAt` is asked last:
+ * it reads the backups.
  */
 export function lastBackupNotice(
   view: Pick<ContainmentErasureView, 'state' | 'failedStep'>,
-  goesAt: Date | null,
+  goesAt: () => Date | null,
   provisioned: boolean,
   now: Date,
   reachable: boolean = ERASURE_RETRY_REACHABLE,
 ): { readonly lastBackupGoesAt: string; readonly lastBackupNote: string } | null {
-  if (!reachable || !provisioned || view.state !== 'failed' || goesAt === null || goesAt <= now) return null;
-  return { lastBackupGoesAt: goesAt.toISOString(), lastBackupNote: lastBackupGoesText(goesAt, view.failedStep === 'profile_unreadable') };
+  if (!reachable || !provisioned || view.state !== 'failed' || view.failedStep === 'profile_unreadable') return null;
+  const at = goesAt();
+  if (at === null || at <= now) return null;
+  return { lastBackupGoesAt: at.toISOString(), lastBackupNote: lastBackupGoesText(at) };
 }
 
 // owner text: a backup refused while a store connection's data is being erased.
@@ -1284,6 +1286,25 @@ export function storeErasureRestoreRefusal(provisioned: boolean = isProvisionedI
  */
 export function erasureOpenInFile(path: string): boolean {
   return erasureMarkInFile(path) !== 'none';
+}
+
+/**
+ * What a backup compares before and after its copy: null while a mark is open or the file cannot be
+ * read, else how many erasures the file has recorded and the last one's row. An erasure that was
+ * marked and released while the copy was made changes it.
+ */
+export function erasureStampInFile(path: string): string | null {
+  if (!existsSync(path)) return 'none';
+  let db: Database.Database | null = null;
+  try {
+    db = new BetterSqlite3(path, { readonly: true, fileMustExist: true });
+    const row = db.prepare('SELECT COUNT(*) AS n, MAX(rowid) AS last, SUM(released_at IS NULL) AS open FROM containment_erasures').get() as { n: number; last: number | null; open: number | null };
+    return (row.open ?? 0) > 0 ? null : `${String(row.n)}:${String(row.last)}`;
+  } catch (err) {
+    return err instanceof Error && err.message === 'no such table: containment_erasures' ? 'none' : null;
+  } finally {
+    try { db?.close(); } catch { /* read-only handle */ }
+  }
 }
 
 /** The same with an open mark and an unreadable file told apart, for a caller that names the cause. */

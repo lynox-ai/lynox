@@ -187,6 +187,11 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
     why: 'who holds the one slot an export and an erasure share (`export-slot.ts`): across processes, since the export command runs beside the HTTP API. Bound to this container\'s running jobs, so it never travels',
   },
   {
+    name: '.backup-fresh-owed', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
+    erase: REMOVE,
+    why: 'that a fresh local backup is owed (`backup.ts`, `removePastBound`): the last ones went at their age limit while a store connection\'s erasure held the fresh one back, and the hourly check reports it until a whole one is there. About this data dir\'s backups, so it never travels; an erasure of all data takes it with it',
+  },
+  {
     name: '.restore-lock', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
     erase: keep('the lock a restore or a migration import holds while it replaces the data dir; it names a process and a time, no content'),
     why: 'who holds the restore lock (`restore-lock.ts`) for other processes on the same data dir: a restore or import running elsewhere refuses this one. Bound to a running process, so it never travels',
