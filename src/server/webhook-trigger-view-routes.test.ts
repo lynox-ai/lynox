@@ -64,17 +64,19 @@ describe('webhook trigger view routes (real engine)', () => {
    * One recorded event of `triggerId`, ended as `end`. Each event is received at least a millisecond
    * after the one before: two events in the same millisecond have no order, and the list sorts by time.
    */
-  function event(triggerId: string, end: 'received' | 'failed' | 'dropped' | 'failed_no_values', reason = 'The workflow run did not complete.'): string {
+  function event(triggerId: string, end: 'received' | 'failed' | 'dropped' | 'failed_no_values' | 'failed_unreadable', reason = 'The workflow run did not complete.'): string {
     const l = ledger();
     const key = `k-${String(dedup++)}`;
     const now = new Date(Date.now() + dedup).toISOString();
     l.record({ triggerId, dedupKey: key, now, headers: { 'x-shopify-topic': 'products/update' }, state: end === 'dropped' ? 'dropped' : 'received', reason: end === 'dropped' ? reason : undefined, values: { title: 'Secret value of a third party' } });
     const id = l.listByTrigger(triggerId).find((e) => e.dedupKey === key)!.id;
-    if (end === 'failed' || end === 'failed_no_values') {
+    if (end === 'failed' || end === 'failed_no_values' || end === 'failed_unreadable') {
       expect(l.begin(id, 'a-1')).toBe(true);
       expect(l.finish(id, 'a-1', { state: 'failed', reason })).toBe(true);
     }
     if (end === 'failed_no_values') engine().getEngineDb()!.getDb().prepare('UPDATE inbound_events SET values_json = NULL WHERE id = ?').run(id);
+    // Values kept, but under a key this instance no longer has: the stored text does not decrypt.
+    if (end === 'failed_unreadable') engine().getEngineDb()!.getDb().prepare('UPDATE inbound_events SET values_json = ? WHERE id = ?').run(`enc:${randomBytes(48).toString('base64')}`, id);
     return id;
   }
   const stateOf = (eventId: string): string | undefined =>
@@ -304,6 +306,31 @@ describe('webhook trigger view routes (real engine)', () => {
     const list = await request('session', 'GET', `/api/triggers/webhook/${t.id}/events`);
     const shown = new Map(((await list.json()) as { events: Array<{ id: string; runs_again: boolean }> }).events.map((e) => [e.id, e.runs_again]));
     expect([stopped, unreadable, bare, runnable].map((id) => shown.get(id))).toEqual([false, false, false, true]);
+  });
+
+  it('a failed event whose kept values this key cannot read is not offered again, and a start is refused as not runnable, not as gone', async () => {
+    const t = trigger('products/update');
+    const keyless = event(t.id, 'failed_unreadable');
+    const runnable = event(t.id, 'failed');
+    const list = await request('session', 'GET', `/api/triggers/webhook/${t.id}/events`);
+    const shown = new Map(((await list.json()) as { events: Array<{ id: string; runs_again: boolean }> }).events.map((e) => [e.id, e.runs_again]));
+    expect([keyless, runnable].map((id) => shown.get(id))).toEqual([false, true]);
+    const res = await request('session', 'POST', `/api/triggers/webhook/${t.id}/events/${keyless}/run`);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { code?: string }).code).toBe('not_rerunnable');
+    expect(stateOf(keyless)).toBe('failed');
+  });
+
+  it('the events route offers no start again while the trigger takes no events', async () => {
+    const t = trigger('products/update');
+    const failed = event(t.id, 'failed');
+    const runsAgain = async (): Promise<boolean | undefined> => {
+      const list = await request('session', 'GET', `/api/triggers/webhook/${t.id}/events`);
+      return ((await list.json()) as { events: Array<{ id: string; runs_again: boolean }> }).events.find((e) => e.id === failed)?.runs_again;
+    };
+    expect(await runsAgain()).toBe(true);
+    expect(new TriggerStore(engine().getEngineDb()!).setWebhookState(t.id, 'removed_by_provider', t.subscriptionId)).toBe(true);
+    expect(await runsAgain()).toBe(false);
   });
 
   it('a start by hand clears the first run\'s id and its unknown-outcome report, so this run is told on its own', async () => {

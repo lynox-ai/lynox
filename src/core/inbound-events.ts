@@ -57,7 +57,7 @@ export interface EndedEvent {
   /** When it took the state it is in. */
   endedAt: string;
   reason: string | null;
-  /** Whether it still holds its values; never the values themselves. */
+  /** Whether it still holds values this instance's key can read; never the values themselves. */
   hasValues: boolean;
 }
 
@@ -206,11 +206,12 @@ export class InboundEventStore {
    */
   listEnded(triggerId: string, since: string, limit: number): EndedEvent[] {
     return (this.db.prepare(
-      `SELECT id, state, received_at, updated_at, reason, values_json IS NOT NULL AS has_values FROM inbound_events
+      `SELECT id, state, received_at, updated_at, reason, values_json FROM inbound_events
        WHERE trigger_id = ? AND state IN ('failed', 'dropped') AND received_at >= ?
        ORDER BY received_at DESC, id DESC LIMIT ?`,
-    ).all(triggerId, since, limit) as Array<{ id: string; state: 'failed' | 'dropped'; received_at: string; updated_at: string; reason: string | null; has_values: number }>)
-      .map((r) => ({ id: r.id, state: r.state, receivedAt: r.received_at, endedAt: r.updated_at, reason: r.reason, hasValues: r.has_values === 1 }));
+    ).all(triggerId, since, limit) as Array<{ id: string; state: 'failed' | 'dropped'; received_at: string; updated_at: string; reason: string | null; values_json: string | null }>)
+      // Values this instance's key can no longer read count as gone, as the run again route reads them.
+      .map((r) => ({ id: r.id, state: r.state, receivedAt: r.received_at, endedAt: r.updated_at, reason: r.reason, hasValues: r.values_json !== null && this.engine.tryDec(r.values_json) !== null }));
   }
 
   /** How many of the trigger's events received since `since` failed. */

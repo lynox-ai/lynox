@@ -210,6 +210,15 @@ describe('a webhook trigger\'s row', () => {
 		expect(deletes.map((c) => c.url)).toEqual(['/api/triggers/webhook/w-1']);
 	});
 
+	it('a webhook trigger whose view could not be read is still deleted through the webhook trigger route', async () => {
+		vi.spyOn(window, 'confirm').mockReturnValue(true);
+		rows = [{ ...WEBHOOK_ROW }];
+		await render();
+		q('[data-trigger-delete]')!.click();
+		await settle();
+		expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.url)).toEqual(['/api/triggers/webhook/w-1']);
+	});
+
 	it('a plain plan is still deleted through the task route (control)', async () => {
 		vi.spyOn(window, 'confirm').mockReturnValue(true);
 		rows = [{ ...WEBHOOK_ROW, id: 'p-1', source: 'cron', schedule_cron: '0 9 * * 1' }];

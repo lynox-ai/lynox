@@ -434,8 +434,9 @@
 		busy[trigger.id] = true;
 		try {
 			// A webhook trigger goes through its own route, which removes its subscription at the store
-			// first; the task delete refuses one that still holds a subscription.
-			if (trigger.webhook !== undefined) {
+			// first; the task delete refuses one that still holds a subscription. Chosen by the source,
+			// so a row whose webhook view could not be read is still deleted through it.
+			if (trigger.source === 'webhook' || trigger.webhook !== undefined) {
 				const res = await fetch(`${getApiBase()}/triggers/webhook/${trigger.id}`, { method: 'DELETE' });
 				if (!res.ok) addToast(webhookRefusalText(await res.json().catch(() => undefined)), 'error');
 				await loadTriggers();
