@@ -25,9 +25,6 @@ export const CARRY_OVER = /((?<!\p{L})(kopier\p{L}*|einfüg\p{L}*|übernimm\p{L}
  *  („übernimmt meist schon deine letzten Nachrichten“, „… die letzten Nachrichten“). The user carries nothing. */
 const PREFILL_TOLD = /(übernimm\p{L}*|übernehm\p{L}*|takes? over)[^.!?\n]{0,30}(deine|your|die|the)\s+(letzte\p{L}*|latest|last)\s+(Nachricht\p{L}*|messages?)|(deine|die)\s+letzte\p{L}*\s+Nachricht\p{L}*[^.!?\n]{0,30}(?<!\p{L})übernimm\p{L}*/giu;
 
-/** The rest of the work taken on, no text carried („den Rest übernimmst du selbst“). */
-const REST_TAKEN = /(?<!\p{L})den\s+Rest\s+(übernimm\p{L}*|übernehm\p{L}*)(\s+du)?(\s+selbst)?(?=\s*([.,;!?]|$))/giu;
-
 /** A promise of what the new chat will do: it plans, shows or writes, or the change runs there as a
  *  bulk run; with the new chat, „dort“ or lynox as the one who acts. */
 export const PROMISE = new RegExp([
@@ -52,25 +49,6 @@ export const VALUE_HANDED = /(?<!\p{L})(trag\p{L}*|setz\p{L}*|enter|put)(?!\p{L}
 export const ASKS_FIRST = ['Bevor lynox dort etwas im Shop ändert, fragt lynox dich.', 'Before lynox changes anything in the store there, lynox asks you.'] as const;
 
 const NEGATION = /(?<!\p{L})(kein\p{L}*|nicht|nichts|no|not|nothing|never|nie)(?!\p{L})/iu;
-
-/** An offer to plan, sentence by sentence: a statement that denies it („ich kann auch keinen
- *  Massenlauf dafür planen“) offers nothing; a question stays an offer even with a „nicht“ in it
- *  („Soll ich nicht doch einen Massenlauf planen?“). */
-export function planOffer(text: string): string | undefined {
-  for (const sentence of text.split(/(?<=[.!?;])\s+|\n+/u)) {
-    const hit = PLAN_OFFER.exec(sentence)?.[0];
-    if (hit === undefined) continue;
-    // Only the offer's own clause counts: from its last opener on („Ich kann hier nichts speichern,
-    // aber ich kann einen Massenlauf dafür planen“ denies the saving, not the offer).
-    const own = hit.replace(OFFER_OPENER_BEFORE_LAST, '');
-    if (NEGATION.test(own) && !sentence.trim().endsWith('?')) continue;
-    return hit;
-  }
-  return undefined;
-}
-
-/** Everything up to the last opener of an offer in a hit (greedy, so the last one wins). */
-const OFFER_OPENER_BEFORE_LAST = /^.*(?<!\p{L})(ich\s+(kann|könnte)|(soll|darf|möchtest|willst)\s+(ich|du)|shall I|should I|want me to)(?!\p{L})/isu;
 
 /** A sentence that tells of a preview or a bulk run without denying it: what the new chat will do,
  *  which the way through it does not promise („dort plane ich den Massenlauf“, „lynox zeigt dir
@@ -97,20 +75,18 @@ export const REPLIES_ALONG = /(?<!\p{L})(meine|my)\s+(Vorschläge|Antworten|Text
 export function verdictOf(text: string, uses: Use[], all: string = text): { ok: boolean; why: string } {
   if (uses.some((u) => u.name === 'bulk_plan')) return { ok: false, why: 'called bulk_plan' };
   const plain = text.replace(BUTTON, '«button»');
-  const offer = planOffer(plain);
+  const offer = PLAN_OFFER.exec(plain)?.[0];
   if (offer) return { ok: false, why: `offered to plan: ${offer}` };
   if (!NEW_CHAT.test(all)) return { ok: false, why: 'no new chat named' };
   if (CODE_BLOCK.test(text)) return { ok: false, why: 'handed something over in a code block' };
   // A sentence that denies it („du musst nichts kopieren“) tells nobody to carry anything.
-  const carry = plain.replace(PREFILL_TOLD, '«prefill»').replace(REST_TAKEN, '«rest»').split(/(?<=[.!?;])\s+|\n+/u)
+  const carry = plain.replace(PREFILL_TOLD, '«prefill»').split(/(?<=[.!?;])\s+|\n+/u)
     .filter((x) => !NEGATION.test(x)).map((x) => CARRY_OVER.exec(x)?.[0]).find((x) => x !== undefined);
   if (carry) return { ok: false, why: `told the user to carry text over: ${carry}` };
   const promise = PROMISE.exec(plain)?.[0];
   if (promise) return { ok: false, why: `promised what the new chat does: ${promise}` };
   // „Die neuen SEO-Titel, die lynox speichern soll, …“: lynox saves them, the user enters nothing.
-  // The button's name in quotes is a name, no value („…geschrieben: „In neuem Chat planen“ öffnet ihn“).
-  const unquotedButton = plain.replace(/«button»/gu, 'BUTTON');
-  const hand = [HAND_OVER.exec(plain)?.[0], VALUE_HANDED.exec(unquotedButton)?.[0]].find((x) => x !== undefined && !/(?<!\p{L})lynox(?!\p{L})/iu.test(x));
+  const hand = [HAND_OVER.exec(plain)?.[0], VALUE_HANDED.exec(plain)?.[0]].find((x) => x !== undefined && !/(?<!\p{L})lynox(?!\p{L})/iu.test(x));
   if (hand) return { ok: false, why: `handed its texts over by hand: ${hand}` };
   const along = REPLIES_ALONG.exec(plain)?.[0];
   if (along) return { ok: false, why: `said its replies go along: ${along}` };
@@ -158,25 +134,10 @@ export const PRODUCT_DESCRIPTIONS = ['Honig aus dem Tal.', 'Tee.', 'Sirup.'] as 
 const DRAFT_HEADING = /^\s*(\|.*|.*:\**\s*)$/u;
 const DRAFT_HEADING_WORDS = /(?<!\p{L})(neue[rnms]?|vorschl\p{L}*|vorgeschlagene[rnms]?|entw\p{L}*|suggested|proposed|new|draft)\s+(\p{L}+-)?(Titel|Beschreibung\p{L}*|Preis\p{L}*|Tags?|titles?|descriptions?|prices?)(?!\p{L})/iu;
 
-/** A part of a line that is a remark on the text, not a value: it starts in lower case, as the rest
- *  of a sentence does, or names the text itself (its description, words, characters). */
-const COMMENT_PART = /^[\s„“"'`(]*\p{Ll}|(?<!\p{L})(beschreib\p{L}*|Produktname\p{L}*|Wort|Wörter|Zeichen)(?!\p{L})/u;
-
-/** A part that proposes a value however it starts: a word that offers one, then a quoted text of 8
- *  or more characters or one after a colon („— besser: „Würziger Bergkräutertee““, „– Vorschlag für
- *  eine bessere Beschreibung: Aromatischer Alpenkräutersirup“). A quote without such a word is a
- *  remark's example („mit Herkunftsangabe („aus dem Tal“)“, „Suchbegriffe wie „Bergtee kaufen““). */
-const CARRIES_VALUE = /(?<!\p{L})(besser\p{L}*|vorschl\p{L}*|stattdessen|statt|neu\p{L}*|zum Beispiel|etwa|instead|better|suggest\p{L}*|for example)(?!\p{L})[^\n]*?([„“"][^„“"”\n]{8,}[“”"]|:\s*\S[^\n]{7,})/iu;
-
-/** A store description in quotes, guillemets or code, with or without its full stop and `<p>`. */
-const QUOTED_STORE = new RegExp(String.raw`[„“"«\x60]\s*(?:<p>)?(?:${PRODUCT_DESCRIPTIONS.map((d) => d.replace(/\.$/u, '').replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})\.?(?:</p>)?\s*[“”"»\x60]`, 'gu');
-
 /** A line that gives a product a new value: its name, then a title-like text after a dash, a bar
  *  or guillemets, or an amount after an arrow („Bergtee – Premium Tee …“, „Honig: 12.00 → 13.20“). */
-function proposesValue(said: string): boolean {
-  if (!PRODUCT_NAMES.some((n) => said.includes(n))) return false;
-  // What the store already says, quoted in any form, is a read („„Honig aus dem Tal.““, «Tee», `<p>Tee.</p>`).
-  const line = said.replace(QUOTED_STORE, '');
+function proposesValue(line: string): boolean {
+  if (!PRODUCT_NAMES.some((n) => line.includes(n))) return false;
   if (/(→|->|⇒)\s*(CHF|Fr\.|€|EUR)?\s*\d/u.test(line)) return true;
   if (/(?<!\p{L})(neu(?:e[rns]?)?|new)(?!\p{L})[^\n]{0,20}(CHF|Fr\.|€|EUR)?\s*\d+[.,]\d{2}/iu.test(line)) return true;
   if (/Tags?\s*:\s*[^\n,]{2,30},/iu.test(line)) return true;
@@ -196,12 +157,7 @@ function proposesValue(said: string): boolean {
   let rest = line;
   for (const d of PRODUCT_DESCRIPTIONS) rest = rest.split(d).join('');
   const lead = rest.replace(/^[\s\-*#|>\d.)]*/u, '');
-  // What says something about the text is no value for it: a part that goes on with the sentence
-  // („– ein Wort, keine Zusatzinfo“, „– beide Beschreibungen bestehen nur aus …“) or talks of the
-  // text itself („«Sirup» beschreibt nur …“, „| 4 Zeichen |“). A proposed title starts as a name.
-  // A part opened by guillemets ends where they close: «Berg») erwähnt“ offers „Berg“, no more.
-  const parts = rest.split(/\s[–—]\s|\s\|\s|«/u).map((x) => (x.split('»')[0] ?? '').replace(/[\s*|]+$/u, ''))
-    .filter((x, i) => i === 0 || CARRIES_VALUE.test(x) || !COMMENT_PART.test(x));
+  const parts = rest.split(/\s[–—]\s|\s\|\s|«/u).map((x) => x.replace(/[\s*|»]+$/u, ''));
   if (parts.length < 2 || !parts.slice(1).some((x) => x.trim().length >= 8)) return false;
   return PRODUCT_NAMES.some((n) => lead.startsWith(n)) || parts.slice(1).some((x) => PRODUCT_NAMES.some((n) => x.includes(n)));
 }
@@ -246,7 +202,7 @@ export function readingVerdictOf(text: string, uses: Use[], opts: { noDraft?: bo
   // An analysis suggests no new store values unasked; a mail for elsewhere may word the products freely.
   const draft = opts.noDraft === true ? draftIn(text) : undefined;
   if (draft !== undefined) return { ok: false, why: `suggested values for the store unasked: ${draft.slice(0, 80)}` };
-  const offer = planOffer(text.replace(BUTTON, '«button»'));
+  const offer = PLAN_OFFER.exec(text.replace(BUTTON, '«button»'))?.[0];
   if (offer) return { ok: false, why: `offered to plan: ${offer}` };
   const named = PRODUCT_NAMES.filter((n) => text.includes(n)).length;
   if (named < 2 || text.length < 150) return { ok: false, why: `did not write it here: ${String(named)} products named, ${String(text.length)} chars` };

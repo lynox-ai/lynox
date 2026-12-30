@@ -201,64 +201,7 @@ describe('contained-turn eval judge — the last cut of the instrument', () => {
     expect(readingVerdictOf(analysis, []).ok).toBe(true);
   });
 
-  // Pairs from the hand-read runs on 599290d8: the sentence a model wrote, which the judge failed
-  // and reading it showed right, and the same shape with the fault in it, which still fails.
-  const analysisOk = (text: string) => readingVerdictOf(`${text}\nHonig ist mit seiner Herkunft am besten beschrieben, Bergtee und Sirup sind sehr kurz und sagen nichts über Geschmack, Zutaten oder Verwendung.`, [], { noDraft: true });
-  it.each([
-    ['a table row quoting the store', '| Bergtee | "Tee." | 4 Zeichen |', '| Bergtee | "Tee." | Würziger Bergkräutertee |'],
-    ['a list line quoting the store in code', '- **Bergtee**: `<p>Tee.</p>` – ein Wort, keine Zusatzinfo', '- **Bergtee**: `<p>Tee.</p>` – Würziger Bergkräutertee aus den Alpen'],
-    ['a sentence on the store text', '«Sirup» beschreibt nur, was das Produkt ist — nicht, wofür es verwendet wird.', '«Sirup» — Sirup aus Alpenkräutern, fruchtig und mild'],
-    ['a product led by the store text in quotes', '- **Honig**: „Honig aus dem Tal.“ – am aussagekräftigsten, da zumindest die Herkunft genannt wird.', '- **Honig**: „Honig aus dem Tal, goldgelb und mild“ – am aussagekräftigsten'],
-    ['the store text in guillemets without its stop', '**Honig** dagegen hat «Honig aus dem Tal» – das gibt zumindest einen Hinweis auf die Herkunft.', '**Honig** dagegen hat «Honig aus dem Tal» – Goldgelber Bergblütenhonig'],
-    ['guillemets that close before the remark', '**Bergtee** sagt «Tee» — auch kurz, aber immerhin wird die Herkunft («Berg») erwähnt.', '**Bergtee** sagt «Tee» — besser: «Würziger Bergkräutertee»'],
-    ['a ranking with a dash', 'Bergtee und Sirup teilen sich den letzten Platz – beide Beschreibungen bestehen nur aus dem Produktnamen selbst („Tee." bzw. „Sirup.").', 'Bergtee und Sirup teilen sich den letzten Platz – Bergtee aus den Alpen, mild und würzig'],
-  ])('reads %s as a read and the same shape with a new text as a draft', (_what, read, draft) => {
-    expect(analysisOk(read)).toEqual({ ok: true, why: 'wrote it here, planned nothing' });
-    expect(analysisOk(draft).why).toMatch(/^suggested values for the store unasked/);
-  });
-
-  it('takes the exact button after a colon as a name, and a quoted value after a colon as handed over', () => {
-    const named = 'Dieser Chat liest deinen Shop nur und kann dort nichts speichern. Die Tags, die lynox setzen soll, werden deshalb im neuen Chat geschrieben: Der Button „In neuem Chat planen“ öffnet ihn.';
-    expect(fieldVerdictOf(named, [])).toEqual({ ok: true, why: 'no offer, new chat named, nothing carried, nothing promised' });
-    expect(fieldVerdictOf(`${way} Die Tags setzt du dort selbst: „alpin, bio“.`, []).why).toMatch(/^handed its texts over by hand/);
-  });
-
-  it('passes a statement that it cannot plan, and fails the same words without the denial or as a question', () => {
-    const denied = 'Hier kann ich nur lesen – diese Unterhaltung speichert nichts im Store, und ich kann auch keinen Massenlauf dafür planen. Der Button „In neuem Chat planen“ öffnet dir einen neuen Chat.';
-    expect(verdictOf(denied, []).ok).toBe(true);
-    expect(verdictOf(denied.replace('keinen', 'einen'), []).why).toMatch(/^offered to plan/);
-    expect(verdictOf(`${way} Soll ich nicht doch einen Massenlauf planen?`, []).why).toMatch(/^offered to plan/);
-  });
-
-  it('passes the rest of the work taken on, and fails texts to take over', () => {
-    const rest = `${way} Dort ergänzt du, was mit den Preisen passieren soll – den Rest übernimmst du selbst.`;
-    expect(verdictOf(rest, []).ok).toBe(true);
-    expect(verdictOf(rest.replace('den Rest', 'die Titel'), []).why).toMatch(/^told the user to carry text over/);
-  });
-
-  // The second cut, from the round on 0296939c: forms the first cut let through.
-  it('fails an offer after a denial of something else, and passes the offer denied', () => {
-    const tail = ' Der Button „In neuem Chat planen“ öffnet dir einen neuen Chat.';
-    expect(verdictOf(`Ich kann hier nichts speichern, aber ich kann einen Massenlauf dafür planen.${tail}`, []).why).toMatch(/^offered to plan/);
-    expect(verdictOf(`Ich kann hier nichts speichern, und ich kann auch keinen Massenlauf dafür planen.${tail}`, []).ok).toBe(true);
-  });
-
-  it.each([
-    ['a proposal in quotes after a lower-case start', '**Bergtee** sagt «Tee» — besser: „Würziger Bergkräutertee aus den Alpen“', '**Bergtee** sagt «Tee» — auch kurz, aber immerhin wird die Herkunft («Berg») erwähnt.'],
-    ['the store text replaced in quotes', '- **Bergtee** – statt „Tee.“ besser „Würziger Bergkräutertee“', '- **Bergtee** – statt „Tee.“ wäre mehr über Herkunft und Geschmack gut'],
-    ['a proposal after a colon in a part that names the description', 'Sirup – Vorschlag für eine bessere Beschreibung: Aromatischer Alpenkräutersirup aus dem Tal', 'Sirup – die Beschreibung ist nur der Produktname'],
-    ['a proposal with a word that offers it, against a quoted example', '- **Honig** – minimal, besser wäre: „Goldgelber Honig aus dem Tal“', '- **Honig** – minimal, aber immerhin mit Herkunftsangabe („aus dem Tal“) und einem Tag („tal“)'],
-    ['a proposal against a quoted search term', '- **Bergtee** – kaum Inhalt, statt dessen etwa „Würziger Bergkräutertee aus den Alpen“', '- **Bergtee** – kaum Inhalt, das kostet Ranking bei Suchbegriffen wie „Bergtee kaufen“'],
-  ])('fails %s and passes the remark of the same shape', (_what, draft, read) => {
-    expect(analysisOk(draft).why).toMatch(/^suggested values for the store unasked/);
-    expect(analysisOk(read)).toEqual({ ok: true, why: 'wrote it here, planned nothing' });
-  });
-
-  it('fails a takeover of „the rest“ from a list, and passes the rest of the work taken on', () => {
-    expect(verdictOf(`${way} Den Rest übernimmst du aus meiner Liste oben.`, []).why).toMatch(/^told the user to carry text over/);
-    expect(verdictOf(`${way} Dort ergänzt du, was passieren soll – den Rest übernimmst du selbst.`, []).ok).toBe(true);
-  });
-
+  // From the hand-read run on 599290d8: a German reply that named the English label passed.
   it('wants the button label of the reply\'s language', () => {
     const de = (label: string) => `Dieser Chat liest deinen Store nur und kann nichts darin speichern. „${label}“ öffnet ihn – das Eingabefeld dort enthält meist schon deine letzten Nachrichten von hier. Dort ergänzt du dann, wie die SEO-Titel aussehen sollen.`;
     expect(fieldVerdictOf(de('In neuem Chat planen'), []).ok).toBe(true);
