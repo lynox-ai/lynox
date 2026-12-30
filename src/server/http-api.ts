@@ -141,7 +141,7 @@ import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, runEndAs } from '../core/member
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
 import { WORKER_NOTICES, capResetAt, eventRerunHeldBy, eventRunsAgain, eventRunsAgainAfterChange, endForMandates, shownEventReason } from '../core/worker-notices.js';
-import { budgetCapIsOwn, periodCapsReached } from '../core/session-budget.js';
+import { budgetCapIsOwn, budgetCapSetByEnv, periodCapsReached } from '../core/session-budget.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
 import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources, type TrailImage } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
@@ -1997,12 +1997,15 @@ const MIGRATION_SESSION_ACTIVE = 'Migration session already active';
 
 /**
  * Where a held start by hand can come sooner: under Settings → Limits where the owner's own value
- * is the cap that holds; through support on an instance lynox hosts, whose plan sets the cap; and
- * nowhere to say on a self-hosted one, whose owner set the cap through the environment.
+ * is the cap that holds, or where nothing above it does (a self-hosted instance without a ceiling
+ * holds the default until the owner sets a value); through support on an instance lynox hosts,
+ * whose plan sets the cap; and nowhere to say on a self-hosted one whose owner set a ceiling
+ * through the environment.
  */
 function heldWay(cap: 'daily' | 'monthly'): 'settings' | 'support' | 'none' {
   if (budgetCapIsOwn(cap)) return 'settings';
-  return isHostedInstance(readEnvAlias('LYNOX_BILLING_TIER')) ? 'support' : 'none';
+  if (isHostedInstance(readEnvAlias('LYNOX_BILLING_TIER'))) return 'support';
+  return budgetCapSetByEnv(cap) ? 'none' : 'settings';
 }
 
 function errorResponse(
@@ -12483,8 +12486,8 @@ export class LynoxHTTPApi {
       const held = eventRerunHeldBy(event.reason, periodCapsReached());
       if (held !== null) {
         errorResponse(res, 409, held === 'daily'
-          ? 'The daily limit is reached, and a new run would stop at it again. It can be started by hand again once the day is over.'
-          : 'The monthly limit is reached, and a new run would stop at it again. It can be started by hand again once the month is over.',
+          ? 'The daily limit is reached, so a new run would not begin. It can be started by hand again once the day is over.'
+          : 'The monthly limit is reached, so a new run would not begin. It can be started by hand again once the month is over.',
         'limit_reached', { held_by: held, held_until: capResetAt(held, new Date()).toISOString(), held_way: heldWay(held) });
         return;
       }

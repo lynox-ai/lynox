@@ -370,14 +370,14 @@ describe('webhook trigger view routes (real engine)', () => {
   describe('an event a spending limit ended, while the same period cap is reached', () => {
     type Listed = { id: string; runs_again: boolean; held_by?: string; held_until?: string; held_way?: string };
     /** Spend recorded today, against the caps given: the budget the route reads, as the engine sets it. */
-    const spend = (todayUSD: number, monthUSD: number, caps: { daily: number; monthly: number; own?: Array<'daily' | 'monthly'> }): void => {
+    const spend = (todayUSD: number, monthUSD: number, caps: { daily: number; monthly: number; own?: Array<'daily' | 'monthly'>; env?: Array<'daily' | 'monthly'> }): void => {
       const today = new Date().toISOString().slice(0, 10);
       // The rest of the month's spend on the 1st, or today when today is the 1st, so the day keeps its own.
       const first = `${today.slice(0, 7)}-01`;
       const rows = first === today
         ? [{ day: today, cost_usd: Math.max(todayUSD, monthUSD), run_count: 1 }]
         : [{ day: today, cost_usd: todayUSD, run_count: 1 }, { day: first, cost_usd: monthUSD - todayUSD, run_count: 1 }];
-      configurePersistentBudget({ costProvider: { getCostByDay: () => rows }, dailyCapUSD: caps.daily, monthlyCapUSD: caps.monthly, ownCaps: caps.own ?? [] });
+      configurePersistentBudget({ costProvider: { getCostByDay: () => rows }, dailyCapUSD: caps.daily, monthlyCapUSD: caps.monthly, ownCaps: caps.own ?? [], setByEnv: caps.env ?? [] });
     };
     const list = async (triggerId: string): Promise<Map<string, Listed>> => {
       const res = await request('session', 'GET', `/api/triggers/webhook/${triggerId}/events`);
@@ -403,12 +403,12 @@ describe('webhook trigger view routes (real engine)', () => {
       const refused = await run(t.id, stopped);
       expect(refused.status).toBe(409);
       expect(refused.body).toMatchObject({ code: 'limit_reached', held_by: 'daily', held_until: nextUtcMidnight(), held_way: 'settings' });
-      expect(String(refused.body['error'])).toContain('daily limit is reached');
+      expect(String(refused.body['error'])).toBe('The daily limit is reached, so a new run would not begin. It can be started by hand again once the day is over.');
       expect(stateOf(stopped)).toBe('failed');
     });
 
     it('at both caps the month holds, a run the cap kept from starting is held too, and a cap a self-hosted owner set through the environment names no way to sooner', async () => {
-      spend(5, 500, { daily: 5, monthly: 500 });
+      spend(5, 500, { daily: 5, monthly: 500, env: ['daily', 'monthly'] });
       const t = trigger('products/update');
       const noStep = event(t.id, 'failed', eventLimitStopped());
       const notStarted = event(t.id, 'failed', EVENT_CAP_NOT_STARTED);
@@ -420,6 +420,14 @@ describe('webhook trigger view routes (real engine)', () => {
         expect(refused.body).toMatchObject({ code: 'limit_reached', held_by: 'monthly', held_way: 'none' });
         expect(stateOf(id)).toBe('failed');
       }
+    });
+
+    it('on a self-hosted instance without a ceiling the default cap holds, and the owner can raise it in the settings', async () => {
+      spend(5, 5, { daily: 5, monthly: 500 });
+      const t = trigger('products/update');
+      const stopped = event(t.id, 'failed', eventLimitStopped(1));
+      expect((await list(t.id)).get(stopped)).toMatchObject({ runs_again: false, held_by: 'daily', held_way: 'settings' });
+      expect((await run(t.id, stopped)).body).toMatchObject({ code: 'limit_reached', held_way: 'settings' });
     });
 
     it('on an instance lynox hosts, a cap the owner did not set names support as the way to sooner', async () => {
