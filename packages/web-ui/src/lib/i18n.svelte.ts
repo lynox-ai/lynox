@@ -3051,6 +3051,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.read.workflows_stats_steps': { de: 'Statistik der Workflow-Schritte mit Kosten', en: 'Workflow step statistics with cost' },
 	'access_trail.read.workflow_stamp_preview': { de: 'Vorschau der Freigabe eines Workflows, mit seinen Schritten', en: 'Preview of approving a workflow, with its steps' },
 	'access_trail.read.workflow_takeover_preview': { de: 'Vorschau der Übernahme eines Workflows, mit seinen Schritten', en: 'Preview of taking over a workflow, with its steps' },
+	'access_trail.read.workflow_origin_preview': { de: 'Vorschau der Bestätigung eines Workflows, mit seinen Schritten', en: 'Preview of confirming a workflow, with its steps' },
 	'access_trail.read.task_stamp_preview': { de: 'Vorschau der Freigabe eines Plans, mit Auftrag', en: 'Preview of approving a plan, with its instruction' },
 	'access_trail.read.webhook_events': { de: 'Fehlgeschlagene und nicht ausgeführte Ereignisse eines Webhook-Triggers, mit Zeit und Grund', en: 'A webhook trigger\'s failed events and events that did not run, with their time and reason' },
 	'access_trail.read.trigger_takeover_preview': { de: 'Vorschau der Übernahme eines Plans, mit Auftrag und letztem Ergebnis', en: 'Preview of taking over a plan, with its instruction and last result' },
