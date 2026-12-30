@@ -23,6 +23,14 @@ describe('notAllowedRefusal', () => {
     );
   });
 
+  it('keeps why the write is held when no yes came', () => {
+    expect(notAllowedRefusal('dismissed', lead, held)).toBe(
+      'Blocked: outbound POST to api.example. The request needed a yes and did not get one, so it was not sent.'
+      + ' Why it is held: it sets the order status.'
+      + ' This says nothing about the token or the connection. Do not name another cause. Tell the user it was not sent. Send it again only if the user asks for it.',
+    );
+  });
+
   it('after an answer that was none of the choices, says only that it was not sent, then why', () => {
     expect(notAllowedRefusal('unrecognised', lead, held)).toBe(
       `Blocked: outbound POST to api.example. The request was not sent. Why it is held: it sets the order status. ${CONSENT_UNRECOGNISED_SENTENCE}`,
