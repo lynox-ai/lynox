@@ -8,7 +8,7 @@
  */
 
 import { closeSync, type Dirent, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statfsSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
 import { backupCheckDir, computeFileChecksum, STALE_CHECK_MS, sweepStaleChecks, computeManifestChecksum, verifyBackup } from './backup-verify.js';
@@ -1021,8 +1021,6 @@ export class BackupManager {
   private readonly _whole = new Set<string>();
   /** Names of backups in the folder in use found broken in this process; a backup is never written again. */
   private readonly _broken = new Set<string>();
-  /** Copies the look after the copy threw away (`createBackup`): never listed, resolved or restored, removed or not. */
-  private readonly _discarded = new Set<string>();
   /** Backups in the folder in use whose check could not run, by when (ms) it did not. */
   private readonly _unchecked = new Map<string, number>();
 
@@ -1260,12 +1258,10 @@ export class BackupManager {
 
       // An erasure that began while the copy was made: the copy does not stay, checked or not, nor go up to Drive.
       if (this.storeErasureSeen() !== seen) {
-        // Broken and thrown away before anything else: this process then neither lists, resolves nor
-        // restores it. Then it goes back to its temp name, still in flight, so no list and no restore
+        // Broken before anything else. Then it goes back to its temp name, still in flight, so no list
         // takes it, after a restart either, and a removal that fails leaves a temp the next backup
-        // removes a day later. If that rename fails too, its manifest goes first.
+        // removes a day later. If that rename fails, it is removed under its own name, manifest first.
         this._broken.add(timestamp);
-        this._discarded.add(timestamp);
         let gone = finalDir;
         try {
           renameSync(finalDir, tmpDir);
@@ -1275,7 +1271,10 @@ export class BackupManager {
           rmSync(join(gone, 'manifest.json'), { force: true });
           rmSync(gone, { recursive: true, force: true });
         } catch (err) {
-          process.stderr.write(`[lynox:backup] A backup made while a store connection's data began to be erased could not be removed (${(err as NodeJS.ErrnoException).code ?? 'unknown error'}) — remove the newest backup folder by hand\n`);
+          const code = (err as NodeJS.ErrnoException).code ?? 'unknown error';
+          process.stderr.write(gone === tmpDir
+            ? `[lynox:backup] A backup made while a store connection's data began to be erased could not be removed (${code}) — it is no longer listed, and the next backup removes it a day later\n`
+            : `[lynox:backup] A backup made while a store connection's data began to be erased could not be removed (${code}) — remove the newest backup folder by hand\n`);
         }
         return erasureRefused(this.lynoxDir, start);
       }
@@ -1439,10 +1438,6 @@ export class BackupManager {
    * files, and until then nothing may replace them again. A restore that failed releases it.
    */
   async restoreBackup(backupPath: string, options: RestoreOptions = {}): Promise<RestoreResult> {
-    const name = basename(backupPath);
-    if (name.endsWith('.tmp') || (resolve(dirname(backupPath)) === resolve(this.backupDir) && this._discarded.has(name))) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, error: 'This is not a backup that can be restored: it was not finished, or it was thrown away when it was made.' };
-    }
     let heldBy: ReturnType<typeof takeRestoreLock>;
     try {
       heldBy = takeRestoreLock('restore', this.lynoxDir);
@@ -1940,7 +1935,6 @@ export class BackupManager {
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       if (entry.name.endsWith('.tmp')) continue; // skip incomplete backups
-      if (this._discarded.has(entry.name)) continue;
       const manifestPath = join(this.backupDir, entry.name, 'manifest.json');
       if (!existsSync(manifestPath)) continue;
       try {
@@ -1977,8 +1971,6 @@ export class BackupManager {
 
   /** Resolve a backup ID (directory name) to its full path, or null if not found. */
   getBackupPath(backupId: string): string | null {
-    // A temp is no backup, nor a copy thrown away: neither is found, as neither is listed.
-    if (backupId.endsWith('.tmp') || this._discarded.has(backupId)) return null;
     const dir = join(this.backupDir, backupId);
     const manifestPath = join(dir, 'manifest.json');
     if (!existsSync(manifestPath)) return null;
