@@ -137,6 +137,13 @@ describe('the Shopify exchange on an instance that picked Mistral, before the ow
     ]);
   });
 
+  it('refuses a run from the workflow library, as a trigger start by hand, with a code the page words', async () => {
+    const res = await call('POST', '/api/workflows/zz-none/run');
+    expect(res.status).toBe(409);
+    expect(res.json['error']).toBe(PROVIDER_SWITCH_HELD);
+    expect(res.json['code']).toBe('provider_switch_held');
+  });
+
   it('a person with access cannot decide', async () => {
     const { loginSession } = await import('../../packages/web-ui/src/lib/server/auth.js');
     const mandate = loginSession(SECRET, {
@@ -170,6 +177,12 @@ describe('the Shopify exchange on an instance that picked Mistral, before the ow
     expect(cfg.json['provider_reset']).toBeNull();
     const health = await fetch(`${baseUrl}/api/health`);
     expect(((await health.json()) as Record<string, unknown>)['status']).toBe('ok');
+    // The control for the library's refusal: the same call now passes the hold and is refused
+    // further on, for a workflow that does not exist.
+    const run = await call('POST', '/api/workflows/zz-none/run');
+    expect(run.status).toBe(400);
+    expect(run.json['code']).not.toBe('provider_switch_held');
+    expect(run.json['error']).not.toBe(PROVIDER_SWITCH_HELD);
   });
 
   it('a client kept from the hold is held no longer once the owner decided, without a restart', () => {

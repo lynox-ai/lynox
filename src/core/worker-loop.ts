@@ -19,7 +19,7 @@ import { containThreadFrom, threadIsContained } from './containment.js';
 import { chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
-import { providerSwitchHeld } from './exchange-provider-reset.js';
+import { providerSwitchHeld, PROVIDER_SWITCH_HELD } from './exchange-provider-reset.js';
 import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
 import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_PROVIDER_SWITCH_NOT_STARTED } from './worker-notices.js';
@@ -1468,6 +1468,15 @@ export class WorkerLoop {
    * cause's kind instead of the sentence, as the title beside it is reduced to the id.
    */
   #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false, answered = false): void {
+    // The session refused the run for the provider switch hold (it answers with the hold's fixed
+    // text), a hold that began after the tick read it: recorded as the tick records one, with the
+    // hold's one push instead of a push for this plan.
+    if (said === PROVIDER_SWITCH_HELD) {
+      this.#logDidNotRun(task, 'stopped by the provider switch hold');
+      this.#recordNotRun(task, { kind: 'provider_switch', once: false }, 'run', runAs, firstCheck, false, answered);
+      this.#tellProviderSwitchHold();
+      return;
+    }
     const budget = session.getLastRunBudget?.();
     // The session sets at most one of these per run: the budget check returns before the run's
     // admission, where nothing of the AI budget being free is found; the content check comes after.

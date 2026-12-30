@@ -309,6 +309,19 @@ describe('held until the owner decides', () => {
     }
   });
 
+  it('holds a config.json that exists and cannot be read, which the engine would load as {} on Anthropic', () => {
+    for (const raw of ['not json', '{"provider":42}']) {
+      writeFileSync(join(dir, 'config.json'), raw);
+      expect(providerSwitchHeld(), raw).toBe(true);
+    }
+    recordProviderSwitchConsent('owner');
+    expect(providerSwitchHeld(), 'decided').toBe(false);
+    // The control: no file at all is no pick, not an unreadable one.
+    clearProviderSwitchConsent();
+    rmSync(join(dir, 'config.json'));
+    expect(providerSwitchHeld(), 'no file').toBe(false);
+  });
+
   it('holds nothing where the exchange cannot run Anthropic for the owner or nothing picks Mistral', () => {
     writeConfig({ provider: 'anthropic' });
     expect(providerSwitchHeld(), 'no Mistral pick').toBe(false);

@@ -243,9 +243,21 @@ const mockCpUsageSummary = vi.fn().mockResolvedValue(null);
 // Where the Brave key came from at the start, for the secrets/status restart rule; `undefined`
 // leaves the real answer.
 const braveSourceForTest = vi.hoisted(() => ({ value: undefined as 'env' | 'vault' | 'managed' | null | undefined }));
+// Whether reading the provider switch hold throws; `false` leaves the real answer.
+const providerHoldForTest = vi.hoisted(() => ({ throws: false }));
+vi.mock('../core/exchange-provider-reset.js', async (importActual) => {
+  const actual = await importActual<typeof import('../core/exchange-provider-reset.js')>();
+  return {
+    ...actual,
+    providerSwitchHeld: () => {
+      if (providerHoldForTest.throws) throw new Error('hold read failed');
+      return actual.providerSwitchHeld();
+    },
+  };
+});
 vi.mock('../core/engine-init.js', async (importActual) => {
   const actual = await importActual<typeof import('../core/engine-init.js')>();
-  return { ...actual, braveKeySource: () => (braveSourceForTest.value === undefined ? actual.braveKeySource() : braveSourceForTest.value) };
+  return { ...actual, braveKeySource:() => (braveSourceForTest.value === undefined ? actual.braveKeySource() : braveSourceForTest.value) };
 });
 vi.mock('../core/managed-usage-summary.js', async (importActual) => ({
   ...(await importActual<typeof import('../core/managed-usage-summary.js')>()),
@@ -656,6 +668,8 @@ vi.mock('../core/config.js', async (importOriginal) => ({
     api_key: 'sk-ant-secret-key',
   }),
   saveUserConfig: vi.fn(),
+  // The config above is readable; the held-switch check asks this beside it.
+  userConfigUnreadable: vi.fn().mockReturnValue(false),
   reloadConfig: vi.fn(),
   // The /api/config picker-label branch calls this for a managed hybrid tier_set. These
   // route tests don't assert the constraint semantics (FN-7 is verified live on staging),
@@ -1039,6 +1053,18 @@ describe('LynoxHTTPApi', () => {
       expect(res.status).toBe(200);
       const body = await res.json() as { status: string };
       expect(body.status).toBe('degraded');
+    });
+
+    it('says degraded when reading the provider switch hold fails, as every model client then sends nothing', async () => {
+      providerHoldForTest.throws = true;
+      try {
+        const res = await fetch(`${baseUrl}/health`);
+        expect(res.status).toBe(200);
+        expect((await res.json() as { status: string }).status).toBe('degraded');
+      } finally {
+        providerHoldForTest.throws = false;
+        (api as unknown as HealthHost).healthCache = null;
+      }
     });
 
     it('returns ok without auth', async () => {
@@ -19151,6 +19177,20 @@ describe('LynoxHTTPApi', () => {
       expect(body.stepErrors[0]!.error).toContain('step refused');
       // and the object shape is untouched
       expect(body.stepErrors[0]!.stepId).toBe('step-2');
+    });
+
+    it('POST /api/workflows/:id/run starts nothing when reading the provider switch hold fails', async () => {
+      // Counted as held, as in every model client: refused before the runner, with the hold's code.
+      mockRunSavedWorkflow.mockClear();
+      providerHoldForTest.throws = true;
+      try {
+        const res = await jsonFetch('/api/workflows/wf-1/run', { method: 'POST' });
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { code?: string }).code).toBe('provider_switch_held');
+        expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
+      } finally {
+        providerHoldForTest.throws = false;
+      }
     });
 
     it('POST /api/workflows/:id/run executes a saved workflow', async () => {

@@ -204,8 +204,9 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
  * A client built while the instance is held (`providerSwitchHeld`): every request asks again
  * whether the hold stands. While it does, the request throws the hold's text and sends nothing.
  * Once the owner has decided, the first request builds the client these options name, once, and
- * every later request goes to it, so a client a caller keeps from boot (the inbox classifier)
- * works without a restart.
+ * every later request goes to it. Options built from the Mistral pick are then refused by the
+ * provider list like any other; a caller that keeps a client from boot (the inbox classifier) gets
+ * one on the new provider through the engine's client switch (`engine.ts`), not through this.
  */
 function heldClient(opts: LLMClientOptions): Anthropic {
   let built: Anthropic | undefined;

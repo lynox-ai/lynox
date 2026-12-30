@@ -28,6 +28,7 @@ vi.mock('./exchange-provider-reset.js', async (importActual) => {
 import { WorkerLoop, extractWatchSignal, NOT_RUN_KEYS_MAX } from './worker-loop.js';
 import { reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
 import { WORKER_NOTICES, notRunReason, resetWhen } from './worker-notices.js';
+import { PROVIDER_SWITCH_HELD } from './exchange-provider-reset.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 import { PromptStore } from './prompt-store.js';
 import { admissionShortfall, configurePersistentBudget, releasePersistentBudget, resetPersistentBudget, reservePersistentBudget } from './session-budget.js';
@@ -226,6 +227,22 @@ describe('a run while model calls are held until the owner decides on the switch
     try { await loop.tick(); } finally { restore(); }
     expect(router.sent.map((m) => [m.title, m.body])).toEqual([[`\u26a0 ${WORKER_NOTICES.de.providerSwitchPushTitle}`, WORKER_NOTICES.de.providerSwitchPush]]);
     expect(notRunCalls(tm)[0]![1]).toBe(`${WORKER_NOTICES.de.providerSwitchHeld} ${WORKER_NOTICES.de.providerSwitchMissed}`);
+  });
+
+  it('a run the session refuses for a hold that began after the tick read it is the hold, not a check before the start', async () => {
+    const tm = makeTaskManager([makeTask()]);
+    const router = makeRouter();
+    const engine = makeEngine(tm, blockedSession(PROVIDER_SWITCH_HELD, undefined));
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const { lines, restore } = quietStderr();
+    try { await loop.tick(); } finally { restore(); }
+    expect(engine.createSession, 'the tick read no hold, so the run started').toHaveBeenCalled();
+    const calls = notRunCalls(tm);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe(`${EN.providerSwitchHeld} ${EN.providerSwitchMissed}`);
+    expect(calls[0]![3]).toEqual(expect.objectContaining({ cause: expect.objectContaining({ cause: { kind: 'provider_switch', once: false } }) }));
+    expect(router.sent, 'one push for the hold, none for the plan').toEqual([expect.objectContaining({ body: EN.providerSwitchPush, audience: 'owner' })]);
+    expect(lines.join('')).toContain('stopped by the provider switch hold');
   });
 
   it('a read of the hold that throws starts nothing', async () => {

@@ -3101,7 +3101,9 @@ export class LynoxHTTPApi {
       const { providerSwitchHeld } = await import('../core/exchange-provider-reset.js');
       providerHeld = providerSwitchHeld();
     } catch {
-      // A configuration that cannot be read holds nothing here; the engine's own load reports it.
+      // When this read fails, no model client sends (llm-client.ts throws, the worker counts it as
+      // held), so the operator's alert reads it as held too: it must not fall silent then.
+      providerHeld = true;
     }
     // Whether the instance log keeps its retention (audit-retention.ts), one word for the control
     // plane's monitor. A store that cannot answer cannot be keeping it either.
@@ -11160,6 +11162,19 @@ export class LynoxHTTPApi {
       if (principalHasEnded(runAs, (id) => this._mandateLive(id))) {
         errorResponse(res, 403, WORKFLOW_ENDED_REFUSAL, 'author_ended', { runs_as: runAs.kind === 'mandate' ? shownMandateEmail(runAs.email) : null });
         return;
+      }
+      // While model calls are held until the owner decides on the switch to Anthropic, a run from
+      // the library does not start, as a trigger's start by hand does not: refused before the
+      // claim, the trail and the runner's admission, so nothing is recorded or reserved. A failed
+      // read counts as held, as in every model client.
+      {
+        const { providerSwitchHeld, PROVIDER_SWITCH_HELD } = await import('../core/exchange-provider-reset.js');
+        let held: boolean;
+        try { held = providerSwitchHeld(); } catch { held = true; }
+        if (held) {
+          errorResponse(res, 409, PROVIDER_SWITCH_HELD, 'provider_switch_held');
+          return;
+        }
       }
       // Loaded BEFORE the claim is taken, and that order is load-bearing: this was the one
       // statement between taking the claim and the `try` below, so a rejected import left

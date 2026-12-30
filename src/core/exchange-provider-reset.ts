@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomicSync } from './atomic-write.js';
-import { getLynoxDir, loadConfig, readUserConfig, saveUserConfig } from './config.js';
+import { getLynoxDir, loadConfig, readUserConfig, saveUserConfig, userConfigUnreadable } from './config.js';
 import { processErrorText } from './error-egress.js';
 import { providerListApplies } from './contained-providers.js';
 import { poolSuppliesLLMKeys } from './llm/provider-keys.js';
@@ -232,12 +232,15 @@ export function clearProviderSwitchConsent(): void {
  * cannot run it, and the owner has not agreed to the switch. While held, every model client is
  * built as one that sends nothing (llm-client.ts), the boot leaves the pick as it is, and
  * `/api/health` answers `degraded`, which is the operator's alert.
+ *
+ * A `config.json` that exists and cannot be read counts as a Mistral pick: the engine loads it as
+ * `{}` and would run on Anthropic, which is the switch the owner has not agreed to.
  */
 export function providerSwitchHeld(): boolean {
   if (!providerListApplies() || !poolSuppliesLLMKeys()) return false;
   const anthropicKey = process.env['ANTHROPIC_API_KEY'];
   if (anthropicKey === undefined || anthropicKey === '') return false;
-  if (!configPicksMistral(readUserConfig())) return false;
+  if (!configPicksMistral(readUserConfig()) && !userConfigUnreadable()) return false;
   return !providerSwitchConsented();
 }
 
