@@ -184,6 +184,28 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
     expect(legacyMarker(seeded.legacy)).toBe(FIRST);
   });
 
+  it('a delete whose erasure fails releases the chat\'s deleting mark', async () => {
+    const { ks } = stores();
+    seedThread('t-mark-release');
+    const loop = (api as unknown as { engine: { getWorkerLoop: () => unknown } }).engine.getWorkerLoop();
+    if (loop === null) throw new Error('fixture: no worker loop');
+    const deleting = loop as { markChatDeleting: (id: string) => () => void };
+    const mark = deleting.markChatDeleting.bind(deleting);
+    const marks: string[] = [];
+    let releases = 0;
+    vi.spyOn(deleting, 'markChatDeleting').mockImplementation((id: string) => {
+      marks.push(id);
+      const release = mark(id);
+      return () => { releases++; release(); };
+    });
+    vi.spyOn(ks, 'markThreadDeleted').mockImplementationOnce(() => { throw new Error('disk I/O error'); });
+
+    expect((await deleteChat('t-mark-release')).status).toBe(500);
+
+    expect(marks).toEqual(['t-mark-release']);
+    expect(releases, 'released on the failure path too').toBe(1);
+  });
+
   it('a failed legacy marking answers 500 and leaves the chat; the retry keeps the durable first stamp', async () => {
     const { ts, ks, kl } = stores();
     const seeded = seedThread('t-legacy-fails');

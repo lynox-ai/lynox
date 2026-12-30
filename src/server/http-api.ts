@@ -8619,7 +8619,8 @@ export class LynoxHTTPApi {
       // a second delete finds no chat. The chat's slot run was stopped above (`reclaimRunSlot`), and
       // a workflow it started ends with it. A background task's run in the chat, or a workflow run
       // asking its question there, is stopped and recorded as stopped by the chat's deletion; a run
-      // picking up an answer from the chat meanwhile goes to a new thread. The delete waits for
+      // of this process picking up an answer from the chat meanwhile goes to a new thread (another
+      // engine process sees the chat deleted only once the delete commits). The delete waits for
       // those runs, at most ERASURE_WAIT_BOUND_MS (so it can take that long when one does not
       // stop). What a run still going after that writes outside run history is not marked; run
       // history blanks what lands under the chat. A question waited on is withdrawn. A contained

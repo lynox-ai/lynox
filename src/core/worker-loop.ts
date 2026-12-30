@@ -972,9 +972,10 @@ export class WorkerLoop {
   private ticking = false; // prevent overlapping ticks
   private readonly activeTasks = new Map<string, ActiveTask>();
   /**
-   * Chats a delete is erasing right now (`markChatDeleting`): a run picking up an answer from one
-   * goes to a new thread, as for a deleted chat, so nothing it writes lands under that chat while
-   * the erasure runs. Once the delete committed, the thread store's own mark covers it.
+   * Chats a delete in this process is erasing right now (`markChatDeleting`): a run of this process
+   * picking up an answer from one goes to a new thread, as for a deleted chat, so nothing it writes
+   * lands under that chat while the erasure runs. Another engine process does not see the mark;
+   * once the delete committed, the thread store's own mark covers every process.
    */
   readonly #chatsDeleting = new Map<string, number>();
   /**
@@ -1247,9 +1248,11 @@ export class WorkerLoop {
       }
     } else if (status === 'stopped' && slot?.chatDeleted === true) {
       // A run stopped because its chat was deleted says so, not "on your instruction". Not behind
-      // the pause switch: it pauses nothing. The member-connection and refusal lines stay: they
-      // are lynox's own lines for the owner, not the chat's content.
+      // the pause switch: it pauses nothing. The refused lines go with the result they are a block
+      // of, as for an access's end: their named line can carry text from outside. The
+      // member-connection lines stay: they are lynox's own lines for the owner.
       result = CHAT_DELETED_RESULT;
+      refused = undefined;
     }
     // A webhook run's event takes the end where nothing more specific was set: lynox's own
     // sentence, or the masked error of a run that threw.
@@ -2014,8 +2017,9 @@ export class WorkerLoop {
   }
 
   /**
-   * Mark the chat `threadId` as being deleted (`DELETE /api/threads/:id`), before the delete looks
-   * for its runs: a run picking up an answer from it from now on goes to a new thread. Returns the
+   * Mark the chat `threadId` as being deleted in this process (`DELETE /api/threads/:id`), before
+   * the delete looks for its runs: a run of this process picking up an answer from it from now on
+   * goes to a new thread. Another engine process sees the chat deleted only once the delete commits. Returns the
    * release, which the delete calls once its erasure has committed, or failed. Counted, so two
    * deletes of one chat at once release it only when both are done.
    */
