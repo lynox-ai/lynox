@@ -705,11 +705,21 @@ describe('a restore takes only a backup the list shows', () => {
   }
   const REFUSED = 'Refusing to restore: not a backup the backup list shows. Nothing was replaced.';
 
-  it('refuses a copy outside the backup folder, and nothing is replaced', async () => {
-    const { m, copy } = await copied(() => join(tmp, 'elsewhere'));
+  it('refuses a copy outside the backup folder, also under the name of a backup the list shows, and nothing is replaced', async () => {
+    const { m, made, copy } = await copied(made => join(tmp, 'elsewhere', basename(made)));
+    expect(m.listBackups().map(b => b.backup_id)).toContain(basename(copy));
     const result = await m.restoreBackup(copy, { allowUnverified: true });
     expect(result).toMatchObject({ success: false, error: REFUSED });
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+    // Control: the backup in the backup folder by that name is restored.
+    expect((await m.restoreBackup(made, { allowUnverified: true })).success).toBe(true);
+  });
+
+  it('the list leaves out a whole backup copied in under a name of another form, and it is not found', async () => {
+    const { m, copy } = await copied(made => join(dirname(made), 'copy-of-a-backup'));
+    expect(m.listBackups().map(b => b.backup_id)).not.toContain(basename(copy));
+    expect(m.listBackups()).toHaveLength(1);
+    expect(m.getBackupPath(basename(copy))).toBeNull();
   });
 
   it('refuses a copy under a backup temp\'s name, and nothing is replaced', async () => {
