@@ -259,6 +259,8 @@ describe('a run while model calls are held until the owner decides on the switch
   });
 
   it('a one-shot that ends or was stopped when the session refuses it for the hold is not said to start later', async () => {
+    // Ended, it is told that missed runs are not made up; stopped, it stays as it is and is told
+    // nothing of what comes next, as for any other cause.
     // Ended: a person with access set it going by an answer, so it is not retried as the plan's run.
     const answered = { id: 'p-1', session_id: 'thread-owner', question: 'Which customer?', answer: 'Acme', created_by: 'mandate:eva@kanzlei.example', mandate_id: 'TEST-GRANT-EVA' };
     const store = { getAnsweredForTrigger: vi.fn(() => answered), releaseTrigger: vi.fn(() => true), getPendingForTrigger: vi.fn(() => undefined) };
@@ -280,7 +282,7 @@ describe('a run while model calls are held until the owner decides on the switch
     for (const [label, tm] of [['ends', endsTm], ['stopped', stoppedTm]] as const) {
       const calls = notRunCalls(tm);
       expect(calls, label).toHaveLength(1);
-      expect(calls[0]![1], label).toBe(`${EN.providerSwitchHeld} ${EN.providerSwitchMissed}`);
+      expect(calls[0]![1], label).toBe(label === 'ends' ? `${EN.providerSwitchHeld} ${EN.providerSwitchMissed}` : EN.providerSwitchHeld);
       expect(calls[0]![3], label).toEqual(expect.objectContaining({ cause: expect.objectContaining({ cause: { kind: 'provider_switch', once: false } }) }));
       expect(calls[0]![3], label).not.toHaveProperty('retryAt');
     }

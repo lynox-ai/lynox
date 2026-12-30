@@ -1330,8 +1330,10 @@ export class WorkerLoop {
     const pickedUp = answered || (oneShot && startedByOther(this.#runSlotOf(task.id)));
     const ends = oneShot && !held && (pickedUp || cause.kind === 'content');
     // Inside a run, whether a one-shot held for the provider switch starts once lynox has switched
-    // is what happens to it here: given its retry time, it does; ended, stopped or waiting, it does
-    // not. Read here, not from the trigger's shape, so the sentence and the stored cause match.
+    // is what happens to it here: given its retry time, it does; ended, it does not. Stopped or
+    // waiting, it stays as it is, and the notice says nothing of what comes next (as for any other
+    // cause below). Read here, not from the trigger's shape, so the sentence and the stored cause
+    // match.
     const stated: NotRunCause = cause.kind === 'provider_switch' && at === 'run'
       ? { kind: 'provider_switch', once: oneShot && !held && !ends }
       : cause;
@@ -1354,8 +1356,9 @@ export class WorkerLoop {
     const waits = cap === 'daily' || cap === 'monthly' || cause.kind === 'hold' ? n.notRunWaits : n.notRunWaitsCheck;
     const then = byHand ? n.notRunByHand
       // Held until the owner decides on the switch to Anthropic: a one-shot stays due (refused at
-      // admission), anything else is not made up (`#providerSwitchRefused`).
-      : stated.kind === 'provider_switch' ? (stated.once ? n.providerSwitchOnce : n.providerSwitchMissed)
+      // admission, or given its retry inside its run), anything else is not made up
+      // (`#providerSwitchRefused`); a one-shot stopped or waiting meanwhile is told nothing more.
+      : stated.kind === 'provider_switch' ? (held ? undefined : stated.once ? n.providerSwitchOnce : n.providerSwitchMissed)
       : cause.kind === 'waiting' ? undefined
       : at === 'admission' ? waits
       // Stopped inside its run, a webhook event has ended: it does not stay due.
