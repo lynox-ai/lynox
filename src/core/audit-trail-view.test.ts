@@ -1083,7 +1083,8 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
       read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_metafield_read gid://shopify/Product/4`),
     ]);
     expect(new Map([...keys].map(([run, set]) => [run, [...set].sort()]))).toEqual(new Map([
-      ['run-1', ['gid://shopify/Product/4', 'gid://shopify/Product/7', 'gid://shopify/Product/9']],
+      // An image read's key too: it is named by its product's title and its place.
+      ['run-1', ['gid://shopify/MediaImage/3', 'gid://shopify/Product/4', 'gid://shopify/Product/7', 'gid://shopify/Product/9']],
       ['run-2', ['gid://shopify/Product/1']],
     ]));
   });
@@ -1102,10 +1103,9 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
     }
   });
 
-  it('names no list read, no image read and no REST read, and asks the ledger nothing for them', () => {
+  it('names no list read and no REST read, and asks the ledger nothing for them', () => {
     asked.length = 0;
     expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_products_list status:active`))).toBeUndefined();
-    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_read gid://shopify/MediaImage/3`))).toBeUndefined();
     expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_list`))).toBeUndefined();
     expect(nameOf(read(`GET api.example.com/v3/items/<key>`))).toBeUndefined();
     expect(asked).toEqual([]);
@@ -1119,6 +1119,30 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
     expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`), without)).toBeUndefined();
     // A row of another form (a stray word after the key) names nothing either.
     expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7 extra`))).toBeUndefined();
+  });
+
+  it('names an image read by its product\'s title and carries its place as numbers, asked with the run and the image key', () => {
+    const IMG = 'gid://shopify/MediaImage/3';
+    const asking: string[] = [];
+    const images: TrailNames = {
+      ...names,
+      bulkTarget: (runId, key) => { asking.push(`title ${runId} ${key}`); return key === IMG ? 'Linen Shirt' : undefined; },
+      bulkImage: (runId, key) => { asking.push(`image ${runId} ${key}`); return key === IMG ? { n: 2, of: 3, shared: true } : undefined; },
+    };
+    const got = nameReads([read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_read ${IMG}`)], images)[0] as TrailEvent;
+    expect([got.name, got.image]).toEqual(['Linen Shirt', { n: 2, of: 3, shared: true }]);
+    expect(asking.sort()).toEqual([`image run-1 ${IMG}`, `title run-1 ${IMG}`]);
+    // Without a title, the place alone; a count below the position is not one.
+    const bare = nameReads([read(`POST ${HOST}/x shopify_media_read ${IMG}`)], { ...images, bulkTarget: () => undefined, bulkImage: () => ({ n: 4, of: 3 }) })[0] as TrailEvent;
+    expect([bare.name, bare.image]).toEqual([undefined, { n: 4 }]);
+    // An image the run holds no place for, or a ledger that throws: nothing.
+    const none = nameReads([read(`POST ${HOST}/x shopify_media_read ${IMG}`)], { ...images, bulkTarget: () => undefined, bulkImage: () => { throw new Error('closed'); } })[0] as TrailEvent;
+    expect(none).not.toHaveProperty('image');
+    expect(none).not.toHaveProperty('name');
+    // A product read is never given an image's place.
+    const productRead = nameReads([read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`)], { ...names, bulkImage: () => ({ n: 1 }) })[0] as TrailEvent;
+    expect(productRead.name).toBe('Teekanne Blau');
+    expect(productRead).not.toHaveProperty('image');
   });
 
   it('shows a product title like any name: one line, cut at the most', () => {

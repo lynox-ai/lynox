@@ -352,7 +352,7 @@ export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
 	shopify_product_read: ['id', 'title', 'handle', 'descriptionHtml', 'productType', 'vendor', 'status', 'tags', 'seo', 'seo.title', 'seo.description'],
 	shopify_media_read: ['id', 'alt'],
 	shopify_products_list: ['id'],
-	shopify_media_list: ['id', 'media', 'media.id', 'media.mediaContentType'],
+	shopify_media_list: ['id', 'title', 'media', 'media.id', 'media.mediaContentType'],
 	shopify_metafield_definition: ['namespace', 'key', 'ownerType', 'type', 'type.name'],
 	shopify_metafield_read: ['id', 'title', 'handle', 'descriptionHtml', 'productType', 'vendor', 'tags', 'seo', 'seo.title', 'seo.description', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
 	shopify_metafield_value_read: ['id', 'title', 'handle', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],

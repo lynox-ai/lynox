@@ -35,8 +35,8 @@ import { KEYWORD_CARDS_PER_CHAT_MAX, KeywordCardStore, keywordCardsSink } from '
 import { RunHistory } from '../../core/run-history.js';
 import { ThreadStore } from '../../core/thread-store.js';
 import { PromptStore } from '../../core/prompt-store.js';
-import { ContainedSinkRegistry } from '../../core/contained-sinks.js';
-import { eraseThreads, registerThreadContentSinks, threadErasureIds, type ThreadErasureResult } from '../../core/thread-erasure.js';
+import { ContainedSinkRegistry, NO_CONTAINED_IDS, type ContainedTxSink } from '../../core/contained-sinks.js';
+import { eraseThreads, registerThreadContentSinks, threadErasureIds, type SinkCoverage, type ThreadErasureResult } from '../../core/thread-erasure.js';
 import {
   Containment, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS, KEYWORD_LIST_CONTAINED_REFUSAL, containedCallRefusal, threadIsContained,
 } from '../../core/containment.js';
@@ -537,6 +537,53 @@ describe('a chat deleted while its catalog is read (real chat erasure, real hist
     expect(erased.ok).toBe(true);
     expect(erased.ok && erased.sinks.find((s) => s.name === 'keyword-cards')).toMatchObject({ state: 'done', count: 1 });
     expect(cardRows('chat-1')).toBe(0);
+  });
+
+  it('a card asked for after the cards went in a first attempt of the connection\'s erasure is refused, and the retry leaves no card', async () => {
+    // The retry skips the cards' sink once it ran over the same chats (`covered`), so it would
+    // not take a card made in between: the open mark of the erasure is what keeps one from being made.
+    // The two attempts below follow that skip rule of the real retry (`ContainmentErasure.erase`),
+    // with the chats and the coverage given directly instead of read back from the record.
+    threads.createThread('chat-2', { title: 'other chat' });
+    expect(await propose(chat('chat-1'))).toMatch(/^Keyword card /);
+    expect(cardRows('chat-1')).toBe(1);
+    engineDb.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('erasure-1', 'api', 'shop-acme', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
+    let historyFails = true;
+    const registry = new ContainedSinkRegistry();
+    registry.register(keywordCardsSink);
+    registry.register({
+      name: 'history-step', reads: ['threads'], target: { kind: 'tx', db: 'history' },
+      erase: () => { if (historyFails) throw new Error('history.db is busy'); return 0; },
+    } satisfies ContainedTxSink);
+    const attempt = (covered: Readonly<Record<string, SinkCoverage>>): Promise<ThreadErasureResult> =>
+      eraseThreads(registry, { history: history.getDb(), engine: engineDb.getDb() },
+        { kind: 'api', connectionId: 'shop-acme', containerIds: { ...NO_CONTAINED_IDS, threads: ['chat-1'] } }, { covered });
+
+    const first = await attempt({});
+    expect(first.ok).toBe(false);
+    const ran = first.sinks.find((s) => s.name === 'keyword-cards');
+    expect(ran).toMatchObject({ state: 'done', count: 1, covered: { threads: ['chat-1'] } });
+    expect(cardRows('chat-1')).toBe(0);
+
+    const before = received.length;
+    const refused = 'Not run: this store connection is being removed. Nothing was read or sent. No keyword card was made. Tell the user that to keep using the store, they connect it again once the removal is complete (api_setup action "connect").';
+    // A new chat, which the retry does not reach, is refused by the open mark before it reads anything.
+    expect(await propose(chat('chat-2'))).toBe(refused);
+    expect(threadIsContained(containment, 'chat-2')).toBe(false);
+    // With the switch off, the chat in the erasure is turned away as contained before the mark is
+    // asked. With it on, a chat contained for this connection may propose again, and its new card
+    // is one the retry would skip: the open mark refuses it too.
+    expect(await propose(chat('chat-1'))).toBe(KEYWORD_LIST_CONTAINED_REFUSAL);
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '1');
+    expect(await propose(chat('chat-1'))).toBe(refused);
+    expect(received).toHaveLength(before);
+    expect(cardRows('chat-1') + cardRows('chat-2')).toBe(0);
+
+    historyFails = false;
+    const retry = await attempt({ 'keyword-cards': ran!.covered! });
+    expect(retry.ok).toBe(true);
+    expect(retry.sinks.map((s) => s.name)).toEqual(['history-step']);
+    expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM keyword_cards').get()).toEqual({ n: 0 });
   });
 });
 

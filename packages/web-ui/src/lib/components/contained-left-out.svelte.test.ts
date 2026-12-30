@@ -68,6 +68,8 @@ describe('containedLeftOutLine: the fixed text and its count forms', () => {
 		setLocale('de');
 		expect(containedLeftOutLine(counts(2, 0), 'migration', tf)).toBe('Bei diesem Umzug nicht mitgenommen: der Inhalt von 2 Chats, ' + DE_MIGRATION_TAIL);
 		expect(containedLeftOutLine(counts(1, 1), 'restore', tf)).toBe('Nicht wiederhergestellt: der Inhalt von 1 Chat und 1 Bulk-Lauf, ' + DE_RESTORE_TAIL);
+		// One chat and one bulk run are two: the move line keeps the plural, like the restore line.
+		expect(containedLeftOutLine(counts(1, 1), 'migration', tf)).toBe('Bei diesem Umzug nicht mitgenommen: der Inhalt von 1 Chat und 1 Bulk-Lauf, ' + DE_MIGRATION_TAIL);
 		expect(containedLeftOutLine(counts(1, 0), 'migration', tf)).toBe('Bei diesem Umzug nicht mitgenommen: der Inhalt von 1 Chat, ' + DE_MIGRATION_TAIL_ONE);
 		expect(containedLeftOutLine(counts(0, 1), 'migration', tf)).toBe('Bei diesem Umzug nicht mitgenommen: der Inhalt von 1 Bulk-Lauf, ' + DE_MIGRATION_TAIL_ONE);
 		expect(containedLeftOutLine(counts(1, 0), 'restore', tf)).toBe('Nicht wiederhergestellt: der Inhalt von 1 Chat, ' + DE_RESTORE_TAIL_ONE);

@@ -252,6 +252,9 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'vendor')).toBe('bulk.field.shopify.vendor');
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'productType')).toBe('bulk.field.shopify.productType');
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'tags')).toBe('bulk.field.shopify.tags');
+		// An image run's one field, not its raw name.
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'alt')).toBe('bulk.field.shopify.alt');
+		expect(bulkFieldLabelKey('shop.example.com', 'alt', true)).toBeNull();
 		for (const f of ['tr_title', 'tr_meta_title', 'tr_meta_description', 'tr_body_html']) expect(bulkFieldLabelKey('acme.myshopify.com', f), f).toBe(`bulk.field.shopify.${f}`);
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'tr_handle')).toBeNull();
 		expect(bulkFieldLabelKey('shop.example.com', 'tr_title', true)).toBeNull();
@@ -1525,6 +1528,19 @@ describe('going on from a run that halted', () => {
 		expect(before(1, EN, { kind: 'undo' })).toBe('Check the target with an error in the preview before you continue the undo.');
 		expect(before(0)).toBeNull();
 		expect(before(false)).toBeNull();
+	});
+
+	it('says in the undo offer that targets found already holding their value stay as they are', () => {
+		const ex = (found: number | undefined, open: number, i: BulkI18n) => bulkUndoExplainText({ undoableParts: { written: 4, open }, ...(found === undefined ? {} : { foundAsPlanned: found }) }, i);
+		expect(ex(1, 0, DE)).toBe(`${DE.t('bulk.undo.explain')} 1\u00a0Ziel hatte den geplanten Wert schon und bleibt, wie es ist.`);
+		expect(ex(2, 0, DE)).toBe(`${DE.t('bulk.undo.explain')} 2\u00a0Ziele hatten den geplanten Wert schon und bleiben, wie sie sind.`);
+		expect(ex(1, 0, EN)).toBe(`${EN.t('bulk.undo.explain')} 1\u00a0target already held the planned value and stays as it is.`);
+		expect(ex(3, 0, EN)).toBe(`${EN.t('bulk.undo.explain')} 3\u00a0targets already held the planned value and stay as they are.`);
+		// After the sentence about targets of which it is open, too.
+		expect(ex(1, 2, DE)).toMatch(/Bei 2\u00a0weiteren Zielen ist offen.* 1\u00a0Ziel hatte den geplanten Wert schon und bleibt, wie es ist\.$/);
+		// None found, or an engine that sends no count: the sentence as before.
+		expect(ex(0, 0, DE)).toBe(DE.t('bulk.undo.explain'));
+		expect(ex(undefined, 0, EN)).toBe(EN.t('bulk.undo.explain'));
 	});
 
 	it('names targets of which it is open whether the change arrived apart from the written ones, in the undo offer', () => {

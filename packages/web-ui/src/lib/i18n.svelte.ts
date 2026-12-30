@@ -874,6 +874,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.field.shopify.productType': { de: 'Produkttyp', en: 'Product type' },
 	'bulk.field.shopify.vendor': { de: 'Anbieter', en: 'Vendor' },
 	'bulk.field.shopify.tags': { de: 'Tags', en: 'Tags' },
+	'bulk.field.shopify.alt': { de: 'Alt-Text', en: 'Alt text' },
 	'bulk.field.woocommerce.name': { de: 'Produktname', en: 'Product name' },
 	'bulk.field.woocommerce.description': { de: 'Beschreibung', en: 'Description' },
 	'bulk.field.woocommerce.short_description': { de: 'Kurzbeschreibung', en: 'Short description' },
@@ -1211,6 +1212,22 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.markup.restores_note_active_mandate': { de: 'Dieses Markup war vor dem Lauf schon im Shop. Es enthält Markup, bei dem lynox nicht feststellen kann, dass es harmlos ist, etwa ein Skript oder eine eingebettete Seite. Die Rücknahme schreibt es so wieder hinein, wie es war.', en: 'This markup was in the shop before the run. It includes markup that lynox cannot confirm is harmless, such as a script or an embedded page. The undo writes it back as it was.' },
 	'bulk.target.host_rewrote': { de: 'Im Shop anders gespeichert', en: 'Stored differently in the shop' },
 	'bulk.target.product': { de: 'Produkt {n}', en: 'Product {n}' },
+	// An image target by its place among its product's images: after the product's title, or alone.
+	'bulk.target.image_n_of': { de: 'Bild {n} von {of}', en: 'image {n} of {of}' },
+	'bulk.target.image_n': { de: 'Bild {n}', en: 'image {n}' },
+	'bulk.target.image_alone_n_of': { de: 'Bild {n} von {of}', en: 'Image {n} of {of}' },
+	'bulk.target.image_alone_n': { de: 'Bild {n}', en: 'Image {n}' },
+	'bulk.target.image_unnamed': { de: 'Bild ohne Namen', en: 'Unnamed image' },
+	// The probe's image when the page has not loaded it, so it knows neither its product nor its place:
+	// its label, and its words in the probe sentence — after „angehalten:“, and after
+	// „eine Änderung an“ (dative, attributive: a relative clause there would need a closing comma
+	// the sentence does not have) in the sentence for a write that got no clear answer.
+	'bulk.target.image_not_loaded': { de: 'Bild, hier noch nicht geladen', en: 'Image, not loaded here yet' },
+	'bulk.probe.image_not_loaded': { de: 'ein Bild, das hier noch nicht geladen ist', en: 'an image not loaded here yet' },
+	'bulk.probe.image_not_loaded_at': { de: 'einem hier noch nicht geladenen Bild', en: 'an image not loaded here yet' },
+	// A loaded image without a title or a place, mid-sentence after „eine Änderung an“.
+	'bulk.probe.image_unnamed_at': { de: 'einem Bild ohne Namen', en: 'an unnamed image' },
+	'bulk.target.image_shared': { de: 'auch an anderen Produkten', en: 'also on other products' },
 	'bulk.target.woo_id': { de: '(ID {n})', en: '(ID {n})' },
 	'bulk.target.woo_variation_label': { de: 'Variante: {label}', en: 'Variant: {label}' },
 	'bulk.target.woo_variation_id': { de: '(Variante {v} von Produkt {p})', en: '(variant {v} of product {p})' },
@@ -1447,6 +1464,9 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.undo.explain_open': { de: 'Die Rücknahme stellt bei jedem geschriebenen Ziel den Wert von vorher her. Bei {n}\u00a0weiteren Zielen ist offen, ob die Änderung beim Anbieter angekommen ist. Dort sieht die Rücknahme zuerst nach und setzt nur zurück, wo der Wert aus diesem Lauf steht. Hat jemand ein Ziel seither geändert, lässt sie es stehen und zeigt es dir. Vor dem Schreiben sagt sie dir, wie viele Ziele sie sich vornimmt, und braucht eine zweite Freigabe.', en: 'Taking back restores the previous value of every written target. For {n}\u00a0more targets it is unclear whether the change reached the provider. For those, it checks first and only resets where the value from this run is in place. If someone has changed a target since, it leaves that target as it is and shows it to you. Before writing, it tells you how many targets it will work on, and needs a second approval.' },
 	'bulk.undo.explain_open_one': { de: 'Die Rücknahme stellt bei jedem geschriebenen Ziel den Wert von vorher her. Bei einem weiteren Ziel ist offen, ob die Änderung beim Anbieter angekommen ist. Dort sieht die Rücknahme zuerst nach und setzt nur zurück, wo der Wert aus diesem Lauf steht. Hat jemand ein Ziel seither geändert, lässt sie es stehen und zeigt es dir. Vor dem Schreiben sagt sie dir, wie viele Ziele sie sich vornimmt, und braucht eine zweite Freigabe.', en: 'Taking back restores the previous value of every written target. For one more target it is unclear whether the change reached the provider. For that target, it checks first and only resets where the value from this run is in place. If someone has changed a target since, it leaves that target as it is and shows it to you. Before writing, it tells you how many targets it will work on, and needs a second approval.' },
 	'bulk.undo.explain_open_only': { de: 'Kein Ziel ist als geschrieben bestätigt. Bei {n}\u00a0Zielen ist offen, ob die Änderung beim Anbieter angekommen ist. Die Rücknahme sieht dort nach und stellt den Wert von vorher nur her, wo der Wert aus diesem Lauf steht. Vor dem Schreiben sagt sie dir, wie viele Ziele sie sich vornimmt, und braucht eine zweite Freigabe.', en: 'No target is confirmed as written. For {n}\u00a0targets it is unclear whether the change reached the provider. Taking back checks those targets and restores the previous value only where the value from this run is in place. Before writing, it tells you how many targets it will work on, and needs a second approval.' },
+	'bulk.undo.explain_found_one': { de: '1\u00a0Ziel hatte den geplanten Wert schon und bleibt, wie es ist.', en: '1\u00a0target already held the planned value and stays as it is.' },
+	'bulk.undo.explain_found': { de: '{n}\u00a0Ziele hatten den geplanten Wert schon und bleiben, wie sie sind.', en: '{n}\u00a0targets already held the planned value and stay as they are.' },
+	'bulk.target.found': { de: 'Hatte den geplanten Wert schon. lynox hat hier nichts geschrieben.', en: 'Already held the planned value. lynox wrote nothing here.' },
 	'bulk.undo.explain_open_only_one': { de: 'Kein Ziel ist als geschrieben bestätigt. Bei einem Ziel ist offen, ob die Änderung beim Anbieter angekommen ist. Die Rücknahme sieht dort nach und stellt den Wert von vorher nur her, wo der Wert aus diesem Lauf steht. Vor dem Schreiben sagt sie dir, wie viele Ziele sie sich vornimmt, und braucht eine zweite Freigabe.', en: 'No target is confirmed as written. For one target it is unclear whether the change reached the provider. Taking back checks that target and restores the previous value only where the value from this run is in place. Before writing, it tells you how many targets it will work on, and needs a second approval.' },
 	'bulk.undo.approve_written': { de: '{w}\u00a0geschriebene Ziele bekommen ihren Wert von vorher zurück.', en: '{w}\u00a0written targets get their previous value back.' },
 	'bulk.undo.approve_written_one': { de: '1\u00a0geschriebenes Ziel bekommt seinen Wert von vorher zurück.', en: '1\u00a0written target gets its previous value back.' },
@@ -2962,7 +2982,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.bulk_read.product': { de: 'Angaben eines Produkts: Titel, Handle, Beschreibung, Produkttyp, Anbieter, Status, Tags, SEO-Texte', en: 'Product details: title, handle, description, product type, vendor, status, tags, SEO texts' },
 	'access_trail.bulk_read.media': { de: 'Alt-Text eines Produktbilds', en: 'Alt text of a product image' },
 	'access_trail.bulk_read.products_list': { de: 'Liste der Produkte (nur Kennungen)', en: 'List of products (ids only)' },
-	'access_trail.bulk_read.media_list': { de: 'Liste der Produktmedien (Kennungen und Medientyp)', en: 'List of product media (ids and media type)' },
+	'access_trail.bulk_read.media_list': { de: 'Liste der Produktmedien (Kennungen, Titel der Produkte und Medientyp)', en: 'List of product media (ids, product titles and media type)' },
 	'access_trail.bulk_read.metafield_values': { de: 'Name eines Produkts und seine Metafelder: Titel, Handle, dazu je Metafeld Schlüssel, Wert und die Prüfsumme des Werts', en: 'The name of a product and its metafields: title, handle, and for each metafield its key, its value and the value\'s checksum' },
 	'access_trail.bulk_read.metafields': { de: 'Angaben eines Produkts und seine Metafelder: Titel, Handle, Beschreibung, Produkttyp, Anbieter, Tags, SEO-Texte, dazu je Metafeld Schlüssel, Wert und die Prüfsumme des Werts', en: 'Details of a product and its metafields: title, handle, description, product type, vendor, tags, SEO texts, and for each metafield its key, its value and the value\'s checksum' },
 	'access_trail.bulk_read.translations': { de: 'Übersetzungen eines Produkts in eine Sprache: je Originaltext Schlüssel, Wert, Sprache und seine Prüfsumme, dazu je Übersetzung Schlüssel, Wert, Sprache und ob sie veraltet ist', en: 'Translations of a product into one language: for each original text its key, value, language and checksum, and for each translation its key, value, language and whether it is out of date' },
@@ -3581,6 +3601,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.run_cause.read_refused': { de: 'Beim letzten Lauf nicht gelesen, weil dafür ein Ja nötig war: {hosts}', en: 'Not read at the last run, because it needed a yes: {hosts}' },
 	'triggers.run_cause.read_refused_only': { de: 'Zum Lesen war ein Ja nötig: {hosts}', en: 'Reading needed a yes: {hosts}' },
 	'triggers.run_cause.read_refused_more': { de: 'und {n} weitere', en: 'and {n} more' },
+	'triggers.run_cause.read_refused_member': { de: 'Beim letzten Lauf wurde nicht alles gelesen, weil dafür ein Ja nötig war. Welche Seiten, sieht der Inhaber dieser Instanz.', en: 'At the last run, not everything was read, because it needed a yes. The owner of this instance sees which pages.' },
+	'triggers.run_cause.read_refused_only_member': { de: 'Zum Lesen war ein Ja nötig. Welche Seiten, sieht der Inhaber dieser Instanz.', en: 'Reading needed a yes. The owner of this instance sees which pages.' },
 	'triggers.run_cause.overwrite_held_one': { de: 'Beim letzten Lauf nicht geschrieben, weil dafür ein Ja nötig war: Der Lauf hätte {rows} überschrieben, in der Tabelle {tables}.', en: 'Not written at the last run, because it needed a yes: the run would have overwritten {rows}, in the table {tables}.' },
 	'triggers.run_cause.overwrite_held_many': { de: 'Beim letzten Lauf nicht geschrieben, weil dafür ein Ja nötig war: Der Lauf hätte {rows} überschrieben, in den Tabellen {tables}.', en: 'Not written at the last run, because it needed a yes: the run would have overwritten {rows}, in the tables {tables}.' },
 	'triggers.run_cause.overwrite_held_only_one': { de: 'Zum Schreiben war ein Ja nötig: Der Lauf hätte {rows} überschrieben, in der Tabelle {tables}.', en: 'Writing needed a yes: the run would have overwritten {rows}, in the table {tables}.' },
