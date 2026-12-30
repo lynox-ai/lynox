@@ -542,6 +542,8 @@ describe('a chat deleted while its catalog is read (real chat erasure, real hist
   it('a card asked for after the cards went in a first attempt of the connection\'s erasure is refused, and the retry leaves no card', async () => {
     // The retry skips the cards' sink once it ran over the same chats (`covered`), so it would
     // not take a card made in between: the open mark of the erasure is what keeps one from being made.
+    // The two attempts below follow that skip rule of the real retry (`ContainmentErasure.erase`),
+    // with the chats and the coverage given directly instead of read back from the record.
     threads.createThread('chat-2', { title: 'other chat' });
     expect(await propose(chat('chat-1'))).toMatch(/^Keyword card /);
     expect(cardRows('chat-1')).toBe(1);
@@ -565,11 +567,15 @@ describe('a chat deleted while its catalog is read (real chat erasure, real hist
 
     const before = received.length;
     const refused = 'Not run: this store connection is being removed. Nothing was read or sent. No keyword card was made. Tell the user that to keep using the store, they connect it again once the removal is complete (api_setup action "connect").';
-    // The chat in the erasure is refused as contained; a new chat, which the retry does not
-    // reach, is refused by the open mark before it reads anything.
-    expect(await propose(chat('chat-1'))).toBe(KEYWORD_LIST_CONTAINED_REFUSAL);
+    // A new chat, which the retry does not reach, is refused by the open mark before it reads anything.
     expect(await propose(chat('chat-2'))).toBe(refused);
     expect(threadIsContained(containment, 'chat-2')).toBe(false);
+    // With the switch off, the chat in the erasure is turned away as contained before the mark is
+    // asked. With it on, a chat contained for this connection may propose again, and its new card
+    // is one the retry would skip: the open mark refuses it too.
+    expect(await propose(chat('chat-1'))).toBe(KEYWORD_LIST_CONTAINED_REFUSAL);
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '1');
+    expect(await propose(chat('chat-1'))).toBe(refused);
     expect(received).toHaveLength(before);
     expect(cardRows('chat-1') + cardRows('chat-2')).toBe(0);
 
