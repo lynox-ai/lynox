@@ -100,7 +100,7 @@ const text = (id: string): string => (at(id)?.textContent ?? '').replace(/\s+/g,
 /** A stand-in for the browser's observers: the one that watches seen marks, and the one that watches rows
  *  not drawn yet for coming near the screen (it alone has a margin). The test says what came on screen. */
 type Entry = { target: Element; isIntersecting: boolean };
-type Watch = { report: (entries: Entry[]) => void; margin: string | undefined; watched: Element[] };
+type Watch = { report: (entries: Entry[]) => void; margin: string | undefined; root: Element | null | undefined; watched: Element[] };
 let watches: Watch[];
 const seenWatch = (): Watch => watches.find((w) => w.margin === undefined)!;
 const nearWatch = (): Watch => watches.find((w) => w.margin !== undefined)!;
@@ -108,7 +108,7 @@ beforeEach(() => {
 	watches = [];
 	vi.stubGlobal('IntersectionObserver', class {
 		w: Watch;
-		constructor(cb: (entries: Entry[]) => void, opts?: { rootMargin?: string }) { this.w = { report: cb, margin: opts?.rootMargin, watched: [] }; watches.push(this.w); }
+		constructor(cb: (entries: Entry[]) => void, opts?: { rootMargin?: string; root?: Element | null }) { this.w = { report: cb, margin: opts?.rootMargin, root: opts?.root, watched: [] }; watches.push(this.w); }
 		observe(el: Element): void { this.w.watched.push(el); }
 		unobserve(el: Element): void { this.w.watched = this.w.watched.filter((x) => x !== el); }
 		disconnect(): void { this.w.watched = []; }
@@ -172,9 +172,10 @@ describe('an approval with more targets than it draws at once', () => {
 	it('never counts a target it has not drawn as seen, and counts it once drawn and on screen', async () => {
 		judgedRun(30);
 		await render();
-		// Every mark the page watches, and the rows not drawn among them, come on screen.
+		// The page watches no mark of a row not drawn; every mark it watches comes on screen.
+		expect(seenWatch().watched.length).toBeGreaterThan(0);
 		expect(seenWatch().watched.every((e) => Number((e as HTMLElement).dataset['seq']) <= 20)).toBe(true);
-		seenWatch().report([...seenWatch().watched, ...target.querySelectorAll('[data-testid="bulk-target-placeholder"], [data-testid="bulk-placeholder-text"]')].map((e) => ({ target: e, isIntersecting: true })));
+		onScreen(seenWatch());
 		await reported();
 		expect([...seen].sort((a, b) => a - b)).toEqual(range(1, 20));
 		// Near the screen, the rest are drawn, a few a frame, and only then counted.
@@ -303,6 +304,30 @@ describe('an approval with more targets than it draws at once', () => {
 		expect(seqsOf('bulk-target-row')).toEqual(range(1, 30));
 		expect(seqsOf('bulk-target-placeholder')).toEqual([]);
 		expect(watches.some((w) => w.margin !== undefined)).toBe(false);
+	});
+
+	it('watches for rows near the box that scrolls them, past a box that only could', async () => {
+		// The page scrolls in a box of the app, not the window; the box it is mounted in could scroll but holds it all.
+		const scroller = document.createElement('div');
+		scroller.style.overflowY = 'auto';
+		Object.defineProperty(scroller, 'scrollHeight', { value: 4000 });
+		Object.defineProperty(scroller, 'clientHeight', { value: 900 });
+		target.style.overflowY = 'auto';
+		document.body.appendChild(scroller);
+		scroller.appendChild(target);
+		judgedRun(30);
+		await render();
+		expect(nearWatch().root).toBe(scroller);
+		scroller.remove();
+	});
+
+	it('draws every row at once where the browser cannot say what is near the screen', async () => {
+		vi.stubGlobal('IntersectionObserver', undefined);
+		judgedRun(30);
+		await render();
+		expect(seqsOf('bulk-target-row')).toEqual(range(1, 30));
+		expect(seqsOf('bulk-target-placeholder')).toEqual([]);
+		expect(at('bulk-approve-not-shown')).toBeNull();
 	});
 });
 

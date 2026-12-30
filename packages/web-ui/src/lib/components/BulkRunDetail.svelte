@@ -1285,10 +1285,20 @@
 		drawTick++;
 		drawSoon();
 	}
-	/** Watch a row not drawn yet for coming near the screen. */
+	/** The nearest box above `node` that scrolls it up and down, or null where the page itself scrolls. A box
+	 *  that only scrolls sideways (the table's own) reads as scrolling in both axes, so it must also overflow. */
+	function scrollingAncestor(node: HTMLElement): Element | null {
+		for (let el = node.parentElement; el !== null; el = el.parentElement) {
+			const y = getComputedStyle(el).overflowY;
+			if ((y === 'auto' || y === 'scroll' || y === 'overlay') && el.scrollHeight > el.clientHeight) return el;
+		}
+		return null;
+	}
+	/** Watch a row not drawn yet for coming near the screen. The margin widens the root's box only: a box that
+	 *  scrolls the rows clips them to itself, so it is the root, or the rows below it would never come near. */
 	function drawWhenNear(node: HTMLElement): { destroy(): void } {
 		if (typeof IntersectionObserver === 'undefined') return { destroy() {} };
-		drawObserver ??= new IntersectionObserver(onRowsNear, { rootMargin: '100% 0px 100% 0px' });
+		drawObserver ??= new IntersectionObserver(onRowsNear, { root: scrollingAncestor(node), rootMargin: '100% 0px 100% 0px' });
 		drawObserver.observe(node);
 		// A row taken off the page while it waited (a filter, another run) is not drawn by a later frame.
 		return { destroy() { drawObserver?.unobserve(node); drawQueue.delete(Number(node.dataset['seq'])); } };
