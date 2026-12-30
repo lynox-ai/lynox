@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, constants as fsConstants, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, renameSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  FLAT_DIR_MAX_BYTES, FLAT_DIR_MAX_ENTRIES, FLAT_QUARANTINE_PREFIX, judgeFlatEntry,
+  FLAT_DIR_MAX_BYTES, FLAT_DIR_MAX_ENTRIES, FLAT_QUARANTINE_PREFIX, flatProcessErrno, judgeFlatEntry,
   type FlatEntryStat, type FlatFileReason, type FlatImportStart,
 } from './api-store.js';
 import { restoreLockState } from './restore-lock.js';
@@ -39,7 +39,8 @@ export type FlatPassGate = 'restore_lock' | 'engine_replaced' | 'no_store' | 'st
 
 /**
  * Why an entry is left: its content's reason ({@link FlatFileReason}), a gate that kept its deletion
- * from running, or `delete_failed` when the file system refused the rename or the deletion.
+ * from running, or `delete_failed` when the file system refused the rename or the deletion, or the
+ * check of the renamed entry or its way back failed for a reason of the process (its code is recorded).
  */
 export type FlatLeftReason = FlatFileReason | FlatPassGate | 'delete_failed';
 
@@ -276,7 +277,8 @@ function deleteJudged(dir: string, name: string, bytes: Buffer, st: FlatEntrySta
   } catch (err: unknown) {
     return { code: leftCodeOf(err) };
   }
-  if (quarantineHolds(quarantine, st, bytes)) {
+  const holds = quarantineHolds(quarantine, st, bytes);
+  if (holds === true) {
     try {
       unlinkSync(quarantine);
       return 'deleted';
@@ -284,33 +286,42 @@ function deleteJudged(dir: string, name: string, bytes: Buffer, st: FlatEntrySta
       return { code: leftCodeOf(err) };
     }
   }
-  // Not the file judged: back under its name. `linkSync` refuses a name that is taken.
+  // Not the file judged, or the check could not finish: back under its name. `linkSync` refuses a
+  // name that is taken (EEXIST: it stays under the quarantine name, listed changed as before).
   try {
     linkSync(quarantine, path);
-  } catch {
-    return 'changed';
+  } catch (err: unknown) {
+    const errno = (err as NodeJS.ErrnoException).code === 'EEXIST' ? null : flatProcessErrno(err);
+    if (errno !== null) return { code: errno };
+    return holds === false ? 'changed' : holds;
   }
   try { unlinkSync(quarantine); } catch { /* both names stand on one inode: a later pass lists both */ }
-  return 'changed';
+  // A check that failed for a reason of the process is no change in the file: not finished, its code.
+  return holds === false ? 'changed' : holds;
 }
 
 /**
  * Whether the quarantine is the file judged: a regular file, the same inode with one name, the same
- * size and mtime, and, opened again without following a link, the same bytes.
+ * size and mtime, and, opened again without following a link, the same bytes. `{ code }` when the
+ * check failed for a reason of the process or the system ({@link flatProcessErrno}): it cannot tell.
  */
-function quarantineHolds(quarantine: string, st: FlatEntryStat, bytes: Buffer): boolean {
+function quarantineHolds(quarantine: string, st: FlatEntryStat, bytes: Buffer): boolean | { code: string } {
+  const failed = (err: unknown): false | { code: string } => {
+    const code = flatProcessErrno(err);
+    return code === null ? false : { code };
+  };
   let q;
   try {
     q = lstatSync(quarantine);
-  } catch {
-    return false;
+  } catch (err: unknown) {
+    return failed(err);
   }
   if (!q.isFile() || q.dev !== st.dev || q.ino !== st.ino || q.nlink !== 1 || q.size !== st.size || q.mtimeMs !== st.mtimeMs) return false;
   let fd: number;
   try {
     fd = openSync(quarantine, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
-  } catch {
-    return false;
+  } catch (err: unknown) {
+    return failed(err);
   }
   try {
     const f = fstatSync(fd);
@@ -325,8 +336,8 @@ function quarantineHolds(quarantine: string, st: FlatEntryStat, bytes: Buffer): 
       if (got > st.size) return false;
     }
     return buf.subarray(0, got).equals(bytes);
-  } catch {
-    return false;
+  } catch (err: unknown) {
+    return failed(err);
   } finally {
     closeSync(fd);
   }

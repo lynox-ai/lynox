@@ -4,7 +4,7 @@ import {
   appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync,
   symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import ts from 'typescript';
 import { parseSource, printed } from '../../tests/helpers/source-calls.js';
@@ -21,6 +21,8 @@ const seams = vi.hoisted(() => ({
   opened: null as ((path: string, fd: number) => void) | null,
   /** Called before every `readSync`, with its fd. */
   read: null as ((fd: number) => void) | null,
+  /** Called before every `linkSync`, with its source and its new name. */
+  link: null as ((from: string, to: string) => void) | null,
   /** Bytes read from files under `readRoot` (`readSync`). */
   readRoot: '',
   readBytes: 0,
@@ -46,7 +48,11 @@ vi.mock('node:fs', async (importOriginal) => {
     if (seams.readRoot !== '' && path !== undefined && path.startsWith(seams.readRoot)) seams.readBytes += n;
     return n;
   }) as typeof real.readSync;
-  return { ...real, default: { ...real, readdirSync, openSync, readSync }, readdirSync, openSync, readSync };
+  const linkSync = ((...args: Parameters<typeof real.linkSync>) => {
+    seams.link?.(String(args[0]), String(args[1]));
+    real.linkSync(...args);
+  }) as typeof real.linkSync;
+  return { ...real, default: { ...real, readdirSync, openSync, readSync, linkSync }, readdirSync, openSync, readSync, linkSync };
 });
 
 vi.mock('node:dns/promises', () => ({
@@ -88,6 +94,7 @@ afterEach(() => {
   seams.readdir = null;
   seams.opened = null;
   seams.read = null;
+  seams.link = null;
   seams.readRoot = '';
   seams.readBytes = 0;
   flatPassSeams.beforeRename = undefined;
@@ -368,6 +375,8 @@ describe('exactly the file judged', () => {
     expect(names(dir)).toEqual(['x.json']);
     expect(JSON.parse(readFileSync(path, 'utf8')).id).toBe('y');
     expect(left(store)).toEqual([['x.json', 'changed']]);
+    // A real change in the file is a reason of its content: the pass records unrecognised.
+    expect(store.flatFilesLeft()?.code).toBe('unrecognised');
   });
 
   it('a file with a second name outside apis/ is not deleted: listed hardlink, both names with the same bytes', () => {
@@ -797,5 +806,69 @@ describe('who sees what the pass kept, and what the pass records when it cannot 
     write.mockRestore();
     passWith(dir);
     expect(flatLeftRowStale()).toBe(false);
+  });
+});
+
+describe('a check the process could not finish is no change in the file', () => {
+  const quarantined = (p: string): boolean => basename(p).startsWith('.lynox-del-');
+  const fault = (code: string): Error => Object.assign(new Error(code), { code });
+
+  it('the re-read of the quarantine failing with EIO: the entry is back under its name, the pass records EIO', () => {
+    const dir = apisDir();
+    openDb();
+    seed(['x']);
+    const path = put(dir, 'x');
+    const bytes = readFileSync(path);
+    let qfd = -1;
+    seams.opened = (p, fd) => { if (quarantined(p)) qfd = fd; };
+    seams.read = (fd) => { if (fd === qfd) throw fault('EIO'); };
+    const store = passWith(dir);
+    expect(qfd).toBeGreaterThan(-1);
+    expect(names(dir)).toEqual(['x.json']);
+    expect(readFileSync(path).equals(bytes)).toBe(true);
+    expect(left(store)).toEqual([['x.json', 'delete_failed']]);
+    expect(store.flatFilesLeft()?.code).toBe('EIO');
+    expect(cs.flatLeft()).toMatchObject({ code: 'EIO' });
+  });
+
+  it('the link back of a changed entry failing with EMFILE: it stays under the quarantine name, the pass records EMFILE', () => {
+    const dir = apisDir();
+    openDb();
+    seed(['x']);
+    const path = put(dir, 'x');
+    flatPassSeams.beforeRename = (p) => { if (p === path) writeFileSync(p, JSON.stringify({ id: 'y' })); };
+    seams.link = (from) => { if (quarantined(from)) throw fault('EMFILE'); };
+    const store = passWith(dir);
+    const kept = names(dir);
+    expect(kept.length).toBe(1);
+    expect(quarantined(kept[0]!)).toBe(true);
+    expect(JSON.parse(readFileSync(join(dir, kept[0]!), 'utf8'))).toEqual({ id: 'y' });
+    expect(left(store)).toEqual([['x.json', 'delete_failed']]);
+    expect(store.flatFilesLeft()?.code).toBe('EMFILE');
+  });
+
+  it('a read that throws an error without a code records error, not unrecognised', () => {
+    const dir = apisDir();
+    openDb();
+    const path = put(dir, 'stranger', 'z.json');
+    let fdOf = -1;
+    seams.opened = (p, fd) => { if (p === path) fdOf = fd; };
+    seams.read = (fd) => { if (fd === fdOf) throw new RangeError('no code'); };
+    const store = passWith(dir);
+    expect(left(store)).toEqual([['z.json', 'unreadable']]);
+    expect(store.flatFilesLeft()?.code).toBe('error');
+  });
+
+  it('a read of the entry failing with EIO records EIO, in memory and on the row', () => {
+    const dir = apisDir();
+    openDb();
+    const path = put(dir, 'stranger', 'z.json');
+    let fdOf = -1;
+    seams.opened = (p, fd) => { if (p === path) fdOf = fd; };
+    seams.read = (fd) => { if (fd === fdOf) throw fault('EIO'); };
+    const store = passWith(dir);
+    expect(existsSync(path)).toBe(true);
+    expect(store.flatFilesLeft()?.code).toBe('EIO');
+    expect(cs.flatLeft()).toMatchObject({ code: 'EIO' });
   });
 });

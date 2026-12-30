@@ -17651,9 +17651,9 @@ export class LynoxHTTPApi {
       switch (done.kind) {
         case 'done': noStoreJson(res, 200, { removed: done.removed }); return;
         case 'mismatch': noStoreJson(res, 409, { error: `The API profile directory now holds ${String(done.count)} entries, not ${String(count)}. Nothing was removed. Reload the page to see them.`, code: 'count_changed', count: done.count, names: done.names }); return;
-        case 'restore_lock': noStoreJson(res, 409, { error: `A restore or a migration import may hold the data directory. Nothing was removed. Try again once it is done; if none is running, the file ${RESTORE_LOCK_FILE} in the data directory is left from one that stopped.`, code: 'restore_lock' }); return;
+        case 'restore_lock': noStoreJson(res, 409, { error: `A restore or a migration import may hold the data directory. Nothing was removed. Try again once it is done. If none is running, the file ${RESTORE_LOCK_FILE} in the data directory is left from one that stopped.`, code: 'restore_lock' }); return;
         case 'not_a_file': noStoreJson(res, 409, { error: 'The API profile directory (apis/) is no directory. Nothing was removed.', code: 'not_a_file' }); return;
-        case 'failed': noStoreJson(res, 500, { error: `An entry could not be removed (${done.code}); the page lists what is left.`, code: 'discard_failed' }); return;
+        case 'failed': noStoreJson(res, 500, { error: `An entry could not be removed (${done.code}). The page lists what is left.`, code: 'discard_failed' }); return;
         case 'unavailable': errorResponse(res, 503, 'This instance has no API profile directory to look at.', 'unavailable'); return;
       }
     }, ownerOnly('discard the leftover profile files'));

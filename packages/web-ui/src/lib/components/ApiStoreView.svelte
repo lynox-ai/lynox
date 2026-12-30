@@ -423,6 +423,8 @@
 				<p>{t('apis.flat_left_not_a_file')}</p>
 			{:else}
 				<p>{flatFilesLeft.count === 1 ? t('apis.flat_left_one') : tf('apis.flat_left', { count: String(flatFilesLeft.count) })}</p>
+				<!-- A listed entry names a connection lynox does not store, and no import still waits to take it in. -->
+				{#if !flatFilesLeft.importOpen && flatFilesLeft.entries.some((e) => e.reason === 'unknown_id')}<p data-testid="api-flat-missing-hint">{t('apis.flat_left_missing_hint')}</p>{/if}
 			{/if}
 			{#if flatFilesLeft.code === 'restore_lock'}<p>{t('apis.flat_left_restore_lock')}</p>{/if}
 			{#if flatFilesLeft.code === 'too_many'}<p>{t('apis.flat_left_too_many')}</p>{/if}

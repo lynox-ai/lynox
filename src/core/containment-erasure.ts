@@ -1426,7 +1426,7 @@ export function storeErasureFilesText(count: number, provisioned: boolean = isPr
   const entries = count === 1 ? 'one entry' : `${String(count)} entries`;
   const head = `The removal of this store connection is not finished: the API profile directory (apis/) holds ${entries} from before the move to engine.db that lynox cannot tell apart from this connection's profile. `
     + 'Until it is finished, no backup can be restored and no migration imported on this instance. '
-    + 'It goes on by itself once the directory is empty. lynox removes on its own each file that is a copy of a stored or a removed connection; the others stay until you discard them on the API connections page.';
+    + 'It goes on by itself once the directory is empty. lynox removes on its own each file that is a copy of a stored or a removed connection. The others stay until you discard them on the API connections page.';
   return provisioned
     ? `${head} lynox is told that the removal waits on these files, and checks within 30 days what in them belongs to this connection.`
     : `${head} Nobody else is told on a self-hosted instance: check the entries, then discard them.`;

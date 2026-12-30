@@ -75,7 +75,7 @@ describe('the API page shows the files the import waits on', () => {
 		const waiting = await render();
 		const left = target.querySelector<HTMLElement>('[data-testid="api-import-flat-left"]');
 		expect(left?.textContent).toContain('Im Ordner der API-Verbindungen liegen 2 Einträge aus einer älteren lynox-Version, die lynox behält.');
-		expect(left?.textContent).toContain('old.json nennt eine Verbindung, die weder gespeichert ist noch entfernt wurde');
+		expect(left?.textContent).toContain('old.json nennt eine Verbindung, die in lynox nicht gespeichert ist');
 		expect(left?.textContent).not.toContain('Löschen im Chat');
 		expect(waiting?.textContent).toContain('shop.json ist kein gültiges JSON. Löschen im Chat mit der ID shop.');
 		expect(waiting?.textContent).not.toContain('old.json');
@@ -88,6 +88,23 @@ describe('the API page shows the files the import waits on', () => {
 	});
 
 	for (const lang of ['de', 'en'] as const) {
+		it(`the hint to set up a missing connection shows only for an unknown id while no import waits (${lang})`, async () => {
+			const before = getLocale();
+			setLocale(lang);
+			try {
+				const hint = async (importOpen: boolean, reason: string): Promise<string | null> => {
+					if (component) { unmount(component); component = undefined; }
+					serve({ profiles: [], importWaiting: [], flatFilesLeft: { count: 2, code: 'unrecognised', entries: [{ name: '"a.json"', reason }, { name: '"b.json"', reason: 'not_json' }], importOpen } });
+					await render();
+					expect(target.querySelector('[data-testid="api-import-flat-left"]')).not.toBeNull();
+					return target.querySelector('[data-testid="api-flat-missing-hint"]')?.textContent ?? null;
+				};
+				expect(await hint(false, 'unknown_id')).toBe(t('apis.flat_left_missing_hint'));
+				expect(await hint(true, 'unknown_id')).toBeNull();
+				expect(await hint(false, 'not_a_profile')).toBeNull();
+			} finally { setLocale(before); }
+		});
+
 		it(`a profile folder that is no folder has its own head, without the discard (${lang})`, async () => {
 			const before = getLocale();
 			setLocale(lang);

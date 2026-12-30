@@ -823,12 +823,16 @@ const FLAT_MARKER_CONTENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z\n$/;
 export const FLAT_QUARANTINE_PREFIX = '.lynox-del-';
 
 /**
- * Whether a read error says something about the process or the system (EMFILE, ENOMEM, EIO, …)
- * rather than about the entry: then the entry is no reason of its own content, and the pass records
- * the error code, not `unrecognised`. Gone, a link, or no permission are about the entry.
+ * The code of an error that says something about the process or the system (EMFILE, ENOMEM, EIO, …,
+ * or `error` for one without a code) rather than about the entry, or null: then the entry is no
+ * reason of its own content, and the pass records the code, not `unrecognised`. Gone, a link, or no
+ * permission are about the entry.
  */
-function notAboutEntry(code: string | undefined): code is string {
-  return code !== undefined && code !== 'ENOENT' && code !== 'ELOOP' && code !== 'EACCES' && code !== 'EPERM';
+export function flatProcessErrno(err: unknown): string | null {
+  const code = (err as { code?: unknown } | null)?.code;
+  // No code at all (a RangeError, say) is no reason of the entry: not finished, the sentinel `error`.
+  if (typeof code !== 'string') return 'error';
+  return code === 'ENOENT' || code === 'ELOOP' || code === 'EACCES' || code === 'EPERM' ? null : code;
 }
 
 /** What `fstat` said about an entry when it was read: the cleanup deletes only that inode with those bytes. */
@@ -850,9 +854,9 @@ export function readFlatEntry(path: string, max: number, budget = Infinity): { d
   try {
     fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   } catch (err: unknown) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ELOOP') return { reason: 'not_a_file' };
-    return notAboutEntry(code) ? { reason: 'unreadable', errno: code } : { reason: 'unreadable' };
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') return { reason: 'not_a_file' };
+    const errno = flatProcessErrno(err);
+    return errno === null ? { reason: 'unreadable' } : { reason: 'unreadable', errno };
   }
   try {
     const st = fstatSync(fd);
@@ -871,8 +875,8 @@ export function readFlatEntry(path: string, max: number, budget = Infinity): { d
     }
     return { data: buf.subarray(0, got), st: { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs } };
   } catch (err: unknown) {
-    const code = (err as NodeJS.ErrnoException).code;
-    return notAboutEntry(code) ? { reason: 'unreadable', errno: code } : { reason: 'unreadable' };
+    const errno = flatProcessErrno(err);
+    return errno === null ? { reason: 'unreadable' } : { reason: 'unreadable', errno };
   } finally {
     closeSync(fd);
   }
@@ -2156,7 +2160,7 @@ const FLAT_LEFT_REASON: Record<FlatLeftReason, string> = {
   not_json: 'is not valid JSON',
   not_a_profile: 'is no API profile with an id',
   invalid_id: 'has an id that is not valid',
-  unknown_id: 'names a connection that is neither stored nor removed',
+  unknown_id: 'names a connection that is not stored in lynox',
   not_a_file: 'is no regular file (a link, a directory or another kind of entry)',
   too_large: 'is larger than a profile file can be',
   hardlink: 'has a second name, here or elsewhere',
@@ -2164,7 +2168,7 @@ const FLAT_LEFT_REASON: Record<FlatLeftReason, string> = {
   marker_unexpected: 'is a marker of an older version that does not hold what that version wrote',
   restore_lock: 'is a copy of a stored or removed connection, kept while a restore or a migration import may hold the data directory',
   engine_replaced: 'is a copy of a stored or removed connection, kept because engine.db was replaced since lynox started',
-  no_store: 'is kept because lynox has no store of its connections on this start',
+  no_store: 'is kept because lynox has no stored connections on this start',
   state_unknown: 'is a copy of a stored or removed connection, kept because this start could not tell where the import of the files stands',
   delete_failed: 'is a copy of a stored or removed connection that the file system did not let lynox remove',
 };
@@ -2180,9 +2184,9 @@ export function flatFilesLeftNotice(left: FlatFilesLeft): string {
     return 'The API profile directory (apis/) from before the move to engine.db is itself no directory (a link, for example), so lynox read nothing in it and removed nothing. It has to be checked by hand. Tell the owner.';
   }
   const entries = left.count === 1 ? 'one entry' : `${String(left.count)} entries`;
-  const head = `The API profile directory (apis/) holds ${entries} from before the move to engine.db that lynox keeps. lynox removes a file there on its own only when its content is a copy of a stored or a removed connection; it keeps everything else.`;
+  const head = `The API profile directory (apis/) holds ${entries} from before the move to engine.db that lynox keeps. lynox removes a file there on its own only when its content is a copy of a stored or a removed connection, and it keeps everything else.`;
   const why = left.code === 'restore_lock'
-    ? ` A restore or a migration import may hold the data directory, so lynox removed nothing there; if none is running, the file ${RESTORE_LOCK_FILE} in the data directory is left from one that stopped.`
+    ? ` A restore or a migration import may hold the data directory, so lynox removed nothing there. If none is running, the file ${RESTORE_LOCK_FILE} in the data directory is left from one that stopped.`
     : left.code === 'too_many' ? ' The directory holds more than lynox reads at a time, so it removed nothing past that.' : '';
   return `${head}${why} The owner can discard what is left on the API connections page of the web app. Tell the owner.`;
 }
@@ -3340,7 +3344,7 @@ export class ApiStore {
       this._holdImportOpen(ready);
       return 0;
     }
-    process.stderr.write(`[lynox:api-store] Imported ${String(rows.length)} api profile(s) into connections; the cleanup that follows removes their files\n`);
+    process.stderr.write(`[lynox:api-store] Imported ${String(rows.length)} api profile(s) into connections, and the cleanup that follows removes their files\n`);
     return rows.length;
   }
 

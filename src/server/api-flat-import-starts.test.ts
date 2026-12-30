@@ -239,7 +239,7 @@ describe('the API connections by the state of engine.db and what happened to the
   type Then = 'a start' | 'a migration import' | 'a full erasure';
   interface Seen { ran: string; recorded: string; connections: string[]; out: string[]; notice: Array<[string, string]> | 'undetermined'; left: Array<[string, string]>; log: string[] }
   const NAMES = ['A_KEY', 'OWNER_KEY', 'GCP_PROJECT_ID'];
-  const IMPORTED = (n: number): string => `[lynox:api-store] Imported ${String(n)} api profile(s) into connections; the cleanup that follows removes their files`;
+  const IMPORTED = (n: number): string => `[lynox:api-store] Imported ${String(n)} api profile(s) into connections, and the cleanup that follows removes their files`;
   const WITHOUT = "[lynox:api-store] API profiles could not be loaded without engine.db; until the next start only the environment's and the platform's own secrets are handed out";
   // An engine.db that cannot be read may hold an open erasure, which the import would replace.
   const REFUSED = "lynox is erasing the data of a store connection on this instance, and an import would replace that erasure's record. Nothing was imported or changed. Import again once the erasure has finished.";
