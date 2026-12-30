@@ -231,7 +231,7 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; lines: readonly string[] }
     const reason = raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
     const lines = hiddenText || otherRun === undefined ? [] : otherRun.lines;
     if (lines.length > 0) fenced = cut(clean(lines.map((l) => `• ${l}`).join('\n')).split(FIELD_SEPARATOR).join(' - ').trim(), FAILURE_REASON_CHARS);
-    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}${hiddenText ? '' : `: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below' : reason}`}${fenced !== undefined ? " (lynox's own lines on a connection the run could not use are in the block below)" : ''}`);
+    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}${hiddenText ? '' : `: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below' : reason}`}${fenced !== undefined ? ' (lines about a connection the run could not use are in the block below)' : ''}`);
     // …and whether that failure was the last word. `last run FAILED` alone does
     // not say: a cron row keeps its next run through a failure and tries again, a
     // one-shot loses it (`task-manager.ts` nulls the column) and does not. That is
