@@ -5,8 +5,8 @@
  * copy; the deletion itself is not built yet, so every run stops at `enumerated` with its mark set.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
@@ -534,6 +534,256 @@ describe('a backup restore', () => {
     const out = await backups.restoreBackup(join(dir, 'no-backup'));
     expect(out).toMatchObject({ success: false, code: 'store_erasure_open', error: storeErasureRestoreRefusal(), files_restored: 0 });
     expect(readFileSync(join(dir, 'engine.db')).equals(before)).toBe(true);
+  });
+});
+
+describe('a backup while a store connection\'s erasure is open', () => {
+  it('a refused one still removes the temp a backup that stopped long ago left, and nothing it writes', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    const stale = join(backupDir, '2026-01-02T03040506Z.tmp');
+    mkdirSync(join(stale, 'memory'), { recursive: true });
+    writeFileSync(join(stale, 'datastore.db'), 'a full copy');
+    const when = (Date.now() - 25 * 3_600_000) / 1000;
+    for (const p of [join(stale, 'memory'), join(stale, 'datastore.db'), stale]) utimesSync(p, when, when);
+    erasureWith().begin(X);
+    expect(await new BackupManager(dir, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup()).toMatchObject({ success: false, code: 'store_erasure_open' });
+    expect(existsSync(stale), 'the stale temp goes on the refusal too').toBe(false);
+    expect(readdirSync(backupDir), 'and the refusal writes nothing').toEqual([]);
+  });
+
+  it('is refused, whoever asks, and nothing is written; a refused pre-update one is taken again at the next start', async () => {
+    const { BackupManager, backupOnVersionChange } = await import('./backup.js');
+    const { storeErasureBackupRefusal } = await import('./containment-erasure.js');
+    const backupDir = join(dir, 'backups');
+    class Unmarked extends BackupManager { protected override storeErasureSeen(): string | null { return 'none'; } }
+    erasureWith().begin(X);
+    // The control: the same data with the mark not asked is backed up.
+    const made = await new Unmarked(dir, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+    expect(made.success).toBe(true);
+    rmSync(backupDir, { recursive: true, force: true });
+    const backups = new BackupManager(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+    expect(await backups.createBackup()).toMatchObject({ success: false, path: '', code: 'store_erasure_open', error: storeErasureBackupRefusal() });
+    const versionFile = join(dir, 'version');
+    writeFileSync(versionFile, '1.0.0');
+    const lines: string[] = [];
+    await backupOnVersionChange(backups, versionFile, '1.1.0', (l) => lines.push(l));
+    expect(lines.join('')).toContain(`Pre-update backup failed: ${storeErasureBackupRefusal()}; the next start tries again`);
+    // As any failed pre-update backup: the version stays, so the next start asks again, after the erasure too.
+    expect(readFileSync(versionFile, 'utf8')).toBe('1.0.0');
+    expect(existsSync(backupDir)).toBe(false);
+  });
+
+  it('is refused too when engine.db cannot be read: an erasure mark cannot be shown absent', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const root = mkdtempSync(join(tmpdir(), 'lynox-backup-unreadable-'));
+    try {
+      writeFileSync(join(root, 'engine.db'), 'x'.repeat(5000));
+      const backups = new BackupManager(root, { backupDir: join(root, 'backups'), retentionDays: 30, encrypt: false }, null);
+      expect(await backups.createBackup()).toMatchObject({ success: false, code: 'store_erasure_open' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refused at the hourly fresh copy reads as disturbed, not as a failed copy', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    class Unmarked extends BackupManager { protected override storeErasureSeen(): string | null { return 'none'; } }
+    await new Unmarked(dir, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+    erasureWith().begin(X);
+    vi.useFakeTimers({ now: Date.now() + 40 * 24 * 60 * 60_000, toFake: ['Date'] });
+    try {
+      const backups = new BackupManager(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+      // Asked only by the caller's own look, which does not see the mark: the refusal comes from the backup.
+      expect(await backups.refreshNewest(() => true)).toEqual({ status: 'disturbed' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('that begins while the copy is made is not kept: the copy is removed and the answer is the same refusal', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    // The mark as the erasure would set it between the start and the end of the copy: it takes no lock.
+    class MarkedMidway extends BackupManager {
+      asked = 0;
+      readonly after: string | null;
+      constructor(after: string | null, ...args: ConstructorParameters<typeof BackupManager>) { super(...args); this.after = after; }
+      protected override storeErasureSeen(): string | null { return ++this.asked > 1 ? this.after : 'none'; }
+    }
+    // Open at the second look; and one marked and released in between, which the record still shows.
+    for (const after of [null, '1:1']) {
+      const backups = new MarkedMidway(after, dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+      expect(await backups.createBackup()).toMatchObject({ success: false, path: '', code: 'store_erasure_open' });
+      expect(backups.asked).toBe(2);
+      expect(readdirSync(backupDir)).toEqual([]);
+      expect(backups.listBackups()).toEqual([]);
+    }
+    // Without a bound, and for the copy a restore keeps even when its check fails: the look comes before the check.
+    const unbound = new MarkedMidway(null, dir, { backupDir, retentionDays: 30, encrypt: false }, null);
+    expect(await unbound.createBackup({ keepUnverified: true })).toMatchObject({ code: 'store_erasure_open' });
+    expect(readdirSync(backupDir)).toEqual([]);
+    // The control: the same record at both looks keeps the copy.
+    const same = new MarkedMidway('none', dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+    expect((await same.createBackup()).success).toBe(true);
+  });
+
+  it('a copy an erasure began under that fails its check is not kept either, even the one a restore keeps', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    class MarkedMidway extends BackupManager {
+      asked = 0;
+      protected override storeErasureSeen(): string | null { return ++this.asked > 1 ? null : 'none'; }
+    }
+    const backups = new MarkedMidway(dir, { backupDir, retentionDays: 30, encrypt: false }, null);
+    // Every file names a wrong checksum, so the copy's own check refuses it.
+    type Entry = { path: string; size_bytes: number; checksum_sha256: string; type: string };
+    const inner = backups as unknown as { fileEntry(dir: string, rel: string, type: string): Entry };
+    const real = inner.fileEntry.bind(backups);
+    vi.spyOn(inner, 'fileEntry').mockImplementation((d, rel, type) => ({ ...real(d, rel, type), checksum_sha256: '0'.repeat(64) }));
+    expect(await backups.createBackup({ keepUnverified: true })).toMatchObject({ success: false, path: '', code: 'store_erasure_open' });
+    expect(readdirSync(backupDir)).toEqual([]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a copy an erasure began under goes back to its temp name before its removal is tried, so a removal that fails leaves a temp no list takes, after a restart either', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    let name = '';
+    class MarkedMidway extends BackupManager {
+      asked = 0;
+      protected override storeErasureSeen(): string | null {
+        if (++this.asked === 1) return 'none';
+        // The copy's own folder can no longer be written: its removal throws, nothing in it is deleted.
+        name = readdirSync(backupDir)[0]!;
+        chmodSync(join(backupDir, name), 0o500);
+        return null;
+      }
+    }
+    const backups = new MarkedMidway(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+    const temp = (): string => join(backupDir, `${name}.tmp`);
+    try {
+      const lines: string[] = [];
+      const log = vi.spyOn(process.stderr, 'write').mockImplementation((l) => { lines.push(String(l)); return true; });
+      expect(await backups.createBackup()).toMatchObject({ success: false, code: 'store_erasure_open' });
+      log.mockRestore();
+      expect(lines.join('')).toContain('could not be removed (EACCES) — it is no longer listed, and goes after 24 h unchanged, at the next backup');
+      // The whole copy is still there, manifest included, but under its temp name only.
+      expect(readdirSync(backupDir)).toEqual([`${name}.tmp`]);
+      expect(existsSync(join(temp(), 'manifest.json'))).toBe(true);
+      const state = (backups as unknown as { checkState(name: string): string }).checkState(name);
+      expect(state).toBe('broken');
+      // Neither this process nor a new one lists it, or finds it under its own name.
+      const again = new BackupManager(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+      for (const m of [backups, again]) {
+        expect(m.listBackups()).toEqual([]);
+        expect(m.getBackupPath(name)).toBeNull();
+      }
+    } finally {
+      if (name !== '' && existsSync(temp())) chmodSync(temp(), 0o700);
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a copy an erasure began under that cannot be renamed is removed under its own name, and a removal that fails says to remove it by hand', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    let name = '';
+    class MarkedMidway extends BackupManager {
+      asked = 0;
+      protected override storeErasureSeen(): string | null {
+        if (++this.asked === 1) return 'none';
+        // Neither the backup folder nor the copy's own can be written: the rename and the removal both throw.
+        name = readdirSync(backupDir)[0]!;
+        chmodSync(join(backupDir, name), 0o500);
+        chmodSync(backupDir, 0o500);
+        return null;
+      }
+    }
+    const backups = new MarkedMidway(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+    try {
+      const lines: string[] = [];
+      const log = vi.spyOn(process.stderr, 'write').mockImplementation((l) => { lines.push(String(l)); return true; });
+      expect(await backups.createBackup()).toMatchObject({ success: false, code: 'store_erasure_open' });
+      log.mockRestore();
+      expect(readdirSync(backupDir)).toEqual([name]);
+      expect(lines.join('')).toContain('could not be removed (EACCES) — remove the newest backup folder by hand');
+      const state = (backups as unknown as { checkState(name: string): string }).checkState(name);
+      expect(state).toBe('broken');
+    } finally {
+      chmodSync(backupDir, 0o700);
+      if (name !== '') chmodSync(join(backupDir, name), 0o700);
+    }
+  });
+
+  it('a backup started in the second of a temp left behind takes the next name, and nothing of that temp', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    class Clear extends BackupManager {
+      protected override storeErasureSeen(): string | null { return 'none'; }
+    }
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-03-04T05:06:07.000Z'));
+      const at = new Date().toISOString().replace(/[:.]/g, '').slice(0, 19) + 'Z';
+      // What a copy thrown away and not removed leaves: its temp, with a file the new backup does not write.
+      mkdirSync(join(backupDir, `${at}.tmp`), { recursive: true });
+      writeFileSync(join(backupDir, `${at}.tmp`, 'left.txt'), 'from the copy thrown away');
+      const made = await new Clear(dir, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+      expect(made.success).toBe(true);
+      expect(basename(made.path)).toBe(`${at}-1`);
+      expect(existsSync(join(made.path, 'left.txt'))).toBe(false);
+      expect(existsSync(join(backupDir, `${at}.tmp`, 'left.txt'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads an erasure that was marked and released as a change of the record', async () => {
+    const { erasureStampInFile } = await import('./containment-erasure.js');
+    const path = join(dir, 'engine.db');
+    const before = erasureStampInFile(path);
+    expect(before).not.toBeNull();
+    erasureWith().begin(X);
+    expect(erasureStampInFile(path)).toBeNull();
+    engine.getDb().prepare("UPDATE containment_erasures SET released_at = 'x'").run();
+    const after = erasureStampInFile(path);
+    expect(after).not.toBeNull();
+    expect(after).not.toBe(before);
+    expect(erasureStampInFile(join(dir, 'missing.db'))).toBe('none');
+  });
+});
+
+describe('the erasure view\'s word on the last local backup', () => {
+  const failed = { state: 'failed' as const, failedStep: 'sinks' };
+  const now = new Date('2026-01-26T00:00:00Z');
+  const goes = new Date('2026-01-30T23:00:00Z');
+
+  it('is not there while the retry cannot be reached from the app, which is so today, and the backups are not read for it', async () => {
+    const { ERASURE_RETRY_REACHABLE, lastBackupNotice } = await import('./containment-erasure.js');
+    expect(ERASURE_RETRY_REACHABLE).toBe(false);
+    expect(lastBackupNotice(failed, () => { throw new Error('read'); }, true, now)).toBeNull();
+    // The control: once reachable, the same erasure carries it.
+    expect(lastBackupNotice(failed, () => goes, true, now, true)).not.toBeNull();
+  });
+
+  it('names the day and the way out for a failed erasure on a provisioned instance, and nothing that names the store', async () => {
+    const { lastBackupNotice } = await import('./containment-erasure.js');
+    expect(lastBackupNotice(failed, () => goes, true, now, true)).toEqual({
+      lastBackupGoesAt: '2026-01-30T23:00:00.000Z',
+      lastBackupNote: 'On 2026-01-30, lynox deletes this instance\'s last local backup. lynox makes no new one until the erasure of the store data is through, or the backup would carry that data on. The erasure failed and has stopped. Ask lynox in the chat to start it again. Once it is through, lynox makes backups again.',
+    });
+  });
+
+  it.each([
+    ['a running erasure', { state: 'running' as const, failedStep: null }, goes, true],
+    ['a finished erasure', { state: 'done' as const, failedStep: null }, goes, true],
+    ['an erasure whose settings could not be read, released at once', { state: 'failed' as const, failedStep: 'profile_unreadable' }, goes, true],
+    ['a self-hosted instance', failed, goes, false],
+    ['no backup', failed, null, true],
+    ['a day already past', failed, new Date('2026-01-25T00:00:00Z'), true],
+  ])('is not there for %s', async (_what, view, at, provisioned) => {
+    const { lastBackupNotice } = await import('./containment-erasure.js');
+    expect(lastBackupNotice(view, () => at, provisioned, now, true)).toBeNull();
   });
 });
 
