@@ -258,6 +258,35 @@ describe('a run while model calls are held until the owner decides on the switch
     expect(calls[0]![3]).toEqual(expect.objectContaining({ cause: expect.objectContaining({ cause: { kind: 'provider_switch', once: true } }) }));
   });
 
+  it('a one-shot that ends or was stopped when the session refuses it for the hold is not said to start later', async () => {
+    // Ended: a person with access set it going by an answer, so it is not retried as the plan's run.
+    const answered = { id: 'p-1', session_id: 'thread-owner', question: 'Which customer?', answer: 'Acme', created_by: 'mandate:eva@kanzlei.example', mandate_id: 'TEST-GRANT-EVA' };
+    const store = { getAnsweredForTrigger: vi.fn(() => answered), releaseTrigger: vi.fn(() => true), getPendingForTrigger: vi.fn(() => undefined) };
+    const endsTm = makeTaskManager([makeTask({ schedule_cron: undefined, source: 'task' })]);
+    const endsEngine = Object.assign(makeEngine(endsTm, blockedSession(PROVIDER_SWITCH_HELD, undefined)), { getPromptStore: vi.fn(() => store), getThreadStore: vi.fn(() => ({ isDeleted: () => false, getThread: () => undefined })) });
+    // Stopped by its owner while it ran.
+    const stoppedTask = makeTask({ schedule_cron: undefined });
+    const stoppedTm = makeTaskManager([stoppedTask]);
+    const stoppedSession = blockedSession(PROVIDER_SWITCH_HELD, undefined);
+    vi.mocked(stoppedSession.run).mockImplementation(async () => { stoppedTask.status = 'stopped'; return PROVIDER_SWITCH_HELD; });
+    const { restore } = quietStderr();
+    try {
+      await new WorkerLoop(endsEngine, makeRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      await new WorkerLoop(makeEngine(stoppedTm, stoppedSession), makeRouter(), 60_000).tick();
+    } finally {
+      restore();
+    }
+    for (const [label, tm] of [['ends', endsTm], ['stopped', stoppedTm]] as const) {
+      const calls = notRunCalls(tm);
+      expect(calls, label).toHaveLength(1);
+      expect(calls[0]![1], label).toBe(`${EN.providerSwitchHeld} ${EN.providerSwitchMissed}`);
+      expect(calls[0]![3], label).toEqual(expect.objectContaining({ cause: expect.objectContaining({ cause: { kind: 'provider_switch', once: false } }) }));
+      expect(calls[0]![3], label).not.toHaveProperty('retryAt');
+    }
+    expect(notRunCalls(endsTm)[0]![3], 'the answer ended it').toMatchObject({ endOneShot: true });
+  });
+
   it('a read of the hold that throws starts nothing', async () => {
     switchHold.held = 'throws';
     const tm = makeTaskManager([makeTask()]);

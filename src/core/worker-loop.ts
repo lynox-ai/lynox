@@ -1316,9 +1316,6 @@ export class WorkerLoop {
     const n = WORKER_NOTICES[lang];
     const tier = readEnvAlias('LYNOX_BILLING_TIER');
     const ctx = { managed: cpSuppliesLLMKey(tier), selfHosted: !isHostedInstance(tier), watch: task.watch_config !== undefined && task.watch_config !== null };
-    const reason = notRunReason(lang, cause, { ...ctx, now });
-    // Stored with the run, so the Triggers view says the same reason (`blocked_reason`).
-    const runCause = storedNotRunCause(cause, { ...ctx, resetAt: (c) => capResetAt(c, now) });
     const byHand = at === 'run' && (isHandRunOf(task.id) || isStartedByHand(task.id));
     // A webhook trigger's run is for one event, which has ended: it is not given a one-shot's retry time.
     const oneShot = at === 'run' && WorkerLoop.#isOneShot(task) && !byHand;
@@ -1332,6 +1329,15 @@ export class WorkerLoop {
     // up, so it ends as with that answer.
     const pickedUp = answered || (oneShot && startedByOther(this.#runSlotOf(task.id)));
     const ends = oneShot && !held && (pickedUp || cause.kind === 'content');
+    // Inside a run, whether a one-shot held for the provider switch starts once lynox has switched
+    // is what happens to it here: given its retry time, it does; ended, stopped or waiting, it does
+    // not. Read here, not from the trigger's shape, so the sentence and the stored cause match.
+    const stated: NotRunCause = cause.kind === 'provider_switch' && at === 'run'
+      ? { kind: 'provider_switch', once: oneShot && !held && !ends }
+      : cause;
+    const reason = notRunReason(lang, stated, { ...ctx, now });
+    // Stored with the run, so the Triggers view says the same reason (`blocked_reason`).
+    const runCause = storedNotRunCause(stated, { ...ctx, resetAt: (c) => capResetAt(c, now) });
     // An end is told even after the same cause was told today: the owner last heard of a new try.
     const tellKey = ends ? `${key}:end` : key;
     const retryAt = oneShot && !held && !ends
@@ -1349,7 +1355,7 @@ export class WorkerLoop {
     const then = byHand ? n.notRunByHand
       // Held until the owner decides on the switch to Anthropic: a one-shot stays due (refused at
       // admission), anything else is not made up (`#providerSwitchRefused`).
-      : cause.kind === 'provider_switch' ? (cause.once ? n.providerSwitchOnce : n.providerSwitchMissed)
+      : stated.kind === 'provider_switch' ? (stated.once ? n.providerSwitchOnce : n.providerSwitchMissed)
       : cause.kind === 'waiting' ? undefined
       : at === 'admission' ? waits
       // Stopped inside its run, a webhook event has ended: it does not stay due.
@@ -1470,11 +1476,11 @@ export class WorkerLoop {
   #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false, answered = false): void {
     // The session refused the run for the provider switch hold (it answers with the hold's fixed
     // text), a hold that began after the tick read it: recorded as the tick records one, with the
-    // hold's one push instead of a push for this plan. A one-shot is given its retry time here
-    // (`#recordNotRun`), so its sentence says it starts once lynox has switched.
+    // hold's one push instead of a push for this plan. Whether a one-shot starts once lynox has
+    // switched is decided where its retry is (`#recordNotRun`).
     if (said === PROVIDER_SWITCH_HELD) {
       this.#logDidNotRun(task, 'stopped by the provider switch hold');
-      this.#recordNotRun(task, { kind: 'provider_switch', once: WorkerLoop.#isOneShot(task) }, 'run', runAs, firstCheck, false, answered);
+      this.#recordNotRun(task, { kind: 'provider_switch', once: false }, 'run', runAs, firstCheck, false, answered);
       this.#tellProviderSwitchHold();
       return;
     }
