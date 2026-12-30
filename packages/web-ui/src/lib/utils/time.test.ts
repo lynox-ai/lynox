@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { parseStoredTime, promptExpiry, timeAgo } from './time.js';
 
 // A question's card names the time it has left only when it matters: nothing with an hour or more,
@@ -29,6 +29,23 @@ describe('parseStoredTime', () => {
 	it('reads a stored time without a zone as UTC, with a space or a T', () => {
 		expect(parseStoredTime('2026-12-29 13:04:00').toISOString()).toBe('2026-12-29T13:04:00.000Z');
 		expect(parseStoredTime('2026-12-29T13:04:00').toISOString()).toBe('2026-12-29T13:04:00.000Z');
+	});
+
+	describe('what it hands to Date', () => {
+		afterEach(() => { vi.unstubAllGlobals(); });
+
+		it('puts a T before the time: WebKit reads "2026-12-29 13:04:00Z" as an invalid date, though node reads it', () => {
+			const handed: unknown[] = [];
+			const RealDate = Date;
+			vi.stubGlobal('Date', class extends RealDate {
+				constructor(value: string | number | Date) {
+					super(value);
+					handed.push(value);
+				}
+			});
+			parseStoredTime('2026-12-29 13:04:00');
+			expect(handed).toEqual(['2026-12-29T13:04:00Z']);
+		});
 	});
 
 	it('keeps a zone mark or an offset the string carries', () => {
