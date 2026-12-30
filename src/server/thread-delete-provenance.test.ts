@@ -305,6 +305,17 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
     const loop = (api as unknown as { engine: { getWorkerLoop: () => unknown } }).engine.getWorkerLoop();
     if (loop === null) throw new Error('fixture: no worker loop');
     const tasks = (loop as { activeTasks: Map<string, unknown> }).activeTasks;
+    // The chat is marked as being deleted while the run is stopped, and released afterwards.
+    const deleting = loop as { markChatDeleting: (id: string) => () => void };
+    const mark = deleting.markChatDeleting.bind(deleting);
+    const marks: string[] = [];
+    let releases = 0;
+    let markedAtStop = -1;
+    const markSpy = vi.spyOn(deleting, 'markChatDeleting').mockImplementation((id: string) => {
+      marks.push(id);
+      const release = mark(id);
+      return () => { releases++; release(); };
+    });
     let ended!: () => void;
     const done = new Promise<void>((resolve) => { ended = resolve; });
     const land = (): void => {
@@ -322,7 +333,7 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
       effect: 'run_agent',
       ownerStop: new AbortController(),
       controller: new AbortController(),
-      session: { sessionId: chat, abort: () => { clearTimeout(ownEnd); setTimeout(land, 20); } },
+      session: { sessionId: chat, abort: () => { markedAtStop = marks.length - releases; clearTimeout(ownEnd); setTimeout(land, 20); } },
     };
     tasks.set('trg-in-chat', entry);
     try {
@@ -343,6 +354,10 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
     expect(unmarkedLegacy.n).toBe(0);
     expect(unmarkedDurable.n).toBe(0);
     expect(entry['chatDeleted'], 'stopped as the chat\'s deletion').toBe(true);
+    expect(marks).toEqual([chat]);
+    expect(markedAtStop, 'marked while its runs were stopped').toBe(1);
+    expect(releases, 'released once the delete is done').toBe(1);
+    markSpy.mockRestore();
   });
 
   function runHistory(): RunHistory {

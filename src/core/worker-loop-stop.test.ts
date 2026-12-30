@@ -681,6 +681,31 @@ describe('deleting the chat a background task runs in — stopChatRuns', () => {
     // The owner's stop came first: it is recorded as theirs, not as the chat's deletion.
     expect(h.history.getTrigger('trg-stop')?.last_run_result).not.toBe(CHAT_DELETED_RESULT);
   });
+
+  it('a pickup continuing in the chat is found before its session exists, and stopped once it has one', () => {
+    // A run picking up an answer from the chat carries `continueThreadId` from the decision on.
+    // Before its session exists no abort reaches it: the delete's poll asks again until one does.
+    const h = makeHarness({ dispatch: false });
+    const tasks = (h.loop as unknown as { activeTasks: Map<string, Partial<ActiveTask>> }).activeTasks;
+    const entry: Partial<ActiveTask> = {
+      effect: 'run_agent', continueThreadId: 'thread-pickup',
+      ownerStop: new AbortController(), controller: new AbortController(),
+    };
+    tasks.set('trg-pickup', entry);
+    try {
+      expect(h.loop.isChatRunning('thread-pickup')).toBe(true);
+      expect(h.loop.isChatRunning('thread-other')).toBe(false);
+      expect(h.loop.stopChatRuns('thread-pickup'), 'nothing reads an abort yet').toEqual([]);
+      expect(entry.chatDeleted, 'not marked when not stopped').toBeUndefined();
+      const abort = vi.fn();
+      entry.session = { sessionId: 'thread-pickup', abort } as unknown as Session;
+      expect(h.loop.stopChatRuns('thread-pickup')).toEqual(['trg-pickup']);
+      expect(abort).toHaveBeenCalledTimes(1);
+      expect(entry.chatDeleted).toBe(true);
+    } finally {
+      tasks.delete('trg-pickup');
+    }
+  });
 });
 
 /** A deferred the test holds open, so a REAL handler can be caught mid-run. */

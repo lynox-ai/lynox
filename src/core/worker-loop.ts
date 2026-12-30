@@ -678,6 +678,11 @@ export interface ActiveTask {
   /** See {@link RunStarterSlot.chatDeleted}. */
   chatDeleted?: boolean | undefined;
   /**
+   * The chat a run picking up an answer continues in, set when that is decided (`continueIn`),
+   * before its session exists: a delete of that chat finds the run by this (`stopChatRuns`).
+   */
+  continueThreadId?: string | undefined;
+  /**
    * The chat a `run_workflow` run asks its owner in (`#workflowQuestions`, the run's id): the run
    * has no session, so a delete of that chat finds the run by this (`stopChatRuns`).
    */
@@ -967,6 +972,12 @@ export class WorkerLoop {
   private ticking = false; // prevent overlapping ticks
   private readonly activeTasks = new Map<string, ActiveTask>();
   /**
+   * Chats a delete is erasing right now (`markChatDeleting`): a run picking up an answer from one
+   * goes to a new thread, as for a deleted chat, so nothing it writes lands under that chat while
+   * the erasure runs. Once the delete committed, the thread store's own mark covers it.
+   */
+  readonly #chatsDeleting = new Map<string, number>();
+  /**
    * Triggers the tick's re-arm made due only because their question was answered: not due on a
    * schedule of their own (a one-shot, or a cron or watch whose next run is still ahead). The next
    * run of each takes its entry (`ActiveTask.dueOnlyByAnswer`). In this process only: after a
@@ -1221,13 +1232,8 @@ export class WorkerLoop {
     if (live !== undefined) live.ended = status;
     // A run stopped because its plan's access ended says so, not "on your instruction"; and when
     // its plan is paused, or a member's end is proven now, it keeps its schedule (`plan-pause.ts`).
-    // A run stopped because its chat was deleted says so; the deletion stands in for what it did,
-    // as an access's end does below. Not behind the pause switch: it pauses nothing.
-    if (status === 'stopped' && slot?.chatDeleted === true) {
-      result = CHAT_DELETED_RESULT;
-      memberNotes = [];
-      refused = undefined;
-    } else if (status === 'stopped' && slot?.accessEnded === true && planPauseOn()) {
+    // Checked first, so a plan whose access ended still pauses when its chat was deleted too.
+    if (status === 'stopped' && slot?.accessEnded === true && planPauseOn()) {
       const paused = this.#pauseForStop(id);
       result = paused ? ACCESS_ENDED_PAUSED_RESULT : ACCESS_ENDED_RESULT;
       // The access's end stands in for what the run did, its lines included: a mandate reads it
@@ -1239,6 +1245,11 @@ export class WorkerLoop {
         opts = { keepSchedule: true, ...(opts?.runId !== undefined ? { runId: opts.runId } : {}) };
         slot.endedPaused = true;
       }
+    } else if (status === 'stopped' && slot?.chatDeleted === true) {
+      // A run stopped because its chat was deleted says so, not "on your instruction". Not behind
+      // the pause switch: it pauses nothing. The member-connection and refusal lines stay: they
+      // are lynox's own lines for the owner, not the chat's content.
+      result = CHAT_DELETED_RESULT;
     }
     // A webhook run's event takes the end where nothing more specific was set: lynox's own
     // sentence, or the masked error of a run that threw.
@@ -1999,7 +2010,25 @@ export class WorkerLoop {
   }
 
   static #inChat(active: ActiveTask, threadId: string): boolean {
-    return active.session?.sessionId === threadId || active.questionThreadId === threadId;
+    return active.session?.sessionId === threadId || active.questionThreadId === threadId || active.continueThreadId === threadId;
+  }
+
+  /**
+   * Mark the chat `threadId` as being deleted (`DELETE /api/threads/:id`), before the delete looks
+   * for its runs: a run picking up an answer from it from now on goes to a new thread. Returns the
+   * release, which the delete calls once its erasure has committed, or failed. Counted, so two
+   * deletes of one chat at once release it only when both are done.
+   */
+  markChatDeleting(threadId: string): () => void {
+    this.#chatsDeleting.set(threadId, (this.#chatsDeleting.get(threadId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.#chatsDeleting.get(threadId) ?? 1) - 1;
+      if (left > 0) this.#chatsDeleting.set(threadId, left);
+      else this.#chatsDeleting.delete(threadId);
+    };
   }
 
   /** Whether a run of the plan `planId` is in flight in this process. */
@@ -2811,8 +2840,9 @@ export class WorkerLoop {
               : ended.reason.startsWith(EVENT_MAPPING_REFUSED) ? EVENT_MAPPING_REFUSED
               : EVENT_RUN_FAILED;
             // The owner who stopped the run asked for it, and is not told of it again; nor of a run
-            // its paused plan ended, which the pause's notice tells. The reason stays on the event.
-            if (said === EVENT_STOPPED || TOLD_BY_PAUSE.has(ended.reason ?? '') || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
+            // its paused plan ended, which the pause's notice tells, nor of one stopped because its
+            // chat was deleted (`stopChatRuns`). The reason stays on the event.
+            if (said === EVENT_STOPPED || said === CHAT_DELETED_RESULT || TOLD_BY_PAUSE.has(ended.reason ?? '') || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
             // Stored in English, said in the owner's language (ux Rest-P rule 1).
             this.#sayEvent(triggerId, title, this.#notices().eventReason(said), record);
           }
@@ -4370,11 +4400,16 @@ export class WorkerLoop {
       answered = undefined;
     }
     // Same thread, so the run's own history shows the exchange it continues — unless the owner
-    // deleted that conversation in the meantime. Then the run goes to a new thread: a deleted
-    // one is not opened again, and the question and its answer reach the run as input anyway.
+    // deleted that conversation in the meantime, or is deleting it now (`markChatDeleting`). Then
+    // the run goes to a new thread: a deleted one is not opened again, and the question and its
+    // answer reach the run as input anyway.
     const continueIn = answered !== undefined && threads?.isDeleted(answered.session_id) !== true
+      && !this.#chatsDeleting.has(answered.session_id)
       ? answered.session_id
       : undefined;
+    // On the run's entry at once, before its session exists, so a delete of that chat finds it.
+    const continuing = this.activeTasks.get(task.id);
+    if (continueIn !== undefined && continuing !== undefined) continuing.continueThreadId = continueIn;
     // Its task text was written in the conversation that created it, after outside content when
     // the record says so. A run resumed in a new thread takes a question an earlier run wrote,
     // after whatever that run read; the deleted thread's record is gone with it, so the new one
@@ -5491,9 +5526,7 @@ export class WorkerLoop {
       // A stop because an access the plan depends on ended is not the owner's: the event says so.
       // With the pause on, the run's record sets its reason (`#recordRun`).
       const stopped = this.#runSlotOf(task.id);
-      // Stopped because its chat was deleted: the record says so (`#recordRun`), its event too.
-      if (stopped?.chatDeleted === true) endEvent(stopped, { state: 'failed', reason: CHAT_DELETED_RESULT, runId: result.runId });
-      else if (stopped?.accessEnded !== true) endEvent(stopped, { state: 'failed', reason: EVENT_STOPPED, runId: result.runId });
+      if (stopped?.accessEnded !== true) endEvent(stopped, { state: 'failed', reason: EVENT_STOPPED, runId: result.runId });
       else if (!planPauseOn()) endEvent(stopped, { state: 'failed', reason: ACCESS_ENDED_RESULT, runId: result.runId });
       this.#recordRun(this.engine.getTaskManager(), task.id,
         `Workflow stopped on your instruction (run ${result.runId ?? 'unknown'}).`, 'stopped', undefined, { runId: result.runId });

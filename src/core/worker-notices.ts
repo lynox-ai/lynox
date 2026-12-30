@@ -972,11 +972,11 @@ export function isOwnEventReason(stored: string): boolean {
 
 /**
  * Whether the owner may start an ended event again by hand: a failed one that kept its values,
- * unless the owner stopped its run, which said it does not run again, or its values cannot be read
- * with this instance's key, so it would only fail again.
+ * unless the owner stopped its run, which said it does not run again, or deleted the chat it ran in,
+ * or its values cannot be read with this instance's key, so it would only fail again.
  */
 export function eventRunsAgain(state: 'failed' | 'dropped', stored: string | null, hasValues: boolean): boolean {
-  return state === 'failed' && hasValues && stored !== EVENT_STOPPED && stored !== EVENT_VALUES_UNREADABLE;
+  return state === 'failed' && hasValues && stored !== EVENT_STOPPED && stored !== CHAT_DELETED_RESULT && stored !== EVENT_VALUES_UNREADABLE;
 }
 
 /**
