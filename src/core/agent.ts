@@ -3,7 +3,8 @@ import { RUN_LEASE_LOST_RESULT, runLeaseHeld } from './run-lease-gate.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from './consent-ask.js';
 import { SECRET_DIALOG, type DialogLanguage } from '../tools/dialog-text.js';
 import { dialogToolHead } from '../tools/tool-words.js';
-import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
+import { FixedTextError, isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
+import type { ContainedFloor } from './contained-tier-floor.js';
 import { APIError } from '@anthropic-ai/sdk';
 import type {
   IAgent,
@@ -605,7 +606,10 @@ export class Agent implements IAgent {
   readonly name: string;
   /** The agents this agent's chain may abort — see `AbortScope`. Inherited by children. */
   readonly abortScope: AbortScope;
-  readonly model: string;
+  /** The model the agent sends to. Fixed at construction, except that a contained chat on the
+   *  fast tier moves to its floor model once (`_applyContainedFloor`). */
+  get model(): string { return this._model; }
+  private _model: string;
   readonly memory: IMemory | null;
   readonly tools: ToolEntry[];
   onStream: EmittingStreamHandler | null;
@@ -848,7 +852,7 @@ export class Agent implements IAgent {
   /** Model-aware chars-per-token for context estimation (Sonnet 5's tokenizer
    *  emits ~30% more tokens/text). Falls back to the global 3.5 for models
    *  without an override, so the default fleet is byte-identical. */
-  private readonly _charsPerToken: number;
+  private _charsPerToken: number;
   /**
    * Structured warnings produced during agent init / per-call that the
    * HTTP-API surfaces as `warning` SSE events so the web-UI can render a
@@ -871,7 +875,9 @@ export class Agent implements IAgent {
   private readonly inheritedOpenaiModelId: string | undefined;
   private readonly inheritedOpenaiAuth: 'static' | 'google-vertex' | undefined;
   private effort: EffortLevel | undefined;
-  private readonly maxTokens: number;
+  private maxTokens: number;
+  /** Whether `maxTokens` came from the caller (kept across a floor move) or from the model. */
+  private readonly _maxTokensGiven: boolean;
   private readonly workerPool: IWorkerPool | null;
   private readonly maxIterations: number;
   /** Outcome of the most recent `send()` — see {@link SendStop}. `null` until the
@@ -1006,6 +1012,16 @@ export class Agent implements IAgent {
   deferUntilBalanceFree: ((retry: () => void) => void) | undefined = undefined;
   private readonly changesetManager: ChangesetManagerLike | undefined;
   private readonly costGuard: CostGuard | null;
+  /** See `AgentConfig.containedFloor`. */
+  private readonly containedFloor: ContainedFloor | undefined;
+  /** See `AgentConfig.onContainedFloorRaised`. */
+  private readonly onContainedFloorRaised: (() => void) | undefined;
+  private _containedFloorRaised = false;
+  /** What the caller asked for, kept for a floor move off a model that cannot take it (Haiku). */
+  private readonly _requestedThinking: ThinkingMode;
+  private readonly _requestedEffort: EffortLevel;
+  /** Whether thinking and effort are off because of the model alone (Haiku), not the provider. */
+  private _thinkingOffForModel: boolean;
   private knowledgeContext: string | undefined;
   /** See {@link setKnowledgeContext}. */
   private _knowledgeContextUntrusted = false;
@@ -1048,7 +1064,7 @@ export class Agent implements IAgent {
   private _thinkingOnlyStreak = 0;
   /** Truncated turns in a row with no visible text and no tool dispatched between them. */
   private _blankTruncatedStreak = 0;
-  private readonly maxContinuations: number;
+  private maxContinuations: number;
   private static readonly MAX_RETRIES = 3;
   private static readonly ABSOLUTE_MAX_ITERATIONS = 500;
   private static RETRY_BASE_MS = 2000;
@@ -1895,7 +1911,7 @@ export class Agent implements IAgent {
     // Fresh when none is supplied, so `agent.abortScope` is never undefined for the
     // code that registers into it — an agent with nobody above it owns its own chain.
     this.abortScope = config.abortScope ?? { members: new Set() };
-    this.model = config.model;
+    this._model = config.model;
     this.memory = config.memory ?? null;
     this.tools = config.tools ?? [];
     this.onStream = config.onStream ?? null;
@@ -1920,6 +1936,9 @@ export class Agent implements IAgent {
     this.isCustomProxy = activeProvider === 'custom' || activeProvider === 'openai';
     const isHaiku = this.model.includes('haiku');
     const requestedThinking = config.thinking ?? { type: 'adaptive' };
+    this._requestedThinking = requestedThinking;
+    this._requestedEffort = config.effort ?? 'high';
+    this._thinkingOffForModel = isHaiku && !this.isCustomProxy;
     // Mistral thinking-flag guard (per PRD-MISTRAL-AS-ANTHROPIC-ALTERNATIVE §4.4):
     // Hostname-gate to Mistral's API (EU or global) — a user on OpenRouter / llama.cpp /
     // Together via `provider: 'openai'` would otherwise receive a Mistral-
@@ -1959,6 +1978,7 @@ export class Agent implements IAgent {
     }
     this._charsPerToken = getCharsPerToken(this.model);
     this.effort = (isHaiku || this.isCustomProxy) ? undefined : (config.effort ?? 'high');
+    this._maxTokensGiven = config.maxTokens !== undefined;
     this.maxTokens = config.maxTokens ?? getDefaultMaxTokens(this.model);
     this.maxContinuations = getMaxContinuations(this.model);
     this.workerPool = config.workerPool ?? null;
@@ -2035,6 +2055,8 @@ export class Agent implements IAgent {
     this.costGuard = config.costGuard
       ? new CostGuard(config.costGuard, config.model)
       : null;
+    this.containedFloor = config.containedFloor;
+    this.onContainedFloorRaised = config.onContainedFloorRaised;
     this.client = createLLMClient({
       provider: config.provider,
       apiKey: config.apiKey,
@@ -4110,11 +4132,45 @@ export class Agent implements IAgent {
     }
   }
 
+  /** Whether this agent moved to its contained-chat floor model (see `contained-tier-floor.ts`). */
+  get containedFloorRaised(): boolean { return this._containedFloorRaised; }
+
+  /**
+   * The floor of a contained chat on the fast tier, checked before every model request: a chat
+   * becomes contained in the middle of a turn (the store read), so the check cannot wait for the
+   * next turn. Contained and a floor to raise to → the agent moves to it, once, on the same client
+   * (`containedFloorFor` only raises on the same wire). Contained and none → nothing is sent, the
+   * turn ends with the sentence that says why. Never another request on fast after containment.
+   */
+  private _applyContainedFloor(): void {
+    const floor = this.containedFloor;
+    if (floor === undefined || this._containedFloorRaised) return;
+    if (!chatIsContained(this)) return;
+    if (floor.kind === 'refuse') {
+      const text = isOwnerPrincipal(this.principal) ? floor.owner : floor.person;
+      throw new FixedTextError(text, text);
+    }
+    this._model = floor.model;
+    const isHaiku = floor.model.includes('haiku');
+    // What the constructor derives from the model, derived again for the new one.
+    if (!isHaiku && this._thinkingOffForModel) this.thinking = this._requestedThinking;
+    if (this.thinking.type === 'enabled' && claudeModelRejectsManualThinking(this._model)) this.thinking = { type: 'adaptive' };
+    if (!isHaiku && this._thinkingOffForModel) this.effort = this._requestedEffort;
+    this._thinkingOffForModel = isHaiku && !this.isCustomProxy;
+    this._charsPerToken = getCharsPerToken(this._model);
+    if (!this._maxTokensGiven) this.maxTokens = getDefaultMaxTokens(this._model);
+    this.maxContinuations = getMaxContinuations(this._model);
+    this.costGuard?.repriceTo(this._model);
+    this._containedFloorRaised = true;
+    this.onContainedFloorRaised?.();
+  }
+
   private async _callAPI(): Promise<{
     content: BetaContentBlock[];
     stop_reason: string;
     usage: BetaUsage;
   }> {
+    this._applyContainedFloor();
     const systemBlocks = this._buildSystemPrompt();
     // Wire-chokepoint thinking normalizer (defense-in-depth): the ctor coerces a
     // legacy {type:'enabled'} shape for the 4.7/5 Claude family, but setThinking()

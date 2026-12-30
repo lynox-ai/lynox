@@ -5280,3 +5280,122 @@ describe('the follow-up chip call after a run', () => {
     expect(rh.addRunCost).toHaveBeenCalledWith('run-123', 0.1);
   });
 });
+
+describe('the contained-chat floor reaches the agent on every way the session lands on fast', () => {
+  const saved = process.env['LYNOX_SHOPIFY_EXCHANGE'];
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetMessages.mockReturnValue([]);
+    mockGetUnpersistedTail.mockReturnValue([]);
+    mockRegister.mockReturnThis();
+    process.env['LYNOX_SHOPIFY_EXCHANGE'] = '1';
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env['LYNOX_SHOPIFY_EXCHANGE'];
+    else process.env['LYNOX_SHOPIFY_EXCHANGE'] = saved;
+  });
+
+  type Built = { containedFloor?: unknown; onContainedFloorRaised?: () => void };
+  const lastBuilt = (): Built => vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Built;
+  const RAISE = { kind: 'raise', model: 'claude-sonnet-4-6' };
+
+  it('the default tier', async () => {
+    await createEngineAndSession({ model: 'fast' });
+    expect(lastBuilt().containedFloor).toEqual(RAISE);
+  });
+
+  it('a pick of fast in the chat (PATCH tier → repickModel)', async () => {
+    const { session } = await createEngineAndSession();
+    expect(lastBuilt().containedFloor).toBeUndefined();
+    const result = session.repickModel('fast');
+    expect(result.ok && result.tier).toBe('fast');
+    expect(lastBuilt().containedFloor).toEqual(RAISE);
+  });
+
+  it('a cap at fast (clampTier): the chat stops with the cap sentence instead', async () => {
+    const { engine, session } = await createEngineAndSession();
+    engine.getUserConfig().max_tier = 'fast';
+    try {
+      const result = session.repickModel('balanced');
+      expect(result.ok && result.tier).toBe('fast');
+      expect(lastBuilt().containedFloor).toMatchObject({ kind: 'refuse', owner: expect.stringMatching(/nur Schnell freigegeben|only allows Fast/) });
+    } finally {
+      delete engine.getUserConfig().max_tier;
+    }
+  });
+
+  it('none without a connected store, and none off fast', async () => {
+    delete process.env['LYNOX_SHOPIFY_EXCHANGE'];
+    await createEngineAndSession({ model: 'fast' });
+    expect(lastBuilt().containedFloor).toBeUndefined();
+    process.env['LYNOX_SHOPIFY_EXCHANGE'] = '1';
+    await createEngineAndSession({ model: 'balanced' });
+    expect(lastBuilt().containedFloor).toBeUndefined();
+  });
+
+  it('writes the line that the chat works on Balanced once per chat, not once per run', async () => {
+    const { engine, session } = await createEngineAndSession({ model: 'fast' });
+    const store = engine.getThreadStore()!;
+    // The notes as written, read back by the same rows (this suite's store does not keep them).
+    const written: { content_json: string }[] = [];
+    vi.spyOn(store, 'appendDisplayNotes').mockImplementation((_id, notes) => {
+      for (const n of notes) written.push({ content_json: JSON.stringify(n.content) });
+    });
+    vi.spyOn(store, 'getDisplayNoteRows').mockImplementation(() => written as never);
+    const lines = () => written.filter((r) => r.content_json.includes('"contained_tier_floor"')).length;
+    // The agent the run sends on moved to its floor model in this run.
+    const raisedSend = (text: string) => async function (this: { containedFloorRaised?: boolean }) {
+      this.containedFloorRaised = true;
+      return text;
+    };
+    mockSend.mockResolvedValueOnce('erst');
+    await session.run('hallo');
+    expect(lines()).toBe(0);
+    mockSend.mockImplementationOnce(raisedSend('dann'));
+    await session.run('lies den Shop');
+    expect(lines()).toBe(1);
+    mockSend.mockImplementationOnce(raisedSend('weiter'));
+    await session.run('weiter');
+    expect(lines()).toBe(1);
+    // A new session on the same thread finds the line in the thread.
+    const again = engine.createSession({ sessionId: session.sessionId });
+    mockSend.mockImplementationOnce(raisedSend('noch'));
+    await again.run('noch etwas');
+    expect(lines()).toBe(1);
+  });
+
+  it('prices the run on the model that served each part, split where the agent moved', async () => {
+    const { engine, session } = await createEngineAndSession({ model: 'fast' });
+    const after = vi.fn();
+    engine.registerHooks({ onAfterRun: after });
+    const raisedCb = lastBuilt().onContainedFloorRaised!;
+    const agent = (session as unknown as { agent: { containedFloorRaised?: boolean; model?: string } }).agent;
+    mockSend.mockImplementationOnce(async () => {
+      session.usage.input_tokens += 1_000_000;
+      session.usage.output_tokens += 100_000;
+      raisedCb();
+      agent.containedFloorRaised = true;
+      agent.model = 'claude-sonnet-4-6';
+      session.usage.input_tokens += 1_000_000;
+      session.usage.output_tokens += 100_000;
+      return 'done';
+    });
+    await session.run('go');
+    const { calculateCost } = await import('./pricing.js');
+    const part = { input_tokens: 1_000_000, output_tokens: 100_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+    const expected = calculateCost('claude-haiku-4-5-20251001', part) + calculateCost('claude-sonnet-4-6', part);
+    const runCall = after.mock.calls.find((c) => typeof c[1] === 'number' && (c[1] as number) > 0);
+    expect(runCall![1] as number).toBeCloseTo(expected, 6);
+
+    // The next run of the same agent: all of it on the floor model.
+    after.mockClear();
+    mockSend.mockImplementationOnce(async () => {
+      session.usage.input_tokens += 1_000_000;
+      session.usage.output_tokens += 100_000;
+      return 'done';
+    });
+    await session.run('weiter');
+    const next = after.mock.calls.find((c) => typeof c[1] === 'number' && (c[1] as number) > 0);
+    expect(next![1] as number).toBeCloseTo(calculateCost('claude-sonnet-4-6', part), 6);
+  });
+});

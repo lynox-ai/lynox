@@ -2328,6 +2328,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.note.budget.link_support': { de: 'support@lynox.ai', en: 'support@lynox.ai' },
 	'chat.note.budget.next_owner': { de: 'Ändern kann es die Person, der der Arbeitsbereich gehört.', en: 'Only the owner of the workspace can change it.' },
 	'chat.note.content_refused': { de: 'Diese Nachricht ging nicht an das KI-Modell.', en: 'This message was not sent to the AI model.' },
+	'chat.note.contained_tier_floor.title': { de: 'Dieser Chat arbeitet mit Ausgewogen', en: 'This chat works on Balanced' },
+	'chat.note.contained_tier_floor': { de: 'In diesem Chat arbeitet lynox mit Ausgewogen, auch wenn Schnell gewählt ist. Für Arbeit im Shop ist Schnell nicht zuverlässig genug. Ausgewogen kostet mehr als Schnell.', en: 'In this chat lynox works on Balanced, even with Fast selected. Fast is not reliable enough for work in your shop. Balanced costs more than Fast.' },
 	'chat.note.context_compacted.title': { de: 'Unterhaltung zusammengefasst', en: 'Conversation summarized' },
 	'chat.note.context_compacted': { de: 'Der Verlauf wurde hier gekürzt, um Kontext freizugeben. Frühere Nachrichten bleiben in deiner Historie, aber der Agent arbeitet ab hier mit einer Zusammenfassung. Fehlt etwas Wichtiges, erinnere ihn kurz daran.', en: 'The history was summarized here to free up context. Earlier messages stay in your history, but the agent now works from a summary. If something important is missing, just remind it.' },
 	'chat.run_blocked': { de: 'Anfrage blockiert', en: 'Request blocked' },

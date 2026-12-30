@@ -23,7 +23,7 @@
   import { onMount } from 'svelte';
   import { availableComposerTiers, normalizeTier, type ModelTier } from '../utils/llm-main-model.js';
   import { loadTierConfig, type MainChatTiers } from '../utils/tier-config.js';
-  import { getSessionId, getSessionTier, getIsStreaming, repickSessionModel } from '../stores/chat.svelte.js';
+  import { getSessionId, getDisplayTier, getIsStreaming, repickSessionModel } from '../stores/chat.svelte.js';
   import { getDemoMode } from '../config.svelte.js';
   import { addToast } from '../stores/toast.svelte.js';
   import { t } from '../i18n.svelte.js';
@@ -53,7 +53,8 @@
 
   // The live thread tier (never a model-id — see getSessionTier), coerced into the
   // available set. undefined before a session exists → the control hides.
-  const currentTier = $derived(normalizeTier(getSessionTier() ?? undefined));
+  // A contained chat on Fast shows the tier the engine raises it to (getDisplayTier).
+  const currentTier = $derived(normalizeTier(getDisplayTier() ?? undefined));
   const show = $derived(
     loaded && getSessionId() !== null && !!modelNames && tiers.length >= 2 && currentTier !== undefined,
   );

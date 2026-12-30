@@ -4460,6 +4460,30 @@ export class LynoxHTTPApi {
     }
   }
 
+  /**
+   * The tier a contained chat runs on when Fast is chosen (`contained-tier-floor.ts`), for the
+   * chat's model row: `balanced` where the instance raises it, nothing otherwise (not contained, or
+   * the chat stops instead). Whatever tier is chosen now, so the row is right after a switch to Fast.
+   */
+  private async _floorTierOf(engine: Engine, contained: boolean): Promise<{ floor_tier?: 'balanced' }> {
+    if (!contained) return {};
+    try {
+      const { instanceContainedFloor } = await import('../core/contained-tier-floor.js');
+      const { resolveTierModel } = await import('../core/tier-resolver.js');
+      const provider = getActiveProvider();
+      const floor = instanceContainedFloor({
+        userConfig: engine.getUserConfig(),
+        language: noticeLanguage(engine.config.language),
+        tier: 'fast',
+        agentSnap: resolveTierModel('fast', provider),
+        baseProvider: provider,
+      });
+      return floor?.kind === 'raise' ? { floor_tier: 'balanced' } : {};
+    } catch {
+      return {};
+    }
+  }
+
   /** The thread row an `own` check reads for a session id (session id = thread id). */
   private _threadRow(id: string): { readonly created_by: string | null } | undefined {
     return this.engine?.getThreadStore()?.getThread(id);
@@ -8500,7 +8524,9 @@ export class LynoxHTTPApi {
       // 404 — mutating a nonexistent thread IS an error.
       if (!thread) { jsonResponse(res, 200, { thread: null, threadMissing: true }); return; }
       const states = containedThreadStates(engine.getToolContext().containment, [thread.id]);
-      jsonResponse(res, 200, { thread: { ...thread, ...containedFields(states, thread.id), ...this._runTierOf(engine, thread) } });
+      const contained = containedFields(states, thread.id);
+      const runTier = this._runTierOf(engine, thread);
+      jsonResponse(res, 200, { thread: { ...thread, ...contained, ...runTier, ...(await this._floorTierOf(engine, contained.contained === true)) } });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'PATCH', '/api/threads/:id', async (_req, res, params, body) => {

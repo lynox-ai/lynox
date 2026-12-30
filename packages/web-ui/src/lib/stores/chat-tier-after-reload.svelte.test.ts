@@ -184,3 +184,36 @@ describe('changing the model of a chat whose server session is gone', () => {
 		expect(store.getSessionTier()).toBeNull();
 	});
 });
+
+describe('the tier a contained chat on Fast shows', () => {
+	it('is the tier the engine raises it to (floor_tier), while the pick stays Fast', async () => {
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: true, floor_tier: 'balanced' };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.getSessionTier()).toBe('fast');
+		expect(store.getDisplayTier()).toBe('balanced');
+	});
+
+	it('is the pick where the chat is not contained, or the engine stops it instead of raising it', async () => {
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: false, floor_tier: 'balanced' };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.getDisplayTier()).toBe('fast');
+		store.newChat();
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: true };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.getDisplayTier()).toBe('fast');
+	});
+
+	it('is the pick off Fast', async () => {
+		thread = { id: 't1', model_tier: 'deep', run_tier: 'deep', contained: true, floor_tier: 'balanced' };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.getDisplayTier()).toBe('deep');
+	});
+});
