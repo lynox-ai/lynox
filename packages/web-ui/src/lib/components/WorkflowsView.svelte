@@ -411,8 +411,8 @@
 									</div>
 								{/if}
 
-								<!-- Timestamp -->
-								<div class="flex justify-between text-[10px] text-text-subtle">
+								<!-- Timestamp. Wraps with a gap: on a narrow screen the two otherwise run together. -->
+								<div class="flex flex-wrap justify-between gap-x-3 text-[10px] text-text-subtle" data-run-times>
 									<span>{t('workflow.started')}: {parseStoredTime(selectedRun.started_at).toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
 									{#if selectedRun.completed_at}
 										<span>{t('workflow.completed')}: {parseStoredTime(selectedRun.completed_at).toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>

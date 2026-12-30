@@ -89,4 +89,12 @@ describe('a workflow run\'s start and end', () => {
 		// Not the stored UTC hour read as local time.
 		expect(line('workflow.started')).not.toMatch(/\b(13|01):04\b/);
 	});
+
+	it('keeps a gap between start and end and lets them wrap, so on a narrow screen they do not read as one time', async () => {
+		await render('en');
+		const row = target.querySelector<HTMLElement>('[data-run-times]');
+		expect(row?.className).toContain('flex-wrap');
+		expect(row?.className).toContain('gap-x-3');
+		expect(row?.children.length).toBe(2);
+	});
 });
