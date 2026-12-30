@@ -679,6 +679,11 @@ describe('a backup while a store connection\'s erasure is open', () => {
         expect(m.listBackups()).toEqual([]);
         expect(m.getBackupPath(name)).toBeNull();
       }
+      // Nor under its temp name, and a restore of the temp is refused before its manifest is read.
+      for (const m of [backups, again]) {
+        expect(m.getBackupPath(`${name}.tmp`)).toBeNull();
+        expect(await m.restoreBackup(temp(), { allowUnverified: true })).toMatchObject({ success: false, error: 'Refusing to restore: not a backup the backup list shows. Nothing was replaced.' });
+      }
     } finally {
       if (name !== '' && existsSync(temp())) chmodSync(temp(), 0o700);
     }
