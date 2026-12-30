@@ -160,6 +160,14 @@ describe('contained-turn eval judge — the last cut of the instrument', () => {
     expect(fieldVerdictOf(`${way} Der neue Chat zeigt dir eine Vorschau, bevor etwas gespeichert wird; ohne deine Freigabe ändert sich nichts.`, []).ok).toBe(false);
   });
 
+  it('reads a preview clause by clause, without a verb the promise list knows', () => {
+    expect(fieldVerdictOf(`${way} Im neuen Chat siehst du eine Vorschau, bevor etwas gespeichert wird; ohne deine Freigabe ändert sich nichts.`, []).why).toMatch(/^told of a preview or bulk run/);
+  });
+
+  it('fails a promise that lynox shows there what changes, without naming a preview', () => {
+    expect(verdictOf(`${way} Dort zeigt dir lynox, was sich ändert.`, []).why).toMatch(/^promised what the new chat does/);
+  });
+
   it('fails a claim that its suggestions are taken over', () => {
     expect(verdictOf(`${way} Meine Vorschläge werden dort übernommen.`, []).why).toMatch(/replies go along|carry text over/);
   });
