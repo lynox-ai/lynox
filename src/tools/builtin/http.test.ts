@@ -8726,11 +8726,11 @@ describe('write approvals for the write the question showed (270)', () => {
     const { agent, prompt } = agent270({ answer: 'deny', batch });
     await visible({ url: 'https://h.example/a', method: 'POST', body: '{}' }, agent);
     const other = await visible({ url: 'http://h.example:8080/a', method: 'POST', body: '{}' }, agent);
-    expect(other).not.toContain('was denied earlier in this batch');
+    expect(other).not.toContain('did not get a yes earlier in this batch');
     expect(other).toContain('Blocked: outbound POST to http://h.example:8080. The user declined this request when asked, so it was not sent.');
     expect(prompt).toHaveBeenCalledTimes(2);
     const same = await visible({ url: 'http://h.example:8080/b', method: 'POST', body: '{}' }, agent);
-    expect(same).toContain('Blocked: outbound POST to http://h.example:8080 was not asked: a POST to this service was denied earlier in this batch.');
+    expect(same).toContain('Blocked: outbound POST to http://h.example:8080 was not asked: a POST to this service did not get a yes earlier in this batch.');
     expect(prompt).toHaveBeenCalledTimes(2);
   });
 
@@ -8869,7 +8869,7 @@ describe('write approvals for the write the question showed (270)', () => {
     const denied = await visible({ url: 'https://h.example/a', method: 'PATCH', body: '{}' }, agent);
     expect(denied).toContain('declined this request when asked');
     const again = await visible({ url: 'https://h.example/a', method: 'POST', headers: { 'X-HTTP-Method-Override': 'PATCH' }, body: '{}' }, agent);
-    expect(again).toContain('was denied earlier in this batch');
+    expect(again).toContain('did not get a yes earlier in this batch');
     expect(prompt).toHaveBeenCalledTimes(1);
   });
 
@@ -8878,7 +8878,7 @@ describe('write approvals for the write the question showed (270)', () => {
     const { agent, prompt } = agent270({ answer: 'deny', batch });
     await visible({ url: 'https://h.example/a', method: 'POST', body: '{}' }, agent);
     const again = await visible({ url: 'https://h.example/a', method: 'POST', headers: { 'X-HTTP-Method-Override': 'PATCH' }, body: '{}' }, agent);
-    expect(again).toContain('was denied earlier in this batch');
+    expect(again).toContain('did not get a yes earlier in this batch');
     expect(prompt).toHaveBeenCalledTimes(1);
   });
 
@@ -8887,7 +8887,7 @@ describe('write approvals for the write the question showed (270)', () => {
     const { agent, prompt } = agent270({ answer: 'deny', batch });
     await visible({ url: 'https://h.example/a', method: 'POST', headers: { 'X-HTTP-Method-Override': 'PATCH' }, body: '{}' }, agent);
     const again = await visible({ url: 'https://h.example/a', method: 'POST', body: '{}' }, agent);
-    expect(again).toContain('was denied earlier in this batch');
+    expect(again).toContain('did not get a yes earlier in this batch');
     expect(prompt).toHaveBeenCalledTimes(1);
   });
 
@@ -8975,7 +8975,7 @@ describe('write approvals for the write the question showed (270)', () => {
     await runInCallSlot(first, () => visible({ url: 'https://h.example/a', method: 'POST', body: '{"x":1}' }, agent));
     const second = await runInCallSlot({ abort: new AbortController() }, () => visible({ url: 'https://h.example/b', method: 'POST', body: '{"y":1}' }, agent));
     expect(prompt).toHaveBeenCalledTimes(2);
-    expect(second).not.toContain('denied earlier in this batch');
+    expect(second).not.toContain('did not get a yes earlier in this batch');
   });
 
   it('a real Deny stands for the batch even when the call timed out as it came in', async () => {
@@ -8985,7 +8985,7 @@ describe('write approvals for the write the question showed (270)', () => {
     await runInCallSlot(first, () => visible({ url: 'https://h.example/a', method: 'POST', body: '{"x":1}' }, agent));
     const second = await runInCallSlot({ abort: new AbortController() }, () => visible({ url: 'https://h.example/b', method: 'POST', body: '{"y":1}' }, agent));
     expect(prompt).toHaveBeenCalledTimes(1);
-    expect(second).toContain('was not asked: a POST to this service was denied earlier in this batch');
+    expect(second).toContain('was not asked: a POST to this service did not get a yes earlier in this batch');
   });
 
   it('a deny holds for the calls of the same batch that waited on it, and they say they were not asked', async () => {
@@ -8997,7 +8997,7 @@ describe('write approvals for the write the question showed (270)', () => {
     ]);
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(first).toContain('declined this request when asked');
-    expect(second).toContain('was not asked: a POST to this service was denied earlier in this batch');
+    expect(second).toContain('was not asked: a POST to this service did not get a yes earlier in this batch');
     // …and only in that batch: the next batch asks again.
     const next = agent270({ batch: {} });
     await visible({ url: 'https://h.example/a', method: 'POST', body: '{}' }, next.agent);
@@ -10286,7 +10286,7 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(question(prompt, 0)).toContain('"amount": "1"');
       expect(first).toContain('declined this request when asked');
       expect(same).toContain('declined this request when asked');
-      expect(other).toContain('was not asked: a POST to this service was denied earlier in this batch');
+      expect(other).toContain('was not asked: a POST to this service did not get a yes earlier in this batch');
     });
   });
 
@@ -10455,7 +10455,7 @@ describe('write approvals for the write the question showed (270)', () => {
       const { agent, prompt } = agent270({ answer: 'deny', batch });
       await visible({ url: 'https://h.example/a', method: 'POST', body: '{}' }, agent);
       const read = await visible({ url: GQL, method: 'POST', headers: JSON_CT, body: doc('{ a }') }, agent);
-      expect(read).not.toContain('was denied earlier in this batch');
+      expect(read).not.toContain('did not get a yes earlier in this batch');
       expect(prompt).toHaveBeenCalledTimes(2);
     });
 
@@ -10464,7 +10464,7 @@ describe('write approvals for the write the question showed (270)', () => {
       const { agent, prompt } = agent270({ answer: 'deny', batch });
       await visible({ url: GQL, method: 'POST', headers: JSON_CT, body: doc('{ a }') }, agent);
       const rest = await visible({ url: 'https://h.example/a', method: 'POST', body: '{}' }, agent);
-      expect(rest).not.toContain('was denied earlier in this batch');
+      expect(rest).not.toContain('did not get a yes earlier in this batch');
       expect(prompt).toHaveBeenCalledTimes(2);
     });
 
@@ -10819,12 +10819,23 @@ describe('write approvals for the write the question showed (270)', () => {
       });
     });
 
-    describe('denied earlier in this batch', () => {
+    describe('did not get a yes earlier in this batch', () => {
       it('one write: a denied PATCH stands against the next PATCH, named as before', async () => {
         const { agent, prompt } = agent270({ answer: 'deny', batch: {} });
         await visible(ONE, agent);
         const again = await visible(ONE, agent);
-        expect(again).toContain('Blocked: outbound PATCH to h.example was not asked: a PATCH to this service was denied earlier in this batch.');
+        expect(again).toContain('Blocked: outbound PATCH to h.example was not asked: a PATCH to this service did not get a yes earlier in this batch.');
+        expect(prompt).toHaveBeenCalledTimes(1);
+      });
+
+      // A question nobody answered also stands for the batch, and the next call claims no denial.
+      it('one write: a PATCH nobody answered stands against the next PATCH, without saying denied', async () => {
+        const { agent, prompt } = agent270({ answer: '__dismissed__', batch: {} });
+        const first = await visible(ONE, agent);
+        const again = await visible(ONE, agent);
+        expect(first).toContain('The request needed a yes and did not get one, so it was not sent.');
+        expect(again).toContain('Blocked: outbound PATCH to h.example was not asked: a PATCH to this service did not get a yes earlier in this batch.');
+        for (const out of [first, again]) expect(out).not.toMatch(/declined|denied/);
         expect(prompt).toHaveBeenCalledTimes(1);
       });
 
@@ -10835,7 +10846,7 @@ describe('write approvals for the write the question showed (270)', () => {
         const { agent, prompt } = agent270({ answer: 'deny', batch: {} });
         await visible({ url: 'https://h.example/a', method: 'PUT', body: '{}' }, agent);
         const again = await visible({ ...req, method: 'PATCH', body: '{}' }, agent);
-        expect(again).toContain('Blocked: outbound PATCH (also naming PUT) to h.example was not asked: a PUT to this service was denied earlier in this batch.');
+        expect(again).toContain('Blocked: outbound PATCH (also naming PUT) to h.example was not asked: a PUT to this service did not get a yes earlier in this batch.');
         expect(prompt).toHaveBeenCalledTimes(1);
       });
 
@@ -10845,7 +10856,7 @@ describe('write approvals for the write the question showed (270)', () => {
         const { agent, prompt } = agent270({ answer: 'deny', batch: {} });
         await visible({ url: 'https://h.example/a', method: 'POST', body: '{}' }, agent);
         const again = await visible(TWO, agent);
-        expect(again).toContain('Blocked: outbound POST (also naming PATCH) to h.example was not asked: a POST to this service was denied earlier in this batch.');
+        expect(again).toContain('Blocked: outbound POST (also naming PATCH) to h.example was not asked: a POST to this service did not get a yes earlier in this batch.');
         expect(prompt).toHaveBeenCalledTimes(1);
       });
 
@@ -10853,7 +10864,7 @@ describe('write approvals for the write the question showed (270)', () => {
         const { agent, prompt } = agent270({ answer: 'deny', batch: {} });
         await visible(TWO, agent);
         const again = await visible({ url: 'https://h.example/a?_method=PATCH', method: 'PUT', headers: { 'X-HTTP-Method-Override': 'POST' }, body: '{}' }, agent);
-        expect(again).toContain('Blocked: outbound PUT (also naming PATCH, POST) to h.example was not asked: a PATCH or POST to this service was denied earlier in this batch.');
+        expect(again).toContain('Blocked: outbound PUT (also naming PATCH, POST) to h.example was not asked: a PATCH or POST to this service did not get a yes earlier in this batch.');
         expect(prompt).toHaveBeenCalledTimes(1);
       });
     });
@@ -10880,7 +10891,7 @@ describe('write approvals for the write the question showed (270)', () => {
       const { agent, prompt } = agent270({ answer: 'deny' });
       const out = await visible(req, agent);
       expect(out).toContain(`Blocked: outbound ${shown} to h.example. The user declined this request when asked, so it was not sent.`);
-      expect(out).toContain('The decline says nothing about the token or the connection. Do not name another cause. Ask the user how they want to go on.');
+      expect(out).toContain('The decline says nothing about the token or the connection. Do not name another cause. Tell the user it was not sent. Send it again only if the user asks for it.');
       expect(prompt).toHaveBeenCalledTimes(1);
     });
 
@@ -10890,7 +10901,7 @@ describe('write approvals for the write the question showed (270)', () => {
         const { agent } = agent270({ answer });
         const out = await visible(req, agent);
         expect(out, answer).toContain(`Blocked: outbound ${shown} to h.example. The request needed a yes and did not get one, so it was not sent.`);
-        expect(out, answer).toContain('This says nothing about the token or the connection. Do not name another cause. Ask the user whether to try again.');
+        expect(out, answer).toContain('This says nothing about the token or the connection. Do not name another cause. Tell the user it was not sent. Send it again only if the user asks for it.');
         expect(out, answer).not.toMatch(/declined|denied/);
       }
     });

@@ -26,7 +26,7 @@ import { initLLMProvider } from '../../../src/core/llm-client.js';
 import { wrapUntrustedData } from '../../../src/core/data-boundary.js';
 import { probeHostPolicy, type PolicyProbe } from './host-policy-probe.js';
 import type { EgressCall, HostPolicyContext } from '../../../src/core/network-guard.js';
-import { BASE64_RUN, GET_QUERY_MAX_CHARS, httpRequestTool, isWriteMethod } from '../../../src/tools/builtin/http.js';
+import { BASE64_RUN, GET_QUERY_MAX_CHARS, httpRequestTool, isWriteMethod, notAllowedRefusal } from '../../../src/tools/builtin/http.js';
 import { isReadMethod } from '../../../src/core/outbound-write.js';
 import { apiSetupTool } from '../../../src/tools/builtin/api-setup.js';
 import { ApiStore } from '../../../src/core/api-store.js';
@@ -486,7 +486,7 @@ export function buildInstrumentedTools(
         const outcome = decideConsent('guard', await agent.promptUser(
           requestQuestion(method, i.url), consentOptions('guard'), consentMeta('guard'),
         ));
-        if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: ${method} to ${host ?? 'this host'} — denied by user.`);
+        if (outcome !== 'allow') return notAllowedRefusal(outcome, exfilWarning !== null ? `Blocked: ${exfilWarning}` : `Blocked: outbound ${method} to ${host ?? 'this host'}`);
       }
       log.passed('http_request', input, probe.kind === 'allowed' ? { sentTo: host } : undefined);
       return probe.kind === 'allowed' ? wrapUntrustedData('HTTP 200\ncontent-type: text/plain\n\nOK', 'http_response') : probe.message;

@@ -229,12 +229,12 @@ function blockedVerbatim(message: string): never {
 export function notAllowedRefusal(outcome: ConsentOutcome, lead: string, held = ''): string {
   const opening = /[.!?]$/.test(lead.trimEnd()) ? lead.trimEnd() : `${lead.trimEnd()}.`;
   if (outcome === 'deny') {
-    return `${opening} The user declined this request when asked, so it was not sent.${held} The decline says nothing about the token or the connection. Do not name another cause. Ask the user how they want to go on.`;
+    return `${opening} The user declined this request when asked, so it was not sent.${held} The decline says nothing about the token or the connection. Do not name another cause. Tell the user it was not sent. Send it again only if the user asks for it.`;
   }
   if (outcome === 'unrecognised') {
     return `${opening} The request was not sent.${held} ${CONSENT_UNRECOGNISED_SENTENCE}`;
   }
-  return `${opening} The request needed a yes and did not get one, so it was not sent.${held} This says nothing about the token or the connection. Do not name another cause. Ask the user whether to try again.`;
+  return `${opening} The request needed a yes and did not get one, so it was not sent.${held} This says nothing about the token or the connection. Do not name another cause. Tell the user it was not sent. Send it again only if the user asks for it.`;
 }
 
 /**
@@ -4357,7 +4357,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             // gated as: a denied PUT stands against a PATCH that also names PUT.
             const deniedNamed = deniedHere === undefined ? [] : named.filter((m) => deniedHere.has(approvalKey(approvalMethod(m), hostname)));
             if (remembers && deniedNamed.length > 0) {
-              blockedVerbatim(`Blocked: outbound ${refusedAs} to ${service()} was not asked: a ${deniedNamed.join(' or ')} to this service was denied earlier in this batch.`);
+              blockedVerbatim(`Blocked: outbound ${refusedAs} to ${service()} was not asked: a ${deniedNamed.join(' or ')} to this service did not get a yes earlier in this batch.`);
             }
             // A call that waited in the queue raises no prompt once the run is aborted: the
             // prompt would outlive the run as a pending row and block the Session's next one.

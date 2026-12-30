@@ -12,14 +12,14 @@ describe('notAllowedRefusal', () => {
     expect(notAllowedRefusal('deny', lead, held)).toBe(
       'Blocked: outbound POST to api.example. The user declined this request when asked, so it was not sent.'
       + ' Why it is held: it sets the order status.'
-      + ' The decline says nothing about the token or the connection. Do not name another cause. Ask the user how they want to go on.',
+      + ' The decline says nothing about the token or the connection. Do not name another cause. Tell the user it was not sent. Send it again only if the user asks for it.',
     );
   });
 
   it('claims no decline when no yes came', () => {
     expect(notAllowedRefusal('dismissed', lead)).toBe(
       'Blocked: outbound POST to api.example. The request needed a yes and did not get one, so it was not sent.'
-      + ' This says nothing about the token or the connection. Do not name another cause. Ask the user whether to try again.',
+      + ' This says nothing about the token or the connection. Do not name another cause. Tell the user it was not sent. Send it again only if the user asks for it.',
     );
   });
 
