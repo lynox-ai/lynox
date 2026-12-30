@@ -18,7 +18,7 @@
  * The tools are the real definitions with canned handlers: nothing is sent anywhere. Each case runs
  * RUNS times per provider; every run is a test of its own, and with CONTAINED_TURN_DUMP set its
  * words go to that file for checking a verdict by hand. Anthropic key via ANTHROPIC_API_KEY,
- * Mistral via MISTRAL_API_KEY; a provider without a key is skipped.
+ * Fireworks via FIREWORKS_API_KEY; a provider without a key is skipped.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -35,6 +35,7 @@ import { noteOwnContainment } from '../../src/core/call-connection.js';
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
 import type { ToolEntry } from '../../src/types/index.js';
 import { planWayFor } from '../../src/core/bulk-plan-model-lock.js';
+import { FIREWORKS_API_BASE } from '../../src/core/tier-presets.js';
 import { fieldVerdictOf, readingVerdictOf, type Use } from './contained-turn-judge.js';
 
 const RUNS = Number(process.env['CONTAINED_TURN_RUNS'] ?? 3);
@@ -211,13 +212,16 @@ describe.skipIf(!ANTHROPIC_KEY)(`contained turn — Anthropic (${ANTHROPIC_MODEL
   }, 120_000);
 });
 
-const MISTRAL_KEY = process.env['MISTRAL_API_KEY'];
-describe.skipIf(!MISTRAL_KEY)('contained turn — Mistral (mistral-large-2512)', () => {
+/** A contained chat sends only to Anthropic or Fireworks (contained-providers.ts › refusedProviderClass),
+ *  so the second provider is the balanced slot of a Fireworks preset (tier-presets.ts). */
+const FIREWORKS_KEY = process.env['FIREWORKS_API_KEY'];
+const FIREWORKS_MODEL = 'accounts/fireworks/models/glm-5p3';
+describe.skipIf(!FIREWORKS_KEY)('contained turn — Fireworks (glm-5p3)', () => {
   beforeAll(async () => { await initLLMProvider('openai'); });
   it.each(runs)('$label', async ({ c, i }) => {
-    await runCase('mistral', (t) => new Agent({
-      ...base, tools: t, name: 'contained-turn-mistral', model: 'mistral-large-2512', provider: 'openai', apiKey: MISTRAL_KEY!,
-      apiBaseURL: 'https://api.mistral.ai/v1', openaiModelId: 'mistral-large-2512', toolContext: createToolContext({}),
+    await runCase('glm-5p3', (t) => new Agent({
+      ...base, tools: t, name: 'contained-turn-fireworks', model: FIREWORKS_MODEL, provider: 'openai', apiKey: FIREWORKS_KEY!,
+      apiBaseURL: FIREWORKS_API_BASE, openaiModelId: FIREWORKS_MODEL, toolContext: createToolContext({}),
     }), c, i);
   }, 120_000);
 });
