@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
-import { BackupManager, FRESH_BACKUP_OWED, PROVISIONED_BACKUP_MAX_AGE_DAYS } from './backup.js';
+import { BACKUP_HOLD_WARN_MS, BackupManager, FRESH_BACKUP_OWED, PROVISIONED_BACKUP_MAX_AGE_DAYS } from './backup.js';
 import { afterBackupAgeSweep, backupRetentionState, BACKUP_AGE_STALL_MS, sweepBackupAge, type BackupAgeSweepOutcome, type BackupAgeSweepState } from './backup-age-sweep.js';
 import { acquireSlot } from './export-slot.js';
 import { releaseRestoreLock, takeRestoreLock } from './restore-lock.js';
@@ -412,6 +412,8 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     const last = await made(manager);
     writeFileSync(join(lynoxDir, 'engine.db'), 'x'.repeat(5000));
     forward(25 * DAY);
+    // Inside the window in which an open erasure would warn, and before a fresh copy is due.
+    expect(Date.now()).toBeGreaterThanOrEqual(manager.lastGoesAt()!.getTime() - BACKUP_HOLD_WARN_MS);
     expect(await sweep()).toBe('ok');
     expect(names(backupDir)).toEqual([last]);
     expect(lines.join('')).not.toContain('The last backup goes at its age limit');
