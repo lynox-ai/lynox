@@ -487,7 +487,7 @@ describe('BackupManager', () => {
   });
 
   it('restoreBackup fails gracefully with missing manifest', async () => {
-    const fakeDir = join(backupDir, 'fake');
+    const fakeDir = join(backupDir, '2026-01-01T00000000Z');
     mkdirSync(fakeDir, { recursive: true });
     const result = await manager.restoreBackup(fakeDir);
     expect(result.success).toBe(false);

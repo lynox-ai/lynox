@@ -526,8 +526,8 @@ describe('a backup restore', () => {
     const { BackupManager } = await import('./backup.js');
     const { storeErasureRestoreRefusal } = await import('./containment-erasure.js');
     const backups = new BackupManager(dir, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null);
-    // The control: without a mark the restore goes on to the backup, which is not there.
-    expect(await backups.restoreBackup(join(dir, 'no-backup'))).toMatchObject({ success: false, error: 'Missing manifest.json' });
+    // The control: without a mark the restore goes on to the backup, which the list does not show.
+    expect(await backups.restoreBackup(join(dir, 'no-backup'))).toMatchObject({ success: false, error: 'Refusing to restore: not a backup the backup list shows. Nothing was replaced.' });
     erasureWith().begin(X);
     engine.getDb().pragma('wal_checkpoint(TRUNCATE)');
     const before = readFileSync(join(dir, 'engine.db'));
