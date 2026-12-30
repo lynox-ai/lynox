@@ -105,6 +105,22 @@ describe('the API page shows the files the import waits on', () => {
 			} finally { setLocale(before); }
 		});
 
+		it(`an entry kept for the lock brings the lock sentence it points to, also when another code won (${lang})`, async () => {
+			const before = getLocale();
+			setLocale(lang);
+			try {
+				const lock = async (code: string, reason: string): Promise<string | null> => {
+					if (component) { unmount(component); component = undefined; }
+					serve({ profiles: [], importWaiting: [], flatFilesLeft: { count: 1, code, entries: [{ name: '"a.json"', reason }], importOpen: false } });
+					await render();
+					return target.querySelector('[data-testid="api-flat-lock"]')?.textContent ?? null;
+				};
+				expect(await lock('restore_lock', 'restore_lock')).toBe(t('apis.flat_left_restore_lock'));
+				expect(await lock('EIO', 'restore_lock')).toBe(t('apis.flat_left_restore_lock'));
+				expect(await lock('unrecognised', 'unknown_id')).toBeNull();
+			} finally { setLocale(before); }
+		});
+
 		it(`a profile folder that is no folder has its own head, without the discard (${lang})`, async () => {
 			const before = getLocale();
 			setLocale(lang);

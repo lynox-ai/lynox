@@ -2166,7 +2166,7 @@ const FLAT_LEFT_REASON: Record<FlatLeftReason, string> = {
   hardlink: 'has a second name, here or elsewhere',
   changed: 'changed while lynox checked it',
   marker_unexpected: 'is a marker of an older version that does not hold what that version wrote',
-  restore_lock: 'is a copy of a stored or removed connection, kept while a restore or a migration import may hold the data directory',
+  restore_lock: 'is a copy, kept because of the lock above',
   engine_replaced: 'is a copy of a stored or removed connection, kept because engine.db was replaced since lynox started',
   no_store: 'is kept because lynox has no stored connections on this start',
   state_unknown: 'is a copy of a stored or removed connection, kept because this start could not tell where the import of the files stands',
@@ -2185,7 +2185,8 @@ export function flatFilesLeftNotice(left: FlatFilesLeft): string {
   }
   const entries = left.count === 1 ? 'one entry' : `${String(left.count)} entries`;
   const head = `The API profile directory (apis/) holds ${entries} from before the move to engine.db that lynox keeps. lynox removes a file there on its own only when its content is a copy of a stored or a removed connection, and it keeps everything else.`;
-  const why = left.code === 'restore_lock'
+  // A listed entry kept for the lock points to this sentence, so it stands whenever one does.
+  const why = left.code === 'restore_lock' || left.entries.some((e) => e.reason === 'restore_lock')
     ? ` A restore or a migration import may hold the data directory, so lynox removed nothing there. If none is running, the file ${RESTORE_LOCK_FILE} in the data directory is left from one that stopped.`
     : left.code === 'too_many' ? ' The directory holds more than lynox reads at a time, so it removed nothing past that.' : '';
   return `${head}${why} The owner can discard what is left on the API connections page of the web app. Tell the owner.`;

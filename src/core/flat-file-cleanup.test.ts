@@ -620,6 +620,15 @@ describe('apis/ that is no directory', () => {
   });
 });
 
+describe('the notice for entries kept for the lock', () => {
+  it('names the lock whenever an entry is kept for it, also when another code won', () => {
+    const left = (code: string, reason: 'restore_lock' | 'unknown_id') => flatFilesLeftNotice({ count: 1, code, entries: [{ name: '"a.json"', reason }], importOpen: false });
+    expect(left('restore_lock', 'restore_lock')).toContain(RESTORE_LOCK_FILE);
+    expect(left('EIO', 'restore_lock')).toContain(RESTORE_LOCK_FILE);
+    expect(left('unrecognised', 'unknown_id')).not.toContain(RESTORE_LOCK_FILE);
+  });
+});
+
 describe('every pass judges afresh', () => {
   it('a copy kept under a lock goes once the lock is freed; one kept as hardlink goes once the second name is gone; an unknown id rewritten to a removed id goes', () => {
     const dir = apisDir();
