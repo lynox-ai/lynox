@@ -184,7 +184,7 @@ describe('the counts', () => {
 		expect(bulkUnsourcedManyText({ targets: 1, of: 9, read: true, sameValue: false }, i18n)).toBeNull();
 	});
 
-	it('words the same-value hint as U-806 set it, German and English', () => {
+	it('words the same-value hint in German and English', () => {
 		const before = getLocale();
 		setLocale('de');
 		onTestFinished(() => setLocale(before));
@@ -620,21 +620,21 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 		return { row, posts, again };
 	}
 
-	const U806_LIST = { unsourced: [{ field: 'seo_description', spans: [[6, 7], [9, 14]] as [number, number][], claims: ['2|', '100|%'] }], unsourcedCount: 2,
+	const TWO_CLAIMS = { unsourced: [{ field: 'seo_description', spans: [[6, 7], [9, 14]] as [number, number][], claims: ['2|', '100|%'] }], unsourcedCount: 2,
 		unsourcedList: [{ ids: ['2|'], excerpt: '2' }, { ids: ['100|%'], excerpt: '100 %' }], unsourcedHash: HASH };
 	it.each([
 		['de', 'Angaben ohne Quelle: „2“, „100 %“'],
 		['en', 'Claims without a source: “2”, “100 %”'],
-	] as const)('words the list in %s as U-806 set it: each claim in its own quotes', async (locale, line) => {
+	] as const)('words the list in %s with each claim in its own quotes', async (locale, line) => {
 		const before = getLocale();
 		onTestFinished(() => setLocale(before));
 		setLocale(locale);
-		const { row } = await shown('Titel 2, 100 %', U806_LIST);
+		const { row } = await shown('Titel 2, 100 %', TWO_CLAIMS);
 		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')!.textContent).toBe(line);
 	});
 
 	it('quotes only what the text shows: a claim it shows no words for stands as its key, unquoted', async () => {
-		const { row } = await shown('Titel 2', { ...U806_LIST, unsourcedList: [{ ids: ['2|'], excerpt: '2' }, { ids: ['1.5|l'], excerpt: '1.5|l' }] });
+		const { row } = await shown('Titel 2', { ...TWO_CLAIMS, unsourcedList: [{ ids: ['2|'], excerpt: '2' }, { ids: ['1.5|l'], excerpt: '1.5|l' }] });
 		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')!.textContent).toBe(`${t('bulk.unsourced.list')} ${tf('bulk.list.value', { value: '2' })}, 1.5|l`);
 	});
 

@@ -3544,12 +3544,12 @@ export function bulkUnsourcedSeenText(counts: BulkRunDetailData['unsourced'], i1
 }
 
 /** Under that: where more than half of the targets the run writes are marked, the way out is a sharper
- *  rule and a new plan, not reading them one by one (U-638). A run that writes one value to every
- *  target has no rule: from its first marked target on, it asks to check the value (U-806). */
+ *  rule and a new plan, not reading them one by one. A run that writes one value to every
+ *  target has no rule: from its first marked target on, it asks to check the value. */
 export function bulkUnsourcedManyText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n): string | null {
 	// Not for a run of one target: there, checking it or taking it out is the way.
 	if (counts === null || counts === undefined || counts.of <= 1 || counts.targets <= 0) return null;
-	// A run that writes one value to every target has no rule to tighten (U-806): its value is
+	// A run that writes one value to every target has no rule to tighten: its value is
 	// checked for every target, from the first marked one on.
 	if (counts.sameValue === true) return i18n.t('bulk.unsourced.same_value');
 	return counts.targets * 2 > counts.of ? i18n.t('bulk.unsourced.many') : null;
