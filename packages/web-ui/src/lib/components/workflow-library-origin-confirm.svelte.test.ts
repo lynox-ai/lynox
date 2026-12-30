@@ -132,13 +132,19 @@ describe('confirming a workflow saved before its origin was recorded', () => {
 		await open();
 		await click('[data-origin-open]');
 		const dialog = target.querySelector<HTMLElement>('[data-origin-confirm]')!;
-		const boxed = [dialog, ...dialog.querySelectorAll<HTMLElement>('*')].filter((el) => /(^|\s)(max-h-\S+|overflow-(y-)?(auto|scroll|hidden))(\s|$)/.test(el.getAttribute('class') ?? ''));
-		expect(boxed.map((el) => el.outerHTML.slice(0, 80))).toEqual([]);
-		// The control: the scan finds such a box.
-		const probe = document.createElement('ol');
-		probe.className = 'mt-0.5 max-h-48 overflow-y-auto';
-		dialog.querySelector('[data-origin-steps]')!.appendChild(probe);
-		expect([...dialog.querySelectorAll<HTMLElement>('*')].filter((el) => /(^|\s)max-h-\S+(\s|$)/.test(el.getAttribute('class') ?? ''))).toHaveLength(1);
+		// Any class that bounds a height, scrolls, clips or cuts text off, with or without a variant (`md:`).
+		const CLIPS = /(^|\s)(\S+:)?(max-h-\S+|h-\S+|overflow-(x-|y-)?(auto|scroll|hidden|clip)|truncate|line-clamp-\S+|text-ellipsis)(?=\s|$)/;
+		const boxed = (root: HTMLElement): HTMLElement[] => [root, ...root.querySelectorAll<HTMLElement>('*')].filter((el) => CLIPS.test(el.getAttribute('class') ?? ''));
+		expect(boxed(dialog).map((el) => el.outerHTML.slice(0, 80))).toEqual([]);
+		// The control: the same scan finds a bounded box, a box that only clips, and a cut-off line.
+		const steps = dialog.querySelector<HTMLElement>('[data-origin-steps]')!;
+		for (const cls of ['mt-0.5 max-h-48', 'overflow-y-auto', 'md:overflow-hidden', 'font-mono truncate', 'line-clamp-3']) {
+			const probe = document.createElement('p');
+			probe.className = cls;
+			steps.appendChild(probe);
+			expect(boxed(dialog), cls).toEqual([probe]);
+			probe.remove();
+		}
 	});
 
 	it('a workflow changed between the preview and the click shows the new steps and says nothing was confirmed', async () => {
