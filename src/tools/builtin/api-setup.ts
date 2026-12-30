@@ -25,6 +25,7 @@ import { turnIsLocked } from '../../core/mandate-tool-lock.js';
 import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStopSentence, onCallDelivered } from '../../core/call-connection.js';
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
+import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
 import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE, vaultSlotBase } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
@@ -2143,6 +2144,20 @@ export function notConnectedNote(agent: Pick<IAgent, 'secretStore'>, profile: Ap
   return `\n\nConnection: not connected yet. When the user wants it connected, ${connectCallText(profile.id)} A link or a tool call written into your reply connects nothing.`;
 }
 
+/**
+ * For a profile on the built-in Shopify provider: the store's GraphQL endpoint at the version the
+ * engine pins (`shopifyGraphqlEndpoint`), in the form a read of the owner's store passes without a
+ * question (`shopifyGraphqlRead` in http.ts). Without it the model guessed an older version, and the
+ * read was then asked about twice as a send. Built from the profile's stored host, never from text.
+ */
+export function storeEndpointNote(profile: ApiProfile): string {
+  if (profile.auth?.oauth?.preset_id !== 'shopify') return '';
+  const host = profileReadHost(profile);
+  const endpoint = host === null ? null : shopifyGraphqlEndpoint(host);
+  if (endpoint === null) return '';
+  return `\n\nReading this store: send POST to ${endpoint} with one GraphQL query as {"query": "…"} in the body and no header but Content-Type and Accept; the engine attaches the access token. Use this version: it is the one the engine's own requests to the store use.`;
+}
+
 /** What connect and the token exchange answer where `mayConnectAs` says no. */
 function setUpByMemberRefusal(id: string, principal: RequestPrincipal): string {
   if (principal.kind === 'mandate') return `Error: profile "${id}" was set up by another person with access, so a connection made in this session would not be used there. Nothing was sent.`;
@@ -2569,7 +2584,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
       if (!profile) {
         return `API profile "${input.id}" not found. Use action "list" to see available profiles.`;
       }
-      return apiStore.formatProfile(profile) + notConnectedNote(agent, profile) + releaseVersionNote(agent, apiStore, profile);
+      return apiStore.formatProfile(profile) + notConnectedNote(agent, profile) + storeEndpointNote(profile) + releaseVersionNote(agent, apiStore, profile);
     }
 
     if (input.action === 'bootstrap') {

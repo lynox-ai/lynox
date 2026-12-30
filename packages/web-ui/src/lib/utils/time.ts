@@ -12,15 +12,24 @@ export function promptExpiry(secondsLeft: number): { key: 'chat.prompt_expires_m
 }
 
 /**
+ * A stored time as a Date. The engine stores times in UTC, often without a zone mark
+ * (SQLite's 'YYYY-MM-DD HH:MM:SS'), and `new Date` reads such a string as local time, an
+ * hour or two off in most zones. A string without a zone is therefore read as UTC; one with
+ * 'Z' or an offset keeps it.
+ */
+export function parseStoredTime(dateStr: string): Date {
+	if (dateStr.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(dateStr)) return new Date(dateStr);
+	return new Date(`${dateStr.replace(' ', 'T')}Z`);
+}
+
+/**
  * Returns a compact relative-time string for a given ISO date
  * (e.g. "now", "3m", "2h", "5d").
  *
  * Handles timezone-naive strings by treating them as UTC.
  */
 export function timeAgo(dateStr: string, nowLabel = 'now'): string {
-	const parsed = new Date(
-		dateStr.endsWith('Z') || dateStr.includes('+') ? dateStr : dateStr + 'Z',
-	);
+	const parsed = parseStoredTime(dateStr);
 	const diff = Date.now() - parsed.getTime();
 	if (Number.isNaN(diff)) return '';
 	const mins = Math.floor(diff / 60_000);

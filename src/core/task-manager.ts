@@ -207,6 +207,14 @@ export class WebhookTriggerScheduleError extends Error {
   }
 }
 
+/** A webhook trigger on a workflow that needs a person along the way: no person is there when an event comes. */
+export class WebhookPipelineNeedsPersonError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WebhookPipelineNeedsPersonError';
+  }
+}
+
 export function deriveSourceEffect(intent: {
   taskType?: string | undefined;
   scheduleCron?: string | undefined;
@@ -592,7 +600,7 @@ export class TaskManager {
     if (pipelineModeLookup) {
       const found = pipelineModeLookup(params.pipelineId);
       if (found && !found.schedulable) {
-        throw new Error(
+        throw new WebhookPipelineNeedsPersonError(
           `Cannot bind pipeline "${params.pipelineId}" to a webhook: mode is '${found.mode}', and only an 'autonomous' pipeline, or an interactive one whose only question tool is ask_user, runs without a person.`,
         );
       }

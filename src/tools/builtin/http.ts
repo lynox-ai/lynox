@@ -1,6 +1,6 @@
 import type { ToolEntry } from '../../types/index.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent, type ConsentOutcome } from '../../core/consent-ask.js';
-import { HTTP_DIALOG, effectSaysIn, exfilWarning as exfilWarningText } from '../dialog-text.js';
+import { HTTP_DIALOG, effectSaysIn, exfilWarning as exfilWarningText, type QueryOnlyReason } from '../dialog-text.js';
 import { DEFAULT_MAX_TOOL_RESULT_CHARS } from '../../types/index.js';
 import { urlScanForms } from '../../core/url-scan-forms.js';
 import { ADDRESS_PART_MAX_CHARS, BASE64_RUN, hasBase64ShapedRun } from '../../core/url-data.js';
@@ -31,7 +31,7 @@ import type { EgressCall, HostPolicyContext } from '../../core/network-guard.js'
 import { contractGrants } from '../permission-guard.js';
 import { WRITE_POSSIBLY_LANDED_PREFIX, effectHeldNote, hostShowsStoredValue, refusedReviewedHeaders, ungrantedWriteNote, urlForNote, writeFollowedAsReadNote, writeForNote, writeForShortNote } from '../../core/write-notes.js';
 import { isEndpointAcked, isVettedEgressHost } from '../../core/llm/endpoint-allowlist.js';
-import { engineEnvSecretHeldAsHost, isProtectedSecretWrite, maskEngineEnvSecrets, SECRET_SHAPES } from '../../core/secret-store.js';
+import { engineEnvSecretHeldAsHost, extractSecretRefNames, isProtectedSecretWrite, maskEngineEnvSecrets, SECRET_SHAPES } from '../../core/secret-store.js';
 import type { SecretShape, SecretShapeKind } from '../../core/secret-store.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import {
@@ -52,7 +52,7 @@ import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } 
 import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, goesThroughPluginDoor, NO_PLUGIN_DOOR_ALLOWS, pluginDoorAllowSnapshot, pluginDoorOffer, PLUGIN_DOOR_WAY, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
-import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
+import { shopifyAdminApiVersion, shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, namesShopifyWebhook, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
@@ -119,9 +119,10 @@ export const SHOPIFY_UNREADABLE_WRITE_REFUSAL = 'holds escapes this check cannot
  * (`webhookSubscriptionReading`). A subscription decides where the store sends its events, so one
  * an agent set up would send them on to any address a text it read chose; its list carries the
  * route tokens of the owner's triggers. The instance manages its own subscriptions, for the
- * webhook triggers the owner sets up, and nothing else does. The text names no page.
+ * webhook triggers the owner sets up, and nothing else does. The text names where the owner sets
+ * them up, by the names of the app's menu and tab.
  */
-export const SHOPIFY_WEBHOOK_REFUSAL = 'Blocked: this request to the store names a webhook or a webhook subscription. lynox does not send such a request, with or without a yes, so nothing was sent. Do not try another way. Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox.';
+export const SHOPIFY_WEBHOOK_REFUSAL = 'Blocked: this request to the store names a webhook or a webhook subscription. lynox does not send such a request, with or without a yes, so nothing was sent. Do not try another way. Tell the user that lynox does not send such a request, and that webhook triggers are set up by the owner in lynox under Automation → Triggers.';
 
 /** The check itself lives beside the body reading it uses (`store-pass.ts`), so the bulk client runs it too. */
 export { namesShopifyWebhook };
@@ -3481,7 +3482,76 @@ export function shopifyGraphqlRead(input: HttpRequestInput): boolean {
   }
 }
 
+/** An Admin API version as Shopify names one in a path: a release month or `unstable`. */
+const SHOPIFY_PATH_VERSION = /^(?:[0-9]{4}-[0-9]{2}|unstable)$/;
+
+/**
+ * The refusal for a read of a connected store that names another Admin API version than the pinned
+ * one, else `null`. It holds only where {@link shopifyGraphqlRead} would hold for the same request
+ * sent to the pinned endpoint (`shopifyGraphqlEndpoint`): the URL is that endpoint with only the
+ * version segment changed, and everything else passes as written. A mutation, another header or
+ * any other path is left to the checks after it, as before. And only on a host where a profile on
+ * the built-in Shopify provider is stored (`connectedAccountProfiles`): the stored connection
+ * decides, never the host name alone, so a store nobody connected gets no hint. It only refuses:
+ * the model is told the endpoint and nothing is sent, so no question is raised for a request that
+ * would read another API than the engine's own requests do.
+ */
+export function storeReadVersionRefusal(input: HttpRequestInput, apiStore: ToolContext['apiStore'] | undefined): string | null {
+  if (apiStore === undefined || apiStore === null) return null;
+  // Read before `secret:` references are resolved: a request that holds one is sent as another
+  // value than the one read here, so it is left to the handler, which gets the resolved request
+  // and takes it as the owner's store read only on the pinned endpoint (`shopifyGraphqlRead`).
+  if (extractSecretRefNames(input).length > 0) return null;
+  try {
+    const parsed = new URL(input.url);
+    const host = parsed.hostname;
+    const endpoint = shopifyGraphqlEndpoint(host);
+    if (endpoint === null) return null;
+    // The version as the fourth path segment; the comparison below holds the rest of the URL to
+    // the endpoint's form, byte for byte.
+    const named = parsed.pathname.split('/')[3] ?? '';
+    if (!SHOPIFY_PATH_VERSION.test(named)) return null;
+    if (input.url !== `https://${host}/admin/api/${named}/graphql.json` || input.url === endpoint) return null;
+    if (!shopifyGraphqlRead({ ...input, url: endpoint })) return null;
+    if (!connectedAccountProfiles(input.url, apiStore).some((p) => p.auth?.oauth?.preset_id === 'shopify')) return null;
+    return `Not sent: the connected store ${host} is read at Admin API version ${shopifyAdminApiVersion() ?? ''}, the one this engine's own requests use, and this request names another. Send the same query to ${endpoint}; you do not need to ask the user which version to use.`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The note for a query-only GraphQL request to a connected account: `undefined` unless a profile on
+ * the built-in Shopify provider is stored for the host (another provider has no form that is read
+ * without a question, so it keeps its note), else the one form difference that holds the request for
+ * a question, `why: undefined` when neither named one is it alone (a reason is
+ * named only where exactly it applies; otherwise the general sentence stands). Each is tested by
+ * mending only that difference and asking {@link shopifyGraphqlRead} again: another person's run (the
+ * request itself would pass for the owner), the address (it would pass sent to the pinned
+ * endpoint). No header reason: a connected account refuses every header but the media type and
+ * `accept` before the question. Only on a host where a profile on the built-in Shopify provider is
+ * stored, as for the owner's read in the handler.
+ */
+export function queryOnlyNote(input: HttpRequestInput, presetOnHost: readonly ApiProfile[], owner: boolean): { why: QueryOnlyReason | undefined } | undefined {
+  if (!presetOnHost.some((p) => p.auth?.oauth?.preset_id === 'shopify')) return undefined;
+  try {
+    const mended: QueryOnlyReason[] = [];
+    if (!owner) {
+      if (shopifyGraphqlRead(input)) mended.push('person');
+    } else {
+      const endpoint = shopifyGraphqlEndpoint(new URL(input.url).hostname);
+      if (endpoint !== null && input.url !== endpoint && shopifyGraphqlRead({ ...input, url: endpoint })) mended.push('address');
+    }
+    return { why: mended.length === 1 ? mended[0] : undefined };
+  } catch {
+    return { why: undefined };
+  }
+}
+
 export const httpRequestTool: ToolEntry<HttpRequestInput> = {
+  // A read of the owner's connected store on another API version than the pinned one is refused
+  // before any question, with the endpoint to use (`storeReadVersionRefusal`). It only refuses.
+  refusesUnasked: (input, ctx) => storeReadVersionRefusal(input, ctx.apiStore),
   // The classification itself lives at `undoClassFor`, which the two gates in the handler
   // read as well — see its docblock for why PUT/PATCH are restorable and POST/DELETE are
   // not. Declaring it here a second time is what let the two drift.
@@ -4238,6 +4308,14 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         const bodySize = bodyGoesOut ? sentBytes(sentBody) : 0;
         const contentType = Object.entries(headers).filter(([k]) => readsAsContentType(k)).map(([, v]) => v).join(', ');
         const shown = bodyGoesOut && bodySize <= SHOWN_BODY_MAX_BYTES ? bodyForQuestion(sentBody, mask, contentType) : undefined;
+        // A GraphQL request to a connected Shopify store whose body was read as a query only (no
+        // mutation: `graphqlMutates`) is still asked as a write, but its note does not say it writes.
+        // Only on a store host, where a form exists that is read without a question (`ownerStoreRead`);
+        // another provider keeps its note. A body that is not shown whole never reaches the question
+        // on a connected account (refused below), so the note's pointer to the body below holds.
+        const queryOnly = connectedAccount && graphqlEndpoint && isWriteMethod(gatedMethod) && !graphqlMutates
+          ? queryOnlyNote(input, presetOnHost, isOwnerPrincipal(agent.principal))
+          : undefined;
         // One gate for body, query, headers, path and host, on what is sent, not on whether the question
         // could show it. In a mandate's session no stored secret goes out in any of them, written
         // plainly or encoded: the person who answers is not the owner the secret belongs to, and
@@ -4365,7 +4443,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               ? (twins === 1 ? said.noteOnce : said.noteTwins(String(twins)))
               : outboundEffect ? effectNote
                 : gatedMethod === 'DELETE' ? said.noteDelete
-                  : connectedAccount ? said.noteConnected
+                  : connectedAccount ? (queryOnly !== undefined ? said.noteQueryOnly(queryOnly.why) : said.noteConnected)
                   : said.noteSession;
             // What goes on the wire when an override names other methods: a server may run any of
             // them, so the question names them all.

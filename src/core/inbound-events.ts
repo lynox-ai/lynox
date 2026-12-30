@@ -8,7 +8,8 @@
  * all of them.
  *
  * Rows move `received` → `running` → `done` | `failed` | `dropped`, or `received` → `dropped`
- * when the drain refuses to run one. The receiver writes the first state; the drain, under the
+ * when the drain refuses to run one; the owner's start by hand moves a `failed` one that kept its
+ * values back to `received` ({@link InboundEventStore.requeueFailed}). The receiver writes the first state; the drain, under the
  * trigger's lease, the others, each move a compare-and-set on the state it expects, so a writer
  * that lost the race changes nothing. The erasure of a store connection clears the headers and
  * values of the deliveries that name its shop (`store-host-remains.ts`), and drops the ones still
@@ -41,6 +42,23 @@ export interface InboundEventRecord {
   valuesUnreadable: boolean;
   reportedAt: string | null;
   unknownReportedAt: string | null;
+}
+
+/** How far back the trigger's page lists failed and dropped events: as long as a failed one keeps its values. */
+export const ENDED_EVENTS_SHOWN_MS = 30 * 24 * 60 * 60_000;
+/** The most failed and dropped events the trigger's page lists. */
+export const ENDED_EVENTS_SHOWN_MAX = 50;
+
+/** A failed or dropped event as the trigger's page lists it: no values, no headers. */
+export interface EndedEvent {
+  id: string;
+  state: 'failed' | 'dropped';
+  receivedAt: string;
+  /** When it took the state it is in. */
+  endedAt: string;
+  reason: string | null;
+  /** Whether it still holds values this instance's key can read; never the values themselves. */
+  hasValues: boolean;
 }
 
 /** How a run of an event ended, as the drain writes it. */
@@ -179,6 +197,47 @@ export class InboundEventStore {
     return this.db.prepare(
       `UPDATE inbound_events SET state = 'dropped', reason = ?, values_json = NULL, updated_at = ? WHERE trigger_id = ? AND state = 'received'`,
     ).run(reason, now, triggerId).changes;
+  }
+
+  /**
+   * The trigger's failed and dropped events received since `since`, newest first, at most `limit`:
+   * what the trigger's page lists. Only the state, the times and the stored reason; never the
+   * values or the headers.
+   */
+  listEnded(triggerId: string, since: string, limit: number): EndedEvent[] {
+    return (this.db.prepare(
+      `SELECT id, state, received_at, updated_at, reason, values_json FROM inbound_events
+       WHERE trigger_id = ? AND state IN ('failed', 'dropped') AND received_at >= ?
+       ORDER BY received_at DESC, id DESC LIMIT ?`,
+    ).all(triggerId, since, limit) as Array<{ id: string; state: 'failed' | 'dropped'; received_at: string; updated_at: string; reason: string | null; values_json: string | null }>)
+      // Values this instance's key can no longer read count as gone, as the run again route reads them.
+      .map((r) => ({ id: r.id, state: r.state, receivedAt: r.received_at, endedAt: r.updated_at, reason: r.reason, hasValues: r.values_json !== null && this.engine.tryDec(r.values_json) !== null }));
+  }
+
+  /** How many of the trigger's events received since `since` failed. */
+  countFailed(triggerId: string, since: string): number {
+    return (this.db.prepare(
+      `SELECT COUNT(*) AS n FROM inbound_events WHERE trigger_id = ? AND state = 'failed' AND received_at >= ?`,
+    ).get(triggerId, since) as { n: number }).n;
+  }
+
+  /** The event `id` of trigger `triggerId`, or undefined when it is none of that trigger's. */
+  getOfTrigger(id: string, triggerId: string): InboundEventRecord | undefined {
+    const row = this.db.prepare(`SELECT ${COLUMNS} FROM inbound_events WHERE id = ? AND trigger_id = ?`).get(id, triggerId) as InboundEventDbRow | undefined;
+    return row === undefined ? undefined : this.#toRecord(row);
+  }
+
+  /**
+   * The owner's start by hand of a failed event: `failed` → `received`, in one statement and only
+   * while it is a failed event of `triggerId` that still holds its values, so of two calls at once
+   * only one moves it. The drain runs it at its next pass, with the same values. Its reason, run, and
+   * both reports are cleared, so the outcome of this run is told like a new one.
+   */
+  requeueFailed(id: string, triggerId: string, now = new Date().toISOString()): boolean {
+    return this.db.prepare(
+      `UPDATE inbound_events SET state = 'received', reason = NULL, run_id = NULL, attempt_id = NULL, reported_at = NULL, unknown_reported_at = NULL, updated_at = ?
+       WHERE id = ? AND trigger_id = ? AND state = 'failed' AND values_json IS NOT NULL`,
+    ).run(now, id, triggerId).changes === 1;
   }
 
   /** How many of the trigger's events wait to run. */
