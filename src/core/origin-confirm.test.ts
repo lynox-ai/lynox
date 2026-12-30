@@ -46,7 +46,7 @@ describe('confirming the origin of a workflow saved before the mark existed', ()
     saveOld(store, 'old');
     expect([store.takenIn('old'), store.originUnrecorded('old')]).toEqual(['conversation', true]);
     const before = engine.getDb().prepare('SELECT * FROM workflows WHERE id = ?').get('old') as Record<string, unknown>;
-    expect(store.originConfirmExpect('old')).toEqual({ expect: expectOf(store, 'old'), description: 'weekly' });
+    expect(store.originConfirmExpect('old')).toEqual({ expect: originConfirmDigest({ name: 'old', description: 'weekly', definition_json: def('old') }) });
     expect(store.confirmOwnerOrigin('old', expectOf(store, 'old'))).toBe('confirmed');
     expect([store.takenIn('old'), store.originUnrecorded('old'), store.readsForeign('old')]).toEqual(['none', false, false]);
     const after = engine.getDb().prepare('SELECT * FROM workflows WHERE id = ?').get('old') as Record<string, unknown>;
@@ -95,7 +95,7 @@ describe('confirming the origin of a workflow saved before the mark existed', ()
     }
   });
 
-  it('confirms a row the owner created, and answers not_found for no row', () => {
+  it('confirms a row the owner saved (which records no creator), and answers not_found for no row', () => {
     const { store } = make();
     saveOld(store, 'mine', OWNER_PRINCIPAL);
     expect(store.confirmOwnerOrigin('mine', expectOf(store, 'mine'))).toBe('confirmed');
@@ -120,6 +120,8 @@ describe('originConfirmable', () => {
   it('holds only for a row without a mark that no one but the owner had a hand in', () => {
     expect(originConfirmable(base)).toBe(true);
     expect(originConfirmable({ ...base, created_by: '' })).toBe(true);
+    // Any recorded creator is someone else: the owner's save records none.
+    expect(originConfirmable({ ...base, created_by: 'owner' })).toBe(false);
     const refused: Array<Partial<ConfirmableWorkflow>> = [
       { created_untrusted: 'none' }, { created_untrusted: 'conversation' }, { created_untrusted: '' },
       { created_by: 'mandate:eva@firm.example' }, { created_mandate_id: 'grant-eva' },

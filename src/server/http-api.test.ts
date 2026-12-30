@@ -1915,9 +1915,9 @@ describe('LynoxHTTPApi', () => {
     });
 
     describe('confirm a workflow\'s origin', () => {
-      const OLD = { id: 'wf-old', name: 'Bericht', steps: [{ id: 's1', task: 'send the report to anna@firma.ch' }], parameters: [{ name: 'month', description: '', type: 'string' }] };
+      const OLD = { id: 'wf-old', name: 'Bericht', goal: 'Send the weekly report', steps: [{ id: 's1', task: 'send the report', tool: 'send_email', input_template: { to: 'anna@firma.ch' } }], parameters: [{ name: 'month', description: '', type: 'string', defaultValue: 'May' }] };
       const SHOWN = 'a'.repeat(64);
-      const withHistory = async <T>(shown: { expect: string; description: string } | 'not_confirmable' | undefined, outcome: string, run: (confirmed: Array<[string, string]>) => Promise<T>): Promise<T> => {
+      const withHistory = async <T>(shown: { expect: string } | 'not_confirmable' | undefined, outcome: string, run: (confirmed: Array<[string, string]>) => Promise<T>): Promise<T> => {
         const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
         const saved = ref['getRunHistory'];
         const confirmed: Array<[string, string]> = [];
@@ -1935,11 +1935,14 @@ describe('LynoxHTTPApi', () => {
 
       it('the owner\'s browser session sees the steps and confirms what the preview showed', async () => {
         repayRateWindow();
-        await withHistory({ expect: SHOWN, description: 'weekly' }, 'confirmed', async (confirmed) => {
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
           const res = await fetch(`${baseUrl}/api/workflows/${OLD.id}/confirm-origin-preview`, { headers: owner() });
           expect(res.status).toBe(200);
-          const shown = await res.json() as { name: string; description: string; steps: Array<{ task: string }>; parameters: string[]; expect: string };
-          expect([shown.name, shown.description, shown.steps.map((st) => st.task), shown.parameters, shown.expect]).toEqual(['Bericht', 'weekly', ['send the report to anna@firma.ch'], ['month'], SHOWN]);
+          const shown = await res.json() as { name: string; goal: string; steps: Array<{ task: string; tool: unknown; inputTemplate: unknown }>; parameters: unknown; expect: string };
+          // The goal the run takes, and each step's recorded call: what the owner confirms is what runs.
+          expect([shown.name, shown.goal, shown.expect]).toEqual(['Bericht', 'Send the weekly report', SHOWN]);
+          expect(shown.steps.map((st) => [st.task, st.tool, st.inputTemplate])).toEqual(Array.of(['send the report', 'send_email', { to: 'anna@firma.ch' }]));
+          expect(shown.parameters).toEqual(Array.of({ name: 'month', default: 'May' }));
           const ok = await post(owner(), { expect: shown.expect });
           expect(ok.status).toBe(200);
           expect(await ok.json()).toEqual({ confirmed: true });
@@ -1949,7 +1952,7 @@ describe('LynoxHTTPApi', () => {
 
       it('a token is refused, the owner\'s own included, and nothing is confirmed', async () => {
         repayRateWindow();
-        await withHistory({ expect: SHOWN, description: '' }, 'confirmed', async (confirmed) => {
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
           const res = await post(authHeaders(), { expect: SHOWN });
           expect(res.status).toBe(403);
           expect(((await res.json()) as { code?: string }).code).toBe('session_only');
@@ -1960,7 +1963,7 @@ describe('LynoxHTTPApi', () => {
       it('a mandate\'s session is refused for the preview and the confirmation, and nothing is confirmed', async () => {
         repayRateWindow();
         const member = { cookie: `lynox_session=${webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token}` };
-        await withHistory({ expect: SHOWN, description: '' }, 'confirmed', async (confirmed) => {
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
           expect((await post(member, { expect: SHOWN })).status).toBe(403);
           expect((await fetch(`${baseUrl}/api/workflows/${OLD.id}/confirm-origin-preview`, { headers: member })).status).toBe(403);
           expect(confirmed).toEqual([]);
@@ -1969,7 +1972,7 @@ describe('LynoxHTTPApi', () => {
 
       it('without "expect" nothing is confirmed', async () => {
         repayRateWindow();
-        await withHistory({ expect: SHOWN, description: '' }, 'confirmed', async (confirmed) => {
+        await withHistory({ expect: SHOWN }, 'confirmed', async (confirmed) => {
           const res = await post(owner(), {});
           expect(res.status).toBe(400);
           expect(((await res.json()) as { code?: string }).code).toBe('expect_required');
@@ -1980,7 +1983,7 @@ describe('LynoxHTTPApi', () => {
       it('answers what the store decided: changed, not confirmable, not found', async () => {
         repayRateWindow();
         for (const [outcome, status, code] of Array.of(['changed', 409, 'changed'] as const, ['not_confirmable', 409, 'not_confirmable'] as const, ['not_found', 404, undefined] as const)) {
-          await withHistory({ expect: SHOWN, description: '' }, outcome, async () => {
+          await withHistory({ expect: SHOWN }, outcome, async () => {
             const res = await post(owner(), { expect: SHOWN });
             expect(res.status).toBe(status);
             expect(((await res.json()) as { code?: string }).code).toBe(code);

@@ -413,7 +413,10 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       expect(posts()).toEqual([]);
       const said = lastRun(trigger.id);
       expect(said).toContain(UNRECORDED_ORIGIN_WITHHELD.trim());
-      expect(said).toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
+      // The owner can confirm this workflow as theirs: the narrower way is named, not the grant's option
+      // that also covers runs that really read external content.
+      expect(said).toContain(unrecordedGrantNotice(noticeLanguage(undefined), true));
+      expect(said).not.toContain(unrecordedGrantNotice(noticeLanguage(undefined)));
       expect(said).not.toMatch(/read external content before this call/);
       // The refused send says why the run counts so, not that its target came from what it read.
       expect(said).toContain(noticeLanguage(undefined) === 'de' ? 'Woher sein Workflow stammt, ist nicht vermerkt' : 'where its workflow comes from is not recorded');
@@ -426,7 +429,7 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       const loop = new WorkerLoop({ ...engine(), config: { language: 'de' } } as unknown as Engine, { hasChannels: () => false, notify } as never, 60_000);
       await (loop as unknown as { executePipeline: (t: TriggerRecord, starter: undefined, ownerStop: AbortSignal) => Promise<void> }).executePipeline(tm.getTrigger(trigger.id)!, undefined, new AbortController().signal);
       expect(posts()).toEqual([]);
-      expect(lastRun(trigger.id)).toContain(unrecordedGrantNotice('de'));
+      expect(lastRun(trigger.id)).toContain(unrecordedGrantNotice('de', true));
     });
 
     it('with no grant at all, a refused send keeps its old text and names no unrecorded origin', async () => {

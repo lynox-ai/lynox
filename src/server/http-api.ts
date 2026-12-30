@@ -11761,7 +11761,12 @@ export class LynoxHTTPApi {
       const shown = planned === undefined ? undefined : history.workflowOriginConfirmExpect(planned.id);
       if (planned === undefined || shown === undefined) { errorResponse(res, 404, 'Workflow not found'); return; }
       if (shown === 'not_confirmable') { errorResponse(res, 409, 'This workflow has no origin to confirm.', 'not_confirmable'); return; }
-      jsonResponse(res, 200, { name: planned.name, description: shown.description, steps: await stepsShown(planned), parameters: (planned.parameters ?? []).map((p) => p.name), expect: shown.expect });
+      // What the run takes: its goal from the definition, every step with its recorded call, role and
+      // tools, and the parameters with their defaults. The digest binds all of it.
+      jsonResponse(res, 200, {
+        name: planned.name, goal: typeof planned.goal === 'string' ? planned.goal : '', steps: await stepsShown(planned),
+        parameters: stampShown(planned).parameters.map((p) => ({ name: p.name, default: p.default })), expect: shown.expect,
+      });
     }, ownerOnly('confirm a workflow\'s origin')));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/workflows/:id/confirm-origin', async (req, res, params, body) => {

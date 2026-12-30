@@ -3959,14 +3959,14 @@ export class RunHistory {
   }
 
   /** See `WorkflowStore.originConfirmExpect`. Throws without engine.db. */
-  workflowOriginConfirmExpect(id: string): { expect: string; description: string } | 'not_confirmable' | undefined {
+  workflowOriginConfirmExpect(id: string): { expect: string } | 'not_confirmable' | undefined {
     return this._requireWorkflowStore().originConfirmExpect(id);
   }
 
   /** Whether the owner can confirm the origin of the workflow with exactly this id
    *  (`origin-confirm.ts`); false without engine.db or without the row. */
   workflowOriginConfirmable(id: string): boolean {
-    return typeof this._workflowStore?.originConfirmExpect(id) === 'object';
+    return this._workflowStore?.originConfirmableRow(id) ?? false;
   }
 
   /** See `WorkflowStore.confirmOwnerOrigin`. Throws without engine.db. */

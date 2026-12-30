@@ -819,6 +819,9 @@ export interface RunSavedWorkflowResult {
   /** `grantNote` is the one for writes withheld only for the workflow's unrecorded origin
    *  (`UNRECORDED_GRANT_NOTE`): a reader that speaks the owner's language says it in that. */
   grantWithheldUnrecorded?: true | undefined;
+  /** With `grantWithheldUnrecorded`: the owner can confirm the workflow as theirs, the narrower way
+   *  (`unrecordedGrantNotice`). */
+  grantWithheldOriginConfirmable?: true | undefined;
   /** Writes a top-level step was refused, or that may have landed before a refused
    *  redirect — one line each, as the refusal reported it (`collectWriteNotes`). For the
    *  owner's run report: a refused write leaves its step `completed`, so nothing else
@@ -1020,6 +1023,7 @@ export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecor
   runGrantSet(taint)?.add(UNKNOWN_GRANT);
   if (unrecordedHosts === undefined || !onlyCause) return;
   taint.unrecordedOrigin = true;
+  if (originConfirmable === true) taint.originConfirmable = true;
   const told = taint.onOriginRefused;
   if (told === undefined) return;
   taint.onOriginRefused = (r) => {
@@ -1313,7 +1317,7 @@ export async function runSavedWorkflow(
       ...(limitStopOf(state) !== undefined ? { limitStop: limitStopOf(state) } : {}),
       // The runner's note when it had to drop the whole contract (an unrecorded run) says more than
       // the decision's, which may name only a withheld part; otherwise the decision's.
-      ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : withheldForUnrecorded ? { grantNote: UNRECORDED_GRANT_NOTE, grantWithheldUnrecorded: true as const } : {}),
+      ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : withheldForUnrecorded ? { grantNote: UNRECORDED_GRANT_NOTE, grantWithheldUnrecorded: true as const, ...(headlessTaint.originConfirmable === true ? { grantWithheldOriginConfirmable: true as const } : {}) } : {}),
       ...(writeNotes.size > 0 ? { writeNotes: [...writeNotes] } : {}),
       ...(originRefusals.length > 0 ? { originRefusals } : {}),
       ...heldOf(),

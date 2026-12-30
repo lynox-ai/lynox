@@ -5,12 +5,13 @@
  * A workflow whose `created_untrusted` is NULL was saved before the mark existed, or by a write
  * that knows no chat; a run reads it as after outside content (`WorkflowStore.takenIn`), and no
  * save brings it back. Only such a row can be confirmed ({@link originConfirmable}): no mark at
- * all (a mark that says outside content stays), no mandate ever had a hand in it, and no one but
- * the owner created it. Confirming stores 'none' as its mark and nothing else. The owner confirms
+ * all (a mark that says outside content stays), and no column records a mandate's hand in it or
+ * the owner's takeover of one. A workflow saved before its authorship was recorded carries none of
+ * those either, whoever wrote it: that is why the owner is shown its steps and told lynox cannot
+ * tell who set it up. Confirming stores 'none' as its mark and nothing else. The owner confirms
  * the workflow they were shown ({@link originConfirmDigest}): a workflow changed since gets nothing.
  */
 import { createHash } from 'node:crypto';
-import { OWNER_PRINCIPAL, principalTag } from './request-principal.js';
 
 /** The columns of a workflow row the check reads. */
 export interface ConfirmableWorkflow {
@@ -35,10 +36,11 @@ export type OriginConfirmOutcome = 'confirmed' | 'not_found' | 'not_confirmable'
 
 const empty = (v: string | null | undefined): boolean => v === undefined || v === null || v === '';
 
-/** Whether the owner can confirm this workflow's origin. */
+/** Whether the owner can confirm this workflow's origin. The owner's own save records no creator
+ *  (`authorColumns`), so any recorded creator is someone else. */
 export function originConfirmable(w: ConfirmableWorkflow): boolean {
   return w.created_untrusted === null
-    && (empty(w.created_by) || w.created_by === principalTag(OWNER_PRINCIPAL))
+    && empty(w.created_by)
     && empty(w.created_mandate_id)
     && empty(w.mandate_editor)
     && empty(w.mandate_editor_id)

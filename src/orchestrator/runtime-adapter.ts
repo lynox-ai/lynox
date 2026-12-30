@@ -148,6 +148,9 @@ export interface RunTaint {
    *  unrecorded origin (`IAgent.noteUnrecordedWithheld`): the run's report then names the way.
    *  Nothing a step reads or returns sets it. */
   unrecordedWithheld?: true | undefined;
+  /** With `unrecordedOrigin`: the owner can confirm the workflow as theirs (`origin-confirm.ts`), so
+   *  the run's report names that way for writes the grant withheld. Never taken from a calling agent. */
+  originConfirmable?: true | undefined;
 }
 
 /** A live step agent the run can arm mid-flight — the one capability the

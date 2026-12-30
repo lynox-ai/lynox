@@ -397,15 +397,21 @@ export class WorkflowStore {
     ).get(id) as (ConfirmableWorkflow & ConfirmedWorkflow & { id: string }) | undefined;
   }
 
+  /** Whether the owner can confirm the origin of the workflow with exactly this id (`origin-confirm.ts`);
+   *  false without the row. Reads the columns only, for a list. */
+  originConfirmableRow(id: string): boolean {
+    const r = this._originRow(id);
+    return r !== undefined && originConfirmable(r);
+  }
+
   /**
    * What the owner confirms for the workflow with exactly this id (`origin-confirm.ts`): its
-   * digest with the stored description, 'not_confirmable' for a row that cannot be confirmed,
-   * undefined without the row.
+   * digest, 'not_confirmable' for a row that cannot be confirmed, undefined without the row.
    */
-  originConfirmExpect(id: string): { expect: string; description: string } | 'not_confirmable' | undefined {
+  originConfirmExpect(id: string): { expect: string } | 'not_confirmable' | undefined {
     const r = this._originRow(id);
     if (r === undefined) return undefined;
-    return originConfirmable(r) ? { expect: originConfirmDigest(r), description: r.description ?? '' } : 'not_confirmable';
+    return originConfirmable(r) ? { expect: originConfirmDigest(r) } : 'not_confirmable';
   }
 
   /**
@@ -422,6 +428,8 @@ export class WorkflowStore {
       const changed = this.db.prepare(
         "UPDATE workflows SET created_untrusted = 'none' WHERE id = ? AND created_untrusted IS NULL",
       ).run(r.id).changes;
+      // The check above ran in this transaction, so the row is still NULL here; the condition keeps
+      // the update from ever writing over a mark should that change.
       return changed > 0 ? 'confirmed' : 'not_confirmable';
     })();
   }
