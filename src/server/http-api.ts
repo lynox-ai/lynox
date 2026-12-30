@@ -17343,7 +17343,8 @@ export class LynoxHTTPApi {
         // A failure comes back as a result, not as a throw. It answers with an error status, so a
         // caller that reads the status alone (a cron job with `curl -f`) does not take it for a backup.
         if (!result.success) process.stderr.write(`[lynox:backup] Backup failed${backupFailureDetail(result.error, 'unknown error')}\n`);
-        jsonResponse(res, result.success ? 200 : 500, result);
+        // Refused while a store connection's data is being erased: a conflict, as for a restore.
+        jsonResponse(res, result.success ? 200 : result.code === 'store_erasure_open' ? 409 : 500, result);
       } catch (err: unknown) {
         errorResponse(res, 500, err instanceof Error ? err.message : 'Backup failed');
       }
@@ -17806,7 +17807,11 @@ export class LynoxHTTPApi {
       if (!requireService(res, erasure, 'engine database')) return;
       const view = erasure.view(params['id']!);
       if (view === undefined) { errorResponse(res, 404, 'Erasure not found'); return; }
-      jsonResponse(res, 200, view);
+      // The day the last local backup goes while this erasure holds the fresh one back.
+      const { lastBackupNotice } = await import('../core/containment-erasure.js');
+      const goesAt = (): Date | null => { try { return engine.getBackupManager()?.lastGoesAt() ?? null; } catch { return null; } };
+      const notice = lastBackupNotice(view, goesAt, isProvisionedInstance(), new Date());
+      jsonResponse(res, 200, notice === null ? view : { ...view, ...notice });
     }, ownerOnly('read a store connection\'s erasure')));
 
     // The owner's retry of an erasure that ended failed: it runs again from where it stopped.

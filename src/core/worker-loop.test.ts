@@ -6536,6 +6536,29 @@ describe('WorkerLoop', () => {
     }
   });
 
+  it('a scheduled backup while a store connection\'s data is being erased is refused and booked failed, and nothing is written', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const { storeErasureBackupRefusal } = await import('./containment-erasure.js');
+    const Database = (await import('better-sqlite3')).default;
+    const { readdirSync } = await import('node:fs');
+    const root = mkdtempSync(join(tmpdir(), 'lynox-sched-backup-'));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const db = new Database(join(root, 'engine.db'));
+    db.exec('CREATE TABLE containment_erasures (released_at TEXT); INSERT INTO containment_erasures VALUES (NULL)');
+    db.close();
+    const backupDir = join(root, 'backups');
+    const manager = new BackupManager(root, { backupDir, retentionDays: 30, encrypt: false }, null);
+    const tm = makeTaskManager([]);
+    const engine = makeEngine({ taskManager: tm });
+    Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 0 })) });
+    const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+    await expect((loop as unknown as { executeBackup: (t: TriggerRecord) => Promise<void> }).executeBackup(makeTask({ id: 'b-erasing', effect: 'backup' }))).rejects.toThrow(storeErasureBackupRefusal());
+    const booked = JSON.stringify((tm.recordTaskRun as unknown as { mock: { calls: unknown[][] } }).mock.calls);
+    expect(booked).toContain(JSON.stringify(`Backup failed: ${storeErasureBackupRefusal()}`));
+    expect(booked).toContain('"failed"');
+    expect(readdirSync(root)).not.toContain('backups');
+  });
+
   it('a failed backup of the backup plan reaches the owner, and a successful one does not', async () => {
     for (const success of [false, true]) {
       const task = makeTask({ id: `plan-${String(success)}`, title: 'Daily backup', description: undefined, effect: 'backup', schedule_cron: '0 3 * * *' });

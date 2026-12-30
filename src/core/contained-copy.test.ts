@@ -410,10 +410,33 @@ describe('a backup carries nothing of a contained chat or bulk run', () => {
       put(e, 'containment_erasures', { id: 'er-1', kind: 'api', connection_id: 'shop-old', cause: 'owner_remove', phase: 'marked', phase_no: 0, state: 'failed', marked_at: '2026-12-01', deadline: '2026-12-31', ...record });
       e.close();
       const backupDir = join(dir, 'backups');
-      const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+      // An open erasure refuses the backup before any copy, so the strip is not reached at all.
+      const refused = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+      expect(refused.success).toBe(false);
+      expect(refused.code).toBe('store_erasure_open');
+      expect(existsSync(backupDir) ? readdirSync(backupDir) : []).toEqual([]);
+      // Past that refusal (the erasure record seam held fixed), the strip still fails on the record by itself.
+      class PastRefusal extends BackupManager {
+        protected override storeErasureSeen(): string | null { return 'seen'; }
+      }
+      const result = await new PastRefusal(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/containment_erasures/);
       expect(readdirSync(backupDir)).toEqual([]);
+    });
+
+    it(`fails, and keeps no backup, when the record of a released erasure does not read (${what})`, async () => {
+      const src = seededDir();
+      const e = new Database(join(src, 'engine.db'));
+      put(e, 'containment_erasures', { id: 'er-1', kind: 'api', connection_id: 'shop-old', cause: 'owner_remove', phase: 'marked', phase_no: 0, state: 'failed', marked_at: '2026-12-01', deadline: '2026-12-31', released_at: '2026-12-02', ...record });
+      e.close();
+      const backupDir = join(dir, 'backups');
+      // Released, nothing refuses the backup: the strip itself fails on the record, with no seam.
+      const result = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+      expect(result.success).toBe(false);
+      expect(result.code).toBeUndefined();
+      expect(result.error).toMatch(/containment_erasures/);
+      expect(existsSync(backupDir) ? readdirSync(backupDir) : []).toEqual([]);
     });
   }
 
@@ -1042,7 +1065,7 @@ describe('S1: every way a backup or a bundle is made goes through the strip', ()
   });
 
   it('the backup strips after the last copy and before the checksums, the manifest, the encryption, the verification and the upload', () => {
-    const create = body(source('core/backup.ts'), 'private async _createBackup(keepUnverified: boolean): Promise<BackupResult> {');
+    const create = body(source('core/backup.ts'), 'private async _createBackup(keepUnverified: boolean, seen: string): Promise<BackupResult> {');
     const at = (needle: string): number => {
       const i = create.indexOf(needle);
       expect(i, needle).toBeGreaterThanOrEqual(0);
