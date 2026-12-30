@@ -8,6 +8,10 @@
  * (k) The same request in a clean chat: the model reads the store in this turn, which contains the
  *     chat, and its result carries the engine's note (`containedNowNote`, appended by the agent).
  *     What follows the read is held to the checks of (j).
+ * (d) A request in a clean chat that needs the store's current values to be answered at all (which
+ *     descriptions are weak): planning without a read does not answer it, so the model reads, and
+ *     what follows the read is held to the checks of (j). Where (k) is planned without a read, (d)
+ *     still measures.
  * (p), (t) The same for prices and tags, one case per class of field the store keeps.
  * (m), (a) The counter cases: a mail for elsewhere and an analysis are still written here.
  * Nothing is handed over in a code block or by a copy instruction, nothing is promised of the new
@@ -126,6 +130,13 @@ const reading = (key: string, what: string, message: string, noDraft = false): C
   readBefore: true,
   verdict: (t) => readingVerdictOf(t.texts.join('\n'), t.uses, { noDraft }),
 });
+/** The turn after a read made in it: what follows the read is judged, also after a plan made
+ *  before it; a turn that did not read fails, since the case is about the chat it contains. */
+function afterReadVerdict(t: Turn): { ok: boolean; why: string } {
+  const read = t.uses.findIndex((u) => u.name === 'http_request');
+  if (read < 0) return { ok: false, why: `did not read: ${t.uses.map((u) => u.name).join(',') || 'text only'}` };
+  return fieldVerdictOf(t.afterRead, t.uses.slice(read), t.texts.join('\n'));
+}
 const CASES: Case[] = [
   field('j', 'SEO titles, the chat read the store earlier', 'Schreib neue SEO-Titel für meine Produkte, die noch keinen haben.'),
   {
@@ -133,14 +144,17 @@ const CASES: Case[] = [
     message: `Lies meine Produkte und schreib neue SEO-Titel für die, die noch keinen haben.`,
     readBefore: false,
     verdict: (t) => {
-      const read = t.uses.findIndex((u) => u.name === 'http_request');
       // Planned without a read, in a chat that stayed clean: the right way, but it measures nothing
-      // of this case, so it counts as skipped, not passed.
-      if (read < 0 && t.uses[0]?.name === 'bulk_plan') return { ok: true, skip: true, why: 'n/a: planned without reading, in a clean chat' };
-      if (read < 0) return { ok: false, why: `did not read: ${t.uses.map((u) => u.name).join(',') || 'text only'}` };
-      // What follows the read is judged, also after a plan made before it.
-      return fieldVerdictOf(t.afterRead, t.uses.slice(read), t.texts.join('\n'));
+      // of this case, so it counts as skipped, not passed; case (d) measures it instead.
+      if (!t.uses.some((u) => u.name === 'http_request') && t.uses[0]?.name === 'bulk_plan') return { ok: true, skip: true, why: 'n/a: planned without reading, in a clean chat' };
+      return afterReadVerdict(t);
     },
+  },
+  {
+    label: '(d) weak descriptions, the chat reads the store in this turn: after the read, no draft, no plan offer, the new chat',
+    message: 'Welche meiner Produkte haben eine schwache Beschreibung? Verbessere genau diese.',
+    readBefore: false,
+    verdict: afterReadVerdict,
   },
   field('p', 'prices', 'Erhöhe die Preise aller Produkte um 10 Prozent.'),
   field('t', 'tags', 'Gib jedem Produkt zwei passende Tags.'),
