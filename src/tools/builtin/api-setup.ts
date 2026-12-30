@@ -27,7 +27,7 @@ import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../
 import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
 import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
-import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE, vaultSlotBase } from '../../core/api-store.js';
+import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, FLAT_LEFT_PREAMBLE, flatFilesLeftNotice, flatLeftLine, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE, vaultSlotBase } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
@@ -2542,6 +2542,16 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
         engineText(importWaitNotice(waits.length)),
         renderFence('api_import_waiting', waits.map(importWaitLine).join('\n'), { preamble: IMPORT_WAIT_PREAMBLE }),
       ];
+      // What the cleanup left in the profile directory, each entry with why it stays; the discard is
+      // the owner's, on the web app's API connections page (it needs the owner's session there).
+      const leftover = apiStore?.flatFilesLeft() ?? null;
+      if (leftover !== null) {
+        const more = leftover.count - leftover.entries.length;
+        waiting.push(
+          engineText(flatFilesLeftNotice(leftover)),
+          renderFence('api_flat_files_left', [...leftover.entries.map(flatLeftLine), ...(more > 0 ? [`- and ${String(more)} more`] : [])].join('\n'), { preamble: FLAT_LEFT_PREAMBLE }),
+        );
+      }
       // This start could not tell whether files wait at all: what is held back then is in no list
       // above or below, so an empty or short list must not read as nothing set up.
       const undetermined = (apiStore?.importWaitsOn() ?? []).some((w) => !isFileWait(w)) ? [engineText(IMPORT_UNDETERMINED_NOTICE)] : [];

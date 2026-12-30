@@ -49,6 +49,7 @@ describe('the control plane\'s admin and stamped data', () => {
     'POST /api/admin/google/revoke': { body: { delete_drive_backups: false }, status: 200, marker: '"ok":true' },
     'POST /api/admin/mandates/revoke': { body: { revoked_mandate_ids: [] }, status: 200, marker: '"newly_revoked":0' },
     'POST /api/admin/owner-sessions/end': { body: {}, status: 200, marker: '"ended":true' },
+    'GET /api/admin/store-erasure/files': { status: 200, marker: '"open_runs":' },
   };
 
   beforeAll(async () => {

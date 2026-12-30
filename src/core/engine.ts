@@ -34,7 +34,7 @@ import { ApprovalExecutor, type TickResult } from './approval-executor.js';
 import { createApprovalNotifier } from './approval-notice.js';
 import { ExactClearance, controlPlaneFromEnv } from './exact-clearance.js';
 import { Containment, restoreUnknownHosts } from './containment.js';
-import { ContainmentErasure } from './containment-erasure.js';
+import { ContainmentErasure, sweepFlatFiles } from './containment-erasure.js';
 import { ContainedSinkRegistry } from './contained-sinks.js';
 import { durableStoreForRemoval, registerThreadContentSinks, retryChatCleanups } from './thread-erasure.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
@@ -2132,6 +2132,16 @@ export class Engine {
         this._apiStore.importFromDirectoryIfNeeded(apisDir, connStore, this._flatImportState);
         loaded = this._apiStore.loadFromConnections(connStore);
         this._apiStore.setConnectionStore(connStore);
+        // The cleanup of the profile files: what the import skipped as stored or removed is deleted
+        // now, each file on the evidence of its own content; the import itself deleted nothing. Then
+        // again first in every erasure sweep (`sweepConnectionErasures`). Never throws.
+        this._apiStore.configureFlatFilePass({
+          apisDir,
+          dataDir: getLynoxDir(),
+          startState: this._flatImportState,
+          engine: { path: this.engineDb.path, openedIno: this.engineDb.openedIno },
+        });
+        this._apiStore.flatFilesPass();
         // The grant ledger (PRD connection-attribution A1), its boot backfill and the credential
         // comparison (A2(5)): every connection the store registered leaves the boot with a grant
         // the ledger knows, recording the credentials it reads now. A failure here costs
@@ -3258,6 +3268,10 @@ export class Engine {
 
   /** One pass of the connection erasure sweep (PRD source-connection R8-3). Never throws. */
   sweepConnectionErasures(): void {
+    // First the cleanup of the profile files from before engine.db (`ApiStore.flatFilesPass`, never
+    // throws), so the sweep the owner's delete starts leaves no file of the deleted profile. Once the
+    // directory is empty, the store erasures that ended failed at their `files` step go on.
+    sweepFlatFiles(this._apiStore, this._toolContext.containmentErasure ?? null);
     // Every store connection erasure still running goes on, at boot and on each pass: no boot
     // clears a mark, and a run already going is not started twice (`runOnce`).
     try {

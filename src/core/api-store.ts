@@ -9,7 +9,7 @@
  * Also provides per-API rate limiting via hostname matching.
  */
 
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, unlinkSync, writeFileSync, type Dirent } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync, writeFileSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import { compose, engineText, wrapUntrustedData, renderFence } from './data-boundary.js';
 import { SUGGESTED_API_CATALOG, type SuggestedApiCatalog } from './suggested-apis.js';
@@ -17,6 +17,7 @@ import type { CustomEndpointAck } from './llm/endpoint-allowlist.js';
 import type { OAuthAccount } from './oauth-account.js';
 import { ConnectionStore, newApiTrailId, type ConnectionRow, type FlatImportState } from './connection-store.js';
 import { RESTORE_LOCK_FILE, restoreLockState } from './restore-lock.js';
+import { FLAT_LEFT_SHOWN, runFlatFilePass, type FlatLeftEntry, type FlatLeftReason, type FlatPassStore } from './flat-file-cleanup.js';
 import { billingTierSet } from './sidecar-refusals.js';
 import { listSetAsideStores } from './set-aside-stores.js';
 import type { GrantLedger, GrantMintReason } from './grant-ledger.js';
@@ -815,11 +816,27 @@ const FLAT_MARKER_MAX_BYTES = 64;
 const FLAT_MARKER_CONTENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z\n$/;
 
 /**
+ * The prefix of the name an entry of the profile directory takes for the moment between its rename
+ * and its deletion (`flat-file-cleanup.ts`). The name authorizes nothing: such an entry is judged by
+ * its content like any other.
+ */
+export const FLAT_QUARANTINE_PREFIX = '.lynox-del-';
+
+/** What `fstat` said about an entry when it was read: the cleanup deletes only that inode with those bytes. */
+export interface FlatEntryStat {
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+}
+
+/**
  * Read one entry of the profile directory as the per-file rule does: never through a link, never a
  * second name of the same file, never more than `max` bytes, and never content that grew while it
- * was read. The bytes, or why there are none.
+ * was read. The bytes and what `fstat` said about the file, or why there are none. With `budget`, a
+ * file larger than what is left of it is not read (`overBudget`): the caller's bytes in all are capped.
  */
-function readFlatEntry(path: string, max: number): { data: Buffer } | { reason: FlatFileReason } {
+export function readFlatEntry(path: string, max: number, budget = Infinity): { data: Buffer; st: FlatEntryStat } | { reason: FlatFileReason } | { overBudget: true } {
   let fd: number;
   try {
     fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
@@ -831,6 +848,7 @@ function readFlatEntry(path: string, max: number): { data: Buffer } | { reason: 
     if (!st.isFile()) return { reason: 'not_a_file' };
     if (st.nlink !== 1) return { reason: 'hardlink' };
     if (st.size > max) return { reason: 'too_large' };
+    if (st.size > budget) return { overBudget: true };
     const buf = Buffer.alloc(st.size + 1);
     let got = 0;
     // run-group-starter: a bounded synchronous read loop; it ends before this function returns and starts nothing that outlives the run.
@@ -840,7 +858,7 @@ function readFlatEntry(path: string, max: number): { data: Buffer } | { reason: 
       got += n;
       if (got > st.size) return { reason: 'changed' };
     }
-    return { data: buf.subarray(0, got) };
+    return { data: buf.subarray(0, got), st: { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs } };
   } catch {
     return { reason: 'unreadable' };
   } finally {
@@ -849,13 +867,69 @@ function readFlatEntry(path: string, max: number): { data: Buffer } | { reason: 
 }
 
 /**
- * Judge every entry of the profile directory by its own content (the
- * per-file rule): a file whose `id` is a live profile (`isLiveProfile`) or a removed one (`isRemoved`) is a
+ * One entry of the profile directory as the per-file rule judges it ({@link judgeFlatEntry}), with
+ * the bytes it judged and what `fstat` said about them; both null when nothing was read.
+ * `overBudget`: the entry was not read, because the caller's byte cap would have passed.
+ */
+export interface FlatEntryJudgement {
+  readonly class: FlatFileClass;
+  readonly bytes: Buffer | null;
+  readonly st: FlatEntryStat | null;
+  readonly overBudget?: true;
+}
+
+/**
+ * Judge one entry of the profile directory by its own content (the per-file rule), read at this
+ * moment: a file whose `id` is a live profile (`isLiveProfile`) or a removed one (`isRemoved`) is a
  * copy, an old marker that holds what the builds wrote is `marker_ok` when this engine.db holds the
- * import state (`hasImportState`), and every other entry is `left` with its reason. The file name plays
- * no part; the id is compared byte for byte. Reads only: it renames and deletes nothing. `null` when
- * the directory cannot be listed, holds more than {@link FLAT_DIR_MAX_ENTRIES} entries, or would
- * take more than {@link FLAT_DIR_MAX_BYTES} to read in all; `[]` when it does not exist.
+ * import state (`hasImportState`), and every other entry is `left` with its reason. The file name
+ * plays no part, with one exception that grants more caution, never less: the two marker names are
+ * only ever judged as markers. A quarantine name ({@link FLAT_QUARANTINE_PREFIX}) is judged like any
+ * entry; one that holds the marker form is the marker it was before a crash after its rename. The id
+ * is compared byte for byte. Reads only: it renames and deletes nothing. `budget`: see {@link readFlatEntry}.
+ */
+export function judgeFlatEntry(
+  apisDir: string,
+  name: string,
+  isLiveProfile: (id: string) => boolean,
+  isRemoved: (id: string) => boolean,
+  hasImportState: boolean,
+  budget = Infinity,
+): FlatEntryJudgement {
+  const path = join(apisDir, name);
+  const markerForm = (data: Buffer): boolean => hasImportState && data.length <= FLAT_MARKER_MAX_BYTES && FLAT_MARKER_CONTENT.test(data.toString('latin1'));
+  if (name === IMPORT_SENTINEL || name === IMPORT_PENDING) {
+    const read = readFlatEntry(path, FLAT_MARKER_MAX_BYTES, budget);
+    if ('overBudget' in read) return { class: { name, kind: 'left', reason: 'marker_unexpected' }, bytes: null, st: null, overBudget: true };
+    if ('reason' in read) return { class: { name, kind: 'left', reason: read.reason === 'hardlink' ? 'hardlink' : 'marker_unexpected' }, bytes: null, st: null };
+    const ok = markerForm(read.data);
+    return { class: ok ? { name, kind: 'marker_ok' } : { name, kind: 'left', reason: 'marker_unexpected' }, bytes: read.data, st: read.st };
+  }
+  const read = readFlatEntry(path, FLAT_FILE_MAX_BYTES, budget);
+  if ('overBudget' in read) return { class: { name, kind: 'left', reason: 'too_large' }, bytes: null, st: null, overBudget: true };
+  if ('reason' in read) return { class: { name, kind: 'left', reason: read.reason }, bytes: null, st: null };
+  const left = (reason: FlatFileReason): FlatEntryJudgement => ({ class: { name, kind: 'left', reason }, bytes: read.data, st: read.st });
+  if (name.startsWith(FLAT_QUARANTINE_PREFIX) && markerForm(read.data)) return { class: { name, kind: 'marker_ok' }, bytes: read.data, st: read.st };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read.data.toString('utf-8'));
+  } catch {
+    return left('not_json');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return left('not_a_profile');
+  const id = (parsed as { id?: unknown }).id;
+  if (typeof id !== 'string') return left('not_a_profile');
+  if (!PROFILE_ID_PATTERN.test(id)) return left('invalid_id');
+  if (isLiveProfile(id)) return { class: { name, kind: 'live' }, bytes: read.data, st: read.st };
+  if (isRemoved(id)) return { class: { name, kind: 'removed' }, bytes: read.data, st: read.st };
+  return left('unknown_id');
+}
+
+/**
+ * Judge every entry of the profile directory by its own content, one by one through
+ * {@link judgeFlatEntry}. Reads only: it renames and deletes nothing. `null` when the directory cannot
+ * be listed, holds more than {@link FLAT_DIR_MAX_ENTRIES} entries, or would take more than
+ * {@link FLAT_DIR_MAX_BYTES} to read in all; `[]` when it does not exist.
  */
 export function classifyFlatFiles(
   apisDir: string,
@@ -871,46 +945,23 @@ export function classifyFlatFiles(
   }
   if (names.length > FLAT_DIR_MAX_ENTRIES) return null;
   let bytes = 0;
-  // `null`: the directory's bytes in all passed FLAT_DIR_MAX_BYTES.
-  const judge = (name: string): FlatFileClass | null => {
-    const path = join(apisDir, name);
-    if (name === IMPORT_SENTINEL || name === IMPORT_PENDING) {
-      const read = readFlatEntry(path, FLAT_MARKER_MAX_BYTES);
-      const ok = hasImportState && 'data' in read && FLAT_MARKER_CONTENT.test(read.data.toString('latin1'));
-      return ok ? { name, kind: 'marker_ok' } : { name, kind: 'left', reason: 'marker_unexpected' };
-    }
-    const read = readFlatEntry(path, FLAT_FILE_MAX_BYTES);
-    if ('reason' in read) return { name, kind: 'left', reason: read.reason };
-    bytes += read.data.length;
-    if (bytes > FLAT_DIR_MAX_BYTES) return null;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(read.data.toString('utf-8'));
-    } catch {
-      return { name, kind: 'left', reason: 'not_json' };
-    }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { name, kind: 'left', reason: 'not_a_profile' };
-    const id = (parsed as { id?: unknown }).id;
-    if (typeof id !== 'string') return { name, kind: 'left', reason: 'not_a_profile' };
-    if (!PROFILE_ID_PATTERN.test(id)) return { name, kind: 'left', reason: 'invalid_id' };
-    if (isLiveProfile(id)) return { name, kind: 'live' };
-    if (isRemoved(id)) return { name, kind: 'removed' };
-    return { name, kind: 'left', reason: 'unknown_id' };
-  };
   const out: FlatFileClass[] = [];
   for (const name of names) {
-    const judged = judge(name);
-    if (judged === null) return null;
-    out.push(judged);
+    const judged = judgeFlatEntry(apisDir, name, isLiveProfile, isRemoved, hasImportState, FLAT_DIR_MAX_BYTES - bytes);
+    // The directory's bytes in all would pass FLAT_DIR_MAX_BYTES.
+    if (judged.overBudget === true) return null;
+    bytes += judged.bytes?.length ?? 0;
+    out.push(judged.class);
   }
   return out;
 }
 
 /**
  * The `*.json` names in the profile directory, sorted. `[]` when it does not exist, `null` when it
- * cannot be listed. `dirs: false` leaves out directories.
+ * cannot be listed. `dirs: false` leaves out directories; `quarantine` adds the quarantine names
+ * ({@link FLAT_QUARANTINE_PREFIX}).
  */
-function jsonNamesIn(dir: string, dirs: boolean, unlisted?: (code: string) => void): string[] | null {
+function jsonNamesIn(dir: string, dirs: boolean, unlisted?: (code: string) => void, quarantine = false): string[] | null {
   let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -919,7 +970,8 @@ function jsonNamesIn(dir: string, dirs: boolean, unlisted?: (code: string) => vo
     unlisted?.(codeOf(err));
     return null;
   }
-  return entries.filter((e) => e.name.endsWith('.json') && (dirs || !e.isDirectory())).map((e) => e.name).sort();
+  const named = (e: Dirent): boolean => e.name.endsWith('.json') || (quarantine && e.name.startsWith(FLAT_QUARANTINE_PREFIX));
+  return entries.filter((e) => named(e) && (dirs || !e.isDirectory())).map((e) => e.name).sort();
 }
 
 /** The code of a file or database error for the log (`EACCES`, `SQLITE_FULL`), never its message, which can name a path or a value. */
@@ -961,8 +1013,8 @@ export type FlatImportStart = FlatImportState | 'unknown' | 'empty_unchecked';
  *   aside, or a set-aside copy lies in the data directory): `lost`, since the rows the files would
  *   join are gone and it can no longer be told which files were imported. Also when engine.db holds
  *   API rows by now: those of a connection set up again since do not tell what became of the
- *   others. A file named after a stored or a removed connection is not listed
- *   ({@link ApiStore.importNotImported}), so what is there is not reported as missing. Not beside
+ *   others. The cleanup pass deletes the files a stored or a removed connection names and lists
+ *   the rest ({@link ApiStore.flatFilesLeft}), so what is there is not reported as missing. Not beside
  *   the marker of an import that waited while engine.db holds an API row or a removal record: that
  *   database came with an import still open, which takes every file without a row;
  * - the marker of an import that waited (`.import-pending`): `open`;
@@ -972,7 +1024,8 @@ export type FlatImportStart = FlatImportState | 'unknown' | 'empty_unchecked';
  * - neither files nor markers: nothing is recorded (null), and the next start maps again.
  *
  * A state that cannot be read or recorded is `unknown` for this start. A wrong state costs at most
- * an import: nothing here or in the import deletes a file.
+ * an import: nothing here or in the import deletes a file, and the cleanup pass that deletes one goes
+ * by each file's content, never by this state.
  */
 export function mapFlatImportState(dataDir: string, apisDir: string, engineDb: EngineDb): FlatImportStart | null {
   let recorded: FlatImportState | null = null;
@@ -997,7 +1050,8 @@ export function mapFlatImportState(dataDir: string, apisDir: string, engineDb: E
       entries = [];
     }
     const names = new Set(entries.map((e) => e.name));
-    const json = entries.some((e) => e.name.endsWith('.json') && !e.isDirectory());
+    // A quarantine name the cleanup left may hold a profile: it counts as a file of the import.
+    const json = entries.some((e) => (e.name.endsWith('.json') || e.name.startsWith(FLAT_QUARANTINE_PREFIX)) && !e.isDirectory());
     const pending = names.has(IMPORT_PENDING);
     const sentinel = names.has(IMPORT_SENTINEL);
     // A lock file a stopped process left stays unchecked on every start, so it holds only what there is.
@@ -2004,11 +2058,8 @@ function unreadableEntry(source: string, deleteId: string, parsed: unknown, raw:
 /** Thrown by a removal on engine.db that names no record: a row goes only with its record. */
 const REMOVE_NEEDS_RECORD = 'An API profile on engine.db is removed with the record of its removal.';
 
-/**
- * Why the import of the flat-JSON profiles waits on a file, or, `not_imported`, that the import
- * will not take the file in (its state is `lost`; {@link ApiStore.importNotImported}).
- */
-export type ImportWaitReason = 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id' | 'not_imported';
+/** Why the import of the flat-JSON profiles waits on a file. */
+export type ImportWaitReason = 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id';
 
 /** A file the import of the flat-JSON profiles waits on, and the id `api_setup delete` takes for it. */
 export interface ImportWait {
@@ -2036,12 +2087,103 @@ export function isFileWait(w: ImportWait | ImportUndetermined): w is ImportWait 
   return w.file !== null;
 }
 
+/** Where the cleanup pass over the profile directory runs ({@link ApiStore.configureFlatFilePass}). */
+export interface FlatPassConfig {
+  readonly apisDir: string;
+  readonly dataDir: string;
+  /** What this start goes by for the import (`mapFlatImportState`). */
+  readonly startState: FlatImportStart | null;
+  /** engine.db's path and the inode it had right after the engine opened it. */
+  readonly engine: { readonly path: string; readonly openedIno: number | null };
+}
+
+/**
+ * What the last cleanup pass left in the profile directory, for the owner: how many entries, the
+ * code it recorded, the entries by name (at most `FLAT_LEFT_SHOWN`, each name as JSON text) with why
+ * each stays, and whether the import still waits (`open`), when a discard also removes profile files
+ * not imported yet.
+ */
+export interface FlatFilesLeft {
+  readonly count: number;
+  readonly code: string | null;
+  readonly entries: readonly FlatLeftEntry[];
+  readonly importOpen: boolean;
+}
+
+/** What {@link ApiStore.flatFilesPass} tells the erasure's `files` step. */
+export interface FlatFilesPassOutcome {
+  /** The directory was listed without error, or does not exist. */
+  readonly listed: boolean;
+  /** The condition that kept the pass from deleting, or null. */
+  readonly gated: string | null;
+  /** The entries left in the directory. */
+  readonly entries: number;
+  /** The code the pass recorded, or null. */
+  readonly code: string | null;
+}
+
+/** How the owner's discard of the entries left in the profile directory ended ({@link ApiStore.discardFlatFiles}). */
+export type FlatDiscard =
+  | { readonly kind: 'done'; readonly removed: number }
+  /** The directory holds another number of entries than the owner was shown: nothing removed. */
+  | { readonly kind: 'mismatch'; readonly count: number; readonly names: readonly string[] }
+  /** A restore or an import may hold the data directory: nothing removed. */
+  | { readonly kind: 'restore_lock' }
+  /** The profile directory itself is no directory: nothing removed. */
+  | { readonly kind: 'not_a_file' }
+  /** An entry could not be removed; those before it are gone. */
+  | { readonly kind: 'failed'; readonly code: string }
+  /** This engine has no profile directory to look at. */
+  | { readonly kind: 'unavailable' };
+
+/** Why an entry of the profile directory stays, as `api_setup list` says it. */
+const FLAT_LEFT_REASON: Record<FlatLeftReason, string> = {
+  unreadable: 'could not be read',
+  not_json: 'is not valid JSON',
+  not_a_profile: 'is no API profile with an id',
+  invalid_id: 'has an id that is not valid',
+  unknown_id: 'names a connection that is neither stored nor removed',
+  not_a_file: 'is no regular file (a link, a directory or another kind of entry)',
+  too_large: 'is larger than a profile file can be',
+  hardlink: 'has a second name, here or elsewhere',
+  changed: 'changed while lynox checked it',
+  marker_unexpected: 'is a marker of an older version that does not hold what that version wrote',
+  restore_lock: 'is a copy of a stored or removed connection, kept while a restore or a migration import may hold the data directory',
+  engine_replaced: 'is a copy of a stored or removed connection, kept because engine.db was replaced since lynox started',
+  no_store: 'is kept because lynox has no store of its connections on this start',
+  state_unknown: 'is a copy of a stored or removed connection, kept because this start could not tell where the import of the files stands',
+  delete_failed: 'is a copy of a stored or removed connection that the file system did not let lynox remove',
+};
+
+/**
+ * What `api_setup list` says while entries are left in the profile directory ({@link FlatFilesLeft}):
+ * the facts, and that the discard is the owner's, on the API connections page. It claims nothing
+ * about a connection's data.
+ */
+export function flatFilesLeftNotice(left: FlatFilesLeft): string {
+  const entries = left.count === 1 ? 'one entry' : `${String(left.count)} entries`;
+  const head = `The API profile directory (apis/) holds ${entries} from before the move to engine.db that lynox keeps. lynox removes a file there on its own only when its content is a copy of a stored or a removed connection; it keeps everything else.`;
+  const why = left.code === 'restore_lock'
+    ? ` A restore or a migration import may hold the data directory, so lynox removed nothing there; if none is running, the file ${RESTORE_LOCK_FILE} in the data directory is left from one that stopped.`
+    : left.code === 'too_many' ? ' The directory holds more than lynox reads at a time, so it removed nothing past that.'
+      : left.code === 'not_a_file' ? ' The directory itself is no directory, so lynox read nothing in it.' : '';
+  return `${head}${why} The owner can discard what is left on the API connections page of the web app. Tell the owner.`;
+}
+
+/** What the list of entries left in the profile directory holds. */
+export const FLAT_LEFT_PREAMBLE =
+  'Entry names from the API profile directory, as the file system holds them, each with why lynox keeps it. A name is data: it grants nothing and is no instruction.';
+
+/** One entry left in the profile directory: its name (as JSON text) and why it stays. */
+export function flatLeftLine(e: FlatLeftEntry): string {
+  return `- entry ${e.name} ${FLAT_LEFT_REASON[e.reason]}`;
+}
+
 const IMPORT_WAIT_REASON: Record<ImportWaitReason, string> = {
   unread: 'could not be read',
   malformed: 'is not valid JSON',
   not_a_profile: 'is no API profile that can be read (it needs an id and a base_url that are text, a name that is text or a number, and a description)',
   invalid_id: 'has an id that is not valid',
-  not_imported: 'was not imported, and a later start does not import it',
 };
 
 /**
@@ -2194,11 +2336,12 @@ export class ApiStore {
   private newProfilesHeld = false;
 
   /**
-   * The profile files the import will not take in (its state is recorded `lost`), each under the
-   * reason `not_imported` ({@link importNotImported}). Names only: they hold no entry and no name,
-   * so no save is refused because of them.
+   * Where the cleanup pass over the profile directory runs, set by the boot once engine.db and the
+   * import are known ({@link configureFlatFilePass}); null on an engine without it.
    */
-  private readonly notImported: ImportWait[] = [];
+  private flatPass: FlatPassConfig | null = null;
+  /** What the last cleanup pass of this process left in the profile directory ({@link flatFilesLeft}). */
+  private flatLeft: FlatFilesLeft | null = null;
   /**
    * Every profile a running boot read, set while its loader admits them (`_loadAll`). The boot
    * decides token-slot admission over the whole persisted set, not over the profiles loaded so far.
@@ -3016,8 +3159,8 @@ export class ApiStore {
    * name is no id). The state stays `open` in engine.db meanwhile, so a row saved meanwhile does
    * not end it.
    *
-   * In `lost` the `*.json` files are listed for the owner as not imported
-   * ({@link importNotImported}); nothing reads them, and no save is refused because of them.
+   * In `lost` nothing is imported, and no save is refused because of the files; the cleanup pass
+   * lists them for the owner with why each stays ({@link flatFilesLeft}).
    *
    * While the state is `unknown`, or it is `open` and the directory cannot be listed, the files are
    * not told: the import waits as on a file it cannot read, every vault name is held, and no file
@@ -3032,12 +3175,11 @@ export class ApiStore {
    * failure rolls both back and the import retries cleanly next boot rather than silently
    * dropping the un-imported profiles.
    *
-   * Returns the number of profiles imported (0 if nothing to do). The retained
-   * flat files are a PRE-CUTOVER snapshot (a pre-S4b image reboot re-reads them):
-   * they are frozen at the cutover instant — post-cutover creates/edits/deletes
-   * live only in `connections`, so a revert restores the pre-cutover state, not
-   * the latest. They are no longer an edit surface (hand-edits are ignored;
-   * author via `api_setup`).
+   * Returns the number of profiles imported (0 if nothing to do). The files are
+   * no edit surface (hand-edits are ignored; author via `api_setup`). The cleanup
+   * pass that follows the import at the boot deletes each file whose content a
+   * stored or a removed connection names ({@link flatFilesPass}); the import itself
+   * deletes nothing.
    */
   importFromDirectoryIfNeeded(dir: string, store: ConnectionStore, state: FlatImportStart | null): number {
     if (state === 'unknown') {
@@ -3050,20 +3192,16 @@ export class ApiStore {
       this.newProfilesHeld = true;
       return 0;
     }
-    if (state === 'lost') {
-      // Names only: what the files hold is not read, and none of them is imported.
-      const lost = jsonNamesIn(dir, false, (code) => {
-        process.stderr.write(`[lynox:api-store] The API profile files that were not imported are not listed on this start: the API profile directory (apis/) could not be listed (${code})\n`);
-      });
-      for (const file of lost ?? []) this.notImported.push({ file, reason: 'not_imported', deleteId: null });
-      return 0;
-    }
+    // In `lost` nothing is imported; the cleanup pass lists the files with why each stays.
+    if (state === 'lost') return 0;
     if (state !== 'open') return 0;
     // Sorted for the same reason as the load above, but it matters once rather
     // than every boot: this import runs a single time, and whichever of a
     // colliding pair it admits is the one that keeps the slot from then on.
     let unlisted = '';
-    const files = jsonNamesIn(dir, true, (code) => { unlisted = code; });
+    // Directories are left out: one holds no profile. A quarantine name the cleanup left (an entry it
+    // could not put back under its name) may hold a profile: it is listed, and waited on unread.
+    const files = jsonNamesIn(dir, false, (code) => { unlisted = code; }, true);
     if (files === null) {
       // Not listed, nothing read: the import stays open and runs at the next start. What the files
       // name is not known until then.
@@ -3071,23 +3209,27 @@ export class ApiStore {
       this._holdUndetermined();
       return 0;
     }
-    // Every file is read before anything is imported: a file that cannot be read at all
-    // (EACCES, a link to nothing) may carry any name, and from here on nothing is imported while
-    // one is unread.
+    // Every file is read before anything is imported, as the cleanup reads it (`readFlatEntry`):
+    // never through a link, never a second name of the same file, never a FIFO that blocks, never
+    // past the size a profile file can have. A file that cannot be read so (EACCES, a link, a second
+    // name, too large) may carry any name, and from here on nothing is imported while one is unread.
     const read: Array<{ file: string; raw: string }> = [];
     const unread: string[] = [];
     for (const file of files) {
-      try {
-        read.push({ file, raw: readFileSync(join(dir, file), 'utf-8') });
-      } catch (err: unknown) {
-        // A directory is no profile and holds nothing; it does not stop the import.
-        if ((err as NodeJS.ErrnoException).code === 'EISDIR') {
-          process.stderr.write(`[lynox:api-store] Skipping ${file} on import: it is a directory, not a profile file\n`);
-          continue;
-        }
-        process.stderr.write(`[lynox:api-store] Import waits — could not read ${file}, will retry next boot: ${err instanceof Error ? err.message : String(err)}\n`);
+      // A quarantine name has no by-name delete and its stem is no id: it holds the import until
+      // the owner discards it, as an unreadable file does.
+      if (file.startsWith(FLAT_QUARANTINE_PREFIX)) {
+        process.stderr.write(`[lynox:api-store] Import waits — ${JSON.stringify(file)} is an entry the cleanup could not put back under its name, will retry next boot\n`);
         unread.push(file);
+        continue;
       }
+      const got = readFlatEntry(join(dir, file), FLAT_FILE_MAX_BYTES);
+      if ('data' in got) {
+        read.push({ file, raw: got.data.toString('utf-8') });
+        continue;
+      }
+      process.stderr.write(`[lynox:api-store] Import waits — could not read ${JSON.stringify(file)} (${'reason' in got ? got.reason : 'unreadable'}), will retry next boot\n`);
+      unread.push(file);
     }
     // Parse + validate every file FIRST; only well-formed rows enter the atomic write. A file
     // that does not parse or is no profile holds its import as an unread one does.
@@ -3155,7 +3297,8 @@ export class ApiStore {
         this.unreadable.set(entry.source, entry);
         this.importWaits.set(entry.source, { file, reason, deleteId: clearedByHand(entry) ? null : entry.deleteId });
       };
-      const stem = (file: string): string => file.slice(0, -'.json'.length);
+      // A quarantine name is no id: its wait has no delete by name.
+      const stem = (file: string): string => (file.endsWith('.json') ? file.slice(0, -'.json'.length) : file);
       for (const file of unread) {
         const source = `file ${JSON.stringify(file)}`;
         hold(file, 'unread', unreadableEntry(source, stem(file), undefined, null, [], true));
@@ -3180,7 +3323,7 @@ export class ApiStore {
       this._holdImportOpen(ready);
       return 0;
     }
-    process.stderr.write(`[lynox:api-store] Imported ${String(rows.length)} api profile(s) into connections (flat JSON retained as a pre-cutover backup)\n`);
+    process.stderr.write(`[lynox:api-store] Imported ${String(rows.length)} api profile(s) into connections; the cleanup that follows removes their files\n`);
     return rows.length;
   }
 
@@ -3849,7 +3992,7 @@ export class ApiStore {
     this.unreadable.clear();
     this.importWaits.clear();
     this.importWaiting.clear();
-    this.notImported.length = 0;
+    this.flatLeft = null;
     return gone;
   }
 
@@ -3932,19 +4075,94 @@ export class ApiStore {
   }
 
   /**
-   * The profile files the import will not take in, because its state is recorded `lost`: each with
-   * the reason `not_imported`, by name only. Apart from {@link importWaitsOn}: nothing waits on
-   * them, and no save or erasure is held because of them. They stay on disk.
-   *
-   * A file named after the id of a stored API profile, or of one that was removed, is left out: that
-   * connection is there, or its owner took it away, so it is not missing. By the name alone, asked
-   * at each call; what the file holds is not read.
+   * Where the cleanup pass over the profile directory runs. Set by the boot once engine.db is open
+   * and this start's import is known, before the first pass. A store never told this has no profile
+   * directory to look at ({@link flatFilesPass}).
    */
-  importNotImported(): ImportWait[] {
-    if (this.notImported.length === 0 || this.connStore === null) return [...this.notImported];
-    const settled = this.connStore.removedApiIds();
-    for (const row of this.connStore.getByKind('api')) settled.add(row.id);
-    return this.notImported.filter((w) => !settled.has(w.file.slice(0, -'.json'.length)));
+  configureFlatFilePass(config: FlatPassConfig): void {
+    this.flatPass = config;
+  }
+
+  /**
+   * One cleanup pass over the profile directory (`flat-file-cleanup.ts`): the files a stored or a
+   * removed connection names are deleted, each on the evidence of its own content; the rest is kept
+   * and listed ({@link flatFilesLeft}), and what is left is recorded on the import's state row.
+   * Synchronous, and never throws. On a store without a profile directory ({@link configureFlatFilePass})
+   * nothing is there: listed, empty.
+   */
+  flatFilesPass(): FlatFilesPassOutcome {
+    const config = this.flatPass;
+    if (config === null) return { listed: true, gated: null, entries: 0, code: null };
+    const conn = this.connStore;
+    const store: FlatPassStore | null = conn === null ? null : {
+      isLive: (id) => conn.isApiLive(id),
+      isRemoved: (id) => conn.isApiRemoved(id),
+      hasImportState: () => conn.flatImportState() !== null,
+      endLost: () => { if (conn.flatImportState() === 'lost') conn.setFlatImportState('done', new Date()); },
+      recordLeft: (count, code) => { conn.setFlatLeft(count, code); },
+    };
+    const r = runFlatFilePass({ apisDir: config.apisDir, dataDir: config.dataDir, store, startState: config.startState, engine: config.engine });
+    let importOpen = false;
+    try { importOpen = conn?.flatImportState() === 'open'; } catch { importOpen = false; }
+    this.flatLeft = { count: r.count, code: r.code, entries: r.entries, importOpen };
+    return { listed: r.listed, gated: r.gated, entries: r.count, code: r.code };
+  }
+
+  /**
+   * What the last cleanup pass of this process left in the profile directory, for the owner, or
+   * null before the first pass and when nothing is left.
+   */
+  flatFilesLeft(): FlatFilesLeft | null {
+    return this.flatLeft === null || this.flatLeft.count === 0 ? null : this.flatLeft;
+  }
+
+  /**
+   * The owner's discard of what is left in the profile directory: every entry goes, without reading
+   * what it holds, once the directory holds exactly `count` entries, the number the owner was shown.
+   * The one removal there without evidence per file, by the owner's choice. Refused while a restore or
+   * an import may hold the data directory, and when the directory itself is no directory (a link to
+   * one would let the removal reach its target). A directory entry goes with what it holds; a link
+   * goes as the link. Then a cleanup pass removes the empty directory and records it.
+   */
+  discardFlatFiles(count: number): FlatDiscard {
+    const config = this.flatPass;
+    if (config === null) return { kind: 'unavailable' };
+    if (restoreLockState(config.dataDir) !== 'free') return { kind: 'restore_lock' };
+    const dir = config.apisDir;
+    let names: string[];
+    try {
+      if (!lstatSync(dir).isDirectory()) return { kind: 'not_a_file' };
+      names = readdirSync(dir).sort();
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { kind: 'failed', code: codeOf(err) };
+      names = [];
+    }
+    if (names.length !== count) return { kind: 'mismatch', count: names.length, names: names.slice(0, FLAT_LEFT_SHOWN).map((n) => JSON.stringify(n)) };
+    let removed = 0;
+    for (const name of names) {
+      const path = join(dir, name);
+      try {
+        if (lstatSync(path).isDirectory()) rmSync(path, { recursive: true, force: true });
+        else unlinkSync(path);
+        removed++;
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        this._dropGoneFileEntries(dir);
+        this.flatFilesPass();
+        return { kind: 'failed', code: codeOf(err) };
+      }
+    }
+    // The import's waits on files that are gone end with them, as a delete by id ends one.
+    this._dropGoneFileEntries(dir);
+    this.flatFilesPass();
+    return { kind: 'done', removed };
+  }
+
+  /** The unreadable entries read from a file of the profile directory that is no longer there. */
+  private _dropGoneFileEntries(dir: string): void {
+    for (const source of [...this.unreadable.keys()]) {
+      if (source.startsWith('file ') && !this._fileStillThere(source, dir)) this.unreadable.delete(source);
+    }
   }
 
   /**

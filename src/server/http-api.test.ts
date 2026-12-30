@@ -8027,7 +8027,7 @@ describe('LynoxHTTPApi', () => {
 
     it('GET of the api profiles leaves out the grant\'s credential record — fingerprints, foreign tokens, key check — and keeps the rest', async () => {
       const profile = { id: 'shop', name: 'shop', base_url: 'https://shop.example', description: 'd', oauth_grant: { grant_id: 'g-1', fingerprints: { SHOP_KEY: 'k-1' }, foreign: ['t-1'], fingerprint_check: 'c-1' } };
-      mockGetApiStore.mockReturnValue({ getAll: () => [profile], importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => [profile], get: () => profile });
+      mockGetApiStore.mockReturnValue({ getAll: () => [profile], importWaitsOn: () => [], flatFilesLeft: () => null, unreadableHolds: () => false, knownProfiles: () => [profile], get: () => profile });
       try {
         const list = await (await jsonFetch('/api/api-profiles')).json() as { profiles: Array<{ oauth_grant?: Record<string, unknown> }> };
         expect(list.profiles[0]?.oauth_grant).toEqual({ grant_id: 'g-1', connected_by_reader: true, connection: false });
@@ -8051,7 +8051,7 @@ describe('LynoxHTTPApi', () => {
       const dead = store('dead', until);
       const { store_binding: _b, ...deadGrant } = dead['oauth_grant'] as Record<string, unknown>;
       const profiles = [store('soon', until), store('later', Date.now() + 30 * 24 * 3600 * 1000), { ...dead, oauth_grant: { ...deadGrant, state: 'refresh-dead' } }, { id: 'crm', name: 'crm', base_url: 'https://crm.example', description: '' }];
-      mockGetApiStore.mockReturnValue({ getAll: () => profiles, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => profiles, get: () => undefined });
+      mockGetApiStore.mockReturnValue({ getAll: () => profiles, importWaitsOn: () => [], flatFilesLeft: () => null, unreadableHolds: () => false, knownProfiles: () => profiles, get: () => undefined });
       try {
         const list = await (await jsonFetch('/api/api-profiles')).json() as { profiles: Array<{ id: string; store_access_ends?: unknown }> };
         expect(list.profiles.map((p) => [p.id, p.store_access_ends ?? null])).toEqual([
@@ -8089,7 +8089,7 @@ describe('LynoxHTTPApi', () => {
       ];
       const accountsSeenBy = async (reader: RequestPrincipal): Promise<{ list: Record<string, unknown>; one: Record<string, unknown> }> => {
         mockGetApiStore.mockReturnValue({
-          getAll: () => PROFILES, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => PROFILES,
+          getAll: () => PROFILES, importWaitsOn: () => [], flatFilesLeft: () => null, unreadableHolds: () => false, knownProfiles: () => PROFILES,
           get: (id: string) => PROFILES.find((p) => p.id === id),
         });
         api.setPrincipalResolverForTesting(() => reader);
@@ -8136,7 +8136,7 @@ describe('LynoxHTTPApi', () => {
       });
 
       it('keeps who connected and the rest of the grant for every reader', async () => {
-        mockGetApiStore.mockReturnValue({ getAll: () => PROFILES, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => PROFILES, get: () => PROFILES[3] });
+        mockGetApiStore.mockReturnValue({ getAll: () => PROFILES, importWaitsOn: () => [], flatFilesLeft: () => null, unreadableHolds: () => false, knownProfiles: () => PROFILES, get: () => PROFILES[3] });
         api.setPrincipalResolverForTesting(() => EVA);
         const body = await (await jsonFetch('/api/api-profiles/toms')).json() as { profile: { oauth_grant?: Record<string, unknown> } };
         expect(body.profile.oauth_grant).toEqual({ grant_id: 'g-tom', connected_by: 'mandate:tom@example.invalid', connected_mandate_id: 'grant-1', connected_by_reader: false, account_withheld: true, connection: true });
@@ -8165,7 +8165,7 @@ describe('LynoxHTTPApi', () => {
         ];
         const yoursFor = async (reader: RequestPrincipal): Promise<Record<string, unknown>> => {
           mockGetApiStore.mockReturnValue({
-            getAll: () => WITH_NONE, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => WITH_NONE,
+            getAll: () => WITH_NONE, importWaitsOn: () => [], flatFilesLeft: () => null, unreadableHolds: () => false, knownProfiles: () => WITH_NONE,
             get: (id: string) => WITH_NONE.find((p) => p.id === id),
           });
           api.setPrincipalResolverForTesting(() => reader);
@@ -8200,14 +8200,14 @@ describe('LynoxHTTPApi', () => {
 
     // The API page shows the files the import of the earlier profiles waits on; the route hands
     // them over beside the profiles.
-    it('GET of the api profiles lists the files the import waits on, then those it will not take in', async () => {
+    it('GET of the api profiles lists the files the import waits on, and what the cleanup left in the profile directory', async () => {
       repayRateWindow();
       const waits = [{ file: 'shop.json', reason: 'malformed', deleteId: 'shop' }];
-      const lost = [{ file: 'old.json', reason: 'not_imported', deleteId: null }];
-      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => waits, importNotImported: () => lost });
+      const left = { count: 1, code: 'unrecognised', entries: [{ name: '"old.json"', reason: 'unknown_id' }], importOpen: false };
+      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => waits, flatFilesLeft: () => left });
       try {
         const list = await (await jsonFetch('/api/api-profiles')).json() as { profiles: unknown[]; importWaiting: unknown };
-        expect(list).toEqual({ profiles: [], importWaiting: [...waits, ...lost] });
+        expect(list).toEqual({ profiles: [], importWaiting: waits, flatFilesLeft: left });
       } finally {
         mockGetApiStore.mockReturnValue(null);
       }
@@ -8221,7 +8221,7 @@ describe('LynoxHTTPApi', () => {
       mockGetApiStore.mockReturnValue({
         getAll: () => [],
         importWaitsOn: () => [{ file: 'acme-shop.json', reason: 'malformed', deleteId: 'acme-shop' }],
-        importNotImported: () => [{ file: 'acme-old.json', reason: 'not_imported', deleteId: null }],
+        flatFilesLeft: () => ({ count: 1, code: 'unrecognised', entries: [{ name: '"acme-old.json"', reason: 'unknown_id' }], importOpen: false }),
       });
       try {
         for (const reader of [{ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' } as RequestPrincipal, CP_ADMIN_PRINCIPAL]) {
@@ -8240,7 +8240,7 @@ describe('LynoxHTTPApi', () => {
       repayRateWindow();
       type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
       const cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
-      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => [{ file: null, reason: 'undetermined', deleteId: null }], importNotImported: () => [] });
+      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => [{ file: null, reason: 'undetermined', deleteId: null }], flatFilesLeft: () => null });
       try {
         expect(await (await jsonFetch('/api/api-profiles')).json()).toEqual({ profiles: [], importWaiting: [], importUndetermined: true });
         for (const reader of [{ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' } as RequestPrincipal, CP_ADMIN_PRINCIPAL]) {
@@ -32198,7 +32198,7 @@ describe('the control plane\'s admin bearer (cp-admin, §3.4)', () => {
     const table = (): Row[] => (api as unknown as { routeStancesForTesting: () => Row[] }).routeStancesForTesting();
     // The six calls the control plane makes with its admin bearer; the sixth ends the owner's
     // sessions, or re-asserts their generation after a restore.
-    const CP_ROUTES = ['GET /api/export', 'POST /api/admin/mandates/revoke', 'GET /api/admin/google/status', 'POST /api/admin/google/revoke', 'GET /api/admin/workspace/status', 'POST /api/admin/owner-sessions/end'];
+    const CP_ROUTES = ['GET /api/export', 'POST /api/admin/mandates/revoke', 'GET /api/admin/google/status', 'POST /api/admin/google/revoke', 'GET /api/admin/workspace/status', 'POST /api/admin/owner-sessions/end', 'GET /api/admin/store-erasure/files'];
 
     it('names exactly the six routes the control plane calls, all admin routes without a stance', () => {
       const marked = table().filter((r) => r.cpAdmin);

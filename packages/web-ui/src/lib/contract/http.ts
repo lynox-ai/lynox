@@ -705,6 +705,52 @@ export function readMandateRevocation(body: unknown): string[] | 'invalid' {
 }
 
 /**
+ * The named codes the engine records for the last cleanup pass over its API profile directory
+ * (`left_code`), besides an error code of the file system ({@link STORE_ERASURE_LEFT_ERRNO}):
+ * - `unrecognised`: the pass ran to the end, nothing kept it from deleting and no error stopped it;
+ *   every entry it left is kept for a reason of its own content;
+ * - `restore_lock`, `engine_replaced`, `no_store`, `state_unknown`: a condition kept the pass from
+ *   deleting (a restore or an import may hold the data directory, engine.db is no longer the file
+ *   the engine opened, the engine has no store of its connections, or this start could not tell
+ *   where the import of the files stands);
+ * - `too_many`: more entries, or more bytes, than one pass reads;
+ * - `not_a_file`: the profile directory itself is not a directory;
+ * - `error`: an error without a file-system code.
+ */
+export const STORE_ERASURE_LEFT_CODES = [
+  'unrecognised', 'restore_lock', 'engine_replaced', 'no_store', 'state_unknown', 'too_many', 'not_a_file', 'error',
+] as const;
+
+/** The form of a file-system error code `left_code` may hold instead of a named one (`EACCES`, `ENOTEMPTY`). */
+export const STORE_ERASURE_LEFT_ERRNO = /^E[A-Z0-9]{1,31}$/;
+
+/** Whether `v` is a `left_code` the contract knows: a named code or an error code of the file system. */
+export function isStoreErasureLeftCode(v: unknown): v is string {
+  return typeof v === 'string' && ((STORE_ERASURE_LEFT_CODES as readonly string[]).includes(v) || STORE_ERASURE_LEFT_ERRNO.test(v));
+}
+
+/**
+ * Whether erasures of store connections are held because profile files from before engine.db are
+ * left on the instance, answered on the control plane's admin route
+ * `GET /api/admin/store-erasure/files`. No connection, erasure, host, shop or file is named.
+ * - `held`, `runs`, `since`: the unreleased erasures that wait on those files (`runs` of them; the
+ *   earliest marked on `since`, a UTC day `YYYY-MM-DD`, null when none waits);
+ * - `open_runs`, `open_since`: every unreleased erasure, at any step, and the earliest one's day;
+ *   `held: false` with `open_runs > 0` is an erasure that stands for another reason;
+ * - `left_count`, `left_code`: what the engine's last recorded pass over the directory left, and
+ *   why ({@link STORE_ERASURE_LEFT_CODES}); `0` and null when it records none.
+ */
+export interface StoreErasureFilesStatus {
+  held: boolean;
+  since: string | null;
+  runs: number;
+  open_runs: number;
+  open_since: string | null;
+  left_count: number;
+  left_code: string | null;
+}
+
+/**
  * Reasons the control plane can refuse a magic link, as sent on the wire.
  *
  * This is the CLOSED set of `error_code` values `/internal/auth/verify-magic`

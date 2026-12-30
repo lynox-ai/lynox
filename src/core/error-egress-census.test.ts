@@ -304,7 +304,6 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
     { marker: 'Hosts of grant for', count: 2, forms: ['err.message', 'String(err)', 'err.message', 'String(err)'], why: 'ledger.recordHosts over hosts lynox derives from the profile' },
     { marker: 'Renewed credential for', count: 1, forms: ['err.message', 'String(err)'], why: 'the row write of a profile lynox built' },
     { marker: 'Grant ${reason} for', count: 1, forms: ['${reason}', 'err.message', 'String(err)'], why: 'ledger.mint, the in-memory vault fingerprints, recordHosts and the row write, in one local transaction' },
-    { marker: 'Import waits — could not read', count: 1, forms: ['err.message', 'String(err)'], why: 'fs errno naming the profile file, which the line already prints' },
     { marker: 'Import transaction failed', count: 1, forms: ['err.message', 'String(err)'], why: 'the atomic upsert of the parsed rows: SQLite, bound values never quoted' },
   ],
   'scripts/subject-sweep.ts': [
@@ -465,7 +464,7 @@ it('pins every raw form a printed name was declared with, not only its first', (
 
 /** Raw sinks per file as of this change. A rise fails (a new sink); a drop asks to lower it here. */
 const FROZEN: Record<string, number> = {
-  'core/api-store.ts': 6,
+  'core/api-store.ts': 5,
   'core/bulk-ledger.ts': 1,
   'core/config.ts': 1,
   'core/connection-erasure.ts': 1,

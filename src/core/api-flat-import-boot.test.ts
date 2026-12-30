@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LynoxConfig } from '../types/index.js';
@@ -95,7 +95,50 @@ describe('the boot and the API profile files from before the move to engine.db',
     const state = next.getEngineDb()?.getDb().prepare('SELECT state FROM api_flat_import').get() as { state: string } | undefined;
     expect(state?.state).toBe('lost');
     expect(next.getApiStore()?.get('a')).toBeUndefined();
-    expect(next.getApiStore()?.importNotImported().map((w) => w.file)).toEqual(['a.json']);
+    // The boot's cleanup lists the file with why it stays and removes the marker beside the state row.
+    expect(next.getApiStore()?.flatFilesLeft()?.entries).toEqual([{ name: '"a.json"', reason: 'unknown_id' }]);
+    expect(readdirSync(apis)).toEqual(['a.json']);
+  });
+
+  it('the boot imports a profile file and its cleanup deletes the file then, with no sweep in between; the empty apis/ goes too', async () => {
+    const { dir, apis } = dataDir();
+    writeFileSync(join(apis, 'a.json'), JSON.stringify(profile('a', 'Imported A')));
+    const engine = new Engine({} as LynoxConfig);
+    engines.push(engine);
+    // No timer tick: the sweep's interval is far off.
+    await quietly(() => engine.init());
+    expect(engine.getApiStore()?.get('a')?.name).toBe('Imported A');
+    expect(readdirSync(dir)).not.toContain('apis');
+    const left = engine.getEngineDb()?.getDb().prepare('SELECT state, left_count, left_code FROM api_flat_import').get();
+    expect(left).toEqual({ state: 'done', left_count: 0, left_code: null });
+  });
+
+  it('the owner\'s delete of a profile leaves no file holding its id once the call returns, with no boot and no timer tick in between', async () => {
+    const { apis } = dataDir();
+    const engine = new Engine({} as LynoxConfig);
+    engines.push(engine);
+    // The sweep's interval never fires here: only the sweep the delete starts can run.
+    const interval = vi.spyOn(globalThis, 'setInterval').mockImplementation((() => ({ unref: () => undefined })) as never);
+    try {
+      await quietly(() => engine.init());
+    } finally { interval.mockRestore(); }
+    const store = engine.getApiStore()!;
+    expect(store.save(profile('x', 'Kept X') as never).ok).toBe(true);
+    mkdirSync(apis, { recursive: true });
+    writeFileSync(join(apis, 'x.json'), JSON.stringify(profile('x', 'Kept X')));
+    const { apiSetupTool } = await import('../tools/builtin/api-setup.js');
+    const toolContext = (engine as unknown as { _toolContext: object })._toolContext;
+    const answer = await quietly(() => apiSetupTool.handler({ action: 'delete', id: 'x' } as never, {
+      principal: { kind: 'owner' },
+      sessionCounters: { httpRequests: 0 },
+      secretStore: null,
+      promptUser: () => Promise.resolve('allow'),
+      getAvailableTools: () => [{ definition: { name: 'api_setup' } }],
+      toolContext,
+    } as never) as Promise<string>);
+    expect(answer).not.toMatch(/^Error/);
+    expect(store.get('x')).toBeUndefined();
+    expect(existsSync(join(apis, 'x.json'))).toBe(false);
   });
 
   it('a boot without engine.db does not register a profile file left in apis/, and the briefing does not name it', async () => {

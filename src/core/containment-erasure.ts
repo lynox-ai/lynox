@@ -17,6 +17,7 @@ import { bulkTriggerIds } from './store-erasure-sinks.js';
 import { approvalsInFlight, containedPlanRows } from './contained-gap-sinks.js';
 import { ERASED_PLANS, plansOfErasure, recordErasedPlanIds, recordErasedWorkflowIds } from './erased-plans.js';
 import { clearStoreHostRemains, erasedStoreHosts, uncontainedRunsOn } from './store-host-remains.js';
+import { isStoreErasureLeftCode, type StoreErasureFilesStatus } from '../contract/http.js';
 
 /**
  * The erasure of what one store connection's containers hold, when the owner removes the
@@ -317,7 +318,7 @@ export type ErasureBegin =
   | { readonly kind: 'started'; readonly id: string };
 
 /** What of the profile store the run reads and changes. */
-export type ErasureApiStore = Pick<ApiStore, 'storedProfile' | 'deleteRefusal' | 'unreadableSourceOf' | 'remove' | 'knownProfiles' | 'unreadableHolds' | 'waitingProfiles' | 'importWaitsOn'>;
+export type ErasureApiStore = Pick<ApiStore, 'storedProfile' | 'deleteRefusal' | 'unreadableSourceOf' | 'remove' | 'knownProfiles' | 'unreadableHolds' | 'waitingProfiles' | 'importWaitsOn' | 'flatFilesPass'>;
 
 /** How one attempt of a run ended. */
 type AttemptEnd =
@@ -382,6 +383,8 @@ export interface ContainmentErasureView {
   readonly handStep: boolean;
   /** The owner's text for the step by hand, or `null` when there is none. */
   readonly handStepText: string | null;
+  /** While the `files` step waits on entries left in the profile directory: what that means and what ends it; else `null`. */
+  readonly filesStepText: string | null;
 }
 
 /** What the run stops of the connection's bulk runs before it deletes them. */
@@ -410,6 +413,12 @@ export const REMAINS_WAIT = 'remains-wait';
 
 /** The record's entry for the plans and workflows a contained chat wrote with another chat, kept (`sinks_json`). */
 export const PLANS_KEPT = 'plans-kept';
+
+/** The record's entry for the profile files from before engine.db the `files` step waits on (`sinks_json`). */
+export const FLAT_FILES = 'flat-files';
+
+/** The step that waits until the profile directory holds no entry. */
+const FILES_STEP = 'files';
 
 /** What the run stops: the engine's chat turns, and the server's own hold on a thread. */
 export interface ErasureRunStopper {
@@ -482,6 +491,8 @@ export interface ErasureSinkState {
   readonly held?: readonly string[] | undefined;
   /** `remains-wait` only: when an attempt first saw one of its runs held, which its wait counts from. */
   readonly since?: string | undefined;
+  /** `flat-files` only: the code the cleanup pass recorded for what it left, or null. */
+  readonly code?: string | null | undefined;
 }
 
 interface StoredRow {
@@ -605,6 +616,19 @@ export class ContainmentErasure {
     return 'started';
   }
 
+  /**
+   * The sweep's resume of the runs that ended `failed` at the `files` step, once the profile
+   * directory is empty: running again, their attempts counted from zero, as the owner's retry does.
+   * A run failed at any other step stays failed. Returns how many it started.
+   */
+  resumeHeldAtFiles(): number {
+    const ids = (this.deps.db.prepare(
+      "UPDATE containment_erasures SET state = 'running', attempts = 0, failed_step = NULL WHERE state = 'failed' AND failed_step = ? AND released_at IS NULL RETURNING id",
+    ).all(FILES_STEP) as Array<{ id: string }>).map((r) => r.id);
+    for (const rid of ids) void this.runOnce(rid);
+    return ids.length;
+  }
+
   /** What the owner reads of a run, or `undefined`. */
   view(id: string): ContainmentErasureView | undefined {
     const row = this.read(id);
@@ -624,6 +648,7 @@ export class ContainmentErasure {
       plansKept: sinks[PLANS_KEPT]?.count ?? 0,
       subjectsKept, handStep: subjectsKept.length > 0,
       handStepText: subjectsKept.length > 0 ? storeErasureHandStepText(subjectsKept.length) : null,
+      filesStepText: sinks[FLAT_FILES]?.state === 'pending' && row.releasedAt === null ? storeErasureFilesText(sinks[FLAT_FILES].count) : null,
     };
   }
 
@@ -806,8 +831,32 @@ export class ContainmentErasure {
       const end = this.purgeVault(id, row.connectionId);
       if (end !== null) return end;
     }
+    const files = this.flatFiles(id, store);
+    if (files !== null) return files;
     this.release(id);
     return { kind: 'done' };
+  }
+
+  /**
+   * The `files` step, after the vault and before the release: the profile files from before
+   * engine.db may hold the connection's profile, so the run is not done while the profile directory
+   * holds an entry. A cleanup pass runs (`ApiStore.flatFilesPass`, never throws); the step is done
+   * once its listing succeeded and the directory is empty or gone. A pass kept from deleting can be
+   * done too, with nothing to delete. Otherwise the record names how many entries are left and why
+   * (`flat-files`), and the step stays pending: after {@link E6_MAX_ATTEMPTS} the row ends `failed` at
+   * `files`, and the sweep starts it again once the directory is empty ({@link resumeHeldAtFiles}).
+   * Never done with an entry left.
+   */
+  private flatFiles(id: string, store: ErasureApiStore | null): AttemptEnd | null {
+    if (store === null) return { kind: 'pending', step: FILES_STEP };
+    const pass = store.flatFilesPass();
+    const seen = this.readSinks(id)[FLAT_FILES];
+    if (pass.listed && pass.entries === 0) {
+      if (seen !== undefined && seen.state !== 'done') this.writeSink(id, FLAT_FILES, { state: 'done', count: 0, code: null });
+      return null;
+    }
+    this.writeSink(id, FLAT_FILES, { state: 'pending', count: pass.entries, code: pass.code ?? 'error' });
+    return { kind: 'pending', step: FILES_STEP };
   }
 
   /**
@@ -1315,6 +1364,72 @@ export function storeErasureHandStepText(kept: number, provisioned: boolean = is
     + `Then, in your instance's engine.db, remove the store's names, aliases and details from ${kept === 1 ? 'the subject with the id' : 'each subject with an id'} listed here: `
     + 'in the subjects table and in its detail tables, such as people and organizations. Encrypted detail columns can only be cleared there, not read.';
   return `${head} ${provisioned ? managed : selfHosted}`;
+}
+
+/** A stored time as the UTC day it falls on (`YYYY-MM-DD`); throws on a value that is no time. */
+/**
+ * The first part of every erasure sweep: a cleanup pass over the profile directory, then, once it is
+ * empty, the runs that ended failed at the `files` step go on ({@link ContainmentErasure.resumeHeldAtFiles}).
+ * Runs before the sweep resumes the open runs, so a run resumed here is not started twice. Never throws.
+ */
+export function sweepFlatFiles(store: Pick<ApiStore, 'flatFilesPass'> | null, erasure: Pick<ContainmentErasure, 'resumeHeldAtFiles'> | null): void {
+  try {
+    const files = store?.flatFilesPass();
+    if (files !== undefined && files.listed && files.entries === 0) erasure?.resumeHeldAtFiles();
+  } catch (err: unknown) {
+    process.stderr.write(`[lynox] profile file cleanup failed: ${err instanceof Error ? err.name : 'error'}\n`);
+  }
+}
+
+function utcDay(at: string): string {
+  return new Date(at).toISOString().slice(0, 10);
+}
+
+/**
+ * Whether erasures of store connections wait on the profile files from before engine.db, for the
+ * control plane (`GET /api/admin/store-erasure/files`). One read transaction over both tables, so the
+ * counts and days agree with each other:
+ * - held: an unreleased run that ended failed at the `files` step, or whose `flat-files` entry is
+ *   pending; `runs` counts them and `since` is the earliest one's mark day;
+ * - open: every unreleased run, at any step, failed or running;
+ * - `left_count`/`left_code` from the import's state row only (the last recorded pass), never from a
+ *   pass this process keeps in memory; `0` and null without that row.
+ * Throws when either table cannot be read: the route answers 503, never zeros.
+ */
+export function storeErasureFilesStatus(db: Database.Database): StoreErasureFilesStatus {
+  return db.transaction((): StoreErasureFilesStatus => {
+    const held = db.prepare(
+      `SELECT COUNT(*) AS n, MIN(marked_at) AS since FROM containment_erasures
+       WHERE released_at IS NULL
+         AND (failed_step = 'files' OR (json_valid(sinks_json) AND json_extract(sinks_json, '$."flat-files".state') = 'pending'))`,
+    ).get() as { n: number; since: string | null };
+    const open = db.prepare('SELECT COUNT(*) AS n, MIN(marked_at) AS since FROM containment_erasures WHERE released_at IS NULL')
+      .get() as { n: number; since: string | null };
+    const left = db.prepare('SELECT left_count, left_code FROM api_flat_import WHERE id = 1')
+      .get() as { left_count: number; left_code: string | null } | undefined;
+    const leftCount = left !== undefined && Number.isSafeInteger(left.left_count) && left.left_count >= 0 ? left.left_count : 0;
+    const leftCode = left === undefined || left.left_code === null ? null : isStoreErasureLeftCode(left.left_code) ? left.left_code : 'error';
+    return {
+      held: held.n > 0,
+      since: held.n > 0 && held.since !== null ? utcDay(held.since) : null,
+      runs: held.n,
+      open_runs: open.n,
+      open_since: open.n > 0 && open.since !== null ? utcDay(open.since) : null,
+      left_count: leftCount,
+      left_code: leftCode,
+    };
+  })();
+}
+
+// owner text: a store connection's removal that waits on profile files from before engine.db.
+export function storeErasureFilesText(count: number, provisioned: boolean = isProvisionedInstance()): string {
+  const entries = count === 1 ? 'one entry' : `${String(count)} entries`;
+  const head = `The removal of this store connection is not finished: the API profile directory (apis/) holds ${entries} from before the move to engine.db that lynox cannot tell apart from this connection's profile. `
+    + 'Until it is finished, no backup can be restored and no migration imported on this instance. '
+    + 'It goes on by itself once the directory is empty. lynox removes on its own each file that is a copy of a stored or a removed connection; the others stay until you discard them on the API connections page.';
+  return provisioned
+    ? `${head} lynox is told that the removal waits on these files, and checks within 30 days what in them belongs to this connection.`
+    : `${head} Nobody else is told on a self-hosted instance: check the entries, then discard them.`;
 }
 
 // owner text: a migration import while a store connection is being erased.

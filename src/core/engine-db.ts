@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { basename, join, dirname } from 'node:path';
-import { renameSync } from 'node:fs';
+import { renameSync, statSync } from 'node:fs';
 import { hkdfSync, randomBytes, createCipheriv, createHash, createHmac } from 'node:crypto';
 import { getLynoxDir } from './config.js';
 import { CRYPTO_ALGORITHM, CRYPTO_KEY_LENGTH, CRYPTO_IV_LENGTH, CRYPTO_TAG_LENGTH } from './crypto-constants.js';
@@ -2437,6 +2437,19 @@ export class EngineDb {
   private _recreated = false;
 
   /**
+   * The inode of the database file right after it was opened, or null when it could not be read
+   * (an in-memory database included). better-sqlite3 hands out no descriptor, so it is read by path
+   * directly after the open: a file swapped in later has another inode. The cleanup of the API profile
+   * files deletes nothing once the path holds another file (`flat-file-cleanup.ts`).
+   */
+  get openedIno(): number | null { return this._openedIno; }
+  private _openedIno: number | null = null;
+
+  private _readOpenedIno(path: string): void {
+    try { this._openedIno = statSync(path).ino; } catch { this._openedIno = null; }
+  }
+
+  /**
    * Open the SQLite database. ONLY a failed `integrity_check` (genuine file
    * corruption) may rename the file aside and start fresh. Schema migration runs
    * AFTER that decision, OUTSIDE the corruption-catch, and fails LOUD (propagates,
@@ -2447,6 +2460,7 @@ export class EngineDb {
    */
   private _openOrRecreate(path: string, onCorruption: 'recreate' | 'throw'): void {
     let db = new Database(path);
+    this._readOpenedIno(path);
     let reported = false;
     try {
       const result = db.pragma('integrity_check') as { integrity_check: string }[];
@@ -2477,6 +2491,7 @@ export class EngineDb {
         try { renameSync(`${path}-shm`, `${corruptPath}-shm`); } catch { /* may not exist */ }
       } catch { /* rename failed */ }
       db = new Database(path);
+      this._readOpenedIno(path);
     }
     // Common path for both the healthy open and the freshly-recreated DB. The
     // busy_timeout absorbs transient cross-process lock contention (e.g. the

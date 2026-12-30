@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,7 +45,7 @@ const SECRET = `t-${randomBytes(12).toString('hex')}`;
 const SOURCE_KEY = `s-${randomBytes(12).toString('hex')}`;
 const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE', 'GCP_PROJECT_ID', 'ANTHROPIC_VERTEX_PROJECT_ID'] as const;
 
-interface Page { ids: string[]; undetermined: boolean; files: Array<[string, string]> }
+interface Page { ids: string[]; undetermined: boolean; files: Array<[string, string]>; left: Array<[string, string]> }
 interface EngineView {
   getApiStore: () => ApiStore | null;
   getEngineDb: () => EngineDb | null;
@@ -96,8 +96,11 @@ function url(path: string): string {
 /** What the API connections page is given for the owner. */
 async function page(): Promise<Page> {
   const res = await fetch(url('/api/api-profiles'), { headers: { Authorization: `Bearer ${SECRET}` } });
-  const body = await res.json() as { profiles: Array<{ id: string }>; importUndetermined?: boolean; importWaiting: Array<{ file: string; reason: string }> };
-  return { ids: body.profiles.map((p) => p.id).sort(), undetermined: body.importUndetermined === true, files: body.importWaiting.map((w) => [w.file, w.reason]) };
+  const body = await res.json() as { profiles: Array<{ id: string }>; importUndetermined?: boolean; importWaiting: Array<{ file: string; reason: string }>; flatFilesLeft?: { entries: Array<{ name: string; reason: string }> } };
+  return {
+    ids: body.profiles.map((p) => p.id).sort(), undetermined: body.importUndetermined === true, files: body.importWaiting.map((w) => [w.file, w.reason]),
+    left: (body.flatFilesLeft?.entries ?? []).map((e) => [JSON.parse(e.name) as string, e.reason]),
+  };
 }
 /** The full erasure through its route; the stores it says it could not empty. */
 async function erase(): Promise<{ status: number; failed: string[] }> {
@@ -225,23 +228,24 @@ describe('a delete from an agent whose view of the vault cannot compare values',
 
 /**
  * One table over the state of engine.db and what happened to the instance. Before each cell the
- * instance ran: `a.json` was imported and stays in apis/, and the vault holds its key, a key of the
- * owner's own and a Vertex project id. Asserted is what the start after it leaves: the recorded
- * state of the import, the connections, the vault names handed out, what the page is told beside
- * them, and the log.
+ * instance ran: `a.json` was imported (its cleanup deleted the file, which then came back, as a copy
+ * kept elsewhere would), and the vault holds its key, a key of the owner's own and a Vertex project
+ * id. Asserted is what the start after it leaves: the recorded state of the import, the connections,
+ * the vault names handed out, what the page is told beside them (the files the import waits on, and
+ * what the cleanup left), and the log.
  */
 describe('the API connections by the state of engine.db and what happened to the instance', () => {
   type EngineDbIs = 'there' | 'missing' | 'corrupt' | 'cannot be opened';
   type Then = 'a start' | 'a migration import' | 'a full erasure';
-  interface Seen { ran: string; recorded: string; connections: string[]; out: string[]; notice: Array<[string, string]> | 'undetermined'; log: string[] }
+  interface Seen { ran: string; recorded: string; connections: string[]; out: string[]; notice: Array<[string, string]> | 'undetermined'; left: Array<[string, string]>; log: string[] }
   const NAMES = ['A_KEY', 'OWNER_KEY', 'GCP_PROJECT_ID'];
-  const IMPORTED = (n: number): string => `[lynox:api-store] Imported ${String(n)} api profile(s) into connections (flat JSON retained as a pre-cutover backup)`;
+  const IMPORTED = (n: number): string => `[lynox:api-store] Imported ${String(n)} api profile(s) into connections; the cleanup that follows removes their files`;
   const WITHOUT = "[lynox:api-store] API profiles could not be loaded without engine.db; until the next start only the environment's and the platform's own secrets are handed out";
   // An engine.db that cannot be read may hold an open erasure, which the import would replace.
   const REFUSED = "lynox is erasing the data of a store connection on this instance, and an import would replace that erasure's record. Nothing was imported or changed. Import again once the erasure has finished.";
-  const LOST: Seen = { ran: '', recorded: 'lost', connections: [], out: NAMES, notice: [['a.json', 'not_imported']], log: [] };
-  const NONE: Seen = { ran: '', recorded: 'no engine.db', connections: [], out: ['GCP_PROJECT_ID'], notice: [], log: [WITHOUT] };
-  const ERASED: Seen = { ran: '200', recorded: 'done', connections: [], out: [], notice: [], log: [] };
+  const LOST: Seen = { ran: '', recorded: 'lost', connections: [], out: NAMES, notice: [], left: [['a.json', 'unknown_id']], log: [] };
+  const NONE: Seen = { ran: '', recorded: 'no engine.db', connections: [], out: ['GCP_PROJECT_ID'], notice: [], left: [], log: [WITHOUT] };
+  const ERASED: Seen = { ran: '200', recorded: 'done', connections: [], out: [], notice: [], left: [], log: [] };
 
   const seed = async (is: EngineDbIs): Promise<void> => {
     putFile(dir, profile('a', { auth: { type: 'bearer', vault_keys: ['A_KEY'] } }));
@@ -249,6 +253,7 @@ describe('the API connections by the state of engine.db and what happened to the
     for (const n of NAMES) engineOf().getSecretStore()!.set(n, `value-of-${n}`);
     expect((await page()).ids, 'fixture: imported').toEqual(['a']);
     await stop();
+    putFile(dir, profile('a', { auth: { type: 'bearer', vault_keys: ['A_KEY'] } }));
     const file = join(dir, 'engine.db');
     if (is === 'cannot be opened') { blockEngineDb(); return; }
     if (is === 'there') return;
@@ -263,18 +268,19 @@ describe('the API connections by the state of engine.db and what happened to the
     return {
       ran, recorded: db === null ? 'no engine.db' : row?.state ?? 'none', connections: shown.ids, out: handedOut(...NAMES),
       notice: shown.undetermined ? 'undetermined' : shown.files,
+      left: shown.left,
       log: log.split('\n').filter((l) => l.startsWith('[lynox:api-store]') && !l.includes('v2 fields default')),
     };
   };
 
   it.each<[EngineDbIs, Then, Seen]>([
-    ['there', 'a start', { ran: '', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [] }],
+    ['there', 'a start', { ran: '', recorded: 'done', connections: ['a'], out: NAMES, notice: [], left: [], log: [] }],
     // A bundle without an engine.db is only written by an instance that has none, and it brings no
     // profile files any more.
-    ['there', 'a migration import', { ran: 'imported', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [] }],
+    ['there', 'a migration import', { ran: 'imported', recorded: 'done', connections: ['a'], out: NAMES, notice: [], left: [], log: [] }],
     ['there', 'a full erasure', ERASED],
-    ['missing', 'a start', { ran: '', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [IMPORTED(1)] }],
-    ['missing', 'a migration import', { ran: 'imported', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [IMPORTED(1)] }],
+    ['missing', 'a start', { ran: '', recorded: 'done', connections: ['a'], out: NAMES, notice: [], left: [], log: [IMPORTED(1)] }],
+    ['missing', 'a migration import', { ran: 'imported', recorded: 'done', connections: ['a'], out: NAMES, notice: [], left: [], log: [IMPORTED(1)] }],
     // An erasure runs on a started instance, and that start creates engine.db: erased over a
     // missing file is not reachable, and the cell is that of the one the start made.
     ['missing', 'a full erasure', ERASED],
@@ -295,7 +301,7 @@ describe('the API connections by the state of engine.db and what happened to the
       expect(engineOf().getEngineDb() !== null, 'whether the erasure met an engine.db').toBe(is !== 'cannot be opened');
       const { status, failed } = await erase();
       ran = `${String(status)} ${failed.join(',')}`.trim();
-      expect(readdirSync(join(dir, 'apis'), { recursive: true })).toEqual([]);
+      expect(existsSync(join(dir, 'apis')) ? readdirSync(join(dir, 'apis'), { recursive: true }) : []).toEqual([]);
       await stop();
     }
     expect(await see(ran)).toEqual(expected);

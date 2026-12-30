@@ -69,7 +69,7 @@ function iface(path: string, name: string): string {
 }
 
 describe('the markers in apis/ are read once, at the boot, and never written', () => {
-  it('each marker name stands only in its constant in api-store.ts, and the constants are read only inside mapFlatImportState and classifyFlatFiles', () => {
+  it('each marker name stands only in its constant in api-store.ts, and the constants are read only inside mapFlatImportState and judgeFlatEntry', () => {
     for (const marker of ['.import-pending', '.imported-to-connections']) {
       expect(namedIn(marker), marker).toEqual([{ file: 'core/api-store.ts', in: null }]);
     }
@@ -78,8 +78,8 @@ describe('the markers in apis/ are read once, at the boot, and never written', (
       // The declaration, then every read inside the mapping.
       expect(uses[0], constant).toEqual({ file: 'core/api-store.ts', in: null });
       expect(uses.slice(1).length, constant).toBeGreaterThan(0);
-      // The export's per-file judgement reads a marker too, never writes one.
-      expect(uses.slice(1).every((u) => u.file === 'core/api-store.ts' && (u.in === 'mapFlatImportState' || u.in === 'classifyFlatFiles')), constant).toBe(true);
+      // The per-file judgement (the export's and the cleanup's) reads a marker too, never writes one.
+      expect(uses.slice(1).every((u) => u.file === 'core/api-store.ts' && (u.in === 'mapFlatImportState' || u.in === 'judgeFlatEntry')), constant).toBe(true);
       expect(uses.slice(1).some((u) => u.in === 'mapFlatImportState'), constant).toBe(true);
     }
   });
@@ -88,11 +88,15 @@ describe('the markers in apis/ are read once, at the boot, and never written', (
     expect(body(at('core/api-store.ts'), 'mapFlatImportState')).not.toMatch(/\b(writeFileSync|appendFileSync|renameSync|unlinkSync|rmSync|rmdirSync|openSync|mkdirSync)\b/);
   });
 
-  it('classifyFlatFiles, the other reader of the markers, writes, renames and removes no file', () => {
-    // Its reads go through readFlatEntry, outside this body, which opens O_RDONLY.
-    const judged = body(at('core/api-store.ts'), 'classifyFlatFiles');
+  it('judgeFlatEntry, the other reader of the markers, and classifyFlatFiles over it write, rename and remove no file', () => {
+    // Their reads go through readFlatEntry, outside these bodies, which opens O_RDONLY.
+    const judged = body(at('core/api-store.ts'), 'judgeFlatEntry');
     expect(judged).toMatch(/\breadFlatEntry\b/);
-    expect(judged).not.toMatch(/\b(writeFileSync|appendFileSync|renameSync|unlinkSync|rmSync|rmdirSync|openSync|mkdirSync|copyFileSync|truncateSync|chmodSync|linkSync|symlinkSync)\b/);
+    expect(body(at('core/api-store.ts'), 'classifyFlatFiles')).toMatch(/\bjudgeFlatEntry\b/);
+    for (const name of ['judgeFlatEntry', 'classifyFlatFiles', 'readFlatEntry']) {
+      expect(body(at('core/api-store.ts'), name), name).not.toMatch(/\b(writeFileSync|appendFileSync|renameSync|unlinkSync|rmSync|rmdirSync|mkdirSync|copyFileSync|truncateSync|chmodSync|linkSync|symlinkSync)\b/);
+    }
+    expect(body(at('core/api-store.ts'), 'readFlatEntry')).toMatch(/O_RDONLY \| fsConstants\.O_NOFOLLOW \| fsConstants\.O_NONBLOCK/);
   });
 
   it('mapFlatImportState is called only from the boot\'s persistence phase', () => {
@@ -143,5 +147,13 @@ describe('nothing of the import state reaches the unauthenticated health answer'
     expect(health).toContain('status');
     expect(collect).not.toMatch(FORBIDDEN);
     expect(health).not.toMatch(FORBIDDEN);
+    // The control plane's own answer about store erasures: none of its keys is a health key.
+    const status = iface(at('contract/http.ts'), 'StoreErasureFilesStatus');
+    const keys = [...status.matchAll(/(\w+)\??:/g)].map((m) => m[1]!);
+    expect(keys).toEqual(['held', 'since', 'runs', 'open_runs', 'open_since', 'left_count', 'left_code']);
+    for (const key of keys) {
+      expect(health, key).not.toMatch(new RegExp(`\\b${key}\\b`));
+      expect(collect, key).not.toMatch(new RegExp(`\\b${key}\\b`));
+    }
   });
 });

@@ -139,7 +139,9 @@ const JUDGED: Record<string, { marker: string; count: number; forms: string[]; w
     { marker: 'No diff preview:', count: 1, forms: ['.path'], why: 'the same preview\'s line for a file too large to read, under the same condition' },
   ],
   'core/api-store.ts': [
-    { marker: '${file}', count: 11, forms: Array.of('file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file'), why: 'a file name in the API profile directory: the profile id a connection was saved under, or a file the operator put there' },
+    { marker: '${file}', count: 9, forms: Array.of('file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file'), why: 'a file name in the API profile directory: the profile id a connection was saved under, or a file the operator put there' },
+    { marker: 'Import waits — could not read ${JSON.stringify(file)}', count: 1, forms: ['file'], why: 'the same file name, escaped' },
+    { marker: 'is an entry the cleanup could not put back under its name', count: 1, forms: ['file'], why: 'a quarantine name the cleanup gave, escaped' },
     { marker: 'Skipping ${JSON.stringify(file)} on import: the connection with its id was removed', count: 1, forms: ['file'], why: 'the same file name, escaped' },
   ],
   'core/backup.ts': [

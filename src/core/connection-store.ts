@@ -216,6 +216,31 @@ export class ConnectionStore {
       ON CONFLICT(id) DO UPDATE SET state = excluded.state, changed_at = excluded.changed_at`).run(state, now.toISOString());
   }
 
+  /**
+   * What the last cleanup pass over the profile directory left there (`flat-file-cleanup.ts`): the
+   * number of entries and the code that says why, on the state row. Written only when a state row
+   * exists; returns whether one did.
+   */
+  setFlatLeft(count: number, code: string | null): boolean {
+    return this.db.prepare('UPDATE api_flat_import SET left_count = ?, left_code = ? WHERE id = 1').run(count, code).changes > 0;
+  }
+
+  /** What the state row records of the last cleanup pass ({@link setFlatLeft}), or null without a state row. */
+  flatLeft(): { count: number; code: string | null } | null {
+    const row = this.db.prepare('SELECT left_count, left_code FROM api_flat_import WHERE id = 1').get() as { left_count: number; left_code: string | null } | undefined;
+    return row === undefined ? null : { count: row.left_count, code: row.left_code };
+  }
+
+  /** Whether `id` is an API connection's row now: asked at the moment a copy of it is judged. */
+  isApiLive(id: string): boolean {
+    return this.db.prepare("SELECT 1 FROM connections WHERE id = ? AND kind = 'api'").get(id) !== undefined;
+  }
+
+  /** Whether `id` is the id of an API connection that was removed ({@link removeApiWithRecord}), asked now. */
+  isApiRemoved(id: string): boolean {
+    return this.db.prepare('SELECT 1 FROM api_removed_ids WHERE id = ?').get(id) !== undefined;
+  }
+
   /** The ids of the API connections that were removed ({@link removeApiWithRecord}). */
   removedApiIds(): Set<string> {
     const rows = this.db.prepare('SELECT id FROM api_removed_ids').all() as Array<{ id: string }>;
