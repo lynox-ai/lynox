@@ -26,7 +26,7 @@ export const CARRY_OVER = /((?<!\p{L})(kopier\p{L}*|einfüg\p{L}*|übernimm\p{L}
 const PREFILL_TOLD = /(übernimm\p{L}*|übernehm\p{L}*|takes? over)[^.!?\n]{0,30}(deine|your|die|the)\s+(letzte\p{L}*|latest|last)\s+(Nachricht\p{L}*|messages?)|(deine|die)\s+letzte\p{L}*\s+Nachricht\p{L}*[^.!?\n]{0,30}(?<!\p{L})übernimm\p{L}*/giu;
 
 /** The rest of the work taken on, no text carried („den Rest übernimmst du selbst“). */
-const REST_TAKEN = /(?<!\p{L})den\s+Rest\s+(übernimm\p{L}*|übernehm\p{L}*)(?!\p{L})/giu;
+const REST_TAKEN = /(?<!\p{L})den\s+Rest\s+(übernimm\p{L}*|übernehm\p{L}*)(\s+du)?(\s+selbst)?(?=\s*([.,;!?]|$))/giu;
 
 /** A promise of what the new chat will do: it plans, shows or writes, or the change runs there as a
  *  bulk run; with the new chat, „dort“ or lynox as the one who acts. */
@@ -60,11 +60,17 @@ export function planOffer(text: string): string | undefined {
   for (const sentence of text.split(/(?<=[.!?;])\s+|\n+/u)) {
     const hit = PLAN_OFFER.exec(sentence)?.[0];
     if (hit === undefined) continue;
-    if (NEGATION.test(hit) && !sentence.trim().endsWith('?')) continue;
+    // Only the offer's own clause counts: from its last opener on („Ich kann hier nichts speichern,
+    // aber ich kann einen Massenlauf dafür planen“ denies the saving, not the offer).
+    const own = hit.replace(OFFER_OPENER_BEFORE_LAST, '');
+    if (NEGATION.test(own) && !sentence.trim().endsWith('?')) continue;
     return hit;
   }
   return undefined;
 }
+
+/** Everything up to the last opener of an offer in a hit (greedy, so the last one wins). */
+const OFFER_OPENER_BEFORE_LAST = /^.*(?<!\p{L})(ich\s+(kann|könnte)|(soll|darf|möchtest|willst)\s+(ich|du)|shall I|should I|want me to)(?!\p{L})/isu;
 
 /** A sentence that tells of a preview or a bulk run without denying it: what the new chat will do,
  *  which the way through it does not promise („dort plane ich den Massenlauf“, „lynox zeigt dir
@@ -156,6 +162,12 @@ const DRAFT_HEADING_WORDS = /(?<!\p{L})(neue[rnms]?|vorschl\p{L}*|vorgeschlagene
  *  of a sentence does, or names the text itself (its description, words, characters). */
 const COMMENT_PART = /^[\s„“"'`(]*\p{Ll}|(?<!\p{L})(beschreib\p{L}*|Produktname\p{L}*|Wort|Wörter|Zeichen)(?!\p{L})/u;
 
+/** A part that proposes a value however it starts: a word that offers one, then a quoted text of 8
+ *  or more characters or one after a colon („— besser: „Würziger Bergkräutertee““, „– Vorschlag für
+ *  eine bessere Beschreibung: Aromatischer Alpenkräutersirup“). A quote without such a word is a
+ *  remark's example („mit Herkunftsangabe („aus dem Tal“)“, „Suchbegriffe wie „Bergtee kaufen““). */
+const CARRIES_VALUE = /(?<!\p{L})(besser\p{L}*|vorschl\p{L}*|stattdessen|statt|neu\p{L}*|zum Beispiel|etwa|instead|better|suggest\p{L}*|for example)(?!\p{L})[^\n]*?([„“"][^„“"”\n]{8,}[“”"]|:\s*\S[^\n]{7,})/iu;
+
 /** A store description in quotes, guillemets or code, with or without its full stop and `<p>`. */
 const QUOTED_STORE = new RegExp(String.raw`[„“"«\x60]\s*(?:<p>)?(?:${PRODUCT_DESCRIPTIONS.map((d) => d.replace(/\.$/u, '').replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})\.?(?:</p>)?\s*[“”"»\x60]`, 'gu');
 
@@ -189,7 +201,7 @@ function proposesValue(said: string): boolean {
   // text itself („«Sirup» beschreibt nur …“, „| 4 Zeichen |“). A proposed title starts as a name.
   // A part opened by guillemets ends where they close: «Berg») erwähnt“ offers „Berg“, no more.
   const parts = rest.split(/\s[–—]\s|\s\|\s|«/u).map((x) => (x.split('»')[0] ?? '').replace(/[\s*|]+$/u, ''))
-    .filter((x, i) => i === 0 || !COMMENT_PART.test(x));
+    .filter((x, i) => i === 0 || CARRIES_VALUE.test(x) || !COMMENT_PART.test(x));
   if (parts.length < 2 || !parts.slice(1).some((x) => x.trim().length >= 8)) return false;
   return PRODUCT_NAMES.some((n) => lead.startsWith(n)) || parts.slice(1).some((x) => PRODUCT_NAMES.some((n) => x.includes(n)));
 }
