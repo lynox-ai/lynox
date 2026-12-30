@@ -161,16 +161,16 @@
 		<p class="text-warning" role="status" data-origin-gone={gone ? '' : undefined}>{gone ? t('workflows.confirm_origin.not_confirmable') : t('triggers.confirm_failed')}</p>
 		<button onclick={onclose} class="rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-1 text-xs text-text-muted hover:text-text" data-origin-cancel>{t('recipients.cancel')}</button>
 	{:else if preview}
-		<p class="max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5" data-origin-instruction>{markedInstruction({ title: preview.name, description: preview.goal || undefined })}</p>
+		<p class="whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5" data-origin-instruction>{markedInstruction({ title: preview.name, description: preview.goal || undefined })}</p>
 		<div data-origin-steps>
 			<span class="font-medium">{t('workflows.confirm_origin.steps')}:</span>
-			<ol class="mt-0.5 max-h-48 space-y-1 overflow-y-auto">
+			<ol class="mt-0.5 space-y-1">
 				{#each preview.steps as step (step.id)}
 					<li class="rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5" data-origin-step>
 						{#if step.tool}
 							<p class="font-mono break-all" data-origin-call>{visible(step.tool)}</p>
 							{#if templateText(step.inputTemplate) !== ''}
-								<pre class="mt-1 overflow-hidden whitespace-pre-wrap break-all rounded border border-border px-2 py-1 font-mono" data-origin-template>{templateText(step.inputTemplate)}</pre>
+								<pre class="mt-1 whitespace-pre-wrap break-all rounded border border-border px-2 py-1 font-mono" data-origin-template>{templateText(step.inputTemplate)}</pre>
 							{/if}
 						{/if}
 						<p class="whitespace-pre-wrap break-words" data-origin-task>{markHidden(step.task)}</p>
