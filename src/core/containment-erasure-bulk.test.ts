@@ -154,6 +154,8 @@ beforeEach(() => {
   ledger = new BulkLedger(engine, null);
   store = new ApiStore();
   store.setConnectionStore(new ConnectionStore(engine));
+  // The cleanup's directory, absent here: the erasure's files step finds it empty.
+  store.configureFlatFilePass({ apisDir: join(dir, 'apis'), dataDir: dir, startState: 'done', engine: { path: engine.path, openedIno: engine.openedIno } });
   expect(store.save(storeProfile(X, 'acme', [{ name: xAccess, fp: tokenFingerprint(X_TOKEN) }]))).toMatchObject({ ok: true });
   expect(store.save(storeProfile(Y, 'other'))).toMatchObject({ ok: true });
   vault = new Map([[xAccess, X_TOKEN], ['S_CID', 'cid'], ['S_CSECRET', 'csecret']]);

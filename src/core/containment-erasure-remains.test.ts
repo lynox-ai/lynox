@@ -339,6 +339,8 @@ beforeEach(() => {
   containment = new Containment(engine.getDb(), mirror, () => NO_RUNS);
   store = new ApiStore();
   store.setConnectionStore(new ConnectionStore(engine));
+  // The cleanup's directory, absent here: the erasure's files step finds it empty.
+  store.configureFlatFilePass({ apisDir: join(dir, 'apis'), dataDir: dir, startState: 'done', engine: { path: engine.path, openedIno: engine.openedIno } });
   // As the engine wires it: every save mints a grant and records its hosts.
   store.setGrantLedger(new GrantLedger(engine.getDb()));
   expect(store.save(storeProfile(X, 'acme', [{ name: xAccess, fp: tokenFingerprint('at-acme-1') }]))).toMatchObject({ ok: true });
@@ -783,6 +785,7 @@ describe('a start that could not look for profile files', () => {
       next.importFromDirectoryIfNeeded(join(dir, 'apis'), cs, state);
       next.loadFromConnections(cs);
       next.setConnectionStore(cs);
+      next.configureFlatFilePass({ apisDir: join(dir, 'apis'), dataDir: dir, startState: state ?? 'done', engine: { path: engine.path, openedIno: engine.openedIno } });
       return next;
     };
     const blind = started('unknown');

@@ -138,6 +138,14 @@ function gateNow(d: FlatPassDeps): FlatPassGate | null {
   return null;
 }
 
+/** Set when this process failed to record a pass's result on the import's state row; cleared by the next write. */
+let leftRowStale = false;
+
+/** Whether the recorded result of the cleanup is older than this process's last pass (its write failed). */
+export function flatLeftRowStale(): boolean {
+  return leftRowStale;
+}
+
 /**
  * One pass over the profile directory. Never throws: an error ends the pass with its code, and what
  * the pass knows by then is recorded.
@@ -145,7 +153,16 @@ function gateNow(d: FlatPassDeps): FlatPassGate | null {
 export function runFlatFilePass(d: FlatPassDeps): FlatPassResult {
   const record = (r: FlatPassResult): FlatPassResult => {
     const code = inVocabulary(r.code);
-    try { d.store?.recordLeft(r.count, code); } catch { /* kept in memory for this process; the next pass writes again */ }
+    if (d.store !== null) {
+      try {
+        d.store.recordLeft(r.count, code);
+        leftRowStale = false;
+      } catch {
+        // Kept in memory for this process; the next pass writes again. Until one does, the row holds
+        // an older result, and the control plane's read answers that it cannot tell.
+        leftRowStale = true;
+      }
+    }
     return { ...r, code };
   };
   try {
@@ -192,6 +209,8 @@ function pass(d: FlatPassDeps): FlatPassResult {
     if (j.overBudget === true) { code = 'too_many'; break; }
     bytes += j.bytes?.length ?? 0;
     const c = j.class;
+    // A read that failed for a reason of the process or the system: its code wins over `unrecognised`.
+    if (j.errno !== undefined) code ??= j.errno;
     if (c.kind === 'left') { leave(name, c.reason); continue; }
     if (gate !== null || j.bytes === null || j.st === null) { leave(name, gate ?? 'unreadable'); continue; }
     // Asked again directly before the rename: a restore in another process, or a swap of engine.db,

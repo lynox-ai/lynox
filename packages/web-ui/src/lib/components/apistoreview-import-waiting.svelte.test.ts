@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 import { _resetManagedStatus } from '../stores/integrations/managed.svelte.js';
-import { getLocale, setLocale } from '../i18n.svelte.js';
+import { getLocale, setLocale, t } from '../i18n.svelte.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
 // for the client, so it is mounted with the client entry, loaded by path.
@@ -86,6 +86,21 @@ describe('the API page shows the files the import waits on', () => {
 		expect(await render()).toBeNull();
 		expect(target.querySelector('[data-testid="api-import-flat-left"]')).not.toBeNull();
 	});
+
+	for (const lang of ['de', 'en'] as const) {
+		it(`a profile folder that is no folder has its own head, without the discard (${lang})`, async () => {
+			const before = getLocale();
+			setLocale(lang);
+			try {
+				serve({ profiles: [], importWaiting: [], flatFilesLeft: { count: 1, code: 'not_a_file', entries: [{ name: '"apis"', reason: 'not_a_file' }], importOpen: false } });
+				await render();
+				const box = target.querySelector('[data-testid="api-import-flat-left"]');
+				expect(box?.textContent).toContain(t('apis.flat_left_not_a_file'));
+				expect(box?.textContent).not.toContain(t('apis.flat_left_one'));
+				expect(target.querySelector('[data-testid="api-flat-discard"]')).toBeNull();
+			} finally { setLocale(before); }
+		});
+	}
 
 	for (const [lang, phrase] of [['de', 'Damit verwirfst du auch gültige Verbindungsdateien, die noch nicht übernommen sind.'], ['en', 'this also discards valid connection files that are not imported yet.']] as const) {
 		it(`the discard asks with the count shown, names the files not yet imported only while the import waits, and sends that count (${lang})`, async () => {

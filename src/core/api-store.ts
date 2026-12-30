@@ -822,6 +822,15 @@ const FLAT_MARKER_CONTENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z\n$/;
  */
 export const FLAT_QUARANTINE_PREFIX = '.lynox-del-';
 
+/**
+ * Whether a read error says something about the process or the system (EMFILE, ENOMEM, EIO, …)
+ * rather than about the entry: then the entry is no reason of its own content, and the pass records
+ * the error code, not `unrecognised`. Gone, a link, or no permission are about the entry.
+ */
+function notAboutEntry(code: string | undefined): code is string {
+  return code !== undefined && code !== 'ENOENT' && code !== 'ELOOP' && code !== 'EACCES' && code !== 'EPERM';
+}
+
 /** What `fstat` said about an entry when it was read: the cleanup deletes only that inode with those bytes. */
 export interface FlatEntryStat {
   readonly dev: number;
@@ -836,12 +845,14 @@ export interface FlatEntryStat {
  * was read. The bytes and what `fstat` said about the file, or why there are none. With `budget`, a
  * file larger than what is left of it is not read (`overBudget`): the caller's bytes in all are capped.
  */
-export function readFlatEntry(path: string, max: number, budget = Infinity): { data: Buffer; st: FlatEntryStat } | { reason: FlatFileReason } | { overBudget: true } {
+export function readFlatEntry(path: string, max: number, budget = Infinity): { data: Buffer; st: FlatEntryStat } | { reason: FlatFileReason; errno?: string } | { overBudget: true } {
   let fd: number;
   try {
     fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   } catch (err: unknown) {
-    return { reason: (err as NodeJS.ErrnoException).code === 'ELOOP' ? 'not_a_file' : 'unreadable' };
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') return { reason: 'not_a_file' };
+    return notAboutEntry(code) ? { reason: 'unreadable', errno: code } : { reason: 'unreadable' };
   }
   try {
     const st = fstatSync(fd);
@@ -859,8 +870,9 @@ export function readFlatEntry(path: string, max: number, budget = Infinity): { d
       if (got > st.size) return { reason: 'changed' };
     }
     return { data: buf.subarray(0, got), st: { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs } };
-  } catch {
-    return { reason: 'unreadable' };
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return notAboutEntry(code) ? { reason: 'unreadable', errno: code } : { reason: 'unreadable' };
   } finally {
     closeSync(fd);
   }
@@ -876,6 +888,8 @@ export interface FlatEntryJudgement {
   readonly bytes: Buffer | null;
   readonly st: FlatEntryStat | null;
   readonly overBudget?: true;
+  /** The read failed with an error not about the entry ({@link readFlatEntry}): its code. */
+  readonly errno?: string;
 }
 
 /**
@@ -901,13 +915,13 @@ export function judgeFlatEntry(
   if (name === IMPORT_SENTINEL || name === IMPORT_PENDING) {
     const read = readFlatEntry(path, FLAT_MARKER_MAX_BYTES, budget);
     if ('overBudget' in read) return { class: { name, kind: 'left', reason: 'marker_unexpected' }, bytes: null, st: null, overBudget: true };
-    if ('reason' in read) return { class: { name, kind: 'left', reason: read.reason === 'hardlink' ? 'hardlink' : 'marker_unexpected' }, bytes: null, st: null };
+    if ('reason' in read) return { class: { name, kind: 'left', reason: read.reason === 'hardlink' ? 'hardlink' : 'marker_unexpected' }, bytes: null, st: null, ...(read.errno === undefined ? {} : { errno: read.errno }) };
     const ok = markerForm(read.data);
     return { class: ok ? { name, kind: 'marker_ok' } : { name, kind: 'left', reason: 'marker_unexpected' }, bytes: read.data, st: read.st };
   }
   const read = readFlatEntry(path, FLAT_FILE_MAX_BYTES, budget);
   if ('overBudget' in read) return { class: { name, kind: 'left', reason: 'too_large' }, bytes: null, st: null, overBudget: true };
-  if ('reason' in read) return { class: { name, kind: 'left', reason: read.reason }, bytes: null, st: null };
+  if ('reason' in read) return { class: { name, kind: 'left', reason: read.reason }, bytes: null, st: null, ...(read.errno === undefined ? {} : { errno: read.errno }) };
   const left = (reason: FlatFileReason): FlatEntryJudgement => ({ class: { name, kind: 'left', reason }, bytes: read.data, st: read.st });
   if (name.startsWith(FLAT_QUARANTINE_PREFIX) && markerForm(read.data)) return { class: { name, kind: 'marker_ok' }, bytes: read.data, st: read.st };
   let parsed: unknown;
@@ -2161,12 +2175,15 @@ const FLAT_LEFT_REASON: Record<FlatLeftReason, string> = {
  * about a connection's data.
  */
 export function flatFilesLeftNotice(left: FlatFilesLeft): string {
+  // The directory itself is no directory: nothing in it was read, and the discard refuses it too.
+  if (left.code === 'not_a_file') {
+    return 'The API profile directory (apis/) from before the move to engine.db is itself no directory (a link, for example), so lynox read nothing in it and removed nothing. It has to be checked by hand. Tell the owner.';
+  }
   const entries = left.count === 1 ? 'one entry' : `${String(left.count)} entries`;
   const head = `The API profile directory (apis/) holds ${entries} from before the move to engine.db that lynox keeps. lynox removes a file there on its own only when its content is a copy of a stored or a removed connection; it keeps everything else.`;
   const why = left.code === 'restore_lock'
     ? ` A restore or a migration import may hold the data directory, so lynox removed nothing there; if none is running, the file ${RESTORE_LOCK_FILE} in the data directory is left from one that stopped.`
-    : left.code === 'too_many' ? ' The directory holds more than lynox reads at a time, so it removed nothing past that.'
-      : left.code === 'not_a_file' ? ' The directory itself is no directory, so lynox read nothing in it.' : '';
+    : left.code === 'too_many' ? ' The directory holds more than lynox reads at a time, so it removed nothing past that.' : '';
   return `${head}${why} The owner can discard what is left on the API connections page of the web app. Tell the owner.`;
 }
 
@@ -4087,12 +4104,13 @@ export class ApiStore {
    * One cleanup pass over the profile directory (`flat-file-cleanup.ts`): the files a stored or a
    * removed connection names are deleted, each on the evidence of its own content; the rest is kept
    * and listed ({@link flatFilesLeft}), and what is left is recorded on the import's state row.
-   * Synchronous, and never throws. On a store without a profile directory ({@link configureFlatFilePass})
-   * nothing is there: listed, empty.
+   * Synchronous, and never throws. A store that was never told its profile directory
+   * ({@link configureFlatFilePass}) cannot say the directory is empty: not listed, `no_store`, so an
+   * erasure's files step stays pending rather than done on no evidence.
    */
   flatFilesPass(): FlatFilesPassOutcome {
     const config = this.flatPass;
-    if (config === null) return { listed: true, gated: null, entries: 0, code: null };
+    if (config === null) return { listed: false, gated: 'no_store', entries: 0, code: 'no_store' };
     const conn = this.connStore;
     const store: FlatPassStore | null = conn === null ? null : {
       isLive: (id) => conn.isApiLive(id),

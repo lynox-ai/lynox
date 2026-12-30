@@ -8,6 +8,7 @@ import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { ApiStore } from '../core/api-store.js';
 import type { EngineDb } from '../core/engine-db.js';
+import { ConnectionStore } from '../core/connection-store.js';
 import type { RequestPrincipal } from '../core/request-principal.js';
 import { RESTORE_LOCK_FILE } from '../core/restore-lock.js';
 import { setContainmentErasureForTests } from '../core/containment-erasure.js';
@@ -22,7 +23,7 @@ describe('the routes over the profile files from before engine.db (real engine)'
   // Built at run time: a key-shaped literal in a fixture is what the commit-time secret scan looks for.
   const SECRET = `t-${randomBytes(12).toString('hex')}`;
   const ADMIN = `a-${randomBytes(12).toString('hex')}`;
-  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_HTTP_ADMIN_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_VAULT_KEY_SOURCE', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_MANAGED_CONTROL_PLANE_URL'];
+  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_HTTP_ADMIN_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_VAULT_KEY_SOURCE', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_MANAGED_CONTROL_PLANE_URL', 'LYNOX_MIGRATION_TOKEN'];
   const saved: Record<string, string | undefined> = {};
   let api: LynoxHTTPApi;
   let dir: string;
@@ -191,6 +192,10 @@ describe('the routes over the profile files from before engine.db (real engine)'
       const bearer = await discard(4, { authorization: `Bearer ${SECRET}` });
       expect(bearer.status).toBe(403);
       expect((await bearer.json() as { code: string }).code).toBe('session_required');
+      // The instance's migration token, valid, and nothing else: it opens only the migration routes.
+      const token = 'b'.repeat(64);
+      process.env['LYNOX_MIGRATION_TOKEN'] = token;
+      expect((await discard(4, { 'x-migration-token': token })).status).toBe(401);
       expect(readdirSync(apis()).length).toBe(4);
     });
 
@@ -258,6 +263,21 @@ describe('the routes over the profile files from before engine.db (real engine)'
         expect(res.status).toBe(503);
         expect(await res.text()).not.toMatch(/"held"|"runs"/);
       } finally { spy.mockRestore(); }
+    });
+
+    it('while the last pass could not record what it left, the read answers 503; the next pass that records ends that', async () => {
+      fourEntries();
+      store().flatFilesPass();
+      expect((await status()).status).toBe(200);
+      const write = vi.spyOn(ConnectionStore.prototype, 'setFlatLeft').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+      try {
+        store().flatFilesPass();
+      } finally { write.mockRestore(); }
+      const stale = await status();
+      expect(stale.status).toBe(503);
+      expect(await stale.text()).not.toMatch(/"held"|"left_count"/);
+      store().flatFilesPass();
+      expect((await status()).status).toBe(200);
     });
 
     it('the user bearer and a mandate are refused, no auth is unauthorized', async () => {

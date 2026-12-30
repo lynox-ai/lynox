@@ -2111,8 +2111,9 @@ export class Engine {
         // S4b single-authority: engine.db `connections` is the source of truth
         // for api profiles. Import the legacy flat-JSON profiles once (only while
         // engine.db records the import `open`), project them into the in-memory store, and wire the
-        // ConnectionStore so future save/remove persist to engine.db (the flat
-        // JSON files remain on disk as a rollback backup).
+        // ConnectionStore so future save/remove persist to engine.db. The import deletes no
+        // file: the cleanup pass after it (`flatFilesPass`, below) removes each flat JSON file
+        // that is a copy of a stored or a removed connection, and keeps and lists the rest.
         const { ConnectionStore } = await import('./connection-store.js');
         const connStore = new ConnectionStore(this.engineDb);
         // Retained on the engine, not only handed to the api-store. It used to

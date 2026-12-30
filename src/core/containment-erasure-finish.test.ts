@@ -6,9 +6,20 @@
  * triggers, audit rows) and a real history.db.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+
+/** A rename the file system refuses, at one exact path: the cleanup's rename into its quarantine name. */
+const fsFault = vi.hoisted(() => ({ renameFrom: null as string | null }));
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>();
+  const renameSync = ((...args: Parameters<typeof real.renameSync>) => {
+    if (fsFault.renameFrom !== null && String(args[0]) === fsFault.renameFrom) throw Object.assign(new Error('EACCES: permission denied, rename'), { code: 'EACCES' });
+    real.renameSync(...args);
+  }) as typeof real.renameSync;
+  return { ...real, default: { ...real, renameSync }, renameSync };
+});
 import { EngineDb } from './engine-db.js';
 import { ApiStore, type ApiProfile } from './api-store.js';
 import { ConnectionStore } from './connection-store.js';
@@ -161,6 +172,8 @@ beforeEach(() => {
   containment = new Containment(engine.getDb(), mirror, () => NO_LIVE_RUNS);
   store = new ApiStore();
   store.setConnectionStore(new ConnectionStore(engine));
+  // The cleanup's directory, absent here: the erasure's files step finds it empty.
+  store.configureFlatFilePass({ apisDir: join(dir, 'apis'), dataDir: dir, startState: 'done', engine: { path: engine.path, openedIno: engine.openedIno } });
   expect(store.save(storeProfile(X, 'acme', [{ name: xAccess, fp: tokenFingerprint(X_TOKEN) }]))).toMatchObject({ ok: true });
   expect(store.save(storeProfile(Y, 'other'))).toMatchObject({ ok: true });
   vault = new Map([[xAccess, X_TOKEN], ['S_CID', 'cid'], ['S_CSECRET', 'csecret']]);
@@ -487,15 +500,15 @@ describe('a store connection\'s erasure and the profile files from before engine
   const CLAIMS = /\b(erased|deleted|wiped|purged|destroyed|gelöscht|entfernt|vernichtet|getilgt)\b/i;
 
   afterEach(() => {
-    try { chmodSync(apis(), 0o700); } catch { /* not there */ }
+    fsFault.renameFrom = null;
   });
 
   it('a file of the removed id that cannot be deleted holds the run: pending at files with the count and the code, failed at files after the last attempt; once it can go, one sweep deletes it and the run is done', async () => {
     wirePass();
     containedWork('t-x', X, 'bulk-x');
     const path = plant(X, 'old.json');
-    // The directory refuses the rename: the pass cannot delete.
-    chmodSync(apis(), 0o500);
+    // The file system refuses the rename: the pass cannot delete.
+    fsFault.renameFrom = path;
     const e = erasureWith();
     const id = await begin(e);
     expect(row(id)).toMatchObject({ state: 'running', phase: 'vault_purged' });
@@ -504,13 +517,30 @@ describe('a store connection\'s erasure and the profile files from before engine
     for (let i = 0; i < E6_MAX_ATTEMPTS; i++) await e.runOnce(id);
     expect(row(id)).toMatchObject({ state: 'failed', failed_step: 'files' });
 
-    chmodSync(apis(), 0o700);
+    fsFault.renameFrom = null;
     sweep(e);
     await settle();
     expect(existsSync(path)).toBe(false);
     expect(row(id)).toMatchObject({ state: 'done', failed_step: null });
     expect(row(id).released_at).not.toBeNull();
     expect(sink(id)).toEqual({ state: 'done', count: 0, code: null });
+  });
+
+  it('a store never told its profile directory holds the run at files: no evidence the directory is empty', async () => {
+    containedWork('t-x', X, 'bulk-x');
+    const bare = new ApiStore();
+    bare.setConnectionStore(new ConnectionStore(engine));
+    // The run's store, with the cleanup pass of a store that was never configured.
+    const unconfigured = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === 'flatFilesPass') return () => bare.flatFilesPass();
+        const v: unknown = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    const id = await begin(erasureWith(undefined, () => unconfigured));
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'vault_purged' });
+    expect(sink(id)).toEqual({ state: 'pending', count: 0, code: 'no_store' });
   });
 
   it('a file of an unknown id holds the run until the owner discards it; then the run goes on', async () => {

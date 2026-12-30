@@ -2543,14 +2543,15 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
         renderFence('api_import_waiting', waits.map(importWaitLine).join('\n'), { preamble: IMPORT_WAIT_PREAMBLE }),
       ];
       // What the cleanup left in the profile directory, each entry with why it stays; the discard is
-      // the owner's, on the web app's API connections page (it needs the owner's session there).
+      // the owner's, on the web app's API connections page (it needs the owner's session there). The
+      // entry names are the owner's to see: a person with access gets the count, not the names.
       const leftover = apiStore?.flatFilesLeft() ?? null;
       if (leftover !== null) {
         const more = leftover.count - leftover.entries.length;
-        waiting.push(
-          engineText(flatFilesLeftNotice(leftover)),
-          renderFence('api_flat_files_left', [...leftover.entries.map(flatLeftLine), ...(more > 0 ? [`- and ${String(more)} more`] : [])].join('\n'), { preamble: FLAT_LEFT_PREAMBLE }),
-        );
+        waiting.push(engineText(flatFilesLeftNotice(leftover)));
+        if (isOwnerPrincipal(agent.principal)) {
+          waiting.push(renderFence('api_flat_files_left', [...leftover.entries.map(flatLeftLine), ...(more > 0 ? [`- and ${String(more)} more`] : [])].join('\n'), { preamble: FLAT_LEFT_PREAMBLE }));
+        }
       }
       // This start could not tell whether files wait at all: what is held back then is in no list
       // above or below, so an empty or short list must not read as nothing set up.

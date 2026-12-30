@@ -15594,6 +15594,9 @@ export class LynoxHTTPApi {
       const db = engine.getEngineDb();
       if (db === null) { errorResponse(res, 503, 'The engine database is not available.', 'engine_db_unavailable'); return; }
       const { storeErasureFilesStatus } = await import('../core/containment-erasure.js');
+      const { flatLeftRowStale } = await import('../core/flat-file-cleanup.js');
+      // The last pass could not record what it left: the row holds an older result.
+      if (flatLeftRowStale()) { errorResponse(res, 503, 'The last result of the profile file cleanup could not be recorded.', 'store_erasure_unreadable'); return; }
       let out: StoreErasureFilesStatus;
       try {
         out = storeErasureFilesStatus(db.getDb());

@@ -1366,7 +1366,6 @@ export function storeErasureHandStepText(kept: number, provisioned: boolean = is
   return `${head} ${provisioned ? managed : selfHosted}`;
 }
 
-/** A stored time as the UTC day it falls on (`YYYY-MM-DD`); throws on a value that is no time. */
 /**
  * The first part of every erasure sweep: a cleanup pass over the profile directory, then, once it is
  * empty, the runs that ended failed at the `files` step go on ({@link ContainmentErasure.resumeHeldAtFiles}).
@@ -1381,6 +1380,7 @@ export function sweepFlatFiles(store: Pick<ApiStore, 'flatFilesPass'> | null, er
   }
 }
 
+/** A stored time as the UTC day it falls on (`YYYY-MM-DD`); throws on a value that is no time. */
 function utcDay(at: string): string {
   return new Date(at).toISOString().slice(0, 10);
 }

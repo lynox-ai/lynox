@@ -418,10 +418,14 @@
 	<!-- What the cleanup left in the profile directory: the owner's to look at and to discard. -->
 	{#if flatFilesLeft !== null && isOwnerSession()}
 		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-2" role="status" data-testid="api-import-flat-left">
-			<p>{flatFilesLeft.count === 1 ? t('apis.flat_left_one') : tf('apis.flat_left', { count: String(flatFilesLeft.count) })}</p>
+			<!-- The folder itself is no folder: its own head, without the discard (the discard refuses it). -->
+			{#if flatFilesLeft.code === 'not_a_file'}
+				<p>{t('apis.flat_left_not_a_file')}</p>
+			{:else}
+				<p>{flatFilesLeft.count === 1 ? t('apis.flat_left_one') : tf('apis.flat_left', { count: String(flatFilesLeft.count) })}</p>
+			{/if}
 			{#if flatFilesLeft.code === 'restore_lock'}<p>{t('apis.flat_left_restore_lock')}</p>{/if}
 			{#if flatFilesLeft.code === 'too_many'}<p>{t('apis.flat_left_too_many')}</p>{/if}
-			{#if flatFilesLeft.code === 'not_a_file'}<p>{t('apis.flat_left_not_a_file')}</p>{/if}
 			<ul class="list-disc pl-5 space-y-1">
 				{#each flatFilesLeft.entries as e, i (i)}
 					<li><span class="font-mono break-all">{flatName(e)}</span> {t(FLAT_REASONS.has(e.reason) ? `apis.flat_reason_${e.reason}` : 'apis.flat_reason_unreadable')}</li>

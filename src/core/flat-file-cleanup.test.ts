@@ -63,7 +63,7 @@ import { ApiStore, mapFlatImportState, flatFilesLeftNotice, type ApiProfile, typ
 import { ConnectionStore, type FlatImportState } from './connection-store.js';
 import { EngineDb } from './engine-db.js';
 import { RESTORE_LOCK_FILE, _resetRestoreLockForTests, takeRestoreLock } from './restore-lock.js';
-import { flatPassSeams, leftCodeOf } from './flat-file-cleanup.js';
+import { flatPassSeams, flatLeftRowStale, leftCodeOf } from './flat-file-cleanup.js';
 import { apiSetupTool } from '../tools/builtin/api-setup.js';
 
 const dirs: string[] = [];
@@ -601,6 +601,10 @@ describe('apis/ that is no directory', () => {
     symlinkSync(target, dir);
     const store = passWith(dir);
     expect(cs.flatLeft()?.code).toBe('not_a_file');
+    // Its own notice: no entry count and no discard, which refuses it.
+    const notice = flatFilesLeftNotice(store.flatFilesLeft()!);
+    expect(notice).toContain('is itself no directory');
+    expect(notice).not.toMatch(/discard|holds one entry/);
     expect(store.discardFlatFiles(2)).toEqual({ kind: 'not_a_file' });
     expect(names(target)).toEqual(['a.json', 'sub']);
     expect(readFileSync(join(target, 'sub', 'f'), 'utf8')).toBe('kept');
@@ -685,6 +689,28 @@ describe('the one deletion of the cleanup module', () => {
     expect(calls(file, 'rmdirSync').map(({ call }) => call.arguments.length)).toEqual([1]);
   });
 
+  it('the control plane\'s read takes every count and day from one transaction', () => {
+    const file = source('core/containment-erasure.ts');
+    const fn = file.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === 'storeErasureFilesStatus');
+    expect(fn?.body).toBeDefined();
+    const stmts = fn!.body!.statements;
+    // One statement: `return db.transaction(() => { … })();`
+    expect(stmts.length).toBe(1);
+    const ret = stmts[0]!;
+    expect(ts.isReturnStatement(ret)).toBe(true);
+    const outer = (ret as ts.ReturnStatement).expression;
+    expect(outer !== undefined && ts.isCallExpression(outer) && ts.isCallExpression(outer.expression)).toBe(true);
+    const tx = (outer as ts.CallExpression).expression as ts.CallExpression;
+    expect(tx.expression.getText(file)).toBe('db.transaction');
+    const body = tx.arguments[0]!;
+    expect(ts.isArrowFunction(body) || ts.isFunctionExpression(body)).toBe(true);
+    // Every read, and every field of the answer, is inside that callback.
+    const inside = body.getText(file);
+    expect(fn!.getText(file).split('.prepare(').length).toBe(inside.split('.prepare(').length);
+    expect(inside.split('.prepare(').length - 1).toBe(3);
+    for (const key of ['held:', 'since:', 'runs:', 'open_runs:', 'open_since:', 'left_count:', 'left_code:']) expect(inside, key).toContain(key);
+  });
+
   it('the erasure sweep runs the cleanup and the resume of runs held at files before it resumes the open runs', () => {
     const file = source('core/engine.ts');
     let sweep = '';
@@ -708,5 +734,68 @@ describe('the one deletion of the cleanup module', () => {
     expect(sites).toEqual(['_unlinkProfileFile', 'discardFlatFiles', 'discardFlatFiles', 'unregister']);
     // The full data erasure removes the data directory's entries through its own scan.
     expect(readFileSync(join(SRC, 'server/http-api.ts'), 'utf8')).toMatch(/const files = removeOwedEntries\(scan,/);
+  });
+});
+
+describe('who sees what the pass kept, and what the pass records when it cannot tell', () => {
+  const listAs = (store: ApiStore, principal: unknown): Promise<string> =>
+    apiSetupTool.handler({ action: 'list' } as never, { principal, toolContext: { apiStore: store } } as never) as Promise<string>;
+
+  it('api_setup list names the kept entries to the owner only; a person with access gets the count without the names', async () => {
+    const dir = apisDir();
+    openDb();
+    put(dir, 'stranger', 'kept-entry-name.json');
+    const store = passWith(dir);
+    expect(left(store)).toEqual([['kept-entry-name.json', 'unknown_id']]);
+    const owner = await listAs(store, { kind: 'owner' });
+    expect(owner).toContain('kept-entry-name.json');
+    expect(owner).toContain('holds one entry');
+    const mandate = await listAs(store, { kind: 'mandate', email: 'setup@example.org', mandateId: 'M-1' });
+    expect(mandate).toContain('holds one entry');
+    expect(mandate).not.toContain('kept-entry-name');
+  });
+
+  it('a store never told its directory does not answer the directory is empty', () => {
+    openDb();
+    const store = new ApiStore();
+    store.setConnectionStore(cs);
+    expect(store.flatFilesPass()).toEqual({ listed: false, gated: 'no_store', entries: 0, code: 'no_store' });
+  });
+
+  it('a read that fails for a reason of the process (EMFILE) records that code, not unrecognised', () => {
+    const dir = apisDir();
+    openDb();
+    seed(['a']);
+    const path = put(dir, 'a');
+    put(dir, 'stranger', 'z.json');
+    seams.opened = (p) => { if (p === path) throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' }); };
+    const store = passWith(dir);
+    expect(names(dir)).toEqual(['a.json', 'z.json']);
+    expect(left(store)).toEqual([['a.json', 'unreadable'], ['z.json', 'unknown_id']]);
+    expect(store.flatFilesLeft()?.code).toBe('EMFILE');
+    expect(cs.flatLeft()).toMatchObject({ count: 2, code: 'EMFILE' });
+  });
+
+  it('a read refused for the entry itself (EACCES) stays a reason of the entry: unrecognised', () => {
+    const dir = apisDir();
+    openDb();
+    const path = put(dir, 'stranger', 'z.json');
+    seams.opened = (p) => { if (p === path) throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };
+    const store = passWith(dir);
+    expect(store.flatFilesLeft()?.code).toBe('unrecognised');
+  });
+
+  it('a pass whose result could not be recorded marks the row stale until a later pass records again', () => {
+    const dir = apisDir();
+    openDb();
+    put(dir, 'stranger', 'z.json');
+    passWith(dir);
+    expect(flatLeftRowStale()).toBe(false);
+    const write = vi.spyOn(ConnectionStore.prototype, 'setFlatLeft').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    passWith(dir);
+    expect(flatLeftRowStale()).toBe(true);
+    write.mockRestore();
+    passWith(dir);
+    expect(flatLeftRowStale()).toBe(false);
   });
 });

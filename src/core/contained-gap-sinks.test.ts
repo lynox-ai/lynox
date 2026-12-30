@@ -201,6 +201,8 @@ beforeEach(() => {
   containment = new Containment(engine.getDb(), mirror, () => NO_LIVE_RUNS);
   store = new ApiStore();
   store.setConnectionStore(new ConnectionStore(engine));
+  // The cleanup's directory, absent here: the erasure's files step finds it empty.
+  store.configureFlatFilePass({ apisDir: join(dir, 'apis'), dataDir: dir, startState: 'done', engine: { path: engine.path, openedIno: engine.openedIno } });
   expect(store.save(storeProfile(X, 'acme'))).toMatchObject({ ok: true });
   expect(store.save(storeProfile(Y, 'other'))).toMatchObject({ ok: true });
   now = new Date('2026-12-15T09:00:00.000Z');
