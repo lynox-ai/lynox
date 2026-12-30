@@ -140,7 +140,7 @@ import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, runEndAs } from '../core/member-connection-notes.js';
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
-import { WORKER_NOTICES, endForMandates } from '../core/worker-notices.js';
+import { WORKER_NOTICES, eventRunsAgain, eventRunsAgainAfterChange, endForMandates, shownEventReason } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
 import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources, type TrailImage } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
@@ -182,15 +182,16 @@ import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-r
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
 import { SHOPIFY_LIST_TITLE_MAX, shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk-write-forms.js';
-import { TriggerStore, bulkPreviewTriggerId } from '../core/trigger-store.js';
+import { TriggerStore, bulkPreviewTriggerId, type WebhookReceiverRow } from '../core/trigger-store.js';
 import { WorkflowStore, type WorkflowAuthorship } from '../core/workflow-store.js';
 import { ConnectionStore } from '../core/connection-store.js';
-import { InboundEventStore } from '../core/inbound-events.js';
+import { ENDED_EVENTS_SHOWN_MAX, ENDED_EVENTS_SHOWN_MS, InboundEventStore } from '../core/inbound-events.js';
 import { isFeatureEnabled } from '../core/features.js';
 import { workflowGrantEnabled as requestGrantOn, workflowTargetsEnabled as targetsGrantOn } from '../core/workflow-grant.js';
 import { WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
 import { WebhookDeliveryCounts } from '../core/webhook-alarm.js';
 import { parseWebhookSpec } from '../core/webhook-verifiers.js';
+import type { WebhookTopic, WebhookTriggerState } from '../core/webhook-topics.js';
 import { requestLogUrl } from './request-log-url.js';
 import { isPaused, pausedDoneRefusedApi, pausedDoneReaderOf, pausedDoneWorkflow, pausedDoneWorkflowText, pausedForOf, planPauseOn, type PausedDoneWorkflowReader } from '../core/plan-pause.js';
 import { takeOver, takeoverPreview, workflowsCoveredByTakeover, type TakeoverDeps, type TakeoverRefusal } from '../core/plan-takeover.js';
@@ -644,6 +645,31 @@ function shownMarks<T extends object>(row: T): T {
   for (const col of MARK_COLUMNS) if (typeof out[col] === 'string') out[col] = shownMandateTag(out[col] as string);
   if (typeof out['text_by'] === 'string') out['text_by'] = shownTextBy(out['text_by']);
   return out as T;
+}
+
+/**
+ * A webhook trigger's subscription as the owner's trigger list shows it. `alarm`: the latest ended
+ * hour of the last day whose deliveries all failed verification, while no delivery passed since
+ * (`WebhookDeliveryCounts.latestAlarm`). Nothing in it opens or names the subscription itself.
+ */
+export interface WebhookView {
+  topic: WebhookTopic;
+  state: 'active' | WebhookTriggerState;
+  connection_id: string | null;
+  connection_name: string | null;
+  waiting: number;
+  failed: number;
+  alarm: { window_start: string; failures: number; duplicates: number } | null;
+}
+
+/**
+ * Whether a webhook trigger takes events now: it accepts them, holds a connection and its
+ * subscription is in no ended state. The run again route refuses an event otherwise, and the event
+ * list offers to run one again only then.
+ */
+function webhookTriggerTakesEvents(triggers: TriggerStore, row: WebhookReceiverRow): boolean {
+  return triggers.findAcceptingWebhook(row.id) !== undefined && row.sourceConnectionId !== null
+    && parseWebhookSpec(row.conditionJson)?.state === undefined;
 }
 
 export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_withheld' | 'last_run_refused' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
@@ -4929,6 +4955,44 @@ export class LynoxHTTPApi {
     const row = new TriggerStore(engineDb).webhookTrigger(id);
     const spec = row === undefined ? null : parseWebhookSpec(row.conditionJson);
     return spec !== null && spec.subscriptionId !== undefined && spec.state === undefined && row?.sourceConnectionId !== null;
+  }
+
+  /**
+   * The `webhook` field of a webhook trigger's row in the owner's list, read per row, or `null`
+   * while there is no engine database. A row that cannot be read gets no field rather than costing
+   * the owner the list. Only ids, names, counts and states; the route token, the address and the
+   * subscription's id are never read out of the stored spec.
+   */
+  #webhookViewReader(): ((id: string) => { webhook: WebhookView } | Record<string, never>) | null {
+    const engineDb = this.engine?.getEngineDb();
+    if (!engineDb) return null;
+    const store = new TriggerStore(engineDb);
+    const ledger = new InboundEventStore(engineDb);
+    const counts = new WebhookDeliveryCounts(engineDb);
+    const profiles = this.engine?.getApiStore() ?? null;
+    return (id) => {
+      try {
+        const row = store.webhookTrigger(id);
+        const spec = row === undefined ? null : parseWebhookSpec(row.conditionJson);
+        if (row === undefined || spec === null || spec.topic === undefined) return {};
+        const connectionId = row.sourceConnectionId;
+        const since = new Date(Date.now() - ENDED_EVENTS_SHOWN_MS).toISOString();
+        const alarm = counts.latestAlarm(id);
+        return {
+          webhook: {
+            topic: spec.topic,
+            state: spec.state ?? 'active',
+            connection_id: connectionId,
+            connection_name: connectionId === null ? null : profiles?.get(connectionId)?.name ?? null,
+            waiting: ledger.countWaiting(id),
+            failed: ledger.countFailed(id, since),
+            alarm: alarm === null ? null : { window_start: alarm.windowStart, failures: alarm.failures, duplicates: alarm.duplicates },
+          },
+        };
+      } catch {
+        return {};
+      }
+    };
   }
 
   /**
@@ -10048,6 +10112,9 @@ export class LynoxHTTPApi {
           // stays offered.
           plan_locked: chatBulkPlanLocked(engine, sessionInitialTier(engine, undefined), null, null),
         };
+        // Whether webhook triggers are switched on, so the trigger page offers to set one up only
+        // where the routes would take it. The routes stay the boundary.
+        redacted['inbound_webhooks'] = { on: isFeatureEnabled('inbound-webhooks') };
         // A chat that read a store, as the engine runs it now (`core/contained-config.ts`): which
         // texts its bar and notice say.
         redacted['contained'] = (await import('../core/contained-config.js')).containedConfigView(engine);
@@ -11823,6 +11890,11 @@ export class LynoxHTTPApi {
         const workflowIds = rows.flatMap((t) => (t.effect === 'run_workflow' && t.pipeline_id ? [t.pipeline_id] : []));
         try { originChats = workflowIds.length > 0 ? history?.getWorkflowsOriginChats(workflowIds) : undefined; } catch { originChats = undefined; }
       }
+      // A webhook trigger's subscription as its page shows it, for the owner only, who alone sets
+      // one up: the topic, its state, the connection by id and name, how many events wait and
+      // failed, and the latest failure alarm (`#webhookViewReader`). Never the address, the route token
+      // or the subscription's id.
+      const webhookView = isOwnerPrincipal(principal) ? this.#webhookViewReader() : null;
       // The question each trigger's run is parked on, read once for the list: the pending question
       // itself, since `status === 'waiting'` alone is only a correlate of it (see
       // `getPendingForTrigger`). A read that fails shows no question on any row, as before.
@@ -11914,6 +11986,7 @@ export class LynoxHTTPApi {
             // workflow's takeover first, and which workflow that is (U-275 N6). Not sent when it
             // could not be read: the view then gives the condition, as before.
             ...pausedDoneWorkflowField(trigger, doneReader),
+            ...(webhookView !== null && trigger.source === 'webhook' ? webhookView(trigger.id) : {}),
           };
           return this._planChatUnreadable(principal, trigger, { workflow, ...(originChats !== undefined ? { originChats } : {}) }) ? withoutChatWords(row) : row;
         });
@@ -12321,7 +12394,7 @@ export class LynoxHTTPApi {
       const subs = await engine.getWebhookSubscriptions();
       if (!requireService(res, subs, 'Webhook triggers')) return;
       await this.#answerWebhook(res, async () => {
-        if (!(await subs.remove(params['id']!))) { errorResponse(res, 404, 'Trigger not found'); return; }
+        if (!(await subs.remove(params['id']!))) { errorResponse(res, 404, 'Trigger not found.', 'not_found'); return; }
         jsonResponse(res, 200, { deleted: true });
       });
     }, ownerOnly('delete a webhook trigger')));
@@ -12335,6 +12408,60 @@ export class LynoxHTTPApi {
         jsonResponse(res, 200, { id: params['id']!, state: 'active' });
       });
     }, ownerOnly('enable a webhook trigger')));
+
+    // The failed and dropped events of a webhook trigger, for its page: the state, the times and
+    // the reason by the push's rule (`shownEventReason`: lynox's own sentences only), never the
+    // values, a header or a body. Under the
+    // same door as the other webhook routes, and with the switch off too, as the delete is: an
+    // event from before the switch went off is still the owner's to see.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/triggers/webhook/:id/events', async (req, res, params) => {
+      if (!this.#webhookRouteAdmits(req, res, { evenWhenOff: true })) return;
+      const engineDb = engine.getEngineDb();
+      if (!requireService(res, engineDb, 'Webhook triggers')) return;
+      const id = params['id']!;
+      const triggers = new TriggerStore(engineDb);
+      const row = triggers.webhookTrigger(id);
+      if (row === undefined) { errorResponse(res, 404, 'Trigger not found.', 'not_found'); return; }
+      const ledger = new InboundEventStore(engineDb);
+      const notices = WORKER_NOTICES[noticeLanguage(loadConfig().language)];
+      // An event is offered to run again only while the run again route would take it: its trigger
+      // takes events, by the same test that route makes.
+      const live = webhookTriggerTakesEvents(triggers, row);
+      const since = new Date(Date.now() - ENDED_EVENTS_SHOWN_MS).toISOString();
+      jsonResponse(res, 200, {
+        events: ledger.listEnded(id, since, ENDED_EVENTS_SHOWN_MAX).map((e) => ({
+          id: e.id, state: e.state, received_at: e.receivedAt, ended_at: e.endedAt,
+          reason: shownEventReason(notices, e.state, e.reason),
+          runs_again: live && eventRunsAgain(e.state, e.reason, e.hasValues),
+          after_change: eventRunsAgainAfterChange(e.reason),
+        })),
+        waiting: ledger.countWaiting(id),
+      });
+    }, ownerOnly('read the events of a webhook trigger')));
+
+    // The owner starts a failed event again by hand, with the values it was received with: only a
+    // failed event of this trigger that kept them, and only while the trigger takes events. The
+    // event goes back to waiting in one statement, so of two starts at once one moves it; the drain
+    // runs it at its next pass. A token cannot start one, and no agent tool reaches this route.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/triggers/webhook/:id/events/:eventId/run', async (req, res, params) => {
+      if (!this.#webhookRouteAdmits(req, res)) return;
+      const engineDb = engine.getEngineDb();
+      if (!requireService(res, engineDb, 'Webhook triggers')) return;
+      const id = params['id']!;
+      const triggers = new TriggerStore(engineDb);
+      const row = triggers.webhookTrigger(id);
+      if (row === undefined) { errorResponse(res, 404, 'Trigger not found.', 'not_found'); return; }
+      const ledger = new InboundEventStore(engineDb);
+      const event = ledger.getOfTrigger(params['eventId']!, id);
+      if (event === undefined) { errorResponse(res, 404, 'Event not found.', 'event_not_found'); return; }
+      if (event.state !== 'failed') { errorResponse(res, 409, 'Only a failed event can be run again.', 'not_failed'); return; }
+      if (event.valuesUnreadable) { errorResponse(res, 409, 'This event cannot be run again: its run was stopped, or its values cannot be read with this instance\'s key.', 'not_rerunnable'); return; }
+      if (event.valuesJson === null) { errorResponse(res, 409, 'The values of this event are no longer kept, so it cannot be run again.', 'values_gone'); return; }
+      if (!eventRunsAgain('failed', event.reason, true)) { errorResponse(res, 409, 'This event cannot be run again: its run was stopped, or its values cannot be read with this instance\'s key.', 'not_rerunnable'); return; }
+      if (!webhookTriggerTakesEvents(triggers, row)) { errorResponse(res, 409, 'This trigger takes no events now, so the event cannot be run again.', 'trigger_not_live'); return; }
+      if (!ledger.requeueFailed(event.id, id)) { errorResponse(res, 409, 'Only a failed event can be run again.', 'not_failed'); return; }
+      jsonResponse(res, 200, { id: event.id, state: 'received' });
+    }, ownerOnly('run an event of a webhook trigger again')));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/tasks/:id/complete', async (_req, res, params) => {
       const taskManager = engine.getTaskManager();

@@ -451,6 +451,7 @@ const REFUSED: readonly string[] = [
   'GET /api/tasks/:id/stamp-preview',
   'GET /api/triggers/:id/takeover-preview',
   'GET /api/triggers/:id/confirm-recipients-preview',
+  'GET /api/triggers/webhook/:id/events',
   'GET /api/api-profiles/:id/client',
   'GET /api/connections/records',
   'GET /api/connections/erasures/:id',

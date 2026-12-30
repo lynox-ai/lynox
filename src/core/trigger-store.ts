@@ -546,7 +546,7 @@ export interface LostWait {
 /** A second webhook trigger on the same connection and topic. */
 export class WebhookTopicTakenError extends Error {
   constructor(readonly topic: WebhookTopic) {
-    super(`A webhook trigger for ${topic} on this connection exists already. Change that one or delete it first.`);
+    super(`This connection already has a webhook trigger for ${topic}. If the event should start another workflow, delete the existing trigger first.`);
     this.name = 'WebhookTopicTakenError';
   }
 }

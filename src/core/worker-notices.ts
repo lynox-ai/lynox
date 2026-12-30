@@ -97,6 +97,8 @@ export const RESUMED_RUN_NOT_CONTAINED = 'This run\'s chat was marked as holding
  *  the sweep writes is `failed`, and this is the line a human sees next to it. */
 export const WAIT_EXPIRED_RESULT = 'The run asked a question and the wait ran out before an answer arrived.';
 export const EVENT_STOPPED = 'An event\'s run was stopped on your instruction. It does not run again.';
+/** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
+export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_LIMIT_STOPPED, EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
 /**
  * lynox's own sentences for how a run ended, on the trigger and on a webhook event. They carry
  * nothing the run read, and other paths compare with them (the drain's push, a plan's takeover,
@@ -490,6 +492,14 @@ export interface WorkerNotices {
   eventsNotRun(count: number, why: string): string;
   /** An event that was running when the engine stopped (E3). */
   readonly eventOutcomeUnknown: string;
+  /**
+   * The failure alarm of a webhook trigger (`webhook-alarm.ts`), as a push: the first sentence of
+   * the alarm and where the rest is. A push body is cut at {@link PUSH_BODY_MAX}, so the repeats,
+   * the way out and what Shopify may do are said on the trigger's page. Numbers only,
+   * never a delivery's content, a header or the address. Only the owner sets up a webhook trigger,
+   * so only the owner is told and the sentence speaks to the owner.
+   */
+  webhookAlarm(failures: number): string;
   /** A mandate's schedule the owner has not confirmed (E4). */
   readonly mandateUnstamped: string;
   /** A schedule whose workflow's authors could not be read (E5). */
@@ -537,6 +547,8 @@ export interface WorkerNotices {
   readonly planNameWithheldInSentence: string;
   /** A dropped event's reason that is not one of lynox's own sentences, said in its place (U-771); the reason stays on the event, which no view shows. */
   readonly eventReasonWithheld: string;
+  /** The same on the trigger's page, where a line of the event list stands in place of the reason, not a message. */
+  readonly eventReasonWithheldOnPage: string;
   /** The budget reached, its amount and the spend against it. */
   capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
   /** The owner's own budget, set below the ceiling, reached: named as the owner's own. */
@@ -840,6 +852,9 @@ const EN: WorkerNotices = Object.freeze({
   eventReason: (stored: string) => stored,
   eventsNotRun: (count: number, why: string) => count === 1 ? `An event was not run: ${why}` : `${String(count)} events were not run: ${why}`,
   eventOutcomeUnknown: EVENT_OUTCOME_UNKNOWN,
+  webhookAlarm: (failures: number) =>
+    `Within one hour, ${failures === 1 ? '1 delivery' : `${String(failures)} deliveries`} failed the signature check and no new delivery passed it. More under Automation → Triggers.`,
+
   mandateUnstamped: MANDATE_UNSTAMPED_RESULT,
   planAuthorsUnreadable: 'Could not read who set up the workflow this schedule runs, so it did not run.',
   planEnded: PLAN_ENDED_RESULT,
@@ -866,6 +881,7 @@ const EN: WorkerNotices = Object.freeze({
   planNameWithheld: 'A plan (name hidden for now)',
   planNameWithheldInSentence: EN_WITHHELD_IN_SENTENCE,
   eventReasonWithheld: 'this message does not show the reason.',
+  eventReasonWithheldOnPage: 'lynox does not show the reason here, because it can contain text from outside lynox.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `The daily budget of ${limit} is reached (today ${spent}).`
     : `The monthly budget of ${limit} is reached (this month ${spent}).`,
@@ -947,6 +963,44 @@ function deEventReason(stored: string): string {
 export function isOwnEventReason(stored: string): boolean {
   return deEventReasonTable()[stored] !== undefined || eventLimitStoppedStep(stored) !== undefined || firstRunUnconfirmedId(stored) !== undefined
     || webhookAwaitsStampId(stored) !== undefined || eventModeRefusedId(stored) !== undefined;
+}
+
+/**
+ * Whether the owner may start an ended event again by hand: a failed one that kept its values,
+ * unless the owner stopped its run, which said it does not run again, or its values cannot be read
+ * with this instance's key, so it would only fail again.
+ */
+export function eventRunsAgain(state: 'failed' | 'dropped', stored: string | null, hasValues: boolean): boolean {
+  return state === 'failed' && hasValues && stored !== EVENT_STOPPED && stored !== EVENT_VALUES_UNREADABLE;
+}
+
+/**
+ * Whether an event's stored reason names a change to the workflow before it can run: its workflow
+ * used an event value outside a step's task text, or asks a question. A start by hand reads the
+ * workflow as it is then, so the page says the event can be started once that is changed.
+ */
+export function eventRunsAgainAfterChange(stored: string | null): boolean {
+  return stored !== null && (stored.startsWith(EVENT_MAPPING_REFUSED) || stored === WEBHOOK_ASKS_RESULT);
+}
+
+/**
+ * An ended event's stored reason as the trigger's page shows it, by the rule the push follows:
+ * lynox's own sentences in the owner's language, a mapping refusal by its sentence only, and any
+ * other text, which can hold a run's error with a third party's words, not at all. A failed run
+ * then reads as the run that did not complete, a dropped event as a reason not shown.
+ */
+export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'dropped', stored: string | null): string | null {
+  if (stored === null) return null;
+  // A drop, and a run that did not start, as the push groups them: any of lynox's own sentences.
+  if (state === 'dropped' || EVENT_NOT_STARTED_REASONS.has(stored)) {
+    return isOwnEventReason(stored) ? notices.eventReason(stored) : notices.eventReasonWithheldOnPage;
+  }
+  // A failed run: only the fixed set, since a run's error can be shaped like any pattern sentence.
+  if (OWN_FAILURE_REASONS.has(stored)) return notices.eventReason(stored);
+  // A spending limit's stop after a numbered step: the parser takes only the exact sentence with a number.
+  if (eventLimitStoppedStep(stored) !== undefined) return notices.eventReason(stored);
+  if (stored.startsWith(EVENT_MAPPING_REFUSED)) return notices.eventReason(EVENT_MAPPING_REFUSED);
+  return notices.eventReason(EVENT_RUN_FAILED_EN);
 }
 
 function deEventReasonTable(): Readonly<Record<string, string>> {
@@ -1101,6 +1155,9 @@ const DE: WorkerNotices = Object.freeze({
   eventReason: deEventReason,
   eventsNotRun: (count: number, why: string) => count === 1 ? `Ein Ereignis wurde nicht ausgeführt: ${why}` : `${String(count)} Ereignisse wurden nicht ausgeführt: ${why}`,
   eventOutcomeUnknown: 'Ein Ereignis lief gerade, als die Engine anhielt. Es kann gewirkt haben und läuft nicht von selbst noch einmal. Prüf, ob es gewirkt hat, bevor du dasselbe von Hand tust.',
+  webhookAlarm: (failures: number) =>
+    `Innerhalb einer Stunde ist ${failures === 1 ? 'bei 1 Lieferung' : `bei ${String(failures)} Lieferungen`} die Signaturprüfung fehlgeschlagen, und keine neue Lieferung hat sie bestanden. Mehr unter Automation → Trigger.`,
+
   mandateUnstamped: DE_MANDATE_UNSTAMPED,
   planAuthorsUnreadable: 'Wer den Workflow dieses Zeitplans eingerichtet hat, liess sich nicht lesen; darum lief er nicht.',
   planEnded: DE_PLAN_ENDED,
@@ -1127,6 +1184,7 @@ const DE: WorkerNotices = Object.freeze({
   planNameWithheld: 'Ein Plan (Name vorerst verborgen)',
   planNameWithheldInSentence: DE_WITHHELD_IN_SENTENCE,
   eventReasonWithheld: 'Diese Meldung zeigt den Grund nicht.',
+  eventReasonWithheldOnPage: 'Den Grund zeigt lynox hier nicht, weil er Text von ausserhalb von lynox enthalten kann.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `Das Tagesbudget von ${limit} ist erreicht (heute ${spent}).`
     : `Das Monatsbudget von ${limit} ist erreicht (diesen Monat ${spent}).`,
