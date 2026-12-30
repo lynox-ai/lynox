@@ -303,7 +303,7 @@ describe('held until the owner decides', () => {
   });
 
   it('reads anything but a stamp with a time and an actor as no decision', () => {
-    for (const raw of ['not json', 'null', '{}', '{"at":""}', '{"at":"2026-12-29T18:00:00.000Z"}', '{"at":"2026-12-29T18:00:00.000Z","by":""}', '{"at":3,"by":"owner"}']) {
+    for (const raw of ['not json', 'null', '{}', '{"at":""}', '{"at":"","by":"owner"}', '{"at":"2026-12-29T18:00:00.000Z"}', '{"at":"2026-12-29T18:00:00.000Z","by":""}', '{"at":3,"by":"owner"}']) {
       writeFileSync(join(dir, 'provider-consent.json'), raw);
       expect(providerSwitchConsented(), raw).toBe(false);
     }
