@@ -25,7 +25,7 @@ import type { ExternalClient } from './bulk-external.js';
 import type { EngineDb } from './engine-db.js';
 import { OWNER_PRINCIPAL, principalTag } from './request-principal.js';
 import { shopifyGraphqlEndpoint } from './shopify-graphql.js';
-import type { TaskManager } from './task-manager.js';
+import { WebhookPipelineNeedsPersonError, type TaskManager } from './task-manager.js';
 import { TriggerStore, WebhookTopicTakenError } from './trigger-store.js';
 import { isWebhookSubscriptionId, isWebhookTopic, publicHttpsOrigin, webhookCallbackUrl, WEBHOOK_TOPICS, type WebhookTopic } from './webhook-topics.js';
 import { mintRouteToken, parseWebhookSpec } from './webhook-verifiers.js';
@@ -148,7 +148,7 @@ export class WebhookSubscriptions {
     try {
       this.deps.taskManager.prepareWebhookTrigger(params);
     } catch (err: unknown) {
-      throw new WebhookTriggerRefused(400, 'invalid', err instanceof Error ? err.message : 'Invalid webhook trigger.');
+      throw preparedRefusal(err);
     }
     if (this.triggers.webhookTopicTaken(input.connectionId, topic)) throw topicTaken(topic);
 
@@ -163,7 +163,7 @@ export class WebhookSubscriptions {
         this.deps.log('a webhook subscription whose trigger could not be stored could not be removed either; its deliveries are refused');
       }
       if (err instanceof WebhookTopicTakenError) throw topicTaken(topic);
-      throw new WebhookTriggerRefused(400, 'invalid', err instanceof Error ? err.message : 'Invalid webhook trigger.');
+      throw preparedRefusal(err);
     }
   }
 
@@ -232,7 +232,7 @@ export class WebhookSubscriptions {
    */
   async reenable(id: string): Promise<void> {
     const row = this.triggers.webhookTrigger(id);
-    if (row === undefined) throw new WebhookTriggerRefused(404, 'not_found', 'Trigger not found');
+    if (row === undefined) throw new WebhookTriggerRefused(404, 'not_found', 'Trigger not found.');
     const spec = parseWebhookSpec(row.conditionJson);
     if (spec?.state === 'connection_removed' || row.sourceConnectionId === null) {
       throw new WebhookTriggerRefused(409, 'connection_removed', 'The connection of this trigger was removed. Create a new trigger on another connection.');
@@ -308,7 +308,7 @@ export class WebhookSubscriptions {
   /** The connection must be a Shopify preset connection that the owner made, not a mandate. */
   private requireOwnersShopifyConnection(connectionId: string): void {
     const connection = this.deps.connection(connectionId);
-    if (connection === undefined) throw new WebhookTriggerRefused(404, 'connection_not_found', 'Connection not found');
+    if (connection === undefined) throw new WebhookTriggerRefused(404, 'connection_not_found', 'Connection not found.');
     if (connection.mandateMade) {
       throw new WebhookTriggerRefused(403, 'mandate_connection', 'This connection was set up through someone with access, not by you. A webhook trigger needs a connection of your own.');
     }
@@ -320,8 +320,14 @@ function requirePublicOrigin(): void {
   if (publicHttpsOrigin(process.env['ORIGIN']) === null) throw new WebhookTriggerRefused(409, 'origin_not_public', ORIGIN_NOT_PUBLIC_TEXT);
 }
 
+/** A trigger the task manager refused before the insert: a workflow that needs a person has its own code. */
+function preparedRefusal(err: unknown): WebhookTriggerRefused {
+  if (err instanceof WebhookPipelineNeedsPersonError) return new WebhookTriggerRefused(400, 'workflow_needs_person', err.message);
+  return new WebhookTriggerRefused(400, 'invalid', err instanceof Error ? err.message : 'Invalid webhook trigger.');
+}
+
 function topicTaken(topic: WebhookTopic): WebhookTriggerRefused {
-  return new WebhookTriggerRefused(409, 'topic_taken', `A webhook trigger for ${topic} on this connection exists already. Change that one or delete it first.`);
+  return new WebhookTriggerRefused(409, 'topic_taken', `This connection already has a webhook trigger for ${topic}. If the event should start another workflow, delete the existing trigger first.`);
 }
 
 function subscriptionFailed(): WebhookTriggerRefused {

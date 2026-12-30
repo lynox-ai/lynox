@@ -935,7 +935,7 @@
 	});
 	/** The last answered question of this run. An answer with a state (`answeredState`) keeps it, so
 	 *  the bar says what was decided, not which button said it. */
-	let answeredPrompts = $state<{ question: string; segments?: PromptSegment[]; answer: string; decided?: AnsweredState }[]>([]);
+	let answeredPrompts = $state<{ question: string; segments?: PromptSegment[]; lang?: Locale; markdown?: boolean; answer: string; decided?: AnsweredState }[]>([]);
 
 	// Prompt timeout countdown
 	let promptSecondsLeft = $state<number | null>(null);
@@ -1537,7 +1537,7 @@
 		// to reconsider via the "edit" button below.
 		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key, except a skip.
 		const state = answeredState(pendingPermission.consent, answer);
-		answeredPrompts = [{ question: pendingPermission.question, ...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}), answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
+		answeredPrompts = [{ question: pendingPermission.question, ...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}), lang: cardLang, markdown: !(isGuardConsent(pendingPermission.consent) || pendingPermission.consent === 'deep'), answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
 		// Answers to the engine's confirmations (its keys) hand off to a tool that takes
 		// seconds to run. The store clears `pendingPermission` synchronously
 		// inside replyPermission(), so without this we'd swap straight from
@@ -2621,6 +2621,18 @@
 										aria-hidden="true"
 									>{row.status === 'running' ? '…' : row.status === 'error' ? '✗' : '·'}</span>
 									<span class="truncate">{row.action}{row.subjects.length > 0 ? ': ' + row.subjects.join(', ') : ''}</span>
+									<!-- A call that came back without success, as the transcript's row says it: a failed form
+									     says it already, so the words are for a screen reader only; a noun or a raw name
+									     says nothing either way, so its row shows them, after the panel's separator: without
+									     it "shop unsuccessful" read as a name, "npm test unsuccessful" as an argument. -->
+									{#if row.status === 'done' && row.outcome === 'unsuccessful'}
+										{#if row.failedWord}
+											<span class="sr-only">{t('chat.tool.unsuccessful')}</span>
+										{:else}
+											<span class="shrink-0 text-text-subtle/50" aria-hidden="true">·</span>
+											<span class="shrink-0" data-testid="spawn-row-unsuccessful">{t('chat.tool.unsuccessful')}</span>
+										{/if}
+									{/if}
 								</li>
 							{/each}
 						</ul>
@@ -3389,10 +3401,12 @@
 										<!-- A call that returned without doing what was asked: no mark, not danger. A row
 										     that reads its failed form says it already, so the words are for a screen reader
 										     only and soft and hard still differ there; a noun says nothing either way, so
-										     its row shows them. The model usually deals with it in its answer. -->
+										     its row shows them: at the row's end on a narrow screen, after a separator where it
+										     follows the subject. The model usually deals with it in its answer. -->
 										{#if gBlock.failedWord}
 											<span class="sr-only">{t('chat.tool.unsuccessful')}</span>
 										{:else}
+											<span aria-hidden="true" class="hidden md:inline md:ml-1 text-[10px] text-text-subtle/50">·</span>
 											<span class="ml-auto md:ml-1 text-[11px] md:text-[10px]">{t('chat.tool.unsuccessful')}</span>
 										{/if}
 									{:else if !isRunning}
@@ -3916,7 +3930,7 @@
 				{#each answeredPrompts as ap}
 					<div class="flex items-center gap-2 text-xs group" data-answered-row>
 						{#if ap.decided === 'allowed' || ap.decided === 'allowed-in-chat' || ap.decided === 'denied'}
-						<AnsweredLine question={ap.question} segments={ap.segments} state={ap.decided} />
+						<AnsweredLine question={ap.question} segments={ap.segments} state={ap.decided} lang={ap.lang} markdown={ap.markdown} />
 						{:else}
 						<span class="text-text-subtle flex-1">{ap.question}</span>
 						<!-- A state, or the answer given: plain text, not the link colour of something to click. -->

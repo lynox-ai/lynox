@@ -14,7 +14,8 @@ import type { ApiProfile } from './api-store.js';
 import type { MandateEnds } from './mandate-ends.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { memberRefusalCase, memberRefusalOwnerNote, memberRefusalText, sharedRefreshOwnerNote, sharedRefreshRefusal, type OwnerNote } from './profile-secret-view.js';
-import type { RequestPrincipal } from './request-principal.js';
+import { isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
+import type { RunRefusedLines } from '../types/pipeline.js';
 
 /** Start of the line a member connection's refusal is written as. */
 export const MEMBER_CONNECTION_PREFIX = 'Connection not used:';
@@ -83,9 +84,93 @@ export function memberNotesRepeat(last: { last_run_status?: string | null | unde
   return notes.length > 0 && last.last_run_status === 'halted' && notes.every((l) => last.last_run_member_notes?.includes(l) === true);
 }
 
-/** Whether {@link lastRunResultFor} can read a run's end otherwise than its result: it has lines, or a mark that it may hold some. */
-export function hasMemberEnd(row: { last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined }): boolean {
-  return (row.last_run_member_notes ?? []).length > 0 || row.last_run_withheld === true;
+/** Whether {@link runEndFor} can read a run's end otherwise than its result: it has lines, a mark that it may hold some, or refused steps. */
+export function hasMemberEnd(row: { last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined; last_run_refused?: RunRefusedLines | undefined }): boolean {
+  return (row.last_run_member_notes ?? []).length > 0 || row.last_run_withheld === true || row.last_run_refused !== undefined;
+}
+
+/**
+ * `triggers.last_run_member_notes` for a run end: its lines as an array, or, with refused steps, an
+ * object that holds both (`{"lines": […], "owner": …, "named": …, "hidden": …, "read": true,
+ * "forMandate": …}`); null for neither. No migration. The object is read whole only by an engine that
+ * knows it. With lines it also holds them joined as `migrated`, the key every engine from before
+ * reads as lines (`memberNotesOf`): a release without the mark reads any other object as no line, so
+ * after a rollback anyone but the owner would read the result whole, the owner's block included;
+ * with the lines read, they read the sentence.
+ */
+export function memberNotesColumn(lines: readonly string[], refused: RunRefusedLines | undefined): string | null {
+  if (refused !== undefined) {
+    return JSON.stringify({ lines, ...(lines.length > 0 ? { migrated: lines.join('\n\u2022 ') } : {}), owner: refused.owner, named: refused.named, hidden: refused.hidden, ...(refused.read === true ? { read: true } : {}), ...(refused.forMandate !== undefined ? { forMandate: refused.forMandate } : {}) });
+  }
+  return lines.length > 0 ? JSON.stringify(lines) : null;
+}
+
+/**
+ * The refused steps of an object a run end stored (`memberNotesColumn`), with its lines; undefined
+ * for any object that is not that form whole, which the caller reads as the mark.
+ */
+export function refusedOfColumn(parsed: object): { lines: string[]; refused: RunRefusedLines } | undefined {
+  const o = parsed as { lines?: unknown; owner?: unknown; named?: unknown; hidden?: unknown; read?: unknown; forMandate?: unknown };
+  const textOrNull = (v: unknown): v is string | null => v === null || (typeof v === 'string' && v !== '');
+  if (!Array.isArray(o.lines) || !o.lines.every((l): l is string => typeof l === 'string')) return undefined;
+  if (typeof o.owner !== 'string' || o.owner === '' || !textOrNull(o.named) || !textOrNull(o.hidden)) return undefined;
+  if (o.read !== undefined && o.read !== true) return undefined;
+  if (o.forMandate !== undefined && (typeof o.forMandate !== 'string' || o.forMandate === '')) return undefined;
+  return { lines: o.lines, refused: { owner: o.owner, named: o.named, hidden: o.hidden, ...(o.read === true ? { read: true as const } : {}), ...(typeof o.forMandate === 'string' ? { forMandate: o.forMandate } : {}) } };
+}
+
+/**
+ * Whether `reader` is the person a trigger's last run was for: the grant recorded at the run's end
+ * (`forMandate`, the grant its push went to). Read from the run, not from the plan as it stands: a
+ * person with access who edits the plan after the run is not who that run was for. None recorded:
+ * nobody.
+ */
+export function runIsFor(reader: RequestPrincipal, refused: RunRefusedLines | undefined): boolean {
+  return reader.kind === 'mandate' && reader.mandateId !== undefined && refused?.forMandate === reader.mandateId;
+}
+
+/** Who reads a run's end ({@link runEndFor}), and lynox's sentences in the instance's notice language. */
+export interface RunEndReader {
+  readonly owner: boolean;
+  /** The reader is the person the run is for ({@link runIsFor}): they read the refused steps with plan and target. */
+  readonly runFor: boolean;
+  /** The fixed sentence for the end (`endForMandates`). */
+  readonly forMandates: string;
+  /** What the person the run is for was pushed after a refused page, without the run's text (`taskReadRefusedOwnerReport`). */
+  readonly readRefusedReport: string;
+}
+
+/**
+ * A run's end as `reader` reads it, on every reader of a trigger (the trigger routes, `task_list`).
+ * The owner reads it as {@link lastRunResultFor} gives it: the result as stored. Anyone else, for a
+ * run with refused steps, never the owner's lines: they name who set the plan up, a target from what
+ * the run read, and the owner's way out. They read the lines the push gave them instead
+ * (`grantRunNotice`), with plan and target only as the person the run is for:
+ * - with member-connection lines: the fixed sentence, then the nameless lines, as the push says it;
+ * - after a refused page (`read`): the sentence the push said without the run's text, then their
+ *   lines, and nothing of the result, which may repeat the page's host;
+ * - otherwise the result with the owner's block replaced by their lines. A block not found exactly
+ *   once (a result cut short, erased, or rewritten) gives the fixed sentence, never the result.
+ */
+export function runEndFor(
+  row: { last_run_result?: string | null | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined; last_run_refused?: RunRefusedLines | undefined },
+  reader: RunEndReader,
+): string | undefined {
+  const refused = row.last_run_refused;
+  if (!hasMemberEnd(row)) return row.last_run_result ?? undefined;
+  if (reader.owner || refused === undefined) return lastRunResultFor(row, reader.owner, reader.forMandates);
+  // A workflow's block is stored bulleted, as its result holds it; an agent run's bare.
+  const bullets = (lines: string | null): string | null => (lines === null ? null : lines.split('\n').map((l) => (l.startsWith('\u2022 ') ? l : `\u2022 ${l}`)).join('\n'));
+  if ((row.last_run_member_notes ?? []).length > 0) {
+    const hidden = bullets(refused.hidden);
+    return hidden === null ? reader.forMandates : `${reader.forMandates}\n${hidden}`;
+  }
+  const theirs = reader.runFor ? refused.named : refused.hidden;
+  if (refused.read === true) return theirs === null ? reader.readRefusedReport : `${reader.readRefusedReport}\n\n${theirs}`;
+  const result = row.last_run_result ?? '';
+  const at = result.indexOf(refused.owner);
+  if (at < 0 || result.indexOf(refused.owner, at + 1) >= 0) return reader.forMandates;
+  return `${result.slice(0, at)}${theirs ?? ''}${result.slice(at + refused.owner.length)}`;
 }
 
 /**
@@ -110,6 +195,19 @@ export function lastRunResultFor(
   if (notes.length === 0) return owner || row.last_run_withheld !== true ? result : forMandates;
   if (!owner) return forMandates;
   return withMemberNotes(result ?? '', 'other', notes).result;
+}
+
+/**
+ * {@link runEndFor} as `principal` reads a trigger's last run: the one function both readers of a
+ * trigger call (the trigger routes, `task_list`). `sentences`: lynox's, in the instance's notice
+ * language, for this row (`endForMandates`, `taskReadRefusedOwnerReport`).
+ */
+export function runEndAs(
+  row: Parameters<typeof runEndFor>[0],
+  principal: RequestPrincipal,
+  sentences: { readonly forMandates: string; readonly readRefusedReport: string },
+): string | undefined {
+  return runEndFor(row, { owner: isOwnerPrincipal(principal), runFor: runIsFor(principal, row.last_run_refused), ...sentences });
 }
 
 /** Whether a run in progress collects the lines itself, so a report that also picks them up

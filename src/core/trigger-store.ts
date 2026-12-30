@@ -1,7 +1,8 @@
 import type Database from 'better-sqlite3';
 import { MANDATE_TAG_PREFIX, TRIGGER_AUTHOR_PREFIX, UNKNOWN_RUN_TAG, WORKFLOW_AUTHOR_PREFIX, isMandateTag, principalTag, type RequestPrincipal } from './request-principal.js';
 import type { EngineDb } from './engine-db.js';
-import type { TriggerRecord, TriggerSource, TriggerEffect, TriggerStatus, BulkTriggerEffect } from '../types/pipeline.js';
+import type { RunRefusedLines, TriggerRecord, TriggerSource, TriggerEffect, TriggerStatus, BulkTriggerEffect } from '../types/pipeline.js';
+import { memberNotesColumn, refusedOfColumn } from './member-connection-notes.js';
 import type { DeliveryCase, DeliveryDetail, DeliverySummary } from './notification-router.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { PLAN_PAUSE_SQL_FN, planPauseOn } from './plan-pause.js';
@@ -323,13 +324,20 @@ function parseConfirmedHosts(raw: string | null): string[] | null {
  * line after the first, joined as recorded: it alone is read as those lines, so a repeat compares
  * line by line, and read back joined it is the same text.
  */
-function memberNotesOf(raw: string | null): { last_run_member_notes?: string[]; last_run_withheld?: true } {
+function memberNotesOf(raw: string | null): { last_run_member_notes?: string[]; last_run_withheld?: true; last_run_refused?: RunRefusedLines } {
   if (raw === null) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
     // The mark (`{"withheld": true}`, MEMBER_LINES_WITHHELD) is no line: it only says the result may
     // hold some, so no repeat and no owner's reading counts it as one.
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && (parsed as { withheld?: unknown }).withheld === true) return { last_run_withheld: true };
+    // A run end's refused steps with its lines (`memberNotesColumn`), read only whole: any other
+    // object reads as the mark below, as an engine from before reads this one.
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && 'owner' in parsed) {
+      const form = refusedOfColumn(parsed);
+      if (form === undefined) return { last_run_withheld: true };
+      return { ...(form.lines.length > 0 ? { last_run_member_notes: form.lines } : {}), last_run_refused: form.refused };
+    }
     const migrated = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { migrated?: unknown }).migrated : undefined;
     const lines = typeof migrated === 'string' ? migrated.split('\n• ')
       : Array.isArray(parsed) ? parsed.filter((l): l is string => typeof l === 'string') : [];
@@ -538,7 +546,7 @@ export interface LostWait {
 /** A second webhook trigger on the same connection and topic. */
 export class WebhookTopicTakenError extends Error {
   constructor(readonly topic: WebhookTopic) {
-    super(`A webhook trigger for ${topic} on this connection exists already. Change that one or delete it first.`);
+    super(`This connection already has a webhook trigger for ${topic}. If the event should start another workflow, delete the existing trigger first.`);
     this.name = 'WebhookTopicTakenError';
   }
 }
@@ -1291,6 +1299,8 @@ export class TriggerStore {
     lastRunCause: string | null;
     /** The run's member-connection lines; none clears the last run's. */
     lastRunMemberNotes?: readonly string[] | undefined;
+    /** The run's refused steps as its result holds them, stored with the lines; none clears the last run's. */
+    lastRunRefused?: RunRefusedLines | undefined;
     /** `last_run_id`, ONE meaning: the `pipeline_runs` id of a `run_workflow` trigger's run, the id
      *  `diagnose_workflow_run` reads. Never a `runs` id: a `run_agent` or watch run, and a run
      *  refused before it started, record none, which clears the last one. */
@@ -1300,7 +1310,7 @@ export class TriggerStore {
   }): void {
     const notes = update.lastRunMemberNotes ?? [];
     const sets: string[] = ['last_run_at = ?', 'last_run_result = ?', 'last_run_status = ?', 'last_run_cause = ?', 'last_run_member_notes = ?', 'last_run_id = ?'];
-    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, notes.length > 0 ? JSON.stringify(notes) : null, update.lastRunId ?? null];
+    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, memberNotesColumn(notes, update.lastRunRefused), update.lastRunId ?? null];
     if (update.nextRunAt !== undefined) { sets.push('next_run_at = ?'); values.push(update.nextRunAt); }
     if (update.retryCount !== undefined) { sets.push('retry_count = ?'); values.push(update.retryCount); }
     sets.push("updated_at = datetime('now')");

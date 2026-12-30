@@ -120,4 +120,20 @@ describe('GET /api/backups: files only on request (real engine)', () => {
     // Control: the same call answers 200 once the backup works again.
     expect((await call('POST', '/api/backups')).status).toBe(200);
   });
+
+  it('a backup refused while a store connection\'s data is being erased answers 409 with the refusal', async () => {
+    const refused = vi.spyOn(BackupManager.prototype, 'createBackup').mockResolvedValue({
+      success: false, path: '', duration_ms: 1, code: 'store_erasure_open', error: 'refused',
+      manifest: { version: 'unknown', created_at: '', lynox_dir: dir, encrypted: false, files: [], checksum: '' },
+    });
+    const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      const res = await call('POST', '/api/backups');
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ success: false, code: 'store_erasure_open', error: 'refused' });
+    } finally {
+      refused.mockRestore();
+      log.mockRestore();
+    }
+  });
 });

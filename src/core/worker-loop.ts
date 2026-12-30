@@ -21,7 +21,7 @@ import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, EVENT_LIMIT_STOPPED, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
+import { isOwnEventReason, OWN_FAILURE_REASONS, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -31,11 +31,11 @@ import { storedUntrustedCause } from './untrusted-signals.js';
 import { grantRunNotice, isRefusedRead, originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
 import { isFeatureEnabled } from './features.js';
 import { InboundEventStore, type EventOutcome, type InboundEventRecord } from './inbound-events.js';
-import { WebhookDeliveryCounts, webhookAlarmSentence } from './webhook-alarm.js';
+import { WebhookDeliveryCounts } from './webhook-alarm.js';
 import { STORE_ERASED_RESULT, TriggerStore, type WebhookReceiverRow } from './trigger-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { SHOPIFY_SHOP_HEADER, connectionShopHost, mappedValueOutsideTaskText, parseWebhookSpec } from './webhook-verifiers.js';
-import type { PlannedPipeline } from '../types/pipeline.js';
+import type { PlannedPipeline, RunRefusedLines } from '../types/pipeline.js';
 import { OWNER_PRINCIPAL, eventMandate, isMandateTag, isOwnerPrincipal, mandateNeedsOwnerStamp, ownedBy, ownerInstructionCounts, planAuthorshipOf, planMandate, planMembers, principalHasEnded, principalTag, setUpByOther, shownMandate } from './request-principal.js';
 import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwardReadRecorder } from './audit-log.js';
 import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER, type PromptClosedReason } from './prompt-store.js';
@@ -292,8 +292,8 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
   return set.state === 'done' ? set : { ...set, reason: set.reason.slice(0, 500) };
 }
 
-/** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
-export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_LIMIT_STOPPED, EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
+/** A failed event's reasons that are lynox's own sentences; kept beside the sentences (`worker-notices.ts`). */
+export { OWN_FAILURE_REASONS };
 /** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
 /**
@@ -323,8 +323,9 @@ const saidAs = (title: string): Said => ({ title, withheld: false });
 const WITHHELD_REASON = '';
 const ownSentence = (name: string, say: SayNotice): OwnSentence => ({ ownSentence: name, say });
 /** What a run a limit stopped has to report besides the stop (`#recordLimitStop`): for its stored
- *  result, the owner's push, and the push of the person it ran for. Each empty or opening with a newline. */
-interface LimitStopReport { readonly stored: string; readonly ownerLines: string; readonly grantLines: string }
+ *  result, the owner's push, and the push of the person it ran for. Each empty or opening with a newline.
+ *  `refused`: the stored result's refused steps, per reader. */
+interface LimitStopReport { readonly stored: string; readonly ownerLines: string; readonly grantLines: string; readonly refused?: RunRefusedLines | undefined }
 /** The period a limit stop is told once in: the month for the monthly budget, the day otherwise
  *  (the start of the next one, `capResetAt`). */
 const limitStopPeriod = (limit: LimitStop['limit'], now: Date): number => capResetAt(limit === 'monthly' ? 'monthly' : 'daily', now).getTime();
@@ -941,8 +942,9 @@ function consentInquiryOptions(kind: ConsentKind, language: 'de' | 'en', action?
   return CONSENT_KEYS[kind].filter((key) => key !== 'allow-door').map((key) => (key === 'confirm' && action !== undefined ? CONSENT_ACTION_LABELS[language][action] : consentLabel(kind, key, language)));
 }
 
-/** The refusal notice of a run that ended by throwing, carried from the run to where the failure is recorded. */
-const ORIGIN_NOTICE_OF_ERROR = new WeakMap<object, string>();
+/** The refusal notice of a run that ended by throwing, with the lines a person with access reads in
+ *  its place, carried from the run to where the failure is recorded. */
+const ORIGIN_NOTICE_OF_ERROR = new WeakMap<object, RunRefusedLines>();
 /** The error of a workflow run that threw after a step was refused a page, with that cause: recorded
  *  with it and not tried again, since the retry would meet the same refusal and repeat the rest; or
  *  after it held an overwrite of existing table rows, which a retry would hold the same way. */
@@ -1054,15 +1056,33 @@ export class WorkerLoop {
   }
 
   /**
+   * The refused steps a run's end stores beside its lines (`RunRefusedLines`): `owner`, the exact
+   * block of the owner's lines its result holds, and the lines a person with access reads in its
+   * place (`#grantRefusedNotice`), from `granted`. `named` false: the person the run is for reads them
+   * without plan and target too, as every push of the run gives them. `bullet`: the block stands in
+   * the result as a list (a workflow's report), so each line is stored so too.
+   */
+  #refusedLines(task: TriggerRecord, owner: string, granted: readonly OriginRefusal[], opts: { readonly named: boolean; readonly read?: boolean; readonly bullet?: boolean }): RunRefusedLines {
+    const listed = (lines: string | null): string | null => (lines === null || opts.bullet !== true ? lines : lines.split('\n').map((l) => `\u2022 ${l}`).join('\n'));
+    const hidden = listed(this.#grantRefusedNotice(granted, null));
+    return { owner, named: opts.named ? listed(this.#grantRefusedNotice(granted, task.title)) : hidden, hidden, ...(opts.read === true ? { read: true as const } : {}) };
+  }
+
+  /**
    * Hands the refusal notice of a run that ended by throwing to where the failure is recorded
-   * (`ORIGIN_NOTICE_OF_ERROR`). Never throws: a notice that cannot be built is left out, and the
+   * (`ORIGIN_NOTICE_OF_ERROR`), with the lines a person with access reads in its place, never with
+   * plan and target: a failure's push carries no refusal lines. Never throws: a notice that cannot be built is left out, and the
    * run's own error, with the status it decides (failed, timeout, stopped), is what is recorded.
    */
   #carryOriginNotice(err: unknown, task: TriggerRecord, refusals: () => readonly OriginRefusal[]): void {
     if (typeof err !== 'object' || err === null) return;
     try {
-      const notice = this.#originRefusedNotice(task, refusals());
-      if (notice !== null) ORIGIN_NOTICE_OF_ERROR.set(err, notice);
+      const all = refusals();
+      const notice = this.#originRefusedNotice(task, all);
+      // A page the run was refused: a person with access reads neither its text nor the page (`read`),
+      // and their lines leave the page out, as the success path stores them.
+      const read = all.some(isRefusedRead);
+      if (notice !== null) ORIGIN_NOTICE_OF_ERROR.set(err, this.#refusedLines(task, notice, read ? all.filter((r) => !isRefusedRead(r)) : all, { named: false, read }));
     } catch { /* the run's own error stands */ }
   }
 
@@ -1166,7 +1186,7 @@ export class WorkerLoop {
     result: string,
     status: RunEndStatus,
     run?: RunStarterSlot | null,
-    opts?: { readonly keepSchedule?: true; readonly noRetry?: true; readonly cause?: RunCause; readonly retryAt?: string; readonly endOneShot?: true; readonly runId?: string | undefined; readonly scheduleFrom?: string },
+    opts?: { readonly keepSchedule?: true; readonly noRetry?: true; readonly cause?: RunCause; readonly retryAt?: string; readonly endOneShot?: true; readonly runId?: string | undefined; readonly refused?: RunRefusedLines | undefined; readonly scheduleFrom?: string },
   ): RunBooked {
     // A request of this run that would have carried someone else's own login was refused: what
     // ends as a success halts (`withMemberNotes`), and its lines are recorded apart from the
@@ -1175,6 +1195,9 @@ export class WorkerLoop {
     const slot = run === undefined ? this.#runSlotOf(id) : run ?? undefined;
     // Inside the run its collector answers; the catch records outside it, from the run's entry.
     let memberNotes = collectingMemberNotes() ? currentMemberNotes() : [...(slot?.memberNotes ?? [])];
+    // The owner's lines on refused steps in `result`, stored with the lines for every other reader
+    // to read theirs in place of them (`runEndFor`).
+    let refused = opts?.refused;
     ({ status } = withMemberNotes(result, status, memberNotes));
     // Kept for the end row, which reads the running entry. Both: the slot the caller passed is
     // that entry in the run's catch, where the lookup can miss it (outside the run's context,
@@ -1193,8 +1216,9 @@ export class WorkerLoop {
       const paused = this.#pauseForStop(id);
       result = paused ? ACCESS_ENDED_PAUSED_RESULT : ACCESS_ENDED_RESULT;
       // The access's end stands in for what the run did, its lines included: a mandate reads it
-      // as it is, not the sentence for an end with lines.
+      // as it is, not the sentence for an end with lines. Its result holds no refused step either.
       memberNotes = [];
+      refused = undefined;
       if (paused) {
         // The workflow run's id stays: the run did start, and its trigger names it (`last_run_id`).
         opts = { keepSchedule: true, ...(opts?.runId !== undefined ? { runId: opts.runId } : {}) };
@@ -1225,6 +1249,7 @@ export class WorkerLoop {
       // Why this run failed or never started, as a cause lynox knows; the run's end stores it, or clears it.
       ...(opts?.cause !== undefined ? { cause: opts.cause } : {}),
       ...(memberNotes.length > 0 ? { memberNotes } : {}),
+      ...(refused !== undefined ? { refused } : {}),
       ...(fenced ? { leaseHolder: this.leaseHolder, onLeaseLost } : {}),
       ...(opts?.retryAt !== undefined ? { retryAt: opts.retryAt } : {}),
       ...(opts?.scheduleFrom !== undefined ? { scheduleFrom: opts.scheduleFrom } : {}),
@@ -1435,7 +1460,7 @@ export class WorkerLoop {
     };
     // A webhook event's stop is told here, with the run's push, and not again by the drain.
     endEvent(slot, { state: 'failed', reason: eventLimitStopped(stop.stepsDone), runId });
-    this.#recordRun(this.engine.getTaskManager(), task.id, `${limitStopCard(lang, cause, now)}${report.stored}`, 'limit_stopped', undefined, { cause, runId });
+    this.#recordRun(this.engine.getTaskManager(), task.id, `${limitStopCard(lang, cause, now)}${report.stored}`, 'limit_stopped', undefined, { cause, runId, ...(report.refused !== undefined ? { refused: report.refused } : {}) });
     const hasLines = report.ownerLines !== '' || report.grantLines !== '';
     const tellKey = `limit_stop:${stop.limit}:${String(limitStopPeriod(stop.limit, now))}`;
     if (this.#notRunTold.get(task.id) === tellKey && !hasLines) return;
@@ -2845,9 +2870,10 @@ export class WorkerLoop {
 
   /**
    * The failure alarm (`webhook-alarm.ts`): each ended hour in which a webhook trigger's deliveries
-   * failed verification and none passed is told once, through the drain's own notice path, with
-   * the repeated deliveries named beside the failures. Claimed before it is said, so a second pass
-   * or a second process says nothing more. A trigger that is gone is not told about.
+   * failed verification and none passed is told once, through the drain's own notice path. The push
+   * says the failures and points to the trigger's page, which names the repeats and the way out.
+   * Claimed before it is said, so a second pass or a second process says nothing more. A trigger
+   * that is gone is not told about.
    */
   #sayWebhookAlarms(taskManager: NonNullable<ReturnType<Engine['getTaskManager']>>, counts: WebhookDeliveryCounts): void {
     counts.sweep();
@@ -2855,7 +2881,7 @@ export class WorkerLoop {
       if (!counts.claim(due.triggerId, due.windowStart)) continue;
       const record = taskManager.getTrigger(due.triggerId);
       if (record === undefined || record.id !== due.triggerId) continue;
-      this.#sayEvent(due.triggerId, record.title, webhookAlarmSentence(due.failures, due.duplicates), record);
+      this.#sayEvent(due.triggerId, record.title, this.#notices().webhookAlarm(due.failures), record);
     }
   }
 
@@ -3449,15 +3475,17 @@ export class WorkerLoop {
       // the schedule's run, not the request's (§3.12 point 6, "once per request").
       const taskManager = this.engine.getTaskManager();
       const refusedNotice = typeof err === 'object' && err !== null ? ORIGIN_NOTICE_OF_ERROR.get(err) : undefined;
-      const recordedError = refusedNotice === undefined ? errorMsg : `${refusedNotice}\n\n${errorMsg}`;
+      const recordedError = refusedNotice === undefined ? errorMsg : `${refusedNotice.owner}\n\n${errorMsg}`;
       // A watch that could not read its page failed for a cause lynox told: stored with the run, so
       // the trigger list can say it (`blocked_reason`). Any other error stores none.
       const runCause: RunCause | undefined = status === 'failed' && err instanceof WatchFetchFailure ? { kind: 'watch_fetch', cause: err.watchCause } : undefined;
       const readRefused = status === 'failed' && typeof err === 'object' && err !== null ? HELD_CAUSE_OF_ERROR.get(err) : undefined;
+      // The refusal notice goes with the lines a person with access reads in its place (`runEndFor`).
+      const withRefused = refusedNotice === undefined ? {} : { refused: refusedNotice };
       const leaseEnded = typeof err === 'object' && err !== null ? LEASE_ENDED_OF_ERROR.get(err) : undefined;
       const { retry: willRetry, displaced } = this.#recordRun(taskManager, task.id, recordedError, status, entry,
-        leaseEnded !== undefined ? { runId: leaseEnded.runId, ...(leaseEnded.noRetry ? { noRetry: true as const } : {}) }
-          : readRefused !== undefined ? { cause: readRefused, noRetry: true } : runCause === undefined ? undefined : { cause: runCause });
+        leaseEnded !== undefined ? { runId: leaseEnded.runId, ...(leaseEnded.noRetry ? { noRetry: true as const } : {}), ...withRefused }
+          : readRefused !== undefined ? { cause: readRefused, noRetry: true, ...withRefused } : runCause === undefined ? (refusedNotice === undefined ? undefined : withRefused) : { cause: runCause, ...withRefused });
       if (displaced) this.#logDisplaced(task, err);
 
       // If the task was parked on a human it was interrupted while waiting.
@@ -4904,6 +4932,7 @@ export class WorkerLoop {
     } catch (err: unknown) {
       // A run that fails, times out or is stopped after a send was refused still says so in its
       // recorded result: the owner learns of the refusal from the result, not from the model.
+      // Its failure push carries no refusal lines, so nobody else reads plan or target from them either.
       this.#carryOriginNotice(err, task, () => session.getOriginRefusals?.() ?? []);
       // A page the run was refused before it threw: booked with its cause and not tried again, as below.
       try {
@@ -4996,6 +5025,17 @@ export class WorkerLoop {
       : text;
     const withRefusals = originRefused === null ? result : `${originRefused}\n\n${result}`;
     const truncatedResult = truncate(budgetCut === null ? withRefusals : `${budgetCut}\n\n${withRefusals}`);
+    // The owner's lines in the result, with the lines a person with access reads in their place, as
+    // the pushes below give them (`runEndFor`): after a refused page without the page, and without
+    // the run's text (`read`). Plan and target only as the push below gives them to the person the
+    // run is for: not for a contained run, nor where the plan is hidden from them. Who that person
+    // is is recorded with the run (`forMandate`), not read off the plan later.
+    const refusedFor = questionMandate(runAs);
+    const withRefused: { refused?: RunRefusedLines } = originRefused === null ? {}
+      : { refused: {
+        ...this.#refusedLines(task, originRefused, pushedRefusals, { named: refusedFor !== null && !this.#planHiddenFrom(task, runAs) && !errorTextReduced(this.engine.getToolContext().containment, { threadId: session.sessionId, bulkRunId: task.bulk_run_id ?? undefined }), read: readRefused !== null }),
+        ...(refusedFor !== null ? { forMandate: refusedFor.mandateId } : {}),
+      } };
     // The owner's sentence only for the owner's run whose page waited for a yes: a run for someone the
     // owner let in is refused its pages without a question, whatever the refusal says of itself.
     const ownerAsked = isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals);
@@ -5029,8 +5069,9 @@ export class WorkerLoop {
         // The refused page is all that kept the run from its work unless an unanswered question or a cap
         // ended it too; lynox asks in the chat only for the owner's run whose page waited for a yes.
         // A held overwrite kept it from its work too, so the page is not all.
-        readRefused !== null && !endedByOwner ? { cause: { ...readRefused, ...(questionWentUnanswered || budgetCut !== null || heldAny !== null ? {} : { only: true as const }), ...(isOwnerPrincipal(runAs) && !readsAskedNoOne(refusals) ? { asks: true as const } : {}) }, noRetry: true }
-          : overwriteHeld !== null && !endedByOwner ? { cause: overwriteHeldCause(session.getOverwriteTally?.(), { only: !questionWentUnanswered && budgetCut === null, asks: isOwnerPrincipal(runAs) }) ?? overwriteHeld, noRetry: true } : undefined,
+        readRefused !== null && !endedByOwner ? { cause: { ...readRefused, ...(questionWentUnanswered || budgetCut !== null || heldAny !== null ? {} : { only: true as const }), ...(ownerAsked ? { asks: true as const } : {}) }, noRetry: true, ...withRefused }
+          : overwriteHeld !== null && !endedByOwner ? { cause: overwriteHeldCause(session.getOverwriteTally?.(), { only: !questionWentUnanswered && budgetCut === null, asks: isOwnerPrincipal(runAs) }) ?? overwriteHeld, noRetry: true, ...withRefused }
+          : (withRefused.refused === undefined ? undefined : withRefused),
       );
       // A run that parked and was taken for lost meanwhile: its end was recorded and told where it
       // was taken for lost, so nothing of it is told from here either.
@@ -5522,6 +5563,7 @@ export class WorkerLoop {
       const message = result.error ?? `Pipeline ${task.pipeline_id} execution failed`;
       const failure = result.fixedError !== undefined ? new FixedTextError(message, result.fixedError) : new Error(message);
       // A send a step refused before the run failed is said before the error, as for a task run.
+      // Without plan or target for every person with access, as a workflow's push says them (`refusedForGrants`).
       this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
       const threwAfter = readRefusedCause(result.originRefusals, { asks: !readsAskedNoOne(result.originRefusals) && this.#chatStartAsksOwner(runHistory, planned.id) })
         ?? overwriteHeldCause({ count: 0, held: result.overwritesHeld }, { asks: this.#chatStartAsksOwner(runHistory, planned.id) });
@@ -5543,6 +5585,11 @@ export class WorkerLoop {
       return { lines, report: lines.length > 0 ? `\n${lines.map((l) => `\u2022 ${l}`).join('\n')}` : '' };
     };
     const { report: grantReport } = reportNamed(task.title);
+    // The owner's lines in the report, as it holds them, with the lines every person with access reads
+    // in their place: without plan or target, as the run's push says them (`refusedForGrants`).
+    const workflowOwner = this.#originRefusedNotice(task, result.originRefusals ?? []);
+    const workflowRefused: RunRefusedLines | undefined = workflowOwner === null ? undefined
+      : this.#refusedLines(task, workflowOwner.split('\n').map((l) => `\u2022 ${l}`).join('\n'), result.originRefusals ?? [], { named: false, bullet: true });
     // A page the run was refused is named in its stored result and in the Triggers view, and in no
     // sentence that leaves for a device, a webhook's report or the owner's next chat turn: its host
     // can come from outside content.
@@ -5566,6 +5613,7 @@ export class WorkerLoop {
         stored: grantReport,
         ownerLines: grantLines.length > 0 ? `\n${grantLines.map((l) => `\u2022 ${l}`).join('\n')}` : '',
         grantLines: grantRefused !== null ? `\n${grantRefused}` : '',
+        refused: workflowRefused,
       });
       return;
     }
@@ -5588,6 +5636,7 @@ export class WorkerLoop {
         // run read, which every grant reads only as the fixed sentence.
         refusedForGrants: () => this.#grantRefusedNotice(result.originRefusals ?? [], null),
         runId: result.runId,
+        refused: workflowRefused,
       });
       return;
     }
@@ -5601,7 +5650,7 @@ export class WorkerLoop {
     // retry fails at the same step.
     // Nor is one that held an overwrite: the retry would be held the same way.
     this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${readRefused !== null || overwriteHeld !== null ? 'failed' : result.status ?? 'unknown'}${grantReport}`, 'failed', undefined,
-      { runId: result.runId, ...(readRefused !== null ? { cause: { ...readRefused, ...(result.readsRefusedOnly === true && heldAny === null ? { only: true as const } : {}), ...(!readsAskedNoOne(result.originRefusals) && this.#chatStartAsksOwner(runHistory, planned.id) ? { asks: true as const } : {}) }, noRetry: true as const }
+      { runId: result.runId, refused: workflowRefused, ...(readRefused !== null ? { cause: { ...readRefused, ...(result.readsRefusedOnly === true && heldAny === null ? { only: true as const } : {}), ...(!readsAskedNoOne(result.originRefusals) && this.#chatStartAsksOwner(runHistory, planned.id) ? { asks: true as const } : {}) }, noRetry: true as const }
         : overwriteHeld !== null ? { cause: overwriteHeldCause({ count: 0, held: result.overwritesHeld }, { only: heldOnly, asks: this.#chatStartAsksOwner(runHistory, planned.id), limitStopped: result.limitStop !== undefined }) ?? overwriteHeld, noRetry: true as const }
         : result.replayRefused === true ? { noRetry: true as const } : {}) });
     // A webhook run's failure is told by the drain, from its event, and opens no chat thread:
@@ -5888,7 +5937,7 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly haltReason?: string; readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: () => string | null; readonly toldOnLastAttempt?: true; readonly runId?: string | undefined; readonly booked?: RunBooked }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly haltReason?: string; readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: () => string | null; readonly toldOnLastAttempt?: true; readonly runId?: string | undefined; readonly refused?: RunRefusedLines | undefined; readonly booked?: RunBooked }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
@@ -5904,9 +5953,11 @@ export class WorkerLoop {
     if (taskManager) {
       // A bulk run whose lease this loop lost (`displaced`, see `#recordRun`) is not this loop's to
       // end or to tell: nothing was booked here, and nothing is told from here either.
+      // Refused steps only with the summary as given: a bulk halt's record for readers holds none.
+      const refused = recordAs === null && opts?.refused !== undefined ? { refused: opts.refused } : {};
       // `booked`: the caller recorded the run already, inside a transaction of its own, and only
       // the telling is left for after it committed.
-      const recorded = opts?.booked ?? this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true || opts?.runId !== undefined ? { ...(opts?.noRetry === true ? { noRetry: true } : {}), ...(opts?.runId !== undefined ? { runId: opts.runId } : {}) } : undefined);
+      const recorded = opts?.booked ?? this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true || opts?.runId !== undefined || refused.refused !== undefined ? { ...(opts?.noRetry === true ? { noRetry: true } : {}), ...(opts?.runId !== undefined ? { runId: opts.runId } : {}), ...refused } : undefined);
       if (recorded.displaced) {
         this.#logDisplaced(task);
         return;
