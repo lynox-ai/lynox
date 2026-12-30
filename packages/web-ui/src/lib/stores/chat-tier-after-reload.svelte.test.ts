@@ -230,4 +230,18 @@ describe('the tier a contained chat on Fast shows', () => {
 		await settle();
 		expect(store.getDisplayTier()).toBe('deep');
 	});
+
+	it('is the pick again once a containment that could not be checked is taken back', async () => {
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: true, contained_unknown: 'provisioned', floor_tier: 'balanced' };
+		await reload();
+		await store.reconcileThread();
+		await settle();
+		expect(store.getThreadContained()).toBe(true);
+		expect(store.getDisplayTier()).toBe('balanced');
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: false };
+		await store.reconcileThread();
+		await settle();
+		expect(store.getThreadContained()).toBe(false);
+		expect(store.getDisplayTier()).toBe('fast');
+	});
 });
