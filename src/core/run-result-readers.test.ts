@@ -407,9 +407,10 @@ describe("a run's end with member lines, by reader", () => {
     seedForeignWorkflow('w');
     tm.recordTaskRun('w', REPLY, 'halted', { memberNotes: [LINE] });
     const raw: unknown = JSON.parse(stored('w').last_run_member_notes!);
-    expect(raw).toEqual({ lines: [LINE], runOf: 'workflow' });
-    // An engine from before reads an object with none of these keys as the mark: fail-closed.
-    for (const key of ['withheld', 'migrated', 'owner']) expect(raw).not.toHaveProperty(key);
+    // Every engine from before reads the lines from `migrated`, as it reads a v80 entry: a release
+    // without the mark would read any other object as no line, and anyone but the owner the result.
+    expect(raw).toEqual({ lines: [LINE], migrated: LINE, runOf: 'workflow' });
+    for (const key of ['withheld', 'owner']) expect(raw).not.toHaveProperty(key);
     const row = history.getTrigger('w')!;
     expect(row.last_run_member_notes).toEqual([LINE]);
     expect(row.last_run_of).toBe('workflow');
@@ -480,7 +481,7 @@ describe("a run's end with member lines, by reader", () => {
     tm.recordTaskRun('refused', `${block}\n\nUpdated ${host}.`, 'halted', { memberNotes: [LINE], refused: { owner: block, named: null, hidden: null } });
     expect(JSON.parse(stored('refused').last_run_member_notes!)).toHaveProperty('runOf', 'workflow');
     clearStoreHostRemains(engine.getDb(), 'conn-x', [host], [], '2026-12-24T00:00:00.000Z');
-    expect(JSON.parse(stored('refused').last_run_member_notes!)).toEqual({ lines: [LINE], runOf: 'workflow' });
+    expect(JSON.parse(stored('refused').last_run_member_notes!)).toEqual({ lines: [LINE], migrated: LINE, runOf: 'workflow' });
   });
 });
 

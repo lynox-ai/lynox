@@ -2157,7 +2157,7 @@ describe('Task Tools', () => {
           const id = tm.listTriggers().find((x) => x.title === title)!.id;
           tm.recordTaskRun(id, NOTE, 'failed', { memberNotes: [LINE] });
           engine.getDb().prepare('DELETE FROM workflows WHERE id = ?').run(wf);
-          expect(JSON.parse(String(column(title))), 'positive control: foreign only by the record').toEqual({ lines: [LINE], runOf: 'workflow' });
+          expect(JSON.parse(String(column(title))), 'positive control: foreign only by the record').toEqual({ lines: [LINE], migrated: LINE, runOf: 'workflow' });
           const out = await taskListTool.handler({}, makeAgent());
           const rest = after(out, title);
           expect(rest[1]).toBe(NOBODY);
