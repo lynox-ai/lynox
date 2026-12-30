@@ -5,6 +5,7 @@ import type { PlannedPipeline } from '../types/pipeline.js';
 import { dropContentChats, markCreatedFromChat, readContentChatRows, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { storedUntrustedCause, type UntrustedCause } from './untrusted-signals.js';
 import { workflowIsErased } from './erased-plans.js';
+import { originConfirmable, originConfirmDigest, type ConfirmableWorkflow, type ConfirmedWorkflow, type OriginConfirmOutcome } from './origin-confirm.js';
 import { mandateTouched, nextWorkflowStamp, stampedReadHosts, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, workflowStepHosts, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
 
 /**
@@ -385,6 +386,44 @@ export class WorkflowStore {
   readsForeign(id: string): boolean {
     const r = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null } | undefined;
     return r !== undefined && r.created_untrusted !== 'none';
+  }
+
+  /** The row a confirmation of origin reads (`origin-confirm.ts`), or undefined without the row. */
+  private _originRow(id: string): (ConfirmableWorkflow & ConfirmedWorkflow & { id: string }) | undefined {
+    return this.db.prepare(
+      `SELECT id, name, description, definition_json, created_untrusted, created_by, created_mandate_id,
+              mandate_editor, mandate_editor_id, covered_created_by, covered_edited_by
+       FROM workflows WHERE id = ?`,
+    ).get(id) as (ConfirmableWorkflow & ConfirmedWorkflow & { id: string }) | undefined;
+  }
+
+  /**
+   * What the owner confirms for the workflow with exactly this id (`origin-confirm.ts`): its
+   * digest with the stored description, 'not_confirmable' for a row that cannot be confirmed,
+   * undefined without the row.
+   */
+  originConfirmExpect(id: string): { expect: string; description: string } | 'not_confirmable' | undefined {
+    const r = this._originRow(id);
+    if (r === undefined) return undefined;
+    return originConfirmable(r) ? { expect: originConfirmDigest(r), description: r.description ?? '' } : 'not_confirmable';
+  }
+
+  /**
+   * The owner's confirmation of a workflow saved before its origin was recorded: stores 'none' as
+   * its mark when the row can be confirmed and still is what the owner was shown (`expect`), and
+   * changes nothing else. A row that got a mark in the meantime keeps it.
+   */
+  confirmOwnerOrigin(id: string, expect: string): OriginConfirmOutcome {
+    return this.db.transaction((): OriginConfirmOutcome => {
+      const r = this._originRow(id);
+      if (r === undefined) return 'not_found';
+      if (!originConfirmable(r)) return 'not_confirmable';
+      if (originConfirmDigest(r) !== expect) return 'changed';
+      const changed = this.db.prepare(
+        "UPDATE workflows SET created_untrusted = 'none' WHERE id = ? AND created_untrusted IS NULL",
+      ).run(r.id).changes;
+      return changed > 0 ? 'confirmed' : 'not_confirmable';
+    })();
   }
 
   authorship(id: string): WorkflowAuthorship | undefined {

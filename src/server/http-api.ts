@@ -10999,7 +10999,7 @@ export class LynoxHTTPApi {
       // library agrees with the schedule handler on cron-eligibility (otherwise a
       // legacy autonomous workflow with no stored mode hides its Schedule button).
       const { inferPipelineMode, stepsThatAsk } = await import('../orchestrator/human-in-the-loop.js');
-      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; sitesUnconfirmed?: { count: number; afterOutside: boolean; originUnrecorded?: true }; chat_unreadable?: true }> = [];
+      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; sitesUnconfirmed?: { count: number; afterOutside: boolean; originUnrecorded?: true }; originConfirmable?: true; chat_unreadable?: true }> = [];
       // Whom the Run button runs each one as, for the owner only: a mandate's email is not another
       // mandate's to read (1055, ux U-063). Absent for the owner's own workflows.
       const viewer = this._principalOf(req);
@@ -11127,6 +11127,10 @@ export class LynoxHTTPApi {
             const unrecorded = history.workflowOriginUnrecorded(row.id);
             return count === 0 ? {} : { sitesUnconfirmed: { count, afterOutside: history.workflowTakenIn(row.id) !== 'none', ...(unrecorded ? { originUnrecorded: true as const } : {}) } };
           })(),
+          // The owner's way to make a workflow saved before its origin was recorded count as their
+          // own (`origin-confirm.ts`): only on a row the confirmation accepts.
+          ...(ownerViews && history.workflowOriginConfirmable(row.id)
+            ? { originConfirmable: true as const } : {}),
           ...(() => {
             if (!ownerViews) return refusal === null ? {} : { schedule_refusal: refusal };
             const runAs = workflowRunsAs(authorshipOrNone(() => history.getWorkflowAuthorship(row.id)));
@@ -11745,6 +11749,40 @@ export class LynoxHTTPApi {
     // marks are covered, what moves on the other plans, and the connections a run as the owner no
     // longer uses, with the digest the takeover is held to. Its own routes: the stamp's `expect`
     // never covers a mark. Not held to the plan pause: a workflow is taken over without a plan.
+    // "Confirm origin" (`origin-confirm.ts`): the owner, in a browser session, makes a workflow
+    // saved before its origin was recorded count as their own, so its runs no longer start as
+    // after outside content. The preview shows its steps and their digest; the confirmation sends
+    // the digest back and stores the clean mark, and nothing else. A token is refused, the
+    // owner's included: a script or a tool must never be able to make a plan the owner's.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/workflows/:id/confirm-origin-preview', async (_req, res, params) => {
+      const history = engine.getRunHistory();
+      if (!requireService(res, history, 'History')) return;
+      const planned = history.getWorkflowExact(params['id']!);
+      const shown = planned === undefined ? undefined : history.workflowOriginConfirmExpect(planned.id);
+      if (planned === undefined || shown === undefined) { errorResponse(res, 404, 'Workflow not found'); return; }
+      if (shown === 'not_confirmable') { errorResponse(res, 409, 'This workflow has no origin to confirm.', 'not_confirmable'); return; }
+      jsonResponse(res, 200, { name: planned.name, description: shown.description, steps: await stepsShown(planned), parameters: (planned.parameters ?? []).map((p) => p.name), expect: shown.expect });
+    }, ownerOnly('confirm a workflow\'s origin')));
+
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/workflows/:id/confirm-origin', async (req, res, params, body) => {
+      if (this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
+        errorResponse(res, 403, 'A workflow\'s origin is confirmed only in the owner\'s browser session, not with a token.', 'session_only');
+        return;
+      }
+      const expected = body !== null && typeof body === 'object' && typeof (body as { expect?: unknown }).expect === 'string'
+        ? (body as { expect: string }).expect : undefined;
+      if (expected === undefined) { errorResponse(res, 400, '"expect" is required: confirm from the preview.', 'expect_required'); return; }
+      const history = engine.getRunHistory();
+      if (!requireService(res, history, 'History')) return;
+      const planned = history.getWorkflowExact(params['id']!);
+      if (planned === undefined) { errorResponse(res, 404, 'Workflow not found'); return; }
+      const out = history.confirmWorkflowOrigin(planned.id, expected);
+      if (out === 'not_found') { errorResponse(res, 404, 'Workflow not found'); return; }
+      if (out === 'changed') { errorResponse(res, 409, 'Nothing confirmed: the workflow has changed in the meantime.', 'changed'); return; }
+      if (out === 'not_confirmable') { errorResponse(res, 409, 'This workflow has no origin to confirm.', 'not_confirmable'); return; }
+      jsonResponse(res, 200, { confirmed: true });
+    }, ownerOnly('confirm a workflow\'s origin')));
+
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/workflows/:id/takeover-preview', async (_req, res, params) => {
       const deps = this.#workflowTakeoverDeps(res);
       if (deps === null) return;

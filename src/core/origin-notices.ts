@@ -182,6 +182,9 @@ export interface OriginRefusal {
    *  (`WorkflowStore.originUnrecorded`): the notice says so, and for a page names the owner's way
    *  to the sites it may read without asking. */
   readonly reason?: 'data' | 'headerData' | 'originUnrecorded' | undefined;
+  /** With `reason: 'originUnrecorded'`: the owner can confirm the workflow's origin
+   *  (`origin-confirm.ts`), so the notice names that way instead (`runNoticeText`). */
+  readonly originConfirmable?: true | undefined;
   /** A read of hosts in the one form a workflow's stamp lets through (`Agent._ownerKnownVerdict`):
    *  its address read, not carried on, and nothing in it that may carry data. Set by the agent, so a
    *  run's reason is said only where the stamp would help. */
@@ -1674,18 +1677,25 @@ function runNoticeText(name: string | null, refusal: OriginRefusal, lang: Notice
       : `${trigger} did not send to ${list}: the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it sends again.`;
   }
   // The owner's way is the workflow's stamp preview, whose confirm lists the sites its steps name.
+  // The owner can confirm the workflow as theirs (`origin-confirm.ts`): that way is named, for a page
+  // instead of the stamp's and for a send as its only way. Otherwise a page names the stamp's.
+  const confirmWayDe = 'Wähle unter Automation → Workflows bei diesem Workflow „Workflow bestätigen“. Danach läuft er wie ein Workflow, den du gespeichert hast.';
+  const confirmWayEn = 'Choose “Confirm workflow” for this workflow under Automation → Workflows. After that it runs like a workflow you saved.';
+  const confirmable = refusal.originConfirmable === true;
+  const pageWayDe = confirmable ? confirmWayDe : 'Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, gelten danach als von dir genannt.';
+  const pageWayEn = confirmable ? confirmWayEn : 'Open the workflow under Automation → Workflows and choose “Review sites”. Sites you confirm there then count as named by you.';
   if (refusal.reason === 'originUnrecorded' && noun === 'page') {
     return lang === 'de'
-      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${many ? 'gelten diese Adressen' : 'gilt diese Adresse'} als nicht von dir genannt. Öffne den Workflow unter Automation → Workflows und wähle „Seiten prüfen“. Seiten, die du dort bestätigst, gelten danach als von dir genannt. ${tail}`
-      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${many ? 'these addresses count' : 'this address counts'} as not named by you. Open the workflow under Automation → Workflows and choose “Review sites”. Sites you confirm there then count as named by you. ${tail}`;
+      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${many ? 'gelten diese Adressen' : 'gilt diese Adresse'} als nicht von dir genannt. ${pageWayDe} ${tail}`
+      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${many ? 'these addresses count' : 'this address counts'} as not named by you. ${pageWayEn} ${tail}`;
   }
   // A send: the stamp lists only sites a run reads from, so no way is named here; a write a grant
   // withheld has its own line with the way (`unrecordedGrantNotice`).
   if (refusal.reason === 'originUnrecorded') {
     const recipient = isRecipientNoun(noun);
     return lang === 'de'
-      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${recipient ? (many ? 'gelten diese Empfänger' : 'gilt dieser Empfänger') : (many ? 'gelten diese Adressen' : 'gilt diese Adresse')} als nicht von dir genannt. ${tail}`
-      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${recipient ? (many ? 'these recipients count' : 'this recipient counts') : (many ? 'these addresses count' : 'this address counts')} as not named by you. ${tail}`;
+      ? `${trigger} hat nicht an ${list} gesendet: Woher sein Workflow stammt, ist nicht vermerkt, weil er vor einem Update gespeichert wurde. Darum ${recipient ? (many ? 'gelten diese Empfänger' : 'gilt dieser Empfänger') : (many ? 'gelten diese Adressen' : 'gilt diese Adresse')} als nicht von dir genannt. ${confirmable ? `${confirmWayDe} ` : ''}${tail}`
+      : `${trigger} did not send to ${list}: where its workflow comes from is not recorded, because it was saved before an update, so ${recipient ? (many ? 'these recipients count' : 'this recipient counts') : (many ? 'these addresses count' : 'this address counts')} as not named by you. ${confirmable ? `${confirmWayEn} ` : ''}${tail}`;
   }
   const from = fromText(origin, lang);
   if (lang === 'de') {

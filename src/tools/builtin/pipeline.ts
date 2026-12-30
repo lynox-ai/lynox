@@ -1013,7 +1013,7 @@ export function headlessRunTaint(seed: UntrustedCause | undefined, params: Recor
  * withholds says why too (`RunTaint.unrecordedOrigin`). Call it after the run's `onOriginRefused`
  * is set: it is that hook it tells.
  */
-export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecordedHosts?: ReadonlySet<string>): void {
+export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecordedHosts?: ReadonlySet<string>, originConfirmable?: boolean): void {
   if (takenIn === 'none') return;
   const onlyCause = taint.seeded === 'none';
   if (onlyCause) taint.seeded = takenIn;
@@ -1027,7 +1027,9 @@ export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause, unrecor
     const own = taint.earned === 'none' && r.reason === undefined && r.asksNoOne !== true;
     const stampWay = own && isRefusedRead(r) && r.plainHostRead === true && r.targets.values.every((h) => unrecordedHosts.has(h));
     // A send says why the run counts as after outside content, not that a target came from it.
-    told(stampWay || (own && r.grantWithheldUnrecorded === true && takesUnrecordedSendReason(r)) ? { ...r, reason: 'originUnrecorded' } : r);
+    told(stampWay || (own && r.grantWithheldUnrecorded === true && takesUnrecordedSendReason(r))
+      ? { ...r, reason: 'originUnrecorded', ...(originConfirmable === true ? { originConfirmable: true as const } : {}) }
+      : r);
   };
 }
 
@@ -1233,7 +1235,8 @@ export async function runSavedWorkflow(
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
     const authorTakenIn = runHistory.workflowTakenIn(planned.id);
     // The owner's way out is said only in a run for the owner: a mandate's run reads no stamp.
-    seedFromAuthor(headlessTaint, authorTakenIn, authorTakenIn !== 'none' && isOwnerPrincipal(runtime.principal) && runHistory.workflowOriginUnrecorded(planned.id) ? new Set(workflowStepHosts(planned)) : undefined);
+    const unrecordedHosts = authorTakenIn !== 'none' && isOwnerPrincipal(runtime.principal) && runHistory.workflowOriginUnrecorded(planned.id) ? new Set(workflowStepHosts(planned)) : undefined;
+    seedFromAuthor(headlessTaint, authorTakenIn, unrecordedHosts, unrecordedHosts !== undefined && runHistory.workflowOriginConfirmable(planned.id));
     headlessTaint.failOnRefusedRead = true;
     if (stampedHosts !== undefined) headlessTaint.confirmedReadHosts = stampedHosts;
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
@@ -1828,7 +1831,8 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     const runTaint = newRunTaint(deps.parentAgent);
     const heldAuthor = heldTakenIn(planned);
     const authorTakenIn = heldAuthor ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none';
-    seedFromAuthor(runTaint, authorTakenIn, heldAuthor === undefined && authorTakenIn !== 'none' && isOwnerPrincipal(runAs) && deps.runHistory?.workflowOriginUnrecorded(planned.id) === true ? new Set(workflowStepHosts(planned)) : undefined);
+    const unrecordedHosts = heldAuthor === undefined && authorTakenIn !== 'none' && isOwnerPrincipal(runAs) && deps.runHistory?.workflowOriginUnrecorded(planned.id) === true ? new Set(workflowStepHosts(planned)) : undefined;
+    seedFromAuthor(runTaint, authorTakenIn, unrecordedHosts, unrecordedHosts !== undefined && deps.runHistory?.workflowOriginConfirmable(planned.id) === true);
     // The workflow's own stamped hosts, never the caller's (`RunTaint.confirmedReadHosts`): read off
     // the copy whose stamp was asked above, only while it holds there, only when this run changes
     // none of its steps, only for a run nobody watches (the preview says the list holds for a run on

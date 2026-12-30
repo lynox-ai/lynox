@@ -3283,6 +3283,18 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
       expect(told.map((r) => r.reason)).toEqual(['originUnrecorded']);
     });
 
+    it('carries that the owner can confirm the workflow\'s origin, and only then', () => {
+      for (const confirmable of [true, false, undefined]) {
+        const told: OriginRefusal[] = [];
+        const taint: RunTaint = { seeded: 'none', earned: 'none', onOriginRefused: (r) => { told.push(r); } };
+        seedFromAuthor(taint, 'conversation', HOSTS, confirmable);
+        taint.onOriginRefused!(page());
+        // A refusal the reason is not given to carries no way either.
+        taint.onOriginRefused!(page({ reason: 'data' }));
+        expect(told.map((r) => [r.reason, r.originConfirmable])).toEqual(Array.of(['originUnrecorded', confirmable === true ? true : undefined], ['data', undefined]));
+      }
+    });
+
     it('is not given once the run has read outside content of its own, though it had not when it started', () => {
       const { taint, told } = seeded();
       taint.earned = 'external-tool';

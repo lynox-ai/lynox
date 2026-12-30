@@ -3958,6 +3958,22 @@ export class RunHistory {
     return this._workflowStore?.originUnrecorded(id) ?? false;
   }
 
+  /** See `WorkflowStore.originConfirmExpect`. Throws without engine.db. */
+  workflowOriginConfirmExpect(id: string): { expect: string; description: string } | 'not_confirmable' | undefined {
+    return this._requireWorkflowStore().originConfirmExpect(id);
+  }
+
+  /** Whether the owner can confirm the origin of the workflow with exactly this id
+   *  (`origin-confirm.ts`); false without engine.db or without the row. */
+  workflowOriginConfirmable(id: string): boolean {
+    return typeof this._workflowStore?.originConfirmExpect(id) === 'object';
+  }
+
+  /** See `WorkflowStore.confirmOwnerOrigin`. Throws without engine.db. */
+  confirmWorkflowOrigin(id: string, expect: string): import('./origin-confirm.js').OriginConfirmOutcome {
+    return this._requireWorkflowStore().confirmOwnerOrigin(id, expect);
+  }
+
   /** Whether the stored text of the workflow with exactly this id may have come from outside
    *  (`WorkflowStore.readsForeign`); true without engine.db, where nothing records it. */
   workflowReadsForeign(id: string): boolean {
