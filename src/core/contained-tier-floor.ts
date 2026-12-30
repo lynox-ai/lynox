@@ -12,7 +12,7 @@
  * contained in the middle of a turn: the read and the drafts came in the same turn.
  */
 import { cpSuppliesLLMKey } from '../contract/vocab.js';
-import type { LynoxUserConfig } from '../types/index.js';
+import { isBlockedModelId, type LynoxUserConfig } from '../types/index.js';
 import { providerListApplies } from './contained-providers.js';
 import { readEnvAlias } from './env.js';
 import type { NoticeLanguage } from './notice-language.js';
@@ -106,6 +106,9 @@ export interface ContainedFloorInput {
    * it is available on this instance and is not the strategy already chosen.
    */
   readonly balancedStrategyOffered: boolean;
+  /** Whether the Balanced model is on the instance's model blocklist (`blocked_model_ids`):
+   *  then it is not raised to, measured or not. */
+  readonly balancedBlocked: boolean;
 }
 
 /**
@@ -122,9 +125,10 @@ export function containedFloorFor(input: ContainedFloorInput): ContainedFloor | 
   const sameWire = input.fast.provider === input.balanced.provider
     && input.fast.apiBaseURL === input.balanced.apiBaseURL
     && input.fast.apiKey === input.balanced.apiKey;
-  if (sameWire && isMeasuredFloorModel(input.balanced)) return { kind: 'raise', model: input.balanced.modelId };
+  if (sameWire && isMeasuredFloorModel(input.balanced) && !input.balancedBlocked) return { kind: 'raise', model: input.balanced.modelId };
   const t = NOT_MEASURED[input.language];
-  const ownerTail = input.balancedStrategyOffered ? t.choose(BALANCED_STRATEGY_NAME[input.language]) : t.owner;
+  // A blocked model is the operator's choice, not a strategy the owner could change: support only.
+  const ownerTail = input.balancedStrategyOffered && !input.balancedBlocked ? t.choose(BALANCED_STRATEGY_NAME[input.language]) : t.owner;
   return { kind: 'refuse', owner: `${t.lead} ${ownerTail}`, person: `${t.lead} ${t.person}` };
 }
 
@@ -146,13 +150,15 @@ export function instanceContainedFloor(input: {
     isManagedTier: cpSuppliesLLMKey(readEnvAlias('LYNOX_BILLING_TIER') ?? null),
     blockedModelIds: uc.blocked_model_ids,
   });
+  const balanced = resolveTierModel('balanced', input.baseProvider);
   return containedFloorFor({
     tier: input.tier,
     listApplies: true,
     maxTier: uc.max_tier,
     fast: input.agentSnap,
-    balanced: resolveTierModel('balanced', input.baseProvider),
+    balanced,
     language: input.language,
     balancedStrategyOffered: presets['balanced']?.available === true && uc.tier_preset !== 'balanced',
+    balancedBlocked: isBlockedModelId(balanced.modelId, uc.blocked_model_ids),
   });
 }

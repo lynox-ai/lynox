@@ -3599,8 +3599,10 @@ export class Session {
     // being wrong.
     const streamHandler: EmittingStreamHandler = async (event: EmittedStreamEvent) => {
       if (event.type === 'turn_end') {
-        // Inject actual model so the client can compute correct costs
-        (event as { model?: string }).model = model;
+        // Inject actual model so the client can compute correct costs: the floor model once a
+        // contained chat moved to it (`contained-tier-floor.ts`), the agent's own model otherwise.
+        const running = this.agent as { containedFloorRaised?: unknown; model?: unknown } | null;
+        (event as { model?: string }).model = running?.containedFloorRaised === true && typeof running.model === 'string' ? running.model : model;
         // Inject the effective context window so the CLI footer (+ any client)
         // meters usage against the real per-tier window instead of a hardcoded
         // 200k — managed Mistral 262k, self-host/BYOK declared, user-cap, etc.

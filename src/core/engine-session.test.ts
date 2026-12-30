@@ -5333,6 +5333,21 @@ describe('the contained-chat floor reaches the agent on every way the session la
     expect(lastBuilt().containedFloor).toBeUndefined();
   });
 
+  it('names the floor model on turn_end once the agent moved, so the chat prices the turn right', async () => {
+    const { session } = await createEngineAndSession({ model: 'fast' });
+    const onStream = (vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as { onStream: (e: unknown) => Promise<void> }).onStream;
+    const agent = (session as unknown as { agent: { containedFloorRaised?: boolean; model?: string } }).agent;
+    const turnEnd = () => ({ type: 'turn_end', usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn' } as { model?: string });
+    const before = turnEnd();
+    await onStream(before);
+    expect(before.model).toBe('claude-haiku-4-5-20251001');
+    agent.containedFloorRaised = true;
+    agent.model = 'claude-sonnet-4-6';
+    const after = turnEnd();
+    await onStream(after);
+    expect(after.model).toBe('claude-sonnet-4-6');
+  });
+
   it('writes the line that the chat works on Balanced once per chat, not once per run', async () => {
     const { engine, session } = await createEngineAndSession({ model: 'fast' });
     const store = engine.getThreadStore()!;

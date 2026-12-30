@@ -1017,9 +1017,11 @@ export class Agent implements IAgent {
   /** See `AgentConfig.onContainedFloorRaised`. */
   private readonly onContainedFloorRaised: (() => void) | undefined;
   private _containedFloorRaised = false;
+  /** The model this agent was built on: the one its floor was decided for. */
+  private readonly _floorFromModel: string;
   /** What the caller asked for, kept for a floor move off a model that cannot take it (Haiku). */
-  private readonly _requestedThinking: ThinkingMode;
-  private readonly _requestedEffort: EffortLevel;
+  private _requestedThinking: ThinkingMode;
+  private _requestedEffort: EffortLevel;
   /** Whether thinking and effort are off because of the model alone (Haiku), not the provider. */
   private _thinkingOffForModel: boolean;
   private knowledgeContext: string | undefined;
@@ -1674,11 +1676,19 @@ export class Agent implements IAgent {
   }
 
   /** Override effort for the next run without recreating the agent. */
-  setEffort(level: EffortLevel | undefined): void { this.effort = level; }
+  setEffort(level: EffortLevel | undefined): void {
+    this.effort = level;
+    // Kept for a floor move off a model that cannot take it, so the run's own choice survives it.
+    if (level !== undefined) this._requestedEffort = level;
+  }
   getEffort(): EffortLevel | undefined { return this.effort; }
 
   /** Override thinking mode for the next run without recreating the agent. */
-  setThinking(mode: ThinkingMode): void { this.thinking = mode; }
+  setThinking(mode: ThinkingMode): void {
+    this.thinking = mode;
+    // See setEffort: the run's choice is what a floor move restores.
+    this._requestedThinking = mode;
+  }
   getThinking(): ThinkingMode { return this.thinking; }
   /** Init-time warnings (e.g. thinking-flag dropped on Mistral). Stream to UI as toast events. */
   getWarnings(): readonly AgentWarning[] { return this.warnings; }
@@ -2056,6 +2066,7 @@ export class Agent implements IAgent {
       ? new CostGuard(config.costGuard, config.model)
       : null;
     this.containedFloor = config.containedFloor;
+    this._floorFromModel = config.model;
     this.onContainedFloorRaised = config.onContainedFloorRaised;
     this.client = createLLMClient({
       provider: config.provider,
@@ -2315,6 +2326,11 @@ export class Agent implements IAgent {
    */
   private _helperModel(): { client: Anthropic; modelId: string; betas: string[] | undefined } {
     if (this.modelPinnedByProfile) {
+      return { client: this.client, modelId: this.model, betas: undefined };
+    }
+    // A contained chat that moved off fast sends its helper calls to its floor model too: they
+    // carry the chat's last question and answer, store data included.
+    if (this._containedFloorRaised) {
       return { client: this.client, modelId: this.model, betas: undefined };
     }
     const provider = getActiveProvider();
@@ -4135,6 +4151,10 @@ export class Agent implements IAgent {
   /** Whether this agent moved to its contained-chat floor model (see `contained-tier-floor.ts`). */
   get containedFloorRaised(): boolean { return this._containedFloorRaised; }
 
+  containedFloorForChild(childModel: string): ContainedFloor | undefined {
+    return this.containedFloor !== undefined && childModel === this._floorFromModel ? this.containedFloor : undefined;
+  }
+
   /**
    * The floor of a contained chat on the fast tier, checked before every model request: a chat
    * becomes contained in the middle of a turn (the store read), so the check cannot wait for the
@@ -4144,7 +4164,9 @@ export class Agent implements IAgent {
    */
   private _applyContainedFloor(): void {
     const floor = this.containedFloor;
-    if (floor === undefined || this._containedFloorRaised) return;
+    // The compaction summarizer runs on this agent when its tier is the chat's: it shows the
+    // person nothing, and stopping it would stop the chat's compaction.
+    if (floor === undefined || this._containedFloorRaised || this.isInternalRun) return;
     if (!chatIsContained(this)) return;
     if (floor.kind === 'refuse') {
       const text = isOwnerPrincipal(this.principal) ? floor.owner : floor.person;

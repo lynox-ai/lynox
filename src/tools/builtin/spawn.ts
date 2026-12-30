@@ -1765,6 +1765,10 @@ async function executeThinker(
     // A profile pins endpoint and model as one pair (`AgentConfig.modelPinnedByProfile`),
     // its own or one inherited from a profiled parent (`resolveSpawnChildRouting`).
     modelPinnedByProfile: pinnedByProfile,
+    // A child on the model the parent was built on works for the same chat (`originThreadId`
+    // below) through the same tier slot, whose wire the floor was checked against, and so gets the
+    // same contained-chat floor. A profile's pinned model is not that slot: none.
+    containedFloor: pinnedByProfile ? undefined : parentAgent.containedFloorForChild?.(model),
     systemPrompt,
     // ⛔ INHERITED, and this line is the transitive half of the scoping: the child
     // registers in the PARENT's scope below, and by carrying that same scope it makes

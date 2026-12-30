@@ -30,7 +30,7 @@ const fwGlm: TierProviderSnapshot = { provider: 'openai', modelId: 'accounts/fir
 
 const base: ContainedFloorInput = {
   tier: 'fast', listApplies: true, maxTier: undefined, fast: haiku, balanced: sonnet46,
-  language: 'de', balancedStrategyOffered: false,
+  language: 'de', balancedStrategyOffered: false, balancedBlocked: false,
 };
 
 const CAP_DE_OWNER = 'Arbeit im Shop braucht mindestens die Stufe Ausgewogen. Auf dieser Instanz ist nur Schnell freigegeben. Willst du das ändern, schreib an support@lynox.ai.';
@@ -72,6 +72,14 @@ describe('the floor of a contained chat', () => {
         person: `${NM_DE} Ändern kann das der Inhaber dieser Instanz.`,
       });
     }
+  });
+
+  it('raises to no model the instance blocks, measured or not, and points only to support', () => {
+    expect(containedFloorFor({ ...base, balancedBlocked: true, balancedStrategyOffered: true })).toEqual({
+      kind: 'refuse',
+      owner: `${NM_DE} Willst du das ändern, schreib an support@lynox.ai.`,
+      person: `${NM_DE} Ändern kann das der Inhaber dieser Instanz.`,
+    });
   });
 
   it('raises only on the wire the agent already sends on', () => {
@@ -164,6 +172,40 @@ describe('an agent on fast whose chat becomes contained in the middle of a turn'
     const err = await agent.send('weiter').then(() => null, (e: unknown) => e);
     expect((err as FixedTextError).fixedText).toBe(CAP_DE_PERSON);
     expect(models()).toEqual([]);
+  });
+
+  it('leaves the compaction summarizer on its model, even where the chat would stop', async () => {
+    mockProcess.mockResolvedValueOnce(endTurn);
+    const { agent, models } = setup({ kind: 'refuse', owner: CAP_DE_OWNER, person: CAP_DE_PERSON }, { contained: true });
+    agent.isInternalRun = true;
+    await agent.send('Fasse zusammen');
+    expect(models()).toEqual(['claude-haiku-4-5-20251001']);
+    expect(agent.containedFloorRaised).toBe(false);
+  });
+
+  it("keeps the run's own effort across the move, and sends its helper calls to the floor model", async () => {
+    mockProcess.mockResolvedValueOnce(endTurn);
+    const { agent } = setup({ kind: 'raise', model: 'claude-sonnet-4-6' }, { contained: true });
+    agent.setEffort('low');
+    await agent.send('weiter');
+    expect(agent.getEffort()).toBe('low');
+    const helper = (agent as unknown as { _helperModel(): { modelId: string } })._helperModel();
+    expect(helper.modelId).toBe('claude-sonnet-4-6');
+    mockProcess.mockResolvedValueOnce(endTurn);
+    const plain = setup({ kind: 'raise', model: 'claude-sonnet-4-6' }, { contained: true });
+    await plain.agent.send('weiter');
+    expect(plain.agent.getEffort()).toBe('high');
+  });
+
+  it('hands its floor only to a child on the model it was built on, also after its own move', async () => {
+    mockProcess.mockResolvedValueOnce(endTurn);
+    const floor = { kind: 'raise', model: 'claude-sonnet-4-6' } as const;
+    const { agent } = setup(floor, { contained: true });
+    expect(agent.containedFloorForChild('claude-haiku-4-5-20251001')).toEqual(floor);
+    expect(agent.containedFloorForChild('claude-sonnet-4-6')).toBeUndefined();
+    await agent.send('weiter');
+    expect(agent.containedFloorRaised).toBe(true);
+    expect(agent.containedFloorForChild('claude-haiku-4-5-20251001')).toEqual(floor);
   });
 
   it('changes nothing for a chat that is not contained, or an agent without a floor', async () => {

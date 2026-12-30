@@ -22,6 +22,8 @@ let threadReads = 0;
 let sessionGone: boolean;
 let reopenOk: boolean;
 let calls: string[];
+/** The tier a session opens on. */
+let openedModel = 'balanced';
 
 /** A page that reloads with chat `t1` open, as this browser kept it. */
 async function reload(): Promise<void> {
@@ -41,6 +43,7 @@ beforeEach(() => {
 	sessionGone = false;
 	reopenOk = true;
 	calls = [];
+	openedModel = 'balanced';
 	threadHold = null;
 	bodyHold = null;
 	threadReads = 0;
@@ -60,7 +63,7 @@ beforeEach(() => {
 		if (url.endsWith('/sessions') && init?.method === 'POST') {
 			if (!reopenOk) return json({ error: 'x' }, 500);
 			sessionGone = false;
-			return json({ sessionId: 't1', model: 'balanced' }, 201);
+			return json({ sessionId: 't1', model: openedModel }, 201);
 		}
 		if (url.endsWith('/threads/t1/messages')) return json({ messages: [] });
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
@@ -207,6 +210,17 @@ describe('the tier a contained chat on Fast shows', () => {
 		await store.reconcileThread();
 		await settle();
 		expect(store.getDisplayTier()).toBe('fast');
+	});
+
+	it('is read too when the chat is opened from the list (resumeThread), not only after a reload', async () => {
+		thread = { id: 't1', model_tier: 'fast', run_tier: 'fast', contained: true, floor_tier: 'balanced' };
+		openedModel = 'fast';
+		await reload();
+		store.newChat();
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getSessionTier()).toBe('fast');
+		expect(store.getDisplayTier()).toBe('balanced');
 	});
 
 	it('is the pick off Fast', async () => {

@@ -419,6 +419,11 @@ export interface IAgent {
    * construction; never to telemetry, error-report, or stdout.
    */
   getProviderConfig(): ProviderConfigSnapshot;
+  /**
+   * The contained-chat floor a child of this agent gets (`contained-tier-floor.ts`): this agent's,
+   * for a child built on the model this agent was built on, on this agent's client. Otherwise none.
+   */
+  containedFloorForChild?(childModel: string): import('../core/contained-tier-floor.js').ContainedFloor | undefined;
   // `EmittingStreamHandler`, not `StreamHandler`: this field is what core's own
   // producers call, so it has to reject an error event that forgot to say
   // whether the turn is over. It does NOT narrow what callers may plug in — a

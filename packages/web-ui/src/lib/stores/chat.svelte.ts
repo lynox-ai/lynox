@@ -5927,11 +5927,12 @@ export async function resumeThread(threadId: string): Promise<void> {
 		if (threadRes.ok) {
 			// thread is null for an old/missing thread (server now returns 200 +
 			// threadMissing instead of 404) — guard before reading.
-			const threadData = (await threadRes.json()) as { thread: { skip_extraction: number; contained?: boolean; contained_unknown?: unknown } | null };
+			const threadData = (await threadRes.json()) as { thread: { skip_extraction: number; contained?: boolean; contained_unknown?: unknown; floor_tier?: unknown } | null };
 			if (threadData.thread) {
 				skipExtraction = !!threadData.thread.skip_extraction;
 				threadContained = threadData.thread.contained === true;
 				threadContainedUnknown = threadContained ? readContainedUnknown(threadData.thread.contained_unknown) : null;
+				threadFloorTier = threadContained && threadData.thread.floor_tier === 'balanced' ? 'balanced' : null;
 			}
 		}
 
