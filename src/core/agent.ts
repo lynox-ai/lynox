@@ -4160,7 +4160,9 @@ export class Agent implements IAgent {
    * becomes contained in the middle of a turn (the store read), so the check cannot wait for the
    * next turn. Contained and a floor to raise to → the agent moves to it, once, on the same client
    * (`containedFloorFor` only raises on the same wire). Contained and none → nothing is sent, the
-   * turn ends with the sentence that says why. Never another request on fast after containment.
+   * turn ends with the sentence that says why. No request of the chat on fast after containment;
+   * the one exception is the internal compaction summarizer (`isInternalRun`), which shows the
+   * person nothing.
    */
   private _applyContainedFloor(): void {
     const floor = this.containedFloor;
