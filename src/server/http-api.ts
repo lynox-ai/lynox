@@ -8616,11 +8616,12 @@ export class LynoxHTTPApi {
       // the workflows' step outputs forgotten and the debug capture's files unlinked. Those steps
       // are recorded as owed in the transaction that deletes the chat, and the record keeps the
       // ones that failed: the engine's erasure sweep runs them again (`retryChatCleanups`), since
-      // a second delete finds no chat. The chat's run still going was stopped above, and with it a
-      // workflow it started: the workflow runs inside that run's tool call and ends with it, before
-      // its next step and at every level of nesting (`endSignal`); its step agents in flight are
-      // aborted through the session's scope. What either writes until it has ended is blanked as
-      // it lands.
+      // a second delete finds no chat. A run this server holds the slot for in the chat was stopped
+      // above (`reclaimRunSlot`), and with it a workflow that run started: the workflow runs inside
+      // its tool call and ends with it, before its next step and at every level of nesting
+      // (`endSignal`); its step agents in flight are aborted through the session's scope. A
+      // background task's turn in the chat holds no such slot and is not stopped here, nor is a
+      // schedule made in it. What a run still going in the chat writes later is blanked as it lands.
       // A contained chat keeps its `contained` rows: they hold ids only.
       const id = params['id']!;
       const runHistory = engine.getRunHistory();

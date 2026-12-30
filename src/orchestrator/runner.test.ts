@@ -2671,6 +2671,8 @@ describe('runManifest — the end of the run that started it', () => {
   // A nested pipeline step runs its sub-steps as a run of its own. The abort scope ends the
   // sub-step agents in flight, but a later phase's agent joins the scope after that abort: the
   // nested run has to read the holding run's end and stop itself, as the outer run does.
+  // The call count is what tells the two apart: without the handoff the nested run starts its
+  // second sub-step. The outer run's error reads its own signals and is the same either way.
   const NESTED: Manifest = { ...MANIFEST, agents: [{ id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [
     { id: 'inner-1', task: 'first' },
     { id: 'inner-2', task: 'second', input_from: ['inner-1'] },
