@@ -160,3 +160,19 @@ describe('nothing on the right of the arrow', () => {
 		expect(inCell(empty!, 'bulk-before')?.textContent).toBe('LX Probe SEO-Titel 2');
 	});
 });
+
+describe('a translated target', () => {
+	const translatedAt = (seq: number, before: string | null, after: string, o: Partial<BulkTarget> = {}): BulkTarget =>
+		targetAt(seq, { kind: 'fields', fields: [{ field: 'tr_title', before, after }] } as BulkTarget['diff'],
+			{ key: `gid://shopify/Product/${seq}#fr/title`, originals: [{ field: 'tr_title', text: 'Olivenöl kalt gepresst', locale: 'de' }], ...o } as Partial<BulkTarget>);
+
+	it('shows only the value a found translation target holds, not the original beside it', async () => {
+		targets = [translatedAt(0, 'Ancien', 'Huile d’olive', { found: true })];
+		await render();
+		const [cell] = cells();
+		expect(inCell(cell!, 'bulk-target-found')?.textContent).toBe(t('bulk.target.found'));
+		expect(inCell(cell!, 'bulk-found-value')?.textContent).toBe('Huile d’olive');
+		expect(inCell(cell!, 'bulk-translated')).toBeNull();
+		expect(inCell(cell!, 'bulk-after')).toBeNull();
+	});
+});
