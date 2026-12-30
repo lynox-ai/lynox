@@ -9,7 +9,7 @@
 	import { tierName } from '../utils/tier-words.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import Icon from '../primitives/Icon.svelte';
-	import { timeAgo } from '../utils/time.js';
+	import { parseStoredTime, timeAgo } from '../utils/time.js';
 	import { runContainedBadgeKey, runContainedNoteKeys, runContainedState } from '../stores/run-contained-text.js';
 
 	// "💬 Fixen" (§4.6): fixing a failed run is chat-with-context, not a bespoke
@@ -413,9 +413,9 @@
 
 								<!-- Timestamp -->
 								<div class="flex justify-between text-[10px] text-text-subtle">
-									<span>{t('workflow.started')}: {new Date(selectedRun.started_at).toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+									<span>{t('workflow.started')}: {parseStoredTime(selectedRun.started_at).toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
 									{#if selectedRun.completed_at}
-										<span>{t('workflow.completed')}: {new Date(selectedRun.completed_at).toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+										<span>{t('workflow.completed')}: {parseStoredTime(selectedRun.completed_at).toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
 									{/if}
 								</div>
 							{/if}
