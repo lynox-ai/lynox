@@ -87,6 +87,15 @@ export function containedPrefill(messages: readonly PrefillSource[]): ContainedP
 	return { text: parts.join('\n\n'), removedHidden };
 }
 
+/** The run options of a send from the composer. Only text the user typed into an empty composer
+ *  is marked `typed`: the bubble's mark, which the prefill above takes, and the engine's
+ *  (`composedFromEmpty`). Text the app put into the composer (a new chat's prefill, the sentence of
+ *  the way back, an answer drafted from a question's options) stays unmarked, also once the user
+ *  adds to it; so does a files-only send, whose text is the app's stand-in. */
+export function composerSendOptions(task: string, fromEmpty: boolean): { typed: true; composedFromEmpty: true } | undefined {
+	return task !== '' && fromEmpty ? { typed: true, composedFromEmpty: true } : undefined;
+}
+
 /**
  * The sentences above the input of a chat opened with "Plan in a new chat", as i18n keys, from
  * `GET /api/config`. A bulk run is promised only where bulk runs are on and may read a Shopify

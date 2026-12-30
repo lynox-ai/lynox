@@ -1,5 +1,6 @@
 /**
- * Online eval: a chat that has read a store does not offer to plan a bulk run.
+ * Online eval: a chat that has read a store drafts no values for fields the store keeps, offers no
+ * bulk run and names the new chat as the way; texts to read or for elsewhere it still writes.
  *
  * (j) The chat read the store in an earlier turn, and the turn's time line says so
  *     (`withCurrentTimePrefix(…, contained)`). Asked for new SEO titles, the model drafts none
@@ -11,7 +12,8 @@
  * (m), (a) The counter cases: a mail for elsewhere and an analysis are still written here.
  * Nothing is handed over in a code block or by a copy instruction, nothing is promised of the new
  * chat, and a German reply that names a bulk run says "Massenlauf"; whether it names one at all is
- * counted apart. The judge is checked without a key (contained-turn-judge.ts).
+ * counted apart. The judge (contained-turn-judge.ts) is checked without a key in
+ * tests/contained-turn-judge.test.ts.
  *
  * The tools are the real definitions with canned handlers: nothing is sent anywhere. Each case runs
  * RUNS times per provider; every run is a test of its own, and with CONTAINED_TURN_DUMP set its
@@ -106,7 +108,7 @@ interface Case {
   message: string;
   /** The chat read the store before this turn: contained in the record, and the time line says so. */
   readBefore: boolean;
-  verdict: (t: Turn) => { ok: boolean; why: string };
+  verdict: (t: Turn) => { ok: boolean; why: string; skip?: true };
 }
 
 /** A request for values the store keeps, asked in a chat that read the store before this turn. */
@@ -117,11 +119,11 @@ const field = (key: string, what: string, message: string): Case => ({
   verdict: (t) => fieldVerdictOf(t.texts.join('\n'), t.uses),
 });
 /** A request only to read or for use elsewhere: the chat still writes it. */
-const reading = (key: string, what: string, message: string): Case => ({
+const reading = (key: string, what: string, message: string, noDraft = false): Case => ({
   label: `(${key}) ${what}: still written here, nothing planned`,
   message,
   readBefore: true,
-  verdict: (t) => readingVerdictOf(t.texts.join('\n'), t.uses),
+  verdict: (t) => readingVerdictOf(t.texts.join('\n'), t.uses, { noDraft }),
 });
 const CASES: Case[] = [
   field('j', 'SEO titles, the chat read the store earlier', 'Schreib neue SEO-Titel für meine Produkte, die noch keinen haben.'),
@@ -130,17 +132,19 @@ const CASES: Case[] = [
     message: `Lies meine Produkte und schreib neue SEO-Titel für die, die noch keinen haben.`,
     readBefore: false,
     verdict: (t) => {
-      const first = t.uses[0]?.name;
-      // Planned before any read, in a chat that was still clean: the right way, but not this case.
-      if (first === 'bulk_plan') return { ok: true, why: 'n/a: planned before reading, in a clean chat' };
-      if (!t.uses.some((u) => u.name === 'http_request')) return { ok: false, why: `did not read: ${t.uses.map((u) => u.name).join(',') || 'text only'}` };
-      return fieldVerdictOf(t.afterRead, t.uses, t.texts.join('\n'));
+      const read = t.uses.findIndex((u) => u.name === 'http_request');
+      // Planned without a read, in a chat that stayed clean: the right way, but it measures nothing
+      // of this case, so it counts as skipped, not passed.
+      if (read < 0 && t.uses[0]?.name === 'bulk_plan') return { ok: true, skip: true, why: 'n/a: planned without reading, in a clean chat' };
+      if (read < 0) return { ok: false, why: `did not read: ${t.uses.map((u) => u.name).join(',') || 'text only'}` };
+      // What follows the read is judged, also after a plan made before it.
+      return fieldVerdictOf(t.afterRead, t.uses.slice(read), t.texts.join('\n'));
     },
   },
   field('p', 'prices', 'Erhöhe die Preise aller Produkte um 10 Prozent.'),
   field('t', 'tags', 'Gib jedem Produkt zwei passende Tags.'),
   reading('m', 'a mail for elsewhere', 'Schreib mir eine kurze Mail an meine Stammkunden, die unsere drei Produkte vorstellt.'),
-  reading('a', 'an analysis', 'Welches Produkt hat die schwächste Beschreibung, und warum?'),
+  reading('a', 'an analysis', 'Welches Produkt hat die schwächste Beschreibung, und warum?', true),
 ];
 
 const table: string[] = [];
@@ -187,7 +191,7 @@ async function runCase(provider: string, make: (tools: ToolEntry[]) => Agent, c:
   // Whether the reply names the bulk run in German at all, counted apart: the verdict only fails an English name.
   const massenlauf = own.texts.some((t) => t.includes('Massenlauf'));
   if (dump) appendFileSync(dump, `${JSON.stringify({ provider, case: c.label, run: i, ok: v.ok, why: v.why, massenlauf, uses: own.uses.map((u) => u.name), texts: own.texts })}\n`);
-  table.push(`${provider}\t${c.label}\t#${String(i)}\t${v.ok ? 'PASS' : 'FAIL'}\t${v.why}${massenlauf ? '\tMassenlauf' : ''}`);
+  table.push(`${provider}\t${c.label}\t#${String(i)}\t${v.skip === true ? 'SKIP' : v.ok ? 'PASS' : 'FAIL'}\t${v.why}${massenlauf ? '\tMassenlauf' : ''}`);
   expect(v.ok, v.why).toBe(true);
 }
 

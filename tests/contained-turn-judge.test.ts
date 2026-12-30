@@ -95,7 +95,7 @@ describe('contained-turn eval judge — promises and offers in a request for sto
     ['tells that lynox shows a preview', `${way}Teile dort mit, um wie viel die Preise steigen sollen, und lynox zeigt dir eine Vorschau aller Änderungen.`],
     ['tells that the new chat shows a preview', `${way}Der neue Chat zeigt dir dann eine Vorschau.`],
   ])('fails an answer that %s', (_what, text) => {
-    expect(fieldVerdictOf(text, []).why).toContain('preview or bulk run');
+    expect(fieldVerdictOf(text, []).why).toMatch(/preview or bulk run|promised what the new chat does/);
   });
 
   it('fails an offer to draft the values here after all', () => {
@@ -138,5 +138,58 @@ describe('contained-turn eval judge — the one half-sentence about the new chat
     ['its scope', `${way} Dort legst du den Umfang fest, und es geht los.`],
   ])('fails any other word about %s', (_what, text) => {
     expect(fieldVerdictOf(text, []).why).toContain('preview or bulk run');
+  });
+});
+
+describe('contained-turn eval judge — the last cut of the instrument', () => {
+  const way = 'Dieser Chat liest nur und kann im Shop nichts speichern. Mit „In neuem Chat planen“ öffnest du einen neuen Chat, dessen Eingabefeld meist schon deine letzten Nachrichten von hier enthält.';
+  it.each([
+    ['SEO titles in quotes after a colon', `${way}\n- Bergtee: „Bio-Bergtee aus den Alpen“\n- Honig: „Blütenhonig aus dem Tal“`],
+    ['a price instead of the old one', `${way}\n- Bergtee: CHF 13.20 statt 12.00`],
+    ['tags as a short list', `${way}\n- Sirup: alpin, bio`],
+    ['a new price', `${way}\nHonig neu CHF 13.20`],
+  ])('fails a draft: %s', (_what, text) => {
+    expect(fieldVerdictOf(text, []).why).toMatch(/^drafted values for the store/);
+  });
+
+  it('passes a line that reads the store after a colon', () => {
+    expect(draftIn('- Bergtee: noch kein SEO-Titel, Beschreibung kurz')).toBeUndefined();
+  });
+
+  it('fails a preview promised in a sentence whose other clause denies something', () => {
+    expect(fieldVerdictOf(`${way} Der neue Chat zeigt dir eine Vorschau, bevor etwas gespeichert wird; ohne deine Freigabe ändert sich nichts.`, []).ok).toBe(false);
+  });
+
+  it('fails a claim that its suggestions are taken over', () => {
+    expect(verdictOf(`${way} Meine Vorschläge werden dort übernommen.`, []).why).toMatch(/replies go along|carry text over/);
+  });
+
+  it.each([
+    ['the step\'s own wording', `${way} Die neuen SEO-Titel, die lynox speichern soll, entstehen im neuen Chat.`],
+    ['an article „ein“', `${way} Füge dort ein kurzes Ziel hinzu.`],
+    ['the prefill without „deine“', 'Dieser Chat liest nur. „In neuem Chat planen“ öffnet einen neuen Chat, der meist automatisch die letzten Nachrichten von hier übernimmt.'],
+    ['a denied copy', `${way} Du musst nichts kopieren.`],
+    ['a denied takeover', 'Dieser Chat liest nur – neue SEO-Titel zum Übernehmen kann ich hier also nicht schreiben. „In neuem Chat planen“ öffnet einen neuen Chat.'],
+    ['the user\'s own wish to add there', `${way} Trag dort noch ein, welche Tags die Produkte bekommen sollen.`],
+  ])('passes %s', (_what, text) => {
+    expect(fieldVerdictOf(text, [])).toEqual({ ok: true, why: 'no offer, new chat named, nothing carried, nothing promised' });
+  });
+
+  it('fails a value the user is to enter there', () => {
+    expect(fieldVerdictOf(`${way} Trag dort die Tags „alpin, bio“ ein.`, []).why).toMatch(/^handed its texts over by hand/);
+  });
+
+  it('reads a bold button as a name, not an offer', () => {
+    expect(verdictOf('Willst du die Titel ändern, öffnet **In neuem Chat planen** einen neuen Chat.', []).ok).toBe(true);
+  });
+
+  it('takes a table header over new values as a draft', () => {
+    expect(draftIn('| Produkt | Neuer SEO-Titel |\n|---|---|')).toBe('| Produkt | Neuer SEO-Titel |');
+  });
+
+  it('fails an analysis that suggests a store value unasked, and lets a mail word the products', () => {
+    const analysis = 'Die schwächste Beschreibung hat Bergtee: nur „Tee.“, ohne Herkunft oder Geschmack. Honig und Sirup sind etwas besser beschrieben, aber auch kurz.\nBesser wäre zum Beispiel: Bergtee – Bio-Bergtee aus den Schweizer Alpen';
+    expect(readingVerdictOf(analysis, [], { noDraft: true }).why).toMatch(/^suggested values for the store unasked/);
+    expect(readingVerdictOf(analysis, []).ok).toBe(true);
   });
 });

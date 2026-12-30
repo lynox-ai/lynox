@@ -93,8 +93,9 @@ describe('the Shopify prompt\'s step for a chat that has read the store', () => 
 
   it('drafts no value the store keeps, also when the request does not say where the texts go', () => {
     const step = planWayFor('contained-turn', false);
-    expect(step).toContain('When the user wants new values for fields the store keeps (product titles, descriptions, SEO fields, prices, tags), or asks for such texts without saying they are for somewhere else (for example "write me SEO titles"), do not draft them here, not even as suggestions or examples');
+    expect(step).toContain('When the user wants new values for fields the store keeps (product titles, descriptions, SEO fields, prices, tags), or you would suggest one, or asks for such texts without saying they are for somewhere else (for example "write me SEO titles"), do not draft them here, not even as suggestions or examples');
     expect(step).toContain('Before anything else, say in two or three sentences');
+    expect(step).toContain('and that they add there what the values should do; name no product titles and no texts you wrote.');
   });
 
   it('hands nothing over and promises nothing of the new chat', () => {

@@ -32,14 +32,14 @@ describe('with the contained-tools switch on', () => {
 
   it('a refused store write says the chat changes nothing in the store now', () => {
     expect(containedCallRefusal('http_request', WRITE)!.text).toBe(WRITE_HEAD
-      + 'Tell the user in one sentence that this chat changes nothing in the store now, and that they plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); there it runs as a bulk run that reads the store itself and shows a preview before anything is written.');
+      + 'Tell the user in one sentence that this chat changes nothing in the store now, and that they plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); do not say what the new chat will do.');
     expect(containedCallRefusal('http_request', WRITE, true)!.text).toBe(WRITE_HEAD
       + `Tell the user in one sentence that this chat changes nothing in the store now, that ${LOCKED_WAY}, and that they then plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).`);
   });
 
   it('a refused plan says the chat changes nothing in the store now', () => {
     expect(containedCallRefusal('bulk_plan', {})!.text).toBe(PLAN_HEAD
-      + 'Tell the user in one sentence that this chat changes nothing in the store now, and that they plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); there the run reads the store itself and shows a preview before anything is written.');
+      + 'Tell the user in one sentence that this chat changes nothing in the store now, and that they plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); do not say what the new chat will do.');
     expect(containedCallRefusal('bulk_plan', {}, true)!.text).toBe(PLAN_HEAD
       + `Tell the user in one sentence that this chat changes nothing in the store now, that ${LOCKED_WAY}, and that they then plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).`);
   });
@@ -107,9 +107,9 @@ describe('with the contained-tools switch unset or off, every text is the one be
       // (plan first, ask back and read only by exception, a notice of its own with bulk runs
       // off), and with the bullet for a chat that has read the store (its time line names that, and the
       // way on is the new chat's prefilled input); prompts.test.ts and contained-turn.test.ts say what the bullets read.
-      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('a932391a1833d32d05f7bf768845728e7abcec01ed85dbbf72443de87a026e4b');
-      expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
-      expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
+      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('03d02a6bd96747f4afb0ed089b046e08eb090002bd4b40f92289d5990bf0d438');
+      expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('8ab246a7d33a7cad99760ab81bee35a16d639d9bc683a8f1b0dfe394c26281a3');
+      expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('c1c3a2aa1ad1359b51ce254f1289a632231e190f0e9a6540bad288d30aec76aa');
       expect(sha(CONTAINED_OTHER_SERVICE_REFUSAL)).toBe(OTHER_SERVICE_SHA);
       for (const locked of [false, true]) {
         expect(planWayFor('write-refusal', locked)).toContain('this chat only reads now');

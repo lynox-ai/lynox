@@ -101,7 +101,7 @@
 	import { batchTotals, foldToolRows, joinsToolRow, toolOutcome, worstStatus } from '../stores/chat-attribution.js';
 	import { approvalNoteLines } from './approvals.js';
 	import { getApprovalsViewer } from '../stores/approvals.svelte.js';
-	import { containedLineText, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget } from '../stores/contained-way-out.js';
+	import { composerSendOptions, containedLineText, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget } from '../stores/contained-way-out.js';
 	import { getThreads } from '../stores/threads.svelte.js';
 	import { configEpoch } from '../stores/config-epoch.svelte.js';
 	import { containedNoticeKeys, containedTextKeys, CONTAINED_VIEW_OFF, readContainedView, type ContainedView } from '../stores/contained-text.js';
@@ -2289,8 +2289,8 @@
 		// stream growth; sendMessage awaits the full run, so pinning here (not
 		// after) is what makes it robust.
 		pinToBottomFor(1500);
-		// Only text the user typed is marked: the stand-in for a files-only send is the app's.
-		await sendMessage(task || t('chat.analyze_files'), undefined, files, task ? { typed: true, ...(fromEmpty ? { composedFromEmpty: true } : {}) } : undefined);
+		// Only text the user typed into an empty composer is marked (`composerSendOptions`).
+		await sendMessage(task || t('chat.analyze_files'), undefined, files, composerSendOptions(task, fromEmpty));
 	}
 
 	function isAtBottom(): boolean {
