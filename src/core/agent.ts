@@ -5860,7 +5860,7 @@ export class Agent implements IAgent {
   /** Whether every refused host of a read belongs to a connection the owner saved that does not count
    *  after foreign content (`ApiStore.savedButNotKnown`): the refusal then says so. It names the
    *  settings button only when the owner can allow every such host there (`ApiStore.ownerMayAllowReads`);
-   *  a connection a person with access set up has no button. Only the owner's run reaches here: a
+   *  a connection whose token endpoint a person with access chose has none. Only the owner's run reaches here: a
    *  session of someone the owner let in has its own refusal (`originRefusedMandate`). In the owner's run, a refused connection whose acceptance lynox can check but
    *  that does not count here gets the same button, with its own reason (`'releasable'`). */
   private _savedButNotKnown(asRead: boolean, hosts: readonly string[]): SavedConnection {

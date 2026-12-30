@@ -1159,7 +1159,7 @@ export function originTokenUrlUnreadable(): string {
  * acceptance does not count after outside content (`ApiStore.savedButNotKnown`). A session of
  * someone the owner let in never gets these: it has its own refusal (`originRefusedMandate`).
  * `false`, it is not that case; `'saved'`, it is, and nothing the owner can do in the settings
- * changes it (a connection a person with access set up, or whose token endpoint one chose), so
+ * changes it (a connection of the owner's whose token endpoint a person with access chose), so
  * the text names no way; `'allowable'`, every refused host is a connection the owner can allow in the settings
  * (`POST /api/api-profiles/:id/release`), so the text names that button (U-824); `'releasable'`,
  * the owner's run, and every refused host is a connection whose acceptance lynox can check but that
@@ -1244,7 +1244,7 @@ function refusedUnattendedText(targets: OriginTargets, origin: SendOrigin, noun:
 }
 
 /**
- * To the model, in a session of someone the owner let in. `ownerMayAllow`: a plain read whose every
+ * To the model, in a session of someone the owner let in. `ownerMayAllow`: a read whose every
  * refused host is a connection the owner can allow in the settings ({@link ownerMayAllowSentence});
  * the text then names that setting. Only for a page.
  */

@@ -581,6 +581,21 @@ describe('a read after foreign content from a connection whose acceptance does n
     expect(text).not.toContain('Allow reading without asking');
   });
 
+  it('on a host with a connection of the owner\'s and one a person with access set up, the refusal names the setting, and the owner\'s allowing then lets the read through', async () => {
+    const shared = new ApiStore();
+    shared.register(profile('crm', 'https://api.crm.example/v1', unmarkedAck));
+    shared.register(profile('helper', 'https://api.crm.example/v2', { created_by: 'mandate:helper@example.invalid' }));
+    const tool = http();
+    const text = String((await call(mandateRun(tool, shared), { url: 'https://api.crm.example/v1/items' })).content);
+    expect(tool.sent).toEqual([]);
+    expect(text).toContain(OWNER_MAY_ALLOW);
+    // What the settings button stamps on the owner's connection makes the sentence true.
+    shared.register(profile('crm', 'https://api.crm.example/v1', { ...unmarkedAck, owner_clean_host: 'api.crm.example' }));
+    const after = http();
+    await call(mandateRun(after, shared), { url: 'https://api.crm.example/v1/items' });
+    expect(after.sent).toEqual(['https://api.crm.example/v1/items']);
+  });
+
   it('for a connection whose token endpoint a person with access chose, the owner\'s run names no way: it has no button', async () => {
     const adopted = new ApiStore();
     adopted.register(profile('crm', 'https://api.crm.example/v1', { ...unmarkedAck, endpoint_from_mandate: true }));
