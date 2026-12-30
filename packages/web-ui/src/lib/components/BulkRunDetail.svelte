@@ -1407,7 +1407,7 @@
      `marks`: those of its new value. -->
 {#snippet beforeText(v: unknown, parts: BulkValueSegment[] | undefined)}{#if parts}{@render segments(parts, true, [])}{:else}{bulkValueText(v)}{/if}{/snippet}
 {#snippet valueBefore(r: BulkRunDetailData, target: BulkTarget, f: { field: string; before: unknown }, parts?: BulkValueSegment[])}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}{#if bulkValueText(f.before) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else if bulkAfterTakenBack(r, target)}<span class="text-text" data-testid="bulk-before"><bdi>{@render beforeText(f.before, parts)}</bdi></span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before"><bdi>{@render beforeText(f.before, parts)}</bdi></del>{/if}{/snippet}
-{#snippet valueAfter(r: BulkRunDetailData, target: BulkTarget, f: { field: string; after: unknown }, marks?: TranslationMarks)}{@const added = bulkHiddenAddsOf(target, f.field)}{@const shown = marks ?? { codePoints: added, html: bulkHiddenHtml(target, f.field) }}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(r, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(r, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if shownUnsourcedOf(target, f.field).length > 0}{@render claimedValue(bulkRawText(f.after), shownUnsourcedOf(target, f.field), shown.codePoints, shown.html, bulkAfterTakenBack(r, target), shownUnsourcedWordsOf(target, f.field), added)}{:else if shown.codePoints.length > 0}{@render markedValue(bulkRawText(f.after), shown.codePoints, shown.html, bulkAfterTakenBack(r, target), added)}{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>{/snippet}
+{#snippet valueAfter(r: BulkRunDetailData, target: BulkTarget, f: { field: string; after: unknown }, marks?: TranslationMarks)}{@const added = bulkHiddenAddsOf(target, f.field)}{@const shown = marks ?? { codePoints: added, html: bulkHiddenHtml(target, f.field) }}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(r, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(r, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if shownUnsourcedOf(target, f.field).length > 0}{@render claimedValue(bulkRawText(f.after), shownUnsourcedOf(target, f.field), shown.codePoints, shown.html, bulkAfterTakenBack(r, target), shownUnsourcedWordsOf(target, f.field), added)}{:else if shown.codePoints.length > 0}{@render markedValue(bulkRawText(f.after), shown.codePoints, shown.html, bulkAfterTakenBack(r, target), added)}{:else if bulkValueText(f.after) === '' && target.change !== 'delete'}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>{/snippet}
 <!-- A translated text beside the text it translates (U-797): the original and the new translation are
      what the owner compares, so they stand next to each other, the previous one below; on a narrow
      screen one under the other. Nothing is cut or folded. The three mark the same hidden characters. -->
@@ -1816,7 +1816,9 @@
 										</td>
 										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5{target.deselected ? ' [&>*:not([data-row-way])]:opacity-60' : ''}" data-testid="bulk-values-cell">
 											<!-- The column's head by the values on a narrow screen, in an undo and in the preview: only over a row that shows a pair of values. -->
-											{#if (target.diff.kind === 'fields' || target.diff.kind === 'text') && target.originals === undefined}<div class="{translated ? '' : 'sm:hidden '}text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
+											{#if target.found !== true && (target.diff.kind === 'fields' || target.diff.kind === 'text') && target.originals === undefined}<div class="{translated ? '' : 'sm:hidden '}text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
+											<!-- Found already holding its planned value, the target was not written: its row says so and shows the value it holds, not a change lynox did not make. -->
+											{#if target.found === true}<div class="text-xs text-text-subtle" data-testid="bulk-target-found">{t('bulk.target.found')}</div>{/if}
 											{#if target.diff.kind === 'fields'}
 												{#each target.diff.fields as f (f.field)}
 													<!-- A long value without spaces (HTML, a URL) breaks inside the cell instead of running past it. -->
@@ -1824,9 +1826,11 @@
 														<span class="text-text-subtle" data-testid="bulk-field-name">{@render fieldName(f.field, ':', wooOf(target.key))}</span>
 														<!-- Written and taken back, the value before applies again and the grey one no longer does: a screen reader hears which is which, as the eye reads it from the colours. A target taken out before the write gets no label, its mark says it; the labels stay out of a copy. -->
 														<!-- Each value is isolated, so two right-to-left values keep their sides of the arrow: old on the left, new on the right. -->
-														{#if bulkOriginalOf(target, f.field) !== null}{@render translatedValue(run, target, f, bulkOriginalOf(target, f.field)!)}{:else}
-															{@render valueBefore(run, target, f)}
-															→ {@render valueAfter(run, target, f)}
+														{#if target.found === true}<span class="text-text" data-testid="bulk-found-value"><bdi>{bulkValueText(f.after) === '' ? t('bulk.preview.empty_value') : bulkValueText(f.after)}</bdi></span>{:else}
+															{#if bulkOriginalOf(target, f.field) !== null}{@render translatedValue(run, target, f, bulkOriginalOf(target, f.field)!)}{:else}
+																{@render valueBefore(run, target, f)}
+																→ {@render valueAfter(run, target, f)}
+															{/if}
 														{/if}
 														{#if bulkHiddenUnchecked(target, f.field)}
 															<!-- Not checked for hidden characters: said under the field, and the way out only where the owner can take the target out here. -->
@@ -1834,7 +1838,7 @@
 														{/if}
 													</div>
 												{/each}
-											{:else if target.diff.kind === 'text'}
+											{:else if target.diff.kind === 'text' && target.found !== true}
 												<pre class="text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{#each target.diff.removed as line, i (i)}{#if bulkAfterTakenBack(run, target)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}<span class="text-text" data-testid="bulk-before">{bulkVisibleText(line)}</span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before">- {bulkVisibleText(line)}</del>{/if}
 {/each}{#each target.diff.added as line, i (i)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after">{#if !bulkAfterTakenBack(run, target)}+ {/if}{@render claimedValue(line, bulkLineSpans(shownUnsourcedOf(target, ''), target.diff.added, i), bulkHiddenAddsOf(target, ''), false, bulkAfterTakenBack(run, target), bulkLineSpans(shownUnsourcedWordsOf(target, ''), target.diff.added, i))}</svelte:element>
 {/each}</pre>
@@ -1854,7 +1858,8 @@
 												<div class="text-text-subtle" data-testid="bulk-target-error">{bulkTargetErrorText(target, host === null, view)}</div>
 											{/if}
 											<!-- An undo says by the field what it writes back and takes out (U-266 (2)). -->
-											{@render markupList(target, undoApproving)}
+											<!-- The markup list compares the planned value with the value read at planning: on a target found already holding the planned value, lynox changed no markup either. -->
+											{#if target.found !== true}{@render markupList(target, undoApproving)}{/if}
 											{#if target.change === 'invalid' && target.error && sharedInvalid === null}
 												<p class="text-sm" data-testid="bulk-invalid-text">{#if target.error === 'secret_in_context' && target.contextField !== undefined}{@render sentence(bulkSentenceParts(view.t(bulkSecretInContextKey(shopify, run.targetSystem === 'data_store')), 'field', {}), [target.contextField], wooOf(target.key))}{:else if target.error === 'verdict_invalid' && target.refusalDetail !== undefined && bulkRefusalSentence(target.refusalDetail, shopify, view) !== null}{@const refused = bulkRefusalSentence(target.refusalDetail, shopify, view)!}{@render sentence(bulkSentenceParts(refused.template, 'field', { rule: refused.rule }), [target.refusalDetail.field], wooOf(target.key))}{:else}{bulkInvalidText(target.error, shopify, managed, view, { field: target.contextField, host, dataStore: run.targetSystem === 'data_store', listForm: run.listForm, judgesHtml: run.judgesHtml, markedDate: target.shopMarkedAt ? markedDateText(target.shopMarkedAt) : null, startDomains: ownerActs && bulkTakesStartDomains(run), linkDomain: target.linkDomain, target: target.key, titled: titledRun })}{/if}</p>
 												{#if target.error === 'shortcode_changed' && target.refusedValues}
@@ -1895,7 +1900,8 @@
 													</ul>
 												</div>
 											{/if}
-											{#if target.sentUnchanged && target.sentUnchanged.length > 0}
+											<!-- A target found already holding its value was not changed by lynox: its row names no change, so no field that went along with one either. -->
+											{#if target.found !== true && target.sentUnchanged && target.sentUnchanged.length > 0}
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged, wooOf(target.key))}</div>
 											{/if}
 											{#if approving && ownerActs && bulkDiscussable(target)}
