@@ -336,7 +336,7 @@ describe("a workflow's refused send, as each reader of the trigger reads it", ()
     const row = t.row();
     const owner = `\u2022 ${originRunNotice('Research', mail, 'en')}`;
     const hidden = `\u2022 ${grantRunNotice(null, mail, 'en')}`;
-    expect(JSON.parse(String(row['last_run_member_notes']))).toEqual({ lines: [], owner, named: hidden, hidden });
+    expect(JSON.parse(String(row['last_run_member_notes']))).toEqual({ lines: [], owner, named: hidden, hidden, runOf: 'owner' });
     const stored = String(row['last_run_result']);
     expect(stored).toContain(owner);
     expect(read(row, { kind: 'owner' })).toBe(stored);
@@ -352,7 +352,7 @@ describe("a workflow's refused send, as each reader of the trigger reads it", ()
     const row = t.row();
     const owner = originRunNotice('Research', mail, 'en');
     const hidden = grantRunNotice(null, mail, 'en');
-    expect(JSON.parse(String(row['last_run_member_notes']))).toEqual({ lines: [], owner, named: hidden, hidden });
+    expect(JSON.parse(String(row['last_run_member_notes']))).toEqual({ lines: [], owner, named: hidden, hidden, runOf: 'owner' });
     const stored = String(row['last_run_result']);
     expect(stored.startsWith(`${owner}\n\n`)).toBe(true);
     expect(read(row, { kind: 'owner' })).toBe(stored);

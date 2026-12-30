@@ -328,6 +328,14 @@ export type BulkWriteEffect = Exclude<BulkTriggerEffect, 'bulk_preview' | 'bulk_
  *  consumer-projection fields reshaped in the S4 task-cutover — the STORED primitive
  *  (source·effect·condition·target) is already clean. */
 /**
+ * Whose workflow a trigger's last run ran, recorded at its end (`last_run_member_notes`, as `runOf`):
+ * `owner`, one whose maker read as the owner then; `workflow`, one someone with access set up or last
+ * changed; `unreadable`, one whose maker could not be read then (gone, no record, a read that failed).
+ * None recorded: a run that ran no workflow, or one that ended before this was recorded.
+ */
+export type RecordedRunOf = 'owner' | 'workflow' | 'unreadable';
+
+/**
  * A run's refused steps, stored with its end (`last_run_member_notes`, as an object). `owner`: the
  * exact block of the owner's lines the run's result holds (`originRunNotice`), which name who set the
  * plan up, a target from what the run read and the owner's way out. `named`, `hidden`: the lines a
@@ -378,6 +386,11 @@ export interface TriggerRecord {
   /** The last run's refused steps as its result holds them (`RunRefusedLines`), stored beside its
    *  member-connection lines; absent: none. Read only through `runEndFor`, never shown. */
   last_run_refused?: RunRefusedLines | undefined;
+  /** Whose workflow the last run ran, as its end recorded it (`RecordedRunOf`); absent: no workflow,
+   *  or a run ended before it was recorded. Read only by `otherRunOf`, never shown. */
+  last_run_of?: RecordedRunOf | undefined;
+  /** The lines are the v80 split of an older result (`{"migrated": …}`), not lines a run end wrote. */
+  last_run_notes_migrated?: true | undefined;
   /** The `pipeline_runs` id of the last run a `run_workflow` trigger started; absent for every
    *  other effect and a run refused before it started. Leaves the engine only as `last_run_link`,
    *  for a reader who may read that run (`GET /api/triggers`). */

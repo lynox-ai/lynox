@@ -15,7 +15,7 @@ import type { MandateEnds } from './mandate-ends.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { memberRefusalCase, memberRefusalOwnerNote, memberRefusalText, sharedRefreshOwnerNote, sharedRefreshRefusal, type OwnerNote } from './profile-secret-view.js';
 import { isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
-import type { RunRefusedLines } from '../types/pipeline.js';
+import type { RecordedRunOf, RunRefusedLines } from '../types/pipeline.js';
 
 /** Start of the line a member connection's refusal is written as. */
 export const MEMBER_CONNECTION_PREFIX = 'Connection not used:';
@@ -92,17 +92,39 @@ export function hasMemberEnd(row: { last_run_member_notes?: readonly string[] | 
 /**
  * `triggers.last_run_member_notes` for a run end: its lines as an array, or, with refused steps, an
  * object that holds both (`{"lines": […], "owner": …, "named": …, "hidden": …, "read": true,
- * "forMandate": …}`); null for neither. No migration. The object is read whole only by an engine that
+ * "forMandate": …, "runOf": …}`); for a run that records whose workflow it ran (`runOf`) without
+ * refused steps, `{"lines": […], "runOf": …}`, also with no line; null for none of these. No migration. The object is read whole only by an engine that
  * knows it. With lines it also holds them joined as `migrated`, the key every engine from before
  * reads as lines (`memberNotesOf`): a release without the mark reads any other object as no line, so
  * after a rollback anyone but the owner would read the result whole, the owner's block included;
  * with the lines read, they read the sentence.
  */
-export function memberNotesColumn(lines: readonly string[], refused: RunRefusedLines | undefined): string | null {
+export function memberNotesColumn(lines: readonly string[], refused: RunRefusedLines | undefined, runOf?: RecordedRunOf): string | null {
+  // Whose workflow the run ran (`RecordedRunOf`) rides in the same object; without refused steps as
+  // `{"lines": […], "migrated": …, "runOf": …}`: every engine from before reads its lines from
+  // `migrated`; with no line an engine with the mark reads it as the mark.
+  const of = runOf !== undefined ? { runOf } : {};
+  const migrated = lines.length > 0 ? { migrated: lines.join('\n\u2022 ') } : {};
   if (refused !== undefined) {
-    return JSON.stringify({ lines, ...(lines.length > 0 ? { migrated: lines.join('\n\u2022 ') } : {}), owner: refused.owner, named: refused.named, hidden: refused.hidden, ...(refused.read === true ? { read: true } : {}), ...(refused.forMandate !== undefined ? { forMandate: refused.forMandate } : {}) });
+    return JSON.stringify({ lines, ...migrated, owner: refused.owner, named: refused.named, hidden: refused.hidden, ...(refused.read === true ? { read: true } : {}), ...(refused.forMandate !== undefined ? { forMandate: refused.forMandate } : {}), ...of });
   }
+  if (runOf !== undefined) return JSON.stringify({ lines, ...migrated, ...of });
   return lines.length > 0 ? JSON.stringify(lines) : null;
+}
+
+/** The mark (`MEMBER_LINES_WITHHELD`), keeping whose workflow the run ran where one was recorded. */
+export function withheldColumn(runOf: RecordedRunOf | undefined): string {
+  return runOf === undefined ? MEMBER_LINES_WITHHELD : JSON.stringify({ withheld: true, runOf });
+}
+
+/**
+ * Whose workflow a stored run end records (`memberNotesColumn`); undefined where none is. A value
+ * that is there but not exactly one of the known ones reads as `unreadable`: fail-closed.
+ */
+export function runOfColumn(parsed: object): RecordedRunOf | undefined {
+  if (!('runOf' in parsed)) return undefined;
+  const v = (parsed as { runOf?: unknown }).runOf;
+  return v === 'workflow' || v === 'owner' ? v : 'unreadable';
 }
 
 /**
@@ -156,21 +178,45 @@ export function runEndFor(
   row: { last_run_result?: string | null | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined; last_run_refused?: RunRefusedLines | undefined },
   reader: RunEndReader,
 ): string | undefined {
+  return runEndRead(row, reader).text;
+}
+
+/**
+ * {@link runEndFor} with whose text it gives. `own`: lynox's alone, a fixed sentence and lynox's
+ * lines, with nothing of the run's result; false wherever any of the result is in it, and for the
+ * named line after a refused page, which carries a recipient from what the run read.
+ */
+export interface RunEndText {
+  readonly text: string | undefined;
+  readonly own: boolean;
+}
+
+function runEndRead(row: Parameters<typeof runEndFor>[0], reader: RunEndReader): RunEndText {
   const refused = row.last_run_refused;
-  if (!hasMemberEnd(row)) return row.last_run_result ?? undefined;
-  if (reader.owner || refused === undefined) return lastRunResultFor(row, reader.owner, reader.forMandates);
+  const lynox = (text: string): RunEndText => ({ text, own: true });
+  if (!hasMemberEnd(row)) return { text: row.last_run_result ?? undefined, own: false };
+  if (reader.owner) return { text: lastRunResultFor(row, true, reader.forMandates), own: false };
+  // Anyone else, without refused steps: an end with lines or the mark reads as the sentence alone
+  // (`lastRunResultFor`).
+  if (refused === undefined) return lynox(reader.forMandates);
   // A workflow's block is stored bulleted, as its result holds it; an agent run's bare.
   const bullets = (lines: string | null): string | null => (lines === null ? null : lines.split('\n').map((l) => (l.startsWith('\u2022 ') ? l : `\u2022 ${l}`)).join('\n'));
   if ((row.last_run_member_notes ?? []).length > 0) {
     const hidden = bullets(refused.hidden);
-    return hidden === null ? reader.forMandates : `${reader.forMandates}\n${hidden}`;
+    return lynox(hidden === null ? reader.forMandates : `${reader.forMandates}\n${hidden}`);
   }
   const theirs = reader.runFor ? refused.named : refused.hidden;
-  if (refused.read === true) return theirs === null ? reader.readRefusedReport : `${reader.readRefusedReport}\n\n${theirs}`;
+  // The person the run is for reads `named`, which carries a recipient lynox found in what the run
+  // read: text from outside, so not lynox's alone. Only the nameless lines are.
+  if (refused.read === true) {
+    const text = theirs === null ? reader.readRefusedReport : `${reader.readRefusedReport}\n\n${theirs}`;
+    return theirs === null || theirs === refused.hidden ? lynox(text) : { text, own: false };
+  }
   const result = row.last_run_result ?? '';
   const at = result.indexOf(refused.owner);
-  if (at < 0 || result.indexOf(refused.owner, at + 1) >= 0) return reader.forMandates;
-  return `${result.slice(0, at)}${theirs ?? ''}${result.slice(at + refused.owner.length)}`;
+  if (at < 0 || result.indexOf(refused.owner, at + 1) >= 0) return lynox(reader.forMandates);
+  // The result itself, with the owner's block replaced: the run's text, not lynox's.
+  return { text: `${result.slice(0, at)}${theirs ?? ''}${result.slice(at + refused.owner.length)}`, own: false };
 }
 
 /**
@@ -207,7 +253,16 @@ export function runEndAs(
   principal: RequestPrincipal,
   sentences: { readonly forMandates: string; readonly readRefusedReport: string },
 ): string | undefined {
-  return runEndFor(row, { owner: isOwnerPrincipal(principal), runFor: runIsFor(principal, row.last_run_refused), ...sentences });
+  return runEndShownAs(row, principal, sentences).text;
+}
+
+/** {@link runEndAs} with whose text it gives ({@link RunEndText}): a reader that withholds a run's text keeps lynox's. */
+export function runEndShownAs(
+  row: Parameters<typeof runEndFor>[0],
+  principal: RequestPrincipal,
+  sentences: { readonly forMandates: string; readonly readRefusedReport: string },
+): RunEndText {
+  return runEndRead(row, { owner: isOwnerPrincipal(principal), runFor: runIsFor(principal, row.last_run_refused), ...sentences });
 }
 
 /** Whether a run in progress collects the lines itself, so a report that also picks them up
