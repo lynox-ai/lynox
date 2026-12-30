@@ -433,11 +433,24 @@ describe('webhook trigger view routes (real engine)', () => {
     it('on an instance lynox hosts, a cap the owner did not set names support as the way to sooner', async () => {
       process.env['LYNOX_BILLING_TIER'] = 'managed';
       try {
-        spend(5, 5, { daily: 5, monthly: 500 });
+        spend(5, 5, { daily: 5, monthly: 500, env: ['daily', 'monthly'] });
         const t = trigger('products/update');
         const stopped = event(t.id, 'failed', eventLimitStopped(1));
         expect((await list(t.id)).get(stopped)).toMatchObject({ runs_again: false, held_by: 'daily', held_way: 'support' });
         expect((await run(t.id, stopped)).body).toMatchObject({ code: 'limit_reached', held_way: 'support' });
+      } finally {
+        delete process.env['LYNOX_BILLING_TIER'];
+      }
+    });
+
+    it('on an instance lynox hosts, a cap the owner set below the ceiling names the settings as the way to sooner', async () => {
+      process.env['LYNOX_BILLING_TIER'] = 'managed';
+      try {
+        spend(5, 5, { daily: 5, monthly: 500, own: ['daily'], env: ['daily', 'monthly'] });
+        const t = trigger('products/update');
+        const stopped = event(t.id, 'failed', eventLimitStopped(1));
+        expect((await list(t.id)).get(stopped)).toMatchObject({ runs_again: false, held_by: 'daily', held_way: 'settings' });
+        expect((await run(t.id, stopped)).body).toMatchObject({ code: 'limit_reached', held_way: 'settings' });
       } finally {
         delete process.env['LYNOX_BILLING_TIER'];
       }
