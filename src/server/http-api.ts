@@ -137,7 +137,7 @@ import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandate
 import { questionMandate } from '../core/workflow-questions.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
-import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, lastRunResultFor } from '../core/member-connection-notes.js';
+import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, runEndAs } from '../core/member-connection-notes.js';
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
 import { WORKER_NOTICES, endForMandates } from '../core/worker-notices.js';
@@ -646,15 +646,16 @@ function shownMarks<T extends object>(row: T): T {
   return out as T;
 }
 
-export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_withheld' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
+export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_withheld' | 'last_run_refused' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
   // The stored run cause leaves only as `blocked_reason`, parsed (`storedRunCause`), never as stored.
-  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: _memberNotes, last_run_withheld: _withheld, last_run_id: _runId, ...shaped } = trigger;
+  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: _memberNotes, last_run_withheld: _withheld, last_run_refused: _refused, last_run_id: _runId, ...shaped } = trigger;
   // The last run's member-connection lines never leave as a column, nor the mark that its result may
-  // hold some: the owner reads the lines under the result, anyone else a fixed sentence in place of
-  // a result that has or may hold them (`lastRunResultFor`).
-  const owner = isOwnerPrincipal(principal);
+  // hold some, nor its refused steps: the owner reads the lines under the result, anyone else a fixed
+  // sentence in place of a result that has or may hold them, and their own lines in place of the
+  // owner's on refused steps (`runEndFor`, as `task_list` reads it).
+  const notices = WORKER_NOTICES[noticeLanguage(loadConfig().language)];
   const lastRunResult = !hasMemberEnd(trigger) ? shaped.last_run_result
-    : lastRunResultFor(trigger, owner, endForMandates(WORKER_NOTICES[noticeLanguage(loadConfig().language)], trigger));
+    : runEndAs(trigger, principal, { forMandates: endForMandates(notices, trigger), readRefusedReport: notices.taskReadRefusedOwnerReport });
   const stored = { ...shownMarks(shaped), last_run_result: lastRunResult };
   // Whether a wakeup reached the owner, why it did not, the step to take then (their push
   // subscription) and the chat it points to are the owner's: a mandate reading them would be
@@ -700,8 +701,9 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
-/** Whether a reason names no host, so a reader who may not read the plan's chat keeps it. A kind this
- *  list does not name leaves with the plan's words. */
+/** Reasons kept for a reader who may not read the plan's chat: watch_deny_all, watch_https, watch_fetch,
+ *  not_run, limit_stop. Dropped: watch_allow_list, read_refused, overwrite_held, and a kind this list does not name.
+ *  For a plan they may read, blockedReasonOf decides per kind what a reader who is not the owner gets. */
 const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
   watch_allow_list: false, read_refused: false, overwrite_held: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
   // Amounts and step counts only.
@@ -713,9 +715,8 @@ const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
  * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
  * instruction, its parameters, its last result, the page a watch reads (`watch_config`: its address,
  * what it looks for there and its summary of what it last found), the host a bulk plan's run works on (`bulk_host`) and its workflow's
- * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). A
- * watch the network policy holds keeps no reason either, nor does a run that was refused a page: that
- * reason names the page's host.
+ * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). Of
+ * `blocked_reason` it keeps only the kinds `REASON_WITHOUT_HOST` marks true.
  * `chat_unreadable` tells the view to say so in place of the title.
  */
 export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason' | 'hosts_unconfirmed' | 'last_run_link'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
@@ -11784,11 +11785,14 @@ export class LynoxHTTPApi {
         let refused: BlockedReason | null = null;
         try { refused = watchRefusedNow(trigger, policyContext); } catch { refused = null; }
         const stored = refused ?? storedRunCause(trigger);
-        // Whether the refused page alone ended the run and lynox would ask the owner are facts about
-        // the owner's chat: someone the owner let in reads the cause without them.
-        // So are those of a held overwrite, and whether a spending limit also stopped it.
+        // A page a run was refused is the owner's to read by its host: no push names it to anyone else,
+        // so nobody else reads it here either, whatever the run (agent run or workflow). They read that
+        // a page needed a yes, and whether that alone ended the run, so the run does not end without a
+        // cause for them; whether lynox would ask is about the owner's chat.
+        if (stored?.kind === 'read_refused' && !isOwnerPrincipal(principal)) return { blocked_reason: { kind: 'read_refused', ...(stored.only === true ? { only: true as const } : {}) } };
+        // overwrite_held for a reader who is not the owner: kind, tables, rows, more. Not: only, asks,
+        // limitStopped.
         const reason = stored === null || isOwnerPrincipal(principal) ? stored
-          : stored.kind === 'read_refused' ? { kind: stored.kind, hosts: stored.hosts, ...(stored.more === undefined ? {} : { more: stored.more }) }
           : stored.kind === 'overwrite_held' ? { kind: stored.kind, tables: stored.tables, rows: stored.rows, ...(stored.more === undefined ? {} : { more: stored.more }) }
           : stored;
         return reason === null ? null : { blocked_reason: reason };

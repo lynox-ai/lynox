@@ -49,7 +49,7 @@ import type Database from 'better-sqlite3';
 import type { ApiProfile } from './api-store.js';
 import { dropContentChats } from './content-chats.js';
 import { presetStoreHost } from './oauth-presets.js';
-import { MEMBER_LINES_WITHHELD } from './member-connection-notes.js';
+import { MEMBER_LINES_WITHHELD, memberNotesColumn, refusedOfColumn } from './member-connection-notes.js';
 import { credentialHosts } from './profile-secret-view.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
 import { normalizeHostForMatch } from './shopify-host.js';
@@ -285,6 +285,12 @@ function clearRuns(db: Database.Database, runs: readonly string[], hosts: Readon
   return n;
 }
 
+/** A run end's refused steps with its lines, as stored (`memberNotesColumn`); undefined for any other value. */
+function refusedFormOf(raw: string): ReturnType<typeof refusedOfColumn> {
+  const value = parsed(raw);
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? refusedOfColumn(value) : undefined;
+}
+
 function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): number {
   let n = 0;
   const rows = db.prepare(`SELECT id, confirmed_hosts, last_run_result, last_run_member_notes, params_json FROM triggers
@@ -313,10 +319,22 @@ function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): numbe
     // but the owner still reads a fixed sentence in place of it (`lastRunResultFor`): the one for a
     // mark, which no longer says a connection was refused (`endForMandates`); the mark names no host.
     // No result left: nothing to read, so no mark either, also where the mark stood before.
-    const linesGo = r.last_run_member_notes !== null && mentionsHost(r.last_run_member_notes, hosts);
+    // Whether the lines go is read off the lines alone: the refused steps stored beside them
+    // (`memberNotesColumn`) are judged on their own below.
+    const form = r.last_run_member_notes !== null ? refusedFormOf(r.last_run_member_notes) : undefined;
+    const linesGo = r.last_run_member_notes !== null && mentionsHost(form !== undefined ? JSON.stringify(form.lines) : r.last_run_member_notes, hosts);
     const markGoes = r.last_run_member_notes === MEMBER_LINES_WITHHELD && resultGoes;
+    const resultStays = r.last_run_result !== null && !resultGoes;
     if (linesGo || markGoes) {
-      const kept = r.last_run_result !== null && !resultGoes ? MEMBER_LINES_WITHHELD : null;
+      const kept = resultStays ? MEMBER_LINES_WITHHELD : null;
+      db.prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(kept, r.id);
+      changed = true;
+    } else if (form !== undefined && (resultGoes || mentionsHost(r.last_run_member_notes ?? '', hosts))) {
+      // The refused steps stand for the owner's block in the result: with the result gone they stand
+      // for nothing, and naming the shop they go as the lines would. The lines stay. A result that
+      // stays with no line left keeps the mark, so anyone but the owner still reads a fixed sentence
+      // in place of the block it holds.
+      const kept = form.lines.length > 0 ? memberNotesColumn(form.lines, undefined) : resultStays ? MEMBER_LINES_WITHHELD : null;
       db.prepare('UPDATE triggers SET last_run_member_notes = ? WHERE id = ?').run(kept, r.id);
       changed = true;
     }

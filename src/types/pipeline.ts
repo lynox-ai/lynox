@@ -327,6 +327,24 @@ export type BulkWriteEffect = Exclude<BulkTriggerEffect, 'bulk_preview' | 'bulk_
  *  condition_json, `pipeline_id`←target_workflow_id, `assignee`) are TriggerRecord
  *  consumer-projection fields reshaped in the S4 task-cutover — the STORED primitive
  *  (source·effect·condition·target) is already clean. */
+/**
+ * A run's refused steps, stored with its end (`last_run_member_notes`, as an object). `owner`: the
+ * exact block of the owner's lines the run's result holds (`originRunNotice`), which name who set the
+ * plan up, a target from what the run read and the owner's way out. `named`, `hidden`: the lines a
+ * person with access reads in its place (`grantRunNotice`), with the plan and the target for the
+ * person the run is for, without both for anyone else; null: none. `read`: the run was refused a
+ * page, and the push to the person it is for left its text out (`taskReadRefusedOwnerReport`).
+ * `forMandate`: the grant the run was for, as its push went (`questionMandate`), recorded at the run's
+ * end: only that grant reads `named`, whoever edits the plan later; absent: nobody does.
+ */
+export interface RunRefusedLines {
+  readonly owner: string;
+  readonly named: string | null;
+  readonly hidden: string | null;
+  readonly read?: true | undefined;
+  readonly forMandate?: string | undefined;
+}
+
 export interface TriggerRecord {
   id: string;
   title: string;
@@ -357,6 +375,9 @@ export interface TriggerRecord {
    *  removed. Read like lines by `lastRunResultFor` (anyone but the owner reads the fixed sentence),
    *  but never shown: the owner reads the result as stored. The next run end clears it. */
   last_run_withheld?: true | undefined;
+  /** The last run's refused steps as its result holds them (`RunRefusedLines`), stored beside its
+   *  member-connection lines; absent: none. Read only through `runEndFor`, never shown. */
+  last_run_refused?: RunRefusedLines | undefined;
   /** The `pipeline_runs` id of the last run a `run_workflow` trigger started; absent for every
    *  other effect and a run refused before it started. Leaves the engine only as `last_run_link`,
    *  for a reader who may read that run (`GET /api/triggers`). */

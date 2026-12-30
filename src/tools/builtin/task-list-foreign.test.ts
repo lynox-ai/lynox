@@ -12,7 +12,7 @@ import { testAuditLog } from '../../../tests/helpers/audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
 import { ThreadStore } from '../../core/thread-store.js';
 import { Containment } from '../../core/containment.js';
-import { WORKER_NOTICES } from '../../core/worker-notices.js';
+import { WORKER_NOTICES, endForMandates } from '../../core/worker-notices.js';
 import { MandateEnds } from '../../core/mandate-ends.js';
 import { ACCESS_ENDED_RESULT, pausedDoneModelText, setPlanPauseForTests } from '../../core/plan-pause.js';
 
@@ -226,6 +226,35 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     const owner = lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), 't-closed');
     expect(owner).toContain('result of t-closed');
     expect(owner).toContain('member line of t-closed');
+  });
+
+  it('lists a person with access no refused steps stored with such a plan\'s last run: no lines, no read or fixed sentence, and a stop lynox made stays lynox\'s; the owner reads the result', async () => {
+    const block = 'owner block of t-closed naming refused-host.example.invalid';
+    const hidden = 'hidden grant line of t-closed naming refused-recipient.example.invalid';
+    history.updateTriggerRunResult('t-closed', {
+      lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: ACCESS_ENDED_RESULT, lastRunStatus: 'stopped', lastRunCause: null,
+      lastRunRefused: { owner: block, named: null, hidden, read: true },
+    });
+    const stored = history.getTriggers().find((t) => t.id === 't-closed');
+    // The fixture stores the refused steps: the row as read from the store carries them.
+    expect(stored?.last_run_refused?.hidden).toBe(hidden);
+    const line = lineOf(await taskListTool.handler({}, agent(IDA)), 't-closed');
+    expect(line).toContain(`t-closed ${NOTICE}`);
+    // Read with the refused steps, the stop would read as a member's end, not lynox's sentence.
+    expect(line).toContain('last run STOPPED BY LYNOX (2026-01-05T09:00)');
+    expect(line).not.toContain('STOPPED BY ITS OWNER');
+    expect(line).not.toContain('refused-recipient.example.invalid');
+    expect(line).not.toContain('refused-host.example.invalid');
+    for (const n of Array.of(WORKER_NOTICES.en, WORKER_NOTICES.de)) {
+      expect(line).not.toContain(n.taskReadRefusedOwnerReport);
+      expect(line).not.toContain(endForMandates(n, stored ?? {}));
+    }
+    // The control: the owner reads the stop as lynox's, with its stored sentence.
+    const owner = lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), 't-closed');
+    expect(owner).toContain('Words of t-closed');
+    expect(owner).toContain(`last run STOPPED BY LYNOX (2026-01-05T09:00): ${ACCESS_ENDED_RESULT.slice(0, 40)}`);
+    // The row itself, as the line reads it: without the refused steps.
+    expect(forChatReader(agent(IDA), stored!).last_run_refused).toBeUndefined();
   });
 
   it('lists a person with access a stop lynox made on such a plan as lynox\'s, not its owner\'s, still without its text', async () => {
