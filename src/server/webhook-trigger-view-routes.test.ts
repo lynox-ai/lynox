@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -15,7 +15,8 @@ import { TriggerStore } from '../core/trigger-store.js';
 import { WEBHOOK_ALARM_WINDOW_MS, WebhookDeliveryCounts } from '../core/webhook-alarm.js';
 import { mintRouteToken } from '../core/webhook-verifiers.js';
 import { OWNER_PRINCIPAL, principalTag } from '../core/request-principal.js';
-import { EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventLimitStopped, firstRunUnconfirmedReason } from '../core/worker-notices.js';
+import { configurePersistentBudget, resetPersistentBudget, setPersistentCaps } from '../core/session-budget.js';
+import { EVENT_CAP_NOT_STARTED, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventLimitStopped, firstRunUnconfirmedReason } from '../core/worker-notices.js';
 
 /**
  * What the trigger page reads of a webhook trigger, on a real engine: the switch in the config,
@@ -364,6 +365,92 @@ describe('webhook trigger view routes (real engine)', () => {
     expect(ledger().requeueFailed(id, t.id)).toBe(true);
     expect(engine().getEngineDb()!.getDb().prepare('SELECT run_id, unknown_reported_at, reason, attempt_id, reported_at FROM inbound_events WHERE id = ?').get(id))
       .toEqual({ run_id: null, unknown_reported_at: null, reason: null, attempt_id: null, reported_at: null });
+  });
+
+  describe('an event a spending limit ended, while the same period cap is reached', () => {
+    type Listed = { id: string; runs_again: boolean; held_by?: string; held_until?: string; held_raisable?: boolean };
+    /** Spend recorded today, against the caps given: the budget the route reads, as the engine sets it. */
+    const spend = (todayUSD: number, monthUSD: number, caps: { daily: number; monthly: number; own?: Array<'daily' | 'monthly'> }): void => {
+      const today = new Date().toISOString().slice(0, 10);
+      // The rest of the month's spend on the 1st, or today when today is the 1st, so the day keeps its own.
+      const first = `${today.slice(0, 7)}-01`;
+      const rows = first === today
+        ? [{ day: today, cost_usd: Math.max(todayUSD, monthUSD), run_count: 1 }]
+        : [{ day: today, cost_usd: todayUSD, run_count: 1 }, { day: first, cost_usd: monthUSD - todayUSD, run_count: 1 }];
+      configurePersistentBudget({ costProvider: { getCostByDay: () => rows }, dailyCapUSD: caps.daily, monthlyCapUSD: caps.monthly, ownCaps: caps.own ?? [] });
+    };
+    const list = async (triggerId: string): Promise<Map<string, Listed>> => {
+      const res = await request('session', 'GET', `/api/triggers/webhook/${triggerId}/events`);
+      const text = await res.text();
+      expect(res.status, text).toBe(200);
+      return new Map((JSON.parse(text) as { events: Listed[] }).events.map((e) => [e.id, e]));
+    };
+    const run = async (triggerId: string, eventId: string): Promise<{ status: number; body: Record<string, unknown> }> => {
+      const res = await request('session', 'POST', `/api/triggers/webhook/${triggerId}/events/${eventId}/run`);
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+    const nextUtcMidnight = (): string => { const n = new Date(); return new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate() + 1)).toISOString(); };
+    const nextUtcFirst = (): string => { const n = new Date(); return new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1)).toISOString(); };
+
+    afterEach(() => { resetPersistentBudget(); });
+
+    it('at the daily cap: not offered, the list names the day\'s end and that the owner can raise it, and a start is refused and leaves it failed', async () => {
+      spend(5, 5, { daily: 5, monthly: 500, own: ['daily'] });
+      const t = trigger('products/update');
+      const stopped = event(t.id, 'failed', eventLimitStopped(2));
+      const shown = (await list(t.id)).get(stopped);
+      expect(shown).toMatchObject({ runs_again: false, held_by: 'daily', held_until: nextUtcMidnight(), held_raisable: true });
+      const refused = await run(t.id, stopped);
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ code: 'limit_reached', held_by: 'daily', held_until: nextUtcMidnight(), held_raisable: true });
+      expect(String(refused.body['error'])).toContain('daily limit is reached');
+      expect(stateOf(stopped)).toBe('failed');
+    });
+
+    it('at both caps the month holds, a run the cap kept from starting is held too, and a cap the owner did not set offers no way to sooner', async () => {
+      spend(5, 500, { daily: 5, monthly: 500 });
+      const t = trigger('products/update');
+      const noStep = event(t.id, 'failed', eventLimitStopped());
+      const notStarted = event(t.id, 'failed', EVENT_CAP_NOT_STARTED);
+      const shown = await list(t.id);
+      for (const id of [noStep, notStarted]) {
+        expect(shown.get(id)).toMatchObject({ runs_again: false, held_by: 'monthly', held_until: nextUtcFirst(), held_raisable: false });
+        const refused = await run(t.id, id);
+        expect(refused.status).toBe(409);
+        expect(refused.body).toMatchObject({ code: 'limit_reached', held_by: 'monthly', held_raisable: false });
+        expect(stateOf(id)).toBe('failed');
+      }
+    });
+
+    it('an event another reason ended is not held at the cap, and below the cap a limit-stopped one is offered and starts', async () => {
+      spend(5, 5, { daily: 5, monthly: 500, own: ['daily'] });
+      const t = trigger('products/update');
+      const plain = event(t.id, 'failed');
+      const plainShown = (await list(t.id)).get(plain);
+      expect(plainShown?.runs_again).toBe(true);
+      expect(plainShown?.held_by).toBeUndefined();
+      expect((await run(t.id, plain)).status).toBe(200);
+      spend(4, 4, { daily: 5, monthly: 500, own: ['daily'] });
+      const stopped = event(t.id, 'failed', eventLimitStopped(1));
+      const shown = (await list(t.id)).get(stopped);
+      expect(shown?.runs_again).toBe(true);
+      expect(shown?.held_by).toBeUndefined();
+      expect((await run(t.id, stopped)).status).toBe(200);
+      expect(stateOf(stopped)).toBe('received');
+    });
+
+    it('raising the cap lifts the hold at once: the check reads the limit as it is now', async () => {
+      spend(5, 5, { daily: 5, monthly: 500, own: ['daily'] });
+      const t = trigger('products/update');
+      const stopped = event(t.id, 'failed', eventLimitStopped(2));
+      expect((await run(t.id, stopped)).status).toBe(409);
+      setPersistentCaps({ dailyCapUSD: 10, monthlyCapUSD: 500, ownCaps: ['daily'] });
+      const shown = (await list(t.id)).get(stopped);
+      expect(shown?.runs_again).toBe(true);
+      expect(shown?.held_by).toBeUndefined();
+      expect((await run(t.id, stopped)).status).toBe(200);
+      expect(stateOf(stopped)).toBe('received');
+    });
   });
 
   it('a start by hand is refused under a token, to a person with access, and with the switch off', async () => {

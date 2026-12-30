@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
-import { alarmLines, webhookRefusalText } from '../utils/webhook-trigger.js';
+import { alarmLines, heldLines, heldUntilText, webhookRefusalText } from '../utils/webhook-trigger.js';
+import { getToasts } from '../stores/toast.svelte.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
 // for the client, so it is mounted with the client entry, loaded by path.
@@ -27,6 +28,7 @@ let viewer: 'owner' | 'mandate' = 'owner';
 let switchOn = true;
 let createAnswer: { status: number; body: unknown } = { status: 201, body: { id: 'w-new' } };
 let events: Record<string, unknown>[] = [];
+let runAnswer: { status: number; body: unknown } = { status: 200, body: { state: 'received' } };
 const calls: Array<{ method: string; url: string; body?: unknown }> = [];
 const before = getLocale();
 
@@ -49,6 +51,7 @@ beforeEach(() => {
 		if (u.endsWith('/api-profiles')) return json(200, { profiles: [{ id: 'plain', name: 'CRM', built_in_provider: null }, { id: 'shop-a', name: 'Shop A', built_in_provider: 'Shopify' }, { id: 'g', name: 'Google', built_in_provider: 'Google' }] });
 		if (u.endsWith('/triggers/webhook') && method === 'POST') return json(createAnswer.status, createAnswer.body);
 		if (u.endsWith('/events') && method === 'GET') return json(200, { events, waiting: 0 });
+		if (u.endsWith('/run') && method === 'POST') return json(runAnswer.status, runAnswer.body);
 		return json(200, {});
 	}));
 	target = document.createElement('div');
@@ -66,6 +69,7 @@ afterEach(() => {
 	switchOn = true;
 	createAnswer = { status: 201, body: { id: 'w-new' } };
 	events = [];
+	runAnswer = { status: 200, body: { state: 'received' } };
 	rows = [];
 });
 
@@ -338,5 +342,82 @@ describe('a webhook trigger\'s row', () => {
 		expect(t('triggers.webhook.events.retry_confirm')).toBe('lynox führt dieses Ereignis noch einmal mit denselben Werten aus. Hat der erste Lauf schon etwas bewirkt, kann es ein zweites Mal geschehen. Prüf das zuerst.');
 		setLocale('en');
 		expect(t('triggers.webhook.events.retry_confirm')).toBe('lynox runs this event again with the same values. If the first run already did something, it can happen a second time. Check that first.');
+	});
+
+	describe('an event a spending limit ended, while the same period cap is reached', () => {
+		// The reader's zone is fixed east of UTC, so UTC midnight falls on the reader's next day at 01:00.
+		const savedTz = process.env['TZ'];
+		beforeAll(() => { process.env['TZ'] = 'Europe/Zurich'; });
+		afterAll(() => { if (savedTz === undefined) delete process.env['TZ']; else process.env['TZ'] = savedTz; });
+
+		const failed = { state: 'failed', received_at: '2026-12-28T08:00:00.000Z', ended_at: '2026-12-28T08:01:00.000Z', reason: 'Ein Lauf stoppte an einem Ausgabenlimit.' };
+
+		it('says in place of the button when it can be started again and why, with the way to sooner only where the owner set the cap', async () => {
+			const at = new Date();
+			const dayEnd = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + 1)).toISOString();
+			const monthEnd = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 1)).toISOString();
+			rows = [{ ...WEBHOOK_ROW, webhook: view({ failed: 3 }) }];
+			events = [
+				{ id: 'e-day', ...failed, runs_again: false, held_by: 'daily', held_until: dayEnd, held_raisable: true },
+				{ id: 'e-month', ...failed, runs_again: false, held_by: 'monthly', held_until: monthEnd, held_raisable: false },
+				{ id: 'e-free', ...failed, runs_again: true },
+			];
+			await render();
+			q('[data-webhook-events-toggle]')!.click();
+			await settle();
+			const items = all('[data-webhook-event]');
+			expect(items.map((i) => i.querySelector('[data-webhook-event-retry]') !== null)).toEqual([false, false, true]);
+			expect(items.map((i) => i.querySelector('[data-webhook-event-retry-note]') !== null)).toEqual([false, false, true]);
+			const held = items.map((i) => i.querySelector('[data-webhook-event-held]')?.textContent ?? null);
+			expect(held[0]).toBe(`${t('triggers.webhook.events.retry_blocked_day').replace('{time}', heldUntilText('daily', dayEnd, 'de'))} ${t('triggers.webhook.events.retry_blocked_sooner')}`);
+			expect(held[1]).toBe(t('triggers.webhook.events.retry_blocked_month').replace('{date}', heldUntilText('monthly', monthEnd, 'de')));
+			expect(held[2]).toBeNull();
+		});
+
+		it('a start the route refuses at the cap is told by the same sentence, and the list is read again', async () => {
+			vi.spyOn(window, 'confirm').mockReturnValue(true);
+			const dayEnd = '2026-12-31T00:00:00.000Z';
+			rows = [{ ...WEBHOOK_ROW, webhook: view({ failed: 1 }) }];
+			events = [{ id: 'e-f', ...failed, runs_again: true }];
+			runAnswer = { status: 409, body: { error: 'The daily limit is reached.', code: 'limit_reached', held_by: 'daily', held_until: dayEnd, held_raisable: false } };
+			await render();
+			q('[data-webhook-events-toggle]')!.click();
+			await settle();
+			(q('[data-webhook-event-retry]') as HTMLButtonElement).click();
+			await settle();
+			const told = getToasts().at(-1);
+			expect(told?.type).toBe('error');
+			expect(told?.message).toBe(t('triggers.webhook.events.retry_blocked_day').replace('{time}', heldUntilText('daily', dayEnd, 'de')));
+			expect(calls.filter((c) => c.method === 'GET' && c.url.endsWith('/triggers/webhook/w-1/events'))).toHaveLength(2);
+		});
+
+		it('the day\'s end names the date only when it is not on the reader\'s today; the month\'s names the time only when it is not midnight there', () => {
+			const dayEnd = '2026-12-31T00:00:00.000Z';
+			// 01:00 on the 31st in Zurich: on the 30th it is tomorrow, so the date is said; on the 31st it is not.
+			expect(heldUntilText('daily', dayEnd, 'de', new Date('2026-12-30T15:00:00.000Z'))).toBe('31.12., 01:00');
+			expect(heldUntilText('daily', dayEnd, 'de', new Date('2026-12-31T00:30:00.000Z'))).toBe('01:00');
+			expect(heldUntilText('daily', dayEnd, 'en', new Date('2026-12-30T15:00:00.000Z'))).toBe('12/31, 1:00 AM');
+			expect(heldUntilText('monthly', '2027-01-01T00:00:00.000Z', 'de')).toBe('01.01.2027, 01:00');
+			expect(heldUntilText('monthly', '2027-01-01T00:00:00.000Z', 'en')).toBe('01/01/2027, 1:00 AM');
+			// Midnight in the reader's zone: the date alone.
+			expect(heldUntilText('monthly', '2026-12-31T23:00:00.000Z', 'de')).toBe('01.01.2027');
+			expect(heldUntilText('daily', 'not a time', 'de')).toBe(t('tasks.date_unknown'));
+		});
+
+		it('an event that is not held says nothing, and a hold without its end says nothing either', () => {
+			expect(heldLines({ id: 'e', ...failed, runs_again: true })).toEqual([]);
+			expect(heldLines({ id: 'e', ...failed, held_by: 'daily' })).toEqual([]);
+		});
+
+		it('the held sentences in both languages', () => {
+			setLocale('de');
+			expect(t('triggers.webhook.events.retry_blocked_day')).toBe('Von Hand starten geht erst wieder ab {time}. Das Tageslimit ist erreicht, und ein neuer Lauf hielte wieder daran an.');
+			expect(t('triggers.webhook.events.retry_blocked_month')).toBe('Von Hand starten geht erst wieder ab {date}. Das Monatslimit ist erreicht, und ein neuer Lauf hielte wieder daran an.');
+			expect(t('triggers.webhook.events.retry_blocked_sooner')).toBe('Früher geht es, wenn du das Limit unter Einstellungen → Limits anhebst.');
+			setLocale('en');
+			expect(t('triggers.webhook.events.retry_blocked_day')).toBe('You can start it by hand again from {time}. The daily limit is reached, and a new run would stop at it again.');
+			expect(t('triggers.webhook.events.retry_blocked_month')).toBe('You can start it by hand again from {date}. The monthly limit is reached, and a new run would stop at it again.');
+			expect(t('triggers.webhook.events.retry_blocked_sooner')).toBe('Sooner if you raise the limit in Settings → Limits.');
+		});
 	});
 });

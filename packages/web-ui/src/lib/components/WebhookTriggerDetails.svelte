@@ -3,12 +3,12 @@
 	import { t } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { alarmLines, eventCounts, webhookRefusalText, type WebhookEvent, type WebhookView } from '../utils/webhook-trigger.js';
+	import { alarmLines, eventCounts, heldLines, webhookRefusalText, type WebhookEvent, type WebhookView } from '../utils/webhook-trigger.js';
 
 	// What a webhook trigger's row says under its title, for the owner: its state with the way on,
 	// the failure alarm in its bound wording, and its failed and dropped events, opened on demand. A
 	// failed event that kept its values can be run again, after a confirmation that names the risk of
-	// a second run. Nothing here names the address, the token or the subscription: the engine sends none.
+	// a second run; one a spending limit ended says instead when it can, while that period cap holds. Nothing here names the address, the token or the subscription: the engine sends none.
 
 	let { triggerId, view, fmtDate, onchanged }: {
 		triggerId: string;
@@ -61,7 +61,13 @@
 		try {
 			const res = await fetch(`${getApiBase()}/triggers/webhook/${triggerId}/events/${event.id}/run`, { method: 'POST' });
 			if (res.ok) addToast(t('triggers.webhook.events.retry_started'), 'success');
-			else addToast(webhookRefusalText(await res.json().catch(() => undefined)), 'error');
+			else {
+				const body: unknown = await res.json().catch(() => undefined);
+				// A period cap reached since the list was loaded: the route names it, and the toast says
+				// what the event's row says once the list is loaded again.
+				const held = body !== null && typeof body === 'object' && (body as { code?: unknown }).code === 'limit_reached' ? heldLines(body as WebhookEvent) : [];
+				addToast(held.length > 0 ? held.join(' ') : webhookRefusalText(body), 'error');
+			}
 		} catch {
 			addToast(t('triggers.webhook.refusal.other'), 'error');
 		} finally {
@@ -106,7 +112,9 @@
 						<span>{fmtDate(ev.received_at)}</span>
 						<span class={ev.state === 'failed' ? 'text-danger' : 'text-warning'}>{stateWord(ev.state)}</span>
 						{#if ev.reason !== null}<span class="break-words" data-webhook-event-reason>{ev.reason}</span>{/if}
-						{#if ev.state === 'failed' && ev.runs_again === true}
+						{#if ev.state === 'failed' && heldLines(ev).length > 0}
+							<span class="basis-full" data-webhook-event-held={ev.held_by}>{heldLines(ev).join(' ')}</span>
+						{:else if ev.state === 'failed' && ev.runs_again === true}
 							<span class="basis-full" data-webhook-event-retry-note>{t(ev.after_change === true ? 'triggers.webhook.events.retry_note_after_change' : 'triggers.webhook.events.retry_note')}</span>
 							<button onclick={() => void retry(ev)} disabled={busy} class="rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text disabled:opacity-40" data-webhook-event-retry>{t('triggers.webhook.events.retry')}</button>
 						{/if}

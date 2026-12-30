@@ -975,6 +975,21 @@ export function eventRunsAgain(state: 'failed' | 'dropped', stored: string | nul
 }
 
 /**
+ * The period cap that holds back a start by hand of an event a spending limit ended: the month's
+ * while it is reached (it outlasts the day's), else the day's, else none. A new run would stop at
+ * the same cap again, and its stop is told once per period (`WorkerLoop#recordLimitStop`), so the
+ * owner who started it would hear nothing. An event any other reason ended is not held here, and
+ * neither is one only the limit per run stopped while no period cap is reached: that limit has no
+ * period to wait for.
+ */
+export function eventRerunHeldBy(stored: string | null, reached: { readonly daily: boolean; readonly monthly: boolean }): 'daily' | 'monthly' | null {
+  if (stored === null || (stored !== EVENT_CAP_NOT_STARTED && eventLimitStoppedStep(stored) === undefined)) return null;
+  if (reached.monthly) return 'monthly';
+  if (reached.daily) return 'daily';
+  return null;
+}
+
+/**
  * Whether an event's stored reason names a change to the workflow before it can run: its workflow
  * used an event value outside a step's task text, or asks a question. A start by hand reads the
  * workflow as it is then, so the page says the event can be started once that is changed.
