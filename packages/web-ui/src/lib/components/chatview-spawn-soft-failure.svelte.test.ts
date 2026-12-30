@@ -72,7 +72,7 @@ afterEach(() => {
 
 
 /** Sends a message, renders the chat, and lets one child make the given calls and end. */
-async function delegate(locale: 'de' | 'en', calls: ReadonlyArray<{ name: string; input: Record<string, unknown>; softFailure: boolean }>): Promise<void> {
+async function delegate(locale: 'de' | 'en', calls: ReadonlyArray<{ name: string; input: Record<string, unknown>; softFailure: boolean; isError?: true }>): Promise<void> {
 	i18n.setLocale(locale);
 	const stream = sseStream();
 	run = stream;
@@ -99,7 +99,7 @@ async function delegate(locale: 'de' | 'en', calls: ReadonlyArray<{ name: string
 	await settle();
 	for (const c of calls) {
 		stream.send('tool_call', { name: c.name, input: c.input, subAgent: 'researcher', subAgentId: 's1:0', agent: 'lynox' });
-		stream.send('tool_result', { name: c.name, result: c.softFailure ? 'nothing was done' : 'ok', subAgent: 'researcher', subAgentId: 's1:0', agent: 'lynox', ...(c.softFailure ? { softFailure: true } : {}) });
+		stream.send('tool_result', { name: c.name, result: c.isError ? 'Error: refused' : c.softFailure ? 'nothing was done' : 'ok', subAgent: 'researcher', subAgentId: 's1:0', agent: 'lynox', ...(c.softFailure ? { softFailure: true } : {}), ...(c.isError ? { isError: true } : {}) });
 	}
 	stream.send('spawn_child_done', { spawnId: 's1', subAgent: 'researcher', subAgentId: 's1:0', ok: true, elapsedS: 3, costUsd: 0, agent: 'lynox' });
 	await settle();
@@ -142,5 +142,16 @@ describe('ChatView sub-agent panel with a call that came back without success', 
 		expect(text(row!.querySelector('.sr-only'))).toBe(words);
 		// No separator either: it would stand alone at the row's end. The one "·" is the row's mark.
 		expect(shown(row!).filter((s) => s === '·')).toHaveLength(1);
+	});
+
+	it.each([
+		['de', 'ohne Erfolg'],
+		['en', 'unsuccessful'],
+	] as const)('%s: a call that errored keeps its own mark and gets neither the words nor a separator', async (locale, words) => {
+		await delegate(locale, [{ name: 'api_setup', input: { action: 'list' }, softFailure: false, isError: true }]);
+		const [row] = childRows();
+		expect(text(row)).not.toContain(words);
+		expect(row!.querySelector('[data-testid="spawn-row-unsuccessful"]')).toBeNull();
+		expect(row!.querySelector('.sr-only')).toBeNull();
 	});
 });
