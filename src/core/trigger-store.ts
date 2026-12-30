@@ -318,9 +318,11 @@ function parseConfirmedHosts(raw: string | null): string[] | null {
 /**
  * The stored lines of a last run, never a throw. A value that is there but yields no line (malformed,
  * empty, the mark) reads as the mark: whatever stood there, the result may hold lines, so anyone but
- * the owner reads the sentence (`lastRunResultFor`) and no owner's reading or repeat counts a line. A run end
- * stores its lines as an array, each read as it was recorded, so a line that holds `\n• ` itself
- * stays one line. The entry the v80 migration split off a result (`{"migrated": …}`) holds every
+ * the owner reads the sentence (`lastRunResultFor`) and no owner's reading or repeat counts a line.
+ * The one exception is a workflow run's end with no line (`{"lines": [], "runOf": …}`): it records
+ * whose workflow ran and reads as no lines. A run end stores its lines as an array (in the `lines`
+ * key of its object, where it has one), each read as it was recorded, so a line that holds `\n• `
+ * itself stays one line. The entry the v80 migration split off a result (`{"migrated": …}`) holds every
  * line after the first, joined as recorded: it alone is read as those lines, so a repeat compares
  * line by line, and read back joined it is the same text.
  */

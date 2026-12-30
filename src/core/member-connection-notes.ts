@@ -92,7 +92,8 @@ export function hasMemberEnd(row: { last_run_member_notes?: readonly string[] | 
 /**
  * `triggers.last_run_member_notes` for a run end: its lines as an array, or, with refused steps, an
  * object that holds both (`{"lines": […], "owner": …, "named": …, "hidden": …, "read": true,
- * "forMandate": …, "runOf": …}`); null for neither. No migration. The object is read whole only by an engine that
+ * "forMandate": …, "runOf": …}`); for a run that records whose workflow it ran (`runOf`) without
+ * refused steps, `{"lines": […], "runOf": …}`, also with no line; null for none of these. No migration. The object is read whole only by an engine that
  * knows it. With lines it also holds them joined as `migrated`, the key every engine from before
  * reads as lines (`memberNotesOf`): a release without the mark reads any other object as no line, so
  * after a rollback anyone but the owner would read the result whole, the owner's block included;
