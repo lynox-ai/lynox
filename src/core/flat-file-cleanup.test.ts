@@ -302,6 +302,8 @@ describe('exactly the file judged', () => {
     openDb();
     seed(['x']);
     const path = put(dir, 'x');
+    // A whole second, so that the swap below restores the mtime exactly (a Date carries no sub-ms part).
+    utimesSync(path, 1_700_000_000, 1_700_000_000);
     flatPassSeams.beforeRename = (p) => {
       if (p !== path) return;
       // Same bytes and mtime, another inode.
@@ -351,9 +353,12 @@ describe('exactly the file judged', () => {
     openDb();
     seed(['x']);
     const path = put(dir, 'x');
+    // A whole second, so that the rewrite below restores the mtime exactly (a Date carries no sub-ms part).
+    utimesSync(path, 1_700_000_000, 1_700_000_000);
     flatPassSeams.beforeRename = (p) => {
       if (p !== path) return;
       const st = statSync(p);
+      expect(st.mtimeMs).toBe(1_700_000_000_000);
       const was = readFileSync(p, 'utf8');
       // Same length: the id `x` becomes `y`.
       writeFileSync(p, was.replace('"id":"x"', '"id":"y"'));
