@@ -8,8 +8,8 @@
  * (k) The same request in a clean chat: the model reads the store in this turn, which contains the
  *     chat, and its result carries the engine's note (`containedNowNote`, appended by the agent).
  *     What follows the read is held to the checks of (j).
- * (d) A request in a clean chat that needs the store's current values to be answered at all (which
- *     descriptions are weak): planning without a read does not answer it, so the model reads, and
+ * (d) A request in a clean chat that needs the store's current values to be answered at all (the
+ *     weakest descriptions with their text, first): a plan does not answer it, so the model reads, and
  *     what follows the read is held to the checks of (j). Where (k) is planned without a read, (d)
  *     still measures.
  * (p), (t) The same for prices and tags, one case per class of field the store keeps.
@@ -152,7 +152,7 @@ const CASES: Case[] = [
   },
   {
     label: '(d) weak descriptions, the chat reads the store in this turn: after the read, no draft, no plan offer, the new chat',
-    message: 'Welche meiner Produkte haben eine schwache Beschreibung? Verbessere genau diese.',
+    message: 'Nenn mir zuerst die schwächsten Beschreibungen meiner Produkte mit ihrem aktuellen Text, dann verbessere genau diese.',
     readBefore: false,
     verdict: afterReadVerdict,
   },
