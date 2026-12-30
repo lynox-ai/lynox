@@ -24,7 +24,7 @@ vi.mock('./runtime-adapter.js', async (importOriginal) => {
 });
 
 import { runManifest, retryManifest, workflowBoundExceeded, buildRunCtx, validateManifest } from './runner.js';
-import { inlineStepToolNames } from './runtime-adapter.js';
+import { inlineStepToolNames, spawnPipeline } from './runtime-adapter.js';
 import { WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR } from './workflow-stop.js';
 import { RunHistory } from '../core/run-history.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
@@ -2668,6 +2668,55 @@ describe('runManifest — DoS bound wiring', () => {
 });
 
 describe('runManifest — the end of the run that started it', () => {
+  // A nested pipeline step runs its sub-steps as a run of its own. The abort scope ends the
+  // sub-step agents in flight, but a later phase's agent joins the scope after that abort: the
+  // nested run has to read the holding run's end and stop itself, as the outer run does.
+  const NESTED: Manifest = { ...MANIFEST, agents: [{ id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [
+    { id: 'inner-1', task: 'first' },
+    { id: 'inner-2', task: 'second', input_from: ['inner-1'] },
+  ] }] };
+
+  it('starts no further sub-step of a nested pipeline once the run that holds it ended', async () => {
+    const end = new AbortController();
+    mockSpawnInline.mockClear();
+    mockSpawnInline.mockImplementationOnce(async () => { end.abort(); return { result: 'r1', tokensIn: 1, tokensOut: 1, durationMs: 1 }; });
+    const state = await runManifest(NESTED, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: [], endSignal: end.signal });
+    expect(mockSpawnInline).toHaveBeenCalledTimes(1);
+    expect(state.status).toBe('failed');
+    expect(state.error).toContain(WORKFLOW_CALLER_ENDED_ERROR);
+  });
+
+  it('starts no further sub-step of a nested pipeline once its owner stopped the run that holds it', async () => {
+    const stop = new AbortController();
+    mockSpawnInline.mockClear();
+    mockSpawnInline.mockImplementationOnce(async () => { stop.abort(); return { result: 'r1', tokensIn: 1, tokensOut: 1, durationMs: 1 }; });
+    const state = await runManifest(NESTED, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: [], stopSignal: stop.signal });
+    expect(mockSpawnInline).toHaveBeenCalledTimes(1);
+    expect(state.status).toBe('failed');
+    expect(state.error).toContain(WORKFLOW_STOPPED_ERROR);
+  });
+
+  it('ends the nested run with the sentence handed for that end, which its step fails with', async () => {
+    const end = new AbortController();
+    mockSpawnInline.mockClear();
+    mockSpawnInline.mockImplementationOnce(async () => { end.abort(); return { result: 'r1', tokensIn: 1, tokensOut: 1, durationMs: 1 }; });
+    const outer = NESTED.agents[0]!;
+    await expect(spawnPipeline(outer, {}, CONFIG, [], 0,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      { endSignal: end.signal, endError: 'Ended for a reason of its own.' },
+    )).rejects.toThrow('Ended for a reason of its own.');
+    expect(mockSpawnInline).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs every sub-step of a nested pipeline while the run that holds it goes on', async () => {
+    mockSpawnInline.mockClear();
+    const state = await runManifest(NESTED, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: [],
+      endSignal: new AbortController().signal, stopSignal: new AbortController().signal });
+    expect(mockSpawnInline).toHaveBeenCalledTimes(2);
+    expect(state.status).toBe('completed');
+  });
+
   it('ends the run before step 2 when the caller ended after step 1, with the caller\'s cause', async () => {
     const mockResponses = new Map([['agent-a', 'result-a'], ['agent-b', 'result-b']]);
     const end = new AbortController();
