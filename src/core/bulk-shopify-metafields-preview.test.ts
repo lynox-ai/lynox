@@ -956,7 +956,7 @@ describe('the claims a metafield run states without a source', () => {
     fill();
     const id = await previewed({ [MATERIAL]: 'Bio-Baumwolle', [DELIVERY]: '2026-12-24' });
     // What the preview read is kept: the run is not compared with its before-images alone.
-    expect(ledger.unsourcedCounts(id)).toMatchObject({ targets: 2, of: 2, read: true, seen: 0 });
+    expect(ledger.unsourcedCounts(id)).toMatchObject({ targets: 2, of: 2, read: true, seen: 0, sameValue: true });
     expect(ledger.getPreview(id).map((t) => t.unsourced?.map((u) => [u.field, u.claims]))).toEqual([
       // Product 10's read holds cotton; product 20 has no material to carry it.
       [[MATERIAL, ['organic|#w']]],

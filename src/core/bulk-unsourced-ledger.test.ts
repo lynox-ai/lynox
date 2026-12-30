@@ -122,7 +122,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourced).toEqual([{ field: 'description', spans: [[24, 29], [35, 40]], claims: ['1.5|l'] }]);
     expect(t!.unsourcedCount).toBe(1);
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: true, products: true, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: true, products: true, seen: 0, sameValue: false });
   });
 
   it('counter: marks nothing where the numbers stand in fields of the read the run does not write', async () => {
@@ -131,7 +131,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourced).toBeUndefined();
     expect(t!.unsourcedCount).toBeUndefined();
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0, sameValue: false });
   });
 
   it('compares a target read before the read was kept with its before-image alone, and says so for the run', async () => {
@@ -139,7 +139,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     db().prepare('UPDATE bulk_targets SET source_numbers = NULL WHERE run_id = ?').run(runId);
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourced?.[0]?.claims).toEqual(['1.3|l']);
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: false, products: true, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: false, products: true, seen: 0, sameValue: false });
   });
 
   it('leaves out a target the owner took out of the count, and keeps its marks for its greyed row', async () => {
@@ -147,7 +147,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourcedCount).toBe(1);
     expect(ledger.deselectTarget(runId, t!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 0, read: false, products: false, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 0, read: false, products: false, seen: 0, sameValue: false });
     const [out] = ledger.getPreview(runId);
     expect(out!.deselected).toBe(true);
     expect(out!.unsourcedCount).toBe(1);
@@ -294,12 +294,12 @@ describe('the approval\'s word for what a WooCommerce run writes', () => {
 
   it('says product data for a run over a product\'s variation', async () => {
     const runId = await previewedAt(`https://${HOST}/wp-json/wc/v3/products/239/variations/240`);
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0, sameValue: false });
   });
 
   it('control: says data for a run over an address that is neither a product nor a variation', async () => {
     const runId = await previewedAt(`https://${HOST}/wp-json/wc/v3/products/239/variations`);
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: false, seen: 0 });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: false, seen: 0, sameValue: false });
   });
 });
 
