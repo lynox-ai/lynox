@@ -43,6 +43,11 @@ export interface OwnerKnownReader {
    * nothing.
    */
   namedInInstruction?(target: SendTarget): boolean;
+  /**
+   * Whether the owner wrote the address out in full, as sent, in their own messages or the counted
+   * instruction. A source that throws names nothing.
+   */
+  typedAddress?(address: string): boolean;
 }
 
 export interface OwnerKnownSources {
@@ -91,8 +96,15 @@ function documentIdOfUrl(url: string): string | null {
 }
 
 /** Punctuation a sentence puts right after a token, which is not part of it. */
+const TRAILING = new Set(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', "'", '"']);
+
+/** The token without its trailing punctuation. A loop from the end, not an anchored pattern: a
+ *  pattern ending in `+$` restarts at every punctuation character of a long run, in time quadratic
+ *  in it, and step text has no length cap. */
 function trimTrailing(token: string): string {
-  return token.replace(/[.,;:!?)\]}>'"]+$/u, '');
+  let end = token.length;
+  while (end > 0 && TRAILING.has(token[end - 1]!)) end--;
+  return token.slice(0, end);
 }
 
 /**
@@ -133,6 +145,24 @@ function namedIn(texts: readonly string[], target: SendTarget): boolean {
     // A calendar ID is written as an address: the owner names it as one.
     const tokens = target.kind === 'mail' || target.kind === 'calendar' ? found.mail : target.kind === 'document' ? found.document : found.host;
     if (tokens.has(target.value)) return true;
+  }
+  return false;
+}
+
+/** Punctuation that may close a sentence or a bracket right after an address. */
+const CLOSING = /[)\]>"'.,;:!?»“”]/u;
+
+/**
+ * Whether `text` holds `address` as a whole: after it come only the text's end or white space,
+ * possibly behind a run of punctuation that closes a sentence or a bracket. A cut-off start of a
+ * longer address the owner wrote does not count, also where the cut falls before a comma or colon
+ * inside it (`?ids=1,2` is not `?ids=1`).
+ */
+function writtenOut(text: string, address: string): boolean {
+  for (let at = text.indexOf(address); at !== -1; at = text.indexOf(address, at + 1)) {
+    let end = at + address.length;
+    while (end < text.length && CLOSING.test(text[end]!)) end += 1;
+    if (end === text.length || /\s/u.test(text[end]!)) return true;
   }
   return false;
 }
@@ -191,6 +221,21 @@ export class OwnerKnownTargets implements OwnerKnownReader {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Whether the owner wrote `address` out in full, as it is sent, in their own messages or in the
+   * instruction of their trigger. A source that cannot be read names nothing.
+   */
+  typedAddress(address: string): boolean {
+    if (address === '') return false;
+    const texts: string[] = this._instruction !== undefined ? [this._instruction] : [];
+    try {
+      if (this._sources.ownerTexts !== undefined) texts.push(...this._sources.ownerTexts());
+    } catch {
+      return false;
+    }
+    return texts.some((text) => writtenOut(text, address));
   }
 
   typedHosts(): string[] {

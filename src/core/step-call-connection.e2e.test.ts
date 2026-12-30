@@ -135,7 +135,7 @@ describe('a pipeline step call carries the connection and grant it resolved to',
       createdAt: '2026-10-01T00:00:00.000Z', template: true,
       steps: [{ id: 's1', task: 'read the weekly numbers', tools: ['http_request'] }],
       ...{ mode: 'autonomous', parameters: [] },
-    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null);
+    } as Parameters<RunHistory['insertPlannedPipeline']>[0], null, undefined, undefined, 'none');
     forgetPipeline(id);
     const planned: PlannedPipeline = getPipeline(id, history)!;
     const shown = prepareWorkflowGrant(planned, { ...ENTRY, params: {}, cron: CRON, afterUntrusted: false }, engineDb);

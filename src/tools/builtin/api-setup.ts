@@ -26,7 +26,7 @@ import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStop
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
-import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
+import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE, vaultSlotBase } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
@@ -173,6 +173,42 @@ function vaultKeyNamesIn(auth: ApiAuth): Array<readonly [string, unknown]> {
   return out;
 }
 const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * `profile` with the grant record a create or update stores: the one `stored` holds, or none,
+ * never the one the caller wrote (the save replaces it further down). For a check that asks
+ * before the save whether the save would refuse.
+ */
+function withStoredGrant(profile: ApiProfile, stored: ApiProfile | undefined): ApiProfile {
+  const asSaved: ApiProfile = { ...profile };
+  if (stored?.oauth_grant) asSaved.oauth_grant = stored.oauth_grant;
+  else delete asSaved.oauth_grant;
+  return asSaved;
+}
+
+/**
+ * The id a new store connection is saved under, or `undefined` when the id stays as written.
+ *
+ * The model picks a profile's id, and for a store it tends to pick one from the shop's name. The
+ * id stays in the rows that outlive the connection's removal, so a store connection's id comes
+ * from nothing the shop names: `store-` and 12 random hex digits. A profile already stored under
+ * the written id keeps it, whatever it is: an existing id is not renamed here. A second create of
+ * a store already connected gets a new id too, and the save then refuses it as a second profile
+ * on one host, naming the stored one: the model asks the user and updates that one.
+ */
+export function storeConnectionId(profile: ApiProfile, known: readonly ApiProfile[], draw: () => string = () => randomBytes(6).toString('hex')): string | undefined {
+  if (presetStoreHost(profile) === null) return undefined;
+  // An id already stored is an update of that profile, whatever it was: a stored file whose
+  // store is written in capitals, or a profile updated into a store connection, keeps its id.
+  if (known.some((p) => p.id === profile.id)) return undefined;
+  const taken = new Set(known.map((p) => vaultSlotBase(p.id)));
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const id = `store-${draw()}`;
+    if (ID_PATTERN.test(id) && !taken.has(vaultSlotBase(id))) return id;
+  }
+  throw new Error('no free id for a store connection');
+}
+
 // `graphql` accepted 2026-05-18 as alias for `reduce` with GraphQL-shaped
 // include paths (e.g. "data.products.edges[*].node"). The reducer treats
 // it identically to `reduce` but the explicit name signals intent to the
@@ -1918,7 +1954,7 @@ async function askBindingGrowth(agent: IAgent, profile: ApiProfile, act: 'saved'
   const grow: Array<{ name: string; endpoints: string[] }> = [];
   for (const { name, bound } of needs) {
     if (agent.runSignal?.aborted) { noteOwnStopSentence(); return { refusal: `Blocked: profile "${profile.id}" was not ${act} — the run was stopped before the owner could be asked.` }; }
-    const answer = await agent.promptUser(pv`${bindingQuestion(name, bound, dest.filter((e) => !bound.includes(e)), agent.dialogLanguage ?? 'en')}`, consentOptions('guard'), consentMeta('guard'));
+    const answer = await agent.promptUser(pv`${bindingQuestion(name, bound, dest.filter((e) => !bound.includes(e)), agent.dialogLanguage ?? 'en', heldForQuestion(agent, name))}`, consentOptions('guard'), consentMeta('guard'));
     const outcome = decideConsent('guard', answer);
     if (outcome !== 'allow') {
       return { refusal: consentRefusal(outcome, `Blocked: profile "${profile.id}" was not ${act} — the owner did not allow "${shapedForLog(name, DERIVED_NAME_SHAPE, 80)}" to go to its destinations.`) };
@@ -1926,6 +1962,30 @@ async function askBindingGrowth(agent: IAgent, profile: ApiProfile, act: 'saved'
     grow.push({ name, endpoints: dest });
   }
   return { grow };
+}
+
+/**
+ * `false` only where the store knows no value under `name` at all, so the binding question may say
+ * it is not stored yet; asked without reading a value out and without an audit event.
+ * `holds` alone does not say that: it answers whether a value would be handed out NOW, and a value
+ * from the environment not yet consented to, or one whose time ran out, is there but not handed
+ * out. So a name the store lists (`listNames`, or a row of the vault file, `listVaultNames`, which
+ * also holds rows it could not decrypt) is never called not stored. `undefined` wherever the store
+ * cannot say it plainly: no store, a store without `holds` or without `listVaultNames` (a scoped
+ * view cannot see the file), a name outside this run's scope, or an infrastructure secret (never a
+ * profile's value); the question then reads as it did. Raw on purpose, not through a profile's
+ * view: only the owner is asked this question (`askBindingGrowth`), and a value hidden from the
+ * profile is still stored.
+ */
+function heldForQuestion(agent: IAgent, name: string): boolean | undefined {
+  const store = agent.secretStore;
+  if (!store || store.holds === undefined || isInfraSecret(name)) return undefined;
+  if (store.explainUnresolved?.(name) === 'out-of-scope') return undefined;
+  if (store.holds(name)) return true; // heldForQuestion: owner-only binding question
+  const fileRows = (store as { listVaultNames?: () => string[] }).listVaultNames;
+  if (fileRows === undefined) return undefined;
+  if (store.listNames().includes(name) || fileRows.call(store).includes(name)) return undefined;
+  return false;
 }
 
 /** Record what the owner allowed at a save that went through. */
@@ -2283,7 +2343,12 @@ async function eraseStoreConnection(agent: IAgent, id: string, existing: ApiProf
   if (answer === null) { noteOwnStopSentence(); return `Blocked: store connection "${id}" not removed — the run was stopped before the question was asked.`; }
   const outcome = decideConsent('guard', answer);
   if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: store connection "${id}" not removed — user declined.`);
+  // The store subscriptions of its webhook triggers go first: once the erasure begins, nothing is
+  // sent to the store any more, and the token is gone with the profile. Only for an erasure that
+  // starts: one that is refused leaves them and their triggers as they are.
+  const removal = erasure.wouldStart(id) ? await agent.toolContext?.beforeConnectionRemoved?.(id) : undefined;
   const begun = erasure.begin(id);
+  if (begun.kind !== 'started') removal?.kept();
   switch (begun.kind) {
     case 'off': return `Error: ${storeRemovalSupportText()}`;
     case 'refused': return `Error: ${begun.text}`;
@@ -2379,6 +2444,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
     return url !== null && carriesAddress(url);
   },
   readAddress: (input) => bootstrapUrl(input),
+  readUrl: (input) => bootstrapUrl(input),
   // `delete` removes a profile and the tokens its sign-in stored. Under `autonomous` the guard
   // raises `[BLOCKED]`, which no contract lifts; `refusesUnasked` below refuses such a call before
   // that question is reached, and the handler refuses it too. Interactively the handler asks its
@@ -2762,6 +2828,20 @@ ${draftJson}
       // (a vault reference is refused by its upper-case name).
       if (namedPreset && profile.auth?.oauth && isPlainRecord(profile.auth.oauth.preset_params)) {
         profile.auth = { ...profile.auth, oauth: { ...profile.auth.oauth, preset_params: normalizedPresetParams(namedPreset, profile.auth.oauth.preset_params) } };
+      }
+      // A new store connection is saved under an id the shop does not name (`storeConnectionId`),
+      // before anything below reads the id: the questions, the checks and the save all see it.
+      const storeKnown = agent.toolContext?.apiStore ? [...agent.toolContext.apiStore.knownProfiles(), ...agent.toolContext.apiStore.waitingProfiles()] : [];
+      const writtenId = profile.id;
+      const storeId = storeConnectionId(profile, storeKnown);
+      if (storeId !== undefined) {
+        profile.id = storeId;
+        // A second store on a host already connected is refused by the save; asked now, so the
+        // user is not asked first to accept a connection that is then not saved. Asked of the
+        // profile as the save stores it: with the stored grant record, never the one written.
+        const store = agent.toolContext?.apiStore;
+        const refusal = store?.saveRefusal(withStoredGrant(profile, store.storedProfile(profile.id))) ?? null;
+        if (refusal !== null) return `Error: ${refusal}`;
       }
       // `create` overwrites an existing id as well, so both ask. The author is the engine's
       // to record, never the input's: a mandate's save records the mandate.
@@ -3223,6 +3303,7 @@ ${draftJson}
           `${verb} API profile "${profile.name}" (${profile.id}).`,
           `Base URL: ${profile.base_url}`,
         ];
+        if (profile.id !== writtenId) parts.splice(1, 0, `A store connection gets its own id: it is saved as "${profile.id}", not "${writtenId}". Use "${profile.id}" from now on (connect, view, delete). When you tell the user about it, call it "${profile.name}". The id is only for tool calls.`);
         if (profile.auth) parts.push(`Auth: ${profile.auth.type}`);
         if (profile.rate_limit) {
           const rl: string[] = [];
@@ -3583,12 +3664,17 @@ ${draftJson}
           return consentRefusal(outcome, `Blocked: API profile "${id}" not deleted — user declined.`);
         }
       }
+      // Its webhook triggers' store subscriptions first, while the connection's token is there:
+      // every question that could refuse the delete was asked above. A removal that throws or
+      // finds nothing tells their triggers so (`kept`).
+      const removal = await agent.toolContext?.beforeConnectionRemoved?.(id);
       // Delete from the backing store + memory (S4b: engine.db `connections` when
       // wired, else the flat-JSON directory). The agent sees the deletion
       // immediately; the inbound `triggers.source_connection_id` FK nulls out.
       // One block from the removal to the purge (the sweep, the releases and the vault among it): a
       // throw of `remove` that the catch below answers reads `returned`, which claims nothing.
       // Read while the row is still there; the slug is never named.
+      try {
       return withInstanceWrite(agent, { site: 'api_setup#delete', kind: 'delete', store: 'api_profiles', target: () => [['profile', apiStore.trailIdOf(id)]], main: ['removal'] }, (w) => {
         let removed: boolean;
         try {
@@ -3604,6 +3690,7 @@ ${draftJson}
             removed = w.run('removal', () => apiStore.remove(id, apisDir, { record: 'closing' }), ifTrue);
           }
         } catch (err) {
+          removal?.kept();
           // remove() throws ApiProfileUnlinkError when a non-ENOENT unlink of a
           // profile file fails: on the flat-JSON fallback, or for a file the import
           // waits on that has no row. Surface it so the agent doesn't retry blindly.
@@ -3611,7 +3698,7 @@ ${draftJson}
           // back working.
           return `Error: deleted "${id}" from memory but on-disk file removal failed (${err instanceof Error ? err.message : String(err)}). Restart may resurrect the profile.`;
         }
-        if (!removed) return `API profile "${id}" not found.`;
+        if (!removed) { removal?.kept(); return `API profile "${id}" not found.`; }
         // The first pass of the erasure the delete just recorded; boot and the interval repeat it.
         agent.toolContext?.connectionErasureSweep?.();
         agent.toolContext?.secretReleases?.forgetProfile(id);
@@ -3623,6 +3710,12 @@ ${draftJson}
         if (!agent.secretStore) return `Deleted API profile "${id}". No vault is available here, so no token was checked or removed.`;
         return `Deleted API profile "${id}".${purgeMessage(purgeRecordedTokens(apiStore, existing, agent.secretStore))}`;
       });
+      } catch (err) {
+        // The trail refused the delete before it ran, or a step after it threw: `kept` changes
+        // only a trigger whose connection is still there.
+        removal?.kept();
+        throw err;
+      }
     }
 
     if (input.action === 'fetch_token') {

@@ -8,18 +8,18 @@ import { grantIdOf } from '../types/capability-contract.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { resolveRunModel, effectiveTierModelId } from '../core/tier-resolver.js';
 import { calculateCost } from '../core/pricing.js';
-import { checkSessionBudget, adjustSessionCost } from '../core/session-budget.js';
+import { checkSessionBudget, adjustSessionCost, checkPersistentBudget, budgetNoteRef, SessionCeilingError } from '../core/session-budget.js';
 import type { SessionCounters } from '../types/agent.js';
 import type { IMemory } from '../types/memory.js';
 import { loadAgentDef } from './agent-registry.js';
 import { buildStepContext, contextForEventRun, resolveTaskTemplate, resolveInputTemplate } from './context.js';
 import { runStepsIssue } from './template-refs.js';
 import { shouldRunStep, buildConditionContext } from './conditions.js';
-import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, undeclaredInlineStepTier, headlessStepModelOverride, resolveStepSlotCreds, type SubAgentPromptHandles, type StepToolRecorder, type RunTaint, type ChatOrigin, type StepSpawnResult } from './runtime-adapter.js';
+import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, stepSpendOnThrow, undeclaredInlineStepTier, headlessStepModelOverride, resolveStepSlotCreds, type SubAgentPromptHandles, type StepToolRecorder, type RunTaint, type ChatOrigin, type StepSpawnResult } from './runtime-adapter.js';
 import { computePhases } from './graph.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
-import { GateRejectedError, GateExpiredError, GateSkippedError, StepReadRefusedError, StepReportedFailureError, StepReplayRefusedError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError, GateSkippedError, StepBudgetCapError, StepReadRefusedError, StepReportedFailureError, StepReplayRefusedError, StepRunLimitError, isLimitStopError, LIMIT_STOP_ERRORS, LIMIT_STOPPED_RUN, limitStopOf, type LimitStop, type LimitStopKind } from '../types/orchestration.js';
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
@@ -216,9 +216,12 @@ export interface RunManifestOptions {
    * Aborted when the run that started this one ended, whatever ended it (a chat's stop, its time
    * limit, the timeout of the step that ran it). Read where `stopSignal` is read, after it, so an
    * owner's stop keeps its own cause; the run then starts no further step and ends with
-   * {@link WORKFLOW_CALLER_ENDED_ERROR}. Set by the in-session path, which has no owner-only stop.
+   * {@link WORKFLOW_CALLER_ENDED_ERROR}. Set by the in-session path, which has no owner-only stop,
+   * and by the worker's scheduled run for a run that no longer holds its lease (with `endError`).
    */
   endSignal?: AbortSignal | undefined;
+  /** What the run ends with when `endSignal` ends it, in place of {@link WORKFLOW_CALLER_ENDED_ERROR}. */
+  endError?: string | undefined;
   /**
    * The question channel's state, for a scheduled run whose steps may ask its owner (PRD 3b-2
    * §4.5, G5): a question that went unanswered halts the run, after the owner's stop, and the
@@ -314,6 +317,8 @@ export interface RunCtxInput {
    * {@link WORKFLOW_CALLER_ENDED_ERROR}. Set by the in-session path, which has no owner-only stop.
    */
   endSignal?: AbortSignal | undefined;
+  /** See `RunManifestOptions.endError`. */
+  endError?: string | undefined;
   /** See `RunManifestOptions.questionWait`. */
   questionWait?: import('../core/workflow-questions.js').WorkflowQuestionWait | undefined;
   /** See `RunManifestOptions.chatOrigin`. */
@@ -363,6 +368,7 @@ export function buildRunCtx(input: RunCtxInput): StartedRunOptions {
     abortScope: input.abortScope,
     stopSignal: input.stopSignal,
     endSignal: input.endSignal,
+    endError: input.endError,
     questionWait: input.questionWait,
     chatOrigin: input.chatOrigin,
     parentChangeset: input.parentChangeset,
@@ -387,7 +393,7 @@ function endedWithCaller(options: RunManifestOptions, state: RunState): boolean 
   if (options.endSignal?.aborted !== true) return false;
   if (state.status !== 'running') return true;
   state.status = 'failed';
-  state.error = WORKFLOW_CALLER_ENDED_ERROR;
+  state.error = options.endError ?? WORKFLOW_CALLER_ENDED_ERROR;
   state.completedAt = new Date().toISOString();
   return true;
 }
@@ -671,6 +677,10 @@ async function runManifestInGroup(
     writeBytes: 0,
     costUSD: 0,
   };
+  // The rows this run overwrites in data tables, one tally for all its steps: each step agent
+  // has counters of its own (its cost is booked here), but this one object reaches all of them.
+  // From a chat turn it is that run's own.
+  stepCounters.dataStoreOverwrites ??= { count: 0 };
 
   // A caller that holds a claim on this run passes the id in; it cannot wait for one
   // minted here, because the claim is taken before the run and a run that throws before
@@ -817,9 +827,11 @@ async function runManifestInGroup(
       state.status = 'completed';
       state.completedAt = new Date().toISOString();
     }
+    settleLimitStop(state);
     options.hooks?.onRunComplete?.(state);
     return state;
   } catch (err) {
+    settleLimitStop(state);
     // A thrown (catastrophic) error must not leave the record at 'running':
     // settle the in-memory state to 'failed' so the finalize records a terminal
     // row. Re-throw — recording must never swallow the caller's error.
@@ -840,7 +852,9 @@ async function runManifestInGroup(
         // when `rh` is (same gate), so this is the same set the rows were written from.
         const rows = stepRows ?? [];
         rh.updatePipelineRun(runId, {
-          status: state.status,
+          // A run a spending limit stopped is recorded as that end, not as failed: the steps before
+          // it did their work, and the run view shows it as its own state (`LIMIT_STOPPED_RUN`).
+          status: limitStopOf(state) !== undefined ? LIMIT_STOPPED_RUN : state.status,
           totalDurationMs: rows.reduce((s, o) => s + o.durationMs, 0),
           totalCostUsd: rows.reduce((s, o) => s + o.costUsd, 0),
           totalTokensIn: rows.reduce((s, o) => s + o.tokensIn, 0),
@@ -1331,8 +1345,9 @@ async function executeStep(
       stepModelTier = resolveTierForCost(step, undeclaredInlineStepTier(step), config, options.autonomy); // …and its band
 
       const stepEstimate = calculateCost(stepModel, { input_tokens: 40_000, output_tokens: 16_000 });
-      checkSessionBudget(stepCounters, stepEstimate);
-      r = await spawnInline(resolvedStep, agentContext, config, options.parentTools, options.autonomy, options.parentToolContext, options.parentPrompt, options.userTimezone, options.parentMemory ?? null, options.capabilityContract, stepRunId, recordToolCall, options.secretStore, options.runTaint, options.parentActiveScopes, options.abortScope, options.principal, options.chatOrigin, options.parentChangeset);
+      stopAtRunLimit(step.id, stepCounters, stepEstimate);
+      stopAtPersistentCap(step.id);
+      r = await spawnInline(resolvedStep, agentContext, config, options.parentTools, options.autonomy, options.parentToolContext, options.parentPrompt, options.userTimezone, options.parentMemory ?? null, options.capabilityContract, stepRunId, recordToolCall, options.secretStore, options.runTaint, options.parentActiveScopes, options.abortScope, options.principal, options.chatOrigin, options.parentChangeset, stepCounters.dataStoreOverwrites);
       costUsd = calculateCost(stepModel, { input_tokens: r.tokensIn, output_tokens: r.tokensOut });
       adjustSessionCost(stepCounters, costUsd - stepEstimate); // correct estimate to actual
     } else {
@@ -1343,8 +1358,9 @@ async function executeStep(
       stepModelTier = resolveTierForCost(step, agentDef.defaultTier, config, options.autonomy); // …and its band
 
       const stepEstimate = calculateCost(stepModel, { input_tokens: 40_000, output_tokens: 16_000 });
-      checkSessionBudget(stepCounters, stepEstimate);
-      r = await spawnViaAgent(step, agentDef, agentContext, config, options.gateAdapter, state.runId, options.autonomy, options.parentPrompt, options.userTimezone, options.capabilityContract, stepRunId, recordToolCall, options.secretStore, options.runTaint, options.abortScope, options.principal, options.parentToolContext, options.chatOrigin, options.parentChangeset);
+      stopAtRunLimit(step.id, stepCounters, stepEstimate);
+      stopAtPersistentCap(step.id);
+      r = await spawnViaAgent(step, agentDef, agentContext, config, options.gateAdapter, state.runId, options.autonomy, options.parentPrompt, options.userTimezone, options.capabilityContract, stepRunId, recordToolCall, options.secretStore, options.runTaint, options.abortScope, options.principal, options.parentToolContext, options.chatOrigin, options.parentChangeset, stepCounters.dataStoreOverwrites);
       costUsd = calculateCost(stepModel, { input_tokens: r.tokensIn, output_tokens: r.tokensOut });
       adjustSessionCost(stepCounters, costUsd - stepEstimate); // correct estimate to actual
     }
@@ -1428,7 +1444,23 @@ async function executeStep(
     return 'ok';
 
   } catch (err: unknown) {
+    // A spawn that threw after its model spent (a timeout, the owner's stop, a provider error)
+    // marks the error with what it had spent — the turns that answered, plus the upper bound of a
+    // call cut off mid-stream — so the step's row and the booking in the `finally` carry it like
+    // any other step's.
+    if (costUsd === 0 && stepModelId !== '') {
+      const spent = stepSpendOnThrow(err);
+      if (spent !== undefined) {
+        stepTokensIn = spent.tokensIn;
+        stepTokensOut = spent.tokensOut;
+        costUsd = calculateCost(stepModelId, { input_tokens: spent.tokensIn, output_tokens: spent.tokensOut }) + spent.stoppedCallUsd;
+      }
+    }
     const error = err instanceof Error ? err : new Error(String(err));
+    // A spending limit that stopped the run before this step: the step's record says so in lynox's
+    // fixed sentence, never in the limit's own message (`limitKindOf`).
+    const limitKind = limitKindOf(err);
+    const recordedError = limitKind !== undefined ? LIMIT_STOP_ERRORS[limitKind] : error.message;
     options.hooks?.onError?.(step.id, error);
     state.onlyRefusedReads = state.onlyRefusedReads !== false && error instanceof StepReadRefusedError && !error.alsoReported;
     if (error instanceof StepReplayRefusedError) state.replayRefused = true;
@@ -1437,7 +1469,7 @@ async function executeStep(
     if (stepRunId && options.runHistory) {
       try {
         options.runHistory.updateRun(stepRunId, {
-          status: 'failed', errorText: error.message, toolCallCount: toolSeq, modelId: stepModelId,
+          status: 'failed', errorText: recordedError, toolCallCount: toolSeq, modelId: stepModelId,
           // Real spend of a step that RAN and was then rejected/failed (0 if it
           // threw before executing) — kept in sync with the step row below.
           costUsd, tokensIn: stepTokensIn, tokensOut: stepTokensOut, durationMs: stepDurationMs,
@@ -1452,7 +1484,7 @@ async function executeStep(
     const failedRecord: AgentOutput = {
       stepId: step.id, result: '', startedAt: stepStart, completedAt: new Date().toISOString(),
       durationMs: stepDurationMs, tokensIn: stepTokensIn, tokensOut: stepTokensOut, costUsd,
-      skipped: false, error: error.message,
+      skipped: false, error: recordedError,
       ...(err instanceof StepReportedFailureError ? { reportedFailure: true as const } : {}),
       ...(err instanceof NestedRunEndedError ? { endedForMakers: err.runError } : {}),
     };
@@ -1518,6 +1550,25 @@ async function executeStep(
       return 'halt';
     }
 
+    // The daily or monthly budget is used up, or the next step would go over the limit per run: no
+    // later step could start either, so the run ends here whatever `on_failure` says, with the steps
+    // before it kept. It carries the stop as numbers (`LimitStop`), so its readers word it from
+    // those and never from the limit's message; a budget whose spend could not be checked is no
+    // limit reached and keeps its message.
+    if (err instanceof StepBudgetCapError || err instanceof StepRunLimitError) {
+      stoppedOnFailure.add(state);
+      if (state.status === 'running') {
+        replaceableCause.add(state);
+        state.status = 'failed';
+        const stop = limitStopFor(err, manifest, state);
+        state.limitStop = stop;
+        state.error = stop !== undefined ? LIMIT_STOP_ERRORS[stop.limit] : error.message;
+        state.errorReportedBy = undefined;
+        state.completedAt = new Date().toISOString();
+      }
+      return 'halt';
+    }
+
     const reported = err instanceof StepReportedFailureError;
     if (manifest.on_failure === 'stop') {
       stoppedOnFailure.add(state);
@@ -1549,7 +1600,112 @@ async function executeStep(
     // `notify` runs as `continue`: older workflows still carry the value, and it reports nothing
     // beyond what `continue` records.
     return 'ok';
+  } finally {
+    // What the step spent counts against the daily and monthly limits from here, on every way it
+    // ends: done, failed, rejected at its gate, timed out or stopped (the spawn marks a thrown
+    // error with what it had spent, read in the catch). Its `pipeline_step` row is left out of
+    // every aggregate, so this is the one place its spend is counted, and the check before the
+    // next step reads it. A step that threw before its model answered spent nothing (0); a nested
+    // workflow's step books its own, so its caller's step stamps 0 here. Not booked: a step whose
+    // process ends while it runs.
+    if (costUsd > 0 && options.runHistory) {
+      try {
+        options.runHistory.recordStepSpend({ runId: state.runId, modelId: stepModelId, tokensIn: stepTokensIn, tokensOut: stepTokensOut, costUsd });
+      } catch {
+        // Best-effort, like every history write of the run, but not silent: this spend now
+        // misses the daily and monthly limits.
+        process.stderr.write(`[lynox:workflow] a step's spend could not be booked against the daily and monthly limits (run ${state.runId})\n`);
+      }
+    }
   }
+}
+
+/**
+ * Throw a {@link StepRunLimitError} when the next step's estimate would take the run over its limit
+ * per run (`checkSessionBudget`, which reserves the estimate when it passes). Any other refusal of
+ * the check (a non-finite estimate) is thrown as it came.
+ */
+function stopAtRunLimit(stepId: string, counters: SessionCounters, estimateUSD: number): void {
+  try {
+    checkSessionBudget(counters, estimateUSD);
+  } catch (err: unknown) {
+    if (err instanceof SessionCeilingError) throw new StepRunLimitError(stepId, err.capUSD, err.estimateUSD);
+    throw err;
+  }
+}
+
+/** Which limit a step's error stopped the run at, or undefined: no limit, or a budget whose spend
+ *  could not be checked. */
+function limitKindOf(err: unknown): LimitStopKind | undefined {
+  if (err instanceof StepRunLimitError) return 'run';
+  if (err instanceof StepBudgetCapError) {
+    const ref = budgetNoteRef(err.check);
+    return ref.cap === 'unknown' ? undefined : ref.cap;
+  }
+  return undefined;
+}
+
+/** Top-level steps that finished with a result, as {@link LimitStop} counts them. */
+function stepsDoneOf(state: RunState): number {
+  let done = 0;
+  for (const o of state.outputs.values()) if (!o.skipped && (o.error === undefined || o.error === '')) done++;
+  return done;
+}
+
+/** What the run's steps have cost so far: what finished and what failed, each once. */
+function runSpentOf(state: RunState): number {
+  let spent = 0;
+  const failed = new Map((state.failedSteps ?? []).map((r) => [r.stepId, r.costUsd] as const));
+  for (const [id, o] of state.outputs) spent += failed.get(id) ?? o.costUsd;
+  for (const [id, cost] of failed) if (!state.outputs.has(id)) spent += cost;
+  return spent;
+}
+
+/** The stop a limit error ends the run with, or undefined for an error that is no limit reached. */
+function limitStopFor(err: StepBudgetCapError | StepRunLimitError, manifest: Manifest, state: RunState): LimitStop | undefined {
+  const base = { stepsDone: stepsDoneOf(state), stepsTotal: manifest.agents.length, spentUSD: runSpentOf(state) };
+  if (err instanceof StepRunLimitError) return { limit: 'run', capUSD: err.capUSD, ...base, nextStepUSD: err.estimateUSD };
+  const ref = budgetNoteRef(err.check);
+  if (ref.cap === 'unknown' || ref.limitUSD === undefined) return undefined;
+  return { limit: ref.cap, capUSD: ref.limitUSD, ...base, periodSpentUSD: ref.spentUSD ?? 0, ...(ref.own === true ? { own: true as const } : {}) };
+}
+
+/**
+ * Whether a step of the run failed for something other than a limit: before the stop under
+ * `on_failure: continue`, or a sibling in the stop's parallel phase.
+ */
+function failedOtherwise(state: RunState): boolean {
+  for (const r of state.failedSteps ?? []) if (!isLimitStopError(r.error)) return true;
+  for (const o of state.outputs.values()) if (!o.skipped && o.error !== undefined && o.error !== '' && !isLimitStopError(o.error)) return true;
+  return false;
+}
+
+/**
+ * The stop as the run ended: a parallel phase's siblings run on after it, so the steps that
+ * finished and what they cost are read once the run is over. A run that also failed for something
+ * else, or that spent on no step it finished, is no clean stop: it ends failed, as any failed run,
+ * with the limit's fixed sentence as its error (`LimitStop`).
+ */
+function settleLimitStop(state: RunState): void {
+  if (state.limitStop === undefined) return;
+  const stepsDone = stepsDoneOf(state);
+  const spentUSD = runSpentOf(state);
+  if (failedOtherwise(state) || (stepsDone === 0 && spentUSD > 0)) {
+    state.limitStop = undefined;
+    return;
+  }
+  state.limitStop = { ...state.limitStop, stepsDone, spentUSD };
+}
+
+/**
+ * Throw when the daily or monthly AI budget no longer allows a step that runs a model. Read before
+ * every such step, after the steps before it booked their spend, so it sees this run's spend and
+ * every other run's. The step that is already running when the budget runs out is not stopped:
+ * its own cost guard bounds it.
+ */
+function stopAtPersistentCap(stepId: string): void {
+  const check = checkPersistentBudget();
+  if (!check.allowed) throw new StepBudgetCapError(stepId, check);
 }
 
 function makeSkipped(stepId: string, reason: string): AgentOutput {

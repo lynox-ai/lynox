@@ -176,6 +176,15 @@ describe('a watch the network policy keeps from its page', () => {
 	}
 
 	for (const locale of ['de', 'en'] as const) {
+		it(`does not say again that the page was not read where the status says so, ${locale}`, async () => {
+			const lead = locale === 'de' ? 'Zum Lesen war ein Ja nötig: ' : 'Reading needed a yes: ';
+			const line = await render(locale, { kind: 'read_refused', hosts: ['a.example'], only: true });
+			expect(line!.textContent).toBe(`${lead}a.example`);
+			expect([...line!.querySelectorAll('bdi[data-foreign-value]')].map((b) => b.textContent)).toEqual(['a.example']);
+		});
+	}
+
+	for (const locale of ['de', 'en'] as const) {
 		it(`says why a watch's last run failed, from the cause it stored, with the way out, ${locale}`, async () => {
 			const line = await render(locale, { kind: 'watch_fetch', cause: { kind: 'http', status: 404 } });
 			expect(line!.textContent).toBe(locale === 'de'

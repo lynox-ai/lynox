@@ -108,6 +108,8 @@ function boot(o: Opts = {}) {
     /** One due run that ends as `result`. */
     run: async (result: Record<string, unknown>) => { runner.result = result; await ended(async () => { db.prepare("UPDATE triggers SET next_run_at = ? WHERE id = 'trg'").run(PAST); await loop.tick(); }); },
     byHand: async (result: Record<string, unknown>) => { runner.result = result; await ended(() => loop.runTriggerNow('trg')); },
+    /** One run a person with access started by hand through "Run now". */
+    byMember: async (result: Record<string, unknown>) => { runner.result = result; await ended(() => loop.runTriggerNow('trg', loop.claimHandRunMinter()('trg', { kind: 'mandate', email: 'eva@example.com', mandateId: 'M-1' }))); },
     pause: () => { db.prepare("UPDATE triggers SET enabled = 0 WHERE id = 'trg'").run(); },
     owner: () => pushed.filter((m) => m.audience === 'owner').length,
     chat: () => { const id = (history.getDb().prepare('SELECT id FROM threads').all() as Array<{ id: string }>)[0]?.id; return id === undefined ? '' : JSON.stringify(threads.getMessages(id)); },
@@ -121,20 +123,23 @@ describe('a scheduled workflow whose step was refused a page', () => {
     const row = t.row();
     expect(row['last_run_status']).toBe('failed');
     expect(row['last_run_result']).toContain(HOST);
-    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: row['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST] });
+    // The refused page alone kept it from its work, and the owner's workflow asks in the chat.
+    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: row['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], only: true, asks: true });
     // The schedule goes on.
     expect(row['next_run_at']).not.toBeNull();
     expect(row['next_run_at']).not.toBe(PAST);
     const chat = t.chat();
     const n = WORKER_NOTICES[lang];
-    for (const part of n.workflowReadRefused({ only: true, scheduled: true, chatAsks: true }).split('\n\n')) expect(chat).toContain(part);
+    for (const part of n.workflowReadRefused({ only: true, scheduled: true, chatAsks: true, release: true }).split('\n\n')) expect(chat).toContain(part);
+    // The owner's own run of the owner's workflow names the release of a saved connection.
+    expect(chat).toContain(lang === 'de' ? '„Lesen ohne Rückfrage erlauben“ freigeben' : '“Allow reading without asking”. Later runs');
     expect(chat).toContain(n.workflowReadRefusedReply('').slice(0, 40));
     expect(chat).not.toContain(n.workflowReply('').slice(0, 25));
     expect(t.pushed).toHaveLength(1);
-    // The reason stands first: a device shows the first 200 characters.
-    expect(t.pushed[0]!.body.startsWith(lang === 'de'
-      ? 'Ein Schritt hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen.'
-      : 'A step did not read a page. lynox needed your yes for that, and this run could not ask you.')).toBe(true);
+    // The push is its own short text: a web push cuts at 240 characters, so it says where the way out is.
+    expect(t.pushed[0]!.body).toBe(lang === 'de'
+      ? 'Ein Schritt hat eine Seite nicht gelesen: Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen. Was du tun kannst, steht in der Meldung in lynox.'
+      : 'A step did not read a page: lynox needed your yes, and this run could not ask you. What you can do is in the notice in lynox.');
     // The reason is the error: no second line that offers to look it up.
     expect(chat).not.toContain(n.errorLabel);
     expect(chat).not.toContain(n.errorWhere);
@@ -153,6 +158,8 @@ describe('a scheduled workflow whose step was refused a page', () => {
     const t = boot({ cron: false, maxRetries: 3 });
     await t.run(result);
     expect(t.row()).toMatchObject({ last_run_status: 'failed', next_run_at: null });
+    // Only a run that ended on the refused page alone says so; one that threw failed for something else too.
+    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: t.row()['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], asks: true, ...(_how === 'ended' ? { only: true } : {}) });
     expect(JSON.stringify(t.pushed)).not.toContain('source.example');
     // No next run to hear of.
     expect(t.chat()).not.toContain('after every such run');
@@ -184,13 +191,16 @@ describe('a scheduled workflow whose step was refused a page', () => {
   });
 
   it.each([
-    ['en', 'The run also reported a failure, which can be about this page or about something else.'],
-    ['de', 'Der Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'],
-  ] as const)('says so and keeps the usual reply line when the run reported another failure too (%s)', async (lang, sentence) => {
+    ['en', 'The run also reported a failure, which can be about this page or about something else.', 'A step did not read a page: lynox needed your yes, and this run could not ask you. There was also an error. What you can do is in the notice in lynox.'],
+    ['de', 'Der Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.', 'Ein Schritt hat eine Seite nicht gelesen: Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen. Dazu kam ein Fehler. Was du tun kannst, steht in der Meldung in lynox.'],
+  ] as const)('says so and keeps the usual reply line when the run reported another failure too (%s)', async (lang, sentence, push) => {
     const t = boot({ lang });
     await t.run(refusedRun({ readsRefusedOnly: undefined, stepErrors: [] }));
+    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: t.row()['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], asks: true });
     expect(t.chat()).toContain(sentence);
     expect(t.chat()).toContain(WORKER_NOTICES[lang].workflowReply('').slice(0, 25));
+    // The push names the other failure too, and arrives whole.
+    expect(t.pushed[0]!.body).toBe(push);
   });
 });
 
@@ -207,16 +217,40 @@ describe('what the report promises', () => {
     await t.run(refusedRun());
     const body = (JSON.parse(t.chat()) as Array<{ content_json: string }>).map((m) => m.content_json).join('\n');
     expect(body).toContain(NOT_ASKED[lang]);
-    expect(t.pushed[0]!.body.startsWith(NOT_ASKED[lang].slice(0, 130))).toBe(true);
+    expect(t.pushed[0]!.body).toBe(lang === 'de'
+      ? 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen. Was du tun kannst, steht in der Meldung in lynox.'
+      : 'A step did not read a page. lynox left it out. What you can do is in the notice in lynox.');
     expect(`${body}${JSON.stringify(t.pushed)}`).not.toMatch(/needed your yes|dein Ja|source\.example/);
+    // No release of a saved connection: it would let this member's workflow read without asking too.
+    expect(body).not.toMatch(/Allow reading without asking|Lesen ohne Rückfrage erlauben/);
+    // Its cause promises no question either.
+    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: t.row()['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], only: true });
     // The owner can still change it.
     expect(body).toContain(WORKER_NOTICES[lang].workflowReadRefusedReply('').slice(0, 40));
+  });
+
+  // The owner's workflow on the owner's trigger, started by a person with access: the run is theirs,
+  // and a release would let their runs read without asking too.
+  it('names no release of a saved connection in a run a person with access started by hand', async () => {
+    const t = boot();
+    await t.byMember(refusedRun());
+    expect(t.row()['last_run_status']).toBe('failed');
+    expect(t.chat()).toContain('A step did not read a page.');
+    expect(t.chat()).not.toMatch(/Allow reading without asking|or lynox may read it/);
+  });
+
+  it('CONTROL: names it when the owner starts the same run by hand', async () => {
+    const t = boot();
+    await t.byHand(refusedRun());
+    expect(t.chat()).toContain('“Allow reading without asking”. Later runs');
   });
 
   it('CONTROL: a question in the chat for the owner\'s workflow on another person\'s schedule', async () => {
     const t = boot({ mandate: true });
     await t.run(refusedRun());
     expect(t.chat()).toContain(IN_CHAT);
+    // But no release of a saved connection: it would let that person's scheduled runs read without asking.
+    expect(t.chat()).not.toMatch(/Allow reading without asking|or lynox may read it/);
   });
 });
 
@@ -254,6 +288,14 @@ describe('the same refusal at the next runs', () => {
 
 describe('the stored cause', () => {
   const read = (v: unknown, status = 'failed') => storedRunCause({ last_run_status: status, last_run_cause: JSON.stringify(v) });
+  // Chosen behaviour, not an open defect: a workflow refused pages by a check that asks no one
+  // stores no way, though it runs for the owner in the chat. Should the card follow the chat
+  // notice's rule instead, that change turns this test on purpose.
+  it('holds no way for the owner\'s workflow refused a page by a check that asks no one', async () => {
+    const t = boot();
+    await t.run(refusedRun({ originRefusals: [{ ...page(HOST), asksNoOne: true }] }));
+    expect(storedRunCause({ last_run_status: 'failed', last_run_cause: t.row()['last_run_cause'] as string })).toEqual({ kind: 'read_refused', hosts: [HOST], only: true });
+  });
   it('names ten hosts and counts the rest', async () => {
     const t = boot();
     await t.run(refusedRun({ originRefusals: [page(...Array.from({ length: 12 }, (_, i) => `h${String(i).padStart(2, '0')}.example.net`))] }));
@@ -270,6 +312,12 @@ describe('the stored cause', () => {
     ['a host twice', { kind: 'read_refused', hosts: ['a.example', 'a.example'] }],
     ['no host', { kind: 'read_refused', hosts: [] }],
     ['a count that is none', { kind: 'read_refused', hosts: [HOST], more: 0 }],
+    ['an only that is not true', { kind: 'read_refused', hosts: [HOST], only: false }],
+    ['an asks that is not true', { kind: 'read_refused', hosts: [HOST], asks: 'yes' }],
   ])('is none with %s', (_what, v) => { expect(read(v)).toBeNull(); });
+  it('reads back only and asks as stored', () => {
+    expect(read({ kind: 'read_refused', hosts: [HOST], only: true, asks: true })).toEqual({ kind: 'read_refused', hosts: [HOST], only: true, asks: true });
+    expect(read({ kind: 'read_refused', hosts: [HOST] })).toEqual({ kind: 'read_refused', hosts: [HOST] });
+  });
   it('is none after a run that did not fail', () => { expect(read({ kind: 'read_refused', hosts: [HOST] }, 'success')).toBeNull(); });
 });

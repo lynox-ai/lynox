@@ -140,6 +140,14 @@ export interface RunTaint {
    *  holds on the copy it runs, and only for the owner. Never taken from a calling agent, whose
    *  hosts were stamped onto other words ({@link newRunTaint} leaves it out). */
   confirmedReadHosts?: ReadonlySet<string> | undefined;
+  /** Set for a run for the owner whose only cause is a saved workflow without a recorded origin
+   *  (`seedFromAuthor`): a write its clean-only grant then withholds says that is why, while the run
+   *  has read nothing itself. Never taken from a calling agent. */
+  unrecordedOrigin?: true | undefined;
+  /** Set by a step agent when it refused a write because the grant was withheld only for the
+   *  unrecorded origin (`IAgent.noteUnrecordedWithheld`): the run's report then names the way.
+   *  Nothing a step reads or returns sets it. */
+  unrecordedWithheld?: true | undefined;
 }
 
 /** A live step agent the run can arm mid-flight — the one capability the
@@ -192,8 +200,10 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
   sendOrigin?: import('../core/origin-notices.js').SendOrigin;
   onOriginRefused?: (refusal: import('../core/origin-notices.js').OriginRefusal) => void;
   confirmedReadHosts?: ReadonlySet<string>;
+  unrecordedOrigin?: { holds: () => boolean; withheld: () => void };
 } {
   const name = parentPrompt?.workflowName;
+  const taint = runTaint;
   return {
     ...(runTaint?.ownerKnown !== undefined ? { ownerKnown: runTaint.ownerKnown } : {}),
     ...(runTaint?.searchResults !== undefined ? { searchResultAddresses: runTaint.searchResults } : {}),
@@ -204,6 +214,9 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
     ...(runTaint?.runLanguage !== undefined ? { runLanguage: runTaint.runLanguage } : {}),
     ...(runTaint?.onOriginRefused !== undefined ? { onOriginRefused: runTaint.onOriginRefused } : {}),
     ...(runTaint?.confirmedReadHosts !== undefined ? { confirmedReadHosts: runTaint.confirmedReadHosts } : {}),
+    // Read when a write is withheld: a page any step read since the run started is a cause of its own.
+    // Read when a write is withheld; and the one place a refused write is recorded for the run.
+    ...(taint?.unrecordedOrigin === true ? { unrecordedOrigin: { holds: () => taint.earned === 'none', withheld: () => { taint.unrecordedWithheld = true; } } } : {}),
     ...(name !== undefined && name !== '' ? { sendOrigin: { kind: 'workflowRun' as const, name } } : {}),
   };
 }
@@ -221,7 +234,9 @@ function watchRefusedReads(runTaint: RunTaint | undefined): {
   let refused = false;
   return {
     config: {
+      // A refusal with a reader may be read in a chat as it happens: it fails no step and is not the run's.
       onOriginRefused: (refusal) => {
+        if (refusal.reader === true) return;
         if (isRefusedRead(refusal)) refused = true;
         runTaint.onOriginRefused?.(refusal);
       },
@@ -967,6 +982,9 @@ export async function spawnViaAgent(
   chatOrigin?: ChatOrigin | undefined,
   /** The review of the chat run that started the workflow, as its writer view; absent = none. */
   parentChangeset?: ChangesetWriter | undefined,
+  /** The run's tally of overwritten data-table rows (`SessionCounters.dataStoreOverwrites`), so
+   *  every step counts into the same one; absent = this step's own. */
+  overwriteTally?: { count: number } | undefined,
 ): Promise<StepSpawnResult> {
   let tokensIn = 0;
   let tokensOut = 0;
@@ -1149,6 +1167,8 @@ export async function spawnViaAgent(
     // tag), so an isDangerous guard decision during this step is stamped onto
     // the append-only audit with the run it occurred in.
     currentRunId: stepRunId,
+    // Counters of its own, as before, but the run's one tally of overwritten table rows.
+    sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, ...(overwriteTally !== undefined ? { dataStoreOverwrites: overwriteTally } : {}) },
     // The engine's context, as for an inline step. Without it the Agent builds an empty
     // one: its guard decisions reach no audit trail, its helper model calls go unmetered,
     // and it sees no API profiles. (The definition's own tools are called with their input
@@ -1222,9 +1242,9 @@ export async function spawnViaAgent(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut, stoppedCallUsd(agent));
     }
-    throw err;
+    throw withStepSpend(err, tokensIn, tokensOut, stoppedCallUsd(agent));
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
@@ -1473,6 +1493,9 @@ export async function spawnInline(
   chatOrigin?: ChatOrigin | undefined,
   /** The review of the chat run that started the workflow, as its writer view; absent = none. */
   parentChangeset?: ChangesetWriter | undefined,
+  /** The run's tally of overwritten data-table rows (`SessionCounters.dataStoreOverwrites`), so
+   *  every step counts into the same one; absent = this step's own. */
+  overwriteTally?: { count: number } | undefined,
 ): Promise<StepSpawnResult> {
   let tokensIn = 0;
   let tokensOut = 0;
@@ -1732,6 +1755,8 @@ export async function spawnInline(
     durableMemoryEnabled: config.durable_memory_enabled === true,
     // A2: stamp guard decisions during this inline step onto the audit (see spawnViaAgent).
     currentRunId: stepRunId,
+    // Counters of its own, as before, but the run's one tally of overwritten table rows.
+    sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0, ...(overwriteTally !== undefined ? { dataStoreOverwrites: overwriteTally } : {}) },
     toolContext: parentToolContext,
     // The step runs the parent's task and memory tools, which filter by `agent.activeScopes`:
     // inherit the calling session's scopes so a step sees no more than its caller.
@@ -1827,15 +1852,59 @@ export async function spawnInline(
     // other abort/error (e.g. the parent workflow was stopped) propagates as-is
     // so the step is recorded as interrupted/failed, not a silent empty success.
     if (stepTimeout.fired) {
-      throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
+      throw withStepSpend(new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`), tokensIn, tokensOut, stoppedCallUsd(agent));
     }
-    throw err;
+    throw withStepSpend(err, tokensIn, tokensOut, stoppedCallUsd(agent));
   } finally {
     stepTimeout.clear();
     abortScope?.members.delete(agent);
     // Deregister + backstop fold — see spawnViaAgent's finally.
     taintWiring.release(agent);
   }
+}
+
+/** What a step's agent had spent when its spawn threw, by the error it threw. */
+interface SpendOnThrow {
+  /** Tokens of the turns that answered in full (the turn-end events the spawn counted). */
+  tokensIn: number;
+  tokensOut: number;
+  /** The upper bound of a call cut off mid-stream before its turn end was counted (the agent's
+   *  stopped-call booking), already priced; 0 when no such call was cut. */
+  stoppedCallUsd: number;
+}
+const spentWhenThrown = new WeakMap<object, SpendOnThrow>();
+
+/**
+ * What the agent booked to its caps for calls it cut off mid-stream (a timeout, the owner's stop, a
+ * provider error after the provider answered) and whose turn end the spawn never counted: their
+ * upper bound. A call cut off after its turn end is in the spawn's tokens already and adds nothing.
+ * 0 when it cannot be read.
+ */
+function stoppedCallUsd(agent: { getStoppedCallUncountedCostUsd?: () => number }): number {
+  try {
+    const usd = typeof agent.getStoppedCallUncountedCostUsd === 'function' ? agent.getStoppedCallUncountedCostUsd() : 0;
+    return Number.isFinite(usd) && usd > 0 ? usd : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Mark `err` with what a step's agent had spent when its spawn ended in a throw (a timeout, the
+ * owner's stop, a provider error after some turns answered): the tokens of the turns that answered,
+ * and the upper bound of a call cut off mid-stream. Returns `err` unchanged, so the runner can still
+ * stamp and book what the step cost; the error keeps its type and message.
+ */
+export function withStepSpend<E>(err: E, tokensIn: number, tokensOut: number, stoppedCallUsdValue = 0): E {
+  if (typeof err === 'object' && err !== null && (tokensIn > 0 || tokensOut > 0 || stoppedCallUsdValue > 0)) {
+    spentWhenThrown.set(err, { tokensIn, tokensOut, stoppedCallUsd: stoppedCallUsdValue });
+  }
+  return err;
+}
+
+/** What {@link withStepSpend} marked on `err`, or `undefined` when it carries nothing. */
+export function stepSpendOnThrow(err: unknown): SpendOnThrow | undefined {
+  return typeof err === 'object' && err !== null ? spentWhenThrown.get(err) : undefined;
 }
 
 /**

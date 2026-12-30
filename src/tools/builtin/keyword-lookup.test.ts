@@ -42,7 +42,20 @@ function decidedCard(forms: string[], endpoint: DataForSeoEndpointId = 'search_v
 
 /** A tool context whose only API profile on the provider's host signs in with `auth`. */
 function withProfile(auth: object | undefined, extra: object = {}): object {
-  return { ...extra, apiStore: { getByHostname: (h: string) => (h === DATAFORSEO_HOST && auth !== undefined ? { id: 'dfs', auth } : undefined) } };
+  return { ...extra, apiStore: { getByHostname: (h: string) => (h === DATAFORSEO_HOST && auth !== undefined ? { id: 'dfs', auth } : undefined), getHostConflict: () => undefined } };
+}
+
+/** A tool context with two profiles on the provider's host, signing in with `auths`: the store
+ *  gives no profile for the host and names both as its conflict. */
+function withTwoProfiles(auths: [object, object]): object {
+  const profiles = new Map([['dfs-a', { id: 'dfs-a', auth: auths[0] }], ['dfs-b', { id: 'dfs-b', auth: auths[1] }]]);
+  return {
+    apiStore: {
+      getByHostname: () => undefined,
+      getHostConflict: (h: string) => (h === DATAFORSEO_HOST ? ['dfs-a', 'dfs-b'] : undefined),
+      get: (id: string) => profiles.get(id),
+    },
+  };
 }
 const SPLIT = { type: 'basic', basic_format: 'user_pass_split' };
 
@@ -66,14 +79,14 @@ function agent(over: Partial<{ currentThreadId: string | undefined; currentRunId
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const svAnswer = (items: unknown[]) => json({ status_code: 20000, status_message: CANARY, tasks: [{ status_code: 20000, status_message: CANARY, result: items }] });
 
-function tool(fetchImpl: (url: string, init: RequestInit) => Promise<Response>, attachOk = true, callSignal?: () => AbortSignal | undefined) {
+function tool(fetchImpl: (url: string, init: RequestInit) => Promise<Response>, attachOk = true, callSignal?: () => AbortSignal | undefined, deadlineMs?: number) {
   const fetch = vi.fn(fetchImpl);
   const attach = vi.fn(async (_url: string, headers: Record<string, string>) => {
     if (!attachOk) return { ok: false as const, refusal: null };
     headers['Authorization'] = AUTH;
     return { ok: true as const, slot: 'authorization' };
   });
-  const entry = createKeywordLookupTool({ cards: () => cards, fetch: fetch as never, attach: attach as never, callSignal: callSignal ?? (() => undefined) });
+  const entry = createKeywordLookupTool({ cards: () => cards, fetch: fetch as never, attach: attach as never, callSignal: callSignal ?? (() => undefined), ...(deadlineMs !== undefined ? { deadlineMs } : {}) });
   return { entry, fetch, attach };
 }
 
@@ -281,6 +294,67 @@ describe('keyword_lookup', () => {
     expect(cards.get(card.id)!.state).toBe('decided');
     expect(await entry.handler({ card_id: card.id }, agent())).toContain('<untrusted_data');
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('names both profiles when two with a credential share the provider\'s host, sends nothing and keeps the card', async () => {
+    const card = decidedCard(['lampe']);
+    const fetch = vi.fn(async () => svAnswer([]));
+    // The engine's own attach, so the refusal is the one http_request gives for the same host.
+    const entry = createKeywordLookupTool({ cards: () => cards, fetch: fetch as never, callSignal: () => undefined });
+    const owner = { ...agent({ toolContext: withTwoProfiles([SPLIT, { type: 'none' }]) }), secretStore: {} } as unknown as IAgent;
+    const out = await entry.handler({ card_id: card.id }, owner);
+    expect(out).toMatch(/^Error: more than one api_profile maps to api\.dataforseo\.com \(dfs-a, dfs-b\)/);
+    expect(out).toContain('Ask the user which profile to keep');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(cards.get(card.id)!.state).toBe('decided');
+  });
+
+  it('says no access when two profiles without a credential share the host, sends nothing and keeps the card', async () => {
+    const card = decidedCard(['lampe']);
+    const fetch = vi.fn(async () => svAnswer([]));
+    // The engine's own attach: it gives no refusal for a conflict without a credential at stake.
+    const entry = createKeywordLookupTool({ cards: () => cards, fetch: fetch as never, callSignal: () => undefined });
+    const owner = { ...agent({ toolContext: withTwoProfiles([{ type: 'none' }, { type: 'none' }]) }), secretStore: {} } as unknown as IAgent;
+    expect(await entry.handler({ card_id: card.id }, owner)).toMatch(/^Error: no DataForSEO access is set up/);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(cards.get(card.id)!.state).toBe('decided');
+  });
+
+  it('says no access when the attach gives no refusal on a conflict, and asks the attach only on a conflict', async () => {
+    const card = decidedCard(['lampe']);
+    const { entry, fetch, attach } = tool(async () => svAnswer([]), false);
+    expect(await entry.handler({ card_id: card.id }, agent({ toolContext: withTwoProfiles([{ type: 'none' }, { type: 'none' }]) }))).toMatch(/^Error: no DataForSEO access is set up/);
+    expect(attach).toHaveBeenCalledTimes(1);
+    expect(attach.mock.calls[0]![1]).toEqual({});
+    expect(await entry.handler({ card_id: card.id }, agent({ toolContext: withProfile({ type: 'bearer' }) }))).toMatch(/^Error: no DataForSEO access is set up/);
+    expect(attach).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(cards.get(card.id)!.state).toBe('decided');
+  });
+
+  it('reports a request stopped while it is in flight as out of time and sends nothing more', async () => {
+    const card = decidedCard(['kerze', 'lampe'], 'serp_organic');
+    const call = new AbortController();
+    const { entry, fetch } = tool((_url, init) => new Promise<Response>((_resolve, reject) => {
+      init.signal!.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError')));
+      call.abort();
+    }), true, () => call.signal);
+    const out = await entry.handler({ card_id: card.id }, agent());
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(out).toContain('"unanswered":[{"terms":1,"reason":"time","status":null},{"terms":1,"reason":"time","status":null}]');
+    expect(cards.get(card.id)!.state).not.toBe('decided');
+  });
+
+  it('stops at the end of the list\'s time: the request in flight and the ones after it are out of time', async () => {
+    const card = decidedCard(['kerze', 'lampe'], 'serp_organic');
+    // Answers after a second unless its signal ends it first; the list's time is 30 ms.
+    const { entry, fetch } = tool((_url, init) => new Promise<Response>((resolve, reject) => {
+      const late = setTimeout(() => resolve(json({ status_code: 20000, tasks: [{ status_code: 20000, result: [] }] })), 1_000);
+      init.signal!.addEventListener('abort', () => { clearTimeout(late); reject(new DOMException('timed out', 'TimeoutError')); });
+    }), true, undefined, 30);
+    const out = await entry.handler({ card_id: card.id }, agent());
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(out).toContain('"unanswered":[{"terms":1,"reason":"time","status":null},{"terms":1,"reason":"time","status":null}]');
   });
 
   it('sends nothing more once the call is stopped, and returns the numbers that came back with the rest as out of time', async () => {

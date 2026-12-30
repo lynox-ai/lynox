@@ -208,7 +208,10 @@ export interface ReviewedGrantStamp {
  * The contract that governs a tool call dispatched now, as the agent decides it — or why
  * none does: `none` (the run has no contract) or `untrusted` (it has one, but the run read
  * external content before this call and the grant does not cover that case).
+ * `unrecordedOrigin`: the run counts as after external content only because nothing records
+ * where its saved workflow came from, and it read nothing itself (`RunTaint.unrecordedOrigin`).
  */
 export type GoverningContract =
   | { contract: CapabilityContract; withheld: null }
-  | { contract: undefined; withheld: 'none' | 'untrusted' };
+  | { contract: undefined; withheld: 'none' }
+  | { contract: undefined; withheld: 'untrusted'; unrecordedOrigin?: true | undefined };

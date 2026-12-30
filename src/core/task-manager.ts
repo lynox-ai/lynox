@@ -1,18 +1,41 @@
 import { randomUUID } from 'node:crypto';
 import type { UntrustedCause } from './untrusted-signals.js';
 import type { RunHistory } from './run-history.js';
+import type { LostWait } from './trigger-store.js';
 import type { TaskRecord, TriggerRecord, TriggerStatus, TriggerSource, TriggerEffect, TaskStatus, TaskPriority, MemoryScopeRef, PipelineMode, ModelTier } from '../types/index.js';
 import type { DeliveryDetail, DeliverySummary } from './notification-router.js';
 import type { BulkTriggerEffect } from '../types/pipeline.js';
 import { isValidCron, nextOccurrence } from './cron-parser.js';
 import { readEnvAlias } from './env.js';
+import { isProvisionedInstance } from './wire-capture.js';
+import { BACKUP_PLAN_CRON, BackupPlanManagedError, planOfCron, type BackupPlan, type BackupPlanState } from './backup-schedule.js';
 import { cpSuppliesLLMKey } from '../contract/vocab.js';
 import { compose, renderFence } from '../core/data-boundary.js';
 import { assertHostPolicy, type HostPolicyContext } from './network-guard.js';
 import { isHandRunOf } from './hand-run-door.js';
 import type { WritingChats } from './content-chats.js';
 import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, ownedBy, principalTag, type RequestPrincipal } from './request-principal.js';
-import { MAPPING_MAX_ENTRIES, mintRouteToken, parseWebhookSpec, type WebhookVerifierKind } from './webhook-verifiers.js';
+import { isWebhookTopic, MAPPING_MAX_ENTRIES, mintRouteToken, parseWebhookSpec, WEBHOOK_TOPICS, type WebhookTopic, type WebhookVerifierKind } from './webhook-verifiers.js';
+
+/** What a webhook trigger is created from. */
+export interface WebhookTriggerParams {
+  title: string;
+  description?: string | undefined;
+  pipelineId: string;
+  verifier: WebhookVerifierKind;
+  /** `shopify-hmac`: the Shopify connection whose shop the trigger serves. */
+  connectionId?: string | undefined;
+  mapping?: Readonly<Record<string, string>> | undefined;
+  /** `shopify-hmac`: the topic of the subscription the instance creates for it. */
+  topic?: WebhookTopic | undefined;
+  scopeType?: string | undefined;
+  scopeId?: string | undefined;
+  confirmedAt?: string | undefined;
+  confirmedBy?: string | undefined;
+  createdUntrusted?: string | undefined;
+  createdBy?: string | undefined;
+  createdMandateId?: string | undefined;
+}
 import { encodeStamp } from './plan-stamp.js';
 import type { StampEntry } from './plan-run-context.js';
 import { PAUSED_MODEL_TEXT, isPaused } from './plan-pause.js';
@@ -22,8 +45,9 @@ import { stripHidden } from './hidden-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
 import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
-import { parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
+import { parseLimitStopRunCause, parseNotRunNext, parseStoredNotRunCause, type LimitStopRunCause, type NotRunRunCause } from './not-run-cause.js';
 import { parseReadRefusedReason, type ReadRefusedReason } from './read-refused-cause.js';
+import { parseOverwriteHeldReason, type OverwriteHeldReason } from './overwrite-held-cause.js';
 
 
 /**
@@ -66,13 +90,27 @@ export function titleIsWorkflowName(title: string, workflowName: string): boolea
  *  before it compiles, so it cannot slip past {@link BulkTriggerLockedError}. */
 const BULK_EFFECTS: Record<BulkTriggerEffect, true> = { bulk_apply: true, bulk_undo: true, bulk_preview: true, bulk_judge: true };
 
+/** Thrown when a task path would edit, confirm, pause or delete a trigger that only its own
+ *  surface writes (a bulk run's, or the backup plan's). The HTTP routes answer it with 409. */
+export class TriggerLockedError extends Error {}
+
 /** Thrown when a task path would edit a bulk run's trigger. That trigger is armed,
  *  re-armed and ended only by the bulk run's own approval and effect; a status or
  *  schedule set from a task tool would stall an approved run or re-fire a finished one. */
-export class BulkTriggerLockedError extends Error {
+export class BulkTriggerLockedError extends TriggerLockedError {
   constructor() {
     super('This trigger belongs to a bulk run. It is started, resumed and ended only through the bulk run itself, not through task tools.');
     this.name = 'BulkTriggerLockedError';
+  }
+}
+
+/** Thrown when a task path would touch the backup plan's trigger. Only a save on the Backups
+ *  page writes it, and that save is the owner's confirmation (`backup-schedule.ts`); a schedule,
+ *  stamp or pause set anywhere else would run backups the owner never confirmed. */
+export class BackupTriggerLockedError extends TriggerLockedError {
+  constructor() {
+    super('This trigger is the backup plan. It is managed on the Backups page, not through task tools.');
+    this.name = 'BackupTriggerLockedError';
   }
 }
 
@@ -119,8 +157,10 @@ function refuseForeignTodo(task: TaskRecord, by: RequestPrincipal | undefined, w
   if (by !== undefined && !ownedBy(task, by)) throw new ForeignTodoError(what);
 }
 
+/** Refuses a trigger that only its own surface writes: a bulk run's, or the backup plan's. */
 function refuseBulkTrigger(trigger: TriggerRecord): void {
   if (Object.hasOwn(BULK_EFFECTS, trigger.effect)) throw new BulkTriggerLockedError();
+  if (trigger.effect === 'backup') throw new BackupTriggerLockedError();
 }
 
 /** The `task_update` fields a scheduled plan can change, by the names the tool takes. A test
@@ -232,8 +272,9 @@ export interface TaskCreateParams {
    *  becomes due nor dispatches until a human confirms it. Ignored for non-run_agent
    *  effects (they aren't gated on it). */
   confirmedAt?: string | undefined;
-  /** The creating session's untrusted-content cause; absent when it had taken in none. A
-   *  workflow run the trigger starts is seeded from it. */
+  /** The creating session's untrusted-content cause, 'none' when it had taken in none; absent
+   *  where the creator records no answer, which reads as 'none'. A workflow run the trigger
+   *  starts is seeded from it. */
   createdUntrusted?: string | undefined;
   /** Principal tag of the creating request (request-principal.ts): `owner` or
    *  `mandate:<address>`. The HTTP create route always supplies it, the `task_create` tool for
@@ -498,50 +539,24 @@ export class TaskManager {
    * The mapping is set here and nowhere else: no update path writes `condition_json.webhook`,
    * so a run cannot choose which of a third party's fields become its parameters.
    */
-  createWebhookTrigger(params: {
-    title: string;
-    description?: string | undefined;
-    pipelineId: string;
-    verifier: WebhookVerifierKind;
-    /** `shopify-hmac`: the Shopify connection whose shop the trigger serves. */
-    connectionId?: string | undefined;
-    mapping?: Readonly<Record<string, string>> | undefined;
-    scopeType?: string | undefined;
-    scopeId?: string | undefined;
-    confirmedAt?: string | undefined;
-    confirmedBy?: string | undefined;
-    createdUntrusted?: string | undefined;
-    createdBy?: string | undefined;
-    createdMandateId?: string | undefined;
+  createWebhookTrigger(params: WebhookTriggerParams & {
+    /**
+     * The route token, when the caller minted it before the insert: the instance subscribes
+     * first, under this token, and inserts only once the subscription exists.
+     */
+    route?: { token: string; hash: string } | undefined;
+    /** The provider's id of the subscription made under {@link route}. */
+    subscriptionId?: string | undefined;
   }): { trigger: TriggerRecord; routeToken: string; sharedToken?: string | undefined } {
-    if (params.verifier === 'shopify-hmac' && (params.connectionId === undefined || params.connectionId === '')) {
-      throw new Error('A Shopify webhook trigger needs the connection of the shop it serves.');
-    }
-    if (params.verifier === 'shared-token' && params.connectionId !== undefined) {
-      throw new Error('A shared-token webhook trigger serves no connection; leave the connection out.');
-    }
-    if (pipelineModeLookup) {
-      const found = pipelineModeLookup(params.pipelineId);
-      if (found && !found.schedulable) {
-        throw new Error(
-          `Cannot bind pipeline "${params.pipelineId}" to a webhook: mode is '${found.mode}', and only an 'autonomous' pipeline, or an interactive one whose only question tool is ask_user, runs without a person.`,
-        );
-      }
-    }
+    const prepared = this.prepareWebhookTrigger(params);
     const shared = params.verifier === 'shared-token' ? mintRouteToken() : undefined;
-    // Read the way the receiver reads it, and stored as read: a spec the receiver would not
-    // accept is refused here, and what is kept is exactly what it will apply.
-    const read = parseWebhookSpec(JSON.stringify({ webhook: { verifier: params.verifier, shared_token_hash: shared?.hash, mapping: params.mapping } }));
-    if (read === null) {
-      throw new Error(`Invalid webhook mapping: at most ${String(MAPPING_MAX_ENTRIES)} entries, each a parameter name and a JSON pointer such as "/customer/email".`);
-    }
     const spec = {
-      verifier: read.verifier,
-      ...(read.sharedTokenHash !== undefined ? { sharedTokenHash: read.sharedTokenHash } : {}),
-      ...(read.mapping !== undefined ? { mapping: read.mapping } : {}),
+      ...prepared,
+      ...(shared !== undefined ? { sharedTokenHash: shared.hash } : {}),
+      ...(params.subscriptionId !== undefined ? { subscriptionId: params.subscriptionId } : {}),
     };
     const id = randomUUID().slice(0, 8);
-    const route = mintRouteToken();
+    const route = params.route ?? mintRouteToken();
     this.history.insertWebhookTrigger({
       id,
       title: params.title,
@@ -559,6 +574,51 @@ export class TaskManager {
       createdMandateId: params.createdMandateId,
     });
     return { trigger: this.history.getTrigger(id)!, routeToken: route.token, ...(shared !== undefined ? { sharedToken: shared.token } : {}) };
+  }
+
+  /**
+   * Every check {@link createWebhookTrigger} makes before it writes, and the spec it would store
+   * (without a shared token's hash, which only the create mints). Throws as the create does, so a
+   * caller that subscribes at the provider first learns of a refusal before anything is sent.
+   */
+  prepareWebhookTrigger(params: WebhookTriggerParams): { verifier: WebhookVerifierKind; mapping?: Readonly<Record<string, string>>; topic?: WebhookTopic } {
+    if (params.verifier === 'shopify-hmac' && (params.connectionId === undefined || params.connectionId === '')) {
+      throw new Error('A Shopify webhook trigger needs the connection of the shop it serves.');
+    }
+    if (params.verifier === 'shared-token' && params.connectionId !== undefined) {
+      throw new Error('A shared-token webhook trigger serves no connection; leave the connection out.');
+    }
+    if (pipelineModeLookup) {
+      const found = pipelineModeLookup(params.pipelineId);
+      if (found && !found.schedulable) {
+        throw new Error(
+          `Cannot bind pipeline "${params.pipelineId}" to a webhook: mode is '${found.mode}', and only an 'autonomous' pipeline, or an interactive one whose only question tool is ask_user, runs without a person.`,
+        );
+      }
+    }
+    if (params.topic !== undefined && params.verifier !== 'shopify-hmac') {
+      throw new Error('Only a Shopify webhook trigger subscribes to a topic.');
+    }
+    if (params.topic !== undefined && !isWebhookTopic(params.topic)) {
+      throw new Error(`Unknown webhook topic. Allowed: ${WEBHOOK_TOPICS.join(', ')}.`);
+    }
+    // Read the way the receiver reads it, and stored as read: a spec the receiver would not
+    // accept is refused here, and what is kept is exactly what it will apply. A shared token's
+    // hash is checked with a stand-in of its shape; the real one is minted by the create.
+    const read = parseWebhookSpec(JSON.stringify({ webhook: {
+      verifier: params.verifier,
+      shared_token_hash: params.verifier === 'shared-token' ? '0'.repeat(64) : undefined,
+      mapping: params.mapping,
+      topic: params.topic,
+    } }));
+    if (read === null) {
+      throw new Error(`Invalid webhook mapping: at most ${String(MAPPING_MAX_ENTRIES)} entries, each a parameter name and a JSON pointer such as "/customer/email".`);
+    }
+    return {
+      verifier: read.verifier,
+      ...(read.mapping !== undefined ? { mapping: read.mapping } : {}),
+      ...(read.topic !== undefined ? { topic: read.topic } : {}),
+    };
   }
 
   /** @param by The request's principal, when a request completes it: a mandate completes only
@@ -1010,6 +1070,63 @@ export class TaskManager {
     return this.history.deleteTrigger(id);
   }
 
+  /** The backup triggers, the latest save first: by the stamp, which carries milliseconds (two
+   *  saves in one second still order), then by creation for rows without one. Read by effect
+   *  alone: a row the old `source = 'backup'` migrated still carries the effect. */
+  #backupTriggers(): TriggerRecord[] {
+    return this.history.getTriggers({ taskType: 'backup' })
+      .filter((t) => t.effect === 'backup')
+      .sort((a, b) => (b.confirmed_at ?? '').localeCompare(a.confirmed_at ?? '') || b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+  }
+
+  /** The backup plan the Backups page shows (`backup-schedule.ts`). */
+  getBackupPlan(): BackupPlanState {
+    const [trigger] = this.#backupTriggers();
+    if (trigger === undefined) return { plan: 'off', confirmed: true, nextRunAt: null };
+    const plan = planOfCron(trigger.schedule_cron);
+    const confirmed = (trigger.confirmed_at ?? '') !== '' && plan !== undefined;
+    // A row no save wrote shows as off: the page offers a plan, and saving one replaces it.
+    return { plan: confirmed ? plan : 'off', confirmed, nextRunAt: confirmed ? (trigger.next_run_at ?? null) : null };
+  }
+
+  /** The one writer of the backup plan, called by the Backups page's save, which is the owner's
+   *  confirmation: the new trigger is stamped with it, and every backup trigger that was there
+   *  before is removed. The new one is written first, so a crash in between leaves two, which the
+   *  start keeps to one ({@link reconcileBackupPlan}), never none that the owner did not choose.
+   *  Refused on an instance the hosting provider runs. */
+  setBackupPlan(plan: BackupPlan, now: Date = new Date()): BackupPlanState {
+    if (isProvisionedInstance()) throw new BackupPlanManagedError();
+    const before = this.#backupTriggers();
+    if (plan !== 'off') {
+      const cron = BACKUP_PLAN_CRON[plan];
+      const owner = principalTag(OWNER_PRINCIPAL);
+      this.history.insertTrigger({
+        id: randomUUID().slice(0, 8),
+        title: plan === 'daily' ? 'Daily backup' : 'Weekly backup',
+        assignee: 'lynox',
+        scheduleCron: cron,
+        nextRunAt: nextOccurrence(cron, now).toISOString(),
+        source: 'cron',
+        effect: 'backup',
+        confirmedAt: now.toISOString(),
+        confirmedBy: owner,
+        createdBy: owner,
+      });
+    }
+    for (const t of before) this.history.deleteTrigger(t.id);
+    return this.getBackupPlan();
+  }
+
+  /** At start: at most one backup trigger. Keeps the newest one a save confirmed and removes the
+   *  others; an unconfirmed one is kept only when no confirmed one exists (it does not run, and
+   *  the page shows the plan as off). Writes nothing on an instance the hosting provider runs. */
+  reconcileBackupPlan(): void {
+    if (isProvisionedInstance()) return;
+    const all = this.#backupTriggers();
+    const keep = all.find((t) => (t.confirmed_at ?? '') !== '' && planOfCron(t.schedule_cron) !== undefined) ?? all[0];
+    for (const t of all) if (t !== keep) this.history.deleteTrigger(t.id);
+  }
+
   /** Slice B2: cron kill-switch — disable/enable a scheduled trigger without
    *  deleting it (so its schedule + stored params survive). Returns false if no
    *  trigger matched. */
@@ -1170,6 +1287,31 @@ export class TaskManager {
     this.history.releaseTriggerLease(id, holder);
   }
 
+  /** Whether a parked trigger is held under the lease of the run that asked, live or lapsed. */
+  heldByAskingRun(id: string): boolean {
+    return this.history.triggerHeldByAskingRun(id);
+  }
+
+  /** Whether a parked trigger is held under a lease of the run that asked that still lives at `now`. */
+  askingRunLeaseLives(id: string, now?: string): boolean {
+    return this.history.triggerAskingRunLeaseLives(id, now);
+  }
+
+  /** Parked triggers whose asking run's lease ran out without a recorded end: the run is lost. */
+  getLostWaiting(now?: string): TriggerRecord[] {
+    return this.history.getLostWaitingTriggers(now);
+  }
+
+  /** Whether one trigger is such a lost wait now. */
+  isLostWait(id: string, now?: string): boolean {
+    return this.history.isLostTriggerWait(id, now);
+  }
+
+  /** Settle a lost wait in one transaction: the wait ends, `book` records the run, the lease is cleared. */
+  settleLostWait<T>(id: string, now: string, book: (lost: LostWait) => T): { settled: true; value: T } | { settled: false } {
+    return this.history.settleLostTriggerWait(id, now, book);
+  }
+
   /** Update the watch_config JSON for a watch trigger (e.g. to store last_hash). */
   updateWatchConfig(id: string, config: Record<string, unknown>, read?: string | null): void {
     this.history.updateTriggerWatchConfig(id, JSON.stringify(config), read);
@@ -1230,6 +1372,11 @@ export class TaskManager {
    * says so. A ONE-SHOT keeps its schedule, as `keepSchedule` does, and is due again at
    * `opts.retryAt` when the caller names one (when the cap opens): due at once, the same cause
    * would stop it again at every tick.
+   *
+   * `'limit_stopped'` is a workflow run a spending limit stopped after at least one of its steps:
+   * the steps before it did their work, the rest did not run. Not a failure, so no retry — the
+   * same occurrence would meet the same limit — and a cron keeps its status; a cron or a watch
+   * goes on to its next time, and a ONE-SHOT is written `completed`, as after a halt.
    */
   /**
    * @param opts.noRetry No retry for this run, whatever the trigger's retries say: a run a
@@ -1243,14 +1390,22 @@ export class TaskManager {
    *   (`worker-loop.ts`), so switching it on again makes it due.
    * @param opts.retryAt For a one-shot recorded `not_run`: when it is due again. Ignored for any
    *   other status, a schedule kept for another reason, a cron and a watch.
+   * @param opts.scheduleFrom The time a cron's next occurrence and a watch's next interval are
+   *   counted from, instead of now: for a run recorded long after it started (a lost run whose
+   *   question waited), so an occurrence that came due since it started runs once. A one-shot
+   *   and a schedule kept for another reason ignore it.
+   * @param opts.endOneShot For a one-shot recorded `not_run` that is not to run again by itself:
+   *   it is set `completed` and leaves the due list, as a run of it would; `retryAt` is then
+   *   ignored. Ignored itself with a schedule kept for another reason, for a trigger still waiting
+   *   for an answer, and for one the owner stopped while its run was going.
    * @returns Whether this scheduled a retry of the run. The caller reports a failure only
    *   when it did not, so this is the one place that decides — a second copy of the retry
    *   conditions drifted from it (a cron or watch with retries set was never retried here,
    *   and its failures were reported nowhere).
    */
   recordTaskRun(
-    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped',
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // A run a store connection's erasure overlapped (`TriggerStore.erasureOverlapsRun`, from the
     // start of the run that holds the trigger's lease) books STORE_ERASED_RESULT, without its cause
@@ -1268,8 +1423,8 @@ export class TaskManager {
   }
 
   #bookTaskRun(
-    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped',
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
     //   in one transaction with the check: for a bulk run, whose loop another engine process may
@@ -1286,7 +1441,7 @@ export class TaskManager {
     return this.#recordTaskRun(id, result, status, opts);
   }
 
-  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined }): boolean {
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; endOneShot?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; scheduleFrom?: string | undefined }): boolean {
     // Written with the status on every run end, cleared when this run has none: a cause is never
     // older than the status it explains.
     const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
@@ -1309,7 +1464,9 @@ export class TaskManager {
     // A stop withholds the status for the reason given above; a parked trigger
     // withholds it because its wait is still open. Two causes, one mechanism.
     // A run that never started says nothing about the schedule either (`'not_run'` above).
-    const mayWriteStatus = task.status !== 'waiting' && status !== 'stopped' && status !== 'halted' && status !== 'not_run';
+    // Nor does a run a spending limit stopped (`'limit_stopped'`): the steps before the limit did
+    // their work and nothing broke, so a cron keeps its status as after a run that never started.
+    const mayWriteStatus = task.status !== 'waiting' && status !== 'stopped' && status !== 'halted' && status !== 'not_run' && status !== 'limit_stopped';
     // A one-shot that did not start keeps its time and stays due; a cron or a watch moves on below.
     const oneShotNotRun = status === 'not_run' && !task.schedule_cron && !task.watch_config;
 
@@ -1323,6 +1480,10 @@ export class TaskManager {
     // the branches below would read it as a one-shot and set it `completed` or `failed` — and a
     // trigger in either state accepts no further delivery.
     const scheduleKept = isHandRunOf(task.id) || task.source === 'webhook' || opts?.keepSchedule === true;
+    // A one-shot that did not start and is not to start again by itself (`opts.endOneShot`): done,
+    // and out of the due list. Not a trigger still waiting for an answer: its wait is not ended here.
+    // Nor one the owner stopped while its run was going: its status stays as the owner left it.
+    const ends = !scheduleKept && oneShotNotRun && opts?.endOneShot === true && task.status !== 'waiting' && task.status !== 'stopped';
     if (scheduleKept || oneShotNotRun) {
       this.history.updateTriggerRunResult(id, {
         lastRunAt: new Date().toISOString(),
@@ -1331,13 +1492,16 @@ export class TaskManager {
         lastRunCause,
         lastRunMemberNotes: opts?.memberNotes,
         lastRunId: opts?.runId,
-        nextRunAt: !scheduleKept && oneShotNotRun ? opts?.retryAt : undefined,
+        nextRunAt: !scheduleKept && oneShotNotRun ? (ends ? null : opts?.retryAt) : undefined,
         retryCount: undefined,
       });
+      if (ends && task.status !== 'completed') this.history.updateTrigger(id, { status: 'completed' });
       return false;
     }
 
     const now = new Date();
+    // Where the next run is counted from: now, or the start of a run recorded late (`scheduleFrom`).
+    const from = opts?.scheduleFrom !== undefined && Number.isFinite(Date.parse(opts.scheduleFrom)) ? new Date(opts.scheduleFrom) : now;
     const truncatedResult = result.length > MAX_RUN_RESULT_CHARS
       ? result.slice(0, MAX_RUN_RESULT_CHARS)
       : result;
@@ -1352,7 +1516,7 @@ export class TaskManager {
 
     if (task.schedule_cron) {
       // Recurring cron trigger — always compute next run
-      nextRunAt = nextOccurrence(task.schedule_cron, now).toISOString();
+      nextRunAt = nextOccurrence(task.schedule_cron, from).toISOString();
       // Reset retry count on success
       if (status === 'success') retryCount = 0;
       // Surface the latest run outcome in `status` so silently-failing
@@ -1373,7 +1537,7 @@ export class TaskManager {
     } else if (task.watch_config) {
       // Watch trigger — compute next run from interval
       const config = JSON.parse(task.watch_config) as { interval_minutes: number };
-      nextRunAt = new Date(now.getTime() + config.interval_minutes * 60_000).toISOString();
+      nextRunAt = new Date(from.getTime() + config.interval_minutes * 60_000).toISOString();
       // Reset retry count on success
       if (status === 'success') retryCount = 0;
     } else if (
@@ -1400,7 +1564,7 @@ export class TaskManager {
       // 'timeout') for the UI.
       if (mayWriteStatus) {
         this.history.updateTrigger(id, { status: 'failed' });
-      } else if ((status === 'stopped' || status === 'halted') && task.status !== 'waiting' && task.status !== 'completed') {
+      } else if ((status === 'stopped' || status === 'halted' || status === 'limit_stopped') && task.status !== 'waiting' && task.status !== 'completed') {
         // Terminal, for the reason in the docstring: this row has no next run and
         // nothing will give it one, so leaving it `open` is a lie the model acts on.
         //
@@ -1448,9 +1612,10 @@ const MAX_RUN_RESULT_CHARS = 10_000;
 /**
  * Why a trigger's last run failed or never started, as a cause lynox knows: stored with the run
  * (`last_run_cause`) and never read from its result, which can carry a model's reply or a page's
- * text. Its only strings are the hosts of `read_refused`, each checked for a host's form.
+ * text. Its only strings are the hosts of `read_refused`, each checked for a host's form, and the
+ * tables of `overwrite_held`, each checked for a table name's form.
  */
-export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause | ReadRefusedReason;
+export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause | ReadRefusedReason | OverwriteHeldReason | LimitStopRunCause;
 
 /**
  * Why a trigger's run does not do its work, for the Triggers view (`blocked_reason` in
@@ -1461,12 +1626,12 @@ export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunR
 export type BlockedReason = { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | RunCause;
 
 /** The run status each kind of stored cause explains; after any other it is not shown. */
-const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run', read_refused: 'failed' };
+const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run', read_refused: 'failed', overwrite_held: 'failed', limit_stop: 'limit_stopped' };
 
 /**
  * The stored cause of a trigger's last run, or null: none stored, the last run ended in another
  * status than the cause explains, or the column holds anything but a cause lynox writes
- * (`parseWatchFetchCause`, `parseStoredNotRunCause`, `parseReadRefusedReason`).
+ * (`parseWatchFetchCause`, `parseStoredNotRunCause`, `parseReadRefusedReason`, `parseOverwriteHeldReason`).
  */
 export function storedRunCause(trigger: { readonly last_run_status?: string | undefined; readonly last_run_cause?: string | undefined }): RunCause | null {
   if (trigger.last_run_cause === undefined) return null;
@@ -1480,14 +1645,24 @@ export function storedRunCause(trigger: { readonly last_run_status?: string | un
     return cause === null ? null : { kind: 'watch_fetch', cause };
   }
   if (v['kind'] === 'not_run') {
-    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.not_run || Object.keys(v).length !== 4 || typeof v['managed'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
+    // `next` only for a one-shot, and not in a row stored before it existed.
+    const withNext = Object.hasOwn(v, 'next');
+    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.not_run || Object.keys(v).length !== (withNext ? 5 : 4) || typeof v['managed'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
     // A self-hosted instance has no control plane, so none supplies its model key.
     if (v['managed'] && v['selfHosted']) return null;
     const cause = parseStoredNotRunCause(v['cause']);
-    return cause === null ? null : { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'] };
+    const next = withNext ? parseNotRunNext(v['next']) : undefined;
+    if (cause === null || next === null) return null;
+    return { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'], ...(next === undefined ? {} : { next }) };
   }
   if (v['kind'] === 'read_refused') {
     return trigger.last_run_status === CAUSE_SHOWN_AFTER.read_refused ? parseReadRefusedReason(v) : null;
+  }
+  if (v['kind'] === 'overwrite_held') {
+    return trigger.last_run_status === CAUSE_SHOWN_AFTER.overwrite_held ? parseOverwriteHeldReason(v) : null;
+  }
+  if (v['kind'] === 'limit_stop') {
+    return trigger.last_run_status === CAUSE_SHOWN_AFTER.limit_stop ? parseLimitStopRunCause(v) : null;
   }
   return null;
 }

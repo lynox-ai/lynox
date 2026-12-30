@@ -16,16 +16,97 @@ import type { WayOut } from './stores/integrations/managed.svelte.js';
 /** As `GET /api/backups` delivers each backup (`BackupListEntry` in the engine's `backup.ts`). */
 export interface BackupCoverageFields {
 	provenance?: unknown;
-	coverage?: { workspace?: unknown } | null | undefined;
+	coverage?: { workspace?: unknown; stamped_left_out?: unknown; contained_left_out?: unknown } | null | undefined;
+}
+
+/**
+ * What a backup or a migration left out of stamped data, what a chat wrote after reading through a
+ * store connection: collections (`tables`) and keyword cards (`cards`). The engine records it
+ * only when either is above 0 (`coverage.stamped_left_out`, the restore's and the migration's
+ * `stamped_left_out`).
+ */
+export interface StampedLeftOut {
+	tables: number;
+	cards: number;
+}
+
+/** The counts as the engine sends them, or `null` when it sends none or something of another shape. */
+export function stampedLeftOutOf(value: unknown): StampedLeftOut | null {
+	if (typeof value !== 'object' || value === null) return null;
+	const { tables, cards } = value as { tables?: unknown; cards?: unknown };
+	const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+	if (!count(tables) || !count(cards) || tables + cards === 0) return null;
+	return { tables, cards };
+}
+
+/**
+ * The line about stamped data left out, for a backup (its list entry and its restore),
+ * a migration's done step, or the restore's confirmation, which names the live stamped data the
+ * restore and its safety backup do not keep. A count of 0 is not named, nor the "and" before it.
+ */
+export function stampedLeftOutLine(counts: StampedLeftOut, where: 'backup' | 'migration' | 'restore', tf: (key: string, vars: Record<string, string>) => string): string {
+	const tables = counts.tables === 0 ? null : tf(counts.tables === 1 ? 'backups.stamped_tables_one' : 'backups.stamped_tables_many', { n: String(counts.tables) });
+	const cards = counts.cards === 0 ? null : tf(counts.cards === 1 ? 'backups.stamped_cards_one' : 'backups.stamped_cards_many', { n: String(counts.cards) });
+	const what = tables !== null && cards !== null ? tf('backups.stamped_both', { tables, cards }) : (tables ?? cards ?? '');
+	return tf(where === 'backup' ? 'backups.stamped_left_out' : where === 'migration' ? 'migration.stamped_left_out' : 'backups.restore_stamped_lost', { what });
+}
+
+/**
+ * What a backup or a migration left out of what a contained chat or bulk run holds, a chat or run
+ * that read store data: the content of those chats (`threads`) and bulk runs (`bulk_runs`), plus
+ * other rows (`rows`) and merge records (`files`) that came from them. The engine records it only
+ * when any count is above 0 (`coverage.contained_left_out`, the restore's and the migration's
+ * `contained_left_out`).
+ */
+export interface ContainedLeftOut {
+	threads: number;
+	bulk_runs: number;
+	rows: number;
+	files: number;
+}
+
+/** The counts as the engine sends them, or `null` when it sends none or something of another shape. */
+export function containedLeftOutOf(value: unknown): ContainedLeftOut | null {
+	if (typeof value !== 'object' || value === null) return null;
+	const { threads, bulk_runs, rows, files } = value as { threads?: unknown; bulk_runs?: unknown; rows?: unknown; files?: unknown };
+	const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+	if (!count(threads) || !count(bulk_runs) || !count(rows) || !count(files) || threads + bulk_runs + rows + files === 0) return null;
+	return { threads, bulk_runs, rows, files };
+}
+
+/**
+ * The line about contained content left out, for a backup's list entry, a migration's done step,
+ * or the result of a restore. It names chats and bulk runs only; a count of 0 is not
+ * named, nor the "and" before it. With neither, but rows or merge records left out, the line still
+ * shows and names them in general, without a number: the owner cannot judge such an entry, but must
+ * know the copy does not hold everything.
+ */
+export function containedLeftOutLine(counts: ContainedLeftOut, where: 'backup' | 'migration' | 'restore', tf: (key: string, vars: Record<string, string>) => string): string {
+	const threads = counts.threads === 0 ? null : tf(counts.threads === 1 ? 'backups.contained_threads_one' : 'backups.contained_threads_many', { n: String(counts.threads) });
+	const runs = counts.bulk_runs === 0 ? null : tf(counts.bulk_runs === 1 ? 'backups.contained_runs_one' : 'backups.contained_runs_many', { n: String(counts.bulk_runs) });
+	if (threads === null && runs === null) return tf(where === 'backup' ? 'backups.contained_left_out_further' : where === 'migration' ? 'migration.contained_left_out_further' : 'backups.restore_contained_lost_further', {});
+	// Exactly one chat or one bulk run: the German relative clause takes the singular.
+	const one = counts.threads + counts.bulk_runs === 1;
+	const key = where === 'backup'
+		? (one ? 'backups.contained_left_out_one' : 'backups.contained_left_out')
+		: where === 'migration'
+			? (one ? 'migration.contained_left_out_one' : 'migration.contained_left_out')
+			: (one ? 'backups.restore_contained_lost_one' : 'backups.restore_contained_lost');
+	const what = threads !== null && runs !== null ? tf('backups.contained_both', { threads, runs }) : (threads ?? runs ?? '');
+	return tf(key, { what });
 }
 
 export interface CoverageNotice {
-	/** i18n key of the badge next to "encrypted". */
-	badge: string;
+	/** i18n key of the badge next to "encrypted"; `null` when the notice is the stamped or contained lines alone. */
+	badge: string | null;
 	/** i18n keys of the plain-text line under the entry, in order. */
 	lines: string[];
 	/** `warning` for a backup whose proof of origin does not match the key. */
 	tone: 'muted' | 'warning';
+	/** Stamped data the backup left out, shown after `lines` with {@link stampedLeftOutLine}; only on a verified backup. */
+	stamped?: StampedLeftOut;
+	/** Contained content the backup left out, shown after the stamped line with {@link containedLeftOutLine}; only on a verified backup. */
+	contained?: ContainedLeftOut;
 }
 
 /**
@@ -65,11 +146,16 @@ export const OMITTED_SIDECAR = 'omitted-sidecar';
 export function backupCoverageNotice(backup: BackupCoverageFields, wayOut: WayOut): CoverageNotice | null {
 	const provenance = backup.provenance;
 	if (provenance === 'verified') {
-		if (backup.coverage?.workspace !== OMITTED_SIDECAR) return null;
+		// Like the workspace record, the counts are covered by the manifest MAC: shown on a verified backup only.
+		const stamped = stampedLeftOutOf(backup.coverage?.stamped_left_out);
+		const contained = containedLeftOutOf(backup.coverage?.contained_left_out);
+		const withStamped = { ...(stamped !== null ? { stamped } : {}), ...(contained !== null ? { contained } : {}) };
+		if (backup.coverage?.workspace !== OMITTED_SIDECAR) return stamped !== null || contained !== null ? { badge: null, lines: [], tone: 'muted', ...withStamped } : null;
 		return {
 			badge: 'backups.coverage_omitted_badge',
 			lines: [COVERAGE_OMITTED[wayOut]],
 			tone: 'muted',
+			...withStamped,
 		};
 	}
 	if (provenance === 'mismatch') {

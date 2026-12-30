@@ -278,6 +278,27 @@ describe('TriggerStore — what the creating session had taken in', () => {
     store.insert({ id: 'u', title: 'x again', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'none' });
     expect(store.getDue('2030-01-01T00:00:00.000Z')[0]!.created_untrusted).toBe('external-tool');
   });
+
+  it('keeps the clean cause a creator writes out, apart from a record that carries no answer', () => {
+    const store = make();
+    store.insert({ id: 'n', title: 'x', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'none' });
+    store.insert({ id: 'c', title: 'y', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z' });
+    const due = Object.fromEntries(store.getDue('2030-01-01T00:00:00.000Z').map((t) => [t.id, t.created_untrusted]));
+    expect(due['n']).toBe('none');
+    expect(due['c']).toBeUndefined();
+  });
+
+  it('an edit of the instruction only adds a mark: the clean cause written out never replaces one', () => {
+    const store = make();
+    store.insert({ id: 'm', title: 'x', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'conversation' });
+    store.insert({ id: 'n', title: 'y', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'none' });
+    store.updateFields('m', { description: 'worded again', editedUntrusted: 'none' });
+    store.updateFields('n', { description: 'worded again', editedUntrusted: 'none' });
+    const read = (): Record<string, string | undefined> => Object.fromEntries(store.getDue('2030-01-01T00:00:00.000Z').map((t) => [t.id, t.created_untrusted]));
+    expect(read()).toEqual({ m: 'conversation', n: 'none' });
+    store.updateFields('n', { description: 'worded after reading', editedUntrusted: 'marker' });
+    expect(read()).toEqual({ m: 'conversation', n: 'marker' });
+  });
 });
 
 describe('TriggerStore — who wrote a trigger\'s text', () => {
@@ -471,13 +492,23 @@ describe('TriggerStore — run_agent consent gate (triggers-consent)', () => {
     expect(due.find(t => t.id === 'conf')?.confirmed_at).toBe(CONFIRMED);
   });
 
-  it('getDue does NOT gate non-run_agent effects on confirmed_at (run_workflow / backup / notify)', () => {
+  it('getDue does NOT gate run_workflow / notify on confirmed_at', () => {
     const { store, engine } = make();
     engine.getDb().prepare("INSERT INTO workflows (id, name, definition_json) VALUES ('wf', 'W', '{}')").run();
     store.upsert(dueRow({ id: 'wf1', effect: 'run_workflow', targetWorkflowId: 'wf', confirmedAt: null }));
-    store.upsert(dueRow({ id: 'bk', effect: 'backup', confirmedAt: null }));
     store.upsert(dueRow({ id: 'nt', effect: 'notify', confirmedAt: null }));
-    expect(store.getDue().map(t => t.id)).toEqual(expect.arrayContaining(['wf1', 'bk', 'nt']));
+    expect(store.getDue().map(t => t.id)).toEqual(expect.arrayContaining(['wf1', 'nt']));
+  });
+
+  it('getDue gates a backup trigger on confirmed_at: only the Backups page\'s save stamps one', () => {
+    const { store } = make();
+    store.upsert(dueRow({ id: 'bk', effect: 'backup', confirmedAt: null }));
+    store.upsert(dueRow({ id: 'bk-empty', effect: 'backup', confirmedAt: '' }));
+    store.upsert(dueRow({ id: 'bk-ok', effect: 'backup', confirmedAt: CONFIRMED }));
+    const due = store.getDue().map(t => t.id);
+    expect(due).not.toContain('bk');
+    expect(due).not.toContain('bk-empty');
+    expect(due).toContain('bk-ok');
   });
 
   it('setConfirmedAt makes an unconfirmed trigger due in place (next_run_at preserved)', () => {

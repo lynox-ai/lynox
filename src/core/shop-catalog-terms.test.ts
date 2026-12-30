@@ -524,12 +524,25 @@ describe('createCatalogMatcher — the chat and the read', () => {
   });
 
   it('names a refused credential or connection apart from a failed read', async () => {
-    for (const read of [{ kind: 'unauthorized' }, { kind: 'unauthorized', status: 403 }, { kind: 'reconnect', why: 'ended' }, { kind: 'no_credential' }, { kind: 'store_refused', reason: 'connectionErasing' }] as ExternalRead[]) {
+    for (const read of [{ kind: 'unauthorized' }, { kind: 'unauthorized', status: 403 }, { kind: 'reconnect', why: 'ended' }, { kind: 'no_credential' },
+      { kind: 'store_refused', reason: 'shopifyNotSetUp' }, { kind: 'store_refused', reason: 'containedTarget' }] as ExternalRead[]) {
       expect(await run(deps([read]), ['a'])).toEqual({ ok: false, refusal: 'connection_refused' });
     }
     for (const read of [{ kind: 'failed' }, { kind: 'graphql_error' }, { kind: 'not_granted' }, { kind: 'blocked' }, { kind: 'form_cost' }] as ExternalRead[]) {
       expect(await run(deps([read]), ['a'])).toEqual({ ok: false, refusal: 'read_failed' });
     }
+  });
+
+  it('names an erasure and a self-hosted instance by their causes, which connecting again does not help with', async () => {
+    expect(await run(deps([{ kind: 'store_refused', reason: 'connectionErasing' }]), ['a'])).toEqual({ ok: false, refusal: 'connection_erasing' });
+    expect(await run(deps([{ kind: 'store_refused', reason: 'shopifySelfHosted' }]), ['a'])).toEqual({ ok: false, refusal: 'store_unavailable' });
+  });
+
+  it('marks a refusal on a later page as partly read, and one on the first page not', async () => {
+    const refused: ExternalRead = { kind: 'store_refused', reason: 'connectionErasing' };
+    expect(await run(deps([page([node({ id: gid(1) })], true), refused]), ['a'])).toEqual({ ok: false, refusal: 'connection_erasing', partly: true });
+    expect(await run(deps([page([node({ id: gid(1) })], true), { kind: 'no_credential' }]), ['a'])).toEqual({ ok: false, refusal: 'connection_refused', partly: true });
+    expect(await run(deps([refused]), ['a'])).toEqual({ ok: false, refusal: 'connection_erasing' });
   });
 
   it('refuses an answer that is not a product page as a failed read', async () => {
@@ -543,7 +556,8 @@ describe('createCatalogMatcher — the chat and the read', () => {
 
   it('refuses a next page that would not move past the cursor', async () => {
     const d = deps([page([node({ id: gid(5) })], true), page([node({ id: gid(5) })], true)]);
-    expect(await run(d, ['a'])).toEqual({ ok: false, refusal: 'read_failed' });
+    // The second page is refused: the first was read.
+    expect(await run(d, ['a'])).toEqual({ ok: false, refusal: 'read_failed', partly: true });
     expect(d.afters).toEqual([0, 5]);
   });
 

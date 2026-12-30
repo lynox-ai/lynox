@@ -408,14 +408,15 @@ export function offersStamp(wf: { awaitsStamp?: boolean | undefined; runs_as?: {
  * The line on the card of a workflow whose stamp holds but does not list every site its steps name
  * (`sitesUnconfirmed` in the library), and with it the way to the stamp that lists them: the owner
  * only, and only while there are such sites. `afterOutside`: every run of it starts as having read
- * outside content, so every scheduled run fails to read from them. Null otherwise, and for an
+ * outside content, so every scheduled run fails to read from them. `originUnrecorded`: it does so
+ * because it was saved before its origin was recorded, which the line says instead. Null otherwise, and for an
  * answer that is not one (a count that is not a whole number above zero).
  */
 export function sitesUnconfirmedLine(wf: { sitesUnconfirmed?: unknown }, viewer: string | undefined): { key: string; n: number } | null {
   if (viewer !== 'owner') return null;
   const s = wf.sitesUnconfirmed;
   if (!isRecord(s) || typeof s['count'] !== 'number' || !Number.isInteger(s['count']) || s['count'] < 1) return null;
-  const outside = s['afterOutside'] === true ? '_outside' : '';
+  const outside = s['originUnrecorded'] === true ? '_unrecorded' : s['afterOutside'] === true ? '_outside' : '';
   return { key: `workflow_library.sites_unconfirmed${outside}_${s['count'] === 1 ? 'one' : 'many'}`, n: s['count'] };
 }
 

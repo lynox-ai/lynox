@@ -175,6 +175,15 @@ describe('Engine — the resolved Anthropic key goes into the environment only w
     expect(() => client.messages.create({ model: 'm', max_tokens: 1, messages: [] })).toThrow(STORED_KEY_NOT_ANTHROPIC);
   });
 
+  it.each([
+    ['openai', { provider: 'openai', api_base_url: 'https://api.mistral.ai/v1', openai_model_id: 'mistral-large-latest' }],
+    ['custom', { provider: 'custom', api_base_url: PROXY, accepted_custom_endpoints: PROXY_CONFIG.accepted_custom_endpoints }],
+  ] as const)('does not put a key resolved for %s into the environment', async (_provider, config) => {
+    vi.stubEnv('ANTHROPIC_BASE_URL', PROXY);
+    await reloadWith(config as LynoxUserConfig, FOREIGN);
+    expect(process.env['ANTHROPIC_API_KEY']).toBe('');
+  });
+
   it('CONTROL: a key the user set in the environment is theirs and is not checked', async () => {
     vi.stubEnv('ANTHROPIC_API_KEY', FOREIGN);
     const { resolveProviderApiKey } = await vi.importActual<typeof import('./llm/provider-keys.js')>('./llm/provider-keys.js');

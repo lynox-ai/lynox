@@ -420,6 +420,64 @@ export function relationCountOn(db: Database.Database): number {
   return (db.prepare(`SELECT COUNT(*) as cnt FROM relations r WHERE ${sourceKeptSql('r')}`).get() as { cnt: number }).cnt;
 }
 
+/**
+ * Purge all knowledge extracted from one thread from the agent-memory database `db`: its memories,
+ * their mentions, relations and supersede records, and the entities only they mentioned. One
+ * transaction. Takes the handle, so a copy of the file is purged by the same statements as the
+ * live store (`contained-copy.ts`). Returns the number of memories deleted.
+ */
+export function purgeThreadMemoriesOn(db: Database.Database, threadId: string): number {
+  return db.transaction(() => {
+    const countRow = db.prepare(
+      'SELECT COUNT(*) as cnt FROM memories WHERE source_thread_id = ?',
+    ).get(threadId) as { cnt: number };
+
+    if (countRow.cnt === 0) return 0;
+
+    // Subquery used everywhere — avoids placeholder overflow for large threads
+    const memSub = 'SELECT id FROM memories WHERE source_thread_id = ?';
+
+    // 1. Find orphan entities: only mentioned by this thread's memories
+    const orphanEntities = db.prepare(`
+      SELECT DISTINCT m.entity_id FROM mentions m
+      WHERE m.memory_id IN (${memSub})
+      AND NOT EXISTS (
+        SELECT 1 FROM mentions m2
+        WHERE m2.entity_id = m.entity_id
+        AND m2.memory_id NOT IN (${memSub})
+      )
+    `).all(threadId, threadId) as Array<{ entity_id: string }>;
+
+    // 2. Delete mentions for these memories
+    db.prepare(`DELETE FROM mentions WHERE memory_id IN (${memSub})`).run(threadId);
+
+    // 3. Delete relations sourced from these memories, or written from them and moved since
+    //    to the memory that carries the fact now (`origin_memory_id`, never moved).
+    db.prepare(`DELETE FROM relations WHERE source_memory_id IN (${memSub}) OR origin_memory_id IN (${memSub})`).run(threadId, threadId);
+
+    // 4. Clean supersedes: clear superseded_by pointers, then delete records
+    db.prepare(`UPDATE memories SET superseded_by = NULL WHERE superseded_by IN (${memSub})`).run(threadId);
+    db.prepare(`DELETE FROM supersedes WHERE new_memory_id IN (${memSub}) OR old_memory_id IN (${memSub})`).run(threadId, threadId);
+
+    // 5. Delete orphan entities (and their cooccurrences/relations)
+    if (orphanEntities.length > 0) {
+      const deleteCooc = db.prepare('DELETE FROM cooccurrences WHERE entity_a_id = ? OR entity_b_id = ?');
+      const deleteRel = db.prepare('DELETE FROM relations WHERE from_entity_id = ? OR to_entity_id = ?');
+      const deleteEnt = db.prepare('DELETE FROM entities WHERE id = ?');
+      for (const oe of orphanEntities) {
+        deleteCooc.run(oe.entity_id, oe.entity_id);
+        deleteRel.run(oe.entity_id, oe.entity_id);
+        deleteEnt.run(oe.entity_id);
+      }
+    }
+
+    // 6. Delete the memories themselves
+    db.prepare('DELETE FROM memories WHERE source_thread_id = ?').run(threadId);
+
+    return countRow.cnt;
+  })();
+}
+
 // ── Database Class ──────────────────────────────────────────────
 
 /**
@@ -709,55 +767,7 @@ export class AgentMemoryDb {
    * Returns count of deleted memories.
    */
   purgeByThread(threadId: string): number {
-    return this.transaction(() => {
-      const countRow = this.db.prepare(
-        'SELECT COUNT(*) as cnt FROM memories WHERE source_thread_id = ?',
-      ).get(threadId) as { cnt: number };
-
-      if (countRow.cnt === 0) return 0;
-
-      // Subquery used everywhere — avoids placeholder overflow for large threads
-      const memSub = 'SELECT id FROM memories WHERE source_thread_id = ?';
-
-      // 1. Find orphan entities: only mentioned by this thread's memories
-      const orphanEntities = this.db.prepare(`
-        SELECT DISTINCT m.entity_id FROM mentions m
-        WHERE m.memory_id IN (${memSub})
-        AND NOT EXISTS (
-          SELECT 1 FROM mentions m2
-          WHERE m2.entity_id = m.entity_id
-          AND m2.memory_id NOT IN (${memSub})
-        )
-      `).all(threadId, threadId) as Array<{ entity_id: string }>;
-
-      // 2. Delete mentions for these memories
-      this.db.prepare(`DELETE FROM mentions WHERE memory_id IN (${memSub})`).run(threadId);
-
-      // 3. Delete relations sourced from these memories, or written from them and moved since
-      //    to the memory that carries the fact now (`origin_memory_id`, never moved).
-      this.db.prepare(`DELETE FROM relations WHERE source_memory_id IN (${memSub}) OR origin_memory_id IN (${memSub})`).run(threadId, threadId);
-
-      // 4. Clean supersedes: clear superseded_by pointers, then delete records
-      this.db.prepare(`UPDATE memories SET superseded_by = NULL WHERE superseded_by IN (${memSub})`).run(threadId);
-      this.db.prepare(`DELETE FROM supersedes WHERE new_memory_id IN (${memSub}) OR old_memory_id IN (${memSub})`).run(threadId, threadId);
-
-      // 5. Delete orphan entities (and their cooccurrences/relations)
-      if (orphanEntities.length > 0) {
-        const deleteCooc = this.db.prepare('DELETE FROM cooccurrences WHERE entity_a_id = ? OR entity_b_id = ?');
-        const deleteRel = this.db.prepare('DELETE FROM relations WHERE from_entity_id = ? OR to_entity_id = ?');
-        const deleteEnt = this.db.prepare('DELETE FROM entities WHERE id = ?');
-        for (const oe of orphanEntities) {
-          deleteCooc.run(oe.entity_id, oe.entity_id);
-          deleteRel.run(oe.entity_id, oe.entity_id);
-          deleteEnt.run(oe.entity_id);
-        }
-      }
-
-      // 6. Delete the memories themselves
-      this.db.prepare('DELETE FROM memories WHERE source_thread_id = ?').run(threadId);
-
-      return countRow.cnt;
-    });
+    return purgeThreadMemoriesOn(this.db, threadId);
   }
 
   /**

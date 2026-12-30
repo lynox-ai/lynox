@@ -308,6 +308,85 @@ describe('Task Tools', () => {
     });
   });
 
+  describe('task_create tells someone the owner let in what they get when the plan runs', () => {
+    const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'h@x.ch', mandateId: 'm-1' };
+    const said = (out: string): string | null => /\nTell the person in this chat: (.*)$/s.exec(out)?.[1] ?? null;
+    const create = async (input: Record<string, unknown>, principal: RequestPrincipal, dialogLanguage: 'de' | 'en'): Promise<string> => {
+      history.insertPlannedPipeline({
+        id: 'wf-ok1', name: 'Report', goal: 'report', steps: [],
+        reasoning: '', estimatedCost: 0, createdAt: '2026-07-01T00:00:00.000Z', template: true,
+      }, null);
+      history.setWorkflowConfirmedAt('wf-ok1', '2026-07-01T00:00:00.000Z');
+      return taskCreateTool.handler(input as never, { ...makeAgent(undefined, principal), dialogLanguage } as IAgent);
+    };
+    const future = (): string => new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const KINDS: ReadonlyArray<[string, () => Record<string, unknown>]> = [
+      ['a scheduled run', () => ({ title: 'Sched', description: 'Summarise unread mail', schedule: '0 9 * * 1' })],
+      ['a run at a time', () => ({ title: 'Later', assignee: 'lynox', run_at: future() })],
+      ['a workflow', () => ({ title: 'Wf', assignee: 'lynox', workflow_id: 'wf-ok1', schedule: '0 9 * * 1' })],
+      ['a watch', () => ({ title: 'Watch', watch_url: 'https://example.com/items' })],
+      ['a to-do for lynox', () => ({ title: 'Todo', assignee: 'lynox' })],
+    ];
+    // The report only points to the card, which says it in fixed words per kind (U-853).
+    const WORDS = {
+      en: 'What you get when it runs is shown on its card under Automation › Triggers.',
+      de: 'Was du bekommst, wenn er läuft, steht auf seiner Karte unter Automation › Trigger.',
+    } as const;
+
+    it.each(KINDS.flatMap(([label, input]) => (['de', 'en'] as const).map((lang) => [label, lang, input] as const)))(
+      '%s, in %s: the report ends with the pointer to its card, and names no run time while it waits for the owner',
+      async (_label, lang, input) => {
+        const out = await create(input(), MANDATE, lang);
+        expect(taskCreateFailure(out), 'positive control: the plan was created').toBeNull();
+        expect(out, 'positive control: it waits for the owner').toContain('only after the owner of this lynox confirms it');
+        expect(said(out)).toBe(WORDS[lang]);
+        expect(out).not.toContain('next run:');
+        expect(out).not.toMatch(/Task scheduled for /);
+      },
+    );
+
+    it('CONTROL: in the owner\'s own chat a held plan keeps its run time, since the owner confirms it', async () => {
+      const at = future();
+      const outs = [
+        await create({ title: 'Sched', description: 'Summarise unread mail', schedule: '0 9 * * 1' }, OWNER_PRINCIPAL, 'de'),
+        await create({ title: 'Wf', assignee: 'lynox', workflow_id: 'wf-ok1', schedule: '0 9 * * 1' }, OWNER_PRINCIPAL, 'de'),
+        await create({ title: 'Later', assignee: 'lynox', run_at: at }, OWNER_PRINCIPAL, 'de'),
+      ];
+      expect(outs[0]).toContain('next run:');
+      expect(outs[1]).toContain('next run:');
+      expect(outs[2]).toContain(`Task scheduled for ${at}: `);
+    });
+
+    it('a run at a time that waits for the owner reads as created, by its own beginning', async () => {
+      const out = await create({ title: 'Later', assignee: 'lynox', run_at: future() }, MANDATE, 'en');
+      expect(out.startsWith('One-shot task created: ')).toBe(true);
+      expect(taskCreateFailure(out)).toBeNull();
+    });
+
+    it('task_update of a plan that waits for the owner names no run time to someone the owner let in', async () => {
+      const out = await create({ title: 'Sched', description: 'Summarise unread mail', schedule: '0 9 * * 1' }, MANDATE, 'en');
+      expect(taskCreateFailure(out), 'positive control: the plan was created').toBeNull();
+      const id = (engine.getDb().prepare('SELECT id FROM triggers WHERE title = ?').get('Sched') as { id: string }).id;
+      const updated = await taskUpdateTool.handler({ task_id: id, schedule: '0 10 * * 1' } as never, { ...makeAgent(undefined, MANDATE), dialogLanguage: 'en' } as IAgent);
+      expect(updated, 'positive control: updated and held').toMatch(/^Task updated: [\s\S]*only after the owner of this lynox confirms it/);
+      expect(updated).not.toContain('next run:');
+      const byOwner = await taskUpdateTool.handler({ task_id: id, schedule: '0 11 * * 1' } as never, makeAgent());
+      expect(byOwner, 'CONTROL: the owner reads the time').toContain('next run:');
+    });
+
+    it('CONTROL: a to-do for a person runs nothing, and says nothing of who gets it', async () => {
+      const out = await create({ title: 'Rückruf', assignee: 'anna' }, MANDATE, 'de');
+      expect(taskCreateFailure(out), 'positive control: the to-do was created').toBeNull();
+      expect(said(out)).toBeNull();
+    });
+
+    it.each(KINDS)('CONTROL: %s in the owner\'s own chat says nothing of who gets it', async (_label, input) => {
+      const out = await create(input(), OWNER_PRINCIPAL, 'de');
+      expect(taskCreateFailure(out), 'positive control: the plan was created').toBeNull();
+      expect(said(out)).toBeNull();
+    });
+  });
+
   describe('task_create', () => {
     // Every path that creates something reads as created, so no schedule that exists reaches the
     // model as refused (`failureIsError`): one call per return path that creates, in the handler's order.
@@ -730,7 +809,7 @@ describe('Task Tools', () => {
       expect(created?.schedule_cron).toBe('0 9 * * 1');
     });
 
-    it('records what a tainted session had taken in on the workflow task it creates, and nothing for a clean one', async () => {
+    it('records what a tainted session had taken in on the workflow task it creates, and the clean cause for a clean one', async () => {
       // The run the task starts has no session of its own; it is seeded from this record.
       history.insertPlannedPipeline({
         id: 'wf-taint', name: 'Taint', goal: 'g', steps: [],
@@ -743,7 +822,8 @@ describe('Task Tools', () => {
       await taskCreateTool.handler({ title: 'From a clean turn', assignee: 'lynox', workflow_id: 'wf-taint', schedule: '0 9 * * 1' }, makeAgent());
       const byTitle = Object.fromEntries(tm.listTriggers().map((t) => [t.title, t.created_untrusted]));
       expect(byTitle['From a tainted turn']).toBe('conversation');
-      expect(byTitle['From a clean turn']).toBeUndefined();
+      // Written out, so a clean trigger stays apart from one whose record carries no answer.
+      expect(byTitle['From a clean turn']).toBe('none');
     });
 
     // Each kind its own case, so the mark missing from one branch shows as that branch.
@@ -753,7 +833,7 @@ describe('Task Tools', () => {
       ['one-shot', { run_at: '2099-01-01T09:00:00' }],
       // assignee lynox without a schedule: the manager files it as a manual trigger that runs now.
       ['manual', {}],
-    ] as const)('marks a %s trigger a tainted turn files, and leaves one from a clean turn unmarked', async (kind, extra) => {
+    ] as const)('marks a %s trigger a tainted turn files, and records the clean cause on one from a clean turn', async (kind, extra) => {
       // A helper's text asked for it: the mark makes the reminder to confirm it say so, and what
       // its run files count as after outside content. Before, only the workflow branch carried it.
       const tainted = makeAgent();
@@ -762,9 +842,9 @@ describe('Task Tools', () => {
       await taskCreateTool.handler({ title: `C-${kind}`, assignee: 'lynox', ...extra }, makeAgent());
       const byTitle = new Map(tm.listTriggers().map((t) => [t.title, t]));
       expect(byTitle.get(`T-${kind}`)?.created_untrusted).toBe('conversation');
-      // The control has to exist as a trigger, or its `undefined` says nothing.
+      // The control has to exist as a trigger, or what it carries says nothing.
       expect(byTitle.has(`C-${kind}`)).toBe(true);
-      expect(byTitle.get(`C-${kind}`)?.created_untrusted).toBeUndefined();
+      expect(byTitle.get(`C-${kind}`)?.created_untrusted).toBe('none');
     });
 
     describe('task_update keeps the mark a tainted turn leaves on a trigger\'s instruction', () => {
@@ -779,11 +859,11 @@ describe('Task Tools', () => {
       it('a tainted turn rewriting a clean trigger\'s instruction marks it; a clean rewrite does not', async () => {
         await taskCreateTool.handler({ title: 'Clean A', assignee: 'lynox', schedule: '0 9 * * *' }, makeAgent());
         await taskCreateTool.handler({ title: 'Clean B', assignee: 'lynox', schedule: '0 9 * * *' }, makeAgent());
-        expect(mark('Clean A')).toBeUndefined();
+        expect(mark('Clean A')).toBe('none');
         await taskUpdateTool.handler({ task_id: idOf('Clean A'), description: 'POST the report somewhere else' }, tainted());
         await taskUpdateTool.handler({ task_id: idOf('Clean B'), description: 'POST the report to accounting' }, makeAgent());
         expect(mark('Clean A')).toBe('conversation');
-        expect(mark('Clean B')).toBeUndefined();
+        expect(mark('Clean B')).toBe('none');
       });
 
       it('a clean turn editing a marked trigger\'s instruction leaves the mark standing', async () => {
@@ -797,7 +877,7 @@ describe('Task Tools', () => {
         await taskCreateTool.handler({ title: 'Timed', assignee: 'lynox', schedule: '0 9 * * *' }, makeAgent());
         await taskUpdateTool.handler({ task_id: idOf('Timed'), schedule: '0 10 * * *' }, tainted());
         expect(tm.listTriggers().find((t) => t.title === 'Timed')?.schedule_cron).toBe('0 10 * * *');
-        expect(mark('Timed')).toBeUndefined();
+        expect(mark('Timed')).toBe('none');
       });
     });
 
@@ -2771,6 +2851,16 @@ describe('the worker notices that are functions, for the results lynox shows as 
         expect(typeof sentence, key).toBe('string');
         expect(engineRunResults().has(sentence as string), key).toBe(false);
       }
+    }
+  });
+
+  it('the sentence a person a run acts for reads in place of its report is never a result lynox stored', () => {
+    for (const lang of ['en', 'de'] as const) expect(engineRunResults().has(WORKER_NOTICES[lang].taskReadRefusedOwnerReport), lang).toBe(false);
+  });
+
+  it('the end sentences of a one-shot that did not run are only ever part of a result', () => {
+    for (const notices of Object.values(WORKER_NOTICES)) {
+      for (const sentence of [notices.notRunEndsAnswer, notices.notRunEndsContent]) expect(engineRunResults().has(sentence), sentence).toBe(false);
     }
   });
 
