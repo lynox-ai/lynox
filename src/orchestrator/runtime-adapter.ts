@@ -1976,6 +1976,11 @@ export async function spawnPipeline(
   /** The source of the run that holds this step. Last, for the reason given above; absent = a run
    *  of no saved workflow. */
   parentSource?: RunSource | undefined,
+  /** The holding run's stop and end, handed to the nested run so it starts no further step once
+   *  either is aborted (`RunManifestOptions.stopSignal`, `endSignal`, `endError`). The abort scope
+   *  ends the step agents in flight only: a later phase's agent joins the scope after its abort.
+   *  Last, for the reason given above; absent = the nested run reads neither. */
+  parentEnd?: { stopSignal?: AbortSignal | undefined; endSignal?: AbortSignal | undefined; endError?: string | undefined } | undefined,
 ): Promise<{ result: string; tokensIn: number; tokensOut: number; durationMs: number }> {
   const { runManifest } = await import('./runner.js');
 
@@ -2051,6 +2056,10 @@ export async function spawnPipeline(
     // pipeline's agents reachable by nothing, which is the shape the scoping is meant to
     // remove rather than relocate.
     abortScope,
+    // …and it ends with the run that holds it: a stop or an end of that run starts no further sub-step.
+    stopSignal: parentEnd?.stopSignal,
+    endSignal: parentEnd?.endSignal,
+    endError: parentEnd?.endError,
     // The nested run's steps are built for the same principal as this one (absent = the owner, 1173).
     principal: principal ?? OWNER_PRINCIPAL,
     // …and with the same ToolContext, so they run under the engine's egress policy.
