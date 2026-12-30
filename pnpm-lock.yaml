@@ -26,7 +26,7 @@ overrides:
   fast-uri: '>=3.1.2'
   ip-address: '>=10.3.1'
   uuid: '>=11.1.1'
-  adm-zip: ^0.6.1
+  adm-zip: ^0.6.2
   '@xmldom/xmldom': ^0.8.15
   cross-spawn: '>=7.1.2 <8'
 
@@ -1671,8 +1671,8 @@ packages:
     engines: {node: '>=0.4.0'}
     hasBin: true
 
-  adm-zip@0.6.1:
-    resolution: {integrity: sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==}
+  adm-zip@0.6.3:
+    resolution: {integrity: sha512-f3vcU7RXMwe4j+wyQuFDukdS7intYeaFXfvMf5SfnxjwCmCt3QafEGvrsQvOcyK9SWPyJGXlib4NzxMPKNa1Bg==}
     engines: {node: '>=14.0'}
 
   agent-base@7.1.4:
@@ -4807,7 +4807,7 @@ snapshots:
 
   acorn@8.16.0: {}
 
-  adm-zip@0.6.1: {}
+  adm-zip@0.6.3: {}
 
   agent-base@7.1.4: {}
 
@@ -6068,7 +6068,7 @@ snapshots:
 
   onnxruntime-node@1.24.3:
     dependencies:
-      adm-zip: 0.6.1
+      adm-zip: 0.6.3
       global-agent: 3.0.0
       onnxruntime-common: 1.24.3
 
