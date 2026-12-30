@@ -1983,7 +1983,7 @@ describe('Task Tools', () => {
         // Withheld on its bare result, lines or not: the owner reads lynox's lines in a fenced block
         // of their own, without any of the result.
         const LINE = 'The plan "Weekly" did not use Shopify (profile shop-jo). jo@kanzlei.example set it up with their own login.';
-        const LINES_POINTER = `${POINTER}; its lines on a connection it could not use are in the block below`;
+        const LINES_POINTER = `${POINTER} (lynox's own lines on a connection the run could not use are in the block below)`;
         const withLines = (id: string, lines: string[]): void => {
           history.updateTriggerRunResult(id, { lastRunAt: '2026-09-21T08:00:00.000Z', lastRunResult: NOTE, lastRunStatus: 'halted', lastRunCause: null, lastRunMemberNotes: lines });
         };
@@ -2030,7 +2030,7 @@ describe('Task Tools', () => {
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           history.updateTriggerRunResult(id, { lastRunAt: '2026-09-21T08:00:00.000Z', lastRunResult: MANDATE_UNSTAMPED_RESULT, lastRunStatus: 'failed', lastRunCause: null, lastRunMemberNotes: [LINE] });
           const rest = after(await taskListTool.handler({}, makeAgent()), 'Own sentence lines check');
-          expect(rest[0]).toBe(`    ↳ last run FAILED (2026-09-21T08:00): ${MANDATE_UNSTAMPED_RESULT}; its lines on a connection it could not use are in the block below`);
+          expect(rest[0]).toBe(`    ↳ last run FAILED (2026-09-21T08:00): ${MANDATE_UNSTAMPED_RESULT} (lynox's own lines on a connection the run could not use are in the block below)`);
           expect(rest[1]).toBe('<other_run_text>');
           expect(rest[3]).toBe(`• ${LINE}`);
         });
