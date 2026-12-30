@@ -323,8 +323,9 @@ const saidAs = (title: string): Said => ({ title, withheld: false });
 const WITHHELD_REASON = '';
 const ownSentence = (name: string, say: SayNotice): OwnSentence => ({ ownSentence: name, say });
 /** What a run a limit stopped has to report besides the stop (`#recordLimitStop`): for its stored
- *  result, the owner's push, and the push of the person it ran for. Each empty or opening with a newline. */
-interface LimitStopReport { readonly stored: string; readonly ownerLines: string; readonly grantLines: string }
+ *  result, the owner's push, and the push of the person it ran for. Each empty or opening with a newline.
+ *  `refused`: the stored result's refused steps, per reader. */
+interface LimitStopReport { readonly stored: string; readonly ownerLines: string; readonly grantLines: string; readonly refused?: RunRefusedLines | undefined }
 /** The period a limit stop is told once in: the month for the monthly budget, the day otherwise
  *  (the start of the next one, `capResetAt`). */
 const limitStopPeriod = (limit: LimitStop['limit'], now: Date): number => capResetAt(limit === 'monthly' ? 'monthly' : 'daily', now).getTime();
@@ -1459,7 +1460,7 @@ export class WorkerLoop {
     };
     // A webhook event's stop is told here, with the run's push, and not again by the drain.
     endEvent(slot, { state: 'failed', reason: eventLimitStopped(stop.stepsDone), runId });
-    this.#recordRun(this.engine.getTaskManager(), task.id, `${limitStopCard(lang, cause, now)}${report.stored}`, 'limit_stopped', undefined, { cause, runId });
+    this.#recordRun(this.engine.getTaskManager(), task.id, `${limitStopCard(lang, cause, now)}${report.stored}`, 'limit_stopped', undefined, { cause, runId, ...(report.refused !== undefined ? { refused: report.refused } : {}) });
     const hasLines = report.ownerLines !== '' || report.grantLines !== '';
     const tellKey = `limit_stop:${stop.limit}:${String(limitStopPeriod(stop.limit, now))}`;
     if (this.#notRunTold.get(task.id) === tellKey && !hasLines) return;
@@ -5611,6 +5612,7 @@ export class WorkerLoop {
         stored: grantReport,
         ownerLines: grantLines.length > 0 ? `\n${grantLines.map((l) => `\u2022 ${l}`).join('\n')}` : '',
         grantLines: grantRefused !== null ? `\n${grantRefused}` : '',
+        refused: workflowRefused,
       });
       return;
     }

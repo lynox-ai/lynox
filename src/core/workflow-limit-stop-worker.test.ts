@@ -11,6 +11,8 @@ import { LIMIT_STOP_ERRORS, type LimitStop } from '../types/orchestration.js';
 import type { LimitStopRunCause } from './not-run-cause.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
+import type { RequestPrincipal } from './request-principal.js';
+import { triggerForRoute } from '../server/http-api.js';
 
 /**
  * A scheduled workflow whose run a spending limit stopped before a step (`LimitStop` on the
@@ -42,6 +44,7 @@ interface Booted {
   db: ReturnType<EngineDb['getDb']>;
   notify: ReturnType<typeof vi.fn>;
   escalateToUser: ReturnType<typeof vi.fn>;
+  history: RunHistory;
 }
 
 function boot(opts: { scheduleCron?: string; language?: 'de' | 'en' } = { scheduleCron: '0 9 * * 1' }): Booted {
@@ -82,7 +85,7 @@ function boot(opts: { scheduleCron?: string; language?: 'de' | 'en' } = { schedu
     confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner', createdBy: 'owner',
   });
   vi.spyOn(history, 'workflowStampState').mockReturnValue('holds');
-  return { loop, db: engineDb.getDb(), notify, escalateToUser };
+  return { loop, db: engineDb.getDb(), notify, escalateToUser, history };
 }
 
 interface Row { status: string; last_run_status: string | null; last_run_result: string | null; last_run_cause: string | null; next_run_at: string | null }
@@ -198,6 +201,25 @@ describe('a scheduled workflow a spending limit stopped after step 1', () => {
     due(p);
     await p.loop.tick();
     await vi.waitFor(() => { expect(p.notify).toHaveBeenCalledTimes(2); }, { timeout: 5000 });
+  });
+
+  it('a send the run was refused before the stop: a person with access reads the lines without plan or target in place of the owner\'s', async () => {
+    const p = boot();
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const refusal = { targets: { values: ['x@refused-target.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    runner.run = () => Promise.resolve({ ok: true, status: 'failed', runId: 'run-1', error: LIMIT_STOP_ERRORS.run, limitStop: STOP_RUN, costUsd: 0.0035, originRefusals: [refusal] });
+    await p.loop.tick();
+    await vi.waitFor(() => { expect(row(p).last_run_status).toBe('limit_stopped'); }, { timeout: 5000 });
+    const stored = p.history.getTrigger('p')!;
+    // Positive control: the owner's block, with plan and target, is in the stored result.
+    expect(stored.last_run_result).toContain('x@refused-target.example');
+    expect(stored.last_run_refused?.owner).toContain('x@refused-target.example');
+    expect(stored.last_run_refused?.hidden).not.toContain('x@refused-target.example');
+    const mandate: RequestPrincipal = { kind: 'mandate', email: 'ida@example.invalid', mandateId: 'G-1' };
+    const read = String((triggerForRoute(stored, mandate) as Record<string, unknown>)['last_run_result']);
+    expect(read).toContain(stored.last_run_refused!.hidden!);
+    expect(read).not.toContain('x@refused-target.example');
+    expect(read).not.toContain('Weekly report');
   });
 
   for (const [language, also] of [
