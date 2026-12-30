@@ -1979,8 +1979,10 @@ export async function spawnPipeline(
   /** The holding run's stop and end, handed to the nested run so it starts no further step once
    *  either is aborted (`RunManifestOptions.stopSignal`, `endSignal`, `endError`). The abort scope
    *  ends the step agents in flight only: a later phase's agent joins the scope after its abort.
-   *  Last, for the reason given above; absent = the nested run reads neither. */
-  parentEnd?: { stopSignal?: AbortSignal | undefined; endSignal?: AbortSignal | undefined; endError?: string | undefined } | undefined,
+   *  Last, for the reason given above; absent = the nested run reads neither. `heldQuestionWait`:
+   *  the holding run's question channel, so an unanswered or withdrawn question of that run starts
+   *  no further sub-step either (`RunManifestOptions.heldQuestionWait`). */
+  parentEnd?: { stopSignal?: AbortSignal | undefined; endSignal?: AbortSignal | undefined; endError?: string | undefined; heldQuestionWait?: import('../core/workflow-questions.js').WorkflowQuestionWait | undefined } | undefined,
 ): Promise<{ result: string; tokensIn: number; tokensOut: number; durationMs: number }> {
   const { runManifest } = await import('./runner.js');
 
@@ -2060,6 +2062,8 @@ export async function spawnPipeline(
     stopSignal: parentEnd?.stopSignal,
     endSignal: parentEnd?.endSignal,
     endError: parentEnd?.endError,
+    // …and with its question channel, read only by the check before a sub-step.
+    heldQuestionWait: parentEnd?.heldQuestionWait,
     // The nested run's steps are built for the same principal as this one (absent = the owner, 1173).
     principal: principal ?? OWNER_PRINCIPAL,
     // …and with the same ToolContext, so they run under the engine's egress policy.

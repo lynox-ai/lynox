@@ -294,6 +294,57 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
     expect(ps.getById(kept)).toMatchObject({ status: 'pending', closed_reason: null });
   });
 
+  it('deleting a chat stops a background task running in it and waits for it, so what it learned is marked too', async () => {
+    // A task run whose session is the chat, in the engine's real worker loop. What it writes
+    // lands at its end: shortly after it is stopped, otherwise after 1.5 s. The wait keeps the
+    // write ahead of the marking (without it the write lands unmarked); the flag says the route
+    // stopped the run, as the chat's deletion, rather than waiting out its own end.
+    const { ts, ks, kl } = stores();
+    const chat = randomUUID();
+    ts.createThread(chat, { title: 'a task runs here' });
+    const loop = (api as unknown as { engine: { getWorkerLoop: () => unknown } }).engine.getWorkerLoop();
+    if (loop === null) throw new Error('fixture: no worker loop');
+    const tasks = (loop as { activeTasks: Map<string, unknown> }).activeTasks;
+    let ended!: () => void;
+    const done = new Promise<void>((resolve) => { ended = resolve; });
+    const land = (): void => {
+      if (!tasks.has('trg-in-chat')) return;
+      kl.getDb().createMemory({
+        text: `Walkfalke opens a third site (${chat})`, namespace: 'knowledge',
+        scopeType: 'global', scopeId: '', sourceThreadId: chat, embedding: [0.3, 0.2, 0.1],
+      });
+      ks.write({ text: `Walkfalke opens a third site (${chat})`, sourceChannel: 'agent', sourceUntrusted: false, sourceThreadId: chat });
+      tasks.delete('trg-in-chat');
+      ended();
+    };
+    const ownEnd = setTimeout(land, 1500);
+    const entry: Record<string, unknown> = {
+      effect: 'run_agent',
+      ownerStop: new AbortController(),
+      controller: new AbortController(),
+      session: { sessionId: chat, abort: () => { clearTimeout(ownEnd); setTimeout(land, 20); } },
+    };
+    tasks.set('trg-in-chat', entry);
+    try {
+      expect((await deleteChat(chat)).status).toBe(200);
+      await done;
+    } finally {
+      clearTimeout(ownEnd);
+      tasks.delete('trg-in-chat');
+    }
+
+    const unmarkedLegacy = legacyDb().prepare('SELECT COUNT(*) AS n FROM memories WHERE source_thread_id = ? AND source_thread_deleted_at IS NULL').get(chat) as { n: number };
+    const unmarkedDurable = durableDb().prepare('SELECT COUNT(*) AS n FROM knowledge_entries WHERE source_thread_id = ? AND source_thread_deleted_at IS NULL').get(chat) as { n: number };
+    const all = legacyDb().prepare('SELECT COUNT(*) AS n FROM memories WHERE source_thread_id = ?').get(chat) as { n: number };
+    const allDurable = durableDb().prepare('SELECT COUNT(*) AS n FROM knowledge_entries WHERE source_thread_id = ?').get(chat) as { n: number };
+    // Positive control: the run did write, in both stores.
+    expect(all.n).toBe(1);
+    expect(allDurable.n).toBe(1);
+    expect(unmarkedLegacy.n).toBe(0);
+    expect(unmarkedDurable.n).toBe(0);
+    expect(entry['chatDeleted'], 'stopped as the chat\'s deletion').toBe(true);
+  });
+
   function runHistory(): RunHistory {
     const rh = (api as unknown as { engine: { getRunHistory: () => RunHistory | null } }).engine.getRunHistory();
     if (!rh) throw new Error('fixture: no run history');

@@ -30,7 +30,7 @@ import type { Engine } from './engine.js';
 import type { Session } from './session.js';
 import type { DeliverySummary, NotificationRouter } from './notification-router.js';
 import type { TriggerRecord, TriggerEffect, PlannedPipeline } from '../types/index.js';
-import { stopHandleOf, keepsQuestionForNextProcess } from './worker-loop.js';
+import { stopHandleOf, keepsQuestionForNextProcess, CHAT_DELETED_RESULT } from './worker-loop.js';
 import type { ActiveTask } from './worker-loop.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 import { getPipelineStore } from '../tools/builtin/pipeline.js';
@@ -615,6 +615,71 @@ describe('stopping a running background task', () => {
 
     expect(h.loop.stopTask('trg-stop')).toEqual({ kind: 'requested', via: 'wait' });
     await waitUntil('the parked turn to come back despite the throwing abort', () => h.resumed());
+  });
+});
+
+describe('deleting the chat a background task runs in — stopChatRuns', () => {
+  // The harness's run takes place in the chat `thread-stop` (its session id). Asserted is what
+  // the run is RECORDED as and what it pushes, which exist only once the run has settled.
+  it('a computing run in the chat is stopped, recorded with the chat-deleted sentence, and pushes nothing', async () => {
+    const h = makeHarness({ withChannels: true });
+    await h.running;
+    expect(h.loop.isChatRunning('thread-stop')).toBe(true);
+
+    expect(h.loop.stopChatRuns('thread-stop')).toEqual(['trg-stop']);
+    await h.tick;
+    await waitUntil('the run to be recorded', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+
+    const t = h.history.getTrigger('trg-stop')!;
+    expect(t.last_run_status).toBe('stopped');
+    expect(t.last_run_result).toBe(CHAT_DELETED_RESULT);
+    expect(h.abortCalls(), 'the turn in flight was ended').toBe(1);
+    await waitUntil('the run to leave', () => h.loop.activeTaskCount === 0);
+    expect(h.notifications(), 'the owner deleted the chat: no push').toEqual([]);
+    expect(h.loop.isChatRunning('thread-stop')).toBe(false);
+  });
+
+  it('a run parked on its question in the chat is stopped the same way, and pushes nothing', async () => {
+    const h = makeHarness({ park: true, withChannels: true });
+    await h.parked;
+    const before = h.notifications().length;
+
+    expect(h.loop.stopChatRuns('thread-stop')).toEqual(['trg-stop']);
+    await waitUntil('the parked turn to come back', () => h.resumed());
+    await h.tick;
+    await waitUntil('the run to be recorded', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+
+    const t = h.history.getTrigger('trg-stop')!;
+    expect(t.last_run_status).toBe('stopped');
+    expect(t.last_run_result).toBe(CHAT_DELETED_RESULT);
+    await waitUntil('the run to leave', () => h.loop.activeTaskCount === 0);
+    expect(h.notifications().slice(before), 'no push for the stop').toEqual([]);
+  });
+
+  it('a run in another chat is not stopped, and goes on to its own end', async () => {
+    const h = makeHarness({ withChannels: true });
+    await h.running;
+
+    expect(h.loop.isChatRunning('thread-other')).toBe(false);
+    expect(h.loop.stopChatRuns('thread-other')).toEqual([]);
+    expect(h.abortCalls()).toBe(0);
+
+    h.finishTurn('the report is done');
+    await h.tick;
+    await waitUntil('the run to be recorded', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+    expect(h.history.getTrigger('trg-stop')?.last_run_status).toBe('success');
+    expect(h.history.getTrigger('trg-stop')?.last_run_result).not.toBe(CHAT_DELETED_RESULT);
+  });
+
+  it('a run whose stop was requested already is not asked again', async () => {
+    const h = makeHarness();
+    await h.running;
+    expect(h.loop.stopTask('trg-stop')).toEqual({ kind: 'requested', via: 'session' });
+    expect(h.loop.stopChatRuns('thread-stop')).toEqual([]);
+    await h.tick;
+    await waitUntil('the run to be recorded', () => (h.history.getTrigger('trg-stop')?.last_run_status ?? null) !== null);
+    // The owner's stop came first: it is recorded as theirs, not as the chat's deletion.
+    expect(h.history.getTrigger('trg-stop')?.last_run_result).not.toBe(CHAT_DELETED_RESULT);
   });
 });
 

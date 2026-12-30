@@ -8616,13 +8616,25 @@ export class LynoxHTTPApi {
       // the workflows' step outputs forgotten and the debug capture's files unlinked. Those steps
       // are recorded as owed in the transaction that deletes the chat, and the record keeps the
       // ones that failed: the engine's erasure sweep runs them again (`retryChatCleanups`), since
-      // a second delete finds no chat. The chat's run this server holds a slot for was stopped above
-      // (`reclaimRunSlot`), and a workflow it started ends with it. Any other run in the chat is not
-      // stopped here, unless it waits on a question in it: withdrawing the question ends the wait.
-      // A contained chat keeps its `contained` rows: they hold ids only.
+      // a second delete finds no chat. The chat's slot run was stopped above (`reclaimRunSlot`), and
+      // a workflow it started ends with it. A background task's run in the chat, or a workflow run
+      // asking its question there, is stopped below, recorded as stopped by the chat's deletion, and
+      // waited for before the content goes, so what it writes lands before the sinks run. A question
+      // waited on is withdrawn. What a run still going writes later in run history is blanked as it
+      // lands. A contained chat keeps its `contained` rows: they hold ids only.
       const id = params['id']!;
       const runHistory = engine.getRunHistory();
       if (!requireService(res, runHistory, 'Run history')) return;
+      const workerLoop = engine.getWorkerLoop();
+      if (workerLoop !== null && workerLoop.isChatRunning(id)) {
+        const { waitUntil, ERASURE_WAIT_BOUND_MS } = await import('../core/containment-erasure.js');
+        // Every poll asks again: a run in a phase that reads no abort yet is asked until it stops.
+        await waitUntil(() => {
+          workerLoop.stopChatRuns(id);
+          return !workerLoop.isChatRunning(id);
+        }, ERASURE_WAIT_BOUND_MS);
+        if (workerLoop.isChatRunning(id)) process.stderr.write(`[lynox:thread-delete] a task run of thread ${id.slice(0, 8)} still going after the wait, deleting anyway\n`);
+      }
       const { eraseThreads, threadErasureIds, recordChatCleanup, settleChatCleanup } = await import('../core/thread-erasure.js');
       const erased = await eraseThreads(
         engine.getContainedSinks(),

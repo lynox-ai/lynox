@@ -1299,8 +1299,8 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-/** Resolves once `done()` holds, or after `boundMs`, polling. */
-async function waitUntil(done: () => boolean, boundMs: number): Promise<void> {
+/** Resolves once `done()` holds, or after `boundMs`, polling. Also the chat delete's wait for its runs (`DELETE /api/threads/:id`). */
+export async function waitUntil(done: () => boolean, boundMs: number): Promise<void> {
   const until = Date.now() + boundMs;
   while (!done() && Date.now() < until) await delay(Math.min(POLL_MS, Math.max(0, until - Date.now())));
 }
