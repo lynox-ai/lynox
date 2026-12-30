@@ -1030,13 +1030,13 @@ describe('the strip table against the engine\'s sink registry', () => {
 describe('S1: every way a backup or a bundle is made goes through the strip', () => {
   const ROOT = join(dirname(new URL(import.meta.url).pathname), '..');
   const source = (rel: string): string => readFileSync(join(ROOT, rel), 'utf-8');
-  /** Every non-test source file under src/. */
+  /** Every non-test source file under src/: TypeScript and JavaScript in any of their module forms. */
   function sources(at: string = ROOT): string[] {
     const out: string[] = [];
     for (const entry of readdirSync(at, { withFileTypes: true })) {
       const path = join(at, entry.name);
       if (entry.isDirectory()) out.push(...sources(path));
-      else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts')) out.push(path);
+      else if (/\.[mc]?[jt]sx?$/.test(entry.name) && !/\.test\.[mc]?[jt]sx?$/.test(entry.name)) out.push(path);
     }
     return out;
   }
@@ -1062,6 +1062,94 @@ describe('S1: every way a backup or a bundle is made goes through the strip', ()
   it('lists every file that takes a snapshot of a store', () => {
     const found = sources().filter((p) => /\bsnapshotSqlite\(/.test(readFileSync(p, 'utf-8'))).map((p) => p.slice(ROOT.length + 1)).sort();
     expect(found).toEqual(Object.keys(SNAPSHOT_SITES).sort());
+  });
+
+  /**
+   * Every file outside sqlite-snapshot.ts that spells out a raw `VACUUM [schema] INTO` in its code,
+   * and why. Such a copy does not go through snapshotSqlite, so the census above does not see it; a
+   * new one fails here until it is listed: a copy of a store that goes through the strip, or why it
+   * makes neither a backup nor a bundle. The scan reads text: a statement assembled from parts
+   * (`'VACUUM ' + 'INTO ?'`, a constant for the verb, a template with the verb or INTO as a value) is
+   * not seen.
+   */
+  const RAW_VACUUM_SITES: Record<string, string> = {
+    'core/migration-rekey.ts': 'an inbound copy (import), no backup and no bundle: reencryptImage writes the re-encrypted store of the bundle into a temporary folder under the scratch directory, reads it back as the store to restore and removes the folder',
+  };
+
+  /**
+   * The code of `text` without its comments, line by line. A block comment is one that opens at the
+   * start of a line (after blanks); it is cut up to its `*\/`, and what follows on that line is code.
+   * A `/*` later in a line is left as it is, so one inside a string (`'*\/*'`, `'**\/*.db'`) swallows
+   * nothing; a block comment opened after code on a line is read as code, which errs loud. A line
+   * starting with `//` is dropped.
+   */
+  function codeOf(text: string): string {
+    const out: string[] = [];
+    let inBlock = false;
+    for (const raw of text.split('\n')) {
+      let line = raw;
+      if (inBlock) {
+        const end = line.indexOf('*/');
+        if (end < 0) continue;
+        line = line.slice(end + 2);
+        inBlock = false;
+      }
+      for (let open = /^\s*\/\*/.exec(line); open !== null; open = /^\s*\/\*/.exec(line)) {
+        const end = line.indexOf('*/', open[0].length);
+        if (end < 0) {
+          inBlock = true;
+          line = '';
+          break;
+        }
+        line = line.slice(end + 2);
+      }
+      if (!/^\s*\/\//.test(line)) out.push(line);
+    }
+    return out.join('\n');
+  }
+
+  /** Blanks, line breaks or an SQL comment between the words of the statement. */
+  const SQL_GAP = String.raw`(?:\s|\/\*[^\n]*?\*\/)+`;
+  /** SQLite's `VACUUM [schema-name] INTO`: the name bare, quoted in any of its four ways, or a template value. */
+  const RAW_VACUUM = new RegExp(String.raw`\bVACUUM(?:${SQL_GAP}(?:\w+|"[^"]*"|'[^']*'|\x60[^\x60]*\x60|\[[^\]]*\]|\$\{[^}]*\}))?${SQL_GAP}INTO\b`, 'i');
+
+  /** Whether the code of `text` spells out `VACUUM [schema] INTO`. */
+  function runsRawVacuum(text: string): boolean {
+    return RAW_VACUUM.test(codeOf(text));
+  }
+
+  it('lists every file outside sqlite-snapshot.ts that spells out a raw VACUUM INTO, each with its reason', () => {
+    const found = sources()
+      .map((p) => p.slice(ROOT.length + 1))
+      .filter((rel) => rel !== 'core/sqlite-snapshot.ts' && runsRawVacuum(source(rel)))
+      .sort();
+    expect(found).toEqual(Object.keys(RAW_VACUUM_SITES).sort());
+    for (const [site, reason] of Object.entries(RAW_VACUUM_SITES)) expect(reason.trim().length, site).toBeGreaterThan(0);
+  });
+
+  it('the raw VACUUM INTO detector sees a call in code and none in a comment', () => {
+    expect(runsRawVacuum("db.prepare('VACUUM INTO ?').run(out);")).toBe(true);
+    expect(runsRawVacuum('db.exec(`vacuum  into \'/tmp/x.db\'`);')).toBe(true);
+    expect(runsRawVacuum('/** A `VACUUM INTO` copy. */\nconst a = 1;')).toBe(false);
+    expect(runsRawVacuum('  // VACUUM INTO keeps them\nconst a = 1;')).toBe(false);
+    expect(runsRawVacuum('/**\n * A `VACUUM INTO` copy.\n */\nconst a = 1;')).toBe(false);
+    expect(runsRawVacuum('db.exec("VACUUM main INTO ?");')).toBe(true);
+    expect(runsRawVacuum("db.exec('VACUUM \"main\" INTO ?');")).toBe(true);
+    expect(runsRawVacuum("db.exec('VACUUM [main] INTO ?');")).toBe(true);
+    expect(runsRawVacuum("const accept = '*/*';\ndb.prepare('VACUUM INTO ?').run(out); // */")).toBe(true);
+    expect(runsRawVacuum("const glob = '**/*.db';\ndb.prepare('VACUUM INTO ?').run(out);\nconst end = '*/';")).toBe(true);
+    expect(runsRawVacuum("/* note */ db.exec('VACUUM INTO ?');")).toBe(true);
+    expect(runsRawVacuum("/** a */ /* b */ db.prepare('VACUUM INTO ?').run(o);")).toBe(true);
+    expect(runsRawVacuum("/**\n * a\n */ db.exec('VACUUM INTO ?');")).toBe(true);
+    expect(runsRawVacuum("  *rows() { db.exec('VACUUM INTO ?'); }")).toBe(true);
+    expect(runsRawVacuum('const n = 2\n  * db.exec("VACUUM INTO ?").changes;')).toBe(true);
+    expect(runsRawVacuum("db.exec(\"VACUUM 'main' INTO ?\");")).toBe(true);
+    expect(runsRawVacuum('db.exec(`VACUUM ${schema} INTO ?`);')).toBe(true);
+    expect(runsRawVacuum("db.exec('VACUUM /* x */ INTO ?');")).toBe(true);
+    expect(runsRawVacuum("db.exec('VACUUM/*x*/main/*y*/INTO ?');")).toBe(true);
+    expect(runsRawVacuum('/* a\n VACUUM INTO\n b */\nconst a = 1;')).toBe(false);
+    expect(runsRawVacuum('db.exec(`VACUUM\n  INTO ?`);')).toBe(true);
+    expect(runsRawVacuum(source('core/sqlite-snapshot.ts'))).toBe(true);
   });
 
   it('the backup strips after the last copy and before the checksums, the manifest, the encryption, the verification and the upload', () => {
