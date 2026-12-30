@@ -142,7 +142,7 @@ import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
 import { WORKER_NOTICES, endForMandates } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
-import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
+import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources, type TrailImage } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
 import { UndecryptableTextError } from '../core/engine-db.js';
 import {
@@ -13237,6 +13237,7 @@ export class LynoxHTTPApi {
       // page's reads name (a run holds thousands of targets, each title encrypted).
       const bulkKeys = bulkReadKeys(entries);
       const bulkTitles = new Map<string, ReadonlyMap<string, string>>();
+      const bulkImages = new Map<string, ReadonlyMap<string, TrailImage>>();
       // While bulk runs are off the ledger still holds its titles: the owner may be reviewing exactly then.
       const bulkLedger = engine.getBulkLedger() ?? engine.getBulkLedgerSwitchedOff();
       const named = nameReads(entries, {
@@ -13269,6 +13270,16 @@ export class LynoxHTTPApi {
           let titles = bulkTitles.get(runId);
           if (titles === undefined) { titles = bulkLedger.targetTitlesOf(runId, keys); bulkTitles.set(runId, titles); }
           return titles.get(key);
+        },
+        // An image read is named by its product's title and its place among the product's images,
+        // both as its run's media list stored them; read for the same keys, once a run.
+        bulkImage: (runId, key) => {
+          if (bulkLedger === null) return undefined;
+          const keys = bulkKeys.get(runId);
+          if (keys === undefined || !keys.has(key)) return undefined;
+          let images = bulkImages.get(runId);
+          if (images === undefined) { images = bulkLedger.targetImagesOf(runId, keys); bulkImages.set(runId, images); }
+          return images.get(key);
         },
       });
       // A page holds its entries whole (readTrailPage); the next one starts below its oldest row.

@@ -84,7 +84,7 @@ const WORDS: ReadonlyArray<[string, string, string]> = [
 	[`POST ${GQL} shopify_product_read gid://shopify/Product/7`, 'Angaben eines Produkts: Titel, Handle, Beschreibung, Produkttyp, Anbieter, Status, Tags, SEO-Texte', 'Product details: title, handle, description, product type, vendor, status, tags, SEO texts'],
 	[`POST ${GQL} shopify_media_read gid://shopify/MediaImage/3`, 'Alt-Text eines Produktbilds', 'Alt text of a product image'],
 	[`POST ${GQL} shopify_products_list id:>0 AND status:"active"`, 'Liste der Produkte (nur Kennungen)', 'List of products (ids only)'],
-	[`POST ${GQL} shopify_media_list id:>0`, 'Liste der Produktmedien (Kennungen und Medientyp)', 'List of product media (ids and media type)'],
+	[`POST ${GQL} shopify_media_list id:>0`, 'Liste der Produktmedien (Kennungen, Titel der Produkte und Medientyp)', 'List of product media (ids, product titles and media type)'],
 	[`POST ${GQL} shopify_metafield_read gid://shopify/Product/7`, 'Angaben eines Produkts und seine Metafelder: Titel, Handle, Beschreibung, Produkttyp, Anbieter, Tags, SEO-Texte, dazu je Metafeld Schlüssel, Wert und die Prüfsumme des Werts', "Details of a product and its metafields: title, handle, description, product type, vendor, tags, SEO texts, and for each metafield its key, its value and the value's checksum"],
 	[`POST ${GQL} shopify_metafield_value_read gid://shopify/Product/7`, 'Name eines Produkts und seine Metafelder: Titel, Handle, dazu je Metafeld Schlüssel, Wert und die Prüfsumme des Werts', "The name of a product and its metafields: title, handle, and for each metafield its key, its value and the value's checksum"],
 	[`POST ${GQL} shopify_metafield_definition custom.material`, 'Definition eines Metafelds: Namespace, Schlüssel, Typ und wofür es gilt', 'Definition of a metafield: namespace, key, type and what it applies to'],
@@ -116,6 +116,29 @@ describe('the reads of a bulk run, in words with their host', () => {
 			component = undefined;
 			target.replaceChildren();
 		}
+	});
+
+	it('names an image read as the target list does: its product and its place, never its key', async () => {
+		const IMG = `POST ${GQL} shopify_media_read gid://shopify/MediaImage/3`;
+		const cases: [Record<string, unknown>, string, string][] = [
+			[{ name: 'Linen Shirt', image: { n: 2, of: 3 } }, 'Linen Shirt · Bild 2 von 3', 'Linen Shirt · image 2 of 3'],
+			[{ name: 'Linen Shirt', image: { n: 2 } }, 'Linen Shirt · Bild 2', 'Linen Shirt · image 2'],
+			[{ image: { n: 2, of: 3 } }, 'Bild 2 von 3', 'Image 2 of 3'],
+			[{ name: 'Linen Shirt', image: { n: 2, of: 3, shared: true } }, 'Linen Shirt · Bild 2 von 3 · auch an anderen Produkten', 'Linen Shirt · image 2 of 3 · also on other products'],
+		];
+		for (const [extra, de, en] of cases) {
+			for (const [lang, want] of [['de', de], ['en', en]] as const) {
+				setLocale(lang);
+				await render([bulk(IMG, extra)]);
+				const [li] = items();
+				expect(text(li?.querySelector('[data-name]')), `${lang} ${JSON.stringify(extra)}`).toBe(want);
+				expect(mainText(li)).not.toContain('gid://');
+				if (component) unmount(component);
+				component = undefined;
+				target.replaceChildren();
+			}
+		}
+		setLocale('de');
 	});
 
 	it('names the product and the store, and shows the path, form and key only under the technical details', async () => {
