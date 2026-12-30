@@ -627,6 +627,11 @@ describe('the notice for entries kept for the lock', () => {
     expect(left('EIO', 'restore_lock')).toContain(RESTORE_LOCK_FILE);
     expect(left('unrecognised', 'unknown_id')).not.toContain(RESTORE_LOCK_FILE);
   });
+  it('keeps the byte-limit sentence when the pass also kept an entry for the lock', () => {
+    const notice = flatFilesLeftNotice({ count: 1, code: 'too_many', entries: [{ name: '"a.json"', reason: 'restore_lock' }], importOpen: false });
+    expect(notice).toContain(RESTORE_LOCK_FILE);
+    expect(notice).toContain('more than lynox reads at a time');
+  });
 });
 
 describe('every pass judges afresh', () => {

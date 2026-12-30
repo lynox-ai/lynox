@@ -2186,10 +2186,12 @@ export function flatFilesLeftNotice(left: FlatFilesLeft): string {
   const entries = left.count === 1 ? 'one entry' : `${String(left.count)} entries`;
   const head = `The API profile directory (apis/) holds ${entries} from before the move to engine.db that lynox keeps. lynox removes a file there on its own only when its content is a copy of a stored or a removed connection, and it keeps everything else.`;
   // A listed entry kept for the lock points to this sentence, so it stands whenever one does.
-  const why = left.code === 'restore_lock' || left.entries.some((e) => e.reason === 'restore_lock')
+  const lock = left.code === 'restore_lock' || left.entries.some((e) => e.reason === 'restore_lock')
     ? ` A restore or a migration import may hold the data directory, so lynox removed nothing there. If none is running, the file ${RESTORE_LOCK_FILE} in the data directory is left from one that stopped.`
-    : left.code === 'too_many' ? ' The directory holds more than lynox reads at a time, so it removed nothing past that.' : '';
-  return `${head}${why} The owner can discard what is left on the API connections page of the web app. Tell the owner.`;
+    : '';
+  // Its own part: a pass can stop at the byte limit after it kept entries for the lock, and both hold then.
+  const tooMany = left.code === 'too_many' ? ' The directory holds more than lynox reads at a time, so it removed nothing past that.' : '';
+  return `${head}${lock}${tooMany} The owner can discard what is left on the API connections page of the web app. Tell the owner.`;
 }
 
 /** What the list of entries left in the profile directory holds. */
