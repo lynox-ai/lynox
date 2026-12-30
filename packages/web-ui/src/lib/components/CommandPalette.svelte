@@ -96,7 +96,7 @@
 		// PRD-IA-V2 P3-PR-B — Workspace & System sub-pages (Self-Host only;
 		// `keepItem()`-equivalent below filters these out on Managed). Reuses
 		// `settings.workspace.*` keys — no new i18n needed.
-		{ id: 'nav-workspace-backups', label: t('settings.workspace.backups'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/backups'), keywords: 'backups backup wiederherstellen restore schedule plan workspace system', selfHostOnly: true },
+		{ id: 'nav-workspace-backups', label: t('settings.workspace.backups'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/backups'), keywords: 'backups backup wiederherstellen restore workspace system', selfHostOnly: true },
 		{ id: 'nav-workspace-security', label: t('settings.workspace.security'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/security'), keywords: 'security sicherheit vault schlüssel key engine token access workspace system', selfHostOnly: true, ownerOnly: true },
 		{ id: 'nav-workspace-limits', label: t('settings.workspace.limits'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/limits'), keywords: 'limits caps spend ausgaben session day tag month monat http rate workspace system' },
 		{ id: 'nav-workspace-updates', label: t('settings.workspace.updates'), group: t('cmd.nav'), action: () => goto('/app/settings/workspace/updates'), keywords: 'updates versions versionen upgrade engine startup workspace system', selfHostOnly: true },
@@ -183,6 +183,23 @@
 	});
 	onDestroy(() => {
 		document.removeEventListener('keydown', handleGlobalKeydown);
+	});
+
+	// A modal that comes up while the palette is open (a setup assistant, a vault prompt, a
+	// takeover) closes it: the palette stands on a layer above every overlay, and it does not stay
+	// over a modal any more than it opens over one. Watched only while it is open; a modal that was
+	// drawn in the same update as the palette is caught by the first check, before any mutation.
+	$effect(() => {
+		if (!open) return;
+		if (modalOpen()) {
+			open = false;
+			return;
+		}
+		const observer = new MutationObserver(() => {
+			if (modalOpen()) open = false;
+		});
+		observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'role', 'class', 'style'] });
+		return () => observer.disconnect();
 	});
 
 	$effect(() => {

@@ -99,11 +99,14 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       approval_entries: { about: 'actions that waited for your approval, and your answers', strip: ['checksum', 'dedup_key', 'family_key'], encrypted: ['payload_json', 'result_json'] },
       keyword_cards: { about: 'search terms a chat that read data through a store connection proposed and checked against your product catalog, which of them were chosen, whether they were used, and the terms a fan-out sent and brought back', fromStoreConnections: true },
       bulk_runs: { about: 'list jobs the assistant ran over many items', strip: ['rule_hash', 'judge_rule_hash', 'approval_checksum'], encrypted: ['list_source', 'judge_rule', 'start_domains'] },
-      bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack'] },
+      bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack', 'unwritten_fields'] },
       inbound_events: { about: 'events other services sent to this installation', encrypted: ['values_json'] },
+      webhook_delivery_windows: { about: 'how many deliveries each webhook trigger received, had refused or got again, per hour, kept for the failure notice' },
       audit_log: { about: 'a log of what the assistant changed, and when' },
       connections: { about: 'the services you connected (without their passwords or keys)', stripJson: { config_json: GRANT_RECORD_PATHS } },
       connection_records: { about: 'records read from connected services' },
+      api_flat_import: { about: OPERATING },
+      api_removed_ids: { about: 'ids of API connections you removed, kept so that a profile file left from before the move to engine.db is recognised' },
       conflicts: { about: 'facts that contradicted each other, and how they were settled' },
       supersedes: { about: 'which fact replaced an older one' },
       profile_seeds: { about: 'the starting profile of your business' },
@@ -119,6 +122,8 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       secret_release_requests: ACCESS,
       vault_name_bindings: ACCESS,
       mandate_ends: ACCESS,
+      // Which plugin doors on which shop the owner lets be treated like other writes; host-keyed.
+      plugin_door_allow: ACCESS,
       owner_sessions: OPERATING,
       // Each row names an end in `mandate_ends`, which stays here too: on another instance no
       // warning was sent, and a pause there says so.
@@ -167,6 +172,8 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       thread_typed_text: { about: 'the words you typed in each message, apart from what was loaded around them' },
       allowed_link_targets: { about: 'addresses a search listed or a read opened, which answers may show as links' },
       thread_read_files: { about: 'which Google files each conversation read, by their ID, so a write to one of them is asked about' },
+      thread_read_host_yes: { about: 'which hosts you allowed lynox to read further pages from in a conversation, with the button of its question' },
+      thread_connection_host_yes: { about: 'which hosts of your saved connections you allowed lynox to read from further in a conversation, with the button of its question, and which connections read from them then' },
       artifact_run_refs: { about: 'which multi-step job saved each version of an artifact, so it may show that job\'s links' },
       tasks: { about: 'older copy of your tasks' },
       triggers: { about: 'older copy of your schedules' },

@@ -39,16 +39,18 @@ import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import { currentCallSignal, runInCallSlot, type CallSlot } from '../../core/call-connection.js';
 import { CROSS_HOST_REFUSAL } from '../../core/read-hops.js';
+import { contractGrants } from '../permission-guard.js';
 import type { PinnedTransportInput } from '../../core/network-guard.js';
 import { approvalOrigin, writeApprovalKey } from '../../core/untrusted-epoch.js';
+import { approvedRunContract } from '../../../tests/helpers/contract-brands.js';
 
 /** The key a remembered approval of this write is stored under: what its question showed. */
 function writeKeyOf(method: string, url: string, body = '{}', headers: Array<[string, string]> = []): string {
   const u = new URL(url);
   return writeApprovalKey(method, approvalOrigin(u), u, body, headers);
 }
-import { OUTBOUND_EFFECT_PATHS, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, sentBytes } from '../../core/outbound-write.js';
-import { UNREAD_OVERRIDE_NOTE, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+import { OUTBOUND_EFFECT_PATHS, PLUGIN_DOOR_SAYS, PLUGIN_DOOR_WAY, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, pluginDoorAllowKey, sentBytes, setPluginDoorAllowSource } from '../../core/outbound-write.js';
+import { UNREAD_OVERRIDE_NOTE, UNRECORDED_ORIGIN_WITHHELD, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 /** What the question says when the body may name a method that cannot be read. */
 const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so the request counts as the strongest write.';
 import { collectWriteNotes } from './pipeline.js';
@@ -126,14 +128,23 @@ const TEST_USER_CONFIG = {} as LynoxUserConfig;
 let testCtx: ToolContext;
 let testCounters: SessionCounters;
 
-function makeAgent(extras: { promptUser?: ReturnType<typeof vi.fn>; capabilityContract?: CapabilityContract; withheld?: 'untrusted'; principal?: RequestPrincipal; batch?: object } = {}): never {
-  const c = extras.capabilityContract;
+/**
+ * `contract` as an approved run holds it. A write is granted only on a contract a person accepted,
+ * so a test about another rule hands its contract over accepted: what refuses is then that rule.
+ */
+const accepted = (contract: CapabilityContract): CapabilityContract => approvedRunContract({ ...contract, origin: 'reviewed' });
+
+/** An agent governed by `capabilityContract`, accepted; `unaccepted` hands it over as it is written. */
+function makeAgent(extras: { promptUser?: ReturnType<typeof vi.fn>; capabilityContract?: CapabilityContract; unaccepted?: true; withheld?: 'untrusted'; unrecordedOrigin?: true; noteUnrecordedWithheld?: () => void; principal?: RequestPrincipal; batch?: object } = {}): never {
+  const given = extras.capabilityContract;
+  const c = given === undefined || extras.unaccepted === true ? given : accepted(given);
   return {
     promptUser: extras.promptUser,
     ...(extras.batch !== undefined ? { approvalBatch: () => extras.batch } : {}),
+    ...(extras.noteUnrecordedWithheld !== undefined ? { noteUnrecordedWithheld: extras.noteUnrecordedWithheld } : {}),
     governingContract: () => (c !== undefined && extras.withheld === undefined
       ? { contract: c, withheld: null }
-      : { contract: undefined, withheld: extras.withheld ?? 'none' }),
+      : extras.withheld === 'untrusted' ? { contract: undefined, withheld: 'untrusted', ...(extras.unrecordedOrigin === true ? { unrecordedOrigin: true } : {}) } : { contract: undefined, withheld: 'none' }),
     toolContext: testCtx,
     sessionCounters: testCounters,
     principal: extras.principal ?? OWNER_PRINCIPAL,
@@ -923,7 +934,22 @@ describe('httpRequestTool', () => {
         expect(fetchMock).toHaveBeenCalled();
       });
 
-      it('a contract that grants PATCH does not grant a POST that carries a PATCH override', async () => {
+      it('the same contract without a person\'s acceptance does not stand in for the consent, though it says reviewed', async () => {
+        mockDnsPublic();
+        const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
+        vi.stubGlobal('fetch', fetchMock);
+        const post = { url: 'https://example.com/v1/report', method: 'POST', body: '{}' };
+        const reviewed: CapabilityContract = { ...contract, origin: 'reviewed' };
+        for (const given of [contract, reviewed, { ...accepted(contract) }]) {
+          const res = await visible(post, makeAgent({ capabilityContract: given, unaccepted: true }));
+          expect(res).toContain('requires user consent but no interactive prompt is available');
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      // An override header is refused under every accepted contract, whatever methods it grants, so the
+      // override in these three rides in the body, where the methods are what decides.
+      it('a contract that grants PATCH does not grant a POST whose body carries a PATCH override', async () => {
         mockDnsPublic();
         const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
         vi.stubGlobal('fetch', fetchMock);
@@ -935,19 +961,19 @@ describe('httpRequestTool', () => {
         expect(plain).not.toContain('requires user consent');
         expect(fetchMock).toHaveBeenCalledTimes(1);
         const res = await visible(
-          { url: 'https://example.com/v1/report', method: 'POST', headers: { 'X-HTTP-Method-Override': 'PATCH' }, body: '{}' },
+          { url: 'https://example.com/v1/report', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'note=x&_method=PATCH' },
           makeAgent({ capabilityContract: patchOnly }),
         );
         expect(res).toContain('requires user consent');
         expect(fetchMock).toHaveBeenCalledTimes(1);
       });
 
-      it('a contract that grants POST and PATCH grants a POST that carries a PATCH override', async () => {
+      it('a contract that grants POST and PATCH grants a POST whose body carries a PATCH override', async () => {
         mockDnsPublic();
         const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
         vi.stubGlobal('fetch', fetchMock);
         const res = await handler(
-          { url: 'https://example.com/v1/report', method: 'POST', headers: { 'X-HTTP-Method-Override': 'PATCH' }, body: '{}' },
+          { url: 'https://example.com/v1/report', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'note=x&_method=PATCH' },
           makeAgent({ capabilityContract: { ...contract, httpMethods: ['POST', 'PATCH'] } }),
         );
         expect(res).not.toContain('requires user consent');
@@ -959,23 +985,59 @@ describe('httpRequestTool', () => {
         const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
         vi.stubGlobal('fetch', fetchMock);
         const res = await visible(
-          { url: 'https://example.com/v1/report?_method=PUT', method: 'POST', headers: { 'X-HTTP-Method-Override': 'PATCH' }, body: '{}' },
+          { url: 'https://example.com/v1/report', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'note=x&_method=PATCH' },
           makeAgent({ capabilityContract: { ...contract, httpMethods: ['POST', 'PUT'] } }),
         );
         expect(res).toContain('requires user consent');
         expect(fetchMock).not.toHaveBeenCalled();
       });
 
-      it('a GET that carries a POST override needs only the POST grant: what is sent reads', async () => {
+      it('a GET that carries a POST override header is not granted, though both methods are: no accepted contract takes that header', async () => {
         mockDnsPublic();
         const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
         vi.stubGlobal('fetch', fetchMock);
-        const res = await handler(
+        const res = await visible(
           { url: 'https://example.com/v1/report', method: 'GET', headers: { 'X-HTTP-Method-Override': 'POST' } },
-          makeAgent({ capabilityContract: contract }),
+          makeAgent({ capabilityContract: { ...contract, httpMethods: ['GET', 'POST'] } }),
         );
-        expect(res).not.toContain('requires user consent');
+        expect(res).toContain('requires user consent');
+        expect(res).toContain('sets a header "X-HTTP-Method-Override"');
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      // The danger check asks the contract about the method as sent, so on a contract nobody
+      // accepted it lifts the GET itself (the first assertion). This gate asks about every write
+      // the request names, so the PATCH needs consent, and a run with no one to ask is refused:
+      // no reviewed rule applies to such a contract.
+      it('a contract nobody accepted grants the GET as sent but no write that rides on it, by header or by query', async () => {
+        mockDnsPublic();
+        const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
+        vi.stubGlobal('fetch', fetchMock);
+        const both: CapabilityContract = { ...contract, httpMethods: ['GET', 'PATCH'] };
+        for (const get of [
+          { url: 'https://example.com/v1/report', method: 'GET', headers: { 'X-HTTP-Method-Override': 'PATCH' } },
+          { url: 'https://example.com/v1/report?_method=PATCH', method: 'GET' },
+        ]) {
+          expect(contractGrants('http_request', get, both)).toBe(true);
+          const res = await visible(get, makeAgent({ capabilityContract: both, unaccepted: true }));
+          expect(res).toContain('requires user consent');
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      // The way out a reviewed grant's save names for a path that decodes to a query: in the chat,
+      // without a grant, the request is asked about before it is sent, and sent on an allow.
+      it('in the chat a write to a path that decodes to a query is asked about, then sent as written', async () => {
+        mockDnsPublic();
+        const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
+        vi.stubGlobal('fetch', fetchMock);
+        const promptUser = vi.fn().mockResolvedValue('allow');
+        const url = 'https://example.com/v1/items%3Fprice=0';
+        const res = await visible({ url, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }, makeAgent({ promptUser }));
+        expect(res).not.toContain('Blocked');
+        expect(promptUser).toHaveBeenCalledTimes(1);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0]![0])).toBe(url);
       });
 
       it('a POST outside the contract is still blocked headless (the grant is call-specific)', async () => {
@@ -1021,6 +1083,21 @@ describe('httpRequestTool', () => {
           makeAgent({ capabilityContract: contract, withheld: 'untrusted' }),
         );
         expect(res).toContain('read external content before this call');
+      });
+
+      it('says the origin is not recorded when only that withheld the grant, not that the run read', async () => {
+        mockDnsPublic();
+        const noted = vi.fn();
+        const res = await visible(
+          { url: 'https://example.com/v1/report', method: 'POST', body: '{}' },
+          makeAgent({ capabilityContract: contract, withheld: 'untrusted', unrecordedOrigin: true, noteUnrecordedWithheld: noted }),
+        );
+        expect(res).toContain(`Not granted for an unattended run: POST https://example.com/v1/report.${UNRECORDED_ORIGIN_WITHHELD}`);
+        expect(res).not.toContain('read external content before this call');
+        // The refusal records it on the run itself: the report reads that, never this text.
+        expect(noted).toHaveBeenCalledTimes(1);
+        await visible({ url: 'https://example.com/v1/report', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract, withheld: 'untrusted', noteUnrecordedWithheld: noted }));
+        expect(noted).toHaveBeenCalledTimes(1);
       });
 
       // PRD customer-granted-operator-access §3.13: a mandate answers its own session's
@@ -1436,6 +1513,20 @@ describe('httpRequestTool', () => {
           expect(fetchMock).toHaveBeenCalledTimes(1);
         });
 
+        it('a sentence after a shown block starts on a line of its own, so the block closes', async () => {
+          await withProfile(undefined);
+          mockDnsPublic();
+          vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' })));
+          const promptUser = vi.fn().mockResolvedValue('allow');
+          await handler({ ...post, url: 'https://example.com/v1/report?amount=900%25', headers: { 'X-Note': 'pay 900' } }, makeAgent({ promptUser }));
+          const text = flattenPrompt(promptUser.mock.calls[0]![0]);
+          expect(text, 'positive control: the query block and the headers sentence are both asked').toMatch(/amount = 900%[\s\S]*It sets the headers/u);
+          // Every closing fence stands alone on its line: a word after it would keep the block open.
+          const fences = text.split('\n').filter((line) => line.includes('```'));
+          expect(fences.length, 'positive control: three blocks (query, headers, body), each opened and closed').toBe(6);
+          for (const line of fences) expect(line).toBe('```');
+        });
+
         // A profile saved before api_setup refused one, or loaded from a file: the request is
         // where it is held. Before the question, and for a read as well.
         describe('a profile on the bexio API that does not go through the provider', () => {
@@ -1713,26 +1804,23 @@ describe('httpRequestTool', () => {
           expect((fetchMock.mock.calls.at(-1)![1] as RequestInit).method).toBe('DELETE');
         });
 
-        // A 303 turns the hop into a GET, and its target raises it back to a DELETE: the account
-        // check reads the hop's own method, not the method the redirect left it with.
+        // A 303 turns the hop into a GET, and its target raises it back to a DELETE. An accepted
+        // contract covers no address with a query, so that hop is not followed, and the query rule
+        // refuses it before anything asks about a connected account; without the query the GET goes on.
         it.each([
-          ['example-shop', 1],
-          [undefined, 2],
-        ] as const)('a contract hop that its target raises to a DELETE follows onto the account only without a preset (preset %s: %i requests)', async (presetId, calls) => {
+          [undefined, '?_method=DELETE', 1],
+          [undefined, '', 2],
+        ] as const)('a contract hop that its target raises to a DELETE is not followed (preset %s, query "%s": %i requests)', async (presetId, query, calls) => {
           await withProfile(presetId);
           mockDnsPublic();
           const fetchMock = vi.fn()
-            .mockResolvedValueOnce(createMockResponse({ status: 303, headers: { location: 'https://example.com/v1/report?_method=DELETE' } }))
+            .mockResolvedValueOnce(createMockResponse({ status: 303, headers: { location: `https://example.com/v1/report${query}` } }))
             .mockResolvedValue(createMockResponse({ status: 204, body: '' }));
           vi.stubGlobal('fetch', fetchMock);
-          const both: CapabilityContract = { ...withDelete, hostPatterns: ['other.example', 'example.com'] };
+          const both: CapabilityContract = { ...withDelete, httpMethods: ['GET', 'DELETE'], hostPatterns: ['other.example', 'example.com'] };
           await handler({ url: 'https://other.example/v1/report', method: 'DELETE' }, makeAgent({ capabilityContract: both })).catch(() => undefined);
           expect(fetchMock).toHaveBeenCalledTimes(calls);
-          // The hop that is followed is the one the target raises: a GET that names the DELETE.
-          if (calls === 2) {
-            expect(String(fetchMock.mock.calls[1]![0])).toContain('_method=DELETE');
-            expect((fetchMock.mock.calls[1]![1] as RequestInit).method).toBe('GET');
-          }
+          if (calls === 2) expect((fetchMock.mock.calls[1]![1] as RequestInit).method).toBe('GET');
         });
 
         it('control: the same contract grants the DELETE on an account without a preset', async () => {
@@ -5939,7 +6027,7 @@ describe('httpRequestTool', () => {
         secretStore: { resolve: (k: string) => (k === 'BEXIO_API_TOKEN' ? 'PUT' : null) },
         sessionCounters: testCounters,
         principal: OWNER_PRINCIPAL,
-        governingContract: () => ({ contract, withheld: null }),
+        governingContract: () => ({ contract: accepted(contract), withheld: null }),
       } as never;
       const out = await visible({ url: 'https://api.crm.example/3.0/items', method: 'POST', body: '{}' }, agent);
       expect(fetchMock).not.toHaveBeenCalled();
@@ -8002,7 +8090,7 @@ describe('the connection a call went through is stamped by the resolver, not the
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ body: 'ok' })));
       const before = (await stampOf({ url: 'https://api.shop.example/v1/orders' }))?.grantId;
       expect(before).toEqual(expect.any(String));
-      expect(store.remove('shop')).toBeTruthy();
+      expect(store.remove('shop', undefined, { record: 'closing' })).toBeTruthy();
       store.save(profile('shop'));
       const after = (await stampOf({ url: 'https://api.shop.example/v1/orders' }))?.grantId;
       expect(after).toEqual(expect.any(String));
@@ -8080,7 +8168,7 @@ describe('write approvals for the write the question showed (270)', () => {
     it('a contract with POST on the path sends a read unattended and no mutation', async () => {
       const fetchMock = vi.fn().mockImplementation(async () => ok());
       vi.stubGlobal('fetch', fetchMock);
-      const contract = { version: 1, grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: ['api.board.example'], pathPatterns: ['/v2'], paramConstraints: {} };
+      const contract = accepted({ version: 1, grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: ['api.board.example'], pathPatterns: ['/v2'], paramConstraints: {} });
       const agent = { governingContract: () => ({ contract, withheld: 'none' }), toolContext: testCtx, sessionCounters: testCounters, principal: OWNER_PRINCIPAL, approvalBatch: () => ({}) } as never;
       expect(await visible({ url: V2, method: 'POST', headers: JSON_CT, body: READ }, agent)).not.toContain('Blocked');
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -8246,7 +8334,7 @@ describe('write approvals for the write the question showed (270)', () => {
     const twin = (): CallSlot => ({ abort: new AbortController(), twins: 2 });
     const agent = makeAgent({ capabilityContract: contract, batch });
     expect(await runInCallSlot(twin(), () => handler({ url: 'https://h.example/v1/a', method: 'POST', body: '{"n":1}' }, agent))).not.toContain('requires user consent');
-    expect(await handler({ url: 'https://h.example/v1/b', method: 'POST', headers: { 'Stripe-Account': 'acct_x' }, body: '{"n":2}' }, agent)).not.toContain('requires user consent');
+    expect(await handler({ url: 'https://h.example/v1/b', method: 'POST', headers: { 'Idempotency-Key': 'k-1' }, body: '{"n":2}' }, agent)).not.toContain('requires user consent');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     // Nothing was left to send for them: the same write without the contract, in the same batch, asks.
     const promptUser = vi.fn().mockResolvedValue('allow');
@@ -8291,14 +8379,15 @@ describe('write approvals for the write the question showed (270)', () => {
   });
 
   it('(3r) a stored secret in the query is shown masked, and the question says one is sent; none, no such sentence', async () => {
-    const SAYS = ' A stored secret is sent in this query; it is shown masked (***).';
+    const SAYS = 'A stored secret is sent in this query; it is shown masked (***).';
     const mask = (t: string) => t.replaceAll('sk-live-canary', '***nary');
     const { agent, prompt } = agent270({ mask });
     await visible({ url: 'https://h.example/a?key=sk-live-canary&page=2', method: 'POST', body: '{}' }, agent);
     const q = question(prompt, 0);
     expect(q).toContain('key = ***nary\npage = 2');
     expect(q).not.toContain('sk-live-canary');
-    expect(q).toContain(SAYS);
+    // After the query's block, on a line of its own: on the fence's line it would keep the block open.
+    expect(q).toContain('page = 2\n```\n' + SAYS);
     const plain = agent270({ mask });
     await visible({ url: 'https://h.example/a?page=2', method: 'POST', body: '{}' }, plain.agent);
     expect(question(plain.prompt, 0)).toContain('page = 2');
@@ -8543,11 +8632,12 @@ describe('write approvals for the write the question showed (270)', () => {
     expect([...notes][0]).toMatch(/^Write possibly landed: POST https:\/\/h\.example\/items was sent/);
   });
 
-  // The GET on the other origin keeps an override that rides along: it is a write there, and "the
-  // write was not sent there" would be false. And a write sent again on its own origin first: the
-  // redirect off the origin is the second address's answer.
-  it('(3ac) the note names a write the GET carried, and a second sending before the change of origin', async () => {
-    // Asked interactively, such a hop needs its own approval; a contract that grants it follows it.
+  // An override that rides along in the target would make the GET on the other origin a write there:
+  // an accepted contract covers no address with a query, so it is not followed, on the first hop or a
+  // later one. And a write sent again on its own origin first: the redirect off the origin is the
+  // second address's answer.
+  it('(3ac) a contract hop whose target carries a write is not followed, and the note names a second sending before the change of origin', async () => {
+    // The contract lists every method the targets name, so the address is what refuses.
     const contract: CapabilityContract = {
       version: 1, grantedTools: ['http_request'], httpMethods: ['GET', 'POST', 'PATCH', 'DELETE'],
       hostPatterns: ['h.example', 'other.example'], pathPatterns: ['/items', '/done', '/next'], paramConstraints: {},
@@ -8557,18 +8647,19 @@ describe('write approvals for the write the question showed (270)', () => {
       .mockImplementation(async () => ok());
     vi.stubGlobal('fetch', carriedFetch);
     const carried = await visible({ url: 'https://h.example/items', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract }));
-    expect(carriedFetch).toHaveBeenCalledTimes(2);
-    expect(carried).toMatch(/^Write possibly landed: POST https:\/\/h\.example\/items was sent and answered with a redirect to https:\/\/other\.example\/done, another origin, where it was followed as a GET without the body: that GET carried PATCH as a method override, which a server there may have acted on as a write/);
-    expect(carried).not.toContain('not sent there');
-    // On a later hop of the other origin: told after the change of origin, where it went.
+    expect(carriedFetch).toHaveBeenCalledTimes(1);
+    expect(carried).toMatch(/^Write possibly landed: POST https:\/\/h\.example\/items was sent and answered with a redirect to https:\/\/other\.example\/done/);
+    expect(carried).toContain("this run's grant does not cover");
+    // On a later hop of the other origin, after the change of origin itself was followed.
     const laterFetch = vi.fn()
       .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://other.example/done' } }))
       .mockResolvedValueOnce(createMockResponse({ status: 302, headers: { location: 'https://other.example/next?_method=DELETE' } }))
       .mockImplementation(async () => ok());
     vi.stubGlobal('fetch', laterFetch);
     const later = await visible({ url: 'https://h.example/items', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract }));
-    expect(laterFetch).toHaveBeenCalledTimes(3);
-    expect(later).toMatch(/^Write possibly landed: POST https:\/\/h\.example\/items was sent and answered with a redirect to https:\/\/other\.example\/done, another origin, where it was followed as a GET without the body: a redirect after it carried, to https:\/\/other\.example\/next, DELETE as a method override, which a server there may have acted on as a write, and the response below answers the last GET, not the first write\./);
+    expect(laterFetch).toHaveBeenCalledTimes(2);
+    expect(later).toMatch(/^Write possibly landed: POST https:\/\/h\.example\/items was sent/);
+    expect(later).toContain("this run's grant does not cover");
     const twice = vi.fn()
       .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://h.example/items/' } }))
       .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://other.example/done' } }))
@@ -9363,7 +9454,9 @@ describe('write approvals for the write the question showed (270)', () => {
     expect(plain).toContain('HTTP 200');
   });
 
-  it('(F2) a contract hop is checked with the method its target raises it to', async () => {
+  // An override in the target is refused twice over under an accepted contract: for its method and
+  // for the query that carries it. The same hop without it is followed.
+  it('(F2) a contract hop whose target raises it to a method the contract lacks is not followed', async () => {
     const contract: CapabilityContract = {
       version: 7, grantedTools: ['http_request'], httpMethods: ['POST'],
       hostPatterns: ['h.example'], pathPatterns: ['/v1/*'], paramConstraints: {},
@@ -9375,6 +9468,13 @@ describe('write approvals for the write the question showed (270)', () => {
     const out = await visible({ url: 'https://h.example/v1/a', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract }));
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(out).toContain("this run's grant does not cover");
+
+    const plain = vi.fn()
+      .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location: 'https://h.example/v1/b' } }))
+      .mockImplementation(async () => ok());
+    vi.stubGlobal('fetch', plain);
+    expect(await visible({ url: 'https://h.example/v1/a', method: 'POST', body: '{}' }, makeAgent({ capabilityContract: contract }))).toContain('HTTP 200');
+    expect(plain).toHaveBeenCalledTimes(2);
   });
 
   // A hop gated as the method that was asked can still name a write the question did not:
@@ -9432,7 +9532,9 @@ describe('write approvals for the write the question showed (270)', () => {
     expect(refused).toContain("this run's grant does not cover");
   });
 
-  it('(325) a contract hop must have every write it names granted, not only the gated one', async () => {
+  // The override the body carries rides along to the hop and is granted there; one the target adds
+  // is not, whichever of the two is read last.
+  it('(325) a contract hop keeps the write its body names and takes none from its target', async () => {
     const contract: CapabilityContract = {
       version: 7, grantedTools: ['http_request'], httpMethods: ['POST', 'PATCH'],
       hostPatterns: ['h.example'], pathPatterns: ['/v1/*'], paramConstraints: {},
@@ -9440,14 +9542,14 @@ describe('write approvals for the write the question showed (270)', () => {
     const hop = (location: string) => vi.fn()
       .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location } }))
       .mockImplementation(async () => ok());
-    const request = { url: 'https://h.example/v1/a', method: 'POST', body: '{}', headers: { 'X-HTTP-Method-Override': 'PATCH' } };
+    const request = { url: 'https://h.example/v1/a', method: 'POST', body: 'note=x&_method=PATCH', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } };
     const widened = hop('https://h.example/v1/b?_method=PUT&_method=PATCH');
     vi.stubGlobal('fetch', widened);
     const out = await visible(request, makeAgent({ capabilityContract: contract }));
     expect(widened).toHaveBeenCalledTimes(1);
     expect(out).toContain("this run's grant does not cover");
 
-    const same = hop('https://h.example/v1/b?_method=PATCH');
+    const same = hop('https://h.example/v1/b');
     vi.stubGlobal('fetch', same);
     const kept = await visible(request, makeAgent({ capabilityContract: contract }));
     expect(same).toHaveBeenCalledTimes(2);
@@ -9653,7 +9755,7 @@ describe('write approvals for the write the question showed (270)', () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' })));
         const { agent, prompt } = agent270({ answer: 'Deny' });
         await visible({ url: 'https://h.example/a', method: 'POST', headers: FORM, body: slowForm }, agent);
-        expect(question(prompt, 0)).toContain(' The body has too many percent-encoded characters to check for a stored secret, so it is not shown here. If you do not know what this write sends, decline it.');
+        expect(question(prompt, 0)).toContain('```\nThe body has too many percent-encoded characters to check for a stored secret, so it is not shown here. If you do not know what this write sends, decline it.');
       });
 
       // The headers are read under one budget, each bounded, their number not: past it they are
@@ -10801,8 +10903,8 @@ describe('write approvals for the write the question showed (270)', () => {
     const grantFor = (method: string, path: string) => ({
       version: 1, grantedTools: ['http_request'], httpMethods: [method], hostPatterns: ['shop.example'], pathPatterns: [path], paramConstraints: {},
     });
-    const unattended = (contract: object) =>
-      ({ governingContract: () => ({ contract, withheld: 'none' }), toolContext: testCtx, sessionCounters: testCounters, principal: OWNER_PRINCIPAL, approvalBatch: () => ({}) }) as never;
+    const unattended = (contract: CapabilityContract) =>
+      ({ governingContract: () => ({ contract: accepted(contract), withheld: 'none' }), toolContext: testCtx, sessionCounters: testCounters, principal: OWNER_PRINCIPAL, approvalBatch: () => ({}) }) as never;
     const REFUSED = 'requires user consent but no interactive prompt is available';
     const STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
     const STATUS_SAYS = 'WooCommerce emails the customer and the shop when an order changes status';
@@ -10848,6 +10950,160 @@ describe('write approvals for the write the question showed (270)', () => {
       await visible(status, german(de));
       expect(question(gefragt, 0)).toContain(' Grund: WooCommerce schickt dem Kunden und dem Shop eine E-Mail, wenn sich der Status einer Bestellung ändert. Darum fragt lynox jedes Mal.');
       expect(question(gefragt, 0)).not.toContain(STATUS_SAYS);
+    });
+
+    // A plugin's own route on the shop is held at its door, under a grant for it as well: unattended
+    // the model is told why and the way out, and in the chat the owner is asked, every time.
+    it('holds a write through a plugin\'s door: unattended with its reason and the way out, in the chat by asking', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const door = { url: 'https://shop.example/wp-json/acme-pay/v1/express/order', method: 'POST', headers: JSON_CT, body: '{"cart":"x"}' };
+      const refused = await visible(door, unattended(grantFor('POST', '/wp-json/acme-pay/v1/*')));
+      expect(refused).toContain(REFUSED);
+      expect(refused).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}. ${PLUGIN_DOOR_WAY}`);
+      expect(fetchMock).not.toHaveBeenCalled();
+      const { agent, prompt } = agent270();
+      await visible(door, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${PLUGIN_DOOR_SAYS.rest}. It is asked every time.`);
+      // The owner's Allow sends it.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      // CONTROL: a write the table holds for another reason gets no plugin way out.
+      const status = await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' }, unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*')));
+      expect(status).toContain(REFUSED);
+      expect(status).not.toContain(PLUGIN_DOOR_WAY);
+      // CONTROL: a granted write outside any door is sent.
+      await visible({ url: 'https://shop.example/wp-json/wp/v2/posts/5', method: 'POST', headers: JSON_CT, body: '{"title":"x"}' }, unattended(grantFor('POST', '/wp-json/wp/v2/posts/*')));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks again for a second write through a plugin\'s door; CONTROL: an ordinary write is remembered', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const door = { url: 'https://shop.example/wp-json/acme-pay/v1/express/order', method: 'POST', headers: JSON_CT, body: '{"cart":"x"}' };
+      const { agent, prompt } = agent270();
+      await visible(door, agent);
+      await visible(door, agent);
+      expect(prompt).toHaveBeenCalledTimes(2);
+      const plain = { url: 'https://shop.example/wp-json/wp/v2/posts/5', method: 'POST', headers: JSON_CT, body: '{"title":"x"}' };
+      const { agent: other, prompt: asked } = agent270();
+      await visible(plain, other);
+      await visible(plain, other);
+      expect(asked).toHaveBeenCalledTimes(1);
+    });
+
+    // The owner may let one door on one shop be treated like other writes (`guard-door`): the
+    // question offers it where the door is all that holds the write, with the door the engine read.
+    describe('the yes that treats a plugin door like other writes', () => {
+      const DOOR_URL = 'https://shop.example/wp-json/acme-pay/v1/express/order';
+      const door = { url: DOOR_URL, method: 'POST', headers: JSON_CT, body: '{"cart":"x"}' };
+      const meta = (prompt: ReturnType<typeof vi.fn>, i: number): Record<string, unknown> | undefined => prompt.mock.calls[i]![2] as Record<string, unknown> | undefined;
+      afterEach(() => { setPluginDoorAllowSource(null); });
+
+      it('is offered for a write held by the door alone, with the door read from the request', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        const { agent, prompt } = agent270();
+        await visible(door, agent);
+        expect(prompt.mock.calls[0]![1]).toEqual(['allow', 'allow-door', 'deny']);
+        expect(meta(prompt, 0)).toMatchObject({ consent: 'guard-door', consentDoor: { host: 'shop.example', door: 'rest', name: 'acme-pay/v1' } });
+        // The question itself is the door's, as before: method, route and host.
+        expect(question(prompt, 0)).toContain(` Why: ${PLUGIN_DOOR_SAYS.rest}. It is asked every time.`);
+        expect(question(prompt, 0)).toContain('shop.example');
+      });
+
+      it.each([
+        ['a payment provider\'s door', { url: 'https://shop.example/?wc-ajax=ppc-create-order', method: 'POST', headers: JSON_CT, body: '{}' }],
+        ['a door with a second reason', { url: 'https://shop.example/?wc-ajax=acme_x', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'woocommerce_checkout_place_order=1' }],
+        ['a door whose name is not read exactly', { url: 'https://shop.example/?wc-ajax=acme_x&wc-ajax=acme_y', method: 'POST', headers: JSON_CT, body: '{}' }],
+        ['a delete through a door', { url: DOOR_URL, method: 'DELETE', headers: JSON_CT }],
+      ] as const)('is not offered for %s: the question is the plain one', async (_how, request) => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        const { agent, prompt } = agent270({ answer: 'deny' });
+        await visible(request as never, agent);
+        expect(prompt.mock.calls[0]![1]).toEqual(['allow', 'deny']);
+        expect(meta(prompt, 0)).toMatchObject({ consent: 'guard' });
+        expect(meta(prompt, 0)?.['consentDoor']).toBeUndefined();
+      });
+
+      it('is not offered in a mandate\'s session', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        const { agent, prompt } = agent270({ principal: { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'M-1' } });
+        await visible(door, agent);
+        expect(meta(prompt, 0)).toMatchObject({ consent: 'guard' });
+      });
+
+      it('allows this write with the door\'s yes; a yes the question does not offer allows nothing', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        await visible(door, agent270({ answer: 'allow-door' }).agent);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        // On the plain question that key is no answer.
+        const refused = await visible({ url: 'https://shop.example/?wc-ajax=ppc-create-order', method: 'POST', headers: JSON_CT, body: '{}' }, agent270({ answer: 'allow-door' }).agent);
+        expect(refused).toContain('denied by user');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('once the door is treated like other writes: a grant writes there, and in the chat it is an ordinary write', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const grant = grantFor('POST', '/wp-json/acme-pay/v1/express/*');
+        // CONTROL: held at the door under the grant before.
+        expect(await visible(door, unattended(grant))).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}. ${PLUGIN_DOOR_WAY}`);
+        expect(fetchMock).not.toHaveBeenCalled();
+        setPluginDoorAllowSource(() => new Set([pluginDoorAllowKey('shop.example', 'rest', 'acme-pay/v1')]));
+        await visible(door, unattended(grant));
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        // In the chat lynox still asks, as for any other write, and no door is offered any more.
+        const { agent, prompt } = agent270();
+        await visible(door, agent);
+        expect(prompt).toHaveBeenCalledTimes(1);
+        expect(meta(prompt, 0)).toMatchObject({ consent: 'guard' });
+        expect(question(prompt, 0)).not.toContain(PLUGIN_DOOR_SAYS.rest);
+        // Another namespace on the shop, and the same door on another shop, are still held.
+        expect(await visible({ ...door, url: 'https://shop.example/wp-json/acme-pay/v2/express/order' }, unattended(grantFor('POST', '/wp-json/acme-pay/v2/express/*')))).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}.`);
+        expect(await visible({ ...door, url: 'https://other.example/wp-json/acme-pay/v1/express/order' }, unattended({ ...grant, hostPatterns: ['other.example'] }))).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}.`);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
+
+      it('lifts the door for the owner\'s grant run only: a mandate\'s run under the same grant is still held', async () => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const grant = grantFor('POST', '/wp-json/acme-pay/v1/express/*');
+        setPluginDoorAllowSource(() => new Set([pluginDoorAllowKey('shop.example', 'rest', 'acme-pay/v1')]));
+        const asMandate = Object.assign(unattended(grant) as object, { principal: { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'M-1' } }) as never;
+        expect(await visible(door, asMandate)).toContain(`Why it is held: ${PLUGIN_DOOR_SAYS.rest}.`);
+        expect(fetchMock).not.toHaveBeenCalled();
+        // CONTROL: the owner's run under the same grant writes.
+        await visible(door, unattended(grant));
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('is not offered for a write on a connected account', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+        const { ApiStore } = await import('../../core/api-store.js');
+        const store = new ApiStore();
+        store.register({
+          id: 'shop-api', name: 'Shop', base_url: 'https://shop.example/wp-json', description: 'Shop API',
+          auth: { type: 'oauth2', vault_keys: ['SHOP_CLIENT_ID', 'SHOP_CLIENT_SECRET'], oauth: { grant_type: 'refresh_token', client_id_key: 'SHOP_CLIENT_ID', client_secret_key: 'SHOP_CLIENT_SECRET', preset_id: 'example-shop', preset_params: { shop: 'acme' } } },
+        } as never);
+        const before = testCtx.apiStore;
+        testCtx.apiStore = store;
+        try {
+          const { agent, prompt } = agent270({ answer: 'deny' });
+          await visible(door, agent);
+          expect(prompt).toHaveBeenCalledTimes(1);
+          expect(meta(prompt, 0)).toMatchObject({ consent: 'guard' });
+          expect(prompt.mock.calls[0]![1]).toEqual(['allow', 'deny']);
+        } finally {
+          testCtx.apiStore = before;
+        }
+      });
+    });
+
+    it('tells a run that cannot ask the way out wherever a door is among what holds the write', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      // A plugin's route that also names a second route: held by the route reason, the door still says the way.
+      const twoRoutes = await visible({ url: 'https://shop.example/wp-json/acme-pay/v1/express/order?rest_route=/wp/v2/posts/1', method: 'POST', headers: JSON_CT, body: '{}' }, unattended(grantFor('POST', '/wp-json/acme-pay/v1/*')));
+      expect(twoRoutes).toContain(REFUSED);
+      expect(twoRoutes).toContain(PLUGIN_DOOR_WAY);
     });
 
     it('tells the model why a held write was refused, unattended and when the owner declines', async () => {

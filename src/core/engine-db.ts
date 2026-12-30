@@ -1675,8 +1675,9 @@ const MIGRATIONS: string[] = [
    );`,
   // v75: a Shopify product target's title, as the read in the preview answered it, encrypted like
   // `before`, so the targets route shows each target by its name. That read writes it (`recordRead`) and an
-  // undo copies it from its source; NULL for every existing target, for an image target and for a
-  // target without a title.
+  // undo copies it from its source; NULL for every existing target and for a target without a title.
+  // Since v114 an image target of a Shopify image run holds its product's title, written from its
+  // run's media list (`recordListPage`); an image target listed before v114 holds none.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (75);
    ALTER TABLE bulk_targets ADD COLUMN target_title TEXT;`,
   // v76: with `verdict_invalid`, which field of the run's rule the judge's answer broke and by
@@ -2176,6 +2177,104 @@ const MIGRATIONS: string[] = [
      PRIMARY KEY (erasure_id, workflow_id)
    ) WITHOUT ROWID;
    CREATE INDEX IF NOT EXISTS idx_erased_workflows_workflow ON erased_workflows (workflow_id);`,
+  // v108: the fields of a judged bulk target that kept their value although the verdict did not
+  // keep the target, each with why, as a JSON list of `{field, reason}` in the order of the rule's
+  // schema (`foundOverBefore`, bulk-judge.ts): the judge left the field out, or a literal field's
+  // value was not found in the context, nowhere or only in a text the check does not read. Field
+  // names of the rule and fixed reasons, no value, encrypted as `refusal_detail` is. Written with
+  // the verdict, emptied with the run's other content; NULL on every existing row and wherever no
+  // field was left so.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (108);
+   ALTER TABLE bulk_targets ADD COLUMN unwritten_fields TEXT;`,
+  // v109: where the one-shot import of the API profile files from before the move to engine.db
+  // stands (`api_flat_import`, one row), kept here instead of as marker files in the profile
+  // directory, and the ids of the API connections that were removed (`api_removed_ids`), so that a
+  // file left from before the move is not imported under one of them. No state row is written: the
+  // boot maps it from what the directory holds (`mapFlatImportState`). The removed ids are seeded
+  // from the owner's removal records of API connections whose row is gone: only those records
+  // come from a removal of the row; a provider's record does not, and a connection set up again
+  // under the same id is live, not removed. `left_count`/`left_code` stay at their defaults here.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (109);
+   CREATE TABLE IF NOT EXISTS api_flat_import (
+     id INTEGER PRIMARY KEY CHECK (id = 1),
+     state TEXT NOT NULL CHECK (state IN ('open','done','lost')),
+     left_count INTEGER NOT NULL DEFAULT 0,
+     left_code TEXT,
+     changed_at TEXT NOT NULL
+   );
+   CREATE TABLE IF NOT EXISTS api_removed_ids (id TEXT PRIMARY KEY, removed_at TEXT NOT NULL);
+   INSERT OR IGNORE INTO api_removed_ids (id, removed_at)
+     SELECT connection_id, MIN(created_at) FROM connection_records
+     WHERE connection_kind = 'api' AND cause = 'owner_delete' AND kind IN ('erasure', 'closing')
+       AND connection_id NOT IN (SELECT id FROM connections WHERE kind = 'api')
+     GROUP BY connection_id;`,
+  // v110: the judge a judged run's start was shown and judges with (`judge_model`, bulk-ledger.ts):
+  // `<provider>:<model id>`; the judge halts as `judgeModelChanged` instead of calling another
+  // one. No secret, plain like `judge_started_at`. NULL where no judge was started yet. A run still judging from
+  // before gets '' — no model — so it halts at its next judge call, and the owner's next start
+  // sets it: which model it was shown is not known.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (110);
+   ALTER TABLE bulk_runs ADD COLUMN judge_model TEXT;
+   UPDATE bulk_runs SET judge_model = '' WHERE judge_rule IS NOT NULL AND judge_started_at IS NOT NULL AND phase = 'planned';`,
+  // v111: the plugin doors the owner lets be treated like any other write, each on one shop
+  // (`plugin-door-allow.ts`): the service as an approval names it, the kind of door and its name, as
+  // the engine read them from the request. Rows are only added and removed; the trigger refuses any
+  // change to one. No row is written here.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (111);
+   CREATE TABLE IF NOT EXISTS plugin_door_allow (
+     host       TEXT NOT NULL CHECK (host <> ''),
+     door       TEXT NOT NULL CHECK (door IN ('wc_ajax', 'admin_ajax', 'rest')),
+     name       TEXT NOT NULL CHECK (name <> ''),
+     created_at TEXT NOT NULL,
+     created_by TEXT NOT NULL,
+     PRIMARY KEY (host, door, name)
+   ) WITHOUT ROWID;
+   CREATE TRIGGER IF NOT EXISTS plugin_door_allow_unchanged BEFORE UPDATE ON plugin_door_allow
+   BEGIN SELECT RAISE(ABORT, 'a plugin door is only added or removed'); END;`,
+  // v112: the results v80 left as they were. Before v80 a run end put its member-connection lines
+  // under its result whatever the end (failed, timed out, stopped, interrupted, no status, a bulk
+  // run's trigger), and v80 split only a halted, non-bulk one: splitting the others would cut off
+  // lines of their own in the same form (a failed workflow's grant notes, a model's list, a bulk
+  // halt's counts). So nothing is split here either. A result that may still hold such lines gets
+  // the mark (`MEMBER_LINES_WITHHELD`) in the lines' column and stays as stored: the owner reads it
+  // as before, anyone else a fixed sentence (`lastRunResultFor`). Nothing tells a result from before
+  // v80 from a later one, so a later non-success end with a list of its own in that form is marked
+  // too: the sentence for a mark therefore claims no refused connection (`endForMandates`). A success
+  // never carried lines (they turned it into a halt), an empty or absent result has no separator to
+  // find, and a row whose column holds lines (v80's split, a later run end's) is left alone. The next
+  // run end writes the column anew.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (112);
+   UPDATE triggers SET last_run_member_notes = '{"withheld":true}'
+   WHERE last_run_member_notes IS NULL AND instr(last_run_result, char(10) || '• ') > 0
+     AND (last_run_status IS NULL OR last_run_status <> 'success');`,
+  // v113: the failure alarm of a webhook trigger (`webhook-alarm.ts`): per trigger and hour, the
+  // deliveries that failed verification, the verified new ones and the verified duplicates, and
+  // when the owner was told about the window. Counts only, never a delivery's content. No foreign
+  // key: a trigger's windows outlive it until the sweep, and the receiver writes them unread.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (113);
+   CREATE TABLE IF NOT EXISTS webhook_delivery_windows (
+     trigger_id   TEXT NOT NULL,
+     window_start TEXT NOT NULL,
+     failures     INTEGER NOT NULL DEFAULT 0,
+     successes    INTEGER NOT NULL DEFAULT 0,
+     duplicates   INTEGER NOT NULL DEFAULT 0,
+     alarmed_at   TEXT,
+     PRIMARY KEY (trigger_id, window_start)
+   ) WITHOUT ROWID;
+   CREATE INDEX IF NOT EXISTS idx_webhook_delivery_windows_start ON webhook_delivery_windows(window_start);`,
+  // v114: where an image target of a Shopify image run sits, as its run's media list answered
+  // (`shopifyMediaListPage`, bulk-shopify.ts): its position among its product's images
+  // (`target_image_n`, from 1), how many images that product has (`target_image_of`, only where the
+  // answer held all of them), the product's number (`target_parent`), and whether the list showed
+  // the same image again, at another product (`target_image_shared`, 1). Beside them the title column
+  // of v75 now holds the product's title from that list for such a target. Numbers the owner reads the
+  // target by, no text of the store, so plain like `target_named`. Emptied with the run's other
+  // content; NULL on every existing row and on every target that is not such an image.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (114);
+   ALTER TABLE bulk_targets ADD COLUMN target_image_n INTEGER;
+   ALTER TABLE bulk_targets ADD COLUMN target_image_of INTEGER;
+   ALTER TABLE bulk_targets ADD COLUMN target_parent INTEGER;
+   ALTER TABLE bulk_targets ADD COLUMN target_image_shared INTEGER;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
@@ -2198,6 +2297,34 @@ export interface EngineDbOptions {
  * All methods are synchronous (better-sqlite3 is sync). Mirrors the RunHistory
  * constructor + corruption-recovery + encryption pattern.
  */
+/** Encrypt text as {@link EngineDb.enc} stores it under `key`; plaintext without a key. */
+function encryptEngineText(key: Buffer | null, text: string): string {
+  if (!key || !text) return text;
+  const iv = randomBytes(CRYPTO_IV_LENGTH);
+  const cipher = createCipheriv(CRYPTO_ALGORITHM, key, iv, { authTagLength: CRYPTO_TAG_LENGTH });
+  const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return ENCRYPTED_PREFIX + Buffer.concat([iv, tag, encrypted]).toString('base64');
+}
+
+/** The text codec of engine.db's encrypted columns, without a database ({@link engineTextCodec}). */
+export interface EngineTextCodec {
+  /** As {@link EngineDb.enc}. */
+  enc(text: string): string;
+  /** As {@link EngineDb.decStrict}. */
+  decStrict(text: string): StrictDecryptResult;
+}
+
+/**
+ * The codec an `EngineDb` opened with `vaultKey` uses for its encrypted columns, the same key
+ * derivation and the same functions, for a copy of engine.db that must not be opened as an
+ * `EngineDb` (its constructor migrates the file). An empty or absent key: no key, as in `EngineDb`.
+ */
+export function engineTextCodec(vaultKey: string | null | undefined): EngineTextCodec {
+  const key = vaultKey ? deriveEngineEncKey(vaultKey) : null;
+  return { enc: (text) => encryptEngineText(key, text), decStrict: (text) => strictDecrypt(text, key) };
+}
+
 export class EngineDb {
   private db: Database.Database;
   private readonly dbPath: string;
@@ -2276,6 +2403,11 @@ export class EngineDb {
    * irrelevant and a future RESTRICT/CASCADE edge can't fail mid-wipe. Table names
    * come from sqlite_master (schema identifiers, never user input) — the
    * interpolation is injection-safe.
+   *
+   * The import of the API profile files is left recorded `done` (`api_flat_import`), in the same
+   * transaction: the caller removes those files afterwards, and one that cannot be removed would
+   * otherwise be imported at the next start and bring an erased connection back. The row is written
+   * anew with that state and the time only, nothing of what was erased.
    */
   deleteAllData(): void {
     const tables = this.db
@@ -2290,6 +2422,7 @@ export class EngineDb {
         // as defense-in-depth so a future dynamic table can't break the statement.
         this.db.prepare(`DELETE FROM "${name}"`).run();
       }
+      this.db.prepare("INSERT INTO api_flat_import (id, state, changed_at) VALUES (1, 'done', ?)").run(new Date().toISOString());
     })();
   }
 
@@ -2400,12 +2533,7 @@ export class EngineDb {
    * nested rather than separate modules, fold this back to a private `_enc`.
    */
   enc(text: string): string {
-    if (!this._encKey || !text) return text;
-    const iv = randomBytes(CRYPTO_IV_LENGTH);
-    const cipher = createCipheriv(CRYPTO_ALGORITHM, this._encKey, iv, { authTagLength: CRYPTO_TAG_LENGTH });
-    const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
-    const tag = cipher.getAuthTag();
-    return ENCRYPTED_PREFIX + Buffer.concat([iv, tag, encrypted]).toString('base64');
+    return encryptEngineText(this._encKey, text);
   }
 
   /** Whether {@link keyedHash} is an HMAC (a vault key is set) or plain SHA-256. A

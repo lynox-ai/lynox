@@ -188,9 +188,9 @@ describe('ApiStore.onProfileRemoved', () => {
     s.onProfileRemoved = (p) => { seen.push(p); };
     const plain: ApiProfile = { id: 'plain', name: 'Plain', base_url: 'https://api.example.invalid', description: 'x' } as ApiProfile;
     expect(s.save(plain).ok).toBe(true);
-    expect(s.remove('plain')).toBe(true);
+    expect(s.remove('plain', undefined, { record: 'closing' })).toBe(true);
     expect(seen.map((p) => p.id)).toEqual(['plain']);
-    expect(s.remove('plain')).toBe(false);
+    expect(s.remove('plain', undefined, { record: 'closing' })).toBe(false);
     expect(seen).toHaveLength(1);
   });
 

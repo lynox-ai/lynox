@@ -275,7 +275,7 @@ POST   /api/searxng/check         # Validate SearXNG URL
 
 ```
 GET  /api/backups                 # List backups (file_count, total_bytes; ?files=1 adds each file)
-POST /api/backups                 # Create backup
+POST /api/backups                 # Create backup (500 with "success": false when it fails)
 POST /api/backups/:id/restore     # Restore backup
 ```
 

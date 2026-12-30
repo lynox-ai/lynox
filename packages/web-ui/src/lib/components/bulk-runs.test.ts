@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupItemParts, bulkMarkupList, bulkMandateI18n, bulkUndoFailedParts,
-	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkRowsAdvise, bulkOne, bulkIsolatedName,
+	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkRowsAdvise, bulkReplanIdle, bulkSharedInvalid, bulkSharedInvalidText, bulkOne, bulkIsolatedName,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkResumeNoneShown, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -252,6 +252,9 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'vendor')).toBe('bulk.field.shopify.vendor');
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'productType')).toBe('bulk.field.shopify.productType');
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'tags')).toBe('bulk.field.shopify.tags');
+		// An image run's one field, not its raw name.
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'alt')).toBe('bulk.field.shopify.alt');
+		expect(bulkFieldLabelKey('shop.example.com', 'alt', true)).toBeNull();
 		for (const f of ['tr_title', 'tr_meta_title', 'tr_meta_description', 'tr_body_html']) expect(bulkFieldLabelKey('acme.myshopify.com', f), f).toBe(`bulk.field.shopify.${f}`);
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'tr_handle')).toBeNull();
 		expect(bulkFieldLabelKey('shop.example.com', 'tr_title', true)).toBeNull();
@@ -635,7 +638,7 @@ describe('going on from a run that halted', () => {
 		for (const k of none.filter((key) => key !== 'shopifySelfHosted' && key !== 'shopifyNoApiVersion' && key !== 'connectionErasing' && key !== 'containedTarget')) {
 			expect(bulkRestartNoneNote(k), k).toBe(asksInChat(k) ? null : 'bulk.restart.none');
 		}
-		expect(none.filter(asksInChat)).toEqual(['listTooLarge']);
+		expect(none.filter(asksInChat)).toEqual(['idle', 'listTooLarge']);
 	});
 
 	// Over the engine's own set, not a list: every halt an atomic run ends in has its sentence.
@@ -747,6 +750,30 @@ describe('going on from a run that halted', () => {
 		expect(bulkSentUnknownText({ ...done, kind: 'apply', sentUnknown: 1 }, DE)).toBe(DE.t('bulk.sent_unknown.one'));
 		expect(bulkSentUnknownText({ ...done, kind: 'apply', sentUnknown: 1 }, DE)).toMatch(/im Chat/);
 		expect(bulkSentUnknownText({ phase: 'done', haltKey: null, haltReason: null, sentUnknown: 1 }, DE)).toBe(DE.t('bulk.sent_unknown.one'));
+	});
+
+	it('says a write\'s unclear sends after a finished undo with the way back, another undo, never a new plan', () => {
+		const undone = { phase: 'done', haltKey: null, haltReason: null, kind: 'apply', undoFinished: true } as const;
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 1 }, DE)).toBe('Bei einem Ziel ist offen, ob die Änderung beim Anbieter angekommen ist. Die Sendung blieb ohne klare Antwort. lynox sendet sie nicht noch einmal, sonst könnte die Änderung doppelt ankommen. Die Rücknahme dieses Laufs ist fertig, die Änderung kann aber noch ankommen. Sieh beim Anbieter nach. Steht sie dort, nimm den Lauf noch einmal zurück.');
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 3 }, DE)).toBe('Bei 3 Zielen ist offen, ob die Änderung beim Anbieter angekommen ist. Die Sendungen blieben ohne klare Antwort. lynox sendet sie nicht noch einmal, sonst könnten Änderungen doppelt ankommen. Die Rücknahme dieses Laufs ist fertig, die Änderungen können aber noch ankommen. Sieh beim Anbieter nach. Steht eine dort, nimm den Lauf noch einmal zurück.');
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 1 }, EN)).toBe('For one target it is unclear whether the change reached the provider. The send got no clear answer. lynox does not send it again, or the change could arrive twice. The undo of this run has finished, but the change may still arrive. Check at the provider. If it is there, undo the run again.');
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 3 }, EN)).toBe('For 3 targets it is unclear whether the change reached the provider. The sends got no clear answer. lynox does not send them again, or changes could arrive twice. The undo of this run has finished, but the changes may still arrive. Check at the provider. If one is there, undo the run again.');
+		// A mandate reads that only the owner undoes the run again.
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 1 }, bulkMandateI18n(DE))).toMatch(/Steht sie dort, kann nur der Inhaber dieser Instanz den Lauf noch einmal zurücknehmen\. Bitte den Inhaber darum\.$/);
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 3 }, bulkMandateI18n(EN))).toMatch(/If one is there, only the owner of this instance can undo the run again\. Ask the owner to do so\.$/);
+		// Every new mandate sentence of this way back ends on its own sentence, no semicolon.
+		for (const tr of [bulkMandateI18n(DE), bulkMandateI18n(EN)]) {
+			for (const k of ['bulk.sent_unknown.one_after_undo', 'bulk.sent_unknown.many_after_undo', 'bulk.target_error.write_failed_undo_unchanged', 'bulk.target_error.redirect_undo_unchanged', 'bulk.target_error.sent_unknown_undo_unchanged']) {
+				const text = tr.t(k);
+				expect(text).not.toContain(';');
+				expect(text).toMatch(/(?:zurücknehmen\. Bitte den Inhaber darum|undo the run again\. Ask the owner to do so)\.$/);
+			}
+		}
+		for (const s of [bulkSentUnknownText({ ...undone, sentUnknown: 1 }, DE)!, bulkSentUnknownText({ ...undone, sentUnknown: 3 }, bulkMandateI18n(DE))!]) expect(s).not.toMatch(/im Chat/);
+		// An undo has its own words, the mark or not; no undo finished keeps the chat.
+		expect(bulkSentUnknownText({ ...undone, kind: 'undo', sentUnknown: 1 }, DE)).toBe(bulkSentUnknownText({ ...undone, kind: 'undo', undoFinished: undefined, sentUnknown: 1 }, DE));
+		expect(bulkSentUnknownText({ ...undone, undoFinished: undefined, sentUnknown: 1 }, DE)).toBe(DE.t('bulk.sent_unknown.one'));
+		expect(bulkSentUnknownText({ ...undone, sentUnknown: 0 }, DE)).toBeNull();
 	});
 
 	it('says the same about targets an earlier send left unclear on every halt, a finished run and every size', () => {
@@ -974,6 +1001,29 @@ describe('going on from a run that halted', () => {
 		expect(bulkHaltText(at('judgeProvider'), true, DE, true)).toEqual({ cause: de['bulk.start.no_judge_model'], before: null });
 		expect(bulkHaltText(at('expired'), true, DE, true)).toBeNull();
 		expect(bulkHaltText(at('awaitingStart'), true, DE, true)).toBeNull();
+	});
+
+	// U-826: both models, as the start names them.
+	it('names the model at the start and the model now on a halt for a changed model, and the start\'s own sentence where none judges now', () => {
+		const now = { judgeServedBy: { provider: 'fireworks', label: 'Nemotron 3 Ultra' } };
+		const atStart = { judgeServedAtStart: { provider: 'anthropic', label: 'Claude Haiku 4.5' } };
+		expect(bulkHaltText({ ...at('judgeModelChanged', now), ...atStart }, true, DE, true)).toEqual({
+			cause: 'lynox hat den Lauf angehalten, weil sich das Modell für die Urteile geändert hat: Beim Start war es Anthropic · Claude Haiku 4.5, jetzt ist es Fireworks · Nemotron 3 Ultra. Die bisherigen Urteile bleiben. Setzt du fort, beurteilt Fireworks · Nemotron 3 Ultra die übrigen Ziele.',
+			before: null,
+		});
+		expect(bulkHaltText({ ...at('judgeModelChanged', now), ...atStart }, true, EN, true)?.cause).toBe(
+			'lynox stopped the run because the model for the verdicts has changed: at the start it was Anthropic · Claude Haiku 4.5, now it is Fireworks · Nemotron 3 Ultra. The verdicts so far are kept. If you go on, Fireworks · Nemotron 3 Ultra judges the remaining targets.',
+		);
+		// Started before the model was kept: the page does not name one it does not know.
+		const unknown = bulkHaltText(at('judgeModelChanged', now), true, DE, true)!.cause;
+		expect(unknown).toContain('Jetzt ist es Fireworks · Nemotron 3 Ultra.');
+		expect(unknown).not.toMatch(/Beim Start war es|geändert|\{/);
+		expect(unknown.startsWith('lynox hat den Lauf angehalten, weil es nicht prüfen kann,')).toBe(true);
+		expect(bulkHaltText({ ...at('judgeModelChanged'), ...atStart }, true, DE, true)).toEqual({ cause: de['bulk.start.no_judge_model'], before: null });
+		// A mandate reads that the owner goes on, never that it can.
+		const forMandate = bulkHaltText({ ...at('judgeModelChanged', now), ...atStart }, true, bulkMandateI18n(DE), true)!.cause;
+		expect(forMandate).toContain('Setzt der Inhaber fort, beurteilt Fireworks · Nemotron 3 Ultra die übrigen Ziele.');
+		expect(bulkHaltText(at('judgeModelChanged', now), true, bulkMandateI18n(EN), true)!.cause).toContain('If the owner goes on,');
 	});
 
 	it('shows a small spend, not nothing', () => {
@@ -1261,7 +1311,7 @@ describe('going on from a run that halted', () => {
 	});
 
 	it('places every halt the engine names for a write run', () => {
-		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider',
+		const PLANNING_ONLY = ['awaitingStart', 'idle', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider', 'judgeModelChanged',
 			// Neither clears by going on, so a write run halted on one is offered no resume: an
 			// instance that lost its control plane after approval is not set up again by resuming.
 			'shopifySelfHosted', 'shopifyNoApiVersion'];
@@ -1415,8 +1465,8 @@ describe('going on from a run that halted', () => {
 			expect(bulkResumeText(w('markupRuleChanged', { applied: 0, heads: found }), true, lang, false)?.cause).toBe(lang.t('bulk.halt.markupRuleChanged'));
 			expect(bulkResumeText(w('markupRuleChanged', { applied: 1, heads: wrote }), true, lang, false)?.cause).toBe(lang.t('bulk.halt.markupRuleChanged_more'));
 		}
-		expect(DE.t('bulk.halt.markupRuleChanged')).toBe('lynox hat nichts geschrieben. lynox prüft das HTML in Produktbeschreibungen inzwischen strenger als bei der Vorschau dieses Laufs, und ein Wert des Laufs besteht diese Prüfung nicht mehr.');
-		expect(EN.t('bulk.halt.markupRuleChanged_more')).toBe('lynox writes nothing more in this run; what it already wrote stays. lynox now checks the HTML in product descriptions more strictly than at this run\'s preview, and a value of the run no longer passes.');
+		expect(DE.t('bulk.halt.markupRuleChanged')).toBe('lynox hat nichts geschrieben. lynox prüft das HTML in Produktbeschreibungen inzwischen anders als bei der Vorschau dieses Laufs. Ein Wert des Laufs besteht die neue Prüfung nicht, oder lynox hat ihn nicht so geprüft, wie es ihn jetzt schreiben würde.');
+		expect(EN.t('bulk.halt.markupRuleChanged_more')).toBe('lynox writes nothing more in this run. What it already wrote stays. lynox now checks the HTML in product descriptions differently than at this run\'s preview. A value of the run does not pass the new check, or lynox did not check it in the form it would now write.');
 		// The way stands once, in the note every halt without going on carries.
 		expect(bulkResumeWords({ kind: 'apply', haltKey: 'markupRuleChanged' }, DE)?.none.before).toBe(DE.t('bulk.resume.none'));
 	});
@@ -1478,6 +1528,19 @@ describe('going on from a run that halted', () => {
 		expect(before(1, EN, { kind: 'undo' })).toBe('Check the target with an error in the preview before you continue the undo.');
 		expect(before(0)).toBeNull();
 		expect(before(false)).toBeNull();
+	});
+
+	it('says in the undo offer that targets found already holding their value stay as they are', () => {
+		const ex = (found: number | undefined, open: number, i: BulkI18n) => bulkUndoExplainText({ undoableParts: { written: 4, open }, ...(found === undefined ? {} : { foundAsPlanned: found }) }, i);
+		expect(ex(1, 0, DE)).toBe(`${DE.t('bulk.undo.explain')} 1\u00a0Ziel hatte den geplanten Wert schon und bleibt, wie es ist.`);
+		expect(ex(2, 0, DE)).toBe(`${DE.t('bulk.undo.explain')} 2\u00a0Ziele hatten den geplanten Wert schon und bleiben, wie sie sind.`);
+		expect(ex(1, 0, EN)).toBe(`${EN.t('bulk.undo.explain')} 1\u00a0target already held the planned value and stays as it is.`);
+		expect(ex(3, 0, EN)).toBe(`${EN.t('bulk.undo.explain')} 3\u00a0targets already held the planned value and stay as they are.`);
+		// After the sentence about targets of which it is open, too.
+		expect(ex(1, 2, DE)).toMatch(/Bei 2\u00a0weiteren Zielen ist offen.* 1\u00a0Ziel hatte den geplanten Wert schon und bleibt, wie es ist\.$/);
+		// None found, or an engine that sends no count: the sentence as before.
+		expect(ex(0, 0, DE)).toBe(DE.t('bulk.undo.explain'));
+		expect(ex(undefined, 0, EN)).toBe(EN.t('bulk.undo.explain'));
 	});
 
 	it('names targets of which it is open whether the change arrived apart from the written ones, in the undo offer', () => {
@@ -2207,6 +2270,12 @@ describe('what the preview says about a target lynox leaves out', () => {
 			expect(i18nSource, reason).toMatch(new RegExp(`'${key.replace(/\./g, '\\.')}': \\{ de: .+, en: .+ \\}`));
 		}
 	});
+
+	it('gives every translation reason the sentence of its own name, not a neighbour\'s', () => {
+		const translation = reasons.filter((r) => r.startsWith('translation_'));
+		expect(translation).toContain('translation_seo_mark');
+		for (const reason of translation) expect(bulkInvalidText(reason, true, false, i18n), reason).toBe(`bulk.invalid.${reason}`);
+	});
 	it('has a sentence for every workspace and data-store reason on any run, in both languages', () => {
 		for (const reason of LOCAL) {
 			expect(reasons, reason).toContain(reason);
@@ -2349,11 +2418,18 @@ describe('what the preview says about a target lynox leaves out', () => {
 		// One the page was not told: the sentence that names none.
 		expect(bulkInvalidText('new_link_domain', true, true, own, { ...judged, linkDomain: undefined })).toBe('drop it, or by hand in Shopify');
 		expect(bulkInvalidText('url_scheme', true, true, own, judged)).toBe('not a link, by hand in Shopify');
+		// A field lynox could not read says so, by name where it may, on a judged run as on any (U-807).
+		table['bulk.invalid.new_link_domain_unread'] = 'not checked, by hand {where}';
+		table['bulk.invalid.new_link_domain_unread_named'] = 'not checked {domain}, by hand {where}';
+		expect(bulkInvalidText('new_link_domain_unread', true, true, own, judged)).toBe('not checked video.example, by hand in Shopify');
+		expect(bulkInvalidText('new_link_domain_unread', false, true, own, { ...ctx, linkDomain: undefined })).toBe('not checked, by hand where you manage them');
 	});
 	it('holds the released link sentences word for word, in both languages', () => {
 		const released: [string, string, string][] = [
 			["new_link_domain", "Der neue Text verweist auf eine Domain, auf die dieses Produkt bisher nicht verweist: als Link, als Adresse allein auf einer Zeile oder in einem Shortcode, etwa für ein Video. Auch ein Dateiname wie „video.mp4“ in einem Shortcode zählt als Domain. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand {where}.", "The new text points to a domain this product did not point to before: in a link, as an address on a line of its own or in a shortcode, such as a video. A file name like “video.mp4” in a shortcode also counts as a domain. lynox does not write the text. Ask lynox in the chat to plan the run again without it. If it belongs there as it is, write the text by hand {where}."],
 			["new_link_domain_judged", "Der neue Text verweist auf eine Domain, auf die dieses Produkt bisher nicht verweist und die nicht unter den erlaubten Link-Domains des Laufs steht: als Link, als Adresse allein auf einer Zeile oder in einem Shortcode, etwa für ein Video. Auch ein Dateiname wie „video.mp4“ in einem Shortcode zählt als Domain. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf neu zu planen: ohne diesen Verweis, oder, wenn er so hineingehört, mit der Domain unter „Erlaubte Link-Domains“, die du beim Start der Beurteilung einträgst. Du kannst den Text auch von Hand schreiben {where}.", "The new text points to a domain this product did not point to before and that is not among the run's allowed link domains: in a link, as an address on a line of its own or in a shortcode, such as a video. A file name like “video.mp4” in a shortcode also counts as a domain. lynox does not write the text. Ask lynox in the chat to plan the run again: without it, or, if it belongs there as it is, with the domain added under “Allowed link domains” when you start judging. You can also write the text by hand {where}."],
+			["new_link_domain_unread", "Der neue Text verweist auf eine Domain. Ob dieses Produkt schon darauf verweist, konnte lynox nicht prüfen, weil es den bisherigen Text nicht ganz lesen konnte. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand {where}.", "The new text points to a domain. lynox could not check whether this product already points to it, because it could not read all of the current text. lynox does not write the text. Ask lynox in the chat to plan the run again without this reference. If it belongs there, write the text by hand {where}."],
+			["new_link_domain_unread_named", "Der neue Text verweist auf „{domain}“. Ob dieses Produkt schon darauf verweist, konnte lynox nicht prüfen, weil es den bisherigen Text nicht ganz lesen konnte. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand {where}.", "The new text points to “{domain}”. lynox could not check whether this product already points to it, because it could not read all of the current text. lynox does not write the text. Ask lynox in the chat to plan the run again without this reference. If it belongs there, write the text by hand {where}."],
 			["url_scheme", "Der neue Text enthält eine Adresse, die kein gewöhnlicher Web- oder Mail-Link ist, etwa „javascript:“, oder in einem Shortcode einen Wert mit Doppelpunkt wie „a:b“. lynox schreibt ihn nicht. Bitte lynox im Chat, den Lauf ohne diese Adresse neu zu planen. Gehört der Wert so in den Shortcode, schreib den Text von Hand {where}.", "The new text contains an address that is not a plain web or mail link, such as “javascript:”, or a value with a colon in a shortcode, such as “a:b”. lynox does not write it. Ask lynox in the chat to plan the run again without this address. If the value belongs in the shortcode as it is, write the text by hand {where}."],
 			["url_control_char", "Der neue Text enthält in einer Adresse oder einem Shortcode-Wert unsichtbare Steuerzeichen, das Ersatzzeichen � oder einen Backslash \\, oder eine Mail-Adresse mit Leerzeichen. lynox schreibt ihn nicht. Bitte lynox im Chat, den Lauf neu zu planen, und sag dazu, dass Adressen und Shortcode-Werte keine solchen Zeichen und Mail-Adressen keine Leerzeichen enthalten sollen.", "The new text contains invisible control characters, the replacement character � or a backslash \\ in an address or a shortcode value, or a mail address with a space. lynox does not write it. Ask lynox in the chat to plan the run again and say that addresses and shortcode values must not contain such characters, and mail addresses no spaces."],
 		];
@@ -2389,6 +2465,33 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(bulkSkippedHead(counts({ update: 1 }, 2, judge), true, echo).text).toBe('bulk.skipped.taken_out m=2');
 		// Nothing left out, nothing to write: no planning again is suggested, so no cost of it is named.
 		expect(bulkSkippedHead(counts({ unchanged: 2 }, 0, judge), true, echo).text).toBe('bulk.nothing.products');
+	});
+	it('advises no new plan where every target is left out for a reason a new plan meets again', () => {
+		const left = (...errors: (string | null)[]) => errors.map((error) => ({ change: 'invalid' as const, error }));
+		const two = { changes: counts({ invalid: 2 }).changes };
+		expect(bulkReplanIdle(two, left('translation_price', 'translation_price'))).toBe(true);
+		expect(bulkReplanIdle(two, left('translation_price', 'translation_source_too_long'))).toBe(true);
+		expect(bulkReplanIdle(two, left('translation_context_too_long', 'translation_price'))).toBe(true);
+		// One a new plan may settle keeps the advice, and so does a target not loaded or without a reason.
+		expect(bulkReplanIdle(two, left('translation_price', 'translation_new_number'))).toBe(false);
+		expect(bulkReplanIdle(two, left('translation_price'))).toBe(false);
+		expect(bulkReplanIdle(two, left('translation_price', null))).toBe(false);
+		expect(bulkReplanIdle({ changes: counts({}).changes }, [])).toBe(false);
+	});
+	it('names neither a new plan nor its cost where one meets the same causes again', () => {
+		const judge = { tier: 'standard', unjudged: 0 };
+		expect(bulkSkippedHead(counts({ invalid: 5 }, 0, judge), true, echo, false, false, true).text).toBe('bulk.nothing.all_skipped_products n=5');
+		expect(bulkSkippedHead(counts({ invalid: 5 }, 0, judge), true, echo, false, false, false).text).toBe('bulk.nothing.all_skipped_products n=5 bulk.nothing.replan bulk.skipped.judged');
+		// Something else is left to write, or was taken out: a new plan is a real choice, so its cost stays.
+		expect(bulkSkippedHead(counts({ update: 1, invalid: 1 }, 0, judge), true, echo, false, false, true).text).toContain('bulk.skipped.judged');
+		expect(bulkSkippedHead(counts({ invalid: 1 }, 1, judge), true, echo, false, false, true).text).toBe('bulk.nothing.products bulk.skipped.judged');
+	});
+	it('says once for all that every text may name a price, in both languages with the count', () => {
+		const all = { total: 2, changes: counts({ invalid: 2 }).changes };
+		const priced = [{ change: 'invalid' as const, error: 'translation_price' }, { change: 'invalid' as const, error: 'translation_price' }];
+		expect(bulkSharedInvalid(all, priced)).toBe('translation_price');
+		expect(bulkSharedInvalidText('translation_price', 2, echo, true)).toBe('bulk.invalid_all.translation_price n=2');
+		expect(bulkInvalidText('translation_price', true, true, echo)).toBe('bulk.invalid.translation_price');
 	});
 	it('shuts the approval when nothing is left to write, and says "all" only where every target is left out', () => {
 		expect(bulkSkippedHead(counts({ invalid: 5 }), true, echo)).toEqual({ text: 'bulk.nothing.all_skipped_products n=5 bulk.nothing.replan', nothing: true });
@@ -2927,7 +3030,7 @@ describe('bulkHiddenSegments', () => {
 	it('marks an emoji behind its whole grapheme, joiners and selector included, once', () => {
 		const family = '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}';
 		const s = bulkHiddenSegments(`Team ${family}!`, [0x200d], i18n);
-		expect(s).toEqual([{ text: `Team ${family}` }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.zwj (U+200D)' }, { text: '!' }]);
+		expect(s).toEqual([{ text: `Team ${family}` }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.zwj (U+200D)', codePoints: [0x200d] }, { text: '!' }]);
 	});
 
 	it('gives no mark to a character the page shows as its code point already', () => {
@@ -2937,7 +3040,7 @@ describe('bulkHiddenSegments', () => {
 
 	it('marks a character reference in an HTML field behind it, and none in a plain one', () => {
 		const s = bulkHiddenSegments('<p>Glas&shy;karaffe</p>', [0x00ad], i18n, true);
-		expect(s).toEqual([{ text: '<p>Glas&shy;' }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.soft_hyphen (U+00AD)' }, { text: 'karaffe</p>' }]);
+		expect(s).toEqual([{ text: '<p>Glas&shy;' }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.soft_hyphen (U+00AD)', codePoints: [0x00ad] }, { text: 'karaffe</p>' }]);
 		expect(bulkHiddenSegments('Glas&shy;karaffe', [0x00ad], i18n)).toEqual([{ text: 'Glas&shy;karaffe' }]);
 		// Leading zeros in any number, as a browser reads them.
 		// Built, not written out: eleven zeros after `#` read like a colour to the hex guard.

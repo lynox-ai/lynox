@@ -8,10 +8,12 @@ import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
 import { PLAN_ENDED_RESULT } from './plan-pause.js';
 import { onBoxBlock, pv } from './prompt-value.js';
 import { isErrorTextReducedForProcess, reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import Database from 'better-sqlite3';
+import { BackupManager } from './backup.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload } from './prompt-store.js';
+import { PromptStore, UNATTENDED_BLOCK_ANSWER, type PromptStamp, consentOfPayload, consentActionOfPayload, consentDoorOfPayload, consentLanguageOfPayload } from './prompt-store.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { AuditLog, TRAIL_FORM, newCorrelationId } from './audit-log.js';
@@ -1448,6 +1450,105 @@ describe('WorkerLoop', () => {
       loop.stop();
     });
 
+    // A grant that reads only the fixed sentence must not take a refused send for one that left:
+    // the refusal comes under it, as on a workflow's end, in the words a grant reads (never the
+    // owner's way out, never who set the plan up).
+    const REFUSED = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
+    const GRANT_NAMED = 'The plan "Daily Report" did not send to "x@evil.example": the owner of this instance did not name this recipient. It comes from content lynox read. It can only go out if the owner names the recipient.';
+    const GRANT_LEFT_OUT = 'A plan did not send to a recipient lynox found in content it read. The owner of this instance did not name this recipient. It can only go out if the owner names the recipient.';
+    const GRANT_OTHER = 'A plan did not carry out a step.';
+    const OWNER_LINE = 'The trigger "Daily Report" did not send to "x@evil.example": you did not name this recipient; it comes from content lynox read. A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.';
+    const memberRun = async (task: TriggerRecord, refusals: readonly unknown[], extra?: Parameters<typeof makeEngine>[0]): Promise<NotificationMessage[]> => {
+      const { noteMemberConnection } = await import('./member-connection-notes.js');
+      const tm = makeTaskManager([task]);
+      const session = makeSession('ran');
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [...refusals];
+      vi.mocked(session.run).mockImplementation(async () => { noteMemberConnection('Connection not used: a line.'); return 'ran'; });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session, ...extra }), router, 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      loop.stop();
+      return vi.mocked(router.notify).mock.calls.map(([m]) => m);
+    };
+
+    it('a run with a member line that refused a send: every grant reads the fixed sentence and, under it, the send that did not leave, never its plan or recipient', async () => {
+      const sent = await memberRun(makeTask(), [REFUSED]);
+      const grants = sent.filter((m) => m.audience === 'all_mandates');
+      expect(grants.map((m) => m.body)).toEqual([`${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• ${GRANT_LEFT_OUT}`]);
+      expect(grants[0]!.body).not.toContain('x@evil.example');
+      // CONTROL: the owner reads the owner's line, with the way through the chat.
+      expect(sent.filter((m) => m.audience === 'owner').map((m) => m.body)).toEqual([`${OWNER_LINE}\n\nran\n• Connection not used: a line.`]);
+    });
+
+    it('the same run contained: the grants\' line is the same nameless one, and the owner\'s push carries no target', async () => {
+      const sent = await memberRun(makeTask(), [REFUSED], { containment: { isContained: () => true } });
+      const grants = sent.filter((m) => m.audience === 'all_mandates');
+      expect(grants.map((m) => m.body)).toEqual([`${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• ${GRANT_LEFT_OUT}`]);
+      expect(sent.find((m) => m.audience === 'owner')!.body).not.toContain('x@evil.example');
+    });
+
+    it('a refused send of a plan another grant set up: no grant reads who set it up; the owner still does', async () => {
+      const setUp = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'triggerRun', name: 'Daily Report', setUpBy: { kind: 'other', who: 'eva@kanzlei.example' } } } as const;
+      const sent = await memberRun(stamped(), [setUp]);
+      const grants = sent.filter((m) => m.audience === 'all_mandates');
+      expect(grants.map((m) => m.body)).toEqual([`${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• ${GRANT_OTHER}`]);
+      expect(grants[0]!.body).not.toContain('eva@kanzlei.example');
+      // CONTROL: the owner's line names who set it up.
+      expect(sent.find((m) => m.audience === 'owner')!.body).toContain('eva@kanzlei.example');
+    });
+
+    it('a run for the mandate without a member line: that person reads the refused send in their own words, the owner in the owner\'s', async () => {
+      const tm = makeTaskManager([stamped()]);
+      const session = makeSession('ran');
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [REFUSED];
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      loop.stop();
+      const sent = vi.mocked(router.notify).mock.calls.map(([m]) => m);
+      expect(sent.map((m) => [m.audience, m.mandateId, m.body])).toEqual([
+        ['owner', undefined, `${OWNER_LINE}\n\nran`],
+        ['mandates', 'TEST-GRANT-EVA', `${GRANT_NAMED}\n\nran`],
+      ]);
+    });
+
+    // The person a run is for, without a member line: by plan and recipient only where they may read
+    // the plan and the push carries the run's words; a hidden plan or a contained run says neither.
+    const forRun = async (extra?: Parameters<typeof makeEngine>[0], history?: unknown): Promise<NotificationMessage[]> => {
+      const tm = makeTaskManager([stamped()]);
+      const session = makeSession('ran');
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [REFUSED];
+      const engine = makeEngine({ taskManager: tm, session, ...extra });
+      if (history !== undefined) (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => history;
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      loop.stop();
+      return vi.mocked(router.notify).mock.calls.map(([m]) => m);
+    };
+
+    it('a run for the mandate whose plan is hidden from them: they read the refused send without plan or recipient', async () => {
+      // No history to read: the plan counts as hidden (`planChatUnreadable` fails closed).
+      const sent = await forRun(undefined, null);
+      const theirs = sent.filter((m) => m.audience === 'mandates');
+      expect(theirs.map((m) => m.body)).toEqual([`${GRANT_LEFT_OUT}\n\nran`]);
+      expect(JSON.stringify(theirs)).not.toContain('x@evil.example');
+      // CONTROL: the owner still reads the owner's line.
+      expect(sent.find((m) => m.audience === 'owner')!.body).toBe(`${OWNER_LINE}\n\nran`);
+    });
+
+    it('a contained run for the mandate: they read the nameless line above the fixed sentence; the owner\'s push carries no line', async () => {
+      const N = WORKER_NOTICES;
+      const sent = await forRun({ containment: { isContained: () => true } });
+      expect(sent.map((m) => [m.audience, m.body])).toEqual([
+        ['owner', N.en.containedResult],
+        ['mandates', `${GRANT_LEFT_OUT}\n\n${N.en.containedResult}`],
+      ]);
+    });
+
     it('builds the run for the mandate when the owner starts it by hand too, and says it was by hand', async () => {
       const { loop, engine, rows } = setup(stamped());
       expect(await loop.runTriggerNow('po-1')).toEqual({ ok: true });
@@ -1626,7 +1727,7 @@ describe('WorkerLoop', () => {
         const { loop, engine } = setup(task);
         (engine as unknown as Record<string, unknown>)['getRunHistory'] = () => ({
       workflowStampState: STAMPED_IF_CONFIRMED,
-          workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: 'wf-eva', manifest_json: JSON.stringify(template) }),
+          workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => ({ id: 'wf-eva', manifest_json: JSON.stringify(template) }),
           getWorkflowAuthorship: () => EVA_WF,
           getTriggerStampConnections: () => ({ confirmedAt: AT, stampConnections: encodeStamp(AT, stampWf, ENTRIES) }),
           insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
@@ -1665,7 +1766,7 @@ describe('WorkerLoop', () => {
         const { loop, engine, tm } = setup(task);
         const history = {
           workflowStampState: STAMPED_IF_CONFIRMED,
-          workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: 'wf-arno', manifest_json: JSON.stringify(template) }),
+          workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => ({ id: 'wf-arno', manifest_json: JSON.stringify(template) }),
           getWorkflowAuthorship: () => authorship,
           getTriggerStampConnections: () => undefined,
           insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
@@ -2562,6 +2663,73 @@ describe('WorkerLoop', () => {
       expect(call?.[1], 'and not the constant it would have had unbudgeted').not.toContain('$15.00');
     });
 
+    it('a run a cap ended after it was refused a page is booked with the page, not as refused alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 });
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
+    });
+
+    it('a run that held an overwrite is booked failed with the tables and rows, not tried again', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 40, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect(record).toEqual(expect.objectContaining({ noRetry: true, cause: { kind: 'overwrite_held', tables: ['products'], rows: 120, only: true, asks: true } }));
+    });
+
+    it.each([
+      ['held an overwrite', { count: 0, held: [{ table: 'products', rows: 120 }] }],
+      ['CONTROL: held nothing', { count: 0 }],
+    ] as const)('a run that %s and then threw is booked with what it held, not tried again', async (_how, tally) => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession(new Error('boom'));
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => tally;
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      if (tally.held === undefined) expect((record as { cause?: unknown } | undefined)?.cause).toBeUndefined();
+      else expect(record).toEqual(expect.objectContaining({ noRetry: true, cause: { kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true } }));
+    });
+
+    it('a run a cap ended after it held an overwrite is booked with it, not as held alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 });
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+      expect(status).toBe('failed');
+      expect((record as { cause: unknown }).cause).toEqual({ kind: 'overwrite_held', tables: ['products'], rows: 120, asks: true });
+    });
+
+    it('a run refused a page that also held an overwrite is booked with the page, not as refused alone', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect((vi.mocked(tm.recordTaskRun).mock.calls[0]![3] as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
+    });
+
+    it('CONTROL: a run whose tally held nothing stays a success', async () => {
+      const tm = makeTaskManager([makeTask()]);
+      const session = makeSession('Bericht erstellt.');
+      (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 90 });
+      await new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('success');
+    });
+
     it('keeps the reason when the result is long enough to be truncated', async () => {
       // The reason is composed BEFORE the truncation so it survives a long result rather
       // than being the thing that gets cut. A mutant that truncates first and prefixes
@@ -3010,6 +3178,236 @@ describe('WorkerLoop', () => {
     expect(body).toMatch(/^The trigger "Daily Report" did not send to "x@evil\.example": you did not name this recipient; it comes from content lynox read\. A run without you cannot ask\. If it should go out anyway, ask lynox in the chat, and lynox will ask you\.\n\nBericht erstellt\.$/);
   });
 
+  it.each([
+    ['the owner\'s run, which could not ask', undefined, WORKER_NOTICES.en.taskReadRefusedNoAnswer(true), { only: true, asks: true }],
+    ['a run for a person with access, whom no one asks', true, WORKER_NOTICES.en.taskReadRefusedNoAnswer(false), { only: true }],
+  ] as const)('a page the run was refused (%s) books it failed, not again, with the host and the run\'s text in the stored result and neither in the push', async (_who, asksNoOne, sentence, flags) => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    const mail = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [
+      { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, ...(asksNoOne ? { asksNoOne, reader: true } : {}) }, mail,
+    ];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(status).toBe('failed');
+    expect(record).toMatchObject({ noRetry: true, cause: { kind: 'read_refused', hosts: ['source.example.net'] } });
+    // The refused page alone kept the run from its work; lynox asks in the chat only for the owner's run.
+    expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], ...flags });
+    expect(String(recorded)).toContain('source.example.net');
+    expect(String(recorded)).toMatch(/Bericht erstellt\.$/);
+    const pushed = vi.mocked(router.notify).mock.calls[0]![0] as { title: string; body: string; priority: string };
+    expect(pushed.title).toBe('\u2717 Daily Report');
+    expect(pushed.priority).toBe('high');
+    // The run's text can repeat the host the refusal named to the model: the push says where the answer is instead.
+    expect(pushed.body.startsWith(`${sentence}\n\n`)).toBe(true);
+    expect(pushed.body).not.toContain('source.example');
+    expect(pushed.body, 'a refused send is still told in the push').toContain('did not send to "x@evil.example"');
+    expect(pushed.body, 'without the run\'s text').not.toContain('Bericht erstellt');
+  });
+
+  it('the owner\'s push after a refused page leaves out the run\'s text that repeats the host, and says the answer is in the chat', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const REPLY = 'Bericht erstellt, source.example.net konnte ich nicht lesen.';
+    const session = makeSession(REPLY);
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const N = WORKER_NOTICES.en;
+    expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.body])).toEqual([
+      ['owner', N.taskReadRefusedNoAnswer(true)],
+    ]);
+    // The run keeps its text where it is recorded.
+    expect(String(vi.mocked(tm.recordTaskRun).mock.calls[0]![1])).toContain(REPLY);
+  });
+
+  it.each([
+    ['en', true, 'The run did not read a page: it needed your yes, and a scheduled run cannot ask. Its answer is in the chat, not here, as it can name the page. To have the page read, ask lynox in the chat.'],
+    ['de', true, 'Der Lauf hat eine Seite nicht gelesen: Er brauchte dein Ja, und ein geplanter Lauf kann nicht fragen. Seine Antwort steht im Chat, nicht hier, weil sie die Seite nennen kann. Soll die Seite gelesen werden, bitte lynox im Chat darum.'],
+    ['en', false, 'The run did not read a page: in runs for a person with access, lynox reads no page that would need a yes. Its answer is in the chat, not here, as it can name the page.'],
+    ['de', false, 'Der Lauf hat eine Seite nicht gelesen: In Läufen für eine Person mit Zugang liest lynox keine Seite, die ein Ja bräuchte. Seine Antwort steht im Chat, nicht hier, weil sie die Seite nennen kann.'],
+  ] as const)('the owner\'s sentence of a scheduled task refused a page (%s, the owner\'s run: %s) is lynox\'s own and fits a web push whole', (lang, ownerAsked, said) => {
+    expect(WORKER_NOTICES[lang].taskReadRefusedNoAnswer(ownerAsked)).toBe(said);
+    // A web push cuts its body at 240 (web-push-channel): the sentence is all the owner's push says of the run.
+    expect(said.length).toBeLessThanOrEqual(240);
+  });
+
+  it.each([
+    ['en', 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. That is why only the owner of this instance gets this run\'s report.', 199],
+    ['de', 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Den Bericht dieses Laufs bekommt deshalb nur der Inhaber dieser Instanz.', 230],
+  ] as const)('the sentence the person a run acts for reads in place of its report (%s) is lynox\'s own and fits a push', (lang, said, length) => {
+    expect(WORKER_NOTICES[lang].taskReadRefusedOwnerReport).toBe(said);
+    expect(said.length).toBe(length);
+  });
+
+
+  it('a mandate\'s plan refused a page by a check that marks no one asked gets the access sentence, not a yes it could not have given', async () => {
+    const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, reason: 'data' }];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('failed');
+    // The owner reads the access sentence; the person the run is for reads why the report is the owner's.
+    const sent = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string });
+    expect(sent.map((m) => m.audience === 'owner')).toEqual([true, false]);
+    expect(sent[0]!.body.startsWith(WORKER_NOTICES.en.taskReadRefusedNoAnswer(false))).toBe(true);
+    expect(sent[1]!.body).toBe(WORKER_NOTICES.en.taskReadRefusedOwnerReport);
+    for (const { body } of sent) expect(body).not.toContain('source.example');
+    // Its cause promises no question in the chat either: the run was not the owner's.
+    expect((vi.mocked(tm.recordTaskRun).mock.calls[0]![3] as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], only: true });
+  });
+
+  it('the push to the person a mandate\'s plan runs for leads with the sentence, keeps a refused send and has no line for the page', async () => {
+    const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+    const tm = makeTaskManager([task]);
+    // The run's own text repeats the host the refusal named to the model.
+    const REPLY = 'Bericht erstellt, source.example.net konnte ich nicht lesen.';
+    const session = makeSession(REPLY);
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [
+      { targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true, reader: true },
+      { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } },
+    ];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const theirs = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string }).filter((m) => m.audience !== 'owner');
+    expect(theirs, 'the person the run is for is told').toHaveLength(1);
+    const body = theirs[0]!.body;
+    expect(body.startsWith(`${WORKER_NOTICES.en.taskReadRefusedOwnerReport}\n\n`)).toBe(true);
+    expect(body).toContain('x@evil.example');
+    expect(body).not.toContain('source.example');
+    expect(body, 'no line of its own for the page').not.toContain('A plan did not carry out a step.');
+    expect(body, 'without the run\'s text').not.toContain('Bericht erstellt');
+    // The owner reads where the answer is, not the run's text: it repeats the host, and a push lands on a lock screen.
+    const owner = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { body: string; audience?: string }).find((m) => m.audience === 'owner')!;
+    expect(owner.body).not.toContain('source.example');
+    expect(owner.body.startsWith(`${WORKER_NOTICES.en.taskReadRefusedNoAnswer(false)}\n\n`)).toBe(true);
+  });
+
+  it('a contained run for a mandate refused a page: the person reads the sentence alone; the owner reads it and where the answer is', async () => {
+    const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt, source.example.net konnte ich nicht lesen.');
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, asksNoOne: true }];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session, containment: { isContained: () => true } }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const N = WORKER_NOTICES.en;
+    expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.body])).toEqual([
+      ['owner', N.taskReadRefusedNoAnswer(false)],
+      ['mandates', N.taskReadRefusedOwnerReport],
+    ]);
+  });
+
+  it('a run that met a member\'s connection and was refused a page: ✗, the sentence first, and the grants read only the failed class', async () => {
+    const { noteMemberConnection } = await import('./member-connection-notes.js');
+    const LINE = 'Connection not used: setup@example.org set up this connection (api.crm.example, profile "CRM" (id crm-api)) with their own login, so lynox does not use it for you.';
+    // The run before halted on the same line: a run that failed on a page is told anyway.
+    const task = makeTask({ last_run_status: 'halted', last_run_result: 'All done.', last_run_member_notes: [LINE] });
+    const tm = makeTaskManager([task]);
+    const session = makeSession('All done.');
+    vi.mocked(session.run).mockImplementation(async () => { noteMemberConnection(LINE); return 'All done.'; });
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const sent = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { title: string; body: string; audience?: string });
+    const owner = sent.find((m) => m.audience === 'owner')!;
+    expect(owner.title).toBe(`\u2717 ${task.title}`);
+    expect(owner.body, 'the sentence, then the member line, without the run\'s text').toBe(`${WORKER_NOTICES.en.taskReadRefusedNoAnswer(true)}\n\u2022 ${LINE}`);
+    expect(owner.body).not.toContain('source.example');
+    expect(sent.find((m) => m.audience === 'all_mandates')!.body).toBe(WORKER_NOTICES.en.memberEndForMandates('failed'));
+  });
+
+  it('a run that met a member\'s connection and held an overwrite is told, even after a run that halted on the same line', async () => {
+    const { noteMemberConnection } = await import('./member-connection-notes.js');
+    const LINE = 'Connection not used: setup@example.org set up this connection (api.crm.example, profile "CRM" (id crm-api)) with their own login, so lynox does not use it for you.';
+    const task = makeTask({ last_run_status: 'halted', last_run_result: 'All done.', last_run_member_notes: [LINE] });
+    const tm = makeTaskManager([task]);
+    const session = makeSession('All done.');
+    vi.mocked(session.run).mockImplementation(async () => { noteMemberConnection(LINE); return 'All done.'; });
+    (session as unknown as { getOverwriteTally: () => unknown }).getOverwriteTally = () => ({ count: 0, held: [{ table: 'products', rows: 120 }] });
+    const router = makeNotificationRouter();
+    await new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000).tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const owner = vi.mocked(router.notify).mock.calls.map((c) => c[0] as { title: string; audience?: string }).find((m) => m.audience === 'owner');
+    expect(owner?.title).toBe(`\u2717 ${task.title}`);
+  });
+
+  it('a run that throws after it was refused a page is booked with the page\'s cause and not tried again', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, recorded, status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(status).toBe('failed');
+    expect(record).toMatchObject({ noRetry: true, cause: { kind: 'read_refused', hosts: ['source.example.net'] } });
+    // It also failed for something else: not the refused page alone.
+    expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'], asks: true });
+    expect(String(recorded)).toContain('provider down');
+  });
+
+  it.each([
+    // The owner's run never has a page refused without a question (only a run for someone else does);
+    // the shape pins the second half of the condition on its own.
+    ['a refusal marked as asking no one', {}, { asksNoOne: true, reader: true }],
+    ['a mandate\'s plan', { id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' }, {}],
+  ] as const)('a run that throws after it was refused a page (%s) promises no question in the chat', async (_who, over, mark) => {
+    const task = makeTask(over);
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' }, ...mark }];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const [, , status, record] = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(status).toBe('failed');
+    expect((record as { cause: unknown }).cause).toEqual({ kind: 'read_refused', hosts: ['source.example.net'] });
+  });
+
+  it('CONTROL: a run that throws after only a refused send keeps its retry and no cause', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession(new Error('provider down'));
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } }];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const call = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(call[2]).toBe('failed');
+    expect(call[3]).toBeUndefined();
+  });
+
+  it('CONTROL: a run refused only a send stays a success and is tried as before', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const session = makeSession('Bericht erstellt.');
+    (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [{ targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } }];
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const call = vi.mocked(tm.recordTaskRun).mock.calls[0]!;
+    expect(call[2]).toBe('success');
+    expect(call[3]).toBeUndefined();
+  });
+
   it('a send the run tried again shows its refusal once; another target gets its own line', async () => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
@@ -3143,7 +3541,7 @@ describe('WorkerLoop', () => {
       ['#workflowQuestions', 'executeReminder', 'executeStandard', 'executeStandard'],
     );
     expect(marks.filter((m) => m.mark === 'own').map((m) => m.method).sort()).toEqual(
-      ['#endOperatorStop', '#holdForLockedSlot', '#recordNotRun', '#recordNotRun', '#sayEvent', '#sayEvent', '#tellAwaitsStampOnce', 'tick'],
+      ['#endOperatorStop', '#holdForLockedSlot', '#recordLimitStop', '#recordLimitStop', '#recordNotRun', '#recordNotRun', '#sayEvent', '#sayEvent', '#tellAwaitsStampOnce', 'tick'],
     );
     expect(marks.filter((m) => m.mark === 'forwarded').map((m) => m.method)).toEqual(['#notify']);
     // The reading itself: a literal or an alias in place of the mark is unknown, not a pass.
@@ -4283,7 +4681,7 @@ describe('WorkerLoop', () => {
         sessionId: 'thread-consent-action',
         _recreateAgent: vi.fn(),
         promptUser: undefined as ((q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>) | undefined,
-        run: vi.fn(async () => { await session.promptUser!('Delete event e1', ['confirm', 'cancel'], { consent: 'google', consentAction: 'delete' }); return 'Done.'; }),
+        run: vi.fn(async () => { await session.promptUser!('Delete event e1', ['confirm', 'cancel'], { consent: 'google', consentAction: 'delete', consentLanguage: 'de' }); return 'Done.'; }),
       };
       const task = makeTask();
       const engine = makeEngine({ taskManager: makeTaskManager([task]), session: session as unknown as Session, promptStore: store });
@@ -4295,6 +4693,41 @@ describe('WorkerLoop', () => {
       const row = store.getPending('thread-consent-action')!;
       expect(consentOfPayload(row.payload_json)).toBe('google');
       expect(consentActionOfPayload(row.payload_json)).toBe('delete');
+      // and the language it is worded in, for the card it is answered on.
+      expect(consentLanguageOfPayload(row.payload_json)).toBe('de');
+      loop.stop();
+    } finally {
+      history.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A door is treated like other writes only from the owner's browser session, so a notification
+  // never offers that yes: the door question goes out with the plain two, and the door stays stored.
+  it('a door question asked from a task goes out without the yes that treats the door like other writes', async () => {
+    vi.useRealTimers();
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-wl-consent-door-'));
+    const history = new RunHistory(join(dir, 'history.db'));
+    vi.spyOn(history, 'workflowStampState').mockImplementation((p) => (p.confirmedAt ? 'holds' : 'unconfirmed'));
+    const store = new PromptStore(history.getDb());
+    const door = { host: 'shop.example.com', door: 'rest', name: 'acme-pay/v1' };
+    try {
+      const session = {
+        sessionId: 'thread-consent-door',
+        _recreateAgent: vi.fn(),
+        promptUser: undefined as ((q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>) | undefined,
+        run: vi.fn(async () => { await session.promptUser!('POST shop.example.com', ['allow', 'allow-door', 'deny'], { consent: 'guard-door', consentDoor: door, consentLanguage: 'en' }); return 'Done.'; }),
+      };
+      const task = makeTask();
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: session as unknown as Session, promptStore: store });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await loop.tick();
+      for (let i = 0; i < 200 && !store.getPending('thread-consent-door'); i++) await new Promise((r) => setTimeout(r, 5));
+      expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ inquiry: { question: 'POST shop.example.com', options: ['Allow', 'Deny'] } }));
+      const row = store.getPending('thread-consent-door')!;
+      expect(consentOfPayload(row.payload_json)).toBe('guard-door');
+      expect(consentDoorOfPayload(row.payload_json)).toEqual(door);
       loop.stop();
     } finally {
       history.close();
@@ -4417,7 +4850,7 @@ describe('WorkerLoop', () => {
         // No saved-workflow row, no in-memory entry — getPipeline returns
         // undefined and executePipeline records a benign skip via
         // recordAndNotify without throwing (so it doesn't land in Bugsink).
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => undefined),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => undefined),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4516,7 +4949,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-not-template', manifest_json: nonTemplatePlanned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-not-template', manifest_json: nonTemplatePlanned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4557,7 +4990,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-hidden', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-hidden', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4600,7 +5033,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-ref', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-ref', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
         ...NO_ORIGIN_CHATS,
@@ -4659,7 +5092,7 @@ describe('WorkerLoop', () => {
         ...NOTE_READS,
         workflowStampState: () => 'awaits_owner_stamp',
         workflowStampDigest: () => 'digest-1',
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-stamp', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-stamp', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
         ...NO_ORIGIN_CHATS,
@@ -4780,7 +5213,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-reserved', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-reserved', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
         ...NO_ORIGIN_CHATS,
@@ -4829,7 +5262,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-hidden-name', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-hidden-name', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4879,7 +5312,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'saved-seeded', manifest_json: JSON.stringify(template) })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'saved-seeded', manifest_json: JSON.stringify(template) })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4942,7 +5375,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'saved-monthly-report', manifest_json: stored.manifest_json })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'saved-monthly-report', manifest_json: stored.manifest_json })),
         // 2a: the fresh pipeline_runs row is written by runManifest (mocked in
         // this suite); the tool-layer keeps only the step-results batch. Neither
         // touches the template row.
@@ -5043,7 +5476,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'recurring-wf', manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'recurring-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -5115,7 +5548,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'partial-wf', manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'partial-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -5171,7 +5604,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -5268,7 +5701,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'hv-wf', manifest_json: JSON.stringify(template) })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'hv-wf', manifest_json: JSON.stringify(template) })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
@@ -5306,7 +5739,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -5350,7 +5783,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
         erasureOverlapsRun: overlaps,
@@ -5388,7 +5821,7 @@ describe('WorkerLoop', () => {
         getRunHistory: vi.fn(() => ({
           ...NOTE_READS,
           workflowStampState: STAMPED_IF_CONFIRMED,
-          workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+          workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
           insertPipelineRun: vi.fn(),
           insertPipelineStepResult: vi.fn(),
           erasureOverlapsRun: overlaps,
@@ -5430,7 +5863,7 @@ describe('WorkerLoop', () => {
         escalateToUser: escalateSpy,
         getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
-          workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+          workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
           insertPipelineRun: vi.fn(),
           insertPipelineStepResult: vi.fn(),
           workflowStampState: STAMPED_IF_CONFIRMED,
@@ -5727,7 +6160,7 @@ describe('WorkerLoop', () => {
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         // Pipeline lookup goes through getPlannedPipeline (manifest_json blob).
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-interactive', manifest_json: interactivePlanned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-interactive', manifest_json: interactivePlanned })),
         getPipelineRunManifest: vi.fn(() => null),
       })),
       getEngineDb: () => null,
@@ -5762,7 +6195,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-asks', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-asks', manifest_json: planned })),
         getPipelineRunManifest: vi.fn(() => null),
       })),
       getEngineDb: () => null,
@@ -5972,6 +6405,52 @@ describe('WorkerLoop', () => {
       await (loop as unknown as { executeBackup: (t: TriggerRecord) => Promise<void> }).executeBackup(makeTask({ id: 'b0', effect: 'backup' }));
       expect(pruneBackups.mock.calls, provisioned ? 'the bound applies' : 'self-host keeps every backup').toEqual(provisioned ? [Array.of(0)] : []);
     }
+  });
+
+  it('a failed backup of the backup plan reaches the owner, and a successful one does not', async () => {
+    for (const success of [false, true]) {
+      const task = makeTask({ id: `plan-${String(success)}`, title: 'Daily backup', description: undefined, effect: 'backup', schedule_cron: '0 3 * * *' });
+      const manager = {
+        createBackup: vi.fn(async () => (success ? { success: true, path: '/b', duration_ms: 1 } : { success: false, error: 'disk full', duration_ms: 1 })),
+        pruneBackups: vi.fn(() => 0),
+      };
+      const engine = makeEngine({ taskManager: makeTaskManager([task]) });
+      Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 30 })) });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await (loop as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+      const sent = (router.notify as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as NotificationMessage);
+      if (success) {
+        expect(sent.filter((m) => m.title.includes('\u2717'))).toEqual([]);
+      } else {
+        const toOwner = sent.filter((m) => m.audience === 'owner');
+        expect(toOwner).toHaveLength(1);
+        expect(toOwner[0]!.title).toContain('Daily backup');
+        expect(toOwner[0]!.body).toContain('disk full');
+      }
+    }
+  });
+
+  it('a scheduled backup whose copy cannot be stripped of stamped data fails loudly: the owner is told, no backup is kept', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'lynox-wl-strip-'));
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+    mkdirSync(join(dataDir, 'memory'));
+    const store = new Database(join(dataDir, 'datastore.db'));
+    store.exec("CREATE TABLE ds_collections (name TEXT); CREATE VIEW collection_stamps AS SELECT 'orders' AS collection;");
+    store.close();
+    const backupDir = join(dataDir, 'backups');
+    const manager = new BackupManager(dataDir, { backupDir, retentionDays: 30, encrypt: false }, null);
+    const task = makeTask({ id: 'plan-strip', title: 'Daily backup', effect: 'backup', schedule_cron: '0 3 * * *' });
+    const engine = makeEngine({ taskManager: makeTaskManager([task]) });
+    Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 30 })) });
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(engine, router, 60_000);
+    await (loop as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+    const toOwner = (router.notify as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as NotificationMessage).filter((m) => m.audience === 'owner');
+    expect(toOwner).toHaveLength(1);
+    expect(toOwner[0]!.title).toContain('\u2717');
+    expect(toOwner[0]!.body).toContain('not a plain table');
+    expect(readdirSync(backupDir)).toEqual([]);
   });
 
   // ---- run-now (manual off-schedule dispatch, the Triggers-home control) ----
@@ -6273,7 +6752,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
         insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
       })),
@@ -6307,7 +6786,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
         insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
       })),
@@ -6675,8 +7154,9 @@ describe('WorkerLoop — background prompt via PromptStore', () => {
     expect(store.answerUser(row!.id, 'A', OWNER_PRINCIPAL)).toBe(true);
     await expect(answered).resolves.toBe('A');
     for (let i = 0; i < 200 && (tm.recordTaskRun as ReturnType<typeof vi.fn>).mock.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
-    // A run a mandate started by hand is never retried (§3.12 point 6, once per request).
-    expect(tm.recordTaskRun).toHaveBeenCalledWith('hr-ask', 'Tested with list A.', 'success', { noRetry: true });
+    // A run a mandate started by hand is never retried (§3.12 point 6, once per request). A run
+    // that parked on a question books its end under its run lease.
+    expect(tm.recordTaskRun).toHaveBeenCalledWith('hr-ask', 'Tested with list A.', 'success', { noRetry: true, leaseHolder: expect.any(String), onLeaseLost: expect.any(Function) });
     expect(session.run).toHaveBeenCalledTimes(1);
   });
 
@@ -7310,10 +7790,15 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     const loop = new WorkerLoop(engine, makeNotificationRouter(false), 60_000);
     return { loop, store, t, answered, finished: () => done };
   }
+  /** The run lease, taken as the tick and "Run now" take it before a run: a run parks only under its own lease. */
+  const takeLease = (loop: WorkerLoop, row: TriggerRecord): void => {
+    expect((loop as unknown as { takeLease: (id: string, effect: string | undefined) => string }).takeLease(row.id, row.effect)).toBe('claimed');
+  };
   async function startParked(owner: boolean): Promise<ReturnType<typeof parkingLoop>> {
     const h = parkingLoop(owner);
     const exec = h.loop as unknown as { executeTask: (x: TriggerRecord, c: number | null, m?: HandRunMarker) => Promise<void> };
     const row = tm.getTrigger(h.t.id)!;
+    takeLease(h.loop, row);
     void exec.executeTask(row, null, owner ? undefined : h.loop.claimHandRunMinter()(h.t.id, EVA));
     await until(() => tm.getTrigger(h.t.id)?.status === 'waiting');
     return h;
@@ -7323,6 +7808,7 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     const h = parkingLoop(false);
     tm.confirmTrigger(h.t.id, undefined, 'owner');
     const exec = h.loop as unknown as { executeTask: (x: TriggerRecord, c: number | null) => Promise<void> };
+    takeLease(h.loop, tm.getTrigger(h.t.id)!);
     void exec.executeTask(tm.getTrigger(h.t.id)!, null);
     await until(() => tm.getTrigger(h.t.id)?.status === 'waiting');
     const row = h.store.getPending(`ask-${h.t.id}`)!;
@@ -7358,25 +7844,28 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     h.loop.stop();
   });
 
-  it('twin: an ORDINARY run parked on a question is swept and re-armed as before', async () => {
+  it('twin: an ORDINARY run parked on a question is swept as before once its lease ran out too, and its live run takes its own answer without a re-arm', async () => {
     const a = await startParked(true);
     history.updateTrigger(a.t.id, { waitingUntil: '2020-01-01T00:00:00.000Z' });
+    // While the lease of the run that asked lives, the sweep leaves its wait to that run.
+    const holder = tm.leaseOf(a.t.id)?.holder;
+    expect(holder).toEqual(expect.any(String));
+    expect(tm.renewLease(a.t.id, holder!, new Date(Date.now() - 1000).toISOString())).toBe(true);
     await a.loop.tick();
     expect(tm.getTrigger(a.t.id)!.last_run_status).toBe('failed');
     a.loop.stop();
     const b = await startParked(true);
     const row = b.store.getPending(`ask-${b.t.id}`)!;
     expect(b.store.answerUser(row.id, 'A', OWNER_PRINCIPAL)).toBe(true);
-    const before = Date.now();
     const tick = b.loop.tick();
-    // Read in the same synchronous turn: the re-arm has run, the run's own continuation
-    // (which records the run and would move next_run_at too) has not.
-    const rearmed = tm.getTrigger(b.t.id)!.next_run_at;
+    // Read in the same synchronous turn: the re-arm has passed this row, the run's own
+    // continuation (which records the run and would move next_run_at too) has not. The run is
+    // this loop's own and alive, so the re-arm leaves it: the run takes its answer itself.
+    const rearmed = tm.getTrigger(b.t.id)!;
     await tick;
-    expect(rearmed).not.toBeNull();
-    expect(Date.parse(rearmed!)).toBeGreaterThanOrEqual(before - 1000);
-    expect(Date.parse(rearmed!)).toBeLessThan(Date.now() + 60_000);
-    expect(rearmed).not.toBe('2030-01-01T00:00:00.000Z');
+    expect(rearmed.next_run_at).toBe('2030-01-01T00:00:00.000Z');
+    expect(rearmed.status).toBe('waiting');
+    await expect(b.answered).resolves.toBe('A');
     b.loop.stop();
   });
 
@@ -7652,7 +8141,7 @@ describe('nothing that calls a model runs while a saved tier is locked', () => {
     const engine = makeEngine({ taskManager: tm, session });
     // A workflow run reads its plan's authors before the gate: a workflow nobody else shaped.
     if (task.effect === 'run_workflow') {
-      (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({ workflowStampState: STAMPED_IF_CONFIRMED, workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined });
+      (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({ workflowStampState: STAMPED_IF_CONFIRMED, workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => undefined });
     }
     const router = makeNotificationRouter(true);
     return { loop: new WorkerLoop(engine, router, 60_000), engine, session, task, router, setEnabled };
@@ -8099,7 +8588,7 @@ describe('hand runs carry the starter\'s principal', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'rf1-wf', manifest_json: JSON.stringify(template) })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: 'rf1-wf', manifest_json: JSON.stringify(template) })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
         insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
       })),
@@ -8185,7 +8674,7 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({
       workflowStampState: STAMPED_IF_CONFIRMED,
       ...NO_ORIGIN_CHATS,
-      workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) })),
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) })),
       getWorkflowAuthorship: vi.fn(() => {
         if (workflow === 'throws') throw new Error('engine.db is gone');
         return workflow === 'missing' ? undefined : (workflow ?? OWNER_WORKFLOW);
@@ -8304,7 +8793,7 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     const { loop, engine } = await loopFor(task, () => true, 'throws');
     (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({
       workflowStampState: STAMPED_IF_CONFIRMED,
-      workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => undefined),
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn(() => undefined),
       getWorkflowAuthorship: vi.fn(() => { throw new Error('not asked'); }),
     });
     const { _resetPipelineStore } = await import('../tools/builtin/pipeline.js');
@@ -8510,7 +8999,7 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     Object.assign(engine as unknown as Record<string, unknown>, {
       getRunHistory: () => ({
         getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [],
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) }),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: () => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) }),
         getWorkflowAuthorship: () => authorship.value,
       }),
       getToolContext: () => ({ containment: { containedThreadIds: (ids: readonly string[]) => new Set(ids) } }),

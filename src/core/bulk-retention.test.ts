@@ -16,6 +16,7 @@ import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
 import { MARKUP_MAX_DEPTH } from './html-tree.js';
+import { BULK_NOTICES } from './bulk-notices.js';
 
 // Emptying a bulk run family 90 days after its last activity: what is cleared, what stays, which
 // families are left alone, and what an emptied run refuses.
@@ -30,7 +31,7 @@ const readContract: CapabilityContract = {
   hostPatterns: [HOST], pathPatterns: ['/wp-json/wc/v3/products'], paramConstraints: {},
 };
 /** The target columns that hold content; each is NULL on an emptied target. */
-const CONTENT = ['before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack'] as const;
+const CONTENT = ['before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack', 'unwritten_fields'] as const;
 
 let dir: string;
 let engineDb: EngineDb;
@@ -264,6 +265,28 @@ describe('purgeIdleRuns: what stays', () => {
     expect(ledger.purgeIdleRuns(LATER())).toBe(0);
     expect(ledger.isPurged(id)).toBe(false);
     expect(rawRun(id)['judge_rule']).not.toBeNull();
+    // Nor halted by the pass: a halt names contents cleared that the run still holds.
+    expect(rawRun(id)).toMatchObject({ phase: 'planned', halt_reason: null });
+  });
+
+  it('records no verdict in flight into a judged run that was emptied', () => {
+    const rule = normalizeJudgeRule({ rule: 'Write a short title.', schema: { title: { type: 'string', maxLength: 40 } } });
+    const id = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
+      targets: [{ key: 'A', before: { absent: false, value: { sku: 'A', title: 'old' } }, after: judgeTemplate(rule) }],
+      judge: rule,
+    }).id;
+    expect(ledger.resumePreview(id, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+    const seq = ledger.listUnjudged(id)[0]!;
+    expect(ledger.claimJudge(id, seq, 'in-flight', Date.now(), 60 * 60_000)).toBe(true);
+    // The sweep leaves such a run to its own sweep; emptied here directly, as any later hold change could.
+    (ledger as unknown as { purgeFamily: (family: readonly string[], now: number) => number }).purgeFamily([id], Date.now());
+    expect(ledger.isPurged(id)).toBe(true);
+    expect(ledger.recordJudgement(id, seq, 'in-flight', { after: { sku: 'A', title: 'new' } })).toBe(false);
+    expect(ledger.recordJudgement(id, seq, 'in-flight', { invalid: 'html_too_long' })).toBe(false);
+    for (const t of db().prepare('SELECT * FROM bulk_targets WHERE run_id = ?').all(id) as Record<string, unknown>[]) {
+      for (const col of CONTENT) expect(t[col], col).toBeNull();
+    }
   });
 });
 
@@ -564,6 +587,23 @@ describe('the markup mark of an emptied run', () => {
     for (const key of [`${LIST}/1`, `${LIST}/2`]) expect(byKey(next, key)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
   });
 
+  it('keeps with the digests the parser it took them with, and counts every value of the product as marked where they name none or another', async () => {
+    const id = await markedRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const row = rawTargets(id).find((t) => t.shop_added_markup === 1)!;
+    const values = JSON.parse(row['markup_values'] as string) as Record<string, unknown>;
+    expect(typeof values['pv']).toBe('number');
+    // Digests an engine with the parser before left: the product is held whatever it holds now,
+    // and the other product of the store is planned (the key digest still tells them apart).
+    for (const pv of [undefined, (values['pv'] as number) - 1]) {
+      db().prepare('UPDATE bulk_targets SET markup_values = ? WHERE run_id = ? AND seq = ?')
+        .run(JSON.stringify({ ...values, pv }), id, row['seq']);
+      const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>anything</p>' }, { description: '<p>Alt 2</p>' }]);
+      expect(byKey(next, `${LIST}/1`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
+      expect(byKey(next, `${LIST}/2`).change).toBe('update');
+    }
+  });
+
   /** `text` nested past the reading bounds. */
   const deep = (text: string): string => '<span>'.repeat(MARKUP_MAX_DEPTH + 10) + text + '</span>'.repeat(MARKUP_MAX_DEPTH + 10);
   /** The newest run, also when approving it was refused for want of a target to write. */
@@ -697,21 +737,50 @@ describe('purgeIdleRuns: holds, failures and the vault key', () => {
     expect(ledger.isPurged(id)).toBe(true);
   });
 
-  it('holds a planned run while its started read goes on, and counts the start as activity once it halts', () => {
+  it('keeps a planned run whose started read goes on for 90 days after its start, and halts and empties it after', () => {
     const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { description: '<p>x</p>' } }, 'PUT', () => null);
     const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
     if (!out.ok) throw new Error(out.reason);
     const id = out.status.id;
+    // Its read trigger is armed for later, so the run is live and not a dead read.
     const startedAt = Date.now() + 30 * DAY;
     expect(ledger.resumePreview(id, startedAt, { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
     expect(rawRun(id)['started_at']).toBe(new Date(startedAt).toISOString());
-    // Reading: held whatever its age.
-    expect(ledger.purgeIdleRuns(startedAt + BULK_IDLE_RETENTION_MS + DAY)).toBe(0);
-    ledger.haltPreview(id, BULK_HALT_REASONS.expired);
-    // Halted: its start is its last activity.
-    expect(ledger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 10 * DAY)).toBe(0);
+    // The start is its last activity: a day inside the bound it stays as it is.
+    expect(ledger.purgeIdleRuns(startedAt + BULK_IDLE_RETENTION_MS - DAY)).toBe(0);
+    expect(rawRun(id)).toMatchObject({ phase: 'planned', halt_reason: null, purged_at: null });
+    // A day past it the sweep halts the read and empties the family in the same pass.
     expect(ledger.purgeIdleRuns(startedAt + BULK_IDLE_RETENTION_MS + DAY)).toBe(1);
     expect(ledger.isPurged(id)).toBe(true);
+    expect(rawRun(id)).toMatchObject({ phase: 'planned', halt_reason: BULK_HALT_REASONS.idle });
+    expect(new TriggerStore(engineDb).get(bulkPreviewTriggerId(id))).toBeUndefined();
+    // The reason and its notices name the sweep's own bound, in every language: the notice tables
+    // are built while the ledger is still loading.
+    const days = `${String(BULK_IDLE_RETENTION_MS / DAY)} `;
+    expect(BULK_HALT_REASONS.idle).toContain(`${days}days`);
+    expect(BULK_NOTICES.en.halted('preview', BULK_HALT_REASONS.idle)).toContain(`${days}days`);
+    expect(BULK_NOTICES.de.halted('preview', BULK_HALT_REASONS.idle)).toContain(`${days}Tage`);
+  });
+
+  it('lets a read tick still running record nothing into a run the sweep halted and emptied', () => {
+    const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { description: '<p>x</p>' } }, 'PUT', () => null);
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
+    ledger.recordListPage(id, { page: 1, items: [1, 2].map((i) => ({ key: `${LIST}/${String(i)}`, id: String(i) })), bytes: 1 });
+    ledger.finishList(id, (keys) => mintBulkContract(HOST, keys, 'PUT'));
+    const startedAt = Date.now() + 10 * DAY;
+    expect(ledger.resumePreview(id, startedAt).ok).toBe(true);
+    const [first, second] = ledger.listUnread(id);
+    expect(ledger.recordRead(id, first!, { before: { description: '<p>one</p>' } })).toBe(true);
+    // A tick that took the second target before the pass and comes back after it.
+    expect(ledger.purgeIdleRuns(startedAt + BULK_IDLE_RETENTION_MS + DAY)).toBe(1);
+    expect(rawRun(id)['halt_reason']).toBe(BULK_HALT_REASONS.idle);
+    expect(ledger.recordRead(id, second!, { before: { description: '<p>two</p>' } })).toBe(false);
+    for (const t of db().prepare('SELECT * FROM bulk_targets WHERE run_id = ?').all(id) as Record<string, unknown>[]) {
+      for (const col of CONTENT) expect(t[col], col).toBeNull();
+    }
   });
 
   it('empties a run whose list source does not decrypt, without its form, and the family after it too', () => {

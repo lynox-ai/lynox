@@ -192,7 +192,8 @@ export function isContestedName(apiStore: Pick<ApiStore, 'knownProfiles'>, name:
 /**
  * The one-time boot migration: every secret-bearing name whose namers agree on one set of
  * destinations is bound to it; a contested name is left unbound. Runs once per database, and
- * says per name what it counted and what it decided — names only, never a value.
+ * says per name what it counted and what it decided — names only, never a value. A start that could
+ * not look for profile files leaves it to a later one, with every name unbound until then.
  */
 export function migrateVaultNameBindings(
   bindings: VaultNameBindings,
@@ -200,6 +201,12 @@ export function migrateVaultNameBindings(
   log: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
 ): void {
   if (bindings.migrated()) return;
+  // This start could not look for profile files at all, so which profiles there are is not known. It
+  // runs once, and a run now would settle every name over an incomplete set: put off, not recorded.
+  if (apiStore.importWaitsOn().some((w) => w.reason === 'undetermined')) {
+    log('[lynox:vault-bindings] put off to the next start: lynox could not check at this one whether the API profile directory (apis/) still holds files to import');
+    return;
+  }
   const profiles = apiStore.knownProfiles();
   const names = new Set<string>();
   for (const p of profiles) if (!isMandateAuthored(p)) for (const n of secretBearingNames(p)) names.add(n);
@@ -235,12 +242,13 @@ export function hasInvisibleCharacters(value: string): boolean {
 /**
  * The question the owner answers before `name` may go to more destinations. Built only from
  * stored and validated state: the vault name from the profile being saved, `bound` from the
- * stored binding, `added` from {@link credentialEndpoints} of that profile.
+ * stored binding, `added` from {@link credentialEndpoints} of that profile, `held` from the store
+ * (`false` only where it knows no value under `name` at all; `undefined` where it cannot say).
  *
  * Customer-visible copy (the English is the text the business owner approved), in the language of
  * the session that asks
  * (`language`, from the agent's `dialogLanguage`, never from the profile or the model).
  */
-export function bindingQuestion(name: string, bound: readonly string[], added: readonly string[], language: DialogLanguage): PromptText {
-  return BINDING_DIALOG[language].question(name, bound, added);
+export function bindingQuestion(name: string, bound: readonly string[], added: readonly string[], language: DialogLanguage, held?: boolean): PromptText {
+  return BINDING_DIALOG[language].question(name, bound, added, held);
 }

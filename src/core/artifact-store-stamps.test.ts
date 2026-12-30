@@ -125,6 +125,30 @@ describe('a contained chat', () => {
     expect(store.getStamped(a.id)?.content).toBe('# Sales by product');
   });
 
+  it('restores no version of a stamped report whose stored type is not markdown or mermaid', () => {
+    const a = save(chat('shop-chat'));
+    save(chat('shop-chat'), { id: a.id, content: '# Sales, second take' });
+    // Only a checked save sets the type today; a later writer that sets it another way is what this holds against.
+    const indexPath = join(STAMPED_DIR(), 'index.json');
+    const index = JSON.parse(readFileSync(indexPath, 'utf-8')) as Array<{ id: string; type: string }>;
+    for (const entry of index) if (entry.id === a.id) entry.type = 'html';
+    writeFileSync(indexPath, JSON.stringify(index));
+    store = open();
+    for (const writer of [chat('shop-chat'), OWNER]) {
+      expect(refusal(() => store.restore(a.id, 1, writer))).toBe('type');
+    }
+    // Nothing was written: the report keeps its content and its version count.
+    expect(store.getStamped(a.id)).toMatchObject({ content: '# Sales, second take', version: 2 });
+    expect(store.history(a.id, OWNER).map((h) => h.version)).toEqual([1]);
+    // The refusal says nothing was written, for a restore as for a save.
+    expect(() => store.restore(a.id, 1, OWNER)).toThrow('Nothing was written.');
+    // A reader gets such a report as text, so nothing renders it as a page.
+    expect(store.get(a.id, OWNER)?.type).toBe('text');
+    expect(store.getStamped(a.id)?.type).toBe('text');
+    expect(store.listStamped().find((m) => m.id === a.id)?.type).toBe('text');
+    expect(store.list(OWNER).find((m) => m.id === a.id)?.type).toBe('text');
+  });
+
   it('writes no report of the first directory', () => {
     const clean = save(OWNER, { type: 'html', content: '<p>KPIs</p>' });
     expect(clean.stamped).toBeUndefined();
@@ -743,3 +767,111 @@ describe('the erasure, against what a write left before its rename', () => {
     expect(left.some((f) => f.includes(`${kept.id}.v1.html`))).toBe(true);
   });
 });
+
+describe('the owner\'s erasure of one stamped report', () => {
+  const filesOf = (id: string): string[] => readdirSync(STAMPED_DIR(), { recursive: true }).map(String).filter((f) => f.includes(id));
+
+  it('removes the entry, the file and every version, after the notes, and keeps the others', () => {
+    const a = save(chat('shop-chat'));
+    save(chat('shop-chat'), { id: a.id, content: '# v2' });
+    save(chat('shop-chat'), { id: a.id, content: '# v3' });
+    const kept = save(chat('shop-chat'));
+    expect(filesOf(a.id).length).toBeGreaterThanOrEqual(3);
+    const seen: Array<{ id: string; files: number }> = [];
+    expect(store.eraseStampedReport(a.id, (id) => { seen.push({ id, files: filesOf(id).length }); })).toBe('erased');
+    // The notes went while the report was still there.
+    expect(seen).toEqual([{ id: a.id, files: expect.any(Number) as unknown }]);
+    expect(seen[0]!.files).toBeGreaterThan(0);
+    expect(filesOf(a.id)).toEqual([]);
+    expect(store.listStamped().map((m) => m.id)).toEqual([kept.id]);
+    expect(store.stampOf(a.id)).toBeNull();
+  });
+
+  it('removes nothing when the notes cannot go', () => {
+    const a = save(chat('shop-chat'));
+    save(chat('shop-chat'), { id: a.id, content: '# v2' });
+    const before = filesOf(a.id);
+    expect(() => store.eraseStampedReport(a.id, () => { throw new Error('run history is not open'); })).toThrow(/run history/);
+    expect(filesOf(a.id)).toEqual(before);
+    expect(store.listStamped().map((m) => m.id)).toEqual([a.id]);
+  });
+
+  it('never removes a clean report: false, and the report and its notes stay', () => {
+    save(chat('shop-chat'));
+    const clean = save(OWNER, { type: 'markdown', content: '# Sales by product' });
+    const notes = vi.fn();
+    expect(store.eraseStampedReport(clean.id, notes)).toBe('not_found');
+    expect(notes).not.toHaveBeenCalled();
+    expect(store.get(clean.id, OWNER)?.content).toBe('# Sales by product');
+  });
+
+  it('answers false for an id it does not hold and for one that is not an id', () => {
+    save(chat('shop-chat'));
+    expect(store.eraseStampedReport('feed1234', () => {})).toBe('not_found');
+    expect(store.eraseStampedReport('../index', () => {})).toBe('not_found');
+  });
+
+  it('throws while the stamped index cannot be read, and removes nothing', () => {
+    const a = save(chat('shop-chat'));
+    writeFileSync(join(STAMPED_DIR(), 'index.json'), '{ not json');
+    store = open();
+    expect(() => store.eraseStampedReport(a.id, () => {})).toThrow(/cannot be read/);
+    expect(existsSync(join(STAMPED_DIR(), `${a.id}.html`))).toBe(true);
+  });
+
+  it('reaches a file of the stamped directory that has no entry', () => {
+    save(chat('shop-chat'));
+    writeFileSync(join(STAMPED_DIR(), 'feed1234.html'), '# left by a save that did not finish');
+    store = open();
+    const notes = vi.fn();
+    expect(store.eraseStampedReport('feed1234', notes)).toBe('erased');
+    expect(notes).toHaveBeenCalledWith('feed1234');
+    expect(existsSync(join(STAMPED_DIR(), 'feed1234.html'))).toBe(false);
+  });
+});
+
+describe('the owner\'s erasure of one stamped report, at its edges', () => {
+  const filesOf = (id: string): string[] => readdirSync(STAMPED_DIR(), { recursive: true }).map(String).filter((f) => f.includes(id));
+  const root = (): { removeLeftoversOf: (id: string) => void } => (store as unknown as { contained: { removeLeftoversOf: (id: string) => void } }).contained;
+
+  it('answers ambiguous for an id both roots hold, and removes nothing', () => {
+    const clean = save(OWNER, { type: 'markdown', content: '# Mine' });
+    save(chat('shop-chat'));
+    writeFileSync(join(STAMPED_DIR(), `${clean.id}.html`), '# also here');
+    store = open();
+    const notes = vi.fn();
+    expect(store.eraseStampedReport(clean.id, notes)).toBe('ambiguous');
+    expect(notes).not.toHaveBeenCalled();
+    expect(existsSync(join(STAMPED_DIR(), `${clean.id}.html`))).toBe(true);
+    expect(store.get(clean.id, OWNER)?.content).toBe('# Mine');
+  });
+
+  it('counts the report as erased when only the cleanup after it throws', () => {
+    const a = save(chat('shop-chat'));
+    save(chat('shop-chat'), { id: a.id, content: '# v2' });
+    vi.spyOn(root(), 'removeLeftoversOf').mockImplementation(() => { throw new Error('cleanup failed'); });
+    expect(store.eraseStampedReport(a.id, () => {})).toBe('erased_leftovers_owed');
+    expect(filesOf(a.id)).toEqual([]);
+    expect(store.listStamped()).toEqual([]);
+  });
+
+  it('leaves what other reports and other saves left in the directory', () => {
+    const a = save(chat('shop-chat'));
+    mkdirSync(join(STAMPED_DIR(), 'versions'), { recursive: true });
+    writeFileSync(join(STAMPED_DIR(), 'versions', 'beef5678.v1.html'), '# another report\'s version');
+    const stage = `.lynox-stage-${'c'.repeat(24)}`;
+    writeFileSync(join(STAMPED_DIR(), stage), '# a save not renamed yet');
+    expect(store.eraseStampedReport(a.id, () => {})).toBe('erased');
+    expect(existsSync(join(STAMPED_DIR(), 'versions', 'beef5678.v1.html'))).toBe(true);
+    expect(existsSync(join(STAMPED_DIR(), stage))).toBe(true);
+  });
+
+  it('reaches a stamped directory made after the store was opened', () => {
+    const before = open();
+    store = open();
+    const a = save(chat('shop-chat'));
+    expect(before.eraseStampedReport(a.id, () => {})).toBe('erased');
+    expect(existsSync(join(STAMPED_DIR(), `${a.id}.html`))).toBe(false);
+  });
+});
+

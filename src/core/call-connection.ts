@@ -186,7 +186,8 @@ export interface InstanceTrail {
  * `governing` when the contract applied, `withheld` when the run held it back after foreign
  * content, `none` when the run has no contract. `grantId` names the accepted grant the
  * contract carries (`workflow_grants.id`), also when it was withheld; absent for a contract
- * nobody accepted (one handed in through `AgentConfig`). It says nothing about whether any gate
+ * nobody accepted (one handed in through `AgentConfig`), which governs the run but grants no
+ * write. It says nothing about whether any gate
  * lifted the call: that is {@link GrantLift}.
  */
 export interface CallContract {

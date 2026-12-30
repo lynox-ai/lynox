@@ -1,4 +1,6 @@
 import type { LoadFailureSink } from './load-failed.js';
+import type { WayOut } from './stores/integrations/managed.svelte.js';
+import { containedLeftOutOf, stampedLeftOutOf, type ContainedLeftOut, type StampedLeftOut } from './backup-coverage.js';
 
 /**
  * The two backup keys this view actually controls, and the projection that
@@ -17,10 +19,10 @@ import type { LoadFailureSink } from './load-failed.js';
  * config so partial updates don't lose other fields"); only an explicit
  * `null` deletes. So a key left out is simply not touched — but a key sent
  * back is **re-asserted at the value this view read when it mounted**. The
- * view has no control for `backup_schedule` (the select was removed
- * because nothing in the engine reads the value), so including it would
- * mean every save silently reverts a `backup_schedule` edited in the
- * config file, or set by a project `config.json`, since this view loaded.
+ * view does not own `backup_schedule`: nothing in the engine reads it, and
+ * the backup plan is its own trigger behind `/api/backups/schedule`
+ * (`backup-plan.ts`). Including it would mean every save silently reverts a
+ * `backup_schedule` edited in the config file since this view loaded.
  * A view may re-assert what it owns; it must not re-assert what it only
  * happened to read.
  *
@@ -53,7 +55,7 @@ export function pickBackupConfig(src: BackupConfigFields): BackupConfigFields {
  * number of days. So the view shows that setting as it is, with an empty field for days beside it.
  * `keep`: the field is empty, and the save re-sends the stored 0 unchanged (the engine accepts
  * that, so saving another setting still works). `confirm`: a valid number of days, which the user
- * must confirm, because older backups are deleted on the next run. `invalid`: anything else.
+ * must confirm, because older backups are then deleted. `invalid`: anything else.
  * `badInput` is the field's own verdict: a number field holding text it cannot read ("30 Tage")
  * reports its value as empty, and that must not read as "no days entered".
  */
@@ -89,8 +91,12 @@ export async function fetchBackupConfig(apiBase: string, failed?: LoadFailureSin
  * `mismatch`: a signature is there and does not match, which is a stronger warning than none.
  */
 export type RestoreOutcome =
-	/** `skipped`: entries the restore did not write (archive paths); `backupPath`: the backup's folder on the server. */
-	| { kind: 'restored'; skipped: string[]; backupPath: string | null }
+	/**
+	 * `skipped`: entries the restore did not write (archive paths); `backupPath`: the backup's folder on the server;
+	 * `stampedLeftOut`: stamped data the restored backup left out, when its manifest says so;
+	 * `containedLeftOut`: contained content it left out, likewise.
+	 */
+	| { kind: 'restored'; skipped: string[]; backupPath: string | null; stampedLeftOut?: StampedLeftOut; containedLeftOut?: ContainedLeftOut }
 	| { kind: 'ask'; reason: string; mismatch: boolean }
 	/** Another restore is running on the engine (`restore_in_progress`): this one was not started. */
 	| { kind: 'running' }
@@ -110,16 +116,42 @@ export async function requestRestore(apiBase: string, backupId: string, allowUnv
 		method: 'POST',
 		...(allowUnverified ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow_unverified: true }) } : {}),
 	});
-	const data = (await res.json()) as { success?: boolean; error?: string; code?: string; provenance?: string; skipped?: unknown; backup_path?: unknown };
+	const data = (await res.json()) as { success?: boolean; error?: string; code?: string; provenance?: string; skipped?: unknown; backup_path?: unknown; stamped_left_out?: unknown; contained_left_out?: unknown };
 	if (data.success === true) {
 		const skipped = Array.isArray(data.skipped) ? data.skipped.filter((p): p is string => typeof p === 'string') : [];
-		return { kind: 'restored', skipped, backupPath: typeof data.backup_path === 'string' ? data.backup_path : null };
+		const stamped = stampedLeftOutOf(data.stamped_left_out);
+		const contained = containedLeftOutOf(data.contained_left_out);
+		return { kind: 'restored', skipped, backupPath: typeof data.backup_path === 'string' ? data.backup_path : null, ...(stamped !== null ? { stampedLeftOut: stamped } : {}), ...(contained !== null ? { containedLeftOut: contained } : {}) };
 	}
 	if (data.code === 'unverified_backup' && !allowUnverified) return { kind: 'ask', reason: data.error ?? '', mismatch: data.provenance === 'mismatch' };
 	if (data.code === 'restore_in_progress') return { kind: 'running' };
 	if (data.code === 'import_in_progress') return { kind: 'import_running' };
 	if (data.code === 'restore_lock_unchecked') return { kind: 'lock_unchecked' };
 	return { kind: 'failed', error: data.error };
+}
+
+/**
+ * The stamped data the live data dir holds, which a restore takes away for good (its safety backup
+ * leaves it out): asked when the owner opens the restore's confirmation. `null` when it holds none;
+ * `'unknown'` when the engine could not tell, its answer does not read, or the request failed, and
+ * the confirmation then says it could not check.
+ */
+/** How long the confirmation waits for the preview before it counts as unknown; its button is locked meanwhile. */
+export const RESTORE_PREVIEW_TIMEOUT_MS = 10_000;
+
+export async function fetchRestorePreview(apiBase: string): Promise<StampedLeftOut | 'unknown' | null> {
+	try {
+		const res = await fetch(`${apiBase}/backups/restore-preview`, { signal: AbortSignal.timeout(RESTORE_PREVIEW_TIMEOUT_MS) });
+		if (!res.ok) return 'unknown';
+		const data = (await res.json()) as { live_stamped?: unknown } | null;
+		const live = data?.live_stamped;
+		const counts = stampedLeftOutOf(live);
+		if (counts !== null) return counts;
+		const none = typeof live === 'object' && live !== null && (live as { tables?: unknown }).tables === 0 && (live as { cards?: unknown }).cards === 0;
+		return none ? null : 'unknown';
+	} catch {
+		return 'unknown';
+	}
 }
 
 /** How many skipped paths the notice names before it says how many more there are. */
@@ -147,4 +179,14 @@ export function restoreSkippedLines(
 	if (encrypted) lines.push(t(one ? 'backups.restore_skipped_self_encrypted_one' : 'backups.restore_skipped_self_encrypted'));
 	else if (backupPath !== null) lines.push(tf(one ? 'backups.restore_skipped_self_one' : 'backups.restore_skipped_self', { path: backupPath }));
 	return lines;
+}
+
+/** What the page says to a failed backup. Until the engine has said whether it is hosted, no way out is named. */
+export function backupFailedKey(way: WayOut): 'backups.create_failed' | 'backups.create_failed_managed' | 'backups.create_failed_unknown' {
+	return way === 'managed' ? 'backups.create_failed_managed' : way === 'self' ? 'backups.create_failed' : 'backups.create_failed_unknown';
+}
+
+/** What the page asks before a number of days replaces "never": when backups go differs by who runs the instance. */
+export function retentionConfirmKey(way: WayOut): 'backups.retention_confirm' | 'backups.retention_confirm_managed' | 'backups.retention_confirm_unknown' {
+	return way === 'managed' ? 'backups.retention_confirm_managed' : way === 'self' ? 'backups.retention_confirm' : 'backups.retention_confirm_unknown';
 }

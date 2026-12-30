@@ -60,8 +60,12 @@ const PINNED: Readonly<Record<string, string>> = {
   // Raw on purpose: any token in a slot, a member's included, keeps the "not connected" line out;
   // read through the view, a member's connection would read as not connected to the owner.
   'tools/builtin/api-setup.ts|if (slots.some((name) => store.holds!(name))) return \'\';': 'view: existence of a token decides whether "not connected" is said',
+  // Raw on purpose: only the owner is asked the binding question, and a value hidden from the
+  // profile is still stored, so it must not be called "not stored yet".
+  'tools/builtin/api-setup.ts|if (store.holds(name)) return true; // heldForQuestion: owner-only binding question': 'owner-only binding question: existence picks a fixed sentence, no value read',
   'core/api-store.ts|return secretStore?.resolve(k) ?? null;': 'delete purge: fingerprint compare',
   'core/api-store.ts|value = secretStore?.resolve(w.name) ?? null;': 'delete refusal: fingerprint compare',
+  "core/api-store.ts|return secretStore.fingerprint === undefined ? 'untold' : is(secretStore.fingerprint(w.name, tokenFingerprint) === w.fp);": 'delete refusal: fingerprint compare of a withheld name, a yes or no only',
   'core/engine.ts|read: (name, hash) => fingerprintStore.fingerprint(name, hash),': 'boot grant backfill: a digest into the grant record',
   // The store refresh (`store-token-refresh.ts`): `secretStore` is the view the attach read the
   // token through (`secretsForProfile`), handed on in the refresh context.
@@ -106,6 +110,8 @@ const PINNED: Readonly<Record<string, string>> = {
   "core/engine.ts|principal: OWNER_PRINCIPAL, action: 'connection.erasure.run-history',": 'audit actor of the connection erasure sweep, no attach',
   "core/plan-takeover.ts|principal: OWNER_PRINCIPAL, action: 'plan.takeover', phase: 'done', correlationId: newCorrelationId(),": 'audit actor of the owner\'s takeover of a paused plan, no attach',
   "core/workflow-takeover.ts|principal: OWNER_PRINCIPAL, action: 'workflow.takeover', phase: 'done', correlationId: newCorrelationId(),": 'audit actor of the owner\'s takeover of a workflow, no attach',
+  "server/http-api.ts|log.record({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target, phase: 'attempt', correlationId });": 'audit actor of the owner\'s release of a saved connection for all runs, no attach',
+  "server/http-api.ts|log.record({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target, phase: saved.ok ? 'done' : 'failed', correlationId });": 'audit actor of the outcome of that release, no attach',
   "core/session-store.ts|const summarySession = engine.createSession({ model: 'fast', principal: OWNER_PRINCIPAL });": 'the thread summary\'s session, built for the owner without tools, no attach',
   'core/migration-export.ts|const allSecrets = vault.getAll();': 'admin migration export, refused to a mandate before dispatch',
   'core/secret-vault.ts|const entries = oldVault.getAll();': 'vault re-key',
@@ -128,6 +134,7 @@ const PINNED: Readonly<Record<string, string>> = {
 /** Owner-fixed attaches, each pinned by how its line starts (the line is long); each meets the member refusal. */
 const OWNER_ATTACHES: ReadonlyArray<{ file: string; starts: string; why: string }> = [
   { file: 'core/worker-loop.ts', starts: 'const profile = await attachStoredCredential(url, headers, isWriteMethod(method), { apiStore, secretStore, principal: OWNER_PRINCIPAL,', why: 'bulk run attach: refused with the member\'s line, not sent' },
+  { file: 'core/engine.ts', starts: 'const profile = await attachStoredCredential(url, headers, isWriteMethod(method), { apiStore, secretStore, principal: OWNER_PRINCIPAL,', why: 'webhook subscription calls: reached only from the owner-session trigger routes, on a connection a mandate did not make; refused with the member\'s line, not sent' },
   { file: 'server/http-api.ts', starts: 'if (!apiStore || !secretStore || !(await attachStoredCredential(key, {}, /* the run\'s first writing key: a write */ true, { apiStore, secretStore, principal: OWNER_PRINCIPAL,', why: 'bulk reach probe: refused with the member\'s line, not sent' },
 ];
 

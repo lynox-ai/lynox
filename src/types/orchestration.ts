@@ -1,4 +1,4 @@
-import type { ModelTier } from '../types/index.js';
+import type { ModelTier, PersistentBudgetCheck } from '../types/index.js';
 
 export interface Manifest {
   manifest_version: '1.0' | '1.1';
@@ -76,6 +76,10 @@ export interface AgentOutput {
   error?: string | undefined;
   /** `error` is the reason the step's own agent reported (`StepReportedFailureError`): model text. */
   reportedFailure?: true | undefined;
+  /** The step was a sub-run that stopped for its makers' access (`NestedRunEndedError`): the sub-run's
+   *  stored error, which `error` quotes. That text is written for the person, so a result for the
+   *  model shows the sentence written for it instead (`formatResult`). Set on a failed step's record. */
+  endedForMakers?: string | undefined;
 }
 
 export interface RunState {
@@ -94,6 +98,70 @@ export interface RunState {
   errorReportedBy?: { stepId: string; reason: string } | undefined;
   /** Why the run went on without the contract it was handed (a run under a grant it could not record). */
   grantNote?: string | undefined;
+  /** Set once a step failed: whether every one that did was refused a page and reported nothing else
+   *  (`failedOnlyOnRefusedReads`). Kept apart from the errors: a step can report this very sentence, and
+   *  under `on_failure: stop` `outputs` holds no failed step and `error` only the first. */
+  onlyRefusedReads?: boolean | undefined;
+  /** A step failed because it did not make its recorded call (`StepReplayRefusedError`): trying the
+   *  run again meets the same step, after the steps before it ran a second time. */
+  replayRefused?: true | undefined;
+  /** Every step that failed, as the run recorded it (`pipeline_step_results`): with its real duration
+   *  and spend, and whether it reported the failure itself. Kept apart from `outputs`, which is what
+   *  later steps read: under `on_failure: stop` a failed step never enters it, and under `continue`
+   *  its entry there carries no spend. Read by the result the caller gets (`formatResult`). */
+  failedSteps?: AgentOutput[] | undefined;
+  /** Set when a spending limit stopped the run before a step ({@link LimitStop}): the run ends there,
+   *  with the steps before it kept. Read it through {@link limitStopOf}, which holds it only while
+   *  the run's `error` is still that stop. */
+  limitStop?: LimitStop | undefined;
+}
+
+/** The spending limit a workflow run stopped at: the one per run (the session ceiling), the daily or
+ *  the monthly budget. */
+export type LimitStopKind = 'run' | 'daily' | 'monthly';
+
+/**
+ * A run a spending limit stopped before one of its steps, as numbers only, so every reader says it
+ * in its own words and none reads the limit's English message. `stepsDone` counts the top-level
+ * steps that finished with a result (a step skipped by its condition is not counted), `stepsTotal`
+ * the top-level steps of the workflow, as the run view lists them.
+ *
+ * Held only for a clean stop: no step failed for another reason before it or beside it (under
+ * `on_failure: continue`, or a sibling in a parallel phase). A run that also failed ends failed, with
+ * its failed steps named, and only its error is the fixed sentence. `stepsDone` 0 then means no step
+ * started at all: nothing of the run ran.
+ */
+export interface LimitStop {
+  readonly limit: LimitStopKind;
+  /** The limit's amount. */
+  readonly capUSD: number;
+  readonly stepsDone: number;
+  readonly stepsTotal: number;
+  /** What the run's steps had cost when it stopped. */
+  readonly spentUSD: number;
+  /** For the per-run limit: what the runner estimated the next step would need. */
+  readonly nextStepUSD?: number | undefined;
+  /** For the daily or monthly budget: the spend against it (the day's or the month's). */
+  readonly periodSpentUSD?: number | undefined;
+  /** For the daily or monthly budget: the owner's own budget, set below the ceiling. */
+  readonly own?: true | undefined;
+}
+
+/** The status a run a limit stopped is recorded with (`pipeline_runs.status`). */
+export const LIMIT_STOPPED_RUN = 'limit_stopped';
+
+/** The run's error for a run a limit stopped: a fixed sentence per limit, never the limit's own
+ *  message, which named amounts rounded to cents (a stop at a few tenths of a cent read "$0.00"). */
+export const LIMIT_STOP_ERRORS: Readonly<Record<LimitStopKind, string>> = Object.freeze({
+  run: 'Stopped at the limit per run: the next step would have gone over it. The steps before it keep their results.',
+  daily: 'Stopped at the daily budget: it was used up before the next step. The steps before it keep their results.',
+  monthly: 'Stopped at the monthly budget: it was used up before the next step. The steps before it keep their results.',
+});
+
+/** The limit stop the run ended with, or undefined: none, or a later cause replaced it. */
+export function limitStopOf(state: Pick<RunState, 'status' | 'error' | 'limitStop'>): LimitStop | undefined {
+  const stop = state.limitStop;
+  return stop !== undefined && state.status === 'failed' && state.error === LIMIT_STOP_ERRORS[stop.limit] ? stop : undefined;
 }
 
 export interface RunHooks {
@@ -149,6 +217,94 @@ export class StepReportedFailureError extends Error {
     super(reason);
     this.name = 'StepReportedFailureError';
   }
+}
+
+/** What a step's error says when the step was refused a page. Names neither the page nor its host. */
+export const STEP_READ_REFUSED_ERROR = "This step did not read a page: that needed the owner's yes, and this run could not ask. Naming the address in the step does not change that.";
+
+/**
+ * A step of a run nobody watches that was refused a page (`isRefusedRead`): it would otherwise
+ * complete on a source it never read. Thrown by the runner after the step's cost is stamped, like
+ * {@link StepReportedFailureError}, and ahead of it: that reason is model text and can name the host.
+ * `alsoReported`: the step's agent reported a failure as well, and the message says so without its reason.
+ */
+export class StepReadRefusedError extends Error {
+  constructor(public readonly stepId: string, public readonly alsoReported = false) {
+    super(alsoReported ? `${STEP_READ_REFUSED_ERROR} The step also reported a failure, which can be about this page or about something else.` : STEP_READ_REFUSED_ERROR);
+    this.name = 'StepReadRefusedError';
+  }
+}
+
+/** What a replaying step's error says to the owner when every call it tried was not the recorded
+ *  one. The run view shows a step's error as written, so it speaks to the owner, not to the model
+ *  (the model reads `REPLAY_CALL_MOVED_REFUSAL`, runtime-adapter.ts). */
+export const REPLAY_CALL_MOVED_STEP_ERROR =
+  'Not run: this step repeats one recorded call, and the call it was about to make was a different one. '
+  + 'lynox did not send that call. To change this step, open Workflows and use Edit on this workflow.';
+
+/** {@link REPLAY_CALL_MOVED_STEP_ERROR} for a recording that holds no call. */
+export const REPLAY_NO_CALL_STEP_ERROR =
+  'Not run: this step repeats a recorded call, and the recording holds no call. '
+  + 'To change this step, open Workflows and use Edit on this workflow.';
+
+/** {@link REPLAY_CALL_MOVED_STEP_ERROR} for a step that ended without making any call. */
+export const REPLAY_CALL_NOT_MADE_STEP_ERROR =
+  'Not done: this step repeats one recorded call and ended without making it. '
+  + 'lynox did not send that call. To change this step, open Workflows and use Edit on this workflow.';
+
+/** Why a replaying step did not make its one call: every call it tried was another one
+ *  (`moved`), it tried none (`not-made`), or its recording holds no call (`no-call`). */
+export type ReplayRefusal = 'moved' | 'not-made' | 'no-call';
+
+/**
+ * A replaying step that did not make its recorded call (`StepSpawnResult.replayRefused`): it would
+ * otherwise stand as done, with the model's answer as its result. Thrown by the runner after the
+ * step's cost is stamped, like {@link StepReportedFailureError}. The message is fixed, written for
+ * the owner; nothing of the call or the model's text is in it.
+ */
+export class StepReplayRefusedError extends Error {
+  constructor(public readonly stepId: string, public readonly refusal: ReplayRefusal) {
+    super(refusal === 'no-call' ? REPLAY_NO_CALL_STEP_ERROR : refusal === 'not-made' ? REPLAY_CALL_NOT_MADE_STEP_ERROR : REPLAY_CALL_MOVED_STEP_ERROR);
+    this.name = 'StepReplayRefusedError';
+  }
+}
+
+/**
+ * The daily or monthly AI budget was used up before a step started (`checkPersistentBudget`, read
+ * by the runner before every step that runs a model). Thrown before the step spends anything; the
+ * steps before it keep their results and their recorded spend. `check` is the refusal as the budget
+ * module returned it, so a caller can tell which cap refused and what was spent against it.
+ */
+export class StepBudgetCapError extends Error {
+  constructor(public readonly stepId: string, public readonly check: PersistentBudgetCheck) {
+    super(check.reason ?? 'The daily or monthly AI budget is used up.');
+    this.name = 'StepBudgetCapError';
+  }
+}
+
+/**
+ * The run's own per-run limit (the session ceiling, `checkSessionBudget`) would be exceeded by the
+ * next step's estimate. Thrown by the runner before the step spends anything; the steps before it
+ * keep their results and their recorded spend, as with {@link StepBudgetCapError}.
+ */
+export class StepRunLimitError extends Error {
+  constructor(public readonly stepId: string, public readonly capUSD: number, public readonly estimateUSD: number) {
+    super(LIMIT_STOP_ERRORS.run);
+    this.name = 'StepRunLimitError';
+  }
+}
+
+/** Whether a step's error is one of the fixed sentences a limit stop records. */
+export function isLimitStopError(error: string | undefined): boolean {
+  return error !== undefined && (error === LIMIT_STOP_ERRORS.run || error === LIMIT_STOP_ERRORS.daily || error === LIMIT_STOP_ERRORS.monthly);
+}
+
+/** Whether pages its steps were refused are all a run failed on, as far as it can tell: no step failed
+ *  for another reason or reported a failure as well, nor did the run itself fail (its budget, say). It
+ *  chooses the words of the report, never whether there is one: what went wrong inside a step can stand
+ *  in the model's text alone. */
+export function failedOnlyOnRefusedReads(state: Pick<RunState, 'error' | 'onlyRefusedReads'>): boolean {
+  return state.onlyRefusedReads === true && (state.error === undefined || state.error === STEP_READ_REFUSED_ERROR);
 }
 
 /**

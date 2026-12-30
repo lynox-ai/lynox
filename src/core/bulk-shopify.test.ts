@@ -37,7 +37,7 @@ import { shopifyConnectedBy, shopifyMediaAccess, shopifyBeforeImage, shopifyCont
 import { SHOPIFY_READ_DOCUMENTS, shopifyProductReadBody, shopifyProductWriteBody } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
 import { MARKUP_MAX_TAGS, canonicalHtml, htmlEqual, normalizeHtml } from './html-tree.js';
-import { MARKUP_RULE_VERSION } from './bulk-html.js';
+import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION } from './bulk-html.js';
 import { ApiStore } from './api-store.js';
 import { TriggerStore } from './trigger-store.js';
 import { SecretStore } from './secret-store.js';
@@ -51,6 +51,7 @@ import { SHOPIFY_CONTEXT_FIELDS, judgeTemplate, normalizeJudgeRule } from './bul
 import type { callForStructuredJson } from './llm-helper.js';
 import ts from 'typescript';
 import { mentions } from '../../tests/helpers/source-calls.js';
+import { FIXTURE_BASE, buildView, byFile, diskHost, fixtureView, listDiff, pinDiff, type Finding, type View, type Watched } from '../../tests/helpers/compiler-view.js';
 import { BULK_MAX_TARGETS } from './bulk-plan.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
@@ -278,7 +279,7 @@ let minted: (ShopifyReadPhase | 'none')[];
 /** The client the worker builds: from the run's OWN stored contract, each grant only on a copy. */
 const workerClientFor = (run: BulkRunForPreview, listQuery?: ListQueryConstraints, shopifyRead?: ShopifyReadPhase): ExternalClient | null => {
   minted.push(shopifyRead ?? 'none');
-  const stored = parseBulkContract(run.contractJson);
+  const stored = ledger.runReadContract(run.id);
   if (!stored) return null;
   if (shopifyRead !== undefined) return client(withShopifyRead(stored, HOST, shopifyRead));
   return client(listQuery === undefined ? stored : withListQuery(stored, listQuery));
@@ -578,9 +579,9 @@ describe('reading a store\'s product list narrowed by a filter', () => {
       ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
       writerFor: (run) => bulkWriterFor(run, null, (r) => {
         const granted = ledger.shopifyApplyOf(r.id);
-        const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+        const stored = ledger.approvedRunContract(r.id);
         if (granted === null || stored === null) return null;
-        const c = client(withShopifyApply(stored, HOST, granted));
+        const c = client(withShopifyApply(stored, HOST, granted, r.id));
         return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
       }),
     });
@@ -1013,9 +1014,9 @@ describe('reading a listed store\'s before-images', () => {
         ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
         writerFor: (run) => bulkWriterFor(run, null, (r) => {
           const granted = ledger.shopifyApplyOf(r.id);
-          const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+          const stored = ledger.approvedRunContract(r.id);
           if (granted === null || stored === null) return null;
-          const c = client(withShopifyApply(stored, HOST, granted));
+          const c = client(withShopifyApply(stored, HOST, granted, r.id));
           return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
         }),
       });
@@ -1072,7 +1073,7 @@ describe('the worker\'s client for a Shopify run', () => {
   it('grants exactly the reads it was handed, on a copy of the stored contract', async () => {
     const id = startedList();
     const engine = { getApiStore: () => new ApiStore(), getSecretStore: () => new SecretStore(), getToolContext: () => createToolContext({}), getAuditLog: () => null };
-    const factory = await (WorkerLoop.prototype as unknown as { bulkClientFactory: (this: unknown) => Promise<Factory> }).bulkClientFactory.call({ engine });
+    const factory = await (WorkerLoop.prototype as unknown as { bulkClientFactory: (this: unknown, mode: 'read', ledger: BulkLedger) => Promise<Factory> }).bulkClientFactory.call({ engine }, 'read', ledger);
     const run = { id, targetSystem: `http:${HOST}`, contractJson: ledger.getListRun(id)!.contractJson, delegatedPlanner: null };
     const page0 = { form: 'shopify_products_list', afterId: 0, filters: {} } as const;
     const read10 = { form: 'shopify_product_read', gid: gid(10) } as const;
@@ -1335,7 +1336,7 @@ describe('who mints a Shopify read grant', () => {
    *  `named`: for each wrapper, how often the file names it — as code, never in a comment, an
    *  escape decoded. */
   interface Found { mint: number; phase: number; access: string[]; named: Record<Wrapper, number> }
-  const WRAPPERS = ['bulkRunContract', 'catalogPageReader'] as const;
+  const WRAPPERS = ['bulkRunContract', 'catalogPageReader', 'withShopifyCatalogRead'] as const;
   type Wrapper = typeof WRAPPERS[number];
   const WATCHED_MODULE = /(?:^|\/)(?:permission-guard|bulk-external-writer|shop-catalog-terms)(?:\.[cm]?[jt]s)?(?:[?#].*)?$/;
   /** The words that reach a module loader, as a name, a string or a module specifier. */
@@ -1483,7 +1484,7 @@ describe('who mints a Shopify read grant', () => {
       ['// bulkRunContract(a)\n/* catalogPageReader */ x', 0, 0],
       ["const t = 'see bulkRunContract here'; bulkRunContractOld(a)", 0, 0],
     ] as const) {
-      expect(scan('x.ts', text).named, text).toEqual({ bulkRunContract: contract, catalogPageReader: reader });
+      expect(scan('x.ts', text).named, text).toEqual({ bulkRunContract: contract, catalogPageReader: reader, withShopifyCatalogRead: 0 });
     }
   });
 
@@ -1584,14 +1585,16 @@ describe('who mints a Shopify read grant', () => {
     expect([...LOADER_WORDS]).toEqual(['require', 'createRequire', 'module', 'node:module', 'getBuiltinModule']);
   });
 
-  it('is named by its definition, the worker\'s bulk client contract and the catalog page read, and nothing else', () => {
+  it('is named by its definition and the worker\'s bulk client contract, and nothing else', () => {
     // permission-guard: the definition. bulk-external-writer: the import from it and the one call
-    // in `bulkRunContract`, which only the worker's bulk client factory calls. shop-catalog-terms:
-    // the import and the one call in `catalogPageReader`, which mints the catalog phase only.
-    expect(count('mint')).toEqual({ 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2, 'core/shop-catalog-terms.ts': 2 });
+    // in `bulkRunContract`, which only the worker's bulk client factory calls. The catalog page has
+    // its own grant, `withShopifyCatalogRead`, which builds its contract itself and is called only by
+    // `catalogPageReader`, which mints the catalog phase only.
+    expect(count('mint')).toEqual({ 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2 });
     const naming = (w: Wrapper): string[] => Object.entries(parsed()).filter(([, found]) => found.named[w] > 0).map(([f]) => f).sort();
     expect(naming('bulkRunContract')).toEqual(['core/bulk-external-writer.ts', 'core/worker-loop.ts']);
-    expect(naming('catalogPageReader')).toEqual(['core/shop-catalog-terms.ts', 'tools/builtin/keyword-card-propose.ts']);
+    expect(naming('catalogPageReader')).toEqual(['core/shop-catalog-terms.ts', 'tools/builtin/catalog-read.ts']);
+    expect(naming('withShopifyCatalogRead')).toEqual(['core/shop-catalog-terms.ts', 'tools/permission-guard.ts']);
   }, TREE_SCAN_MS);
 
   it('is reached only through a named import, and a lazy load, a computed path or a createRequire only where they already are', () => {
@@ -1609,16 +1612,30 @@ describe('who mints a Shopify read grant', () => {
     });
   }, TREE_SCAN_MS);
 
-  it('is handed a phase written out only by the preview and the catalog page read', () => {
+  it('is handed a phase written out only by the preview and the catalog page grant', () => {
     // permission-guard: the seven members of the phase type (two lists, the read, a product's
-    // metafields, their definitions, a translation run's reads, a chat's catalog page).
+    // metafields, their definitions, a translation run's reads, a chat's catalog page), and the
+    // catalog page `withShopifyCatalogRead` writes out itself.
     // bulk-preview: the list page (of products or of images), a metafield run's definitions, and
     // the read — of a product, an image, a product's metafields, or a product's translations.
-    // shop-catalog-terms: the catalog page, its only phase.
-    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 7, 'core/bulk-preview.ts': 6, 'core/shop-catalog-terms.ts': 1 });
-    // And the one it writes is the catalog's: a product read or a list there would read more fields.
-    // Read from the syntax tree, never the text: a comment is no phase, and a phase that is not a
-    // string literal (a variable, a shorthand, a template) is a value this wall cannot see.
+    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 8, 'core/bulk-preview.ts': 6 });
+    // And the one the catalog grant writes is the catalog's: a product read or a list there would
+    // read more fields. Read from the syntax tree, never the text: a comment is no phase, and a
+    // phase that is not a string literal (a variable, a shorthand, a template) is a value this wall
+    // cannot see.
+    const guard = join(__dirname, '..', 'tools', 'permission-guard.ts');
+    const gsf = ts.createSourceFile(guard, readFileSync(guard, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    let catalogGrant: ts.FunctionDeclaration | undefined;
+    gsf.forEachChild((n) => { if (ts.isFunctionDeclaration(n) && n.name?.text === 'withShopifyCatalogRead') catalogGrant = n; });
+    const written: string[] = [];
+    const visitWritten = (n: ts.Node): void => {
+      if (ts.isPropertyAssignment(n) && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) && n.name.text === 'phase') {
+        written.push(ts.isStringLiteral(n.initializer) ? n.initializer.text : '<not a string literal>');
+      }
+      ts.forEachChild(n, visitWritten);
+    };
+    if (catalogGrant !== undefined) visitWritten(catalogGrant);
+    expect(written).toEqual(['catalog']);
     const path = join(__dirname, 'shop-catalog-terms.ts');
     const sf = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     const phases: string[] = [];
@@ -1630,23 +1647,155 @@ describe('who mints a Shopify read grant', () => {
       ts.forEachChild(n, visit);
     };
     visit(sf);
-    expect(phases).toEqual(['catalog']);
-    // The one grant call there: its phase object is written out whole — the catalog phase and the
-    // cursor, no spread, no computed key, nothing that could carry another phase in from elsewhere.
-    const calls: string[] = [];
-    const visitCalls = (n: ts.Node): void => {
-      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'withShopifyRead') {
-        const arg = n.arguments[2];
-        calls.push(arg !== undefined && ts.isObjectLiteralExpression(arg)
-          ? arg.properties.map((p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && ts.isStringLiteral(p.initializer) ? `${p.name.text}=${p.initializer.text}`
-            : ts.isShorthandPropertyAssignment(p) ? p.name.text : '<other>').join(',')
-          : '<not an object literal>');
-      }
-      ts.forEachChild(n, visitCalls);
-    };
-    visitCalls(sf);
-    expect(calls).toEqual(['phase=catalog,afterId']);
+    // The chat's catalog read writes no phase: it hands the guard a host and a cursor, nothing more.
+    expect(phases).toEqual([]);
   }, TREE_SCAN_MS);
+
+  // The catalog grant's callers put to the compiler (`tests/helpers/compiler-view.ts`). The word
+  // scans above stay as they are, the floor; the view only adds refusals. It takes the build's own
+  // file list from tsconfig.json, resolves every reference to the grant's module instead of reading
+  // its specifier, and counts `withShopifyCatalogRead` by the symbol a name stands for, in value
+  // positions. The rest of this wall (the loader words, the mint and phase counts) is not rebuilt.
+  const ROOT = join(__dirname, '..', '..');
+  const PG = 'tools/permission-guard.ts';
+  const CATALOG: Watched[] = [{ owner: PG, name: 'withShopifyCatalogRead' }];
+  /** Who takes the grant from its module: the catalog page reader's file, by name. */
+  const CALLERS: Record<string, string[]> = { withShopifyCatalogRead: ['core/shop-catalog-terms.ts'] };
+  /** Value positions naming it: its declaration; the import and the one call in the reader's file. */
+  const CALLER_COUNTS: Record<string, number> = { [PG]: 1, 'core/shop-catalog-terms.ts': 2 };
+  const UNWRITTEN: Record<string, number> = { 'core/plugins.ts': 1, 'orchestrator/agent-registry.ts': 1, 'server/http-api.ts': 1 };
+  const judgeCatalog = (v: View, unwritten: Record<string, number>): Finding[] => [
+    ...v.configErrors.map((e) => ({ file: 'tsconfig.json', reason: `config: ${e}` })),
+    ...v.findings,
+    ...listDiff('takes', v.taking(PG, ['withShopifyCatalogRead']), CALLERS),
+    ...pinDiff('count withShopifyCatalogRead', v.counts[`${PG}#withShopifyCatalogRead`] ?? {}, CALLER_COUNTS),
+    ...pinDiff('load by a path not written out', v.unwritten, unwritten),
+  ];
+  /** Today's tables above, as they judge one file under today's walk filter. */
+  const TODAY_MINT: Record<string, number> = { 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2 };
+  const TODAY_PHASE: Record<string, number> = { 'tools/permission-guard.ts': 8, 'core/bulk-preview.ts': 6 };
+  const TODAY_NAMING: Record<Wrapper, string[]> = {
+    bulkRunContract: ['core/bulk-external-writer.ts', 'core/worker-loop.ts'], catalogPageReader: ['core/shop-catalog-terms.ts', 'tools/builtin/catalog-read.ts'],
+    withShopifyCatalogRead: ['core/shop-catalog-terms.ts', 'tools/permission-guard.ts'],
+  };
+  const TODAY_ACCESS: Record<string, string[]> = {
+    'core/worker-loop.ts': ['named load of a watched module', 'named load of a watched module'], 'index.ts': ['createRequire', 'createRequire'],
+    'core/plugins.ts': ['import of a path not written out'], 'orchestrator/agent-registry.ts': ['import of a path not written out'], 'server/http-api.ts': ['import of a path not written out'],
+  };
+  const floor = (rel: string, text: string): Finding[] => {
+    const name = rel.split('/').pop() ?? rel;
+    if (!/\.(?:ts|mts|cts|tsx)$/.test(name) || /\.test\.|\.d\.ts$/.test(name)) return [];
+    const f = scan(rel, text);
+    const out: Finding[] = [];
+    const say = (reason: string): void => { out.push({ file: rel, reason: `floor: ${reason}` }); };
+    if (f.mint > 0 && f.mint !== TODAY_MINT[rel]) say('mints');
+    if (f.phase > 0 && f.phase !== TODAY_PHASE[rel]) say('writes a phase');
+    if (f.access.length > 0 && JSON.stringify(f.access) !== JSON.stringify(TODAY_ACCESS[rel] ?? [])) say('reaches the module or a loader');
+    for (const w of WRAPPERS) if (f.named[w] > 0 && !TODAY_NAMING[w].includes(rel)) say(`names ${w}`);
+    return out;
+  };
+  /** Floor and view together over the stand-in tree with `files` on top: each file's refusals. */
+  const guard = (files: Record<string, string>): Record<string, string[]> => byFile([
+    ...judgeCatalog(fixtureView(ROOT, files, CATALOG), {}),
+    ...Object.entries({ ...FIXTURE_BASE, ...files }).flatMap(([path, text]) => floor(path.slice('src/'.length), text)),
+  ]);
+  /** Building the view of the real tree takes about ten seconds on a quiet machine. */
+  const VIEW_MS = 180_000;
+
+  it('is taken, by the compiler\'s reading, only by the catalog page reader\'s file', () => {
+    const v = buildView(diskHost(ROOT), CATALOG);
+    expect(byFile(judgeCatalog(v, UNWRITTEN))).toEqual({});
+    expect(v.taking(PG, ['withShopifyCatalogRead'])).toEqual(CALLERS);
+    expect(v.resolveFrom('core/shop-catalog-terms.ts', '../tools/permission-guard.js')).toBe(realpathSync(join(ROOT, 'src', PG)));
+  }, VIEW_MS);
+
+  it('refuses nothing on the stand-in tree', () => {
+    expect(guard({})).toEqual({});
+  });
+
+  const TAKE = "import { withShopifyCatalogRead } from '../tools/permission-guard.js';\nexport const c = withShopifyCatalogRead('h', 0);";
+  const withLine = (path: string, line: string): Record<string, string> => ({ [path]: `${FIXTURE_BASE[path] ?? ''}\n${line}` });
+  // Each row: the files it adds or replaces, and every refusal of the whole tree, floor ones marked.
+  // A row without a `floor:` reason is one today's scan lets through.
+  const ROWS: ReadonlyArray<readonly [string, Record<string, string>, Record<string, string[]>]> = [
+    ['R1: a compiled .test.tsx the walk skips', { 'src/core/x.test.tsx': TAKE },
+      { 'core/x.test.tsx': ['census: .tsx', 'count withShopifyCatalogRead: 2, pinned 0', 'takes withShopifyCatalogRead: 1, pinned 0'] }],
+    ['L3: an excluded test file a build file imports is compiled', { 'src/core/kit.test.ts': TAKE, 'src/core/uses.ts': "import { c } from './kit.test.js';\nexport const d = c;" },
+      { 'core/kit.test.ts': ['count withShopifyCatalogRead: 2, pinned 0', 'takes withShopifyCatalogRead: 1, pinned 0'] }],
+    ['M2: the grant held by a const the allowed file exports, and a third file calling it', {
+      ...withLine('src/core/shop-catalog-terms.ts', 'export const read = withShopifyCatalogRead;'),
+      'src/core/third.ts': "import { read } from './shop-catalog-terms.js';\nread('h', 0);",
+    }, { 'core/shop-catalog-terms.ts': ['count withShopifyCatalogRead: 4, pinned 2'], 'core/third.ts': ['count withShopifyCatalogRead: 2, pinned 0'] }],
+    ['M2: the grant re-exported by the allowed file, and a third file calling it', {
+      ...withLine('src/core/shop-catalog-terms.ts', 'export { withShopifyCatalogRead as grant };'),
+      'src/core/third.ts': "import { grant } from './shop-catalog-terms.js';\ngrant('h', 0);",
+    }, { 'core/shop-catalog-terms.ts': ['count withShopifyCatalogRead: 3, pinned 2'], 'core/third.ts': ['count withShopifyCatalogRead: 2, pinned 0'] }],
+    // The pattern's property name names the export, and so does the local it binds, then the call.
+    ['M3: a lazy load taking the grant under another name', { 'src/core/lazy.ts': "const { withShopifyCatalogRead: read } = await import('../tools/permission-guard.js');\nread('h', 0);" },
+      { 'core/lazy.ts': ['count withShopifyCatalogRead: 3, pinned 0', 'floor: names withShopifyCatalogRead', 'floor: reaches the module or a loader', 'takes withShopifyCatalogRead: 1, pinned 0'] }],
+    ['M4: the grant handed out in an object literal, and a consumer', {
+      ...withLine('src/tools/permission-guard.ts', 'export const kit = { withShopifyCatalogRead };'),
+      'src/core/consumer.ts': "import { kit } from '../tools/permission-guard.js';\nkit.withShopifyCatalogRead('h', 0);",
+    }, { 'tools/permission-guard.ts': ['count withShopifyCatalogRead: 2, pinned 1'], 'core/consumer.ts': ['count withShopifyCatalogRead: 1, pinned 0', 'floor: names withShopifyCatalogRead'] }],
+    ['M1: a loader cast, loading the grant\'s module', { 'src/tools/m1.ts': "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url) as NodeJS.Require;\nload('./permission-guard.js');" },
+      { 'tools/m1.ts': ['floor: reaches the module or a loader', 'loader escape: createRequire'] }],
+    ['M1: a loader assigned, loading the grant\'s module', { 'src/tools/m1.ts': "import { createRequire } from 'node:module';\nlet load: NodeJS.Require;\nload = createRequire(import.meta.url);\nload('./permission-guard.js');" },
+      { 'tools/m1.ts': ['floor: reaches the module or a loader', 'loader escape: createRequire'] }],
+  ];
+
+  it.each(ROWS)('refuses a caller of the catalog grant, and says why: %s', (_label, files, expected) => {
+    expect(guard(files)).toEqual(expected);
+  });
+
+  // Every input the rows above show the word scan refusing, fed through floor and view together over
+  // one tree (a file each), is still refused.
+  const TODAY: readonly string[] = [
+    "const t = 'image/*'; withShopifyRead(a); // */\nconst u = 'a//b'; withShopifyRead(b);",
+    "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nconst pkg = require('../package.json');",
+    'x = withShopifyRead(a, b, c)', "import { withShopifyRead as g } from './p.js'", 'const { withShopifyRead: w } = await import(m)',
+    "pg['withShopifyRead'](a)", 'export { withShopifyRead } from "./p.js"', 'with\\u0053hopifyRead(a)', "f({ phase: 'list', afterId: n })",
+    'f({ targets: keys, "phase": "read" })', 'f({ phase, targets })', "type P = { readonly phase: 'list'; readonly afterId: number }",
+    "f({ phase: 'definitions', fields })", 'bulkRunContract(a)', "import { catalogPageReader as r } from './shop-catalog-terms.js'",
+    "w['bulkRunContract'](a)", 'const { catalogPageReader: r } = await import(m)', 'bulk\\u0052unContract(a)',
+    "const t = 'a /* b'; bulkRunContract(a); // */ x", 'const t = `${f(\')\')}`; catalogPageReader(a)',
+    'bulkRunContract(a); bulkRunContract(b); catalogPageReader(c)', "import * as pg from '../tools/permission-guard.js'; pg[k](a)",
+    "import pg from '../tools/permission-guard.js'", "import g, { x } from './permission-guard.js'", "export * from '../tools/permission-guard.js'",
+    "export * as pg from '../tools/permission-guard.js'", "import pg = require('../tools/permission-guard.js')",
+    "const pg = await import('../tools/permission-guard.js'); pg[k](a)", 'const pg = await import(`../tools/permission-guard`)',
+    "const pg = await import('../tools/permission-guard.js?v=2')", "const pg = require('./permission-guard.ts')",
+    "const pg = (0, require)('./permission-guard.js')", "const pg = (require as any)('./permission-guard.js')", 'const pg = require.call(null, p)',
+    "const { [k]: f } = await import('./bulk-external-writer.js')", "const { a, ...rest } = await import('./bulk-external-writer.js')",
+    "import * as m from 'node:module'; m[k](u)", "import M from 'node:module'", "import { default as M } from 'node:module'",
+    "import { Module } from 'node:module'", "import type { Module } from 'node:module'", "const m = require('module')",
+    "const m = await import('node:module')", "const mk = nm['createRequire']", "const mk = nm[('createRequire')]",
+    "const r = nm['require' as const]", "const r = nm['require' satisfies string]", "const r = nm[<string>'require']",
+    "const r = nm[(0, 'require')]", 'const r = nm[`require`]', "const k = 'require'; nm[k](p)", "const r = process.mainModule?.require",
+    "const m = process.getBuiltinModule('node:mod' + 'ule')", "const o = { type: 'module' }; const m = process.getBuiltinModule(o.type)",
+    'const m = process.getBuiltinModule(`node:${n}`)', "const m = process.getBuiltinModule('node:module')",
+    "const m = process.getBuiltinModule('module')", "const m = process['getBuiltinModule']('node:fs')", "const { getBuiltinModule: g } = process",
+    'const g = process.getBuiltinModule; g(n)', "const o = { spec: 'module' }", "import * as w from './bulk-external-writer.js'; w[k](a)",
+    "export * from '../../core/shop-catalog-terms.js'", "const w = await import('./bulk-external-writer.js')",
+    'const r = createRequire(import.meta.url); r(p)', "const r = nodeModule.createRequire(u)", 'const m = await import(p); m[k](a)',
+    'await import(`../tools/${n}.js`)', 'require(p)', "const { externalRunWriter } = await import('./bulk-external-writer.js')",
+    "const { a, b: c } = await import('../tools/permission-guard.js')", "const { createRequire: mk } = await import('node:module')",
+    "import { createRequire as cr } from 'node:module'", "export { createRequire } from 'node:module'",
+    "import { Module, createRequire } from 'node:module'", "import M, { createRequire } from 'node:module'",
+    "const pg = module.require('./permission-guard.js')", "const pg = module['require']('./permission-guard.js')",
+  ];
+
+  /** The floor alone over the stand-in tree with `files` on top: each file's refusals, no view. */
+  const floorOnly = (files: Record<string, string>): Record<string, string[]> =>
+    byFile(Object.entries({ ...FIXTURE_BASE, ...files }).flatMap(([path, text]) => floor(path.slice('src/'.length), text)));
+
+  it('still refuses every input today\'s scan refuses', () => {
+    const files = Object.fromEntries(TODAY.map((text, i) => [`src/core/outside-${String(i)}.ts`, text]));
+    const today = floorOnly(files);
+    // Not vacuous: the floor by itself refuses each input's own file.
+    for (const [path, text] of Object.entries(files)) expect(today[path.slice('src/'.length)]?.length ?? 0, text).toBeGreaterThan(0);
+    // Monotone, per file of the tree: every reason the floor gives is among the guard's for that file.
+    const found = guard(files);
+    for (const [file, reasons] of Object.entries(today)) expect(found[file], file).toEqual(expect.arrayContaining(reasons));
+  });
 });
 
 describe('shopifyPairedAfter', () => {
@@ -1872,9 +2021,9 @@ describe('applying a Shopify run', () => {
     ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
     writerFor: (run) => bulkWriterFor(run, null, (r) => {
       const granted = ledger.shopifyApplyOf(r.id);
-      const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+      const stored = ledger.approvedRunContract(r.id);
       if (granted === null || stored === null) return null;
-      const c = client(withShopifyApply(stored, HOST, granted));
+      const c = client(withShopifyApply(stored, HOST, granted, r.id));
       return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
     }),
   });
@@ -2033,8 +2182,8 @@ describe('applying a Shopify run', () => {
     const applyRaw = (id: string, grant: unknown, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string; summary: string; pushSummary?: string }> => runBulkEffect(id, effect, {
       ledger, trailFor: () => null, shopifyGrantOf: (host) => (host === HOST ? grant : undefined),
       writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-        const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
         return granted === null ? null : client(granted);
       })),
     });
@@ -2531,8 +2680,8 @@ describe('applying a Shopify run', () => {
     const applyLive = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
       ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
       writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-        const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
         return granted === null ? null : client(granted);
       })),
     });
@@ -2653,8 +2802,8 @@ describe('applying a Shopify run', () => {
     const applyLive = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
       ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
       writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-        const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
         return granted === null ? null : client(granted);
       })),
     });
@@ -2894,6 +3043,36 @@ describe('applying a Shopify run', () => {
         const params = { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1, markupRuleVersion: MARKUP_RULE_VERSION, markup_rule_version: MARKUP_RULE_VERSION };
         expect(ledger.approve(id, params)).toMatchObject({ ok: true });
         expect(ruleVersion(id)).toBe(MARKUP_RULE_VERSION - 1);
+      });
+
+      // The parser this engine holds writes `<` and `>` in an attribute value as references: such a
+      // value, stored by an engine with the parser before, is not the canonical form any longer.
+      const LINKED = '<p><a href="/x?q=a>b">x</a></p>';
+
+      it('halts a run previewed with the parser before where a value to send is not this parser\'s canonical form', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: LINKED });
+        setRuleVersion(id, MARKUP_PARSER_RULE_VERSION - 1);
+        approvedOne(id);
+        // The current rule passes the value: it is held for its bytes alone.
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ markupRuleChanged: false });
+        s.requests.length = 0;
+        expect((await apply(id)).status).toBe('refused');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.markupRuleChanged, applied: 0 });
+        expect(s.requests).toEqual([]);
+        expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
+      });
+
+      it('CONTROL: halts the same value previewed with this parser at the send, not as a changed rule', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: LINKED });
+        setRuleVersion(id, MARKUP_PARSER_RULE_VERSION);
+        approvedOne(id);
+        expect((await apply(id)).status).not.toBe('done');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.contract, applied: 0 });
+        expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
       });
     });
 
@@ -3895,9 +4074,9 @@ describe('a Shopify preview naming SEO text a theme may show as an entity', () =
     ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
     writerFor: (run) => bulkWriterFor(run, null, (r) => {
       const granted = ledger.shopifyApplyOf(r.id);
-      const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+      const stored = ledger.approvedRunContract(r.id);
       if (granted === null || stored === null) return null;
-      const c = client(withShopifyApply(stored, HOST, granted));
+      const c = client(withShopifyApply(stored, HOST, granted, r.id));
       return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
     }),
   });
@@ -4093,9 +4272,9 @@ describe('a product target\'s title', () => {
     ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
     writerFor: (run) => bulkWriterFor(run, null, (r) => {
       const granted = ledger.shopifyApplyOf(r.id);
-      const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+      const stored = ledger.approvedRunContract(r.id);
       if (granted === null || stored === null) return null;
-      const c = client(withShopifyApply(stored, HOST, granted));
+      const c = client(withShopifyApply(stored, HOST, granted, r.id));
       return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
     }),
   });

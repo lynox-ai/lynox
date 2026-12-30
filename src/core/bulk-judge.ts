@@ -29,7 +29,7 @@ import {
 import { getPricing } from './pricing.js';
 import { isScalar, refuseExternalAfter } from './bulk-external.js';
 import { isWordPressShapedKey, outboundEffectField } from './outbound-write.js';
-import { checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
+import { carriesLinkDomain, checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
 import { isTranslationKey, translatedBodyRefusal, translationRefusal, type TranslationRefusal } from './bulk-translation-checks.js';
 import { shopifyTranslationKeyOf } from './shopify-translation-shape.js';
@@ -37,11 +37,11 @@ import { checkSeoAfter } from './seo-text.js';
 import { hiddenCharIndexes } from './hidden-chars.js';
 import { parseHtmlFragment, walkHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_MAX_TARGET_BYTES, mapToColumns, type dataStoreColumns } from './bulk-plan.js';
-import { isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgeModelView, judgedTargets, judgesTranslationOfListForm, type JudgeModelView, type JudgeRule } from './bulk-judge-rule.js';
-import { CONTEXT_CUT, standsInContext } from './bulk-literal.js';
+import { JUDGE_MISSING_MAX, isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgeModelView, judgedTargets, judgesTranslationOfListForm, type JudgeModelView, type JudgeRule } from './bulk-judge-rule.js';
+import { CONTEXT_CUT, literalMissReason, standsInContext } from './bulk-literal.js';
 import {
-  BULK_HALT_REASONS, canonicalJson, externalHostOf,
-  type BulkHaltReason, type BulkInvalidReason, type BulkJudgeRun, type BulkLedger, type BulkRefusalDetail,
+  BULK_HALT_REASONS, canonicalJson, externalHostOf, missingLineOf,
+  type BulkHaltReason, type BulkInvalidReason, type BulkJudgeRun, type BulkLedger, type BulkRefusalDetail, type UnwrittenReason,
 } from './bulk-ledger.js';
 import type { BulkPreviewOutcome } from './bulk-preview.js';
 import { shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence } from './bulk-shopify.js';
@@ -79,6 +79,9 @@ export interface JudgeModel {
   tier: ModelTier;
   modelId: string;
   client: Anthropic;
+  /** The provider that serves the call ({@link judgeAxisOf}): with the model id, what the start
+   *  keeps and the judge compares ({@link judgeBindingOf}). Absent, the call matches no kept one. */
+  axis?: JudgeAxis | undefined;
 }
 
 /** No judge because the provider or endpoint that serves the run has no decided judge model, or
@@ -251,7 +254,7 @@ export function resolveJudgeModel(
 ): JudgeModel | NoJudgeForProvider | null {
   const pick = judgeModelPick(uc, tier, provider);
   if (pick === null || pick === NO_JUDGE_FOR_PROVIDER) return pick;
-  return { tier: pick.tier, modelId: pick.snap.modelId, client: clientForTierSnapshot(pick.snap, ambient, provider) };
+  return { tier: pick.tier, modelId: pick.snap.modelId, client: clientForTierSnapshot(pick.snap, ambient, provider), axis: pick.axis };
 }
 
 /** The model a judged run would run on now, without building its client: what the owner's view
@@ -261,15 +264,41 @@ export function judgeModelId(
   tier: ModelTier,
   provider: LLMProvider,
 ): string | null {
+  return judgeServedNow(uc, tier, provider)?.modelId ?? null;
+}
+
+/** The provider and model a judged run would run on now, or null when none the operator allows
+ *  can judge it: what the owner's view names, and what a start keeps. Anthropic and Vertex judge
+ *  on the same model id, so the provider is part of it. */
+export function judgeServedNow(
+  uc: JudgeUserConfig,
+  tier: ModelTier,
+  provider: LLMProvider,
+): { axis: JudgeAxis; modelId: string } | null {
   const pick = judgeModelPick(uc, tier, provider);
-  return pick === null || pick === NO_JUDGE_FOR_PROVIDER ? null : pick.snap.modelId;
+  return pick === null || pick === NO_JUDGE_FOR_PROVIDER ? null : { axis: pick.axis, modelId: pick.snap.modelId };
+}
+
+/** What a judged start keeps of the judge it was shown, and the judge compares: provider and model. */
+export function judgeBindingOf(axis: JudgeAxis, modelId: string): string {
+  return `${axis}:${modelId}`;
+}
+
+/** A kept judge read back, or null for none, for one kept before the provider was ('', or no
+ *  provider), and for a provider this engine does not know. */
+export function judgeBindingParts(binding: string | null): { axis: JudgeAxis; modelId: string } | null {
+  if (binding === null) return null;
+  const at = binding.indexOf(':');
+  if (at <= 0) return null;
+  const axis = binding.slice(0, at);
+  return Object.hasOwn(JUDGE_MODELS, axis) ? { axis: axis as JudgeAxis, modelId: binding.slice(at + 1) } : null;
 }
 
 function judgeModelPick(
   uc: JudgeUserConfig,
   tier: ModelTier,
   provider: LLMProvider,
-): { tier: ModelTier; snap: ReturnType<typeof resolveTierModel> } | NoJudgeForProvider | null {
+): { tier: ModelTier; snap: ReturnType<typeof resolveTierModel>; axis: JudgeAxis } | NoJudgeForProvider | null {
   let resolved: ModelTier;
   try {
     // The tier only places the call — no blocklist here, whose fallback to `fast` would move it
@@ -299,7 +328,7 @@ function judgeModelPick(
   } catch {
     return null;
   }
-  return { tier: resolved, snap: { ...slot, modelId } };
+  return { tier: resolved, snap: { ...slot, modelId }, axis };
 }
 
 /** A judge claim older than this belongs to a loop that died: the provider's request timeout
@@ -332,11 +361,21 @@ export const JUDGE_ENVELOPE_TEXT =
   'If the record\'s fields need no change under the rule, answer keep: true and leave after out. ' +
   'Otherwise answer keep: false and give every field in after.';
 
+/** The third outcome of an `envelope2` verdict: where the data do not give what the rule
+ *  needs, the judge says so in `missing` instead of keeping silently. Measured before it was added
+ *  (measurement A, Anthropic and Fireworks, 10 thin and 10 normal targets each): on thin data
+ *  both models answered it on 10 of 10 and invented nothing, on normal data the verdicts stayed as
+ *  without it. */
+export const JUDGE_MISSING_TEXT_SENTENCE =
+  `If the record and its context do not give what the rule needs to set a field, do not guess: answer keep: false, leave after out and give missing: one short line of at most ${String(JUDGE_MISSING_MAX)} characters, in the language of the rule, that says what the data do not give.`;
+
 /** What the model is told about the envelope of the second version (`envelope2`): a field it does
- *  not decide stays out of `after` and is not written. */
+ *  not decide stays out of `after` and is not written, and where the data give no field it says
+ *  what is missing ({@link JUDGE_MISSING_TEXT_SENTENCE}). */
 export const JUDGE_ENVELOPE2_TEXT =
   'If the record\'s fields need no change under the rule, answer keep: true and leave after out. ' +
-  'Otherwise answer keep: false and give in after each field you set. Leave a field out of after when the rule and the data do not give you its value: a field left out keeps its value.';
+  'Otherwise answer keep: false and give in after each field you set. Leave a field out of after when the rule and the data do not give you its value: a field left out keeps its value. ' +
+  JUDGE_MISSING_TEXT_SENTENCE;
 
 /** What the model is told about the literal fields of a rule that has them. An instruction, and a
  *  bound too: a value that does not stand in the context is not written (`bulk-literal.ts`). */
@@ -367,25 +406,34 @@ export function foreignFieldRefusal(
  * field whose new value does not stand in the context the judge read (`standsInContext`); every
  * other field keeps its before-value, so it reads as unchanged downstream and nothing new is
  * written to it. A value equal to the before-value needs no source: it is no change.
+ * `unwritten` names each field that kept its before-value for one of those reasons, in the order
+ * of F, so the preview can say why; a field the judge set to its before-value is not among them.
  */
 export function foundOverBefore(
   after: Record<string, unknown>,
   before: Record<string, unknown>,
   rule: Pick<JudgeRule, 'schema' | 'literal'>,
   context: Record<string, unknown>,
-): Record<string, unknown> {
+): { after: Record<string, unknown>; unwritten: Array<{ field: string; reason: UnwrittenReason }> } {
   const out: Record<string, unknown> = {};
+  const unwritten: Array<{ field: string; reason: UnwrittenReason }> = [];
   for (const field of Object.keys(rule.schema.properties)) {
     const was = Object.hasOwn(before, field) ? before[field] : null;
     if (!Object.hasOwn(after, field)) {
       out[field] = was;
+      unwritten.push({ field, reason: 'omitted' });
       continue;
     }
     const value = after[field];
     const unchanged = canonicalJson(value) === canonicalJson(was);
-    out[field] = !unchanged && rule.literal?.includes(field) === true && !standsInContext(value, context) ? was : value;
+    if (!unchanged && rule.literal?.includes(field) === true && !standsInContext(value, context)) {
+      out[field] = was;
+      unwritten.push({ field, reason: literalMissReason(value, context) });
+      continue;
+    }
+    out[field] = value;
   }
-  return out;
+  return { after: out, unwritten };
 }
 
 /** What the model is told about the context C, for a rule that reads one (PRD shopify-preset
@@ -793,11 +841,15 @@ function translationTextRefusalOf(
 /** The reason a target is left out for, per refusal of `translationRefusal`. */
 const TRANSLATION_REASON: Readonly<Record<TranslationRefusal, BulkInvalidReason>> = Object.freeze({
   new_link: 'translation_new_mark', new_email: 'translation_new_mark', new_phone: 'translation_new_mark',
-  character_reference: 'translation_new_mark', seo_link: 'translation_new_mark', seo_address: 'translation_new_mark',
+  character_reference: 'translation_new_mark',
+  // The SEO check refuses a link and an address in these texts whether the source states them or
+  // not (`seo-text.ts`), so its refusal says no more than that.
+  seo_link: 'translation_seo_mark', seo_address: 'translation_seo_mark',
   // A script scheme (`javascript:`, `data:text/html`) is a link the source does not state, not a character.
   new_script: 'translation_new_mark',
   foreign_character: 'translation_foreign_char',
   new_number: 'translation_new_number',
+  price: 'translation_price',
   seo_markup: 'translation_markup',
   too_long: 'translation_too_long',
   length_out_of_band: 'translation_length',
@@ -805,9 +857,9 @@ const TRANSLATION_REASON: Readonly<Record<TranslationRefusal, BulkInvalidReason>
   empty_source: 'translation_no_source',
 });
 
-/** A refusal of {@link verdictTextRefusalOf}: the reason, and with `new_link_domain` the domain the
- *  new link points to, so the owner is told which one (1010). The domain is the link's host as the
- *  check read it, in ASCII. */
+/** A refusal of {@link verdictTextRefusalOf}: the reason, and with `new_link_domain` or
+ *  `new_link_domain_unread` the domain the new link points to, so the owner is told which one
+ *  (1010). The domain is the link's host as the check read it, in ASCII. */
 export interface VerdictTextRefusal {
   reason: BulkInvalidReason;
   linkDomain?: string | undefined;
@@ -888,7 +940,7 @@ export function verdictTextRefusalOf(
       });
       if (!checked.ok && checked.reason === 'shortcode_changed') shortcode = { reason: checked.reason };
       else if (!checked.ok) {
-        return checked.reason === 'new_link_domain'
+        return carriesLinkDomain(checked.reason)
           ? { reason: checked.reason, linkDomain: checked.detail, linkDomainWritten: writtenDomain(checked.hostWritten, checked.detail) }
           : { reason: checked.reason };
       }
@@ -902,7 +954,7 @@ export function verdictTextRefusalOf(
     if (run.runsShortcodes && run.storeHost !== null) {
       const links = checkPlainTextShortcodeLinks({ before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains });
       if (!links.ok) {
-        return links.reason === 'new_link_domain'
+        return carriesLinkDomain(links.reason)
           ? { reason: links.reason, linkDomain: links.detail, linkDomainWritten: writtenDomain(links.hostWritten, links.detail) }
           : { reason: links.reason };
       }
@@ -948,6 +1000,11 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   const model = deps.resolveModel(run.rule.tier);
   if (model === null) return halt(BULK_HALT_REASONS.judgeModel);
   if (model === NO_JUDGE_FOR_PROVIDER) return halt(BULK_HALT_REASONS.judgeProvider);
+  // The owner started the run with the model the page showed: another one (the operator's
+  // configuration or the active provider changed since) is not called, and the owner sees why.
+  if (run.judgeModel !== null && (model.axis === undefined ? '' : judgeBindingOf(model.axis, model.modelId)) !== run.judgeModel) {
+    return halt(BULK_HALT_REASONS.judgeModelChanged);
+  }
   const fields = judgeFields(run.rule);
   const contextFields = run.rule.context ?? [];
   // The call under the names the model sees (`judgeModelView`); the verdict is read back into F's.
@@ -979,7 +1036,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
     if (!target) continue;
     const token = newToken();
     if (!ledger.claimJudge(runId, seq, token, now(), JUDGE_CLAIM_STALE_MS)) continue;
-    const record = (verdict: { after: unknown } | { invalid: BulkInvalidReason; refused?: Record<string, unknown>; contextField?: number; linkDomain?: string | undefined; refusal?: BulkRefusalDetail | undefined }): void => {
+    const record = (verdict: { after: unknown; unwritten?: ReadonlyArray<{ field: string; reason: UnwrittenReason }> } | { invalid: BulkInvalidReason; refused?: Record<string, unknown>; contextField?: number; linkDomain?: string | undefined; refusal?: BulkRefusalDetail | undefined }): void => {
       ledger.recordJudgement(runId, seq, token, verdict, now());
     };
     if (target.before.absent) {
@@ -1142,6 +1199,9 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
 
     const beforeRow = target.before.value as Record<string, unknown>;
     const settle = (): void => {
+      // The fields an `envelope2` verdict left as they were, each with why (`foundOverBefore`);
+      // stored with the after-state, so the preview names them.
+      let unwritten: Array<{ field: string; reason: UnwrittenReason }> = [];
       // The envelope is opened first and is never stored (PRD shopify-preset §20.2 item 3).
       // A kept target's after-state is its stored before-state, which is what each path compares:
       // the before-image on an external run (on Shopify with its completed seo partner), the
@@ -1153,6 +1213,18 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
           return;
         }
         const changed = verdict['after'];
+        // The third outcome: no field set and a line on what the data do not give. Every
+        // field keeps its value and the target is not written; the line is the judge's text, so it
+        // is held to what a value is held to before the owner sees it.
+        const missing = run.rule.verdict === 'envelope2' ? missingLineOf(verdict['missing']) : null;
+        if (missing !== null && (changed === undefined || (typeof changed === 'object' && changed !== null && !Array.isArray(changed) && Object.keys(changed).length === 0))) {
+          if (deps.scanSecret(missing) !== null || deps.maskVault(missing) !== missing) {
+            record({ invalid: 'secret_in_after' });
+            return;
+          }
+          record({ after: beforeRow, unwritten: Object.keys(run.rule.schema.properties).map((field) => ({ field, reason: 'no_data' as const, missing })) });
+          return;
+        }
         if (typeof changed !== 'object' || changed === null || Array.isArray(changed)) {
           record({ invalid: 'verdict_without_after' });
           return;
@@ -1166,9 +1238,13 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
             return;
           }
         }
-        verdict = run.rule.verdict === 'envelope2'
-          ? foundOverBefore(changed as Record<string, unknown>, beforeRow, run.rule, context ?? {})
-          : changed as Record<string, unknown>;
+        if (run.rule.verdict === 'envelope2') {
+          const found = foundOverBefore(changed as Record<string, unknown>, beforeRow, run.rule, context ?? {});
+          verdict = found.after;
+          unwritten = found.unwritten;
+        } else {
+          verdict = changed as Record<string, unknown>;
+        }
       }
       if (emptiesDescription(textRun.listForm, verdict, beforeRow)) {
         record({ invalid: 'verdict_without_after' });
@@ -1197,7 +1273,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
       }
       if (external) {
         const refused = refuseExternalAfter(target.key, verdict, deps.scanSecret);
-        record(refused === null ? { after: verdict } : { invalid: refused });
+        record(refused === null ? { after: verdict, unwritten } : { invalid: refused });
         return;
       }
       // A data-store row is written whole: the verdict goes through the plan's own mapping onto
@@ -1216,7 +1292,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
         record({ invalid: 'target_too_large' });
         return;
       }
-      record({ after: full });
+      record({ after: full, unwritten });
     };
     if (!afterPaid(settle)) return halt(BULK_HALT_REASONS.unavailable);
   }
@@ -1237,7 +1313,11 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   const noneLeft = list === null ? null : shopifyNoneLeftSentence(list.source.filters, ledger.getStatus(runId), say);
   // Products named by title: a named title no listed product holds is said here too, as a count.
   const notFound = list === null ? '' : shopifyTitlesNotFoundSentence(list.source.filters, ledger.targetTitles(runId, SHOPIFY_LIST_TITLE_MAX), ledger.getStatus(runId)?.total ?? 0, say);
-  return { status: 'done', summary: summarize(ledger, runId, `${noneLeft ?? say.judgeDone}${notFound}`, say) };
+  // The literal values left unwritten because they stood only in a text the check does not read:
+  // counted for the owner, who may bring the fact into a plain field (U-785).
+  const sourceUnread = ledger.getStatus(runId)?.judge?.sourceUnread ?? 0;
+  const unread = sourceUnread > 0 ? ` ${say.sourceUnread(sourceUnread)}` : '';
+  return { status: 'done', summary: summarize(ledger, runId, `${noneLeft ?? say.judgeDone}${notFound}${unread}`, say) };
 
   function halt(reason: BulkHaltReason): BulkJudgeOutcome {
     // Only a run still planned and not halted: a run superseded or stopped meanwhile keeps its

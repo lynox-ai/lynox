@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { noticeLanguage } from './notice-language.js';
 import {
-  EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
+  EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
   MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, SAID_WORKFLOW_ID_MAX, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventModeRefusedReason, inQuotes, firstRunUnconfirmedReason,
   MEMBER_ENDS, memberEndOfStatus, type WorkerNotices, watchChangedSeed,
 } from './worker-notices.js';
@@ -69,7 +69,8 @@ const STORED_EVENT_REASONS = {
   noReason: NO_REASON_RECORDED, runFailed: EVENT_RUN_FAILED_EN, triggerNotLive: EVENT_TRIGGER_NOT_LIVE, shopMoved: EVENT_SHOP_MOVED,
   valuesUnreadable: EVENT_VALUES_UNREADABLE, mappingRefused: EVENT_MAPPING_REFUSED, asks: WEBHOOK_ASKS_RESULT,
   accessEnded: ACCESS_ENDED_RESULT, mandateUnstamped: MANDATE_UNSTAMPED_RESULT, planEnded: PLAN_ENDED_RESULT,
-  firstRun: firstRunUnconfirmedReason('wf-orders'), holdNotStarted: EVENT_HOLD_NOT_STARTED,
+  firstRun: firstRunUnconfirmedReason('wf-orders'), holdNotStarted: EVENT_HOLD_NOT_STARTED, readRefused: EVENT_READ_REFUSED, readRefusedAndFailed: EVENT_READ_REFUSED_AND_FAILED,
+  readLeftOut: EVENT_READ_LEFT_OUT, readLeftOutAndFailed: EVENT_READ_LEFT_OUT_AND_FAILED,
 } as const;
 /** The German of each worker sentence, as ux wrote it (Rest-P), compared whole. */
 const DE_WORKER: Readonly<Record<string, string>> = {
@@ -92,6 +93,8 @@ const DE_WORKER: Readonly<Record<string, string>> = {
   declinedWhere: 'Den Grund der Ablehnung kannst du hier erfragen; er steht im Protokoll des Laufs.',
   errorsAndDeclinedWhere: 'Fehler und Ablehnungsgründe kannst du hier erfragen; sie stehen im Protokoll des Laufs.',
   'eventReason.noReason': 'kein Grund festgehalten',
+  'eventReason.readRefused': 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger). lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt. Spätere Ereignisse können genauso scheitern.',
+  'eventReason.readRefusedAndFailed': 'Ein Lauf zu einem Ereignis ist gescheitert: Er las eine Seite nicht, für die ein Ja nötig war (siehe Automation → Trigger), und meldete ausserdem einen Fehler. lynox wiederholt ihn nicht. Prüf, ob eine Änderung fehlt.',
   'eventReason.runFailed': 'Der Lauf zu einem Ereignis wurde nicht fertig. lynox führt dieses Ereignis nicht noch einmal aus; spätere Ereignisse laufen wie gewohnt. Sollte es etwas ändern, prüf, ob das fehlt, und erledige es von Hand oder bitte lynox im Chat darum.',
   'eventReason.triggerNotLive': 'Sein Auslöser nimmt keine Ereignisse an, darum laufen sie nicht. Sieh dir den Auslöser unter Automation → Trigger an.',
   'eventReason.shopMoved': 'Das Ereignis kam von einem anderen Shop als dem, mit dem der Auslöser jetzt verbunden ist; darum lief es nicht.',
@@ -585,7 +588,7 @@ describe('the notice tables', () => {
       }
     }
     // A failed event's reason, the unknown outcome and the plan refusals are said on their own.
-    for (const body of [...[EVENT_RUN_FAILED_EN, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT].map((r) => n.eventReason(r)),
+    for (const body of [...[EVENT_RUN_FAILED_EN, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT].map((r) => n.eventReason(r)),
       n.eventOutcomeUnknown, n.mandateUnstamped, n.planAuthorsUnreadable, n.planEnded, n.planOfAnother, n.planRunUnrecorded,
       n.unknownEffect('x'.repeat(40)), b.bulkOff, b.previewEnded, b.judgeEnded, b.noRun, b.effectMismatch, b.noJudgedRun,
       b.nothingToJudge, b.noExternalTargets, n.failed(b.writeError)]) {
@@ -806,13 +809,13 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
   // "you" or name a step (awaitingStart, discarded, listTooLarge, markupAddedByShop, the rollbacks
   // that did not complete); they go to every reader as they did before.
   const NEUTRAL: ReadonlySet<string> = new Set([
-    'awaitingStart', 'failureRate', 'consecutiveFailures', 'timeBudget', 'expired', 'checksum', 'maxTargets', 'probeRequired',
+    'awaitingStart', 'failureRate', 'consecutiveFailures', 'timeBudget', 'expired', 'idle', 'checksum', 'maxTargets', 'probeRequired',
     'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete',
     'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'bulkRunsOff',
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
     'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff',
     'shopifySelfHosted', 'storeRequestRefused', 'shownFormOnly', 'shopifyNoApiVersion', 'connectionErasing', 'containedTarget', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
-    'creditRefused', 'judgeModel', 'judgeProvider',
+    'creditRefused', 'judgeModel', 'judgeProvider', 'judgeModelChanged',
   ]);
 
   it('sorts every stored halt reason into one whose way only the owner takes or one that holds for any reader', () => {

@@ -23,8 +23,20 @@ import { isStepIdShape, shownStepId, stepRunNames } from '../orchestrator/step-i
 
 export type WebhookVerifierKind = 'shopify-hmac' | 'shared-token';
 
+export {
+  isWebhookSubscriptionId, isWebhookTopic, publicHttpsOrigin, ROUTE_TOKEN_PATTERN, WEBHOOK_ROUTE_PREFIX, WEBHOOK_TOPICS,
+  WEBHOOK_TRIGGER_STATES, webhookCallbackUrl, type WebhookTopic, type WebhookTriggerState,
+} from './webhook-topics.js';
+import { isWebhookSubscriptionId, isWebhookTopic, WEBHOOK_TRIGGER_STATES, type WebhookTopic, type WebhookTriggerState } from './webhook-topics.js';
+
 export interface WebhookSpec {
   verifier: WebhookVerifierKind;
+  /** The provider topic the subscription is for, when the instance created it. */
+  topic?: WebhookTopic | undefined;
+  /** The provider's id of the subscription the instance created; how the start check finds it. */
+  subscriptionId?: string | undefined;
+  /** A state that refuses every delivery ({@link WebhookTriggerState}). */
+  state?: WebhookTriggerState | undefined;
   /** `shared-token` only: SHA-256 (hex) of the token the provider sends. */
   sharedTokenHash?: string | undefined;
   /**
@@ -58,8 +70,6 @@ function parseMapping(raw: unknown): Record<string, string> | null {
   return mapping;
 }
 
-/** 32 random bytes as base64url, no padding: 256 bits in 43 characters. */
-export const ROUTE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 export const SHOPIFY_HMAC_HEADER = 'x-shopify-hmac-sha256';
 export const SHOPIFY_SHOP_HEADER = 'x-shopify-shop-domain';
@@ -98,12 +108,27 @@ export function parseWebhookSpec(conditionJson: string): WebhookSpec | null {
     if (parsedMapping === null) return null;
     mapping = parsedMapping;
   }
+  // The subscription's fields, each read whole or the spec is void: a topic or a state this engine
+  // does not know must not read as none, since "no state" is the one that accepts deliveries.
+  const topic: unknown = fields['topic'];
+  if (topic !== undefined && !isWebhookTopic(topic)) return null;
+  const subscriptionId: unknown = fields['subscription_id'];
+  if (subscriptionId !== undefined && !isWebhookSubscriptionId(subscriptionId)) return null;
+  const state: unknown = fields['state'];
+  if (state !== undefined && !(typeof state === 'string' && (WEBHOOK_TRIGGER_STATES as readonly string[]).includes(state))) return null;
+  const subscription = {
+    ...(topic !== undefined ? { topic } : {}),
+    ...(subscriptionId !== undefined ? { subscriptionId } : {}),
+    ...(state !== undefined ? { state: state as WebhookTriggerState } : {}),
+  };
   const verifier: unknown = fields['verifier'];
-  if (verifier === 'shopify-hmac') return { verifier, ...(mapping !== undefined ? { mapping } : {}) };
+  if (verifier === 'shopify-hmac') return { verifier, ...subscription, ...(mapping !== undefined ? { mapping } : {}) };
   if (verifier === 'shared-token') {
+    // A shared-token sender subscribes by hand; no subscription of the instance's is ever on it.
+    if (topic !== undefined || subscriptionId !== undefined) return null;
     const hash: unknown = fields['shared_token_hash'];
     if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return null;
-    return { verifier, sharedTokenHash: hash, ...(mapping !== undefined ? { mapping } : {}) };
+    return { verifier, sharedTokenHash: hash, ...subscription, ...(mapping !== undefined ? { mapping } : {}) };
   }
   return null;
 }

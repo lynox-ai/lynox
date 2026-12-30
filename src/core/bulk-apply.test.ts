@@ -501,6 +501,52 @@ describe('a target found already holding its value', () => {
       { seq: 1, found_unsent: 0, write_sent: 1, applied: 1, undone: 0 },
     ]);
   });
+
+  it('marks the found target on its row, as many as the run counts found, and no other', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    const found = (id: string) => ledger.getPreview(id).map((t) => [t.seq, t.found === true, t.written]);
+    // Before the write: nothing found, nothing written.
+    expect(found(runId)).toEqual([[0, false, false], [1, false, false], [2, false, false]]);
+    approve(runId);
+    const { writer, state } = memory(initial);
+    state.set('k001', 'w1');
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('done');
+    // The one found already holding its value is marked found and not written; the head agrees.
+    expect(found(runId)).toEqual([[0, false, true], [1, true, false], [2, false, true]]);
+    expect(ledger.getPreview(runId).filter((t) => t.found === true).length).toBe(ledger.getStatus(runId)!.foundAsPlanned);
+    // The key is absent where it does not hold, as the page reads it.
+    expect(Object.hasOwn(ledger.getPreview(runId)[0]!, 'found')).toBe(false);
+
+    // The undo: the target it finds already back is marked on its own row, and the source's found
+    // one stays found once the undo has taken back the two the run wrote.
+    const undo = ledger.planUndo(runId);
+    if (!undo.ok) throw new Error(undo.reason);
+    approve(undo.status.id);
+    state.set('k002', 'v2');
+    expect((await runBulkEffect(undo.status.id, 'bulk_undo', effectDeps(writer))).status).toBe('done');
+    expect(found(undo.status.id)).toEqual([[0, true, false], [1, false, true]]);
+    expect(ledger.getPreview(undo.status.id).filter((t) => t.found === true).length).toBe(ledger.getStatus(undo.status.id)!.foundAsPlanned);
+    expect(found(runId).map(([seq, f]) => [seq, f])).toEqual([[0, false], [1, true], [2, false]]);
+  });
+
+  it.each([
+    ['taken out', 'deselected_at', "'2026-12-24T08:00:00.000Z'"],
+    ['left unchanged by the plan', 'change', "'unchanged'"],
+    ['left out by the plan', 'change', "'invalid'"],
+    ['undone', 'undone_at', "'2026-12-24T08:00:00.000Z'"],
+  ])('does not mark a found target found once it is %s, as the head no longer counts it found', async (_what, column, value) => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    const { writer, state } = memory(initial);
+    state.set('k001', 'w1');
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('done');
+    const marked = () => ledger.getPreview(runId).filter((t) => t.found === true).map((t) => t.seq);
+    expect(marked()).toEqual([1]);
+    expect(ledger.getStatus(runId)!.foundAsPlanned).toBe(1);
+    // The found target's row put in a state the head ranks before its found branch: it is no longer found.
+    engineDb.getDb().prepare(`UPDATE bulk_targets SET ${column} = ${value} WHERE run_id = ? AND seq = 1`).run(runId);
+    expect(marked()).toEqual([]);
+  });
 });
 
 describe('approval checks (§7 g)', () => {
@@ -4147,7 +4193,7 @@ describe('a write told to a German owner', () => {
 });
 
 describe('the head counts after a write', () => {
-  const none = { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
+  const none = { deselected: 0, invalid: 0, noNewValue: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
   const sum = (h: Record<string, number>): number => Object.values(h).reduce((a, b) => a + b, 0);
 
   it('an atomic rollback: the written targets and the failed one are taken back, the rest not written, and the halt keeps the cause', async () => {

@@ -191,6 +191,64 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     expect(row).toMatchObject({ schedule_cron: '0 9 * * 1', status: 'open' });
   };
 
+  it('the hosts of pages a run was refused go to who may read the plan', async () => {
+    const history = (api as unknown as Inner).engine.getRunHistory()!;
+    const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'] });
+    const end = (status: string, lastRunCause: string | null): void => {
+      for (const id of ['p-scheduled', 'p-scheduled-open']) history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'r', lastRunStatus: status, lastRunCause } as never);
+    };
+    end('failed', cause);
+    try {
+      const reason = { kind: 'read_refused', hosts: ['read.example.invalid'] };
+      const owner = await triggers(asOwner());
+      expect(owner.get('p-scheduled')!['blocked_reason']).toEqual(reason);
+      const mandate = await triggers(asMandate());
+      expect(mandate.get('p-scheduled-open')!['blocked_reason']).toEqual(reason);
+      const closed = mandate.get('p-scheduled')!;
+      hidden(closed);
+      expect(JSON.stringify(closed)).not.toContain('read.example');
+    } finally {
+      end('success', null);
+    }
+  });
+
+  it('whether the page alone ended the run and lynox would ask stay with the owner', async () => {
+    const history = (api as unknown as Inner).engine.getRunHistory()!;
+    const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'], more: 3, only: true, asks: true });
+    const end = (status: string, lastRunCause: string | null): void => {
+      for (const id of ['p-scheduled', 'p-scheduled-open']) history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'r', lastRunStatus: status, lastRunCause } as never);
+    };
+    end('failed', cause);
+    try {
+      const owner = await triggers(asOwner());
+      expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'read_refused', hosts: ['read.example.invalid'], more: 3, only: true, asks: true });
+      // A person with access who may read the plan's chat keeps the hosts and the count, as before.
+      const mandate = await triggers(asMandate());
+      expect(mandate.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'read_refused', hosts: ['read.example.invalid'], more: 3 });
+    } finally {
+      end('success', null);
+    }
+  });
+
+  it('whether a held overwrite alone ended the run, lynox would ask and a spending limit also stopped it stay with the owner, and its tables with who may read the chat', async () => {
+    const history = (api as unknown as Inner).engine.getRunHistory()!;
+    const cause = JSON.stringify({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120, only: true, asks: true, limitStopped: true });
+    const end = (status: string, lastRunCause: string | null): void => {
+      for (const id of ['p-scheduled', 'p-scheduled-open']) history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'r', lastRunStatus: status, lastRunCause } as never);
+    };
+    end('failed', cause);
+    try {
+      const owner = await triggers(asOwner());
+      expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120, only: true, asks: true, limitStopped: true });
+      const mandate = await triggers(asMandate());
+      expect(mandate.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120 });
+      // A plan whose chat the person may not read names no table.
+      expect(mandate.get('p-scheduled')?.['blocked_reason']).toBeUndefined();
+    } finally {
+      end('success', null);
+    }
+  });
+
   it('control: the owner reads every plan whole, by cookie and by bearer', async () => {
     for (const headers of [{ cookie: `lynox_session=${ownerCookie}` }, { authorization: `Bearer ${SECRET}` }]) {
       const rows = await triggers(headers);
@@ -777,5 +835,8 @@ describe('withoutChatWords', () => {
     expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_allow_list' as const, host: 'watched.example.invalid' } })).not.toHaveProperty('blocked_reason');
     expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_deny_all' as const } }).blocked_reason).toEqual({ kind: 'watch_deny_all' });
     expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_https' as const } }).blocked_reason).toEqual({ kind: 'watch_https' });
+    expect(withoutChatWords({ ...row, blocked_reason: { kind: 'read_refused' as const, hosts: ['read.example.invalid'] } })).not.toHaveProperty('blocked_reason');
+    // A kind the list does not know leaves too: it may carry a value.
+    expect(withoutChatWords({ ...row, blocked_reason: { kind: 'later', host: 'later.example.invalid' } as never })).not.toHaveProperty('blocked_reason');
   });
 });

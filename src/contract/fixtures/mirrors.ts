@@ -45,7 +45,7 @@ const HEALTH_BASE = {
     disk_total_gb: 100,
     disk_used_gb: 50,
   },
-  engine: { active_sessions: 0, total_threads: 0, durable_memory: 'on' as const, audit_retention: 'ok' as const, search: 'ok' as const },
+  engine: { active_sessions: 0, total_threads: 0, durable_memory: 'on' as const, audit_retention: 'ok' as const, backup_retention: 'ok' as const, search: 'ok' as const },
   migration: { import_limit_mb: 1536, baseline_mb: 191, k: 7.1, rest_factor: 1.944 },
 };
 
@@ -127,6 +127,26 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
       start_iso: '2026-01-01T00:00:00.000Z',
       end_iso: '2026-02-01T00:00:00.000Z',
       source: 'stripe-billing',
+    },
+  } satisfies UsageSummaryResponse,
+  'usage-summary-response.managed.plan-switch.json': {
+    managed: true,
+    tier: 'managed_pro',
+    budget_cents: 3000,
+    topup_cents: 500,
+    available_cents: 7000,
+    used_cents: 1800,
+    balance_cents: 5200,
+    period: {
+      start_iso: '2026-01-01T00:00:00.000Z',
+      end_iso: '2026-02-01T00:00:00.000Z',
+      source: 'stripe-billing',
+    },
+    plan_switch_credit: {
+      credit_cents: 3500,
+      tier: 'managed_pro',
+      full_budget_cents: 10000,
+      full_from_iso: '2026-02-01T00:00:00.000Z',
     },
   } satisfies UsageSummaryResponse,
   'usage-summary-response.not-managed.json': {

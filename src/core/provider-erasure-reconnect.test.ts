@@ -591,7 +591,10 @@ describe('the erasures the owner is told about', () => {
     const apis = join(dir, 'apis');
     mkdirSync(apis);
     writeFileSync(join(apis, 'shop.json'), JSON.stringify(earlier));
-    expect(new ApiStore().importFromDirectoryIfNeeded(apis, conn)).toBe(1);
+    // As the import did before engine.db kept the ids of removed connections, or as a restore of a
+    // backup from then brings the row back: no removed id is on record there.
+    db.getDb().prepare('DELETE FROM api_removed_ids').run();
+    expect(new ApiStore().importFromDirectoryIfNeeded(apis, conn, 'open')).toBe(1);
     expect(notices(at(DAY)).map((n) => n.recordId)).toEqual([first]);
   });
 

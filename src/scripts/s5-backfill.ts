@@ -33,19 +33,23 @@ import { EngineDb } from '../core/engine-db.js';
 import { AgentMemoryDb } from '../core/agent-memory-db.js';
 import { SubjectGraphBackfill } from '../core/subject-graph-backfill.js';
 
-export interface Args { apply: boolean; json: boolean; pageSize: number; dataDir: string | null; allowPlaintext: boolean }
+export interface Args { apply: boolean; json: boolean; pageSize: number; dataDir: string | null; allowPlaintext: boolean; edgesOnly: boolean }
 
 export function parseArgs(argv: string[]): Args {
-  const args: Args = { apply: false, json: false, pageSize: 500, dataDir: null, allowPlaintext: false };
+  const args: Args = { apply: false, json: false, pageSize: 500, dataDir: null, allowPlaintext: false, edgesOnly: false };
   for (const a of argv) {
     if (a === '--apply') args.apply = true;
     else if (a === '--json') args.json = true;
     else if (a === '--allow-plaintext') args.allowPlaintext = true;
+    else if (a === '--edges-only') args.edgesOnly = true;
     else if (a.startsWith('--page-size=')) args.pageSize = Math.max(1, Number(a.slice('--page-size='.length)) || 500);
     else if (a.startsWith('--data-dir=')) args.dataDir = a.slice('--data-dir='.length);
     else if (a === '--help' || a === '-h') { printHelp(); process.exit(0); }
     else { process.stderr.write(`unknown arg: ${a}\n`); printHelp(); process.exit(2); }
   }
+  // The dry-run counts the legacy store only, so it says nothing about edges: refuse rather than
+  // print a count that is not the one asked for.
+  if (args.edgesOnly && !args.apply) { process.stderr.write('--edges-only needs --apply (run it on a copy first)\n'); process.exit(2); }
   return args;
 }
 
@@ -54,6 +58,8 @@ function printHelp(): void {
     'S5a memory backfill — replay legacy agent-memory.db memories into the engine.db subject-graph.\n' +
     '  (no flag)        dry-run: report counts that WOULD backfill\n' +
     '  --apply          run the backfill (idempotent, safe to re-run)\n' +
+    '  --edges-only     with --apply: only give existing edges the origin and source of their legacy\n' +
+    '                   relation; looks subjects up, creates nothing, writes nothing else\n' +
     '  --json           emit machine-readable counts\n' +
     '  --page-size=N    page size for the scans (default 500)\n' +
     '  --data-dir=PATH  override the .lynox data dir (else LYNOX_DATA_DIR / ~/.lynox)\n' +
@@ -120,6 +126,19 @@ export function main(): void {
         '✗ vault.db present but no vault key resolved — refusing to write PII unencrypted. ' +
         'Set LYNOX_VAULT_KEY in the exec env or ~/.lynox/.env, or pass --allow-plaintext to override.\n');
       process.exitCode = 1;
+      return;
+    }
+
+    if (args.edgesOnly) {
+      // The repair an instance whose graph lived on since its first backfill needs. A full
+      // run would create subjects and links the graph lacks; this sets two edge columns only.
+      const repaired = new SubjectGraphBackfill(engineDb, memoryDb).repairEdgeProvenance({ pageSize: args.pageSize });
+      const out = { mode: 'apply-edges-only', repaired };
+      process.stdout.write(args.json ? JSON.stringify(out) + '\n'
+        : `[s5-backfill] EDGES ONLY — of ${repaired.relationsRead} relations: ${repaired.originsSet} origins and ` +
+          `${repaired.sourcesSet} sources set; skipped: ${repaired.endNotFound} with an end that has no subject here or an ` +
+          `ambiguous name, ${repaired.endWithoutKind} with an end of a type the graph does not hold, ${repaired.selfLoop} ` +
+          `self-loops; ${repaired.sourceMemoryAbsent} sources whose memory is not here.\n`);
       return;
     }
 

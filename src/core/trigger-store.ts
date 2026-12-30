@@ -7,6 +7,7 @@ import { normalizeTier, type ModelTier } from '../types/index.js';
 import { PLAN_PAUSE_SQL_FN, planPauseOn } from './plan-pause.js';
 import { dropContentChats, markCreatedFromChat, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { recipientConfirmDigest, recipientsConfirmable, type RecipientConfirmOutcome } from './recipient-confirm.js';
+import type { WebhookTopic, WebhookTriggerState } from './webhook-topics.js';
 
 /**
  * The parked status, as a typed constant rather than a SQL literal, so the two
@@ -314,21 +315,26 @@ function parseConfirmedHosts(raw: string | null): string[] | null {
 }
 
 /**
- * The stored lines of a last run; a malformed or empty value is none, never a throw. A run end
+ * The stored lines of a last run, never a throw. A value that is there but yields no line (malformed,
+ * empty, the mark) reads as the mark: whatever stood there, the result may hold lines, so anyone but
+ * the owner reads the sentence (`lastRunResultFor`) and no owner's reading or repeat counts a line. A run end
  * stores its lines as an array, each read as it was recorded, so a line that holds `\n• ` itself
  * stays one line. The entry the v80 migration split off a result (`{"migrated": …}`) holds every
  * line after the first, joined as recorded: it alone is read as those lines, so a repeat compares
  * line by line, and read back joined it is the same text.
  */
-function memberNotesOf(raw: string | null): { last_run_member_notes?: string[] } {
+function memberNotesOf(raw: string | null): { last_run_member_notes?: string[]; last_run_withheld?: true } {
   if (raw === null) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
+    // The mark (`{"withheld": true}`, MEMBER_LINES_WITHHELD) is no line: it only says the result may
+    // hold some, so no repeat and no owner's reading counts it as one.
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && (parsed as { withheld?: unknown }).withheld === true) return { last_run_withheld: true };
     const migrated = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { migrated?: unknown }).migrated : undefined;
     const lines = typeof migrated === 'string' ? migrated.split('\n• ')
       : Array.isArray(parsed) ? parsed.filter((l): l is string => typeof l === 'string') : [];
-    return lines.length > 0 ? { last_run_member_notes: lines } : {};
-  } catch { return {}; }
+    return lines.length > 0 ? { last_run_member_notes: lines } : { last_run_withheld: true };
+  } catch { return { last_run_withheld: true }; }
 }
 
 export function triggerDbRowToRecord(row: TriggerFullDbRow): TriggerRecord {
@@ -466,12 +472,14 @@ const UNHELD_SQL = `enabled != 0
 
 /**
  * Every term of {@link ARMED_SQL} except its time term: the owner's switch, the status, and
- * the consent of an unconfirmed agent or mandate. The webhook receiver reads it as "accepts a
- * delivery" ({@link TriggerStore.findWebhookReceiver}), because a webhook trigger never has a
- * `next_run_at`. Binds the same three parameters as {@link ARMED_SQL}, in the same order.
+ * the consent of an unconfirmed agent, backup plan or mandate. The webhook receiver reads it as
+ * "accepts a delivery" ({@link TriggerStore.findWebhookReceiver}), because a webhook trigger
+ * never has a `next_run_at`. Binds the same three parameters as {@link ARMED_SQL}, in the same
+ * order. A backup trigger runs only with the stamp of the Backups page's save
+ * (`backup-schedule.ts`): nothing else writes one, and a row without it is not the owner's plan.
  */
 const ACCEPTS_SQL = `${UNHELD_SQL}
-         AND NOT (effect = 'run_agent' AND COALESCE(confirmed_at, '') = '')
+         AND NOT (effect IN ('run_agent', 'backup') AND COALESCE(confirmed_at, '') = '')
          AND NOT (COALESCE(confirmed_at, '') = '' AND COALESCE(edited_by, created_by, '') LIKE ?)`;
 
 /**
@@ -483,6 +491,57 @@ const ACCEPTS_SQL = `${UNHELD_SQL}
  */
 const ARMED_SQL = `next_run_at IS NOT NULL
          AND ${ACCEPTS_SQL}`;
+
+/**
+ * A parked trigger whose run still holds the lease it asked under and has recorded no end since
+ * that lease was taken: the run that asked is the only holder a waiting row can have (the due
+ * query leaves a waiting row out, "Run now" refuses it, a takeover clears the lease with the
+ * wait). A recorded end at the very moment the lease was taken counts as no end. Binds one
+ * parameter: {@link WAITING}.
+ */
+const HELD_BY_ASKING_RUN_SQL = `status = ?
+         AND lease_holder IS NOT NULL
+         AND (last_run_at IS NULL OR last_run_at <= lease_since)`;
+
+/**
+ * {@link HELD_BY_ASKING_RUN_SQL} whose lease ran out without a renewal: the run that asked is
+ * taken for lost, as any run whose lease lapsed unrecorded. Left out: triggers whose runs come
+ * from events (`webhook`, `inbox_event`), and a plan that waits for the owner's stamp (the same
+ * term as in {@link ACCEPTS_SQL}). Binds three parameters, in this order: {@link WAITING}, now,
+ * {@link MANDATE_TAG_LIKE}.
+ */
+const LOST_WAIT_SQL = `${HELD_BY_ASKING_RUN_SQL}
+         AND lease_until IS NOT NULL
+         AND lease_until <= ?
+         AND source NOT IN ('webhook', 'inbox_event')
+         AND NOT (COALESCE(confirmed_at, '') = '' AND COALESCE(edited_by, created_by, '') LIKE ?)`;
+
+/**
+ * {@link HELD_BY_ASKING_RUN_SQL} whose lease still lives: the run that asked may be alive and end
+ * its own wait, or have died within the lease's lifetime. Left out, as in {@link LOST_WAIT_SQL}:
+ * triggers whose runs come from events (`webhook`, `inbox_event`). Binds two parameters, in this
+ * order: {@link WAITING}, now.
+ */
+const ASKING_RUN_LEASE_LIVES_SQL = `${HELD_BY_ASKING_RUN_SQL}
+         AND lease_until IS NOT NULL
+         AND lease_until > ?
+         AND source NOT IN ('webhook', 'inbox_event')`;
+
+/** What a lost wait looked like when it was settled: read before anything in the row is written. */
+export interface LostWait {
+  /** When the lost run took its lease: the start of the run that asked. */
+  readonly leaseSince: string;
+  /** The row's next run as it stood. */
+  readonly nextRunAt: string | null;
+}
+
+/** A second webhook trigger on the same connection and topic. */
+export class WebhookTopicTakenError extends Error {
+  constructor(readonly topic: WebhookTopic) {
+    super(`A webhook trigger for ${topic} on this connection exists already. Change that one or delete it first.`);
+    this.name = 'WebhookTopicTakenError';
+  }
+}
 
 /** What the webhook receiver needs of the trigger a route token names. */
 export interface WebhookReceiverRow {
@@ -829,7 +888,13 @@ export class TriggerStore {
     title: string;
     description?: string | undefined;
     pipelineId: string;
-    spec: { verifier: 'shopify-hmac' | 'shared-token'; sharedTokenHash?: string | undefined; mapping?: Readonly<Record<string, string>> | undefined };
+    spec: {
+      verifier: 'shopify-hmac' | 'shared-token';
+      sharedTokenHash?: string | undefined;
+      mapping?: Readonly<Record<string, string>> | undefined;
+      topic?: WebhookTopic | undefined;
+      subscriptionId?: string | undefined;
+    };
     routeTokenHash: string;
     sourceConnectionId?: string | undefined;
     scopeType?: string | undefined;
@@ -847,11 +912,19 @@ export class TriggerStore {
     const webhook: Record<string, unknown> = { verifier: params.spec.verifier };
     if (params.spec.sharedTokenHash !== undefined) webhook['shared_token_hash'] = params.spec.sharedTokenHash;
     if (params.spec.mapping !== undefined) webhook['mapping'] = params.spec.mapping;
+    if (params.spec.topic !== undefined) webhook['topic'] = params.spec.topic;
+    if (params.spec.subscriptionId !== undefined) webhook['subscription_id'] = params.spec.subscriptionId;
     this.db.transaction(() => {
       // `upsert` would update a row that has this id already, and keep its creator: a new
       // trigger takes no row over.
       if (this.db.prepare('SELECT 1 FROM triggers WHERE id = ?').get(params.id) !== undefined) {
         throw new Error(`A trigger with id "${params.id}" exists already.`);
+      }
+      // One trigger per connection and topic, checked in the insert's transaction. Two
+      // subscriptions on one topic get the same bytes, and a Shopify body is deduplicated for the
+      // whole instance, so a second trigger would only ever see duplicates.
+      if (params.spec.topic !== undefined && params.sourceConnectionId !== undefined && this.webhookTopicTaken(params.sourceConnectionId, params.spec.topic)) {
+        throw new WebhookTopicTakenError(params.spec.topic);
       }
       this.upsert({
         id: params.id,
@@ -882,6 +955,69 @@ export class TriggerStore {
       this.db.prepare('UPDATE triggers SET route_token_hash = ?, source_connection_id = ? WHERE id = ?')
         .run(params.routeTokenHash, params.sourceConnectionId ?? null, params.id);
     })();
+  }
+
+  /** Whether a webhook trigger on `connectionId` already serves `topic`, in any state. */
+  webhookTopicTaken(connectionId: string, topic: WebhookTopic): boolean {
+    return this.db.prepare(
+      `SELECT 1 FROM triggers WHERE source = 'webhook' AND source_connection_id = ?
+       AND json_extract(condition_json, '$.webhook.topic') = ? LIMIT 1`,
+    ).get(connectionId, topic) !== undefined;
+  }
+
+  /** The webhook triggers that serve `connectionId`, with their spec as stored. */
+  webhookTriggersOf(connectionId: string): WebhookReceiverRow[] {
+    const rows = this.db.prepare(
+      `SELECT id, condition_json, source_connection_id FROM triggers
+       WHERE source = 'webhook' AND source_connection_id = ? ORDER BY id`,
+    ).all(connectionId) as Array<{ id: string; condition_json: string; source_connection_id: string | null }>;
+    return rows.map((r) => ({ id: r.id, conditionJson: r.condition_json, sourceConnectionId: r.source_connection_id }));
+  }
+
+  /** Every webhook trigger with a subscription the instance created, whatever its state. */
+  subscribedWebhookTriggers(): WebhookReceiverRow[] {
+    const rows = this.db.prepare(
+      `SELECT id, condition_json, source_connection_id FROM triggers
+       WHERE source = 'webhook' AND json_extract(condition_json, '$.webhook.subscription_id') IS NOT NULL ORDER BY id`,
+    ).all() as Array<{ id: string; condition_json: string; source_connection_id: string | null }>;
+    return rows.map((r) => ({ id: r.id, conditionJson: r.condition_json, sourceConnectionId: r.source_connection_id }));
+  }
+
+  /** The webhook trigger `id` as the receiver reads it, in any state; `undefined` for any other row. */
+  webhookTrigger(id: string): WebhookReceiverRow | undefined {
+    const row = this.db.prepare(
+      "SELECT id, condition_json, source_connection_id FROM triggers WHERE id = ? AND source = 'webhook'",
+    ).get(id) as { id: string; condition_json: string; source_connection_id: string | null } | undefined;
+    return row === undefined ? undefined : { id: row.id, conditionJson: row.condition_json, sourceConnectionId: row.source_connection_id };
+  }
+
+  /**
+   * Set a webhook trigger's refusing state, only while it still names `subscriptionId`: a trigger
+   * re-enabled in between holds another subscription, which this state is not about.
+   */
+  setWebhookState(id: string, state: WebhookTriggerState, subscriptionId: string): boolean {
+    return this.db.prepare(
+      `UPDATE triggers SET condition_json = json_set(condition_json, '$.webhook.state', ?), updated_at = datetime('now')
+       WHERE id = ? AND source = 'webhook' AND json_extract(condition_json, '$.webhook.subscription_id') = ?`,
+    ).run(state, id, subscriptionId).changes > 0;
+  }
+
+  /**
+   * A webhook trigger opened again under a new route token and a new subscription: the token's
+   * hash, the subscription id and the end of the refusing state in one statement, so no moment
+   * exists in which the old token still opens the trigger or the new one opens it without its
+   * subscription. Only from the state `removed_by_provider` and the subscription `previousId`
+   * that state is about: a second re-enable that raced this one changes nothing.
+   */
+  replaceWebhookRoute(id: string, routeTokenHash: string, subscriptionId: string, previousId: string): boolean {
+    return this.db.transaction(() => this.db.prepare(
+      `UPDATE triggers SET route_token_hash = ?,
+         condition_json = json_remove(json_set(condition_json, '$.webhook.subscription_id', ?), '$.webhook.state'),
+         updated_at = datetime('now')
+       WHERE id = ? AND source = 'webhook'
+         AND json_extract(condition_json, '$.webhook.state') = 'removed_by_provider'
+         AND json_extract(condition_json, '$.webhook.subscription_id') = ?`,
+    ).run(routeTokenHash, subscriptionId, id, previousId).changes > 0)();
   }
 
   /** S3f write-cutover: flip the cron kill-switch DIRECTLY on engine.db, mirroring
@@ -1071,8 +1207,9 @@ export class TriggerStore {
       sets.push('confirmed_at = NULL', 'confirmed_by = NULL', 'confirmed_hosts = NULL', `consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}`);
       // An instruction rewritten in a turn that had read outside content carries that mark, as
       // one created there does (task_create). Add-only: a clean edit leaves a mark standing, or
-      // creating clean and editing later would shed it.
-      sets.push('created_untrusted = COALESCE(?, created_untrusted)');
+      // creating clean and editing later would shed it. The clean cause written out counts as a
+      // clean edit, never as a value that replaces a mark.
+      sets.push("created_untrusted = COALESCE(NULLIF(?, 'none'), created_untrusted)");
       values.push(params.editedUntrusted ?? null);
       // The new text has a new writer. One a caller does not name is unknown, and the writer of
       // the text it replaced would be a wrong answer, so it is cleared rather than kept. A write of
@@ -1574,6 +1711,50 @@ export class TriggerStore {
   releaseLease(id: string, holder: string): void {
     this.db.prepare('UPDATE triggers SET lease_holder = NULL, lease_until = NULL, lease_since = NULL WHERE id = ? AND lease_holder = ?')
       .run(id, holder);
+  }
+
+  /** Whether the trigger is parked under the lease of the run that asked, live or lapsed ({@link HELD_BY_ASKING_RUN_SQL}). */
+  heldByAskingRun(id: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM triggers WHERE id = ? AND ${HELD_BY_ASKING_RUN_SQL}`).get(id, WAITING) !== undefined;
+  }
+
+  /** Whether the trigger is parked under a lease of the run that asked that still lives at `now` ({@link ASKING_RUN_LEASE_LIVES_SQL}). */
+  askingRunLeaseLives(id: string, now: string = new Date().toISOString()): boolean {
+    return this.db.prepare(`SELECT 1 FROM triggers WHERE id = ? AND ${ASKING_RUN_LEASE_LIVES_SQL}`).get(id, WAITING, now) !== undefined;
+  }
+
+  /** Every parked trigger whose asking run's lease ran out unrecorded by `now` ({@link LOST_WAIT_SQL}). */
+  getLostWaiting(now: string = new Date().toISOString()): TriggerRecord[] {
+    const rows = this.db.prepare(
+      `SELECT ${TRIGGER_READ_COLS} FROM triggers WHERE ${LOST_WAIT_SQL} ORDER BY lease_until ASC`,
+    ).all(WAITING, now, MANDATE_TAG_LIKE) as TriggerFullDbRow[];
+    return rows.map(triggerDbRowToRecord);
+  }
+
+  /** Whether one trigger is such a lost wait now ({@link getLostWaiting}). */
+  isLostWait(id: string, now: string = new Date().toISOString()): boolean {
+    return this.db.prepare(`SELECT 1 FROM triggers WHERE id = ? AND ${LOST_WAIT_SQL}`).get(id, WAITING, now, MANDATE_TAG_LIKE) !== undefined;
+  }
+
+  /**
+   * Settle a lost wait ({@link getLostWaiting}) in one immediate transaction, without taking the
+   * lease: the conditions are read again inside it, and when one no longer holds (another process
+   * settled it, or the holder renewed) nothing is written. Otherwise, in this order: the lost
+   * run's start and the row's next run are read before any write, the wait ends `open`, `book`
+   * records the run's end with them, and the lease is cleared. A throw anywhere rolls all of it
+   * back, so the row stays as it was and is found again. `book` must write engine.db only.
+   */
+  settleLostWait<T>(id: string, now: string, book: (lost: LostWait) => T): { settled: true; value: T } | { settled: false } {
+    return this.db.transaction((): { settled: true; value: T } | { settled: false } => {
+      const row = this.db.prepare(`SELECT lease_since, next_run_at FROM triggers WHERE id = ? AND ${LOST_WAIT_SQL}`)
+        .get(id, WAITING, now, MANDATE_TAG_LIKE) as { lease_since: string | null; next_run_at: string | null } | undefined;
+      if (row === undefined || row.lease_since === null) return { settled: false };
+      const lost: LostWait = { leaseSince: row.lease_since, nextRunAt: row.next_run_at };
+      if (!this.endWait(id, 'open')) return { settled: false };
+      const value = book(lost);
+      this.db.prepare('UPDATE triggers SET lease_holder = NULL, lease_until = NULL, lease_since = NULL WHERE id = ?').run(id);
+      return { settled: true, value };
+    }).immediate();
   }
 
   /**

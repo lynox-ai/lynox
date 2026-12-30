@@ -19,7 +19,7 @@
  */
 import type { StoreRefreshOutcome } from './store-token-refresh.js';
 import { BULK_SENT_HEADERS, effectiveWriteMethod, gateReading, isGraphqlEndpoint, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, normalizeWritePath, outboundEffectField } from './outbound-write.js';
-import { shopifyReadRequest, shopifyWriteRequest, type ShopifyRead, type ShopifyWrite } from './shopify-graphql.js';
+import { shopifyReadRequest, shopifyWriteDetail, shopifyWriteRequest, type ShopifyGraphqlWrite, type ShopifyRead } from './shopify-graphql.js';
 import { TARGET_MAX, httpTarget } from './audit-log.js';
 import { isMeasuredWriteForm } from './bulk-write-forms.js';
 import { canonicalHost } from './canonical-host.js';
@@ -27,8 +27,9 @@ import { BULK_MAX_TARGET_BYTES, BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSour
 import type { BulkInvalidReason } from './bulk-ledger.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { contractGrants, isMintedShopifyWrite } from '../tools/permission-guard.js';
+import { brandOf, parseStoredContract } from '../tools/contract-proof.js';
 import { assertHostPolicy, fetchPinned, StoreRequestRefusedError, type HostPolicyContext } from './network-guard.js';
-import type { StorePass } from './store-pass.js';
+import { namesShopifyWebhook, type StorePass } from './store-pass.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import { urlScanForms } from './url-scan-forms.js';
 import { BulkForbiddenError, BulkRedirectError, BulkSecretError, BulkWriteConflict, BulkWriterHalt, BulkWriterStopped, type TargetWriter } from './bulk-apply.js';
@@ -350,14 +351,7 @@ export function writeMethodOf(contract: CapabilityContract): BulkWriteMethod | n
 
 /** A stored contract read back; `null` unless it has the shape {@link mintBulkContract} writes. */
 export function parseBulkContract(json: string | null): CapabilityContract | null {
-  if (json === null) return null;
-  try {
-    const c = JSON.parse(json) as Partial<CapabilityContract>;
-    if (!Array.isArray(c.grantedTools) || !Array.isArray(c.httpMethods) || !Array.isArray(c.hostPatterns) || !Array.isArray(c.pathPatterns)) return null;
-    return c as CapabilityContract;
-  } catch {
-    return null;
-  }
+  return parseStoredContract(json);
 }
 
 /**
@@ -477,7 +471,7 @@ export interface ExternalClient {
    * non-empty `userErrors` is `refused` — the store did not act on it — and so is reported by
    * `onRefused` like any refusal.
    */
-  graphqlWrite(url: string, write: ShopifyWrite, signal?: AbortSignal, onSend?: () => void, onRefused?: () => void): Promise<ExternalRead>;
+  graphqlWrite(url: string, write: ShopifyGraphqlWrite, signal?: AbortSignal, onSend?: () => void, onRefused?: () => void): Promise<ExternalRead>;
   /** Requests that went out — each is one billable call on a per-call profile. */
   readonly sent: number;
   /**
@@ -547,6 +541,13 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
     if (graphql !== undefined && !isGraphqlEndpoint(url)) return { kind: 'not_granted' };
     // A GraphQL read sends the body built for it, unchanged: the contract compares those bytes.
     const payload = graphql !== undefined ? graphql.body : method !== 'GET' ? JSON.stringify(body) : undefined;
+    // No bulk request to a store names a webhook, read or write, previewed, applied or undone: a
+    // subscription's address carries a trigger's route token, and a subscription decides where the
+    // store sends its events. The same check as the agent's own request (`namesShopifyWebhook`).
+    // Only the instance's grant for its own subscriptions sends one, as the body it minted
+    // (`withShopifyWebhookSubscription`, `webhook-subscriptions.ts`).
+    const ownSubscriptionGrant = graphql !== undefined && brandOf(deps.contract)?.kind === 'webhook_subscription';
+    if (!ownSubscriptionGrant && namesShopifyWebhook(url, payload)) return { kind: 'blocked' };
     // The records decide the body, and a top-level `_method` field in it is read by some
     // servers as the request's method: the contract is checked against what such a server does.
     const gated = effectiveWriteMethod(method, { 'content-type': 'application/json' }, url, payload);
@@ -675,7 +676,7 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
       const body = shopifyWriteRequest(write);
       return body === null
         ? Promise.resolve({ kind: 'not_granted' })
-        : send('POST', url, undefined, signal, onSend, onRefused, BULK_MAX_TARGET_BYTES, { body, detail: `${write.form} ${write.gid}`, writes: true });
+        : send('POST', url, undefined, signal, onSend, onRefused, BULK_MAX_TARGET_BYTES, { body, detail: shopifyWriteDetail(write), writes: true });
     },
   };
 }
@@ -995,7 +996,15 @@ export function externalWriter(client: ExternalClient, opts: {
       if (back === 'foreign') return { result, actual: { value: after.value, estimated: true } };
       const digests = opts.digestsOf?.(key);
       const actual = digests === undefined ? { value: back, estimated: false } : { value: back, estimated: false, digests };
-      const kept = opts.readBack?.(value, back) ?? 'kept';
+      // The write went through, whatever this reading does: one that throws tells nothing of what the
+      // store holds, so it counts as markup added, as a value that cannot be read does. The target is
+      // recorded as written and the run halts for a person to look.
+      let kept: 'added' | 'rewritten' | 'kept';
+      try {
+        kept = opts.readBack?.(value, back) ?? 'kept';
+      } catch {
+        kept = 'added';
+      }
       if (kept === 'added') return { result, actual, hostAddedMarkup: true };
       return kept === 'rewritten' ? { result, actual, hostRewrote: true } : { result, actual };
     },

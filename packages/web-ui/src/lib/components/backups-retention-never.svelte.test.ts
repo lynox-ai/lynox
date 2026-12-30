@@ -26,7 +26,7 @@ beforeEach(() => {
 	document.body.appendChild(target);
 	puts = [];
 	putStatus = 200;
-	stored = { backup_retention_days: 0, backup_encrypt: false };
+	stored = { backup_retention_days: 0, backup_encrypt: false, billing_tier_set: false };
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		if (u.endsWith('/config') && init?.method === 'PUT') {
@@ -181,7 +181,7 @@ describe('BackupsView with a stored retention of 0 ("never delete")', () => {
 
 describe('BackupsView with a stored number of days', () => {
 	it('shows the days in the field and no never-delete notice', async () => {
-		stored = { backup_retention_days: 30, backup_encrypt: false };
+		stored = { backup_retention_days: 30, backup_encrypt: false, billing_tier_set: false };
 		await render();
 		expect(target.textContent).not.toContain(NEVER());
 		expect(retentionInput().value).toBe('30');

@@ -70,6 +70,9 @@ function formatMessage(channelName: string, msg: unknown): string {
       const parts = [`agent=${s(data['agent'])}`, `tool=${s(data['name'])}`, `${dur}`, ok];
       if (!data['success'] && data['error']) parts.push(`error=${maskTokenPatterns(trunc(s(data['error']), 200))}`);
       if (data['input']) parts.push(`input=${trunc(s(data['input']), 120)}`);
+      // A chat that read a store, or whose state could not be checked, sends neither input nor
+      // error (agent.ts `_toolEndText`).
+      if (data['contained'] === true) parts.push('input and error not logged: the chat read a store, or this could not be checked');
       return `[${ts}] ${padded}  ${parts.join(' ')}`;
     }
 

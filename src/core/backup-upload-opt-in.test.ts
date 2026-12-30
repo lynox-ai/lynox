@@ -357,6 +357,8 @@ describe('createBackup — an unencrypted archive never leaves the machine', () 
   it('backupFailureDetail gives the reason, or the fallback, unless the process reduces error text', () => {
     expect(backupFailureDetail('disk full', 'unknown')).toBe(': disk full');
     expect(backupFailureDetail(undefined, 'unknown')).toBe(': unknown');
+    // A file name with a line break does not write a log line of its own.
+    expect(backupFailureDetail('EACCES, open \'a\n[lynox] Backup created\u001b[2K\'', 'unknown')).toBe(": EACCES, open 'a [lynox] Backup created [2K'");
     reduceErrorTextForProcess();
     try {
       expect(backupFailureDetail('Missing file: workspace/Kundenliste.xlsx', 'unknown')).toBe('');

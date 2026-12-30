@@ -99,6 +99,24 @@ export function parseArtifactIdFromResult(result: string | undefined): string {
 	return m ? m[1]! : '';
 }
 
+/** The types a saved report can have in a store chat: the store takes no other type for one. */
+const STORE_CHAT_TYPES: ReadonlySet<string> = new Set(['markdown', 'mermaid']);
+/** The types the gallery lists a report of a store chat as: any other type it lists as text. */
+const STORE_CHAT_LISTED: ReadonlySet<string> = new Set(['markdown', 'mermaid', 'text']);
+
+/** The type a saved artifact's card shows. In a store chat (`contained`): the type the gallery
+ *  lists for the artifact when it is one a report of such a chat can have, else markdown for a
+ *  save without a type, the asked type for markdown or mermaid, and text for any other; never
+ *  html. A listed type outside those is not taken: the id comes from the save's result line,
+ *  whose title the model writes. Elsewhere, as the call asked, html for a save without a type:
+ *  the gallery holds the artifact's current type, which can differ from the save the card shows. */
+export function savedCardType(opts: { stored: string | undefined; asked: unknown; contained: boolean }): string {
+	const asked = typeof opts.asked === 'string' ? opts.asked : undefined;
+	if (!opts.contained) return asked ?? 'html';
+	if (opts.stored !== undefined && STORE_CHAT_LISTED.has(opts.stored)) return opts.stored;
+	return asked === undefined ? 'markdown' : STORE_CHAT_TYPES.has(asked) ? asked : 'text';
+}
+
 /** The fence marker that carries the gallery id, or '' when there is no id. */
 export function artifactIdMarker(id: string): string {
 	return id ? `<!-- lynox-artifact-id: ${id} -->\n` : '';

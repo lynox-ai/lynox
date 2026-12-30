@@ -1098,6 +1098,64 @@ function switchedContainedTool(name: string): boolean {
 }
 
 /**
+ * The scopes a store connection may hold for a chat to read the store through it. A chat that reads
+ * a store is contained, and it reads every object the connection's token may read: a token that can
+ * read customers, orders or deliveries would bring their names, addresses, mail addresses and phone
+ * numbers into the chat. So the bound is what the token may do, not which fields the chat asks for.
+ *
+ * Products, their media, inventory and locations, translations and the store's languages, and the
+ * scopes Shopify reports along with them (a write scope's read). Set from the scope a real grant on
+ * a development store answered on 2026-12-28 (`write_products,write_files,write_translations,read_locales`,
+ * the installation holding `read_products`, `read_files` and `read_translations` besides): such a
+ * connection is not refused. `read_fulfillments` stays out, as it carries delivery addresses; so
+ * does every scope not named here, one Shopify adds later included.
+ */
+export const CONTAINED_STORE_SCOPES: ReadonlySet<string> = Object.freeze(new Set<string>([
+  'read_products',
+  'write_products',
+  'read_files',
+  'write_files',
+  'read_inventory',
+  'write_inventory',
+  'read_locations',
+  'read_translations',
+  'write_translations',
+  'read_locales',
+]));
+
+/**
+ * Whether a chat may read a store through a connection whose grant names `granted`: only when the
+ * grant names its scopes and every one of them is in {@link CONTAINED_STORE_SCOPES}. A grant that
+ * names none (a connection from before the scopes were recorded, or a provider that answered none)
+ * is not known to be narrow, and is refused.
+ */
+export function containedStoreScopesAllowed(granted: unknown): boolean {
+  if (!Array.isArray(granted) || granted.length === 0) return false;
+  return granted.every((scope) => typeof scope === 'string' && CONTAINED_STORE_SCOPES.has(scope));
+}
+
+/** How many scopes beyond the list a refusal names; more are said as "and others". */
+const BEYOND_NAMED_MAX = 10;
+
+/** A scope as Shopify spells one: lower-case letters, digits and underscores. */
+const SCOPE_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * The scopes of a grant that keep a chat out ({@link containedStoreScopesAllowed}), as a refusal
+ * names them: each once, in the grant's order, at most {@link BEYOND_NAMED_MAX}. `null` for a grant
+ * that records no list of them, which is refused as unknown. A name not spelled as a scope is not repeated (it
+ * comes from the provider's answer and would enter the chat), and is said as "others".
+ */
+export function scopesBeyondContained(granted: unknown): { named: string[]; others: boolean } | null {
+  // Not recorded as a list of names (a profile file edited by hand included): nothing is known.
+  if (!Array.isArray(granted) || granted.length === 0) return null;
+  const beyond = [...new Set(granted.filter((scope) => typeof scope !== 'string' || !CONTAINED_STORE_SCOPES.has(scope)))];
+  const spelled = beyond.filter((scope): scope is string => typeof scope === 'string' && SCOPE_NAME.test(scope));
+  const named = spelled.slice(0, BEYOND_NAMED_MAX);
+  return { named, others: named.length < beyond.length };
+}
+
+/**
  * Hosts a contained chat may reach besides the store's own, such as the store's asset CDN.
  * Empty: which hosts a store's data is served from has not been measured yet, and a host named
  * here without that could carry the data out.

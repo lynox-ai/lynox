@@ -5,7 +5,7 @@ import type { PlannedPipeline } from '../types/pipeline.js';
 import { dropContentChats, markCreatedFromChat, readContentChatRows, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { storedUntrustedCause, type UntrustedCause } from './untrusted-signals.js';
 import { workflowIsErased } from './erased-plans.js';
-import { mandateTouched, nextWorkflowStamp, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
+import { mandateTouched, nextWorkflowStamp, stampedReadHosts, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, workflowStepHosts, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
 
 /**
  * Escape LIKE metacharacters so a `%`/`_` in a (possibly client-supplied) id
@@ -181,7 +181,7 @@ export class WorkflowStore {
    * anything other than 'none' the row keeps it: a later clean save does not clear it, as a
    * trigger keeps its `created_untrusted`. A clean save stores 'none', so a row whose column is
    * NULL was saved before the mark existed (or by a write that knows no chat) and stays NULL
-   * until a save brings a mark ({@link readsForeign}).
+   * until a save brings a mark ({@link readsForeign}); a run reads it as marked ({@link takenIn}).
    *
    * `madeFromChat` says a chat makes the workflow (`madeFromChatOf`): a save that creates the row
    * marks it as made from a chat (`created_from_chat`); a later save never does.
@@ -331,6 +331,11 @@ export class WorkflowStore {
     return marks !== undefined && mandateTouched(planAuthorshipOfWorkflow(marks));
   }
 
+  /** The hosts a run of exactly `planned` may read from without asking (`stampedReadHosts`). */
+  stampedReadHosts(planned: PlannedPipeline): ReadonlySet<string> | undefined {
+    return stampedReadHosts(this.engine, planned);
+  }
+
   /** The digest the owner's stamp of `planned` would carry, with this engine's hash. */
   stampDigest(planned: PlannedPipeline): string {
     return workflowStampDigest(this.engine, planned).digest;
@@ -350,11 +355,25 @@ export class WorkflowStore {
 
   /**
    * What the chats that wrote the workflow with exactly this id had read (`upsert`'s `takenIn`),
-   * read as `storedUntrustedCause` reads a trigger's: 'none' without a mark or without the row.
+   * for a run of it. Only a row a save marked 'none' reads clean. A row without a mark it can
+   * read (saved before the mark existed, or by a write that knows no chat) reads as having
+   * read outside content, as {@link readsForeign} reads it: nothing records where its text came
+   * from ({@link originUnrecorded}). Without the row: 'none', nothing stored runs.
    */
   takenIn(id: string): UntrustedCause {
     const r = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null } | undefined;
-    return storedUntrustedCause(r?.created_untrusted);
+    if (r === undefined || r.created_untrusted === 'none') return 'none';
+    const cause = storedUntrustedCause(r.created_untrusted);
+    return cause === 'none' ? 'conversation' : cause;
+  }
+
+  /**
+   * Whether the workflow with exactly this id has a row whose origin nothing records: the case
+   * in which {@link takenIn} reads a mark the row does not carry. False without the row.
+   */
+  originUnrecorded(id: string): boolean {
+    const r = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null } | undefined;
+    return r !== undefined && r.created_untrusted !== 'none' && storedUntrustedCause(r.created_untrusted) === 'none';
   }
 
   /**
@@ -396,8 +415,14 @@ export class WorkflowStore {
    * {@link rename}, does NOT bump `updated_at` (no list reorder). `expectDigest`: write only if
    * the definition still has that digest (the owner's stamp act, against what its preview showed).
    * Returns false when the row is missing, unreadable, or no longer has `expectDigest`.
+   *
+   * `withHosts`: the owner's confirm from the stamp preview, which showed the hosts the steps name.
+   * The stamp then lists them, taken from the definition read here, the one the digest was compared
+   * on (`workflowStepHosts`), never from the caller. Only with `expectDigest`. When the stamp
+   * already holds, only the list is written, in this transaction and after the same comparison.
+   * Every other write of the stamp replaces the whole object and lists none.
    */
-  stampCurrent(id: string, at: string, expectDigest?: string | undefined): boolean {
+  stampCurrent(id: string, at: string, expectDigest?: string | undefined, withHosts?: true | undefined): boolean {
     if (id === '') return false;
     return this.db.transaction((): boolean => {
       const row = this.db.prepare('SELECT definition_json FROM workflows WHERE id = ?').get(id) as { definition_json: string } | undefined;
@@ -405,11 +430,18 @@ export class WorkflowStore {
       let planned: PlannedPipeline;
       try { planned = JSON.parse(row.definition_json) as PlannedPipeline; } catch { return false; }
       if (expectDigest !== undefined && workflowStampDigest(this.engine, planned).digest !== expectDigest) return false;
+      const hosts = withHosts === true && expectDigest !== undefined ? workflowStepHosts(planned) : undefined;
       const stamp = nextWorkflowStamp(this.engine, planned, at);
-      if (stamp === null) return true;
+      if (stamp === null) {
+        if (hosts !== undefined) {
+          this.db.prepare("UPDATE workflows SET definition_json = json_set(definition_json, '$.stamp.hosts', json(?)) WHERE id = ?")
+            .run(JSON.stringify(hosts), id);
+        }
+        return true;
+      }
       this.db.prepare(
         "UPDATE workflows SET definition_json = json_set(definition_json, '$.confirmedAt', ?, '$.stamp', json(?)) WHERE id = ?",
-      ).run(stamp.at, JSON.stringify(stamp), id);
+      ).run(stamp.at, JSON.stringify(hosts === undefined ? stamp : { ...stamp, hosts }), id);
       return true;
     })();
   }

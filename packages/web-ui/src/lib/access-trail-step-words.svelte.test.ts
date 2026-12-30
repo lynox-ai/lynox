@@ -129,5 +129,8 @@ describe('the word of a step', () => {
 		expect(stepWord('plan:answer', 'prompt:p-1').key).toBe('question_answered');
 		expect(stepWord('DELETE /api/sessions/:id', '/api/sessions/s-1').key).toBe('chat_closed');
 		expect(stepWord('POST /api/sessions', '/api/sessions').key).toBe('chat_started');
+		expect(stepWord('plugin-door:allow', 'shop.example.com rest acme-pay/v1').key).toBe('plugin_door_allowed');
+		expect(stepWord('plugin-door:take-back', 'shop.example.com rest acme-pay/v1').key).toBe('plugin_door_taken_back');
+		expect(stepWord('DELETE /api/plugin-door-allows/:host/:door/:name', '/api/plugin-door-allows/shop.example.com/rest/acme-pay%2Fv1').key).toBe('plugin_door_removed');
 	});
 });

@@ -490,15 +490,15 @@ describe('a translation this check cannot place', () => {
 
   it('refuses a source past the bound before any other check reads it', () => {
     const r = checkTranslatedMarkup(`<p>${'a'.repeat(MARKUP_MAX_BYTES)}</p>`, '<p><script>x()</script></p>');
-    expect(r.ok ? null : r.detail).toBe('The translation or its source is larger or nested deeper than this check reads.');
+    expect(r.ok ? null : r.detail).toBe('The translation or its source is larger or nested deeper than this check reads, or cannot be read as HTML.');
     // A source the shape check would refuse first, read after the bound all the same.
     const s = checkTranslatedMarkup(`<p>${'a'.repeat(MARKUP_MAX_BYTES)}</p><ul><li>x</li></ul>`, '<p>a</p>');
-    expect(s.ok ? null : s.detail).toBe('The translation or its source is larger or nested deeper than this check reads.');
+    expect(s.ok ? null : s.detail).toBe('The translation or its source is larger or nested deeper than this check reads, or cannot be read as HTML.');
   });
 
   it('refuses a tree whose parser copied one attribute onto more elements than the bound holds, on either side and before any other check', () => {
     const copied = `<p><b class="${'x'.repeat(4_000)}">a${'<p>a'.repeat(400)}</b></p>`;
-    const detail = 'The translation or its source is larger or nested deeper than this check reads.';
+    const detail = 'The translation or its source is larger or nested deeper than this check reads, or cannot be read as HTML.';
     // Each target would be refused otherwise first: open at its end, or with a tag the parser drops.
     for (const [source, target] of [[copied, '<p><script>x()</script></p>'], ['<ul><li>x</li></ul>', copied], ['<p>a</p>', `${copied}<p><img src="x"`], ['<p>a</p>', `${copied}</div>`]] as const) {
       const r = checkTranslatedMarkup(source, target);
