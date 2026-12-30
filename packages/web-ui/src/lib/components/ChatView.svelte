@@ -2621,6 +2621,18 @@
 										aria-hidden="true"
 									>{row.status === 'running' ? '…' : row.status === 'error' ? '✗' : '·'}</span>
 									<span class="truncate">{row.action}{row.subjects.length > 0 ? ': ' + row.subjects.join(', ') : ''}</span>
+									<!-- A call that came back without success, as the transcript's row says it: a failed form
+									     says it already, so the words are for a screen reader only; a noun or a raw name
+									     says nothing either way, so its row shows them, after the panel's separator: without
+									     it "shop unsuccessful" read as a name, "npm test unsuccessful" as an argument. -->
+									{#if row.status === 'done' && row.outcome === 'unsuccessful'}
+										{#if row.failedWord}
+											<span class="sr-only">{t('chat.tool.unsuccessful')}</span>
+										{:else}
+											<span class="shrink-0 text-text-subtle/50" aria-hidden="true">·</span>
+											<span class="shrink-0" data-testid="spawn-row-unsuccessful">{t('chat.tool.unsuccessful')}</span>
+										{/if}
+									{/if}
 								</li>
 							{/each}
 						</ul>
@@ -3389,10 +3401,12 @@
 										<!-- A call that returned without doing what was asked: no mark, not danger. A row
 										     that reads its failed form says it already, so the words are for a screen reader
 										     only and soft and hard still differ there; a noun says nothing either way, so
-										     its row shows them. The model usually deals with it in its answer. -->
+										     its row shows them: at the row's end on a narrow screen, after a separator where it
+										     follows the subject. The model usually deals with it in its answer. -->
 										{#if gBlock.failedWord}
 											<span class="sr-only">{t('chat.tool.unsuccessful')}</span>
 										{:else}
+											<span aria-hidden="true" class="hidden md:inline md:ml-1 text-[10px] text-text-subtle/50">·</span>
 											<span class="ml-auto md:ml-1 text-[11px] md:text-[10px]">{t('chat.tool.unsuccessful')}</span>
 										{/if}
 									{:else if !isRunning}
