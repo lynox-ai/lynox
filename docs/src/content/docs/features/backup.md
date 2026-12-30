@@ -222,7 +222,7 @@ curl -X POST http://localhost:3000/api/backups/{id}/restore
 
 Each listed backup carries `file_count` and `total_bytes` (the number and the summed size of its files). The list of the files themselves is left out; `GET /api/backups?files=1` includes it.
 
-`{id}` is a `backup_id` from the list. A restore takes only a backup the list shows: a folder in the backup folder under the name lynox gave it. A backup still being written, a folder copied in under another name, and a link answer `404`. To restore a backup copied from elsewhere, keep its folder name.
+`{id}` is a `backup_id` from the list. A restore looks only at folders in the backup folder whose name has the form lynox gives a backup. A backup still being written, a folder under a name of another form, and a link answer `404`. A backup copied in from elsewhere keeps its folder name. If it was not made under this instance's vault key, the restore answers `409` with `code: "unverified_backup"` until the request body carries `{"allow_unverified": true}`; a backup encrypted under another vault key cannot be read at all.
 
 :::caution
 Restoring a backup replaces your current data. Make sure to create a fresh backup before restoring an older one.
