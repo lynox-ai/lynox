@@ -1099,10 +1099,10 @@ export class BackupManager {
     const start = Date.now();
     const now = new Date();
     let timestamp = now.toISOString().replace(/[:.]/g, '').slice(0, 19) + 'Z';
-    // Avoid collision if two backups run within the same second
+    // Avoid collision if two backups run within the same second, and with a temp left under the name
     let finalDir = join(this.backupDir, timestamp);
     let suffix = 1;
-    while (existsSync(finalDir)) {
+    while (existsSync(finalDir) || existsSync(`${finalDir}.tmp`)) {
       timestamp = `${now.toISOString().replace(/[:.]/g, '').slice(0, 19)}Z-${String(suffix)}`;
       finalDir = join(this.backupDir, timestamp);
       suffix++;
@@ -1259,8 +1259,8 @@ export class BackupManager {
       // An erasure that began while the copy was made: the copy does not stay, checked or not, nor go up to Drive.
       if (this.storeErasureSeen() !== seen) {
         // Broken before anything else. Then it goes back to its temp name, still in flight, so no list
-        // takes it, after a restart either, and a removal that fails leaves a temp the next backup
-        // removes a day later. If that rename fails, it is removed under its own name, manifest first.
+        // takes it, after a restart either; a removal that fails leaves a temp that goes after 24 h
+        // unchanged, at the next backup. If that rename fails, it is removed under its own name, manifest first.
         this._broken.add(timestamp);
         let gone = finalDir;
         try {
@@ -1273,7 +1273,7 @@ export class BackupManager {
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code ?? 'unknown error';
           process.stderr.write(gone === tmpDir
-            ? `[lynox:backup] A backup made while a store connection's data began to be erased could not be removed (${code}) — it is no longer listed, and the next backup removes it a day later\n`
+            ? `[lynox:backup] A backup made while a store connection's data began to be erased could not be removed (${code}) — it is no longer listed, and goes after 24 h unchanged, at the next backup\n`
             : `[lynox:backup] A backup made while a store connection's data began to be erased could not be removed (${code}) — remove the newest backup folder by hand\n`);
         }
         return erasureRefused(this.lynoxDir, start);

@@ -667,7 +667,7 @@ describe('a backup while a store connection\'s erasure is open', () => {
       const log = vi.spyOn(process.stderr, 'write').mockImplementation((l) => { lines.push(String(l)); return true; });
       expect(await backups.createBackup()).toMatchObject({ success: false, code: 'store_erasure_open' });
       log.mockRestore();
-      expect(lines.join('')).toContain('could not be removed (EACCES) — it is no longer listed, and the next backup removes it a day later');
+      expect(lines.join('')).toContain('could not be removed (EACCES) — it is no longer listed, and goes after 24 h unchanged, at the next backup');
       // The whole copy is still there, manifest included, but under its temp name only.
       expect(readdirSync(backupDir)).toEqual([`${name}.tmp`]);
       expect(existsSync(join(temp(), 'manifest.json'))).toBe(true);
@@ -681,6 +681,60 @@ describe('a backup while a store connection\'s erasure is open', () => {
       }
     } finally {
       if (name !== '' && existsSync(temp())) chmodSync(temp(), 0o700);
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a copy an erasure began under that cannot be renamed is removed under its own name, and a removal that fails says to remove it by hand', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    let name = '';
+    class MarkedMidway extends BackupManager {
+      asked = 0;
+      protected override storeErasureSeen(): string | null {
+        if (++this.asked === 1) return 'none';
+        // Neither the backup folder nor the copy's own can be written: the rename and the removal both throw.
+        name = readdirSync(backupDir)[0]!;
+        chmodSync(join(backupDir, name), 0o500);
+        chmodSync(backupDir, 0o500);
+        return null;
+      }
+    }
+    const backups = new MarkedMidway(dir, { backupDir, retentionDays: 30, encrypt: false, maxAgeDays: 30 }, null);
+    try {
+      const lines: string[] = [];
+      const log = vi.spyOn(process.stderr, 'write').mockImplementation((l) => { lines.push(String(l)); return true; });
+      expect(await backups.createBackup()).toMatchObject({ success: false, code: 'store_erasure_open' });
+      log.mockRestore();
+      expect(readdirSync(backupDir)).toEqual([name]);
+      expect(lines.join('')).toContain('could not be removed (EACCES) — remove the newest backup folder by hand');
+      const state = (backups as unknown as { checkState(name: string): string }).checkState(name);
+      expect(state).toBe('broken');
+    } finally {
+      chmodSync(backupDir, 0o700);
+      if (name !== '') chmodSync(join(backupDir, name), 0o700);
+    }
+  });
+
+  it('a backup started in the second of a temp left behind takes the next name, and nothing of that temp', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const backupDir = join(dir, 'backups');
+    class Clear extends BackupManager {
+      protected override storeErasureSeen(): string | null { return 'none'; }
+    }
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-03-04T05:06:07.000Z'));
+      const at = new Date().toISOString().replace(/[:.]/g, '').slice(0, 19) + 'Z';
+      // What a copy thrown away and not removed leaves: its temp, with a file the new backup does not write.
+      mkdirSync(join(backupDir, `${at}.tmp`), { recursive: true });
+      writeFileSync(join(backupDir, `${at}.tmp`, 'left.txt'), 'from the copy thrown away');
+      const made = await new Clear(dir, { backupDir, retentionDays: 30, encrypt: false }, null).createBackup();
+      expect(made.success).toBe(true);
+      expect(basename(made.path)).toBe(`${at}-1`);
+      expect(existsSync(join(made.path, 'left.txt'))).toBe(false);
+      expect(existsSync(join(backupDir, `${at}.tmp`, 'left.txt'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
     }
   });
 
