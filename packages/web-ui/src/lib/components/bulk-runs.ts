@@ -207,8 +207,9 @@ export interface BulkRunDetailData extends BulkRun {
 	/** The targets the run writes that state a number nothing they read carries, of how many it
 	 *  writes, and whether it kept what it read (else the legend says it compared with the old text
 	 *  alone). `seen`: how many of those targets came on screen on the owner's page; the approval
-	 *  waits until all did or were taken out. Null where the run cannot be approved. */
-	unsourced?: { targets: number; of: number; read: boolean; products?: boolean | undefined; seen?: number | undefined } | null | undefined;
+	 *  waits until all did or were taken out. `sameValue`: whether the run writes one value to every
+	 *  target (a list without a rule). Null where the run cannot be approved. */
+	unsourced?: { targets: number; of: number; read: boolean; products?: boolean | undefined; seen?: number | undefined; sameValue?: boolean | undefined } | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
 	/** Whether the engine asks the owner's confirmation of an unmeasured form before approving or
@@ -236,6 +237,9 @@ export interface BulkRunDetailData extends BulkRun {
 	 *  change arrived. A target whose sends the host all refused is in neither. Absent from an
 	 *  engine before this field. */
 	undoableParts?: { written: number; open: number };
+	/** Targets the write found already holding their planned value: counted as unchanged, never
+	 *  written, so an undo leaves them as they are. Optional: an older engine sends none. */
+	foundAsPlanned?: number | undefined;
 	/** For an undo: how many of the targets it gives a value back take back a write never confirmed. */
 	undoOpen?: number;
 	/** A Shopify run that writes through a connection a mandate set up, shown to the owner before the
@@ -1299,13 +1303,17 @@ export interface BulkTarget {
 	seq: number;
 	key: string;
 	/** A Shopify product's title or a WooCommerce product's name as the store answered the preview's
-	 *  read. Optional: an older engine sends none, nor does an image target, any other target or a
-	 *  product without one. Text, never markup. */
+	 *  read; on an image target of a Shopify image run, its product's title from the media list.
+	 *  Optional: an older engine sends none, nor does any other target or a product without one.
+	 *  Text, never markup. */
 	title?: string | undefined;
 	/** Another target of the run holds the same title: the page tells the two apart (U-685). */
 	titleShared?: true | undefined;
 	/** Beside `titleShared` only: the product's handle (a WooCommerce product's slug) as the same read answered. */
 	handle?: string | undefined;
+	/** An image target of a Shopify image run: where it sits, as the run's media list answered
+	 *  ({@link BulkTargetImage}). Absent on every other target and from an older engine. */
+	image?: BulkTargetImage | undefined;
 	sentUnchanged?: string[] | undefined;
 	/** The fields the verdict left unwritten, each with why, in the order of the rule's schema.
 	 *  Absent where there is none, on a refused target and from an older engine. `missing`: with
@@ -1322,6 +1330,9 @@ export interface BulkTarget {
 	deselected: boolean;
 	/** This run wrote it (not found already as planned). Optional: an older engine sends neither. */
 	written?: boolean | undefined;
+	/** The write found it already holding its planned value and sent nothing (the head's
+	 *  unchanged): its row says so instead of a change. Set only where it holds. */
+	found?: true | undefined;
 	/** A rollback or an undo took this run's write back. */
 	undone?: boolean | undefined;
 	/** Beside an error on a target still to write only: recorded as applied. Optional: an older
@@ -1592,6 +1603,47 @@ const SHOPIFY_PRODUCT_GID = /^gid:\/\/shopify\/Product\/(\d+)$/;
  *  key is never shown: the product is named by its title or number, the locale by its language. */
 const SHOPIFY_TRANSLATION_TARGET = /^gid:\/\/shopify\/Product\/([1-9][0-9]*)#([a-z]{2,3}(?:-(?:[A-Z]{2}|[A-Z][a-z]{3}))?)\/[a-z_]+$/;
 
+/** Where an image target sits, as the engine's list of its run answered: its position among its
+ *  product's images (`n`, from 1), how many there are (`of`, only where the list held all of them),
+ *  its product's number (`parent`), and whether the list showed it at another product too. */
+export interface BulkTargetImage {
+	n: number;
+	of?: number | undefined;
+	parent: number;
+	shared?: true | undefined;
+}
+
+/** A Shopify image's key, exactly as the engine lists it. Never shown as a name. */
+const SHOPIFY_MEDIA_IMAGE_GID = /^gid:\/\/shopify\/MediaImage\/[1-9][0-9]*$/;
+
+/** Whether a target is an image of a Shopify image run: its key is an image's, on a store. */
+export function bulkIsShopifyImage(targetSystem: string, target: { key: string }): boolean {
+	return bulkIsShopifyHost(bulkHostOf(targetSystem)) && SHOPIFY_MEDIA_IMAGE_GID.test(target.key);
+}
+
+/** The image part of an image target's name: „Bild 2 von 3“ where the list held all of its
+ *  product's images, else „Bild 2“, each with „ · auch an anderen Produkten“ where the list showed the
+ *  same image at another product too. `titled`: it follows its product's title (EN lower case). Null
+ *  without a position: a target listed before positions were kept. */
+export function bulkImagePlaceText(image: Pick<BulkTargetImage, 'n' | 'of' | 'shared'> | undefined, titled: boolean, i18n: Pick<BulkI18n, 'tf'>): string | null {
+	if (image === undefined) return null;
+	const n = String(image.n);
+	const place = image.of !== undefined
+		? i18n.tf(titled ? 'bulk.target.image_n_of' : 'bulk.target.image_alone_n_of', { n, of: String(image.of) })
+		: i18n.tf(titled ? 'bulk.target.image_n' : 'bulk.target.image_alone_n', { n });
+	return image.shared === true ? `${place} · ${i18n.tf('bulk.target.image_shared', {})}` : place;
+}
+
+/** An image target's whole name as one line: „<Produkt> · Bild 2 von 3“, without a title
+ *  „Bild 2 von 3“, without a title and a position „Bild ohne Namen“. Never its key. The title is the
+ *  store's text, every hidden character shown. */
+export function bulkImageName(title: string | undefined, image: Pick<BulkTargetImage, 'n' | 'of' | 'shared'> | undefined, i18n: Pick<BulkI18n, 'tf'>): string {
+	const named = title !== undefined && title.trim() !== '' ? bulkVisibleText(title) : null;
+	const place = bulkImagePlaceText(image, named !== null, i18n);
+	if (named !== null) return place === null ? named : `${named} · ${place}`;
+	return place ?? i18n.tf('bulk.target.image_unnamed', {});
+}
+
 /** How a target is named to the owner. On a Shopify run with a product key, or a translation
  *  target of one: its number and the link to it in the store's admin (https, the run's own host),
  *  and on a translation target the locale it writes (`locale`). Anything else is named by its key
@@ -1600,11 +1652,20 @@ export interface BulkTargetName {
 	number: string | null;
 	adminUrl: string | null;
 	locale?: string | undefined;
+	/** An image of a Shopify image run: named by its product and its place ({@link bulkImageName}),
+	 *  linked to its product in the store's admin where the list gave the product. */
+	image?: true | undefined;
 }
 
-export function bulkTargetName(targetSystem: string, target: { key: string }): BulkTargetName {
+export function bulkTargetName(targetSystem: string, target: { key: string; image?: Pick<BulkTargetImage, 'parent'> | undefined }): BulkTargetName {
 	const host = bulkHostOf(targetSystem);
 	if (!bulkIsShopifyHost(host)) return { number: null, adminUrl: null };
+	if (SHOPIFY_MEDIA_IMAGE_GID.test(target.key)) {
+		const parent = target.image?.parent;
+		return parent !== undefined && Number.isSafeInteger(parent) && parent > 0
+			? { number: String(parent), adminUrl: `https://${host}/admin/products/${String(parent)}`, image: true }
+			: { number: null, adminUrl: null, image: true };
+	}
 	const m = SHOPIFY_PRODUCT_GID.exec(target.key);
 	if (m !== null) return { number: m[1]!, adminUrl: `https://${host}/admin/products/${m[1]}` };
 	const tr = SHOPIFY_TRANSLATION_TARGET.exec(target.key);
@@ -1626,8 +1687,10 @@ export function bulkLanguageName(locale: string, uiLang: string): string {
 /** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, with „ · <Sprache>“ on a
  *  translation target where the page's language is given, else its key. The dot and the language are
  *  joined by a no-break space: a line breaks only before the dot (U-782). */
-export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
+export function bulkTargetLabel(targetSystem: string, target: { key: string; image?: BulkTargetImage | undefined; loaded?: boolean | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
 	const name = bulkTargetName(targetSystem, target);
+	// An image is named by its place, never by its key; one the page has not loaded says so.
+	if (name.image === true) return target.loaded === false ? i18n.tf('bulk.target.image_not_loaded', {}) : bulkImageName(undefined, target.image, i18n);
 	// A key is a name: every hidden character marked, as the target list shows it (U-610).
 	if (name.number === null) return bulkVisibleName(target.key);
 	const product = i18n.tf('bulk.target.product', { n: name.number });
@@ -1677,11 +1740,25 @@ export function bulkWooVariationIds(targetSystem: string, key: string): { produc
  *  product's id does (`variation`, {@link bulkProbeNameAfter}): no word of lynox's stands before the
  *  store's text. Every text is made visible (control and bidi characters shown). */
 export type BulkProbeTarget =
-	| { kind: 'name'; name: string; id: string | null; variation?: { product: string; variation: string } | undefined; language?: string | undefined }
+	| { kind: 'name'; name: string; id: string | null; variation?: { product: string; variation: string } | undefined; language?: string | undefined; place?: string | undefined }
 	| { kind: 'product'; text: string }
 	| { kind: 'key'; key: string };
-export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): BulkProbeTarget {
+export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined; image?: BulkTargetImage | undefined; loaded?: boolean | undefined; found?: boolean | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): BulkProbeTarget {
 	const name = bulkTargetName(targetSystem, target);
+	// An image of a Shopify image run, in the target list's words: its product's title in the
+	// box with its place after it („· Bild 2 von 3“), without a title its place alone, never its key.
+	// One the page has not loaded: that it is not loaded here yet, in the case its sentence takes
+	// (`found`: „eine Änderung an …“). A loaded one without a title takes the mid-sentence forms
+	// there too (EN lower case: „a change to image 2 of 3“).
+	if (name.image === true) {
+		if (target.loaded === false) return { kind: 'product', text: i18n.tf(target.found === true ? 'bulk.probe.image_not_loaded_at' : 'bulk.probe.image_not_loaded', {}) };
+		if (target.title !== undefined && target.title.trim() !== '') {
+			const place = bulkImagePlaceText(target.image, true, i18n);
+			return { kind: 'name', name: bulkVisibleText(target.title), id: null, ...(place !== null ? { place } : {}) };
+		}
+		if (target.found === true) return { kind: 'product', text: bulkImagePlaceText(target.image, true, i18n) ?? i18n.tf('bulk.probe.image_unnamed_at', {}) };
+		return { kind: 'product', text: bulkImageName(undefined, target.image, i18n) };
+	}
 	if (target.title !== undefined && target.title.trim() !== '') {
 		const variation = name.adminUrl === null ? bulkWooVariationIds(targetSystem, target.key) : null;
 		if (variation !== null) return { kind: 'name', name: bulkVisibleText(target.title), id: null, variation };
@@ -1753,6 +1830,8 @@ const SHOPIFY_FIELD_KEYS: Readonly<Record<string, string>> = {
 	productType: 'bulk.field.shopify.productType',
 	vendor: 'bulk.field.shopify.vendor',
 	tags: 'bulk.field.shopify.tags',
+	// An image run's one field, the image's alt text.
+	alt: 'bulk.field.shopify.alt',
 	// A translation run's texts, each named as the text it translates (U-772).
 	tr_title: 'bulk.field.shopify.tr_title',
 	tr_meta_title: 'bulk.field.shopify.tr_meta_title',
@@ -2174,13 +2253,22 @@ export function bulkListLabel(run: Pick<BulkRun, 'kind' | 'total'>, i18n: BulkI1
 
 /** The undo offer's sentence: written targets only, written plus targets of which it is open
  *  whether the change arrived, or only those. The open ones are named apart from the written ones
- *  (the head's count), because the undo reads them first and resets only where the run's value is. */
-export function bulkUndoExplainText(run: Pick<BulkRunDetailData, 'undoableParts'>, i18n: BulkI18n): string {
+ *  (the head's count), because the undo reads them first and resets only where the run's value is.
+ *  Targets the write found already holding their value follow in a sentence of their own: they stay. */
+export function bulkUndoExplainText(run: Pick<BulkRunDetailData, 'undoableParts' | 'foundAsPlanned'>, i18n: BulkI18n): string {
 	const open = run.undoableParts?.open ?? 0;
-	if (open === 0) return i18n.t('bulk.undo.explain');
-	const one = open === 1 ? '_one' : '';
-	const key = run.undoableParts!.written > 0 ? `bulk.undo.explain_open${one}` : `bulk.undo.explain_open_only${one}`;
-	return i18n.tf(key, { n: String(open) });
+	let text: string;
+	if (open === 0) text = i18n.t('bulk.undo.explain');
+	else {
+		const one = open === 1 ? '_one' : '';
+		const key = run.undoableParts!.written > 0 ? `bulk.undo.explain_open${one}` : `bulk.undo.explain_open_only${one}`;
+		text = i18n.tf(key, { n: String(open) });
+	}
+	// A target the write found already holding its value was not written, so the undo leaves it:
+	// said here, before the owner prepares it, as the approval's count leaves it out.
+	const found = run.foundAsPlanned ?? 0;
+	if (found <= 0) return text;
+	return `${text} ${i18n.tf(found === 1 ? 'bulk.undo.explain_found_one' : 'bulk.undo.explain_found', { n: String(found) })}`;
 }
 
 /** The undo approval's count sentence. `n` is every target the undo gives a value back; of those,
@@ -2955,7 +3043,7 @@ const BULK_INVALID_SHOPIFY: Readonly<Record<string, string>> = {
 	new_img: 'new_img', not_canonical: 'not_canonical',
 	comment_added: 'comment_added_shopify', html_too_long: 'html_too_long',
 	// A translation checked against the German text it translates.
-	translation_new_mark: 'translation_new_mark', translation_new_number: 'translation_new_number', translation_price: 'translation_price',
+	translation_new_mark: 'translation_new_mark', translation_seo_mark: 'translation_seo_mark', translation_new_number: 'translation_new_number', translation_price: 'translation_price',
 	translation_foreign_char: 'translation_foreign_char', translation_markup: 'translation_markup', translation_body_markup: 'translation_body_markup',
 	translation_too_long: 'translation_too_long', translation_length: 'translation_length',
 	translation_empty: 'translation_empty', translation_no_source: 'translation_no_source',
@@ -3456,10 +3544,15 @@ export function bulkUnsourcedSeenText(counts: BulkRunDetailData['unsourced'], i1
 }
 
 /** Under that: where more than half of the targets the run writes are marked, the way out is a sharper
- *  rule and a new plan, not reading them one by one (U-638). */
+ *  rule and a new plan, not reading them one by one. A run that writes one value to every
+ *  target has no rule: from its first marked target on, it asks to check the value. */
 export function bulkUnsourcedManyText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n): string | null {
 	// Not for a run of one target: there, checking it or taking it out is the way.
-	return counts !== null && counts !== undefined && counts.of > 1 && counts.targets > 0 && counts.targets * 2 > counts.of ? i18n.t('bulk.unsourced.many') : null;
+	if (counts === null || counts === undefined || counts.of <= 1 || counts.targets <= 0) return null;
+	// A run that writes one value to every target has no rule to tighten: its value is
+	// checked for every target, from the first marked one on.
+	if (counts.sameValue === true) return i18n.t('bulk.unsourced.same_value');
+	return counts.targets * 2 > counts.of ? i18n.t('bulk.unsourced.many') : null;
 }
 
 /** The button that takes every marked target out at once: the count is the sentence's. */
@@ -3843,7 +3936,8 @@ export function bulkDiscussable(target: Pick<BulkTarget, 'change' | 'written' | 
 /** The target's name as the chat's reference line shows it (U-843): its title, every hidden
  *  character shown, else its label as the target list shows it („Produkt 8841“, else the key). Shown
  *  only, never sent. */
-export function bulkDiscussName(targetSystem: string, target: Pick<BulkTarget, 'key' | 'title'>, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
+export function bulkDiscussName(targetSystem: string, target: Pick<BulkTarget, 'key' | 'title' | 'image'>, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
+	if (bulkIsShopifyImage(targetSystem, target)) return bulkImageName(target.title, target.image, i18n);
 	const title = target.title?.trim() ?? '';
 	return title !== '' ? bulkVisibleText(title) : bulkTargetLabel(targetSystem, target, i18n, uiLang);
 }

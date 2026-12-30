@@ -1,15 +1,16 @@
 import { escalationRecordFor, type EscalationRecord } from '../../core/escalation-reader.js';
 import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerRecord, TriggerStatus, MemoryScopeRef } from '../../types/index.js';
+import type { RunRefusedLines } from '../../types/pipeline.js';
 import { newPlanRefusalKind, workflowStampState } from '../../core/workflow-stamp.js';
 import { parseScopeString } from '../../core/scope-resolver.js';
 import { detectInjectionAttempt } from '../../core/data-boundary.js';
 import { findHiddenChar, hiddenCharRefusal, stripHidden } from '../../core/hidden-text.js';
 import { logErrorChain } from '../../core/utils.js';
-import { MODEL_TEXT_AUTHOR, OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
+import { MODEL_TEXT_AUTHOR, OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate, type RequestPrincipal } from '../../core/request-principal.js';
 import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT } from '../../core/erased-plans.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isPaused, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedModelText, type PausedDoneWorkflowReader } from '../../core/plan-pause.js';
 import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
-import { hasMemberEnd, lastRunResultFor } from '../../core/member-connection-notes.js';
+import { hasMemberEnd, runEndAs } from '../../core/member-connection-notes.js';
 import { noticeLanguage } from '../../core/notice-language.js';
 import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, endForMandates, type WorkerNotices } from '../../core/worker-notices.js';
 import { BULK_NOTICES } from '../../core/bulk-notices.js';
@@ -78,6 +79,8 @@ const ENDED_LABEL: ReadonlyMap<string, string> = new Map([
   ['interrupted', 'INTERRUPTED (the engine stopped mid-run; it was not resumed)'],
   // Not a failure to repair: the spending cap or a check before the run kept it from starting.
   ['not_run', 'DID NOT RUN (the spending cap or a check before the run did not let it start; nothing of it happened)'],
+  // Not a failure to repair either: the steps before the limit did their work, the others did not run.
+  ['limit_stopped', 'STOPPED AT A SPENDING LIMIT (the steps before it finished and kept their results; the others did not run; not a failure)'],
 ]);
 /** The results of a stop lynox made, not the owner: an access that ended, an answer from another
  *  chat it would not take. Read by the whole stored sentence, as {@link engineRunResults} reads it;
@@ -334,12 +337,17 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   // `hookBlocked` puts in nothing, but is only ever stored with its next step after it.
   'notRunTitle', 'capReached', 'ownCapReached', 'periodStarts', 'notRunRetryAt', 'capTooSmall', 'hookBlocked',
   'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn', 'sinceOn',
+  // A workflow's limit per run below its first step, and a run a spending limit stopped: the
+  // amounts, the steps and the plan's title.
+  'runLimitTooLow', 'limitStopLead', 'limitStopKept', 'limitStopTitle',
   // A run held by a locked tier: it names the tier.
   'slotLocked',
   // A workflow that was refused a page: said in its report and push, never stored as a result. The
   // first puts in nothing, the second the run and the workflow. A scheduled task refused a page: said
   // in its push only, never stored. The push of a workflow refused a page puts in nothing either.
   'workflowReadRefused', 'workflowReadRefusedPush', 'workflowReadRefusedReply', 'taskReadRefusedNoAnswer', 'taskReadRefusedOwnerReport',
+  // A webhook trigger whose events keep failing: it puts in how many failed. Said in a push only.
+  'webhookAlarm',
 ]);
 
 /**
@@ -479,6 +487,7 @@ export function forChatReader<T extends { id: string; title: string }>(agent: IA
     last_run_result: typeof stored === 'string' && LYNOX_STOP_RESULTS.has(stored) ? stored : undefined,
     last_run_member_notes: undefined,
     last_run_withheld: undefined,
+    last_run_refused: undefined,
     watch_config: undefined,
     words_hidden: true,
   };
@@ -510,7 +519,7 @@ function notePlanBeforeWrite(agent: IAgent, t: TriggerRecord | undefined): void 
 // (TriggerRecord: neither) since v42 split them — priority/due_date are optional
 // so a trigger renders without them.
 function formatTaskLine(
-  t: EscalationRecord & { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined; words_hidden?: boolean | undefined },
+  t: EscalationRecord & { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_withheld?: true | undefined; last_run_refused?: RunRefusedLines | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined; words_hidden?: boolean | undefined },
   // Callers used to append their own suffix to the RESULT of this function.
   // That was harmless while the result was one line; with a detail line it put
   // "— next run: …" underneath "workflow <id>", where it reads as a property of
@@ -531,7 +540,7 @@ function formatTaskLine(
   // Whose plan the run's text comes from is read only for a run whose result the line shows.
   const ended = t.last_run_status !== undefined && t.last_run_status !== 'success';
   const delivery = t.effect === 'notify' ? reminderDeliveryLine(reader.escalation(t)) : undefined;
-  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, ...(delivery !== undefined ? { reminder_delivery: delivery } : {}), last_run_result: !hasMemberEnd(t) ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t)) }, workflowReader, otherRunFor(t, reader, ended))}`;
+  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, ...(delivery !== undefined ? { reminder_delivery: delivery } : {}), last_run_result: !hasMemberEnd(t) ? t.last_run_result : runEndAs(t, reader.principal, { forMandates: reader.forMandates(t), readRefusedReport: WORKER_NOTICES[reader.language].taskReadRefusedOwnerReport }) }, workflowReader, otherRunFor(t, reader, ended))}`;
 }
 
 /**
@@ -562,10 +571,13 @@ function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_not
 
 /**
  * Who reads a task line: the owner reads a last run's member-connection lines under its result;
- * anyone else, for a run that has them, the fixed sentence in its place (`lastRunResultFor`).
+ * anyone else, for a run that has them, the fixed sentence in its place, and their own lines in
+ * place of the owner's on refused steps (`runEndAs`, as the trigger routes read it).
  */
 interface TaskReader {
   readonly owner: () => boolean;
+  /** Whose reading it is, for the person a run is for (`runIsFor`). */
+  readonly principal: RequestPrincipal;
   /** A trigger's last wakeup as this reader may read it (`escalationRecordFor`). */
   readonly escalation: (t: EscalationRecord) => EscalationRecord | undefined;
   /** The sentence for the last run's end, by its stored status and whether it has lines (`endForMandates`). */
@@ -582,6 +594,7 @@ interface TaskReader {
 function taskReaderOf(agent: IAgent): TaskReader {
   return {
     owner: () => isOwnerPrincipal(agent.principal),
+    principal: agent.principal,
     escalation: (t) => escalationRecordFor(t, agent.principal),
     forMandates: (t) => endForMandates(WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)], t),
     language: agent.noticeLanguage ?? noticeLanguage(undefined),

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { _resetRestoreLockForTests } from './restore-lock.js';
 
 /**
@@ -678,12 +678,80 @@ describe('a link inside the backup (the read side)', () => {
 
   it('control: the backups folder itself may be a link', async () => {
     writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    mkdirSync(backupDir, { recursive: true });
+    const via = join(tmp, 'backups-link');
+    symlinkSync(backupDir, via);
+    const m = new BackupManager(data, { backupDir: via, retentionDays: 30, encrypt: false }, null);
+    const created = await m.createBackup();
+    expect(created.success, String(created.error)).toBe(true);
+    writeFileSync(join(data, 'memory', 'x.md'), 'live');
+    const result = await m.restoreBackup(created.path, { allowUnverified: true });
+    expect(result.success, String(result.error)).toBe(true);
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('backed up');
+  });
+});
+
+describe('a restore takes only a backup the list shows', () => {
+  /** A real backup and its copy at `to`, with the live file changed after it. */
+  async function copied(to: (made: string) => string): Promise<{ m: InstanceType<typeof BackupManager>; made: string; copy: string }> {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
     const m = manager();
     const created = await m.createBackup();
+    expect(created.success, String(created.error)).toBe(true);
     writeFileSync(join(data, 'memory', 'x.md'), 'live');
-    const via = join(tmp, 'backups-link');
-    symlinkSync(created.path, via);
-    const result = await m.restoreBackup(via, { allowUnverified: true });
+    const copy = to(created.path);
+    cpSync(created.path, copy, { recursive: true });
+    return { m, made: created.path, copy };
+  }
+  const REFUSED = 'Refusing to restore: not a backup the backup list shows. Nothing was replaced.';
+
+  it('refuses a copy outside the backup folder, also under the name of a backup the list shows, and nothing is replaced', async () => {
+    const { m, made, copy } = await copied(made => join(tmp, 'elsewhere', basename(made)));
+    expect(m.listBackups().map(b => b.backup_id)).toContain(basename(copy));
+    const result = await m.restoreBackup(copy, { allowUnverified: true });
+    expect(result).toMatchObject({ success: false, error: REFUSED });
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+    // Control: the backup in the backup folder by that name is restored.
+    const restored = await m.restoreBackup(made, { allowUnverified: true });
+    expect(restored.success, String(restored.error)).toBe(true);
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('backed up');
+  });
+
+  it('the list leaves out a whole backup copied in under a name of another form, and it is not found', async () => {
+    const { m, copy } = await copied(made => join(dirname(made), 'copy-of-a-backup'));
+    expect(m.listBackups().map(b => b.backup_id)).not.toContain(basename(copy));
+    expect(m.listBackups()).toHaveLength(1);
+    expect(m.getBackupPath(basename(copy))).toBeNull();
+  });
+
+  it('refuses a copy under a backup temp\'s name, and nothing is replaced', async () => {
+    const { m, copy } = await copied(made => `${made}.tmp`);
+    const result = await m.restoreBackup(copy, { allowUnverified: true });
+    expect(result).toMatchObject({ success: false, error: REFUSED });
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('refuses a copy under a case-folded backup name, and nothing is replaced', async () => {
+    const { m, copy } = await copied(made => join(dirname(made), basename(made).toLowerCase()));
+    const result = await m.restoreBackup(copy, { allowUnverified: true });
+    expect(result).toMatchObject({ success: false, error: REFUSED });
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('refuses a link in the backup folder under a backup\'s name, and nothing is replaced', async () => {
+    const { m, made, copy } = await copied(() => join(tmp, 'elsewhere'));
+    const link = join(dirname(made), `${basename(made).split('-').slice(0, 3).join('-')}-9`);
+    symlinkSync(copy, link);
+    expect(m.listBackups().map(b => b.backup_id)).not.toContain(basename(link));
+    expect(m.getBackupPath(basename(link))).toBeNull();
+    const result = await m.restoreBackup(link, { allowUnverified: true });
+    expect(result).toMatchObject({ success: false, error: REFUSED });
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('control: the backup itself is restored', async () => {
+    const { m, made } = await copied(() => join(tmp, 'unused'));
+    const result = await m.restoreBackup(made, { allowUnverified: true });
     expect(result.success, String(result.error)).toBe(true);
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('backed up');
   });
@@ -821,7 +889,7 @@ describe('the verify pass reads each file once, without following a link or wait
     const entry = join(created.path, 'memory', 'x.md');
     chmodSync(entry, 0o000);
     try {
-      expect(m.verifyBackup(created.path)).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1 });
+      expect(m.verifyBackup(created.path)).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1, inconclusive: true });
       await expect(m.restoreBackup(created.path, { allowUnverified: true })).resolves.toMatchObject({
         success: false,
         error: 'Backup verification failed — refusing to restore: Unreadable file: memory/x.md',
@@ -843,7 +911,7 @@ describe('the verify pass reads each file once, without following a link or wait
     let result: ReturnType<typeof verifyFiles> | undefined;
     // Asserted here, so a thrown read error fails in this test and not in the mock above.
     expect(() => { result = verifyFiles(created.path, files); }).not.toThrow();
-    expect(result).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1 });
+    expect(result).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1, inconclusive: true });
     expect(readHook.run).toBeNull(); // the hook ran
   });
 

@@ -32,6 +32,9 @@ const { WORKER_NOTICES } = await import('./worker-notices.js');
 const { MandateEnds } = await import('./mandate-ends.js');
 const { AuditLog } = await import('./audit-log.js');
 const { STEP_READ_REFUSED_ERROR, REPLAY_CALL_MOVED_STEP_ERROR } = await import('../types/orchestration.js');
+const { triggerForRoute } = await import('../server/http-api.js');
+const { triggerDbRowToRecord } = await import('./trigger-store.js');
+const { grantRunNotice, originRunNotice } = await import('./origin-notices.js');
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -320,4 +323,49 @@ describe('the stored cause', () => {
     expect(read({ kind: 'read_refused', hosts: [HOST] })).toEqual({ kind: 'read_refused', hosts: [HOST] });
   });
   it('is none after a run that did not fail', () => { expect(read({ kind: 'read_refused', hosts: [HOST] }, 'success')).toBeNull(); });
+});
+
+describe("a workflow's refused send, as each reader of the trigger reads it", () => {
+  const MANDATE = { kind: 'mandate', email: 'eva@example.com', mandateId: 'M-1' } as const;
+  const read = (row: Record<string, unknown>, principal: Parameters<typeof triggerForRoute>[1]): unknown =>
+    (triggerForRoute(triggerDbRowToRecord(row as unknown as Parameters<typeof triggerDbRowToRecord>[0]), principal) as Record<string, unknown>)['last_run_result'];
+
+  it('completed: the owner reads the report as stored, a person with access the nameless line in place of the owner\'s, also the person it runs for', async () => {
+    const t = boot({ mandate: true });
+    await t.run({ ok: true, status: 'completed', runId: 'r', stepErrors: [], originRefusals: [mail] });
+    const row = t.row();
+    const owner = `\u2022 ${originRunNotice('Research', mail, 'en')}`;
+    const hidden = `\u2022 ${grantRunNotice(null, mail, 'en')}`;
+    expect(JSON.parse(String(row['last_run_member_notes']))).toEqual({ lines: [], owner, named: hidden, hidden });
+    const stored = String(row['last_run_result']);
+    expect(stored).toContain(owner);
+    expect(read(row, { kind: 'owner' })).toBe(stored);
+    const forThem = read(row, MANDATE);
+    expect(forThem).toBe(stored.replace(owner, hidden));
+    expect(String(forThem)).not.toContain('x@other.example');
+    expect(String(forThem)).not.toContain('you did not name');
+  });
+
+  it('threw: the refusal before the error is stored with the lines a person with access reads in its place', async () => {
+    const t = boot({ mandate: true });
+    await t.run({ ok: false, error: 'Workflow execution failed: step two threw', originRefusals: [mail] });
+    const row = t.row();
+    const owner = originRunNotice('Research', mail, 'en');
+    const hidden = grantRunNotice(null, mail, 'en');
+    expect(JSON.parse(String(row['last_run_member_notes']))).toEqual({ lines: [], owner, named: hidden, hidden });
+    const stored = String(row['last_run_result']);
+    expect(stored.startsWith(`${owner}\n\n`)).toBe(true);
+    expect(read(row, { kind: 'owner' })).toBe(stored);
+    expect(read(row, MANDATE)).toBe(`${hidden}\n\n${stored.slice(owner.length + 2)}`);
+  });
+
+  it('refused a page: a person with access reads the failed report without the host', async () => {
+    const t = boot({ mandate: true });
+    await t.run(refusedRun({ status: 'completed', error: undefined }));
+    const row = t.row();
+    expect(String(row['last_run_result'])).toContain(HOST);
+    expect(read(row, { kind: 'owner' })).toBe(row['last_run_result']);
+    expect(String(read(row, MANDATE))).not.toContain(HOST);
+    expect(String(read(row, MANDATE))).toMatch(/^Pipeline failed/);
+  });
 });

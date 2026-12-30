@@ -1,8 +1,9 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { notRunReason as engineReason, notRunNextSentence, capResetAt, WORKER_NOTICES, type NotRunCause as EngineCause } from '../../../../../src/core/worker-notices.js';
+import { notRunReason as engineReason, notRunNextSentence, capResetAt, limitStopCard, WORKER_NOTICES, type NotRunCause as EngineCause } from '../../../../../src/core/worker-notices.js';
+import type { LimitStopRunCause } from '../../../../../src/core/not-run-cause.js';
 import { storedNotRunCause } from '../../../../../src/core/not-run-cause.js';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
-import { blockedReasonParts, holdsNextRun, notRunNext, notRunReason, type BlockedReason, type BlockedReasonKey, type NotRunCause } from './blocked-reason.js';
+import { blockedReasonParts, holdsNextRun, limitStopReason, notRunNext, notRunReason, type BlockedReason, type BlockedReasonKey, type LimitStopCause, type NotRunCause } from './blocked-reason.js';
 
 /**
  * The card says why a trigger's run never started in the sentence the engine wrote for the owner's
@@ -33,6 +34,10 @@ const CAUSES: readonly EngineCause[] = [
   { kind: 'hook' },
   { kind: 'hold' },
   { kind: 'content' },
+  { kind: 'run_limit', limitUSD: 0.1, needUSD: 0.12 },
+  // Below a cent, said as such and not as $0.00.
+  { kind: 'too_small', cap: 'daily', limitUSD: 0.001, spentUSD: 0, needUSD: 50, atLeast: false },
+  { kind: 'run_limit', limitUSD: 0.004, needUSD: 0.12 },
 ];
 
 const INSTANCES = [
@@ -251,5 +256,48 @@ describe('a run held until the owner decides on the switch to Anthropic', () => 
 
   it('does not hold the next run: the card says it of the last one', () => {
     expect(holdsNextRun({ kind: 'not_run', cause: { kind: 'provider_switch', once: false }, managed: true, selfHosted: false })).toBe(false);
+  });
+});
+
+describe('the card says a run a spending limit stopped as the engine\'s card does', () => {
+  const STOPS: readonly LimitStopRunCause[] = [
+    { kind: 'limit_stop', limit: 'run', capUSD: 0.1205, spentUSD: 0.0035, stepsDone: 1, stepsTotal: 2, own: false, selfHosted: true },
+    { kind: 'limit_stop', limit: 'run', capUSD: 12.5, spentUSD: 3.2, stepsDone: 3, stepsTotal: 7, own: false, selfHosted: false },
+    { kind: 'limit_stop', limit: 'daily', capUSD: 5, spentUSD: 0.42, stepsDone: 2, stepsTotal: 4, own: true, selfHosted: false, resetAtMs: capResetAt('daily', NOW).getTime() },
+    { kind: 'limit_stop', limit: 'daily', capUSD: 5, spentUSD: 0.42, stepsDone: 2, stepsTotal: 4, own: false, selfHosted: true, resetAtMs: capResetAt('daily', NOW).getTime() },
+    { kind: 'limit_stop', limit: 'monthly', capUSD: 100, spentUSD: 1.5, stepsDone: 1, stepsTotal: 3, own: false, selfHosted: false, resetAtMs: capResetAt('monthly', NOW).getTime() },
+    { kind: 'limit_stop', limit: 'monthly', capUSD: 0.004, spentUSD: 0.003, stepsDone: 1, stepsTotal: 2, own: true, selfHosted: true, resetAtMs: capResetAt('monthly', NOW).getTime() },
+  ];
+  for (const lang of ['de', 'en'] as const) {
+    it.each(STOPS)(`${lang}: %j`, (stop) => {
+      setLocale(lang);
+      const view = JSON.parse(JSON.stringify(stop)) as LimitStopCause;
+      const clock = { now: NOW, lang, timeZone: ZONE };
+      const engine = limitStopCard(lang, stop, NOW, ZONE);
+      expect(limitStopReason(view, tr, clock)).toBe(engine);
+      expect(blockedReasonParts(view, tr, clock)).toEqual({ before: engine, hosts: [], after: '' });
+    });
+  }
+
+  it('says the wording the owner reads, verbatim', () => {
+    setLocale('de');
+    const run = STOPS[0]!;
+    expect(limitStopReason(run as LimitStopCause, tr, { now: NOW, lang: 'de', timeZone: ZONE })).toBe('Nach Schritt 1 von 2 angehalten: Der nächste Schritt hätte die Grenze pro Lauf von $0.12 überschritten. Bis dahin hat der Lauf unter $0.01 gekostet. Das Ergebnis von Schritt 1 bleibt erhalten, die übrigen Schritte holt lynox nicht nach. Ändern lässt sie sich unter Einstellungen → Limits, im Feld „Pro Gespräch oder Lauf“.');
+    setLocale('en');
+    expect(limitStopReason(run as LimitStopCause, tr, { now: NOW, lang: 'en', timeZone: ZONE })).toBe('Stopped after step 1 of 2: the next step would have gone over the limit per run of $0.12. Up to then the run cost less than $0.01. The result of step 1 is kept, lynox does not catch up on the other steps. You can change it under Settings → Limits, in the field “Per conversation or run”.');
+  });
+
+  it('leaves the moment a budget starts anew out once it has passed, and holds no next run', () => {
+    setLocale('en');
+    const daily = STOPS[2]! as LimitStopCause;
+    const later = { now: new Date('2026-06-17T09:00:00Z'), lang: 'en' as const, timeZone: ZONE };
+    expect(limitStopReason(daily, tr, later)).toBe('Stopped after step 2 of 4: the next step would have gone over the daily budget of $5.00. Up to then the run cost $0.42. The result of step 2 is kept, lynox does not catch up on the other steps. You can change it under Settings → Limits.');
+    expect(holdsNextRun(daily)).toBe(false);
+  });
+
+  it('says nothing for a stop that lacks its numbers', () => {
+    setLocale('en');
+    const broken = { kind: 'limit_stop', limit: 'run', capUSD: 1, stepsDone: 1, stepsTotal: 2, own: false, selfHosted: true } as unknown as LimitStopCause;
+    expect(limitStopReason(broken, tr, { now: NOW, lang: 'en', timeZone: ZONE })).toBe('');
   });
 });

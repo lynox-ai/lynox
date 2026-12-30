@@ -125,7 +125,7 @@ describe('keywordToggleLabel', () => {
 });
 
 /** The refusal codes of `POST …/typed` (`src/server/keyword-card-typed.ts`). */
-const TYPED_CODES = ['bad_request', 'not_found', 'stale', 'terms_invalid', 'unavailable', 'no_isolation', 'not_one_connection', 'erasing', 'chat_deleted', 'busy', 'rate_limited', 'store_changed', 'too_many', 'host_unknown', 'connection_refused', 'read_failed', 'timeout', 'aborted'] as const;
+const TYPED_CODES = ['bad_request', 'not_found', 'stale', 'terms_invalid', 'unavailable', 'no_isolation', 'not_one_connection', 'erasing', 'chat_deleted', 'busy', 'rate_limited', 'store_changed', 'too_many', 'host_unknown', 'connection_refused', 'connection_scopes', 'store_unavailable', 'read_failed', 'timeout', 'aborted'] as const;
 
 describe('own terms typed on a list', () => {
 	it('splits by line and comma, drops blanks and sends one spelling once', () => {

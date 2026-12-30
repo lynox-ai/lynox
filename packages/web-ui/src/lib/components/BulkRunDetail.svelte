@@ -23,7 +23,7 @@
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
 		BULK_STEPS, bulkOriginalLabel, bulkOriginalOf, bulkPreviousKey, bulkPreviousValues, bulkTranslationMarks, type BulkValueSegment, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkReplanIdle, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
-		type BulkOriginal, type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkUndoHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
+		type BulkOriginal, type BulkRunDetailData, type BulkTarget, type BulkTargetImage, bulkImageName, bulkImagePlaceText, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkUndoHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
@@ -1000,12 +1000,15 @@
 	// A run whose list was not read names that in its title; its head has nothing to count.
 	const listUnread = $derived(run !== null ? bulkListUnread(run) : null);
 	const workingLine = $derived(run && workingStep !== null ? bulkWorkingLine(workingStep, run) : null);
-	const probeLabel = $derived(run?.probe ? bulkTargetLabel(run.targetSystem, { key: run.probe.key }, i18n, getLocale()) : '');
-	// The probe's target by its title where the loaded targets hold its before-image (U-550).
+	// The probe's target as the loaded targets hold it, where they do: its title, and an image's
+	// place among its product's images and its product.
+	const probeLoaded = $derived(run?.probe ? targets.find((t) => t.key === run!.probe!.key) : undefined);
+	const probeLabel = $derived(run?.probe ? bulkTargetLabel(run.targetSystem, { key: run.probe.key, image: probeLoaded?.image, loaded: probeLoaded !== undefined }, i18n, getLocale()) : '');
 	const probeTarget = $derived(run?.probe
-		? bulkProbeTarget(run.targetSystem, { key: run.probe.key, title: targets.find((t) => t.key === run!.probe!.key)?.title }, i18n, getLocale())
+		? bulkProbeTarget(run.targetSystem, { key: run.probe.key, title: probeLoaded?.title, image: probeLoaded?.image, loaded: probeLoaded !== undefined, found: run.probe.found === true }, i18n, getLocale())
 		: null);
-	// The probe's admin link: its target is often not among the targets the page shows.
+	// The probe's admin link: its target is often not among the targets the page shows. An image probe
+	// has none.
 	const probeName = $derived(run?.probe ? bulkTargetName(run.targetSystem, { key: run.probe.key }) : null);
 	// The unmeasured note in English is the engine's own sentence; German is the approved translation.
 	// What is written first, the line below it says (`one_first` / `only_one`), not the note.
@@ -1373,7 +1376,7 @@
      a name „Produkt <Zahl>“ for a Shopify product, else the address in the value box. Of a variation's ids
      only the first word stays on the box's line, the rest wraps: glued whole, they left the box a few
      letters wide on a phone. The box never gets narrower than its floor, whatever follows it. -->
-{#snippet probeTargetText(bound: boolean)}{#if probeTarget !== null}{#if probeTarget.kind === 'name'}{@const after = bulkProbeNameAfterParts(probeTarget, i18n)}{@const room = bulkProbeNameRoom(after?.glued ?? null, bound && (after === null || after.rest === ''), probeTarget.language ?? null)}<span class={after !== null || bound ? 'whitespace-nowrap' : ''}><bdi data-foreign-value class="{BULK_HOST_BOX} inline-block whitespace-normal max-w-full" style:max-width={room} style:min-width={bulkProbeNameFloor(probeTarget.name)} data-testid="bulk-probe-name">{#each bulkNameWords(probeTarget.name) as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{piece.slice(word.length)}{/each}</bdi>{#if after !== null}&nbsp;{#if after.rest === ''}<span data-testid="bulk-probe-id">{after.glued}</span>{:else}<span data-testid="bulk-probe-id">{after.glued}<span class="whitespace-normal" data-testid="bulk-probe-id-rest">{after.rest}</span></span>{/if}{/if}</span>{probeTarget.language !== undefined ? ' ' : ''}{#if probeTarget.language !== undefined}<span class="whitespace-nowrap" data-testid="bulk-probe-language">·&nbsp;{probeTarget.language}</span>{/if}{:else if probeTarget.kind === 'product'}{probeTarget.text}{:else}<BulkHost value={probeTarget.key} testid="bulk-probe-key" {bound} ordered />{/if}{/if}{/snippet}
+{#snippet probeTargetText(bound: boolean)}{#if probeTarget !== null}{#if probeTarget.kind === 'name'}{@const after = bulkProbeNameAfterParts(probeTarget, i18n)}{@const room = bulkProbeNameRoom(after?.glued ?? null, bound && (after === null || after.rest === ''), probeTarget.language ?? null)}<span class={after !== null || bound ? 'whitespace-nowrap' : ''}><bdi data-foreign-value class="{BULK_HOST_BOX} inline-block whitespace-normal max-w-full" style:max-width={room} style:min-width={bulkProbeNameFloor(probeTarget.name)} data-testid="bulk-probe-name">{#each bulkNameWords(probeTarget.name) as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{piece.slice(word.length)}{/each}</bdi>{#if after !== null}&nbsp;{#if after.rest === ''}<span data-testid="bulk-probe-id">{after.glued}</span>{:else}<span data-testid="bulk-probe-id">{after.glued}<span class="whitespace-normal" data-testid="bulk-probe-id-rest">{after.rest}</span></span>{/if}{/if}</span>{probeTarget.language !== undefined ? ' ' : ''}{#if probeTarget.language !== undefined}<span class="whitespace-nowrap" data-testid="bulk-probe-language">·&nbsp;{probeTarget.language}</span>{/if}{probeTarget.place !== undefined ? ' ' : ''}{#if probeTarget.place !== undefined}<span data-testid="bulk-probe-image">·&nbsp;{probeTarget.place}</span>{/if}{:else if probeTarget.kind === 'product'}{probeTarget.text}{:else}<BulkHost value={probeTarget.key} testid="bulk-probe-key" {bound} ordered />{/if}{/if}{/snippet}
 <!-- A sentence of the page split at its placeholders: the host boxed, the target's name and the field
      names as the page shows them. Text the page did not write (a target's key) is never searched for
      the host, so it cannot get a box that vouches for part of another name. -->
@@ -1404,7 +1407,7 @@
      `marks`: those of its new value. -->
 {#snippet beforeText(v: unknown, parts: BulkValueSegment[] | undefined)}{#if parts}{@render segments(parts, true, [])}{:else}{bulkValueText(v)}{/if}{/snippet}
 {#snippet valueBefore(r: BulkRunDetailData, target: BulkTarget, f: { field: string; before: unknown }, parts?: BulkValueSegment[])}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}{#if bulkValueText(f.before) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else if bulkAfterTakenBack(r, target)}<span class="text-text" data-testid="bulk-before"><bdi>{@render beforeText(f.before, parts)}</bdi></span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before"><bdi>{@render beforeText(f.before, parts)}</bdi></del>{/if}{/snippet}
-{#snippet valueAfter(r: BulkRunDetailData, target: BulkTarget, f: { field: string; after: unknown }, marks?: TranslationMarks)}{@const added = bulkHiddenAddsOf(target, f.field)}{@const shown = marks ?? { codePoints: added, html: bulkHiddenHtml(target, f.field) }}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(r, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(r, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if shownUnsourcedOf(target, f.field).length > 0}{@render claimedValue(bulkRawText(f.after), shownUnsourcedOf(target, f.field), shown.codePoints, shown.html, bulkAfterTakenBack(r, target), shownUnsourcedWordsOf(target, f.field), added)}{:else if shown.codePoints.length > 0}{@render markedValue(bulkRawText(f.after), shown.codePoints, shown.html, bulkAfterTakenBack(r, target), added)}{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>{/snippet}
+{#snippet valueAfter(r: BulkRunDetailData, target: BulkTarget, f: { field: string; after: unknown }, marks?: TranslationMarks)}{@const added = bulkHiddenAddsOf(target, f.field)}{@const shown = marks ?? { codePoints: added, html: bulkHiddenHtml(target, f.field) }}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(r, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(r, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if shownUnsourcedOf(target, f.field).length > 0}{@render claimedValue(bulkRawText(f.after), shownUnsourcedOf(target, f.field), shown.codePoints, shown.html, bulkAfterTakenBack(r, target), shownUnsourcedWordsOf(target, f.field), added)}{:else if shown.codePoints.length > 0}{@render markedValue(bulkRawText(f.after), shown.codePoints, shown.html, bulkAfterTakenBack(r, target), added)}{:else if bulkValueText(f.after) === '' && target.change !== 'delete'}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>{/snippet}
 <!-- A translated text beside the text it translates (U-797): the original and the new translation are
      what the owner compares, so they stand next to each other, the previous one below; on a narrow
      screen one under the other. Nothing is cut or folded. The three mark the same hidden characters. -->
@@ -1442,7 +1445,7 @@
      („Variante: Größe M“), with the variation's and its product's id below; without a label, its
      address. Any other target that is not exactly a product's address (a category) keeps its
      address here, though the probe sentence names it by its title. -->
-{#snippet targetTitle(title: string, second: { handle: string } | { number: string } | null = null, language: string | null = null)}
+{#snippet targetTitle(title: string, second: { handle: string } | { number: string } | null = null, language: string | null = null, image: string | null = null)}
 	<!-- The name is one box (U-387, as WholeValue): it moves to the next line whole while it fits on one.
 	     Only a longer name breaks inside, after a space, a slash, a dot or an underscore, never at a hyphen;
 	     a piece longer than the line, or from `sm` longer than the column's cap, breaks inside it; one that
@@ -1450,11 +1453,16 @@
 	     its words, without a box per piece, by the same rule. -->
 	{@const visible = bulkVisibleText(title)}
 	{#if visible.length > BULK_KEY_PARTS_MAX}
-		<span class="block text-sm {BULK_NAME_FIT}" data-testid="bulk-target-title">{visible}{@render titleSecond(second)}{@render targetLanguage(language)}</span>
+		<span class="block text-sm {BULK_NAME_FIT}" data-testid="bulk-target-title">{visible}{@render titleSecond(second)}{@render targetLanguage(language)}{@render targetImage(image)}</span>
 	{:else}
 		{@const pieces = bulkNameParts(visible)}
-		<span class="block text-sm"><span class="inline-block max-w-full sm:max-w-[min(20rem,30vw)]" data-testid="bulk-target-title">{#each pieces as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full {BULK_NAME_FIT}">{word}</span>{/if}{piece.slice(word.length)}{#if i < pieces.length - 1 && word.length === piece.length}<wbr />{/if}{/each}{@render titleSecond(second)}{@render targetLanguage(language)}</span></span>
+		<span class="block text-sm"><span class="inline-block max-w-full sm:max-w-[min(20rem,30vw)]" data-testid="bulk-target-title">{#each pieces as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full {BULK_NAME_FIT}">{word}</span>{/if}{piece.slice(word.length)}{#if i < pieces.length - 1 && word.length === piece.length}<wbr />{/if}{/each}{@render titleSecond(second)}{@render targetLanguage(language)}{@render targetImage(image)}</span></span>
 	{/if}
+{/snippet}
+<!-- An image target's place among its product's images after the product's title: „· Bild 2 von 3“,
+     lynox's words, never the image's key. A line breaks only before the dot, as before a language. -->
+{#snippet targetImage(image: string | null)}
+	{image !== null ? ' ' : ''}{#if image !== null}<span class="text-text-subtle" data-testid="bulk-target-image">·&nbsp;{image}</span>{/if}
 {/snippet}
 <!-- Beside a title another target of the run holds too, what tells the two apart (U-685): the handle the
      store's read answered, as part of an address left to right, or where there is none the product's number. -->
@@ -1467,14 +1475,24 @@
 {#snippet targetLanguage(language: string | null)}
 	{language !== null ? ' ' : ''}{#if language !== null}<span class="whitespace-nowrap text-text-subtle" data-testid="bulk-target-language">·&nbsp;{language}</span>{/if}
 {/snippet}
-{#snippet targetName(target: { key: string; title?: string | undefined; titleShared?: true | undefined; handle?: string | undefined })}
+{#snippet targetName(target: { key: string; title?: string | undefined; titleShared?: true | undefined; handle?: string | undefined; image?: BulkTargetImage | undefined })}
 	{@const name = bulkTargetName(run?.targetSystem ?? '', target)}
 	{@const language = name.locale !== undefined ? bulkLanguageName(name.locale, getLocale()) : null}
 	{@const wooId = name.adminUrl === null ? bulkWooProductId(run?.targetSystem ?? '', target.key) : null}
 	{@const wooVariation = name.adminUrl === null ? bulkWooVariationIds(run?.targetSystem ?? '', target.key) : null}
 	<!-- A WooCommerce product without a slug is told apart by the id its next line shows already. -->
 	{@const second = target.titleShared !== true ? null : target.handle !== undefined && target.handle !== '' ? { handle: target.handle } : name.number !== null ? { number: name.number } : null}
-	{#if wooId !== null && target.title !== undefined && target.title.trim() !== ''}
+	{#if name.image === true}
+		<!-- An image of a Shopify image run: by its product's title from the run's own list and its
+		     place among the product's images; without a title by its place alone; listed before either was
+		     kept, as an image without a name. Never its key. Linked to its product as a product is. -->
+		{#if target.title !== undefined && target.title.trim() !== ''}
+			{@render targetTitle(target.title, second, null, bulkImagePlaceText(target.image, true, i18n))}
+		{:else}
+			<span class="block text-sm" data-testid="bulk-target-image-name">{bulkImageName(undefined, target.image, i18n)}</span>
+		{/if}
+		{#if name.adminUrl !== null}<a class="text-xs text-text-muted underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{t('bulk.target.open_in_shop')}<span aria-hidden="true"> ↗</span></a>{/if}
+	{:else if wooId !== null && target.title !== undefined && target.title.trim() !== ''}
 		{@render targetTitle(target.title, second)}
 		<span class="block text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-target-woo-id">{tf('bulk.target.woo_id', { n: wooId })}</span>
 	{:else if wooVariation !== null && target.title !== undefined && target.title.trim() !== ''}
@@ -1798,7 +1816,9 @@
 										</td>
 										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5{target.deselected ? ' [&>*:not([data-row-way])]:opacity-60' : ''}" data-testid="bulk-values-cell">
 											<!-- The column's head by the values on a narrow screen, in an undo and in the preview: only over a row that shows a pair of values. -->
-											{#if (target.diff.kind === 'fields' || target.diff.kind === 'text') && target.originals === undefined}<div class="{translated ? '' : 'sm:hidden '}text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
+											{#if target.found !== true && (target.diff.kind === 'fields' || target.diff.kind === 'text') && target.originals === undefined}<div class="{translated ? '' : 'sm:hidden '}text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
+											<!-- Found already holding its planned value, the target was not written: its row says so and shows the value it holds, not a change lynox did not make. -->
+											{#if target.found === true}<div class="text-xs text-text-subtle" data-testid="bulk-target-found">{t('bulk.target.found')}</div>{/if}
 											{#if target.diff.kind === 'fields'}
 												{#each target.diff.fields as f (f.field)}
 													<!-- A long value without spaces (HTML, a URL) breaks inside the cell instead of running past it. -->
@@ -1806,9 +1826,11 @@
 														<span class="text-text-subtle" data-testid="bulk-field-name">{@render fieldName(f.field, ':', wooOf(target.key))}</span>
 														<!-- Written and taken back, the value before applies again and the grey one no longer does: a screen reader hears which is which, as the eye reads it from the colours. A target taken out before the write gets no label, its mark says it; the labels stay out of a copy. -->
 														<!-- Each value is isolated, so two right-to-left values keep their sides of the arrow: old on the left, new on the right. -->
-														{#if bulkOriginalOf(target, f.field) !== null}{@render translatedValue(run, target, f, bulkOriginalOf(target, f.field)!)}{:else}
-															{@render valueBefore(run, target, f)}
-															→ {@render valueAfter(run, target, f)}
+														{#if target.found === true}<span class="text-text" data-testid="bulk-found-value"><bdi>{bulkValueText(f.after) === '' ? t('bulk.preview.empty_value') : bulkValueText(f.after)}</bdi></span>{:else}
+															{#if bulkOriginalOf(target, f.field) !== null}{@render translatedValue(run, target, f, bulkOriginalOf(target, f.field)!)}{:else}
+																{@render valueBefore(run, target, f)}
+																→ {@render valueAfter(run, target, f)}
+															{/if}
 														{/if}
 														{#if bulkHiddenUnchecked(target, f.field)}
 															<!-- Not checked for hidden characters: said under the field, and the way out only where the owner can take the target out here. -->
@@ -1816,7 +1838,7 @@
 														{/if}
 													</div>
 												{/each}
-											{:else if target.diff.kind === 'text'}
+											{:else if target.diff.kind === 'text' && target.found !== true}
 												<pre class="text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{#each target.diff.removed as line, i (i)}{#if bulkAfterTakenBack(run, target)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}<span class="text-text" data-testid="bulk-before">{bulkVisibleText(line)}</span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before">- {bulkVisibleText(line)}</del>{/if}
 {/each}{#each target.diff.added as line, i (i)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after">{#if !bulkAfterTakenBack(run, target)}+ {/if}{@render claimedValue(line, bulkLineSpans(shownUnsourcedOf(target, ''), target.diff.added, i), bulkHiddenAddsOf(target, ''), false, bulkAfterTakenBack(run, target), bulkLineSpans(shownUnsourcedWordsOf(target, ''), target.diff.added, i))}</svelte:element>
 {/each}</pre>
@@ -1836,7 +1858,8 @@
 												<div class="text-text-subtle" data-testid="bulk-target-error">{bulkTargetErrorText(target, host === null, view)}</div>
 											{/if}
 											<!-- An undo says by the field what it writes back and takes out (U-266 (2)). -->
-											{@render markupList(target, undoApproving)}
+											<!-- The markup list compares the planned value with the value read at planning: on a target found already holding the planned value, lynox changed no markup either. -->
+											{#if target.found !== true}{@render markupList(target, undoApproving)}{/if}
 											{#if target.change === 'invalid' && target.error && sharedInvalid === null}
 												<p class="text-sm" data-testid="bulk-invalid-text">{#if target.error === 'secret_in_context' && target.contextField !== undefined}{@render sentence(bulkSentenceParts(view.t(bulkSecretInContextKey(shopify, run.targetSystem === 'data_store')), 'field', {}), [target.contextField], wooOf(target.key))}{:else if target.error === 'verdict_invalid' && target.refusalDetail !== undefined && bulkRefusalSentence(target.refusalDetail, shopify, view) !== null}{@const refused = bulkRefusalSentence(target.refusalDetail, shopify, view)!}{@render sentence(bulkSentenceParts(refused.template, 'field', { rule: refused.rule }), [target.refusalDetail.field], wooOf(target.key))}{:else}{bulkInvalidText(target.error, shopify, managed, view, { field: target.contextField, host, dataStore: run.targetSystem === 'data_store', listForm: run.listForm, judgesHtml: run.judgesHtml, markedDate: target.shopMarkedAt ? markedDateText(target.shopMarkedAt) : null, startDomains: ownerActs && bulkTakesStartDomains(run), linkDomain: target.linkDomain, target: target.key, titled: titledRun })}{/if}</p>
 												{#if target.error === 'shortcode_changed' && target.refusedValues}
@@ -1851,7 +1874,7 @@
 												{#if target.unsourcedOver === true}
 													<p class="mt-1 text-sm" data-testid="bulk-unsourced-over">{view.t('bulk.unsourced.over')}</p>
 												{:else if target.unsourcedList !== undefined}
-													<p class="mt-1 text-sm [overflow-wrap:anywhere]" data-testid="bulk-unsourced-list"><span class="text-warning">{t('bulk.unsourced.list')}</span>{#each target.unsourcedList as entry, i (entry.ids.join(' '))}{i > 0 ? ' · ' : ' '}<span data-testid="bulk-unsourced-entry" data-ids={entry.ids.join(' ')}>{entry.excerpt}</span>{/each}</p>
+													<p class="mt-1 text-sm [overflow-wrap:anywhere]" data-testid="bulk-unsourced-list"><span class="text-warning">{t('bulk.unsourced.list')}</span>{#each target.unsourcedList as entry, i (entry.ids.join(' '))}{i > 0 ? ', ' : ' '}<span data-testid="bulk-unsourced-entry" data-ids={entry.ids.join(' ')}>{entry.ids.includes(entry.excerpt) ? entry.excerpt : tf('bulk.list.value', { value: entry.excerpt })}</span>{/each}</p>
 													{#if target.unsourcedHash !== undefined}<span aria-hidden="true" class="block h-px" data-testid="bulk-unsourced-list-mark" data-seq={target.seq} data-seen-mark="unsourced-list" data-unsourced-hash={target.unsourcedHash} use:seenMark></span>{/if}
 												{/if}
 											{/if}
@@ -1877,7 +1900,8 @@
 													</ul>
 												</div>
 											{/if}
-											{#if target.sentUnchanged && target.sentUnchanged.length > 0}
+											<!-- A target found already holding its value was not changed by lynox: its row names no change, so no field that went along with one either. -->
+											{#if target.found !== true && target.sentUnchanged && target.sentUnchanged.length > 0}
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged, wooOf(target.key))}</div>
 											{/if}
 											{#if approving && ownerActs && bulkDiscussable(target)}

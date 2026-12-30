@@ -46,7 +46,7 @@ const SQLITE_MAGIC = 'SQLite format 3\u0000';
  * beside the copy when it is opened; marked back afterwards, the copy is in the mode it was taken
  * in. Throws for a file that is not a SQLite database.
  */
-function setJournalBytes(path: string, mode: 1 | 2): boolean {
+export function setJournalBytes(path: string, mode: 1 | 2): boolean {
   const fd = openSync(path, 'r+');
   try {
     const header = Buffer.alloc(100);

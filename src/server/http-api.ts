@@ -83,7 +83,7 @@ import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } fr
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
-import { KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
+import { KEYWORD_TYPED_PARTLY_TEXT, KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
 import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
@@ -137,12 +137,12 @@ import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandate
 import { questionMandate } from '../core/workflow-questions.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
-import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, lastRunResultFor } from '../core/member-connection-notes.js';
+import { MEMBER_CONNECTION_PREFIX, hasMemberEnd, runEndAs } from '../core/member-connection-notes.js';
 import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
-import { WORKER_NOTICES, endForMandates } from '../core/worker-notices.js';
+import { WORKER_NOTICES, eventRunsAgain, eventRunsAgainAfterChange, endForMandates, shownEventReason } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
-import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
+import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources, type TrailImage } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
 import { UndecryptableTextError } from '../core/engine-db.js';
 import {
@@ -182,13 +182,16 @@ import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-r
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
 import { SHOPIFY_LIST_TITLE_MAX, shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk-write-forms.js';
-import { TriggerStore, bulkPreviewTriggerId } from '../core/trigger-store.js';
+import { TriggerStore, bulkPreviewTriggerId, type WebhookReceiverRow } from '../core/trigger-store.js';
 import { WorkflowStore, type WorkflowAuthorship } from '../core/workflow-store.js';
 import { ConnectionStore } from '../core/connection-store.js';
-import { InboundEventStore } from '../core/inbound-events.js';
+import { ENDED_EVENTS_SHOWN_MAX, ENDED_EVENTS_SHOWN_MS, InboundEventStore } from '../core/inbound-events.js';
 import { isFeatureEnabled } from '../core/features.js';
 import { workflowGrantEnabled as requestGrantOn, workflowTargetsEnabled as targetsGrantOn } from '../core/workflow-grant.js';
 import { WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
+import { WebhookDeliveryCounts } from '../core/webhook-alarm.js';
+import { parseWebhookSpec } from '../core/webhook-verifiers.js';
+import type { WebhookTopic, WebhookTriggerState } from '../core/webhook-topics.js';
 import { requestLogUrl } from './request-log-url.js';
 import { isPaused, pausedDoneRefusedApi, pausedDoneReaderOf, pausedDoneWorkflow, pausedDoneWorkflowText, pausedForOf, planPauseOn, type PausedDoneWorkflowReader } from '../core/plan-pause.js';
 import { takeOver, takeoverPreview, workflowsCoveredByTakeover, type TakeoverDeps, type TakeoverRefusal } from '../core/plan-takeover.js';
@@ -644,15 +647,41 @@ function shownMarks<T extends object>(row: T): T {
   return out as T;
 }
 
-export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_withheld' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
+/**
+ * A webhook trigger's subscription as the owner's trigger list shows it. `alarm`: the latest ended
+ * hour of the last day whose deliveries all failed verification, while no delivery passed since
+ * (`WebhookDeliveryCounts.latestAlarm`). Nothing in it opens or names the subscription itself.
+ */
+export interface WebhookView {
+  topic: WebhookTopic;
+  state: 'active' | WebhookTriggerState;
+  connection_id: string | null;
+  connection_name: string | null;
+  waiting: number;
+  failed: number;
+  alarm: { window_start: string; failures: number; duplicates: number } | null;
+}
+
+/**
+ * Whether a webhook trigger takes events now: it accepts them, holds a connection and its
+ * subscription is in no ended state. The run again route refuses an event otherwise, and the event
+ * list offers to run one again only then.
+ */
+function webhookTriggerTakesEvents(triggers: TriggerStore, row: WebhookReceiverRow): boolean {
+  return triggers.findAcceptingWebhook(row.id) !== undefined && row.sourceConnectionId !== null
+    && parseWebhookSpec(row.conditionJson)?.state === undefined;
+}
+
+export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_withheld' | 'last_run_refused' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
   // The stored run cause leaves only as `blocked_reason`, parsed (`storedRunCause`), never as stored.
-  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: _memberNotes, last_run_withheld: _withheld, last_run_id: _runId, ...shaped } = trigger;
+  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: _memberNotes, last_run_withheld: _withheld, last_run_refused: _refused, last_run_id: _runId, ...shaped } = trigger;
   // The last run's member-connection lines never leave as a column, nor the mark that its result may
-  // hold some: the owner reads the lines under the result, anyone else a fixed sentence in place of
-  // a result that has or may hold them (`lastRunResultFor`).
-  const owner = isOwnerPrincipal(principal);
+  // hold some, nor its refused steps: the owner reads the lines under the result, anyone else a fixed
+  // sentence in place of a result that has or may hold them, and their own lines in place of the
+  // owner's on refused steps (`runEndFor`, as `task_list` reads it).
+  const notices = WORKER_NOTICES[noticeLanguage(loadConfig().language)];
   const lastRunResult = !hasMemberEnd(trigger) ? shaped.last_run_result
-    : lastRunResultFor(trigger, owner, endForMandates(WORKER_NOTICES[noticeLanguage(loadConfig().language)], trigger));
+    : runEndAs(trigger, principal, { forMandates: endForMandates(notices, trigger), readRefusedReport: notices.taskReadRefusedOwnerReport });
   const stored = { ...shownMarks(shaped), last_run_result: lastRunResult };
   // Whether a wakeup reached the owner, why it did not, the step to take then (their push
   // subscription) and the chat it points to are the owner's: a mandate reading them would be
@@ -698,10 +727,13 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
-/** Whether a reason names no host, so a reader who may not read the plan's chat keeps it. A kind this
- *  list does not name leaves with the plan's words. */
+/** Reasons kept for a reader who may not read the plan's chat: watch_deny_all, watch_https, watch_fetch,
+ *  not_run, limit_stop. Dropped: watch_allow_list, read_refused, overwrite_held, and a kind this list does not name.
+ *  For a plan they may read, blockedReasonOf decides per kind what a reader who is not the owner gets. */
 const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
   watch_allow_list: false, read_refused: false, overwrite_held: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
+  // Amounts and step counts only.
+  limit_stop: true,
 };
 
 /**
@@ -709,9 +741,8 @@ const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
  * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
  * instruction, its parameters, its last result, the page a watch reads (`watch_config`: its address,
  * what it looks for there and its summary of what it last found), the host a bulk plan's run works on (`bulk_host`) and its workflow's
- * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). A
- * watch the network policy holds keeps no reason either, nor does a run that was refused a page: that
- * reason names the page's host.
+ * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). Of
+ * `blocked_reason` it keeps only the kinds `REASON_WITHOUT_HOST` marks true.
  * `chat_unreadable` tells the view to say so in place of the title.
  */
 export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason' | 'hosts_unconfirmed' | 'last_run_link'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
@@ -4893,6 +4924,90 @@ export class LynoxHTTPApi {
   }
 
   /**
+   * Whether the webhook trigger routes may run for this request. With the receiver switched off a
+   * subscription would deliver into nothing, and the store removes a subscription that keeps
+   * failing: no trigger is created or enabled then. A delete is never locked by the switch
+   * (`evenWhenOff`): it is how a subscription made before the switch went off is taken down. Without `LYNOX_HTTP_SECRET` no request can be told to come from the owner's browser
+   * session, so the route is refused and names the variable. A token is refused like at /confirm.
+   */
+  #webhookRouteAdmits(req: IncomingMessage, res: ServerResponse, opts: { readonly evenWhenOff?: true } = {}): boolean {
+    if (opts.evenWhenOff !== true && !isFeatureEnabled('inbound-webhooks')) {
+      errorResponse(res, 409, 'Webhook triggers are switched off on this instance.', 'webhooks_off');
+      return false;
+    }
+    const secret = process.env['LYNOX_HTTP_SECRET'];
+    if (secret === undefined || secret === '') {
+      errorResponse(res, 409, 'Webhook triggers need LYNOX_HTTP_SECRET to be set on this instance, so that only your browser session can create them.', 'http_secret_required');
+      return false;
+    }
+    if (this._ambientOf(req, secret) !== 'cookie') {
+      errorResponse(res, 403, 'Webhook triggers are managed only in the owner\'s browser session, not with a token.', 'session_only');
+      return false;
+    }
+    return true;
+  }
+
+  /** Runs a webhook trigger route's work; a refusal answers with its status and code, anything else with one plain sentence. */
+  async #answerWebhook(res: ServerResponse, work: () => Promise<void>): Promise<void> {
+    const { WebhookTriggerRefused } = await import('../core/webhook-subscriptions.js');
+    try {
+      await work();
+    } catch (err: unknown) {
+      if (err instanceof WebhookTriggerRefused) { errorResponse(res, err.status, err.message, err.code); return; }
+      // Not the error's text: it could hold what the store answered.
+      process.stderr.write('[lynox:webhooks] a webhook trigger route failed\n');
+      errorResponse(res, 500, 'The webhook trigger change stopped with an error, and how far it got is not known. Look at the trigger before you try again.');
+    }
+  }
+
+  /** Whether `id` is a webhook trigger whose subscription the instance still holds at the store. */
+  #holdsWebhookSubscription(id: string): boolean {
+    const engineDb = this.engine?.getEngineDb();
+    if (!engineDb) return false;
+    const row = new TriggerStore(engineDb).webhookTrigger(id);
+    const spec = row === undefined ? null : parseWebhookSpec(row.conditionJson);
+    return spec !== null && spec.subscriptionId !== undefined && spec.state === undefined && row?.sourceConnectionId !== null;
+  }
+
+  /**
+   * The `webhook` field of a webhook trigger's row in the owner's list, read per row, or `null`
+   * while there is no engine database. A row that cannot be read gets no field rather than costing
+   * the owner the list. Only ids, names, counts and states; the route token, the address and the
+   * subscription's id are never read out of the stored spec.
+   */
+  #webhookViewReader(): ((id: string) => { webhook: WebhookView } | Record<string, never>) | null {
+    const engineDb = this.engine?.getEngineDb();
+    if (!engineDb) return null;
+    const store = new TriggerStore(engineDb);
+    const ledger = new InboundEventStore(engineDb);
+    const counts = new WebhookDeliveryCounts(engineDb);
+    const profiles = this.engine?.getApiStore() ?? null;
+    return (id) => {
+      try {
+        const row = store.webhookTrigger(id);
+        const spec = row === undefined ? null : parseWebhookSpec(row.conditionJson);
+        if (row === undefined || spec === null || spec.topic === undefined) return {};
+        const connectionId = row.sourceConnectionId;
+        const since = new Date(Date.now() - ENDED_EVENTS_SHOWN_MS).toISOString();
+        const alarm = counts.latestAlarm(id);
+        return {
+          webhook: {
+            topic: spec.topic,
+            state: spec.state ?? 'active',
+            connection_id: connectionId,
+            connection_name: connectionId === null ? null : profiles?.get(connectionId)?.name ?? null,
+            waiting: ledger.countWaiting(id),
+            failed: ledger.countFailed(id, since),
+            alarm: alarm === null ? null : { window_start: alarm.windowStart, failures: alarm.failures, duplicates: alarm.duplicates },
+          },
+        };
+      } catch {
+        return {};
+      }
+    };
+  }
+
+  /**
    * The webhook receiver over this engine's database, or `null` while there is none (no
    * `engine.db`): the route then refuses nothing itself and the request goes on to auth.
    */
@@ -4902,11 +5017,13 @@ export class LynoxHTTPApi {
     if (!engineDb) return null;
     const triggers = new TriggerStore(engineDb);
     const connections = new ConnectionStore(engineDb);
+    const counts = new WebhookDeliveryCounts(engineDb);
     this.webhookReceiver = new WebhookReceiver({
       findReceiver: (hash) => triggers.findWebhookReceiver(hash),
       connection: (id) => connections.get(id),
       secret: (name) => this.engine?.getSecretStore()?.resolve(name) ?? null,
       ledger: new InboundEventStore(engineDb),
+      count: (id, outcome) => { counts.count(id, outcome); },
     });
     return this.webhookReceiver;
   }
@@ -8704,6 +8821,17 @@ export class LynoxHTTPApi {
       }
       if (!out.ok) {
         const [status, message] = KEYWORD_TYPED_REFUSALS[out.refusal];
+        // `partly`: the catalog was read in part before the refusal, so the card does not say nothing was read.
+        const partly = out.partly === true ? { partly: true } : {};
+        if (out.refusal === 'connection_scopes') {
+          // The owner's own connection: the card names the scopes to remove in the store's app.
+          errorResponse(res, status, out.partly === true ? KEYWORD_TYPED_PARTLY_TEXT.connection_scopes : message, out.refusal, { scopes: out.beyond === null ? null : { named: out.beyond.named, others: out.beyond.others }, ...partly });
+          return;
+        }
+        if (out.refusal === 'erasing' && out.partly === true) {
+          errorResponse(res, status, KEYWORD_TYPED_PARTLY_TEXT.erasing, out.refusal, partly);
+          return;
+        }
         errorResponse(res, status, out.problem === undefined ? message : TYPED_TERMS_PROBLEM_TEXT[out.problem], out.refusal);
         return;
       }
@@ -9996,6 +10124,9 @@ export class LynoxHTTPApi {
           // stays offered.
           plan_locked: chatBulkPlanLocked(engine, sessionInitialTier(engine, undefined), null, null),
         };
+        // Whether webhook triggers are switched on, so the trigger page offers to set one up only
+        // where the routes would take it. The routes stay the boundary.
+        redacted['inbound_webhooks'] = { on: isFeatureEnabled('inbound-webhooks') };
         // A chat that read a store, as the engine runs it now (`core/contained-config.ts`): which
         // texts its bar and notice say.
         redacted['contained'] = (await import('../core/contained-config.js')).containedConfigView(engine);
@@ -11783,11 +11914,14 @@ export class LynoxHTTPApi {
         let refused: BlockedReason | null = null;
         try { refused = watchRefusedNow(trigger, policyContext); } catch { refused = null; }
         const stored = refused ?? storedRunCause(trigger);
-        // Whether the refused page alone ended the run and lynox would ask the owner are facts about
-        // the owner's chat: someone the owner let in reads the cause without them.
-        // So are those of a held overwrite.
+        // A page a run was refused is the owner's to read by its host: no push names it to anyone else,
+        // so nobody else reads it here either, whatever the run (agent run or workflow). They read that
+        // a page needed a yes, and whether that alone ended the run, so the run does not end without a
+        // cause for them; whether lynox would ask is about the owner's chat.
+        if (stored?.kind === 'read_refused' && !isOwnerPrincipal(principal)) return { blocked_reason: { kind: 'read_refused', ...(stored.only === true ? { only: true as const } : {}) } };
+        // overwrite_held for a reader who is not the owner: kind, tables, rows, more. Not: only, asks,
+        // limitStopped.
         const reason = stored === null || isOwnerPrincipal(principal) ? stored
-          : stored.kind === 'read_refused' ? { kind: stored.kind, hosts: stored.hosts, ...(stored.more === undefined ? {} : { more: stored.more }) }
           : stored.kind === 'overwrite_held' ? { kind: stored.kind, tables: stored.tables, rows: stored.rows, ...(stored.more === undefined ? {} : { more: stored.more }) }
           : stored;
         return reason === null ? null : { blocked_reason: reason };
@@ -11818,6 +11952,11 @@ export class LynoxHTTPApi {
         const workflowIds = rows.flatMap((t) => (t.effect === 'run_workflow' && t.pipeline_id ? [t.pipeline_id] : []));
         try { originChats = workflowIds.length > 0 ? history?.getWorkflowsOriginChats(workflowIds) : undefined; } catch { originChats = undefined; }
       }
+      // A webhook trigger's subscription as its page shows it, for the owner only, who alone sets
+      // one up: the topic, its state, the connection by id and name, how many events wait and
+      // failed, and the latest failure alarm (`#webhookViewReader`). Never the address, the route token
+      // or the subscription's id.
+      const webhookView = isOwnerPrincipal(principal) ? this.#webhookViewReader() : null;
       // The question each trigger's run is parked on, read once for the list: the pending question
       // itself, since `status === 'waiting'` alone is only a correlate of it (see
       // `getPendingForTrigger`). A read that fails shows no question on any row, as before.
@@ -11909,6 +12048,7 @@ export class LynoxHTTPApi {
             // workflow's takeover first, and which workflow that is (U-275 N6). Not sent when it
             // could not be read: the view then gives the condition, as before.
             ...pausedDoneWorkflowField(trigger, doneReader),
+            ...(webhookView !== null && trigger.source === 'webhook' ? webhookView(trigger.id) : {}),
           };
           return this._planChatUnreadable(principal, trigger, { workflow, ...(originChats !== undefined ? { originChats } : {}) }) ? withoutChatWords(row) : row;
         });
@@ -12256,6 +12396,13 @@ export class LynoxHTTPApi {
       // (`TaskManager.deleteTodo`, checked on the row it deletes).
       const by = this._principalOf(_req);
       if (this._refusePaused(_req, res, taskManager, params['id']!, 'delete')) return;
+      // A webhook trigger whose subscription the instance holds at the store is deleted through
+      // its own route, which removes the subscription first; deleted here, the store would go on
+      // sending to its token.
+      if (this.#holdsWebhookSubscription(params['id']!)) {
+        errorResponse(res, 409, 'This webhook trigger has a subscription at Shopify. Delete it as a webhook trigger with DELETE /api/triggers/webhook/:id, which removes the subscription first.', 'webhook_subscription');
+        return;
+      }
       // A row id lives in exactly one table after the v42 split — try the TODO
       // table first, then triggers, so deleting a scheduled trigger still works.
       let deleted: boolean;
@@ -12285,6 +12432,98 @@ export class LynoxHTTPApi {
       if (!deleted) { errorResponse(res, 404, 'Task not found'); return; }
       jsonResponse(res, 200, run === undefined ? { deleted: true } : { deleted: true, run });
     }, MARK));
+
+    // The webhook triggers the instance subscribes for at Shopify (PRD inbound-webhooks §4.7, S-a).
+    // Only the owner, and only in the browser session: the route binds a connection, mints a route
+    // token and sends it to the store inside the subscription, which then sends every event of the
+    // topic here. A token, the owner's included, could be used by a run that read a text asking for
+    // it; and no agent tool reaches these routes. No answer carries the route token or the address.
+    this.addStatic('user', 'POST /api/triggers/webhook', async (req, res, _params, body) => {
+      if (!this.#webhookRouteAdmits(req, res)) return;
+      const subs = await engine.getWebhookSubscriptions();
+      if (!requireService(res, subs, 'Webhook triggers')) return;
+      const { parseWebhookTriggerInput } = await import('../core/webhook-subscriptions.js');
+      const input = parseWebhookTriggerInput(body);
+      if (typeof input === 'string') { errorResponse(res, 400, input, 'invalid'); return; }
+      await this.#answerWebhook(res, async () => {
+        const trigger = await subs.create(input);
+        jsonResponse(res, 201, { id: trigger.id, title: trigger.title, pipelineId: input.pipelineId, connectionId: input.connectionId, topic: input.topic, state: 'active' });
+      });
+    }, ownerOnly('create a webhook trigger'));
+
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/triggers/webhook/:id', async (req, res, params) => {
+      if (!this.#webhookRouteAdmits(req, res, { evenWhenOff: true })) return;
+      const subs = await engine.getWebhookSubscriptions();
+      if (!requireService(res, subs, 'Webhook triggers')) return;
+      await this.#answerWebhook(res, async () => {
+        if (!(await subs.remove(params['id']!))) { errorResponse(res, 404, 'Trigger not found.', 'not_found'); return; }
+        jsonResponse(res, 200, { deleted: true });
+      });
+    }, ownerOnly('delete a webhook trigger')));
+
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/triggers/webhook/:id/enable', async (req, res, params) => {
+      if (!this.#webhookRouteAdmits(req, res)) return;
+      const subs = await engine.getWebhookSubscriptions();
+      if (!requireService(res, subs, 'Webhook triggers')) return;
+      await this.#answerWebhook(res, async () => {
+        await subs.reenable(params['id']!);
+        jsonResponse(res, 200, { id: params['id']!, state: 'active' });
+      });
+    }, ownerOnly('enable a webhook trigger')));
+
+    // The failed and dropped events of a webhook trigger, for its page: the state, the times and
+    // the reason by the push's rule (`shownEventReason`: lynox's own sentences only), never the
+    // values, a header or a body. Under the
+    // same door as the other webhook routes, and with the switch off too, as the delete is: an
+    // event from before the switch went off is still the owner's to see.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/triggers/webhook/:id/events', async (req, res, params) => {
+      if (!this.#webhookRouteAdmits(req, res, { evenWhenOff: true })) return;
+      const engineDb = engine.getEngineDb();
+      if (!requireService(res, engineDb, 'Webhook triggers')) return;
+      const id = params['id']!;
+      const triggers = new TriggerStore(engineDb);
+      const row = triggers.webhookTrigger(id);
+      if (row === undefined) { errorResponse(res, 404, 'Trigger not found.', 'not_found'); return; }
+      const ledger = new InboundEventStore(engineDb);
+      const notices = WORKER_NOTICES[noticeLanguage(loadConfig().language)];
+      // An event is offered to run again only while the run again route would take it: its trigger
+      // takes events, by the same test that route makes.
+      const live = webhookTriggerTakesEvents(triggers, row);
+      const since = new Date(Date.now() - ENDED_EVENTS_SHOWN_MS).toISOString();
+      jsonResponse(res, 200, {
+        events: ledger.listEnded(id, since, ENDED_EVENTS_SHOWN_MAX).map((e) => ({
+          id: e.id, state: e.state, received_at: e.receivedAt, ended_at: e.endedAt,
+          reason: shownEventReason(notices, e.state, e.reason),
+          runs_again: live && eventRunsAgain(e.state, e.reason, e.hasValues),
+          after_change: eventRunsAgainAfterChange(e.reason),
+        })),
+        waiting: ledger.countWaiting(id),
+      });
+    }, ownerOnly('read the events of a webhook trigger')));
+
+    // The owner starts a failed event again by hand, with the values it was received with: only a
+    // failed event of this trigger that kept them, and only while the trigger takes events. The
+    // event goes back to waiting in one statement, so of two starts at once one moves it; the drain
+    // runs it at its next pass. A token cannot start one, and no agent tool reaches this route.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/triggers/webhook/:id/events/:eventId/run', async (req, res, params) => {
+      if (!this.#webhookRouteAdmits(req, res)) return;
+      const engineDb = engine.getEngineDb();
+      if (!requireService(res, engineDb, 'Webhook triggers')) return;
+      const id = params['id']!;
+      const triggers = new TriggerStore(engineDb);
+      const row = triggers.webhookTrigger(id);
+      if (row === undefined) { errorResponse(res, 404, 'Trigger not found.', 'not_found'); return; }
+      const ledger = new InboundEventStore(engineDb);
+      const event = ledger.getOfTrigger(params['eventId']!, id);
+      if (event === undefined) { errorResponse(res, 404, 'Event not found.', 'event_not_found'); return; }
+      if (event.state !== 'failed') { errorResponse(res, 409, 'Only a failed event can be run again.', 'not_failed'); return; }
+      if (event.valuesUnreadable) { errorResponse(res, 409, 'This event cannot be run again: its run was stopped, or its values cannot be read with this instance\'s key.', 'not_rerunnable'); return; }
+      if (event.valuesJson === null) { errorResponse(res, 409, 'The values of this event are no longer kept, so it cannot be run again.', 'values_gone'); return; }
+      if (!eventRunsAgain('failed', event.reason, true)) { errorResponse(res, 409, 'This event cannot be run again: its run was stopped, or its values cannot be read with this instance\'s key.', 'not_rerunnable'); return; }
+      if (!webhookTriggerTakesEvents(triggers, row)) { errorResponse(res, 409, 'This trigger takes no events now, so the event cannot be run again.', 'trigger_not_live'); return; }
+      if (!ledger.requeueFailed(event.id, id)) { errorResponse(res, 409, 'Only a failed event can be run again.', 'not_failed'); return; }
+      jsonResponse(res, 200, { id: event.id, state: 'received' });
+    }, ownerOnly('run an event of a webhook trigger again')));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/tasks/:id/complete', async (_req, res, params) => {
       const taskManager = engine.getTaskManager();
@@ -13196,6 +13435,7 @@ export class LynoxHTTPApi {
       // page's reads name (a run holds thousands of targets, each title encrypted).
       const bulkKeys = bulkReadKeys(entries);
       const bulkTitles = new Map<string, ReadonlyMap<string, string>>();
+      const bulkImages = new Map<string, ReadonlyMap<string, TrailImage>>();
       // While bulk runs are off the ledger still holds its titles: the owner may be reviewing exactly then.
       const bulkLedger = engine.getBulkLedger() ?? engine.getBulkLedgerSwitchedOff();
       const named = nameReads(entries, {
@@ -13228,6 +13468,16 @@ export class LynoxHTTPApi {
           let titles = bulkTitles.get(runId);
           if (titles === undefined) { titles = bulkLedger.targetTitlesOf(runId, keys); bulkTitles.set(runId, titles); }
           return titles.get(key);
+        },
+        // An image read is named by its product's title and its place among the product's images,
+        // both as its run's media list stored them; read for the same keys, once a run.
+        bulkImage: (runId, key) => {
+          if (bulkLedger === null) return undefined;
+          const keys = bulkKeys.get(runId);
+          if (keys === undefined || !keys.has(key)) return undefined;
+          let images = bulkImages.get(runId);
+          if (images === undefined) { images = bulkLedger.targetImagesOf(runId, keys); bulkImages.set(runId, images); }
+          return images.get(key);
         },
       });
       // A page holds its entries whole (readTrailPage); the next one starts below its oldest row.
@@ -17294,7 +17544,8 @@ export class LynoxHTTPApi {
         // A failure comes back as a result, not as a throw. It answers with an error status, so a
         // caller that reads the status alone (a cron job with `curl -f`) does not take it for a backup.
         if (!result.success) process.stderr.write(`[lynox:backup] Backup failed${backupFailureDetail(result.error, 'unknown error')}\n`);
-        jsonResponse(res, result.success ? 200 : 500, result);
+        // Refused while a store connection's data is being erased: a conflict, as for a restore.
+        jsonResponse(res, result.success ? 200 : result.code === 'store_erasure_open' ? 409 : 500, result);
       } catch (err: unknown) {
         errorResponse(res, 500, err instanceof Error ? err.message : 'Backup failed');
       }
@@ -17683,11 +17934,16 @@ export class LynoxHTTPApi {
       const blocked = existing ? store.deleteBlock(existing, engine.getSecretStore(), 'owner') : null;
       // The code only for the directory the start could not look into: the page has a sentence for it.
       if (blocked !== null) { errorResponse(res, 409, blocked.reason, blocked.directory ? 'import_undetermined' : undefined); return; }
+      // Its webhook triggers' store subscriptions first, while the connection's token is there:
+      // every check that could refuse the delete ran above. A removal that throws or finds
+      // nothing tells their triggers so (`kept`).
+      const removal = existing ? await engine.beforeConnectionRemoved(params['id']!) : undefined;
       try {
         // The settings route erases nothing: it writes a closing record (PRD source-connection R8-2).
         const removed = store.remove(params['id']!, apisDir, { record: 'closing' });
-        if (!removed) { errorResponse(res, 404, 'Profile not found'); return; }
+        if (!removed) { removal?.kept(); errorResponse(res, 404, 'Profile not found'); return; }
       } catch (err) {
+        removal?.kept();
         // The store refuses a remove without engine.db by throwing; asked above, so not reached.
         if (err instanceof SaveRefused) { errorResponse(res, 409, store.engineLessRefusal('remove', 'client') ?? err.reason, 'engine_less'); return; }
         if (err instanceof ApiProfileUnlinkError) {
@@ -17728,7 +17984,12 @@ export class LynoxHTTPApi {
       if (engineLess !== null) { errorResponse(res, 409, engineLess, 'engine_less'); return; }
       const erasure = engine.getToolContext().containmentErasure;
       if (!requireService(res, erasure, 'engine database')) return;
+      // The store subscriptions of its webhook triggers go first: once the erasure begins, nothing
+      // is sent to the store any more. Only for an erasure that starts: one that is refused leaves
+      // them and their triggers as they are.
+      const removal = erasure.wouldStart(id) ? await engine.beforeConnectionRemoved(id) : undefined;
       const begun = erasure.begin(id);
+      if (begun.kind !== 'started') removal?.kept();
       switch (begun.kind) {
         case 'off': errorResponse(res, 409, storeRemovalSupportText(), 'store_erasure_off'); return;
         case 'not_store': errorResponse(res, 404, 'Not a store connection'); return;
@@ -17747,7 +18008,11 @@ export class LynoxHTTPApi {
       if (!requireService(res, erasure, 'engine database')) return;
       const view = erasure.view(params['id']!);
       if (view === undefined) { errorResponse(res, 404, 'Erasure not found'); return; }
-      jsonResponse(res, 200, view);
+      // The day the last local backup goes while this erasure holds the fresh one back.
+      const { lastBackupNotice } = await import('../core/containment-erasure.js');
+      const goesAt = (): Date | null => { try { return engine.getBackupManager()?.lastGoesAt() ?? null; } catch { return null; } };
+      const notice = lastBackupNotice(view, goesAt, isProvisionedInstance(), new Date());
+      jsonResponse(res, 200, notice === null ? view : { ...view, ...notice });
     }, ownerOnly('read a store connection\'s erasure')));
 
     // The owner's retry of an erasure that ended failed: it runs again from where it stopped.
@@ -19752,7 +20017,7 @@ export class LynoxHTTPApi {
         } finally {
           crypto.zeroize(transferKey);
         }
-        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, stampedLeftOut: exportStampedLeftOut, plain: exportPlain } = exported;
+        const { manifest, chunks, skipped: exportSkipped, workspace: exportWorkspace, stampedLeftOut: exportStampedLeftOut, containedLeftOut: exportContainedLeftOut, plain: exportPlain } = exported;
         // From here one deadline holds for the whole transfer, from the bundle's size, on top of each
         // request's own: it ends a request still waiting, and no request starts once it has passed.
         const transferMs = transferDeadlineMs(chunks.reduce((n, c) => n + c.data.length, 0));
@@ -19867,6 +20132,8 @@ export class LynoxHTTPApi {
           ...(exportWorkspace !== undefined ? { workspace: exportWorkspace } : {}),
           // Stamped data the bundle left out (collections and keyword cards), named in the done step.
           ...(exportStampedLeftOut !== undefined ? { stamped_left_out: exportStampedLeftOut } : {}),
+          // What the bundle left out of contained chats and bulk runs (counts only), named in the done step too.
+          ...(exportContainedLeftOut !== undefined ? { contained_left_out: exportContainedLeftOut } : {}),
           // Per store the path it took and why a store took the raw path, for the report.
           ...(exportPlain !== undefined ? { plain: exportPlain } : {}),
         });

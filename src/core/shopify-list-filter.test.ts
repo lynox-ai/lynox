@@ -549,6 +549,12 @@ describe('where the stored Shopify list form is read', () => {
     'tools/builtin/keyword-card-propose.ts | if (profile === undefined || profile.auth?.type !== \'oauth2\'',
     // The owner's read of a store's GraphQL API needs a store connected through the Shopify provider.
     'tools/builtin/http.ts | && presetOnHost.some((p) => p.auth?.oauth?.preset_id === \'sh',
+    // The card's query-only sentence is for a store connected through the Shopify provider.
+    'tools/builtin/http.ts | if (!presetOnHost.some((p) => p.auth?.oauth?.preset_id === \'',
+    // A store read on another API version is refused only for a store connected through the Shopify provider.
+    'tools/builtin/http.ts | if (!connectedAccountProfiles(input.url, apiStore).some((p) ',
+    // The endpoint note in the setup tool's view is for a connection through the Shopify provider.
+    'tools/builtin/api-setup.ts | if (profile.auth?.oauth?.preset_id !== \'shopify\') return \'\';',
     // The instance setting that lets bulk runs read a store: a switch, not a list form.
     'web-ui/lib/components/bulk-runs-setting.ts | && typeof r[\'shopify\'] === \'boolean\';',
     'web-ui/lib/stores/contained-way-out.ts | const shopify = bulk[\'shopify\'] === true;',

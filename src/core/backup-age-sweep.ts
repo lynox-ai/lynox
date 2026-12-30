@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { backupFailureDetail, type BackupManager } from './backup.js';
+import { BACKUP_HOLD_WARN_MS, backupFailureDetail, type BackupManager } from './backup.js';
 import { erasureMarkInFile } from './containment-erasure.js';
 import { processErrorText } from './error-egress.js';
 import { readSlot } from './export-slot.js';
@@ -14,6 +14,12 @@ import type { BackupRetentionState } from '../contract/http.js';
  * (`BackupManager.refreshNewest`), and only a backup that is no longer the newest is removed. When
  * the fresh one fails, the newest stays, and `engine.backup_retention` on `/api/health` says
  * `stalled` for the control plane's operator.
+ *
+ * The open erasure of a store connection holds the fresh one back: it would carry the data on. Such
+ * an erasure can stay open until the owner starts it again, so the bound wins: from
+ * {@link BACKUP_HOLD_WARN_MS} before the newest reaches it the word says `stalled`, and at the bound
+ * the newest goes too. From then on a fresh backup is owed, and the word stays `stalled` until a
+ * whole one is there again, across restarts.
  */
 export const BACKUP_AGE_SWEEP_MS = 60 * 60_000;
 
@@ -23,7 +29,10 @@ export const BACKUP_AGE_FIRST_SWEEP_MS = 5 * 60_000;
 /** Without a sweep that ran through for this long the health word is `stalled`, whatever kept it. */
 export const BACKUP_AGE_STALL_MS = 3 * BACKUP_AGE_SWEEP_MS;
 
-/** `ok`: ran through. `failed`: a fresh backup was due and was not made, or a backup past the bound is still there. `waited`: something else held the data. */
+/**
+ * `ok`: ran through. `failed`: a fresh backup was due and was not made, a backup past the bound is
+ * still there, or one near it stays because a check could not run. `waited`: something else held the data.
+ */
 export type BackupAgeSweepOutcome = 'ok' | 'failed' | 'waited';
 
 export interface BackupAgeSweepState {
@@ -49,22 +58,22 @@ function replaced(dataDir: string): boolean {
 
 /** One round. Never throws. */
 export async function sweepBackupAge(
-  manager: Pick<BackupManager, 'busy' | 'refreshNewest' | 'pruneBackups' | 'pastBound'>,
+  manager: Pick<BackupManager, 'busy' | 'refreshNewest' | 'pruneBackups' | 'pastBound' | 'checksHeld' | 'removePastBound' | 'lastGoesAt' | 'freshOwed'>,
   dataDir: string,
   log: (line: string) => void,
 ): Promise<BackupAgeSweepOutcome> {
   try {
     if (manager.busy || replaced(dataDir)) return 'waited';
-    // Checked and started in one turn: an erasure or a restore that begins from here on finds the
-    // manager busy. The open erasure of one store connection holds back the copy, which would carry
-    // its data on, but not the removal of older ones: such an erasure can stay open until the owner
-    // starts it again.
+    // Checked and started in one turn: a restore that begins from here on finds the manager busy. The
+    // open erasure of one store connection holds back the copy, which would carry its data on, but
+    // not the removal: such an erasure can stay open until the owner starts it again.
     const mark = (): 'open' | 'none' | 'unreadable' => erasureMarkInFile(join(dataDir, 'engine.db'));
     const refreshed = await manager.refreshNewest(() => !replaced(dataDir) && mark() === 'none');
     if (refreshed.status === 'failed') {
       log(`[lynox:backup] A fresh backup is due, and making it failed${backupFailureDetail(refreshed.error, 'unknown error')} — the newest stays, next attempt in an hour\n`);
     }
-    const held = refreshed.status === 'disturbed' ? mark() : 'none';
+    // Read whether or not a copy was due: an open erasure counts from before the bound.
+    const held = mark();
     // Asked again: a restore may have started while the backup ran.
     if (manager.busy || replaced(dataDir)) return refreshed.status === 'failed' ? 'failed' : 'waited';
     const at = new Date();
@@ -72,18 +81,41 @@ export async function sweepBackupAge(
     const pruned = manager.pruneBackups();
     if (pruned > 0) log(`[lynox] Removed ${String(pruned)} backup(s) older than the retention period\n`);
     if (refreshed.status === 'failed') return 'failed';
-    if (held === 'unreadable') {
+    if (held === 'unreadable' && refreshed.status === 'disturbed') {
       log('[lynox:backup] A fresh backup is due, and could not be made because engine.db cannot be read — the newest stays, next attempt in an hour\n');
       return 'failed';
     }
     if (held === 'open') {
-      log('[lynox:backup] A fresh backup is due, and the open deletion of a store connection\'s data holds it back — the newest stays, next attempt in an hour\n');
+      // Only a mark that was read: one that cannot be read leaves the last backup as the way back.
+      // Read again just before: an erasure released since the first read removes nothing.
+      const removed = mark() === 'open' ? manager.removePastBound(at) : 0;
+      if (removed > 0) {
+        log(`[lynox:backup] Removed ${String(removed)} backup(s) at their age limit without a fresh one: the open deletion of a store connection's data holds it back. A fresh one follows once the deletion has finished\n`);
+        return 'failed';
+      }
+      const goes = manager.lastGoesAt();
+      if (goes !== null && at.getTime() >= goes.getTime() - BACKUP_HOLD_WARN_MS) {
+        log(`[lynox:backup] The last backup goes at its age limit on ${goes.toISOString().slice(0, 10)} without a fresh one: the open deletion of a store connection's data holds it back. Starting the failed deletion again ends this\n`);
+        return 'failed';
+      }
+    }
+    if (manager.freshOwed()) {
+      log('[lynox:backup] No whole backup since the last ones went at their age limit — a fresh one is owed, next attempt in an hour\n');
       return 'failed';
     }
     if (refreshed.status === 'disturbed') return 'waited';
     const past = manager.pastBound(at);
+    // A backup the prune keeps on purpose, because it or a newer one could not be checked or shown
+    // usable, is counted past the bound too: the line then names that cause beside a removal that failed.
+    const checks = manager.checksHeld(at);
     if (past > 0) {
-      log(`[lynox:backup] ${String(past)} backup(s) past their age limit could not be removed, next attempt in an hour\n`);
+      log(checks
+        ? `[lynox:backup] ${String(past)} backup(s) past their age limit are still there: a removal failed, or a backup stays because it or a newer one could not be checked or shown usable, next attempt in an hour\n`
+        : `[lynox:backup] ${String(past)} backup(s) past their age limit could not be removed, next attempt in an hour\n`);
+      return 'failed';
+    }
+    if (checks) {
+      log('[lynox:backup] A backup close to its age limit stays because it or a newer one could not be checked or shown usable, and stays while that holds, next attempt in an hour\n');
       return 'failed';
     }
     return 'ok';

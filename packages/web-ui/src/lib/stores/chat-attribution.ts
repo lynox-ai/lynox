@@ -489,6 +489,10 @@ export interface ToolRow {
 	subjects: string[];
 	status: ToolCallInfo['status'];
 	outcome: ToolOutcome;
+	/** The action reads its failed form (a participle has one, a noun or raw name does not): the row
+	 *  says by itself that the call did not succeed. Calls of one row share action and outcome, so
+	 *  the first call's label holds for all. */
+	failedWord: boolean;
 }
 
 /**
@@ -514,7 +518,7 @@ export interface ToolRow {
  */
 export function foldToolRows(
 	calls: readonly ToolCallInfo[],
-	labelOf: (tc: ToolCallInfo) => { action: string; subject: string } | null,
+	labelOf: (tc: ToolCallInfo) => { action: string; subject: string; failed?: true } | null,
 ): ToolRow[] {
 	const rows: ToolRow[] = [];
 	for (const tc of calls) {
@@ -526,7 +530,7 @@ export function foldToolRows(
 			if (label.subject && !last.subjects.includes(label.subject)) last.subjects.push(label.subject);
 			last.status = worstStatus(last.status, tc.status);
 		} else {
-			rows.push({ action: label.action, subjects: label.subject ? [label.subject] : [], status: tc.status, outcome });
+			rows.push({ action: label.action, subjects: label.subject ? [label.subject] : [], status: tc.status, outcome, failedWord: label.failed === true });
 		}
 	}
 	return rows;

@@ -13,7 +13,7 @@
  * translated only when it is said ({@link WorkerNotices.eventReason}), so a row stored in English
  * before, or by an instance in the other language, is said in the owner's language too.
  */
-import type { NotRunNext } from './not-run-cause.js';
+import type { LimitStopRunCause, NotRunNext } from './not-run-cause.js';
 import type { NoticeLanguage } from './notice-language.js';
 import type { BudgetCapName } from './session-budget.js';
 import type { WatchFetchCause } from './watch-fetch-cause.js';
@@ -68,8 +68,30 @@ export const EVENT_HOOK_NOT_STARTED = 'a check before the start did not let the 
  * so it opens in upper case.
  */
 export const EVENT_PROVIDER_SWITCH_NOT_STARTED = 'Whether lynox switches to Anthropic for Shopify is not decided yet. lynox does not make up missed runs.';
+/** As {@link EVENT_HOLD_NOT_STARTED}, for a run whose limit per run was below what its first step needs. */
+export const EVENT_RUN_LIMIT_NOT_STARTED = 'the limit per run was too low for this workflow\'s first step, so it did nothing. lynox does not make up this run. You can change the limit under Settings → Limits, in the field “Per conversation or run”.';
 /** The reasons a webhook event's workflow run did not start for; the drain tells them grouped. */
-export const EVENT_NOT_STARTED_REASONS: ReadonlySet<string> = new Set([EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED]);
+export const EVENT_NOT_STARTED_REASONS: ReadonlySet<string> = new Set([EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_RUN_LIMIT_NOT_STARTED]);
+/** What an event's limit-stop reason says after the step: the rest of the sentence, fixed. */
+const EVENT_LIMIT_STOPPED_REST = '. The finished steps keep their result. lynox does not make up the remaining steps of this event. You can change the limits under Settings → Limits. The trigger stays on.';
+const EVENT_LIMIT_STOPPED_HEAD = 'A run for an event stopped at a spending limit after ';
+/**
+ * Why an event's workflow run ended before all its steps: a spending limit stopped it after step
+ * `n` (`after some steps` without one). Not a failure; told by the run's own push, never with the
+ * limit's message. The trigger stays on: a webhook trigger's status is not written by a run's end.
+ */
+export function eventLimitStopped(stepsDone?: number): string {
+  return `${EVENT_LIMIT_STOPPED_HEAD}${stepsDone === undefined ? 'some steps' : `step ${String(stepsDone)}`}${EVENT_LIMIT_STOPPED_REST}`;
+}
+/** The reason without a step number. */
+export const EVENT_LIMIT_STOPPED = eventLimitStopped();
+/** The step a stored limit-stop reason names: a number, null for `after some steps`, undefined for any other reason. */
+export function eventLimitStoppedStep(stored: string): number | null | undefined {
+  if (stored === EVENT_LIMIT_STOPPED) return null;
+  const m = /^A run for an event stopped at a spending limit after step ([1-9][0-9]{0,4})\. /.exec(stored);
+  if (m === null || stored !== eventLimitStopped(Number(m[1]))) return undefined;
+  return Number(m[1]);
+}
 /** The fixed result of a mandate's start by hand of a plan that acts for another mandate. */
 export const PLAN_OF_ANOTHER_RESULT = 'Not run: this plan acts for another person with delegated access, so only the owner may start it by hand.';
 /** The fixed result of a plan's run that did not start because its start could not be recorded. */
@@ -83,6 +105,8 @@ export const RESUMED_RUN_NOT_CONTAINED = 'This run\'s chat was marked as holding
  *  the sweep writes is `failed`, and this is the line a human sees next to it. */
 export const WAIT_EXPIRED_RESULT = 'The run asked a question and the wait ran out before an answer arrived.';
 export const EVENT_STOPPED = 'An event\'s run was stopped on your instruction. It does not run again.';
+/** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
+export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_LIMIT_STOPPED, EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
 /**
  * lynox's own sentences for how a run ended, on the trigger and on a webhook event. They carry
  * nothing the run read, and other paths compare with them (the drain's push, a plan's takeover,
@@ -91,7 +115,7 @@ export const EVENT_STOPPED = 'An event\'s run was stopped on your instruction. I
  */
 export const LYNOX_END_SENTENCES: ReadonlySet<string> = new Set([
   PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, WAIT_EXPIRED_RESULT,
-  ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, EVENT_STOPPED,
+  ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, EVENT_STOPPED, EVENT_LIMIT_STOPPED,
 ]);
 /** A run whose question was asked under a delegated access that ended before the answer. */
 export const MANDATE_ENDED_RESULT = 'The run asked a question under a delegated access, and that access ended before the run could continue.';
@@ -443,6 +467,9 @@ export interface WorkerNotices {
   /** Why a workflow failed that held an overwrite of existing table rows, as no one could be asked.
    *  Names no table: it goes to devices; the Triggers view names them. */
   workflowOverwriteHeld: string;
+  /** Added after `workflowOverwriteHeld` in the thread when a spending limit also stopped the run: the
+   *  held overwrite is the cause it names, and without this the owner would think the other steps ran. */
+  workflowOverwriteHeldLimitStopped: string;
   /** Why a scheduled task of its own failed that was refused a page, in the owner's push, which leaves the run's
    *  own text out (it may repeat the refused page's host): the reason, and that the answer is in the chat, so
    *  the push is not a sentence without a result. Names no host. Fits a web push whole (its body is cut at 240).
@@ -473,6 +500,14 @@ export interface WorkerNotices {
   eventsNotRun(count: number, why: string): string;
   /** An event that was running when the engine stopped (E3). */
   readonly eventOutcomeUnknown: string;
+  /**
+   * The failure alarm of a webhook trigger (`webhook-alarm.ts`), as a push: the first sentence of
+   * the alarm and where the rest is. A push body is cut at {@link PUSH_BODY_MAX}, so the repeats,
+   * the way out and what Shopify may do are said on the trigger's page. Numbers only,
+   * never a delivery's content, a header or the address. Only the owner sets up a webhook trigger,
+   * so only the owner is told and the sentence speaks to the owner.
+   */
+  webhookAlarm(failures: number): string;
   /** A mandate's schedule the owner has not confirmed (E4). */
   readonly mandateUnstamped: string;
   /** A schedule whose workflow's authors could not be read (E5). */
@@ -520,6 +555,8 @@ export interface WorkerNotices {
   readonly planNameWithheldInSentence: string;
   /** A dropped event's reason that is not one of lynox's own sentences, said in its place (U-771); the reason stays on the event, which no view shows. */
   readonly eventReasonWithheld: string;
+  /** The same on the trigger's page, where a line of the event list stands in place of the reason, not a message. */
+  readonly eventReasonWithheldOnPage: string;
   /** The budget reached, its amount and the spend against it. */
   capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
   /** The owner's own budget, set below the ceiling, reached: named as the owner's own. */
@@ -539,6 +576,19 @@ export interface WorkerNotices {
   readonly capSupportIfStays: string;
   /** A check before the run (a run hook) refused it; its own reason goes to the log, not here. */
   hookBlocked(managed: boolean): string;
+  /** The limit per run is below what a workflow's first step needs, and where to change it. */
+  runLimitTooLow(limit: string, need: string): string;
+  /**
+   * A workflow run a spending limit stopped after step `n` of `total` ({@link limitStopCard}): the
+   * sentence before the way out, for the limit per run (`run`), the daily or the monthly budget.
+   */
+  limitStopLead(limit: 'run' | 'daily' | 'monthly', n: number, total: number, cap: string): string;
+  /** What the run had cost by then, and that the finished steps keep their results. */
+  limitStopKept(n: number, spent: string): string;
+  /** Where the owner changes the limit per run. */
+  readonly limitStopRunNext: string;
+  /** The title of the push for such a run: the plan's title as it came, and the step it stopped after. */
+  limitStopTitle(title: string, n: number): string;
   /** Nothing of the AI budget was free for the run: the chat's note without its lead, its second
    *  sentence for a run in the background, where the owner does not continue anything. */
   readonly holdExhausted: string;
@@ -699,6 +749,10 @@ const DE_RUN_ENDS: Readonly<Record<MemberEnd, string>> = Object.freeze({
 const EN_WITHHELD_IN_SENTENCE = 'the plan (name hidden for now)';
 const DE_WITHHELD_IN_SENTENCE = 'den Plan (Name vorerst verborgen)';
 
+/** Where the owner changes the limit per run: the field's label in the limits settings. */
+const EN_RUN_LIMIT_NEXT = 'You can change it under Settings → Limits, in the field “Per conversation or run”.';
+const DE_RUN_LIMIT_NEXT = 'Ändern lässt sie sich unter Einstellungen → Limits, im Feld „Pro Gespräch oder Lauf“.';
+
 const EN: WorkerNotices = Object.freeze({
   consentManyTitle: (count: number) => `⏸ ${String(count)} scheduled actions are waiting for your confirmation`,
   consentManyBody: 'They came due and have not run. Review each one under Automation › Triggers before you confirm it.',
@@ -799,6 +853,7 @@ const EN: WorkerNotices = Object.freeze({
     + (only ? '' : ' There was also an error.')
     + ' What you can do is in the notice in lynox.',
   workflowOverwriteHeld: 'A step did not overwrite existing table rows. That needed your yes, and this run could not ask you. The tables are listed under Automation → Triggers.',
+  workflowOverwriteHeldLimitStopped: 'A spending limit also stopped the run. lynox does not make up the remaining steps. You can change the limits under Settings → Limits.',
   workflowReadRefusedReply: (ref: string) => `Reply here if you want to change the workflow, for example so that it leaves this page out. I have this run loaded${ref ? ` ${ref}` : ''}.`,
   taskReadRefusedOwnerReport: 'The run did not read a page. In runs for a person with access, lynox reads no page that would need a yes, and does not ask for one. That is why only the owner of this instance gets this run\'s report.',
   taskReadRefusedNoAnswer: (ownerAsked: boolean) => ownerAsked
@@ -815,6 +870,9 @@ const EN: WorkerNotices = Object.freeze({
   eventReason: (stored: string) => stored,
   eventsNotRun: (count: number, why: string) => count === 1 ? `An event was not run: ${why}` : `${String(count)} events were not run: ${why}`,
   eventOutcomeUnknown: EVENT_OUTCOME_UNKNOWN,
+  webhookAlarm: (failures: number) =>
+    `Within one hour, ${failures === 1 ? '1 delivery' : `${String(failures)} deliveries`} failed the signature check and no new delivery passed it. More under Automation → Triggers.`,
+
   mandateUnstamped: MANDATE_UNSTAMPED_RESULT,
   planAuthorsUnreadable: 'Could not read who set up the workflow this schedule runs, so it did not run.',
   planEnded: PLAN_ENDED_RESULT,
@@ -832,9 +890,16 @@ const EN: WorkerNotices = Object.freeze({
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonEn(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('The watched page was not read:', watchPolicyWordsEn(reason, alsoHttps)),
   notRunTitle: (title: string) => `${title} did not run`,
+  runLimitTooLow: (limit: string, need: string) => `The limit per run of ${limit} is too low for the first step of this workflow (up to ${need}). ${EN_RUN_LIMIT_NEXT}`,
+  limitStopLead: (limit: 'run' | 'daily' | 'monthly', n: number, total: number, cap: string) =>
+    `Stopped after step ${String(n)} of ${String(total)}: the next step would have gone over ${limit === 'run' ? 'the limit per run' : limit === 'daily' ? 'the daily budget' : 'the monthly budget'} of ${cap}.`,
+  limitStopKept: (n: number, spent: string) => `Up to then the run cost ${spent}. The result of step ${String(n)} is kept, lynox does not catch up on the other steps.`,
+  limitStopRunNext: EN_RUN_LIMIT_NEXT,
+  limitStopTitle: (title: string, n: number) => `${title} stopped at the limit after step ${String(n)}`,
   planNameWithheld: 'A plan (name hidden for now)',
   planNameWithheldInSentence: EN_WITHHELD_IN_SENTENCE,
   eventReasonWithheld: 'this message does not show the reason.',
+  eventReasonWithheldOnPage: 'lynox does not show the reason here, because it can contain text from outside lynox.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `The daily budget of ${limit} is reached (today ${spent}).`
     : `The monthly budget of ${limit} is reached (this month ${spent}).`,
@@ -895,6 +960,10 @@ let deEventReasons: Readonly<Record<string, string>> | undefined;
 function deEventReason(stored: string): string {
   const own = deEventReasonTable()[stored];
   if (own !== undefined) return own;
+  const limitStep = eventLimitStoppedStep(stored);
+  if (limitStep !== undefined) {
+    return `Ein Lauf zu einem Ereignis hat ${limitStep === null ? 'nach einigen Schritten' : `nach Schritt ${String(limitStep)}`} an einem Ausgabenlimit angehalten. Die fertigen Schritte behalten ihr Ergebnis. Die übrigen Schritte dieses Ereignisses holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits. Der Trigger bleibt an.`;
+  }
   const workflowId = firstRunUnconfirmedId(stored);
   if (workflowId !== undefined) {
     return `Workflow „${saidWorkflowId(workflowId)}“ ist vor dem ersten Lauf noch nicht bestätigt; der Auslöser ist darum aus. Plane den Workflow in der Bibliothek ein und schalte den Auslöser wieder ein.`;
@@ -915,8 +984,46 @@ function deEventReason(stored: string): string {
  * generated id in it), and so may be told: any other text can be a run's or a third party's.
  */
 export function isOwnEventReason(stored: string): boolean {
-  return deEventReasonTable()[stored] !== undefined || firstRunUnconfirmedId(stored) !== undefined
+  return deEventReasonTable()[stored] !== undefined || eventLimitStoppedStep(stored) !== undefined || firstRunUnconfirmedId(stored) !== undefined
     || webhookAwaitsStampId(stored) !== undefined || eventModeRefusedId(stored) !== undefined;
+}
+
+/**
+ * Whether the owner may start an ended event again by hand: a failed one that kept its values,
+ * unless the owner stopped its run, which said it does not run again, or its values cannot be read
+ * with this instance's key, so it would only fail again.
+ */
+export function eventRunsAgain(state: 'failed' | 'dropped', stored: string | null, hasValues: boolean): boolean {
+  return state === 'failed' && hasValues && stored !== EVENT_STOPPED && stored !== EVENT_VALUES_UNREADABLE;
+}
+
+/**
+ * Whether an event's stored reason names a change to the workflow before it can run: its workflow
+ * used an event value outside a step's task text, or asks a question. A start by hand reads the
+ * workflow as it is then, so the page says the event can be started once that is changed.
+ */
+export function eventRunsAgainAfterChange(stored: string | null): boolean {
+  return stored !== null && (stored.startsWith(EVENT_MAPPING_REFUSED) || stored === WEBHOOK_ASKS_RESULT);
+}
+
+/**
+ * An ended event's stored reason as the trigger's page shows it, by the rule the push follows:
+ * lynox's own sentences in the owner's language, a mapping refusal by its sentence only, and any
+ * other text, which can hold a run's error with a third party's words, not at all. A failed run
+ * then reads as the run that did not complete, a dropped event as a reason not shown.
+ */
+export function shownEventReason(notices: WorkerNotices, state: 'failed' | 'dropped', stored: string | null): string | null {
+  if (stored === null) return null;
+  // A drop, and a run that did not start, as the push groups them: any of lynox's own sentences.
+  if (state === 'dropped' || EVENT_NOT_STARTED_REASONS.has(stored)) {
+    return isOwnEventReason(stored) ? notices.eventReason(stored) : notices.eventReasonWithheldOnPage;
+  }
+  // A failed run: only the fixed set, since a run's error can be shaped like any pattern sentence.
+  if (OWN_FAILURE_REASONS.has(stored)) return notices.eventReason(stored);
+  // A spending limit's stop after a numbered step: the parser takes only the exact sentence with a number.
+  if (eventLimitStoppedStep(stored) !== undefined) return notices.eventReason(stored);
+  if (stored.startsWith(EVENT_MAPPING_REFUSED)) return notices.eventReason(EVENT_MAPPING_REFUSED);
+  return notices.eventReason(EVENT_RUN_FAILED_EN);
 }
 
 function deEventReasonTable(): Readonly<Record<string, string>> {
@@ -936,6 +1043,7 @@ function deEventReasonTable(): Readonly<Record<string, string>> {
     [EVENT_CAP_NOT_STARTED]: 'Das tägliche oder monatliche KI-Budget war aufgebraucht. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Spätere Ereignisse laufen wieder am nächsten Tag beziehungsweise im nächsten Monat.',
     [EVENT_HOOK_NOT_STARTED]: 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat.',
     [EVENT_PROVIDER_SWITCH_NOT_STARTED]: 'Ob lynox für Shopify zu Anthropic wechselt, ist noch nicht entschieden. Versäumte Läufe holt lynox nicht nach.',
+    [EVENT_RUN_LIMIT_NOT_STARTED]: 'Die Grenze pro Lauf reichte nicht für den ersten Schritt dieses Workflows, darum hat er nichts getan. lynox holt diesen Lauf nicht nach. Ändern lässt sich die Grenze unter Einstellungen → Limits, im Feld „Pro Gespräch oder Lauf“.',
     [WEBHOOK_ASKS_RESULT]: 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
     [ACCESS_ENDED_RESULT]: 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
     [MANDATE_UNSTAMPED_RESULT]: DE_MANDATE_UNSTAMPED,
@@ -1054,6 +1162,7 @@ const DE: WorkerNotices = Object.freeze({
     + (only ? '' : ' Dazu kam ein Fehler.')
     + ' Was du tun kannst, steht in der Meldung in lynox.',
   workflowOverwriteHeld: 'Ein Schritt hat bestehende Tabellenzeilen nicht überschrieben. Dafür war dein Ja nötig, und dieser Lauf konnte dich nicht fragen. Welche Tabellen es sind, steht unter Automation → Trigger.',
+  workflowOverwriteHeldLimitStopped: 'Ausserdem hat ein Ausgabenlimit den Lauf angehalten. Die übrigen Schritte holt lynox nicht nach. Ändern lassen sich die Limits unter Einstellungen → Limits.',
   workflowReadRefusedReply: (ref: string) => `Antworte hier, wenn du den Workflow ändern willst, etwa so, dass er diese Seite auslässt. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   taskReadRefusedOwnerReport: 'Der Lauf hat eine Seite nicht gelesen. In Läufen für eine Person mit Zugang liest lynox keine Seite, für die es ein Ja bräuchte, und fragt auch nicht danach. Den Bericht dieses Laufs bekommt deshalb nur der Inhaber dieser Instanz.',
   taskReadRefusedNoAnswer: (ownerAsked: boolean) => ownerAsked
@@ -1070,6 +1179,9 @@ const DE: WorkerNotices = Object.freeze({
   eventReason: deEventReason,
   eventsNotRun: (count: number, why: string) => count === 1 ? `Ein Ereignis wurde nicht ausgeführt: ${why}` : `${String(count)} Ereignisse wurden nicht ausgeführt: ${why}`,
   eventOutcomeUnknown: 'Ein Ereignis lief gerade, als die Engine anhielt. Es kann gewirkt haben und läuft nicht von selbst noch einmal. Prüf, ob es gewirkt hat, bevor du dasselbe von Hand tust.',
+  webhookAlarm: (failures: number) =>
+    `Innerhalb einer Stunde ist ${failures === 1 ? 'bei 1 Lieferung' : `bei ${String(failures)} Lieferungen`} die Signaturprüfung fehlgeschlagen, und keine neue Lieferung hat sie bestanden. Mehr unter Automation → Trigger.`,
+
   mandateUnstamped: DE_MANDATE_UNSTAMPED,
   planAuthorsUnreadable: 'Wer den Workflow dieses Zeitplans eingerichtet hat, liess sich nicht lesen; darum lief er nicht.',
   planEnded: DE_PLAN_ENDED,
@@ -1087,9 +1199,16 @@ const DE: WorkerNotices = Object.freeze({
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonDe(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('Die beobachtete Seite wurde nicht gelesen:', watchPolicyWordsDe(reason, alsoHttps)),
   notRunTitle: (title: string) => `${title} ist nicht gelaufen`,
+  runLimitTooLow: (limit: string, need: string) => `Die Grenze pro Lauf von ${limit} reicht nicht für den ersten Schritt dieses Workflows (bis zu ${need}). ${DE_RUN_LIMIT_NEXT}`,
+  limitStopLead: (limit: 'run' | 'daily' | 'monthly', n: number, total: number, cap: string) =>
+    `Nach Schritt ${String(n)} von ${String(total)} angehalten: Der nächste Schritt hätte ${limit === 'run' ? 'die Grenze pro Lauf' : limit === 'daily' ? 'das Tagesbudget' : 'das Monatsbudget'} von ${cap} überschritten.`,
+  limitStopKept: (n: number, spent: string) => `Bis dahin hat der Lauf ${spent} gekostet. Das Ergebnis von Schritt ${String(n)} bleibt erhalten, die übrigen Schritte holt lynox nicht nach.`,
+  limitStopRunNext: DE_RUN_LIMIT_NEXT,
+  limitStopTitle: (title: string, n: number) => `${title} nach Schritt ${String(n)} am Limit angehalten`,
   planNameWithheld: 'Ein Plan (Name vorerst verborgen)',
   planNameWithheldInSentence: DE_WITHHELD_IN_SENTENCE,
   eventReasonWithheld: 'Diese Meldung zeigt den Grund nicht.',
+  eventReasonWithheldOnPage: 'Den Grund zeigt lynox hier nicht, weil er Text von ausserhalb von lynox enthalten kann.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `Das Tagesbudget von ${limit} ist erreicht (heute ${spent}).`
     : `Das Monatsbudget von ${limit} ist erreicht (diesen Monat ${spent}).`,
@@ -1220,8 +1339,12 @@ function watchFetchReasonDe(cause: WatchFetchCause): string {
 
 export const WORKER_NOTICES: Readonly<Record<NoticeLanguage, WorkerNotices>> = Object.freeze({ en: EN, de: DE });
 
-/** An amount in the notice: always two decimals, so `$1.00` stands next to `$1.20`. */
-function usd(amount: number): string {
+/**
+ * An amount in the notice: always two decimals, so `$1.00` stands next to `$1.20`. An amount above
+ * nothing but below a cent says so, instead of the `$0.00` two decimals round it to.
+ */
+export function usd(amount: number, lang: NoticeLanguage): string {
+  if (amount > 0 && amount < 0.01) return lang === 'de' ? 'unter $0.01' : 'less than $0.01';
   return `$${amount.toFixed(2)}`;
 }
 
@@ -1300,7 +1423,9 @@ export interface NotRunContext {
  *   (up to, or `atLeast`);
  * - `waiting`: only other runs in flight have held the rest of the cap, since `since`;
  * - `hook`: a check before the run (a run hook) refused it;
- * - `content`: the content check did not pass the task to the model.
+ * - `content`: the content check did not pass the task to the model;
+ * - `run_limit`: the limit per run is below what a workflow's first step needs (`needUSD`, the
+ *   runner's estimate), so the runner stopped it before that step.
  */
 export type NotRunCause =
   | { readonly kind: 'cap'; readonly ref: BudgetNoteRef }
@@ -1310,7 +1435,8 @@ export type NotRunCause =
   | { readonly kind: 'hold' }
   /** `once`: a one-shot, which stays due; anything else is not made up. */
   | { readonly kind: 'provider_switch'; readonly once: boolean }
-  | { readonly kind: 'content' };
+  | { readonly kind: 'content' }
+  | { readonly kind: 'run_limit'; readonly limitUSD: number; readonly needUSD: number };
 
 /**
  * Why a background run did not start, and what the owner can do: the budget with its amount, the
@@ -1328,20 +1454,52 @@ export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotR
     case 'hook': return n.hookBlocked(ctx.managed);
     case 'hold': return n.holdExhausted;
     case 'provider_switch': return n.providerSwitchHeld;
+    case 'run_limit': return n.runLimitTooLow(usd(cause.limitUSD, lang), usd(cause.needUSD, lang));
     // The check's reason is in the instance's log, which only a self-hosted owner reads.
     case 'content': return `${n.contentRefused} ${ctx.watch === true ? n.contentNextWatch : n.contentNextTask}${ctx.selfHosted ? ` ${n.logNamesReason}` : ''}`;
     case 'waiting': return `${n.waitingForOthers(sinceWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;
     case 'too_small': {
       const starts = n.periodStarts(cause.cap, resetAt(capResetAt(cause.cap, ctx.now), ctx.now, lang, ctx.timeZone));
-      const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));
-      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${cause.own === true ? ownStep : step}`;
+      const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD), lang);
+      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD, lang), left, usd(cause.needUSD, lang), cause.atLeast)} ${starts}${cause.own === true ? ownStep : step}`;
     }
     case 'cap': {
       const ref = cause.ref;
       if (ref.cap === 'unknown' || ref.limitUSD === undefined || ref.spentUSD === undefined) return `${n.capUnverifiable} ${ifStays}`;
       const starts = n.periodStarts(ref.cap, resetAt(capResetAt(ref.cap, ctx.now), ctx.now, lang, ctx.timeZone));
-      if (ref.own === true) return `${n.ownCapReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${ownStep}`;
-      return `${n.capReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${step}`;
+      if (ref.own === true) return `${n.ownCapReached(ref.cap, usd(ref.limitUSD, lang), usd(ref.spentUSD, lang))} ${starts}${ownStep}`;
+      return `${n.capReached(ref.cap, usd(ref.limitUSD, lang), usd(ref.spentUSD, lang))} ${starts}${step}`;
     }
   }
+}
+
+/**
+ * The way out of a workflow run a spending limit stopped ({@link limitStopCard}): the field of the
+ * limit per run; for the daily or monthly budget, when its period starts anew (left out once it has
+ * passed) and, for a budget the owner set or on a self-hosted instance, where to change it, as a
+ * cap's not-run sentence says it.
+ */
+export function limitStopWayOut(lang: NoticeLanguage, stop: LimitStopRunCause, now: Date, timeZone?: string): string {
+  const n = WORKER_NOTICES[lang];
+  if (stop.limit === 'run') return n.limitStopRunNext;
+  const starts = stop.resetAtMs !== undefined && stop.resetAtMs > now.getTime()
+    ? n.periodStarts(stop.limit, resetAt(new Date(stop.resetAtMs), now, lang, timeZone)) : '';
+  const step = stop.own ? n.ownCapNext : stop.selfHosted ? n.capNextSelf : '';
+  return [starts, step].filter((part) => part !== '').join(' ');
+}
+
+/** A workflow run a spending limit stopped after step `stepsDone`: what happened, what it cost, what is kept, the way out. */
+export function limitStopCard(lang: NoticeLanguage, stop: LimitStopRunCause, now: Date, timeZone?: string): string {
+  const n = WORKER_NOTICES[lang];
+  const way = limitStopWayOut(lang, stop, now, timeZone);
+  const said = `${n.limitStopLead(stop.limit, stop.stepsDone, stop.stepsTotal, usd(stop.capUSD, lang))} ${n.limitStopKept(stop.stepsDone, usd(stop.spentUSD, lang))}`;
+  return way === '' ? said : `${said} ${way}`;
+}
+
+/** The push of such a run: its title (without the mark) and its body, the card's first sentence and the way out. */
+export function limitStopPush(lang: NoticeLanguage, stop: LimitStopRunCause, title: string, now: Date, timeZone?: string): { title: string; body: string } {
+  const n = WORKER_NOTICES[lang];
+  const way = limitStopWayOut(lang, stop, now, timeZone);
+  const lead = n.limitStopLead(stop.limit, stop.stepsDone, stop.stepsTotal, usd(stop.capUSD, lang));
+  return { title: n.limitStopTitle(title, stop.stepsDone), body: way === '' ? lead : `${lead} ${way}` };
 }

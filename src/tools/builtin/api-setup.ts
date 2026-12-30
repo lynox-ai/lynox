@@ -25,6 +25,7 @@ import { turnIsLocked } from '../../core/mandate-tool-lock.js';
 import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStopSentence, onCallDelivered } from '../../core/call-connection.js';
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
+import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
 import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE, vaultSlotBase } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
@@ -2143,6 +2144,20 @@ export function notConnectedNote(agent: Pick<IAgent, 'secretStore'>, profile: Ap
   return `\n\nConnection: not connected yet. When the user wants it connected, ${connectCallText(profile.id)} A link or a tool call written into your reply connects nothing.`;
 }
 
+/**
+ * For a profile on the built-in Shopify provider: the store's GraphQL endpoint at the version the
+ * engine pins (`shopifyGraphqlEndpoint`), in the form a read of the owner's store passes without a
+ * question (`shopifyGraphqlRead` in http.ts). Without it the model guessed an older version, and the
+ * read was then asked about twice as a send. Built from the profile's stored host, never from text.
+ */
+export function storeEndpointNote(profile: ApiProfile): string {
+  if (profile.auth?.oauth?.preset_id !== 'shopify') return '';
+  const host = profileReadHost(profile);
+  const endpoint = host === null ? null : shopifyGraphqlEndpoint(host);
+  if (endpoint === null) return '';
+  return `\n\nReading this store: send POST to ${endpoint} with one GraphQL query as {"query": "…"} in the body and no header but Content-Type and Accept; the engine attaches the access token. Use this version: it is the one the engine's own requests to the store use.`;
+}
+
 /** What connect and the token exchange answer where `mayConnectAs` says no. */
 function setUpByMemberRefusal(id: string, principal: RequestPrincipal): string {
   if (principal.kind === 'mandate') return `Error: profile "${id}" was set up by another person with access, so a connection made in this session would not be used there. Nothing was sent.`;
@@ -2343,7 +2358,12 @@ async function eraseStoreConnection(agent: IAgent, id: string, existing: ApiProf
   if (answer === null) { noteOwnStopSentence(); return `Blocked: store connection "${id}" not removed — the run was stopped before the question was asked.`; }
   const outcome = decideConsent('guard', answer);
   if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: store connection "${id}" not removed — user declined.`);
+  // The store subscriptions of its webhook triggers go first: once the erasure begins, nothing is
+  // sent to the store any more, and the token is gone with the profile. Only for an erasure that
+  // starts: one that is refused leaves them and their triggers as they are.
+  const removal = erasure.wouldStart(id) ? await agent.toolContext?.beforeConnectionRemoved?.(id) : undefined;
   const begun = erasure.begin(id);
+  if (begun.kind !== 'started') removal?.kept();
   switch (begun.kind) {
     case 'off': return `Error: ${storeRemovalSupportText()}`;
     case 'refused': return `Error: ${begun.text}`;
@@ -2564,7 +2584,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
       if (!profile) {
         return `API profile "${input.id}" not found. Use action "list" to see available profiles.`;
       }
-      return apiStore.formatProfile(profile) + notConnectedNote(agent, profile) + releaseVersionNote(agent, apiStore, profile);
+      return apiStore.formatProfile(profile) + notConnectedNote(agent, profile) + storeEndpointNote(profile) + releaseVersionNote(agent, apiStore, profile);
     }
 
     if (input.action === 'bootstrap') {
@@ -3659,12 +3679,17 @@ ${draftJson}
           return consentRefusal(outcome, `Blocked: API profile "${id}" not deleted — user declined.`);
         }
       }
+      // Its webhook triggers' store subscriptions first, while the connection's token is there:
+      // every question that could refuse the delete was asked above. A removal that throws or
+      // finds nothing tells their triggers so (`kept`).
+      const removal = await agent.toolContext?.beforeConnectionRemoved?.(id);
       // Delete from the backing store + memory (S4b: engine.db `connections` when
       // wired, else the flat-JSON directory). The agent sees the deletion
       // immediately; the inbound `triggers.source_connection_id` FK nulls out.
       // One block from the removal to the purge (the sweep, the releases and the vault among it): a
       // throw of `remove` that the catch below answers reads `returned`, which claims nothing.
       // Read while the row is still there; the slug is never named.
+      try {
       return withInstanceWrite(agent, { site: 'api_setup#delete', kind: 'delete', store: 'api_profiles', target: () => [['profile', apiStore.trailIdOf(id)]], main: ['removal'] }, (w) => {
         let removed: boolean;
         try {
@@ -3680,6 +3705,7 @@ ${draftJson}
             removed = w.run('removal', () => apiStore.remove(id, apisDir, { record: 'closing' }), ifTrue);
           }
         } catch (err) {
+          removal?.kept();
           // remove() throws ApiProfileUnlinkError when a non-ENOENT unlink of a
           // profile file fails: on the flat-JSON fallback, or for a file the import
           // waits on that has no row. Surface it so the agent doesn't retry blindly.
@@ -3687,7 +3713,7 @@ ${draftJson}
           // back working.
           return `Error: deleted "${id}" from memory but on-disk file removal failed (${err instanceof Error ? err.message : String(err)}). Restart may resurrect the profile.`;
         }
-        if (!removed) return `API profile "${id}" not found.`;
+        if (!removed) { removal?.kept(); return `API profile "${id}" not found.`; }
         // The first pass of the erasure the delete just recorded; boot and the interval repeat it.
         agent.toolContext?.connectionErasureSweep?.();
         agent.toolContext?.secretReleases?.forgetProfile(id);
@@ -3699,6 +3725,12 @@ ${draftJson}
         if (!agent.secretStore) return `Deleted API profile "${id}". No vault is available here, so no token was checked or removed.`;
         return `Deleted API profile "${id}".${purgeMessage(purgeRecordedTokens(apiStore, existing, agent.secretStore))}`;
       });
+      } catch (err) {
+        // The trail refused the delete before it ran, or a step after it threw: `kept` changes
+        // only a trigger whose connection is still there.
+        removal?.kept();
+        throw err;
+      }
     }
 
     if (input.action === 'fetch_token') {

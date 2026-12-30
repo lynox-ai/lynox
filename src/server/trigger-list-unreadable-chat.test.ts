@@ -191,28 +191,60 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     expect(row).toMatchObject({ schedule_cron: '0 9 * * 1', status: 'open' });
   };
 
-  it('the hosts of pages a run was refused go to who may read the plan', async () => {
+  it('the hosts of pages any run was refused go to the owner alone; a person with access who may read the plan reads the cause without them', async () => {
     const history = (api as unknown as Inner).engine.getRunHistory()!;
     const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'] });
+    // A workflow plan's run: no `last_run_refused`, so no `read` mark either.
     const end = (status: string, lastRunCause: string | null): void => {
       for (const id of ['p-scheduled', 'p-scheduled-open']) history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'r', lastRunStatus: status, lastRunCause } as never);
     };
     end('failed', cause);
     try {
       const reason = { kind: 'read_refused', hosts: ['read.example.invalid'] };
+      // CONTROL: the owner reads the hosts on both plans.
       const owner = await triggers(asOwner());
       expect(owner.get('p-scheduled')!['blocked_reason']).toEqual(reason);
+      expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual(reason);
+      expect(history.getTrigger('p-scheduled-open')!.last_run_refused).toBeUndefined();
       const mandate = await triggers(asMandate());
-      expect(mandate.get('p-scheduled-open')!['blocked_reason']).toEqual(reason);
+      const open = mandate.get('p-scheduled-open')!;
+      // They may read this plan, and still do not read the hosts: only that a page needed a yes.
+      shown(open);
+      expect(open['blocked_reason']).toEqual({ kind: 'read_refused' });
+      expect(JSON.stringify(open)).not.toContain('read.example');
       const closed = mandate.get('p-scheduled')!;
       hidden(closed);
       expect(JSON.stringify(closed)).not.toContain('read.example');
+      // Not even the cause without hosts, on a plan whose chat they may not read.
+      expect(closed).not.toHaveProperty('blocked_reason');
     } finally {
       end('success', null);
     }
   });
 
-  it('whether the page alone ended the run and lynox would ask stay with the owner', async () => {
+  it('after a refused page an agent run\'s push left its text out of, the host goes to the owner alone', async () => {
+    const history = (api as unknown as Inner).engine.getRunHistory()!;
+    const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'] });
+    const block = 'The trigger did not read the page on read.example.invalid.';
+    const end = (status: string, lastRunCause: string | null, read: boolean): void => {
+      history.updateTriggerRunResult('p-scheduled-open', {
+        lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: read ? `${block}\n\nr` : 'r', lastRunStatus: status, lastRunCause,
+        ...(read ? { lastRunRefused: { owner: block, named: null, hidden: null, read: true } } : {}),
+      } as never);
+    };
+    end('failed', cause, true);
+    try {
+      const owner = await triggers(asOwner());
+      expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'read_refused', hosts: ['read.example.invalid'] });
+      const mandate = (await triggers(asMandate())).get('p-scheduled-open')!;
+      expect(mandate['blocked_reason']).toEqual({ kind: 'read_refused' });
+      expect(JSON.stringify(mandate)).not.toContain('read.example');
+    } finally {
+      end('success', null, false);
+    }
+  });
+
+  it('whether lynox would ask stays with the owner; that the page alone ended the run reaches a person with access', async () => {
     const history = (api as unknown as Inner).engine.getRunHistory()!;
     const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'], more: 3, only: true, asks: true });
     const end = (status: string, lastRunCause: string | null): void => {
@@ -222,24 +254,24 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     try {
       const owner = await triggers(asOwner());
       expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'read_refused', hosts: ['read.example.invalid'], more: 3, only: true, asks: true });
-      // A person with access who may read the plan's chat keeps the hosts and the count, as before.
-      const mandate = await triggers(asMandate());
-      expect(mandate.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'read_refused', hosts: ['read.example.invalid'], more: 3 });
+      // A person with access reads no refused page's host, nor how many more, nor that lynox would ask.
+      const mandate = (await triggers(asMandate())).get('p-scheduled-open')!;
+      expect(mandate['blocked_reason']).toEqual({ kind: 'read_refused', only: true });
     } finally {
       end('success', null);
     }
   });
 
-  it('whether a held overwrite alone ended the run and lynox would ask stay with the owner, and its tables with who may read the chat', async () => {
+  it('whether a held overwrite alone ended the run, lynox would ask and a spending limit also stopped it stay with the owner, and its tables with who may read the chat', async () => {
     const history = (api as unknown as Inner).engine.getRunHistory()!;
-    const cause = JSON.stringify({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120, only: true, asks: true });
+    const cause = JSON.stringify({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120, only: true, asks: true, limitStopped: true });
     const end = (status: string, lastRunCause: string | null): void => {
       for (const id of ['p-scheduled', 'p-scheduled-open']) history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'r', lastRunStatus: status, lastRunCause } as never);
     };
     end('failed', cause);
     try {
       const owner = await triggers(asOwner());
-      expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120, only: true, asks: true });
+      expect(owner.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120, only: true, asks: true, limitStopped: true });
       const mandate = await triggers(asMandate());
       expect(mandate.get('p-scheduled-open')!['blocked_reason']).toEqual({ kind: 'overwrite_held', tables: ['products'], more: 2, rows: 120 });
       // A plan whose chat the person may not read names no table.

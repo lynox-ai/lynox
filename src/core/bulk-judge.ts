@@ -841,7 +841,10 @@ function translationTextRefusalOf(
 /** The reason a target is left out for, per refusal of `translationRefusal`. */
 const TRANSLATION_REASON: Readonly<Record<TranslationRefusal, BulkInvalidReason>> = Object.freeze({
   new_link: 'translation_new_mark', new_email: 'translation_new_mark', new_phone: 'translation_new_mark',
-  character_reference: 'translation_new_mark', seo_link: 'translation_new_mark', seo_address: 'translation_new_mark',
+  character_reference: 'translation_new_mark',
+  // The SEO check refuses a link and an address in these texts whether the source states them or
+  // not (`seo-text.ts`), so its refusal says no more than that.
+  seo_link: 'translation_seo_mark', seo_address: 'translation_seo_mark',
   // A script scheme (`javascript:`, `data:text/html`) is a link the source does not state, not a character.
   new_script: 'translation_new_mark',
   foreign_character: 'translation_foreign_char',

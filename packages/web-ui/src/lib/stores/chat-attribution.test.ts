@@ -694,6 +694,14 @@ describe('foldToolRows', () => {
 		expect(rows.map((r) => [r.subjects, r.outcome])).toEqual([[['a'], 'ok'], [['b', 'c'], 'unsuccessful']]);
 	});
 
+	it('carries whether the row reads a failed form, so the panel knows when to show the words', () => {
+		const soft: ToolCallInfo = { ...call('read_file'), unsuccessful: true };
+		const failedForm = foldToolRows([soft], () => ({ action: 'Could not read file', subject: 'a', failed: true }));
+		expect(failedForm[0]!.failedWord).toBe(true);
+		const noun = foldToolRows([soft], () => ({ action: 'API connections', subject: '' }));
+		expect(noun[0]!.failedWord).toBe(false);
+	});
+
 	it('gives a call without a subject its own row instead of losing it in a row with subjects', () => {
 		// api_setup list (no subject) then view (a profile id): folded, the list left no trace.
 		const after = foldToolRows([call('api_setup'), call('api_setup')], labelBy(['', 'shop']));

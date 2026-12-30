@@ -15,7 +15,8 @@ export type StoredNotRunCause =
   | { readonly kind: 'hook' }
   | { readonly kind: 'hold' }
   | { readonly kind: 'provider_switch'; readonly once: boolean }
-  | { readonly kind: 'content'; readonly watch: boolean };
+  | { readonly kind: 'content'; readonly watch: boolean }
+  | { readonly kind: 'run_limit'; readonly limitUSD: number; readonly needUSD: number };
 
 /**
  * What became of a one-shot that never started inside its run, as its notice says after the
@@ -59,6 +60,7 @@ export function storedNotRunCause(cause: NotRunCause, ctx: { readonly managed: b
       case 'hold': return { kind: 'hold' };
       case 'provider_switch': return { kind: 'provider_switch', once: cause.once };
       case 'content': return { kind: 'content', watch: ctx.watch };
+      case 'run_limit': return { kind: 'run_limit', limitUSD: cause.limitUSD, needUSD: cause.needUSD };
     }
   })();
   return { kind: 'not_run', cause: stored, managed: ctx.managed, selfHosted: ctx.selfHosted };
@@ -136,6 +138,59 @@ export function parseStoredNotRunCause(value: unknown): StoredNotRunCause | null
     case 'hold': return exactKeys(v, ['kind']) ? { kind: 'hold' } : null;
     case 'provider_switch': return typeof v['once'] === 'boolean' && exactKeys(v, ['kind', 'once']) ? { kind: 'provider_switch', once: v['once'] } : null;
     case 'content': return typeof v['watch'] === 'boolean' && exactKeys(v, ['kind', 'watch']) ? { kind: 'content', watch: v['watch'] } : null;
+    case 'run_limit': {
+      const limitUSD = boundedAmount(v['limitUSD']);
+      const needUSD = boundedAmount(v['needUSD']);
+      return limitUSD !== null && needUSD !== null && exactKeys(v, ['kind', 'limitUSD', 'needUSD']) ? { kind: 'run_limit', limitUSD, needUSD } : null;
+    }
     default: return null;
   }
+}
+
+/**
+ * A workflow run a spending limit stopped after at least one of its steps, as stored with the run
+ * (`last_run_cause`, shown after the run status `limit_stopped`) for the Triggers view: the limit
+ * per run, or the daily or monthly budget, with its amount, the run's spend, the steps done and the
+ * workflow's steps, in numbers and fixed words only. The daily and monthly budget carry when their
+ * period starts anew, and whether the owner set them (`own`), as a cap's not-run cause does.
+ */
+export interface LimitStopRunCause {
+  readonly kind: 'limit_stop';
+  readonly limit: 'run' | 'daily' | 'monthly';
+  readonly capUSD: number;
+  readonly spentUSD: number;
+  readonly stepsDone: number;
+  readonly stepsTotal: number;
+  readonly own: boolean;
+  /** No control plane at all: the budget's way out names the limits page. */
+  readonly selfHosted: boolean;
+  /** The daily or monthly budget only. */
+  readonly resetAtMs?: number;
+}
+
+/** The most steps a stored stop may count; one past it is no stop lynox recorded. */
+const MAX_STEPS = 10_000;
+
+function boundedCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_STEPS ? value : null;
+}
+
+/** A stored limit stop read back, or null when it is not one lynox writes. */
+export function parseLimitStopRunCause(value: unknown): LimitStopRunCause | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (v['kind'] !== 'limit_stop') return null;
+  const rawLimit = v['limit'];
+  const limit = rawLimit === 'run' || rawLimit === 'daily' || rawLimit === 'monthly' ? rawLimit : null;
+  const capUSD = boundedAmount(v['capUSD']);
+  const spentUSD = boundedAmount(v['spentUSD']);
+  const stepsDone = boundedCount(v['stepsDone']);
+  const stepsTotal = boundedCount(v['stepsTotal']);
+  if (limit === null || capUSD === null || spentUSD === null || stepsDone === null || stepsTotal === null) return null;
+  if (stepsDone < 1 || stepsDone > stepsTotal || typeof v['own'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
+  const base = ['kind', 'limit', 'capUSD', 'spentUSD', 'stepsDone', 'stepsTotal', 'own', 'selfHosted'];
+  const stop: LimitStopRunCause = { kind: 'limit_stop', limit, capUSD, spentUSD, stepsDone, stepsTotal, own: v['own'], selfHosted: v['selfHosted'] };
+  if (limit === 'run') return exactKeys(v, base) && v['own'] === false ? stop : null;
+  const resetAtMs = boundedMoment(v['resetAtMs']);
+  return resetAtMs !== null && exactKeys(v, [...base, 'resetAtMs']) ? { ...stop, resetAtMs } : null;
 }
