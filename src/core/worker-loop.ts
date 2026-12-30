@@ -21,7 +21,7 @@ import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { unrecordedGrantNotice } from './write-notes.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS } from './worker-notices.js';
+import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, notRunNextSentence, capResetAt, limitStopCard, limitStopPush, EVENT_LIMIT_STOPPED, eventLimitStopped, eventLimitStoppedStep, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_RUN_LIMIT_NOT_STARTED } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -31,6 +31,7 @@ import { storedUntrustedCause } from './untrusted-signals.js';
 import { grantRunNotice, isRefusedRead, originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
 import { isFeatureEnabled } from './features.js';
 import { InboundEventStore, type EventOutcome, type InboundEventRecord } from './inbound-events.js';
+import { WebhookDeliveryCounts, webhookAlarmSentence } from './webhook-alarm.js';
 import { STORE_ERASED_RESULT, TriggerStore, type WebhookReceiverRow } from './trigger-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { SHOPIFY_SHOP_HEADER, connectionShopHost, mappedValueOutsideTaskText, parseWebhookSpec } from './webhook-verifiers.js';
@@ -61,7 +62,8 @@ import { stripHidden } from './hidden-text.js';
 import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './run-task-turn.js';
 import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptText, PromptMeta, BulkWriteEffect, BulkTriggerEffect } from '../types/index.js';
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
-import { storedNotRunCause, type NotRunNext } from './not-run-cause.js';
+import { storedNotRunCause, type LimitStopRunCause, type NotRunNext } from './not-run-cause.js';
+import type { LimitStop } from '../types/orchestration.js';
 import { readRefusedCause, readsAskedNoOne, type ReadRefusedReason } from './read-refused-cause.js';
 import { overwriteHeldCause, type OverwriteHeldReason } from './overwrite-held-cause.js';
 import { readAddressWrites } from './outbound-write.js';
@@ -291,7 +293,7 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
 }
 
 /** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
-export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
+export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_LIMIT_STOPPED, EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_READ_LEFT_OUT, EVENT_READ_LEFT_OUT_AND_FAILED, EVENT_OVERWRITE_HELD, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
 /** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
 /**
@@ -320,6 +322,12 @@ const saidAs = (title: string): Said => ({ title, withheld: false });
 /** A dropped event's reason that is not lynox's own, counted apart in the drain's summary. */
 const WITHHELD_REASON = '';
 const ownSentence = (name: string, say: SayNotice): OwnSentence => ({ ownSentence: name, say });
+/** What a run a limit stopped has to report besides the stop (`#recordLimitStop`): for its stored
+ *  result, the owner's push, and the push of the person it ran for. Each empty or opening with a newline. */
+interface LimitStopReport { readonly stored: string; readonly ownerLines: string; readonly grantLines: string }
+/** The period a limit stop is told once in: the month for the monthly budget, the day otherwise
+ *  (the start of the next one, `capResetAt`). */
+const limitStopPeriod = (limit: LimitStop['limit'], now: Date): number => capResetAt(limit === 'monthly' ? 'monthly' : 'daily', now).getTime();
 /** How each end of a run is recorded and announced (`recordAndNotify`). */
 const RUN_END_LOOK = {
   success: { status: 'success', mark: '\u2713', priority: 'normal' },
@@ -336,6 +344,9 @@ const RUN_END_LOOK = {
   /** A run that never started: the spending cap or a check before the run did not let it
    *  begin. Not a success and not a failure; the title says it did not run. */
   not_run: { status: 'not_run', mark: '\u26A0', priority: 'normal' },
+  /** A workflow run a spending limit stopped after some of its steps: not a failure, so no ✗, no
+   *  high priority and no escalation thread; ⚠ as a run that did not start. */
+  limit_stopped: { status: 'limit_stopped', mark: '\u26A0', priority: 'normal' },
 } as const;
 /**
  * Per effect: does a run continue where a lost run stopped without repeating anything that
@@ -564,7 +575,7 @@ export function lostRunReason(task: Pick<TriggerRecord, 'schedule_cron' | 'watch
 }
 
 /** What a run's end is recorded as (`TaskManager.recordTaskRun`). */
-export type RunEndStatus = 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run';
+export type RunEndStatus = 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run' | 'limit_stopped';
 
 /** Per-task execution context available via AsyncLocalStorage. */
 export interface WorkerTaskContext {
@@ -1216,8 +1227,9 @@ export class WorkerLoop {
     // A webhook run's event takes the end where nothing more specific was set: lynox's own
     // sentence, or the masked error of a run that threw.
     endEvent(slot ?? live, status === 'success' ? { state: 'done' } : { state: 'failed', reason: result });
-    // A run that did run ends the refusal it was told of: the next one is told again.
-    if (status !== 'not_run') { this.#notRunTold.delete(id); this.#waitingSince.delete(id); }
+    // A run that did run ends the refusal it was told of: the next one is told again. A run a limit
+    // stopped keeps what it was told, so the same stop in a row is told once (`#recordLimitStop`).
+    if (status !== 'not_run' && status !== 'limit_stopped') { this.#notRunTold.delete(id); this.#waitingSince.delete(id); }
     // A bulk run's end is booked only while this loop holds the run's lease: a loop another engine
     // process took the run over from neither ends nor re-arms the trigger that loop runs under.
     const bulk = BULK_EFFECTS.has(slot?.effect ?? live?.effect ?? '');
@@ -1405,6 +1417,74 @@ export class WorkerLoop {
     if (runAs !== null && forMandate !== null) {
       const name = this.#planNameFor(task, runAs);
       void this.#notify({ ...notice, ...say(saidAs(name)), ...forMandate }, ownSentence(name, say));
+    }
+  }
+
+  /**
+   * A workflow run a spending limit stopped before a step (`LimitStop`, a clean stop: no step failed
+   * for anything else): the limit per run, or the daily or monthly budget. With no step done nothing
+   * of it ran, so it is a run that did not start (`#recordNotRun`), as a cap's refusal before the
+   * start is. After a step, it is recorded as its own end, `limit_stopped`, with the stop as numbers
+   * (`LimitStopRunCause`) for the Triggers view: not failed, no retry (the same occurrence would meet
+   * the same limit), no escalation thread. The steps that finished keep their results and their cost.
+   *
+   * What the owner must read of the run whatever its end (`report`: a send refused for a target the
+   * owner did not name, a write refused or possibly landed, why it had no write grant) stays in the
+   * stored result and in both pushes, as on a success or a failure.
+   *
+   * Told with priority normal, once per stop of the same limit in a row and per period (the day for
+   * the daily budget and the limit per run, the month for the monthly one), for a schedule and a
+   * webhook's events alike: the told key is the one a not-run refusal keeps (`#notRunTold`), and a
+   * run that ends otherwise clears it (`#recordRun`). A run with lines to report is told each time.
+   */
+  #recordLimitStop(task: TriggerRecord, stop: LimitStop, runAs: RequestPrincipal, byEvent: boolean, runId: string | undefined, report: LimitStopReport): void {
+    const slot = this.#runSlotOf(task.id);
+    if (stop.stepsDone === 0) {
+      const cause: NotRunCause = stop.limit === 'run'
+        ? { kind: 'run_limit', limitUSD: stop.capUSD, needUSD: stop.nextStepUSD ?? 0 }
+        : { kind: 'cap', ref: { cap: stop.limit, limitUSD: stop.capUSD, spentUSD: stop.periodSpentUSD ?? 0, ...(stop.own === true ? { own: true } : {}) } };
+      endEvent(slot, { state: 'failed', reason: stop.limit === 'run' ? EVENT_RUN_LIMIT_NOT_STARTED : EVENT_CAP_NOT_STARTED, runId });
+      this.#logDidNotRun(task, `stopped by the ${stop.limit === 'run' ? 'limit per run' : `${stop.limit} budget`} before its first step`);
+      this.#recordNotRun(task, cause, 'run', runAs, false, byEvent);
+      return;
+    }
+    const now = new Date();
+    const lang = noticeLanguage(this.engine.config?.language);
+    const tier = readEnvAlias('LYNOX_BILLING_TIER');
+    const cause: LimitStopRunCause = {
+      kind: 'limit_stop', limit: stop.limit, capUSD: stop.capUSD, spentUSD: stop.spentUSD,
+      stepsDone: stop.stepsDone, stepsTotal: stop.stepsTotal, own: stop.limit !== 'run' && stop.own === true,
+      selfHosted: !isHostedInstance(tier),
+      ...(stop.limit === 'run' ? {} : { resetAtMs: capResetAt(stop.limit, now).getTime() }),
+    };
+    // A webhook event's stop is told here, with the run's push, and not again by the drain.
+    endEvent(slot, { state: 'failed', reason: eventLimitStopped(stop.stepsDone), runId });
+    this.#recordRun(this.engine.getTaskManager(), task.id, `${limitStopCard(lang, cause, now)}${report.stored}`, 'limit_stopped', undefined, { cause, runId });
+    const hasLines = report.ownerLines !== '' || report.grantLines !== '';
+    const tellKey = `limit_stop:${stop.limit}:${String(limitStopPeriod(stop.limit, now))}`;
+    if (this.#notRunTold.get(task.id) === tellKey && !hasLines) return;
+    if (!this.#notRunTold.has(task.id) && this.#notRunTold.size >= NOT_RUN_KEYS_MAX) this.#notRunTold.clear();
+    // Not marked told from inside a test run by hand, whose push is dropped (`#notify`).
+    if (!inAnyTestRun()) this.#notRunTold.set(task.id, tellKey);
+    if (!this.notificationRouter.hasChannels()) return;
+    const look = RUN_END_LOOK.limit_stopped;
+    const say: SayNotice = (plan) => {
+      const push = limitStopPush(lang, cause, plan.title, now);
+      return { title: `${look.mark} ${push.title}`, body: push.body };
+    };
+    const notice = { ...say(saidAs(task.title)), taskId: task.id, priority: look.priority };
+    // With lines of the run's own (a target it tried, a write), the push is held back while an
+    // erasure overlaps the run, as any run end's push: they can name what the erasure clears.
+    if (report.ownerLines === '') void this.#notify({ ...notice, audience: 'owner' }, ownSentence(task.title, say));
+    else void this.#notify({ ...notice, body: `${notice.body}${report.ownerLines}`, audience: 'owner' });
+    // And to the person the run was for, under the plan's name for them, as a not-run notice goes,
+    // with the sends it refused in the lines a grant reads (`#grantRefusedNotice`).
+    const forMandate = questionMandate(runAs);
+    if (forMandate !== null) {
+      const name = this.#planNameFor(task, runAs);
+      const theirs = { ...notice, ...say(saidAs(name)), ...forMandate };
+      if (report.grantLines === '') void this.#notify(theirs, ownSentence(name, say));
+      else void this.#notify({ ...theirs, body: `${theirs.body}${report.grantLines}` });
     }
   }
 
@@ -2640,6 +2720,13 @@ export class WorkerLoop {
     const windowStart = new Date(Date.now() - EVENT_VALUES_KEPT_MS).toISOString();
     ledger.sweepValues(windowStart);
     ledger.tombstoneRows(windowStart);
+    // The failure alarm first and on its own: a trigger whose deliveries all fail has no events to
+    // drain, and an alarm that throws holds up no event.
+    try {
+      this.#sayWebhookAlarms(taskManager, new WebhookDeliveryCounts(engineDb));
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:worker] webhook alarm: ${processErrorText(err)}\n`);
+    }
     for (const triggerId of ledger.triggersWithWork()) {
       // One trigger that throws (a store error, a row that does not read) must not hold up the
       // triggers after it in every tick.
@@ -2669,6 +2756,9 @@ export class WorkerLoop {
             // that one stays on the event and is not pushed.
             // A mapping refusal opens with lynox's sentence and goes on with the owner's own
             // workflow; only the sentence is told.
+            // A run a spending limit stopped was told by its own push (`#recordLimitStop`), once per
+            // stop of the same kind in a row, as a schedule's.
+            if (ended.reason !== null && eventLimitStoppedStep(ended.reason) !== undefined) continue;
             const said = ended.reason === null ? EVENT_RUN_FAILED
               : OWN_FAILURE_REASONS.has(ended.reason) ? ended.reason
               : ended.reason.startsWith(EVENT_MAPPING_REFUSED) ? EVENT_MAPPING_REFUSED
@@ -2774,6 +2864,22 @@ export class WorkerLoop {
       } catch (err: unknown) {
         process.stderr.write(`[lynox:worker] webhook drain failed for trigger ${triggerId}: ${processErrorText(err)}\n`);
       }
+    }
+  }
+
+  /**
+   * The failure alarm (`webhook-alarm.ts`): each ended hour in which a webhook trigger's deliveries
+   * failed verification and none passed is told once, through the drain's own notice path, with
+   * the repeated deliveries named beside the failures. Claimed before it is said, so a second pass
+   * or a second process says nothing more. A trigger that is gone is not told about.
+   */
+  #sayWebhookAlarms(taskManager: NonNullable<ReturnType<Engine['getTaskManager']>>, counts: WebhookDeliveryCounts): void {
+    counts.sweep();
+    for (const due of counts.dueAlarms()) {
+      if (!counts.claim(due.triggerId, due.windowStart)) continue;
+      const record = taskManager.getTrigger(due.triggerId);
+      if (record === undefined || record.id !== due.triggerId) continue;
+      this.#sayEvent(due.triggerId, record.title, webhookAlarmSentence(due.failures, due.duplicates), record);
     }
   }
 
@@ -5496,6 +5602,18 @@ export class WorkerLoop {
     // The held overwrite alone kept the run from its work only when no step failed: under
     // `on_failure: continue` a run completes with the failed step.
     const heldOnly = result.status === 'completed' && (result.stepErrors ?? []).length === 0;
+    // A spending limit stopped the run before a step: its own end, not a failure (`#recordLimitStop`).
+    // A run also refused a page, or that held an overwrite, keeps that failure, which says more about
+    // what it did not do.
+    if (result.limitStop !== undefined && readRefused === null && heldAny === null) {
+      const grantRefused = this.#grantRefusedNotice(result.originRefusals ?? [], null);
+      this.#recordLimitStop(task, result.limitStop, runAs, event !== undefined, result.runId, {
+        stored: grantReport,
+        ownerLines: grantLines.length > 0 ? `\n${grantLines.map((l) => `\u2022 ${l}`).join('\n')}` : '',
+        grantLines: grantRefused !== null ? `\n${grantRefused}` : '',
+      });
+      return;
+    }
     const success = result.status === 'completed' && readRefused === null && overwriteHeld === null;
     endEvent(this.#runSlotOf(task.id), success
       ? { state: 'done', runId: result.runId }
@@ -5530,7 +5648,7 @@ export class WorkerLoop {
     // Nor is one that held an overwrite: the retry would be held the same way.
     this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${readRefused !== null || overwriteHeld !== null ? 'failed' : result.status ?? 'unknown'}${grantReport}`, 'failed', undefined,
       { runId: result.runId, refused: workflowRefused, ...(readRefused !== null ? { cause: { ...readRefused, ...(result.readsRefusedOnly === true && heldAny === null ? { only: true as const } : {}), ...(!readsAskedNoOne(result.originRefusals) && this.#chatStartAsksOwner(runHistory, planned.id) ? { asks: true as const } : {}) }, noRetry: true as const }
-        : overwriteHeld !== null ? { cause: overwriteHeldCause({ count: 0, held: result.overwritesHeld }, { only: heldOnly, asks: this.#chatStartAsksOwner(runHistory, planned.id) }) ?? overwriteHeld, noRetry: true as const }
+        : overwriteHeld !== null ? { cause: overwriteHeldCause({ count: 0, held: result.overwritesHeld }, { only: heldOnly, asks: this.#chatStartAsksOwner(runHistory, planned.id), limitStopped: result.limitStop !== undefined }) ?? overwriteHeld, noRetry: true as const }
         : result.replayRefused === true ? { noRetry: true as const } : {}) });
     // A webhook run's failure is told by the drain, from its event, and opens no chat thread:
     // its error can carry a third party's text, which a thread would hand the owner's next
@@ -5578,13 +5696,14 @@ export class WorkerLoop {
     const refused = readRefused === null ? undefined
       : { only: result.readsRefusedOnly === true, scheduled: Boolean(task.schedule_cron) && this.#freshRecord(task).enabled !== 0, chatAsks, release };
     // A held overwrite where no page was refused (`overwriteHeld`), with whether it is all the run failed on.
-    const held = overwriteHeld !== null ? { only: heldOnly } : undefined;
+    // And whether a spending limit also stopped it: the thread says so after the held overwrite.
+    const held = overwriteHeld !== null ? { only: heldOnly, ...(result.limitStop !== undefined ? { limitStopped: true as const } : {}) } : undefined;
     this.#escalateEnd(task.id, () => ({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
       opener: notices.reportOpener,
       body: othersPlan
-        ? `${notices.helperWorkflowIncomplete(endedAs)}\n\n${refused !== undefined ? `${notices.workflowReadRefused(refused)}\n\n` : held !== undefined ? `${notices.workflowOverwriteHeld}\n\n` : ''}${refused?.only === true ? notices.workflowReadRefusedReply(ref) : notices.workflowReply(ref)}`
+        ? `${notices.helperWorkflowIncomplete(endedAs)}\n\n${refused !== undefined ? `${notices.workflowReadRefused(refused)}\n\n` : held !== undefined ? `${notices.workflowOverwriteHeld}\n\n${held.limitStopped === true ? `${notices.workflowOverwriteHeldLimitStopped}\n\n` : ''}` : ''}${refused?.only === true ? notices.workflowReadRefusedReply(ref) : notices.workflowReply(ref)}`
         : failedRunBody(notices, { title: task.title, status: endedAs, run: result, grantLines, ref, positionOf, refused, held }),
       // A device shows the first 200 characters: the reason, without the frame the title already gives.
       ...(refused !== undefined ? { pushBody: notices.workflowReadRefusedPush(refused) } : held !== undefined ? { pushBody: notices.workflowOverwriteHeld } : {}),
@@ -6019,7 +6138,7 @@ export class WorkerLoop {
   #settleEvent(taskId: string, event: SlotEvent, entry: ActiveTask): void {
     const settle = (overlapped: boolean): void => {
       const outcome = entry.event?.outcome;
-      if (overlapped && outcome?.state === 'failed' && !LYNOX_END_SENTENCES.has(outcome.reason)) entry.event!.outcome = { ...outcome, reason: STORE_ERASED_RESULT };
+      if (overlapped && outcome?.state === 'failed' && !LYNOX_END_SENTENCES.has(outcome.reason) && eventLimitStoppedStep(outcome.reason) === undefined) entry.event!.outcome = { ...outcome, reason: STORE_ERASED_RESULT };
       event.settle(entry);
     };
     const history = this.engine.getRunHistory?.();

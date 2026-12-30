@@ -12,7 +12,7 @@ import type { ToolContext } from '../../core/tool-context.js';
 import { resolveGuardedAckHosts } from '../../core/tool-context.js';
 import { externalClient, type ExternalClient } from '../../core/bulk-external.js';
 import { httpTarget, outwardReadRecorder } from '../../core/audit-log.js';
-import { STAMP_HOST_UNKNOWN, type Containment, type Stamp, type StoreConnection } from '../../core/containment.js';
+import { scopesBeyondContained, STAMP_HOST_UNKNOWN, type Containment, type Stamp, type StoreConnection } from '../../core/containment.js';
 import {
   CATALOG_READ_ACTION, CATALOG_TERMS_MAX, catalogPageReader, createCatalogMatcher, normalizeCatalogText,
   type CatalogMatchResult,
@@ -102,8 +102,18 @@ function catalogReadRecorder(reader: CatalogReader, toolContext: ToolContext): (
   };
 }
 
-/** The client a catalog page is read with: the chat's network policy, its credential attach and its trail. */
-function catalogClientFor(reader: CatalogReader, toolContext: ToolContext): (contract: Parameters<typeof externalClient>[0]['contract'], connection: StoreConnection) => ExternalClient | null {
+/** What the credential funnel said about a read that the client's answer does not carry. */
+interface FunnelSeen {
+  /** Set when the funnel refused the connection for its scopes ({@link attachChatReadCredential}). */
+  scopes?: { readonly granted: unknown } | undefined;
+}
+
+/**
+ * The client a catalog page is read with: the chat's network policy, its credential attach and its
+ * trail. A refusal for the connection's scopes is noted in `seen`: the client answers it as no
+ * credential, like any attach that sent nothing.
+ */
+function catalogClientFor(reader: CatalogReader, toolContext: ToolContext, seen: FunnelSeen): (contract: Parameters<typeof externalClient>[0]['contract'], connection: StoreConnection) => ExternalClient | null {
   const apiStore = toolContext.apiStore;
   return (contract, connection) => {
     if (apiStore === null) return null;
@@ -114,7 +124,15 @@ function catalogClientFor(reader: CatalogReader, toolContext: ToolContext): (con
       attach: async (url, headers, method, out) => {
         // A catalog page is a read; the contract grants no write, and the funnel attaches none.
         // The funnel reads only the principal, the vault and the chat of the reader.
-        const profile = await attachChatReadCredential(url, headers, method, toolContext, reader as IAgent, out);
+        const funnel: NonNullable<Parameters<typeof attachChatReadCredential>[5]> = {};
+        const profile = await attachChatReadCredential(url, headers, method, toolContext, reader as IAgent, funnel);
+        if (out !== undefined) {
+          out.pass = funnel.pass;
+          out.renew = funnel.renew;
+          out.reconnect = funnel.reconnect;
+          out.refusal = funnel.refusal;
+        }
+        if (funnel.scopes !== undefined) seen.scopes = funnel.scopes;
         // The credential of another profile on the host is not this connection's.
         if (profile === null || profile.id !== connection.connectionId) return null;
         const grantId: unknown = profile.oauth_grant?.grant_id;
@@ -132,9 +150,11 @@ function catalogClientFor(reader: CatalogReader, toolContext: ToolContext): (con
 /**
  * Reads the catalog of exactly `connection` for the chat `threadId` and matches `terms` against it.
  * The caller has checked the terms ({@link termsProblem}) and that the chat is clean or reads only
- * this connection; the first page read contains the chat for it.
+ * this connection; the first page read contains the chat for it. A connection refused for its
+ * scopes is answered as `connection_scopes` with the scopes beyond the list, not as a refusal that
+ * connecting again would fix.
  */
-export function readCatalogTerms(
+export async function readCatalogTerms(
   reader: CatalogReader,
   toolContext: ToolContext,
   connection: StoreConnection,
@@ -142,11 +162,18 @@ export function readCatalogTerms(
   terms: readonly string[],
   signal: AbortSignal,
 ): Promise<CatalogMatchResult> {
+  const seen: FunnelSeen = {};
   const matcher = createCatalogMatcher({
     stampOf: () => [connection],
-    readPage: catalogPageReader(catalogClientFor(reader, toolContext)),
+    readPage: catalogPageReader(catalogClientFor(reader, toolContext, seen)),
   });
-  return matcher({ threadId }, terms, signal);
+  const result = await matcher({ threadId }, terms, signal);
+  // The read stops at the page the funnel refused, so a scopes refusal is the one that ended it.
+  if (!result.ok && result.refusal === 'connection_refused' && seen.scopes !== undefined) {
+    const beyond = scopesBeyondContained(seen.scopes.granted);
+    return result.partly === true ? { ok: false, refusal: 'connection_scopes', beyond, partly: true } : { ok: false, refusal: 'connection_scopes', beyond };
+  }
+  return result;
 }
 
 /** Whether `stamp` is exactly this one connection at this store host. */

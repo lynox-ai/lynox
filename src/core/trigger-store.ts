@@ -8,6 +8,7 @@ import { normalizeTier, type ModelTier } from '../types/index.js';
 import { PLAN_PAUSE_SQL_FN, planPauseOn } from './plan-pause.js';
 import { dropContentChats, markCreatedFromChat, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { recipientConfirmDigest, recipientsConfirmable, type RecipientConfirmOutcome } from './recipient-confirm.js';
+import type { WebhookTopic, WebhookTriggerState } from './webhook-topics.js';
 
 /**
  * The parked status, as a typed constant rather than a SQL literal, so the two
@@ -542,6 +543,14 @@ export interface LostWait {
   readonly nextRunAt: string | null;
 }
 
+/** A second webhook trigger on the same connection and topic. */
+export class WebhookTopicTakenError extends Error {
+  constructor(readonly topic: WebhookTopic) {
+    super(`A webhook trigger for ${topic} on this connection exists already. Change that one or delete it first.`);
+    this.name = 'WebhookTopicTakenError';
+  }
+}
+
 /** What the webhook receiver needs of the trigger a route token names. */
 export interface WebhookReceiverRow {
   id: string;
@@ -887,7 +896,13 @@ export class TriggerStore {
     title: string;
     description?: string | undefined;
     pipelineId: string;
-    spec: { verifier: 'shopify-hmac' | 'shared-token'; sharedTokenHash?: string | undefined; mapping?: Readonly<Record<string, string>> | undefined };
+    spec: {
+      verifier: 'shopify-hmac' | 'shared-token';
+      sharedTokenHash?: string | undefined;
+      mapping?: Readonly<Record<string, string>> | undefined;
+      topic?: WebhookTopic | undefined;
+      subscriptionId?: string | undefined;
+    };
     routeTokenHash: string;
     sourceConnectionId?: string | undefined;
     scopeType?: string | undefined;
@@ -905,11 +920,19 @@ export class TriggerStore {
     const webhook: Record<string, unknown> = { verifier: params.spec.verifier };
     if (params.spec.sharedTokenHash !== undefined) webhook['shared_token_hash'] = params.spec.sharedTokenHash;
     if (params.spec.mapping !== undefined) webhook['mapping'] = params.spec.mapping;
+    if (params.spec.topic !== undefined) webhook['topic'] = params.spec.topic;
+    if (params.spec.subscriptionId !== undefined) webhook['subscription_id'] = params.spec.subscriptionId;
     this.db.transaction(() => {
       // `upsert` would update a row that has this id already, and keep its creator: a new
       // trigger takes no row over.
       if (this.db.prepare('SELECT 1 FROM triggers WHERE id = ?').get(params.id) !== undefined) {
         throw new Error(`A trigger with id "${params.id}" exists already.`);
+      }
+      // One trigger per connection and topic, checked in the insert's transaction. Two
+      // subscriptions on one topic get the same bytes, and a Shopify body is deduplicated for the
+      // whole instance, so a second trigger would only ever see duplicates.
+      if (params.spec.topic !== undefined && params.sourceConnectionId !== undefined && this.webhookTopicTaken(params.sourceConnectionId, params.spec.topic)) {
+        throw new WebhookTopicTakenError(params.spec.topic);
       }
       this.upsert({
         id: params.id,
@@ -940,6 +963,69 @@ export class TriggerStore {
       this.db.prepare('UPDATE triggers SET route_token_hash = ?, source_connection_id = ? WHERE id = ?')
         .run(params.routeTokenHash, params.sourceConnectionId ?? null, params.id);
     })();
+  }
+
+  /** Whether a webhook trigger on `connectionId` already serves `topic`, in any state. */
+  webhookTopicTaken(connectionId: string, topic: WebhookTopic): boolean {
+    return this.db.prepare(
+      `SELECT 1 FROM triggers WHERE source = 'webhook' AND source_connection_id = ?
+       AND json_extract(condition_json, '$.webhook.topic') = ? LIMIT 1`,
+    ).get(connectionId, topic) !== undefined;
+  }
+
+  /** The webhook triggers that serve `connectionId`, with their spec as stored. */
+  webhookTriggersOf(connectionId: string): WebhookReceiverRow[] {
+    const rows = this.db.prepare(
+      `SELECT id, condition_json, source_connection_id FROM triggers
+       WHERE source = 'webhook' AND source_connection_id = ? ORDER BY id`,
+    ).all(connectionId) as Array<{ id: string; condition_json: string; source_connection_id: string | null }>;
+    return rows.map((r) => ({ id: r.id, conditionJson: r.condition_json, sourceConnectionId: r.source_connection_id }));
+  }
+
+  /** Every webhook trigger with a subscription the instance created, whatever its state. */
+  subscribedWebhookTriggers(): WebhookReceiverRow[] {
+    const rows = this.db.prepare(
+      `SELECT id, condition_json, source_connection_id FROM triggers
+       WHERE source = 'webhook' AND json_extract(condition_json, '$.webhook.subscription_id') IS NOT NULL ORDER BY id`,
+    ).all() as Array<{ id: string; condition_json: string; source_connection_id: string | null }>;
+    return rows.map((r) => ({ id: r.id, conditionJson: r.condition_json, sourceConnectionId: r.source_connection_id }));
+  }
+
+  /** The webhook trigger `id` as the receiver reads it, in any state; `undefined` for any other row. */
+  webhookTrigger(id: string): WebhookReceiverRow | undefined {
+    const row = this.db.prepare(
+      "SELECT id, condition_json, source_connection_id FROM triggers WHERE id = ? AND source = 'webhook'",
+    ).get(id) as { id: string; condition_json: string; source_connection_id: string | null } | undefined;
+    return row === undefined ? undefined : { id: row.id, conditionJson: row.condition_json, sourceConnectionId: row.source_connection_id };
+  }
+
+  /**
+   * Set a webhook trigger's refusing state, only while it still names `subscriptionId`: a trigger
+   * re-enabled in between holds another subscription, which this state is not about.
+   */
+  setWebhookState(id: string, state: WebhookTriggerState, subscriptionId: string): boolean {
+    return this.db.prepare(
+      `UPDATE triggers SET condition_json = json_set(condition_json, '$.webhook.state', ?), updated_at = datetime('now')
+       WHERE id = ? AND source = 'webhook' AND json_extract(condition_json, '$.webhook.subscription_id') = ?`,
+    ).run(state, id, subscriptionId).changes > 0;
+  }
+
+  /**
+   * A webhook trigger opened again under a new route token and a new subscription: the token's
+   * hash, the subscription id and the end of the refusing state in one statement, so no moment
+   * exists in which the old token still opens the trigger or the new one opens it without its
+   * subscription. Only from the state `removed_by_provider` and the subscription `previousId`
+   * that state is about: a second re-enable that raced this one changes nothing.
+   */
+  replaceWebhookRoute(id: string, routeTokenHash: string, subscriptionId: string, previousId: string): boolean {
+    return this.db.transaction(() => this.db.prepare(
+      `UPDATE triggers SET route_token_hash = ?,
+         condition_json = json_remove(json_set(condition_json, '$.webhook.subscription_id', ?), '$.webhook.state'),
+         updated_at = datetime('now')
+       WHERE id = ? AND source = 'webhook'
+         AND json_extract(condition_json, '$.webhook.state') = 'removed_by_provider'
+         AND json_extract(condition_json, '$.webhook.subscription_id') = ?`,
+    ).run(routeTokenHash, subscriptionId, id, previousId).changes > 0)();
   }
 
   /** S3f write-cutover: flip the cron kill-switch DIRECTLY on engine.db, mirroring

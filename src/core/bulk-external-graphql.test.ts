@@ -13,7 +13,7 @@ import { setPinnedTransportForTests } from './network-guard.js';
 import { mintStorePass } from './store-pass.js';
 import { externalClient, graphqlAnswer, type ExternalClient } from './bulk-external.js';
 import { createToolContext } from './tool-context.js';
-import { withShopifyApply, withShopifyRead } from '../tools/permission-guard.js';
+import { withShopifyApply, withShopifyRead, withShopifyWebhookSubscription } from '../tools/permission-guard.js';
 import { shopifyProductReadBody, type ShopifyRead } from './shopify-graphql.js';
 import { TARGET_MAX, httpTarget } from './audit-log.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
@@ -219,5 +219,40 @@ describe('the worker\'s trail row of a GraphQL read', () => {
       `POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read ${P1}`,
       httpTarget('GET', `https://${HOST}/admin/api/2026-10/products/1.json`),
     ]);
+  });
+});
+
+// No bulk request to a store names a webhook: a subscription's address carries a trigger's route
+// token. Refused before the contract, the attach or the send, whatever the run's contract grants.
+describe('a bulk request that names a webhook', () => {
+  // The run's contract grants each of these paths, so only the webhook check stands between them and the store.
+  const REST_READ: CapabilityContract = { ...base, httpMethods: ['GET'], pathPatterns: ['/admin/api/2026-10/webhooks.json', '/admin/api/2026-10/webhooks/1.json', '/admin/api/2026-10/web%2568ooks.json', '/admin/api/2026-10/products/1.json'] };
+
+  it('a preview read of the REST subscriptions is refused before it is sent; a product read under the same contract goes', async () => {
+    const methods: string[] = [];
+    const c = client({ contract: engineReadContract(REST_READ, 'run-webhook-rest'), methods });
+    expect((await c.get(`https://${HOST}/admin/api/2026-10/webhooks.json`)).kind).toBe('blocked');
+    expect((await c.get(`https://${HOST}/admin/api/2026-10/webhooks/1.json`)).kind).toBe('blocked');
+    expect((await c.get(`https://${HOST}/admin/api/2026-10/web%2568ooks.json`)).kind).toBe('blocked');
+    expect(sent).toEqual([]);
+    expect(methods).toEqual([]);
+    answer = { status: 200, body: '{"product":{"id":1}}' };
+    expect((await c.get(`https://${HOST}/admin/api/2026-10/products/1.json`)).kind).toBe('ok');
+    expect(sent).toHaveLength(1);
+  });
+
+  it('a GraphQL read of the subscriptions under a run\'s contract is refused before it is sent', async () => {
+    const methods: string[] = [];
+    const read = await client({ methods }).graphqlRead(ENDPOINT, { form: 'shopify_webhook_subscriptions' });
+    expect(read.kind).toBe('blocked');
+    expect(sent).toEqual([]);
+    expect(methods).toEqual([]);
+  });
+
+  it('control: the instance\'s own grant for its subscriptions still lists them', async () => {
+    answer = { status: 200, body: JSON.stringify({ data: { webhookSubscriptions: { nodes: [], pageInfo: { hasNextPage: false } } } }) };
+    const read = await client({ contract: withShopifyWebhookSubscription(HOST, { phase: 'list' }) }).graphqlRead(ENDPOINT, { form: 'shopify_webhook_subscriptions' });
+    expect(read.kind).toBe('ok');
+    expect(sent).toHaveLength(1);
   });
 });

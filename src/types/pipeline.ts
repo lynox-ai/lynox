@@ -95,7 +95,10 @@ export interface PipelineStepResult {
 export interface PipelineResult {
   pipelineId: string;
   name: string;
-  status: 'completed' | 'failed' | 'rejected';
+  /** `stopped_at_limit`: a spending limit stopped the run before a step; not a failure. */
+  status: 'completed' | 'failed' | 'rejected' | 'stopped_at_limit';
+  /** For `stopped_at_limit`: lynox's own sentence of where it stopped, at which limit and what it cost. */
+  stoppedAtLimit?: string | undefined;
   steps: PipelineStepResult[];
   totalDurationMs: number;
   totalCostUsd: number;

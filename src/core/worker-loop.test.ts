@@ -3670,7 +3670,7 @@ describe('WorkerLoop', () => {
       ['#workflowQuestions', 'executeReminder', 'executeStandard', 'executeStandard'],
     );
     expect(marks.filter((m) => m.mark === 'own').map((m) => m.method).sort()).toEqual(
-      ['#endOperatorStop', '#holdForLockedSlot', '#recordNotRun', '#recordNotRun', '#sayEvent', '#sayEvent', '#tellAwaitsStampOnce', 'tick'],
+      ['#endOperatorStop', '#holdForLockedSlot', '#recordLimitStop', '#recordLimitStop', '#recordNotRun', '#recordNotRun', '#sayEvent', '#sayEvent', '#tellAwaitsStampOnce', 'tick'],
     );
     expect(marks.filter((m) => m.mark === 'forwarded').map((m) => m.method)).toEqual(['#notify']);
     // The reading itself: a literal or an alias in place of the mark is unknown, not a pass.

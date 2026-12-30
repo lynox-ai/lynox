@@ -369,6 +369,31 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     expect(names.filter(n => n.split(':')[0] === 'workspace')).toEqual([]);
   });
 
+  it('names what the bundle left out of contained chats and bulk runs in the done step', async () => {
+    setShellIsolationForTest(sidecar);
+    const { MigrationExporter } = await import('../core/migration-export.js');
+    const proto = MigrationExporter.prototype as unknown as { export: (...a: unknown[]) => unknown };
+    const real = proto.export;
+    const left = { threads: 1, bulk_runs: 1, rows: 7, files: 0 };
+    // The real export, with the counts a pass over a contained chat reports.
+    const spy = vi.spyOn(proto, 'export').mockImplementation(function (this: unknown, ...a: unknown[]) {
+      return { ...(real.apply(this, a) as object), containedLeftOut: left };
+    });
+    try {
+      const events = await exportTo();
+      expect(events.get('error')).toBeUndefined();
+      expect(events.get('done')).toMatchObject({ success: true, contained_left_out: left });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('names nothing left out of contained data when the bundle left nothing out', async () => {
+    setShellIsolationForTest(sidecar);
+    const events = await exportTo();
+    expect((events.get('done') as { contained_left_out?: unknown }).contained_left_out).toBeUndefined();
+  });
+
   // As root a `chmod 000` directory closes nothing, so there is no failure to show.
   it.skipIf(IS_ROOT)('control: in local mode the same route walks the tree and fails on the closed directory', async () => {
     const events = await exportTo();

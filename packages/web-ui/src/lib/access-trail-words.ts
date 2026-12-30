@@ -329,6 +329,7 @@ const BULK_READ_WORDS: Readonly<Record<string, string>> = {
 	shopify_metafield_value_read: 'access_trail.bulk_read.metafield_values',
 	shopify_translation_read: 'access_trail.bulk_read.translations',
 	shopify_shop_locales: 'access_trail.bulk_read.shop_locales',
+	shopify_webhook_subscriptions: 'access_trail.bulk_read.webhook_subscriptions',
 };
 
 /**
@@ -349,12 +350,13 @@ export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
 	shopify_product_read: ['id', 'title', 'handle', 'descriptionHtml', 'productType', 'vendor', 'status', 'tags', 'seo', 'seo.title', 'seo.description'],
 	shopify_media_read: ['id', 'alt'],
 	shopify_products_list: ['id'],
-	shopify_media_list: ['id', 'media', 'media.id', 'media.mediaContentType'],
+	shopify_media_list: ['id', 'title', 'media', 'media.id', 'media.mediaContentType'],
 	shopify_metafield_definition: ['namespace', 'key', 'ownerType', 'type', 'type.name'],
 	shopify_metafield_read: ['id', 'title', 'handle', 'descriptionHtml', 'productType', 'vendor', 'tags', 'seo', 'seo.title', 'seo.description', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
 	shopify_metafield_value_read: ['id', 'title', 'handle', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
 	shopify_translation_read: ['resourceId', 'translatableContent', 'translatableContent.key', 'translatableContent.value', 'translatableContent.digest', 'translatableContent.locale', 'translations', 'translations.key', 'translations.value', 'translations.outdated', 'translations.locale'],
 	shopify_shop_locales: ['locale', 'primary', 'published'],
+	shopify_webhook_subscriptions: ['id'],
 	shopify_catalog_list: ['id', 'title', 'productType', 'vendor', 'status', 'isGiftCard', 'onlineStoreUrl', 'category', 'category.name'],
 };
 

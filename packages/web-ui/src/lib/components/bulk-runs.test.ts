@@ -252,6 +252,9 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'vendor')).toBe('bulk.field.shopify.vendor');
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'productType')).toBe('bulk.field.shopify.productType');
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'tags')).toBe('bulk.field.shopify.tags');
+		// An image run's one field, not its raw name.
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'alt')).toBe('bulk.field.shopify.alt');
+		expect(bulkFieldLabelKey('shop.example.com', 'alt', true)).toBeNull();
 		for (const f of ['tr_title', 'tr_meta_title', 'tr_meta_description', 'tr_body_html']) expect(bulkFieldLabelKey('acme.myshopify.com', f), f).toBe(`bulk.field.shopify.${f}`);
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'tr_handle')).toBeNull();
 		expect(bulkFieldLabelKey('shop.example.com', 'tr_title', true)).toBeNull();
@@ -2253,6 +2256,12 @@ describe('what the preview says about a target lynox leaves out', () => {
 			expect(key, reason).not.toBe('bulk.invalid.other');
 			expect(i18nSource, reason).toMatch(new RegExp(`'${key.replace(/\./g, '\\.')}': \\{ de: .+, en: .+ \\}`));
 		}
+	});
+
+	it('gives every translation reason the sentence of its own name, not a neighbour\'s', () => {
+		const translation = reasons.filter((r) => r.startsWith('translation_'));
+		expect(translation).toContain('translation_seo_mark');
+		for (const reason of translation) expect(bulkInvalidText(reason, true, false, i18n), reason).toBe(`bulk.invalid.${reason}`);
 	});
 	it('has a sentence for every workspace and data-store reason on any run, in both languages', () => {
 		for (const reason of LOCAL) {

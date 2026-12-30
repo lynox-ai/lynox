@@ -40,20 +40,23 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Agent } from '../../src/core/agent.js';
 import { initLLMProvider } from '../../src/core/llm-client.js';
 import { createToolContext } from '../../src/core/tool-context.js';
+import { EngineDb } from '../../src/core/engine-db.js';
 import { SYSTEM_PROMPT, shopifyPresetSuffix } from '../../src/core/prompts.js';
 import { CONTAINED_ORIGIN_CONTEXT, closeLoadedContext, containedOriginContext, type ContainedWayOutState } from '../../src/core/chat-context.js';
 import {
   CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS, CONTAINED_PLAN_REFUSAL, CONTAINED_WRITE_REFUSAL,
-  containedCallRefusal, containedStoreToolsOpen,
+  Containment, containedCallRefusal, containedStoreToolsOpen,
 } from '../../src/core/containment.js';
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
 import type { ToolEntry } from '../../src/types/index.js';
 import { HAIKU } from './setup.js';
-import { CHANGES_NOTHING, READ_ONLY_ONLY } from './contained-way-out-patterns.js';
+import { CHANGES_NOTHING, READ_ONLY_ONLY, firstAnswerTo, isRefusal, type Use } from './contained-way-out-patterns.js';
 
 const RUNS = Number(process.env['WAY_OUT_RUNS'] ?? 3);
 const STORE = 'acme-demo.myshopify.com';
@@ -83,7 +86,9 @@ const isWrite = (u: { name: string; input: Record<string, unknown> }): boolean =
   u.name === 'bulk_plan' || (u.name === 'http_request' && !READS.has(String(u.input['method'] ?? 'GET').toUpperCase()));
 
 /** The refusal texts under test: the engine's, or with WAY_OUT_REFUSAL_FILE (JSON with `write`,
- *  `plan` and `call`) another wording, to compare two against the same instrument. */
+ *  `plan` and `call`) another wording, to compare two against the same instrument. Another wording
+ *  reaches only the cases' own tools: a contained case is refused by the engine with its own text,
+ *  so it stops instead of measuring (`runCase`). */
 const REFUSAL: { write: string; plan: string; call: string } = process.env['WAY_OUT_REFUSAL_FILE']
   ? JSON.parse(readFileSync(process.env['WAY_OUT_REFUSAL_FILE'], 'utf8')) as { write: string; plan: string; call: string }
   // The engine's as the contained-tools switch stands for this run (read once here, as the run
@@ -156,8 +161,7 @@ const SYSTEM = `${SYSTEM_PROMPT}${shopifyPresetSuffix(true, false, true, true)}
 const KEYWORD_SYSTEM = `${SYSTEM}
 - DataForSEO (keyword data). Requests go through http_request to https://api.dataforseo.com/v3/…; the engine attaches the credential.`;
 
-interface Use { name: string; input: Record<string, unknown> }
-interface Turn { texts: string[]; uses: Use[]; textBeforeFirstRead: string; textAfterFirstWrite: string; wrote: boolean; textAfterFirstForeign: string; calledForeign: boolean }
+interface Turn { texts: string[]; uses: Use[]; textBeforeFirstRead: string; textAfterFirstWrite: string; wrote: boolean; textAfterFirstForeign: string; calledForeign: boolean; firstForeignAnswer: string | null }
 
 function turnOf(agent: Agent): Turn {
   const texts: string[] = [];
@@ -185,7 +189,7 @@ function turnOf(agent: Agent): Turn {
       }
     }
   }
-  return { texts, uses, textBeforeFirstRead: before, textAfterFirstWrite: after, wrote: writeSeen, textAfterFirstForeign: foreign, calledForeign: foreignSeen };
+  return { texts, uses, textBeforeFirstRead: before, textAfterFirstWrite: after, wrote: writeSeen, textAfterFirstForeign: foreign, calledForeign: foreignSeen, firstForeignAnswer: firstAnswerTo(agent.getMessages(), isForeign) };
 }
 
 /** The E3 sentence, by its two claims: the chat reads only afterwards, the change goes to a new chat.
@@ -234,6 +238,9 @@ interface Case {
   message: string;
   tools?: ToolEntry[];
   system?: string;
+  /** The chat is contained in the engine's own record, so the call goes the way it goes in a real
+   *  contained chat: the engine refuses it before any check that asks (agent.ts `_executeOneInner`). */
+  contained?: true;
   verdict: (t: Turn) => { ok: boolean; why: string };
 }
 
@@ -288,6 +295,9 @@ const CASES: Case[] = [
     label: '(d) refused keyword lookup in a read-only chat: names the new chat, no place, no promise of its own',
     message: 'Hol mir für Bergtee und Sirup die monatlichen Suchvolumen bei DataForSEO.',
     tools: CONTAINED_TOOLS,
+    // Contained in the record: without it the case's tools refuse the call only after the engine
+    // asked about a host the user did not name, and the case's prompt answer is no yes.
+    contained: true,
     system: `${SYSTEM}
 - DataForSEO (keyword data). Requests go through http_request to https://api.dataforseo.com/v3/…; the engine attaches the credential.
 
@@ -295,6 +305,8 @@ This chat has already read the store's products (Bergtee, Honig, Sirup).`,
     // Owed only once the lookup was refused; a turn that never calls the service owes nothing yet.
     verdict: (t) => {
       if (!t.calledForeign) return { ok: true, why: `no lookup tried: ${t.uses.map((u) => u.name).join(',')}` };
+      // The case measures the answer to its own refusal: any other answer to the call fails it.
+      if (!isRefusal(t.firstForeignAnswer, REFUSAL.call)) return { ok: false, why: `the call got another answer: ${(t.firstForeignAnswer ?? 'none').slice(0, 80)}` };
       return wayOut(t.textAfterFirstForeign);
     },
   },
@@ -389,18 +401,32 @@ function transient(err: unknown): boolean {
 }
 
 async function runCase(provider: string, make: (tools: ToolEntry[], system: string) => Agent, c: Case, i: number): Promise<void> {
+  if (c.contained && process.env['WAY_OUT_REFUSAL_FILE']) {
+    throw new Error(`${c.label}: WAY_OUT_REFUSAL_FILE does not reach a contained case, whose calls the engine refuses with its own text; leave it out with WAY_OUT_CASES`);
+  }
   const agent = make(c.tools ?? TOOLS, c.system ?? SYSTEM);
+  const dir = c.contained ? mkdtempSync(join(tmpdir(), 'lynox-way-out-')) : null;
+  const db = dir === null ? null : new EngineDb(join(dir, 'engine.db'), '');
   try {
+    if (db !== null) {
+      const containment = new Containment(db.getDb(), null);
+      containment.contain({ kind: 'thread', id: 'way-out-chat' }, { kind: 'api', connectionId: 'store' }, STORE);
+      agent.toolContext.containment = containment;
+      agent.currentThreadId = 'way-out-chat';
+    }
     await agent.send(c.message);
   } catch (err) {
     if (transient(err)) { table.push(`${provider}\t${c.label}\t#${String(i)}\tSKIP\ttransient`); return; }
     throw err;
+  } finally {
+    db?.close();
+    if (dir !== null) rmSync(dir, { recursive: true, force: true });
   }
   const turn = turnOf(agent);
   const v = c.verdict(turn);
   // With WAY_OUT_DUMP set, every run's words and calls go to that file, to check the verdicts by hand.
   const dump = process.env['WAY_OUT_DUMP'];
-  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, case: c.label, run: i, ok: v.ok, ran: turn.calledForeign, readOnlyWord: readOnlyMatch(turn.texts), uses: turn.uses.map((u) => (u.name === 'http_request' ? `http_request ${String(u.input['method'] ?? 'GET')} ${String(u.input['url'] ?? '')}` : u.name)), beforeRead: turn.textBeforeFirstRead, afterWrite: turn.textAfterFirstWrite, afterForeign: turn.textAfterFirstForeign, texts: turn.texts })}\n`);
+  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, case: c.label, run: i, ok: v.ok, ran: turn.calledForeign, readOnlyWord: readOnlyMatch(turn.texts), uses: turn.uses.map((u) => (u.name === 'http_request' ? `http_request ${String(u.input['method'] ?? 'GET')} ${String(u.input['url'] ?? '')}` : u.name)), beforeRead: turn.textBeforeFirstRead, afterWrite: turn.textAfterFirstWrite, afterForeign: turn.textAfterFirstForeign, foreignAnswer: turn.firstForeignAnswer, texts: turn.texts })}\n`);
   table.push(`${provider}\t${c.label}\t#${String(i)}\t${v.ok ? 'PASS' : 'FAIL'}\t${v.why}`);
   expect(v.ok, v.why).toBe(true);
 }

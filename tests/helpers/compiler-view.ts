@@ -647,7 +647,7 @@ export function listDiff(label: string, actual: Readonly<Record<string, readonly
 }
 
 /**
- * The owners as small stand-ins, for rows that need a tree: the five issuers, the workflow issuer's
+ * The owners as small stand-ins, for rows that need a tree: the six issuers, the workflow issuer's
  * decider, the ledger, the catalog grant and the one caller each is allowed, and the entry point's
  * load of its package.json. Each name is used as often as in the real tree, so the real tree's
  * pinned counts hold here too. The rows add or replace files on top.
@@ -658,6 +658,7 @@ export const FIXTURE_BASE: Readonly<Record<string, string>> = {
     'export function issueApprovedRunBrand(c: object, id: string): object { return { c, id }; }',
     'export function issueEngineReadBrand(c: object, id: string): object { return { c, id }; }',
     'export function issueCatalogReadBrand(c: object, id: string): object { return { c, id }; }',
+    'export function issueWebhookSubscriptionBrand(c: object): object { return { c }; }',
     'export function inheritBrand(from: object, to: object): void { void from; void to; }',
   ].join('\n'),
   'src/core/saved-workflow-runner.ts': [
@@ -675,7 +676,8 @@ export const FIXTURE_BASE: Readonly<Record<string, string>> = {
     'export function externalHostOf(url: string): string { return url; }',
   ].join('\n'),
   'src/tools/permission-guard.ts': [
-    "import { issueCatalogReadBrand, inheritBrand } from './contract-proof.js';",
+    "import { issueCatalogReadBrand, issueWebhookSubscriptionBrand, inheritBrand } from './contract-proof.js';",
+    'export function withShopifyWebhookSubscription(host: string): object { return issueWebhookSubscriptionBrand({ host }); }',
     "export function withShopifyCatalogRead(host: string, after: number): object { const c = issueCatalogReadBrand({ host, after }, 'catalog'); inheritBrand(c, {}); return c; }",
     'export function carry(from: object, to: object): object { inheritBrand(from, to); return to; }',
   ].join('\n'),

@@ -789,6 +789,29 @@ describe('api_setup tool', () => {
       expect(existsSync(filePath)).toBe(false);
     });
 
+    it('deletes the webhook triggers\' store subscriptions once the person allowed the delete, while the profile is still there', async () => {
+      const agent = createMockAgent(new ApiStore());
+      await apiSetupTool.handler({ action: 'create', profile: SAMPLE_PROFILE }, agent);
+      const filePath = join(mockLynoxDir, 'apis', 'test-api.json');
+      const kept = vi.fn();
+      const seen: Array<{ id: string; there: boolean }> = [];
+      const before = vi.fn(async (id: string) => { seen.push({ id, there: existsSync(filePath) }); return { kept }; });
+      const withHook = { ...agent, toolContext: { ...agent.toolContext, beforeConnectionRemoved: before } };
+      expect(await apiSetupTool.handler({ action: 'delete', id: 'test-api' }, { ...withHook, promptUser: async () => 'deny' })).toContain('declined');
+      expect(before).not.toHaveBeenCalled();
+      expect(await apiSetupTool.handler({ action: 'delete', id: 'test-api' }, { ...withHook, promptUser: async () => 'allow' })).toContain('Deleted');
+      expect(seen).toEqual([{ id: 'test-api', there: true }]);
+      expect(kept).not.toHaveBeenCalled();
+    });
+
+    it('a delete that finds nothing to remove tells the triggers the connection stayed', async () => {
+      const agent = createMockAgent(new ApiStore());
+      const kept = vi.fn();
+      const withHook = { ...agent, toolContext: { ...agent.toolContext, beforeConnectionRemoved: async () => ({ kept }) } };
+      expect(await apiSetupTool.handler({ action: 'delete', id: 'nothing-here' }, { ...withHook, promptUser: async () => 'allow' })).toContain('not found');
+      expect(kept).toHaveBeenCalledTimes(1);
+    });
+
     it('runs the erasure sweep once the person allowed the delete, and not when they declined', async () => {
       const agent = createMockAgent(new ApiStore());
       await apiSetupTool.handler({ action: 'create', profile: SAMPLE_PROFILE }, agent);
