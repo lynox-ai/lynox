@@ -70,25 +70,52 @@ describe('the API page shows the files the import waits on', () => {
 		expect(box?.textContent).toContain('Der Dateiname ist keine ID: die Datei von Hand aus dem Ordner entfernen.');
 	});
 
-	it('files the import will not take in: their own block with the heading and "nicht übernommen" per file and no delete hint, and the waiting block keeps only the file the import waits on', async () => {
-		serve({ profiles: [], importWaiting: [{ file: 'old.json', reason: 'not_imported', deleteId: null }, { file: 'shop.json', reason: 'malformed', deleteId: 'shop' }] });
+	it('what the cleanup left: its own block with each name and why it stays, no delete hint, and the waiting block keeps only the file the import waits on', async () => {
+		serve({ profiles: [], importWaiting: [{ file: 'shop.json', reason: 'malformed', deleteId: 'shop' }], flatFilesLeft: { count: 2, code: 'unrecognised', entries: [{ name: '"old.json"', reason: 'unknown_id' }, { name: '"shop.json"', reason: 'not_json' }], importOpen: true } });
 		const waiting = await render();
-		const lost = target.querySelector<HTMLElement>('[data-testid="api-import-lost"]');
-		expect(lost?.textContent).toContain('Diese Dateien im Ordner der API-Verbindungen stammen aus einer älteren lynox-Version und wurden nicht übernommen.');
-		expect(lost?.textContent).toContain('old.json nicht übernommen');
-		expect(lost?.textContent).not.toContain('Löschen im Chat');
-		expect(lost?.textContent).not.toContain('von Hand');
-		expect(lost?.textContent).not.toContain('shop.json');
-		// The waiting block keeps the file the import waits on, and not the one it will not take in.
+		const left = target.querySelector<HTMLElement>('[data-testid="api-import-flat-left"]');
+		expect(left?.textContent).toContain('Im Ordner der API-Verbindungen liegen 2 Einträge aus einer älteren lynox-Version, die lynox behält.');
+		expect(left?.textContent).toContain('old.json nennt eine Verbindung, die weder gespeichert ist noch entfernt wurde');
+		expect(left?.textContent).not.toContain('Löschen im Chat');
 		expect(waiting?.textContent).toContain('shop.json ist kein gültiges JSON. Löschen im Chat mit der ID shop.');
 		expect(waiting?.textContent).not.toContain('old.json');
 	});
 
-	it('only files the import will not take in: no waiting notice at all', async () => {
-		serve({ profiles: [], importWaiting: [{ file: 'old.json', reason: 'not_imported', deleteId: null }] });
+	it('only what the cleanup left: no waiting notice at all', async () => {
+		serve({ profiles: [], importWaiting: [], flatFilesLeft: { count: 1, code: 'unrecognised', entries: [{ name: '"old.json"', reason: 'unknown_id' }], importOpen: false } });
 		expect(await render()).toBeNull();
-		expect(target.querySelector('[data-testid="api-import-lost"]')).not.toBeNull();
+		expect(target.querySelector('[data-testid="api-import-flat-left"]')).not.toBeNull();
 	});
+
+	for (const [lang, phrase] of [['de', 'Damit verwirfst du auch gültige Verbindungsdateien, die noch nicht übernommen sind.'], ['en', 'this also discards valid connection files that are not imported yet.']] as const) {
+		it(`the discard asks with the count shown, names the files not yet imported only while the import waits, and sends that count (${lang})`, async () => {
+			const before = getLocale();
+			setLocale(lang);
+			try {
+				for (const importOpen of [true, false]) {
+					const asked: string[] = [];
+					vi.stubGlobal('confirm', (q: string) => { asked.push(q); return true; });
+					const posts: unknown[] = [];
+					vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+						const path = String(url).split('?')[0]!;
+						if (path.endsWith('/config')) return new Response(JSON.stringify({ viewer: 'owner' }), { status: 200 });
+						if (path.endsWith('/apis/flat-files/discard')) { posts.push(JSON.parse(String(init?.body))); return new Response(JSON.stringify({ removed: 3 }), { status: 200 }); }
+						return new Response(JSON.stringify({ profiles: [], importWaiting: [], flatFilesLeft: { count: 3, code: 'unrecognised', entries: [{ name: '"a.json"', reason: 'unknown_id' }], importOpen } }), { status: 200 });
+					}));
+					await render();
+					target.querySelector<HTMLButtonElement>('[data-testid="api-flat-discard"]')!.click();
+					for (let i = 0; i < 10; i++) { await new Promise((r) => setTimeout(r, 0)); await tick(); flushSync(); }
+					expect(asked.length).toBe(1);
+					expect(asked[0]).toContain(lang === 'de' ? 'Alle 3 Einträge' : 'all 3 entries');
+					if (importOpen) expect(asked[0]).toContain(phrase);
+					else expect(asked[0]).not.toContain(phrase);
+					expect(posts).toEqual([{ count: 3 }]);
+					unmount(component!);
+					component = undefined;
+				}
+			} finally { setLocale(before); }
+		});
+	}
 
 	it('nothing listed, or a server without the field: no notice', async () => {
 		serve({ profiles: [], importWaiting: [] });
@@ -169,7 +196,7 @@ describe('the API page says that the engine could not check for files to take ov
 	const NOTICES: Array<[string, Record<string, unknown>]> = [
 		['not checked', { importWaiting: [], importUndetermined: true }],
 		['the import waits', { importWaiting: [{ file: 'shop.json', reason: 'malformed', deleteId: 'shop' }] }],
-		['not taken over', { importWaiting: [{ file: 'old.json', reason: 'not_imported', deleteId: null }] }],
+		['left by the cleanup', { importWaiting: [], flatFilesLeft: { count: 1, code: 'unrecognised', entries: [{ name: '"old.json"', reason: 'unknown_id' }], importOpen: false } }],
 	];
 	it.each(NOTICES)('an empty list says nothing of its own beside the notice for the owner (%s)', async (_what, state) => {
 		serveState({ profiles: [], ...state }, { viewer: 'owner', billing_tier_set: false });
@@ -195,10 +222,10 @@ describe('the API page says that the engine could not check for files to take ov
 	});
 
 	it('stands above the other notices of the page', async () => {
-		serveState({ ...HOLDS, importWaiting: [{ file: 'old.json', reason: 'not_imported', deleteId: null }, { file: 'shop.json', reason: 'malformed', deleteId: 'shop' }] }, { viewer: 'owner', billing_tier_set: false });
+		serveState({ ...HOLDS, importWaiting: [{ file: 'shop.json', reason: 'malformed', deleteId: 'shop' }], flatFilesLeft: { count: 1, code: 'unrecognised', entries: [{ name: '"old.json"', reason: 'unknown_id' }], importOpen: false } }, { viewer: 'owner', billing_tier_set: false });
 		await render();
 		expect([...target.querySelectorAll('[role="status"][data-testid]')].map((e) => e.getAttribute('data-testid')))
-			.toEqual(['api-import-undetermined', 'api-import-waiting', 'api-import-lost']);
+			.toEqual(['api-import-undetermined', 'api-import-waiting', 'api-import-flat-left']);
 	});
 
 	it('is absent for a mandate, and when the engine does not say the state holds', async () => {
