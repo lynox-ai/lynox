@@ -150,8 +150,14 @@ describe('ChatView sub-agent panel with a call that came back without success', 
 	] as const)('%s: a call that errored keeps its own mark and gets neither the words nor a separator', async (locale, words) => {
 		await delegate(locale, [{ name: 'api_setup', input: { action: 'list' }, softFailure: false, isError: true }]);
 		const [row] = childRows();
+		// Its own mark: the row starts with the error cross, in the error colour.
+		const mark = row!.querySelector('span');
+		expect(text(mark)).toBe('✗');
+		expect(mark!.classList.contains('text-danger')).toBe(true);
 		expect(text(row)).not.toContain(words);
 		expect(row!.querySelector('[data-testid="spawn-row-unsuccessful"]')).toBeNull();
 		expect(row!.querySelector('.sr-only')).toBeNull();
+		// No separator: the only marks in the row are the cross.
+		expect(shown(row!).filter((s) => s === '·')).toHaveLength(0);
 	});
 });
