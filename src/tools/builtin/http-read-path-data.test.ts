@@ -288,7 +288,7 @@ describe('http_request GET after outside content: data in the query of a known h
     const result = await call(agentOf(tool, fn, 'the API is api.example.test'), { url: `https://api.example.test/v1?d=${RUN}` });
     expect(asked).toHaveLength(1);
     expect(asked[0]).toContain('base64-like data in URL parameters');
-    expect(String(result.content)).toContain('base64-like data in URL parameters (possible data exfiltration) — denied by user.');
+    expect(String(result.content)).toContain('base64-like data in URL parameters (possible data exfiltration). The user declined this request when asked, so it was not sent.');
     expect(network.sent).toBe(0);
   });
 });
