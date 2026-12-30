@@ -3335,6 +3335,29 @@ export function bulkValueText(v: unknown): string {
 	return bulkVisibleText(typeof v === 'string' ? v : JSON.stringify(v));
 }
 
+/** The fields a row of an approval not drawn yet names in place of its values: those of a diff by
+ *  field, none for a diff of text lines. */
+export function bulkPlaceholderFields(target: Pick<BulkTarget, 'diff'>): string[] {
+	return target.diff.kind === 'fields' ? target.diff.fields.map((f) => f.field) : [];
+}
+
+/** The values of a row not drawn yet, as plain text the browser's find reaches: each original, then
+ *  before and after of each field, or the lines of a text; one per line. The page puts it in as text,
+ *  never as markup, and draws the row once the find lands in it. */
+export function bulkPlaceholderText(target: Pick<BulkTarget, 'diff' | 'originals'>): string {
+	const parts = (target.originals ?? []).map((o) => bulkVisibleText(o.text ?? ''));
+	if (target.diff.kind === 'fields') for (const f of target.diff.fields) parts.push(bulkValueText(f.before), bulkValueText(f.after));
+	else if (target.diff.kind === 'text') parts.push(...[...target.diff.removed, ...target.diff.added].map(bulkVisibleText));
+	return parts.filter((p) => p !== '').join('\n');
+}
+
+/** The line over an approval's button while the page has not drawn every target it lists: what
+ *  the page has shown, never what was read, nor what the approval writes. Counts in the page's number locale. */
+export function bulkNotShownText(total: number, notShown: number, locale: string, i18n: BulkI18n): string {
+	const format = new Intl.NumberFormat(locale);
+	return i18n.tf(bulkOne('bulk.approve.not_shown', notShown), { total: format.format(total), n: format.format(notShown) });
+}
+
 /** A piece of a value as the preview shows it: text, or the mark behind a character the run adds
  *  and the text would not show ({@link bulkHiddenSegments}). */
 export type BulkValueSegment = { text: string } | { mark: string; label: string; codePoints: number[] };
