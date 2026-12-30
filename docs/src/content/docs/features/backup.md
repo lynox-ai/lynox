@@ -222,6 +222,8 @@ curl -X POST http://localhost:3000/api/backups/{id}/restore
 
 Each listed backup carries `file_count` and `total_bytes` (the number and the summed size of its files). The list of the files themselves is left out; `GET /api/backups?files=1` includes it.
 
+`{id}` is a `backup_id` from the list. A restore takes only a backup the list shows: a folder in the backup folder under the name lynox gave it. A backup still being written, a folder copied in under another name, and a link answer `404`. To restore a backup copied from elsewhere, keep its folder name.
+
 :::caution
 Restoring a backup replaces your current data. Make sure to create a fresh backup before restoring an older one.
 :::
