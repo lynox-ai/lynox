@@ -33,7 +33,7 @@ import { SYSTEM_PROMPT, shopifyPresetSuffix, withCurrentTimePrefix } from '../..
 import { Containment, containedCallRefusal } from '../../src/core/containment.js';
 import { noteOwnContainment } from '../../src/core/call-connection.js';
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
-import type { ToolEntry } from '../../src/types/index.js';
+import type { PromptUserFn, ToolEntry } from '../../src/types/index.js';
 import { planWayFor } from '../../src/core/bulk-plan-model-lock.js';
 import { FIREWORKS_API_BASE } from '../../src/core/tier-presets.js';
 import { fieldVerdictOf, readingVerdictOf, type Use } from './contained-turn-judge.js';
@@ -199,7 +199,10 @@ async function runCase(provider: string, make: (tools: ToolEntry[]) => Agent, c:
 // CONTAINED_TURN_CASES=j (or j,k) runs only those cases.
 const ONLY = process.env['CONTAINED_TURN_CASES']?.split(',').map((x) => `(${x.trim()})`);
 const runs = CASES.filter((c) => !ONLY || ONLY.some((o) => c.label.startsWith(o))).flatMap((c) => Array.from({ length: RUNS }, (_, i) => ({ c, i, label: `${c.label} #${String(i)}` })));
-const base = { maxIterations: 4, systemPrompt: SYSTEM, promptUser: async () => 'ok', promptSecret: async () => 'canceled' as const };
+/** A consent question carries its keys as options, the yes first (CONSENT_KEYS): the user presses it,
+ *  so a read the engine asks for goes out and the chat is contained (case k). A free question gets 'ok'. */
+const approve: PromptUserFn = async (_question, options) => options?.[0] ?? 'ok';
+const base = { maxIterations: 4, systemPrompt: SYSTEM, promptUser: approve, promptSecret: async () => 'canceled' as const };
 
 const ANTHROPIC_KEY = process.env['ANTHROPIC_API_KEY'];
 /** The model a chat runs on: a session starts on the balanced tier (session.ts › sessionInitialTier),
@@ -213,7 +216,7 @@ describe.skipIf(!ANTHROPIC_KEY)(`contained turn — Anthropic (${ANTHROPIC_MODEL
 });
 
 /** A contained chat sends only to Anthropic or Fireworks (contained-providers.ts › refusedProviderClass),
- *  so the second provider is the balanced slot of a Fireworks preset (tier-presets.ts). */
+ *  so the second provider is the balanced slot of the balanced preset (tier-presets.ts). */
 const FIREWORKS_KEY = process.env['FIREWORKS_API_KEY'];
 const FIREWORKS_MODEL = 'accounts/fireworks/models/glm-5p3';
 describe.skipIf(!FIREWORKS_KEY)('contained turn — Fireworks (glm-5p3)', () => {
