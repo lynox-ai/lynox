@@ -1041,6 +1041,38 @@ describe('S1: every way a backup or a bundle is made goes through the strip', ()
     expect(found).toEqual(Object.keys(SNAPSHOT_SITES).sort());
   });
 
+  /**
+   * Every file outside sqlite-snapshot.ts that runs a raw `VACUUM INTO`, and why. Such a copy does not
+   * go through snapshotSqlite, so the census above does not see it; a new one fails here until it is
+   * listed: a copy of a store that goes through the strip, or why it is none.
+   */
+  const RAW_VACUUM_SITES: Record<string, string> = {
+    'core/migration-rekey.ts': 'no copy of a store: reencryptImage writes a scratch image of the bundle\'s store into a temporary folder, reads it back and removes it; it makes no backup and no bundle',
+  };
+
+  /** Whether `text` runs `VACUUM INTO` outside a block comment or a whole-line `//` comment. */
+  function runsRawVacuum(text: string): boolean {
+    const code = text.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n');
+    return /\bVACUUM\s+INTO\b/i.test(code);
+  }
+
+  it('lists every file outside sqlite-snapshot.ts that runs a raw VACUUM INTO, each with its reason', () => {
+    const found = sources()
+      .map((p) => p.slice(ROOT.length + 1))
+      .filter((rel) => rel !== 'core/sqlite-snapshot.ts' && runsRawVacuum(source(rel)))
+      .sort();
+    expect(found).toEqual(Object.keys(RAW_VACUUM_SITES).sort());
+    for (const [site, reason] of Object.entries(RAW_VACUUM_SITES)) expect(reason.trim().length, site).toBeGreaterThan(0);
+  });
+
+  it('the raw VACUUM INTO detector sees a call in code and none in a comment', () => {
+    expect(runsRawVacuum("db.prepare('VACUUM INTO ?').run(out);")).toBe(true);
+    expect(runsRawVacuum('db.exec(`vacuum  into \'/tmp/x.db\'`);')).toBe(true);
+    expect(runsRawVacuum('/** A `VACUUM INTO` copy. */\nconst a = 1;')).toBe(false);
+    expect(runsRawVacuum('  // VACUUM INTO keeps them\nconst a = 1;')).toBe(false);
+    expect(runsRawVacuum(source('core/sqlite-snapshot.ts'))).toBe(true);
+  });
+
   it('the backup strips after the last copy and before the checksums, the manifest, the encryption, the verification and the upload', () => {
     const create = body(source('core/backup.ts'), 'private async _createBackup(keepUnverified: boolean): Promise<BackupResult> {');
     const at = (needle: string): number => {
