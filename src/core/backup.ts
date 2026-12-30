@@ -8,7 +8,7 @@
  */
 
 import { closeSync, type Dirent, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statfsSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
 import { backupCheckDir, computeFileChecksum, STALE_CHECK_MS, sweepStaleChecks, computeManifestChecksum, verifyBackup } from './backup-verify.js';
@@ -1508,6 +1508,11 @@ export class BackupManager {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, code: 'store_erasure_open', error: storeErasureRestoreRefusal() };
     }
 
+    // Only a backup the list shows: a folder in the backup folder, under the name it stands there by.
+    if (resolve(dirname(backupPath)) !== resolve(this.backupDir) || !this.listedName(basename(backupPath))) {
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Refusing to restore: not a backup the backup list shows. Nothing was replaced.' };
+    }
+
     // Load and validate manifest
     const manifestPath = join(backupPath, 'manifest.json');
     if (!existsSync(manifestPath)) {
@@ -1934,7 +1939,9 @@ export class BackupManager {
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      if (entry.name.endsWith('.tmp')) continue; // skip incomplete backups
+      // Incomplete backups (`.tmp`) and folders `createBackup` did not name are not backups: the same
+      // rule `getBackupPath` and `restoreBackup` hold.
+      if (!BACKUP_FOLDER_NAME.test(entry.name) || entry.name.endsWith('.tmp')) continue;
       const manifestPath = join(this.backupDir, entry.name, 'manifest.json');
       if (!existsSync(manifestPath)) continue;
       try {
@@ -1969,8 +1976,23 @@ export class BackupManager {
     return manifests;
   }
 
-  /** Resolve a backup ID (directory name) to its full path, or null if not found. */
+  /**
+   * Whether `name` is a backup the list can show: the name `createBackup` gives a finished backup's
+   * folder (never its temp), standing byte for byte in the backup folder as a folder, not a link,
+   * as `listBackups` asks it. The name's form refuses a case-folded name before the folder is read.
+   */
+  private listedName(name: string): boolean {
+    if (!BACKUP_FOLDER_NAME.test(name) || name.endsWith('.tmp')) return false;
+    try {
+      return readdirSync(this.backupDir, { withFileTypes: true }).some(entry => entry.name === name && entry.isDirectory());
+    } catch {
+      return false;
+    }
+  }
+
+  /** Resolve a backup ID (directory name) to its full path, or null if the list would not show it. */
   getBackupPath(backupId: string): string | null {
+    if (!this.listedName(backupId)) return null;
     const dir = join(this.backupDir, backupId);
     const manifestPath = join(dir, 'manifest.json');
     if (!existsSync(manifestPath)) return null;
