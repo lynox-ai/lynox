@@ -712,7 +712,9 @@ describe('a restore takes only a backup the list shows', () => {
     expect(result).toMatchObject({ success: false, error: REFUSED });
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
     // Control: the backup in the backup folder by that name is restored.
-    expect((await m.restoreBackup(made, { allowUnverified: true })).success).toBe(true);
+    const restored = await m.restoreBackup(made, { allowUnverified: true });
+    expect(restored.success, String(restored.error)).toBe(true);
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('backed up');
   });
 
   it('the list leaves out a whole backup copied in under a name of another form, and it is not found', async () => {
