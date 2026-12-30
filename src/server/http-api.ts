@@ -10325,7 +10325,7 @@ export class LynoxHTTPApi {
     // Self-host: no admin secret → cookie users auto-promoted to admin scope
     // at the auth layer, so the allowlist branch is a no-op for them.
     this.addStatic('user', 'PUT /api/config', async (_req, res, _params, body) => {
-      const { readUserConfig, saveUserConfig, reloadConfig, loadConfig, checkCandidateConfig } = await import('../core/config.js');
+      const { readUserConfig, saveUserConfig, reloadConfig, loadConfig, checkCandidateConfig, userConfigUnreadable } = await import('../core/config.js');
       if (!body || typeof body !== 'object') { errorResponse(res, 400, 'Invalid config'); return; }
       // Wave 5d BYOK liability gate (server-side): `confirm_custom_endpoint` is
       // a control-plane signal, not a config field — it acts as a per-call
@@ -10594,6 +10594,19 @@ export class LynoxHTTPApi {
         // and is auditable — replacing the old sessionStorage-only flag.
         if (decision === 'accepted') {
           try { acceptedHostToRecord = new URL(incomingBaseUrl).hostname; } catch { /* malformed — skip */ }
+        }
+      }
+      // A stored file that cannot be read holds the instance (`providerSwitchHeld`): merged as {}
+      // here, a save of any field would write a readable file without a Mistral pick and end the
+      // hold without the owner's decision. Refused until the owner decides on the card; a failed
+      // read counts as held.
+      {
+        const { providerSwitchHeld, PROVIDER_SWITCH_HELD } = await import('../core/exchange-provider-reset.js');
+        let held: boolean;
+        try { held = userConfigUnreadable() && providerSwitchHeld(); } catch { held = true; }
+        if (held) {
+          errorResponse(res, 409, PROVIDER_SWITCH_HELD, 'provider_switch_held');
+          return;
         }
       }
       // Merge with existing config so partial updates don't lose other fields

@@ -245,6 +245,19 @@ describe('a run while model calls are held until the owner decides on the switch
     expect(lines.join('')).toContain('stopped by the provider switch hold');
   });
 
+  it('a one-shot the session refuses for the hold is due again and says it starts once lynox has switched', async () => {
+    const tm = makeTaskManager([makeTask({ schedule_cron: undefined })]);
+    const router = makeRouter();
+    const engine = makeEngine(tm, blockedSession(PROVIDER_SWITCH_HELD, undefined));
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const { restore } = quietStderr();
+    try { await loop.tick(); } finally { restore(); }
+    const calls = notRunCalls(tm);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe(`${EN.providerSwitchHeld} ${EN.providerSwitchOnce}`);
+    expect(calls[0]![3]).toEqual(expect.objectContaining({ cause: expect.objectContaining({ cause: { kind: 'provider_switch', once: true } }) }));
+  });
+
   it('a read of the hold that throws starts nothing', async () => {
     switchHold.held = 'throws';
     const tm = makeTaskManager([makeTask()]);

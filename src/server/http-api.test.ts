@@ -243,21 +243,21 @@ const mockCpUsageSummary = vi.fn().mockResolvedValue(null);
 // Where the Brave key came from at the start, for the secrets/status restart rule; `undefined`
 // leaves the real answer.
 const braveSourceForTest = vi.hoisted(() => ({ value: undefined as 'env' | 'vault' | 'managed' | null | undefined }));
-// Whether reading the provider switch hold throws; `false` leaves the real answer.
-const providerHoldForTest = vi.hoisted(() => ({ throws: false }));
+// Whether reading the provider switch hold throws, or what it answers; `false`/`undefined` leave the real answer.
+const providerHoldForTest = vi.hoisted(() => ({ throws: false, held: undefined as boolean | undefined }));
 vi.mock('../core/exchange-provider-reset.js', async (importActual) => {
   const actual = await importActual<typeof import('../core/exchange-provider-reset.js')>();
   return {
     ...actual,
     providerSwitchHeld: () => {
       if (providerHoldForTest.throws) throw new Error('hold read failed');
-      return actual.providerSwitchHeld();
+      return providerHoldForTest.held ?? actual.providerSwitchHeld();
     },
   };
 });
 vi.mock('../core/engine-init.js', async (importActual) => {
   const actual = await importActual<typeof import('../core/engine-init.js')>();
-  return { ...actual, braveKeySource:() => (braveSourceForTest.value === undefined ? actual.braveKeySource() : braveSourceForTest.value) };
+  return { ...actual, braveKeySource: () => (braveSourceForTest.value === undefined ? actual.braveKeySource() : braveSourceForTest.value) };
 });
 vi.mock('../core/managed-usage-summary.js', async (importActual) => ({
   ...(await importActual<typeof import('../core/managed-usage-summary.js')>()),
@@ -10285,6 +10285,41 @@ describe('LynoxHTTPApi', () => {
           expect(logged).not.toContain('second line');
         } finally {
           stderr.mockRestore();
+        }
+      });
+
+      it('a stored file that cannot be read, while held, is not overwritten by a save of any field', async () => {
+        // Merged as {}, the save would write a readable file without a Mistral pick and end the hold
+        // without the owner's decision. Each half alone does not refuse: that is the control.
+        const { userConfigUnreadable } = await import('../core/config.js');
+        const unreadable = userConfigUnreadable as unknown as { mockReturnValue: (v: boolean) => void };
+        const put = (): Promise<Response> => jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ thinking_mode: 'disabled' }) });
+        try {
+          for (const [isUnreadable, held, refused] of [[true, true, true], [true, false, false], [false, true, false]] as const) {
+            repayRateWindow();
+            unreadable.mockReturnValue(isUnreadable);
+            providerHoldForTest.held = held;
+            const before = await saves();
+            const res = await put();
+            const label = `unreadable=${isUnreadable} held=${held}`;
+            if (refused) {
+              expect(res.status, label).toBe(409);
+              expect(((await res.json()) as { code?: string }).code, label).toBe('provider_switch_held');
+              expect(await saves(), label).toBe(before);
+            } else {
+              expect(res.status, label).toBe(200);
+            }
+          }
+          // A read of the hold that fails counts as held.
+          repayRateWindow();
+          unreadable.mockReturnValue(true);
+          providerHoldForTest.held = undefined;
+          providerHoldForTest.throws = true;
+          expect((await put()).status, 'read fails').toBe(409);
+        } finally {
+          unreadable.mockReturnValue(false);
+          providerHoldForTest.held = undefined;
+          providerHoldForTest.throws = false;
         }
       });
 

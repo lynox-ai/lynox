@@ -137,7 +137,7 @@ describe('the Shopify exchange on an instance that picked Mistral, before the ow
     ]);
   });
 
-  it('refuses a run from the workflow library, as a trigger start by hand, with a code the page words', async () => {
+  it('refuses a run from the workflow library, as a trigger start by hand, with the code of the hold', async () => {
     const res = await call('POST', '/api/workflows/zz-none/run');
     expect(res.status).toBe(409);
     expect(res.json['error']).toBe(PROVIDER_SWITCH_HELD);

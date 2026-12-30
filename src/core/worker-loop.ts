@@ -1470,10 +1470,11 @@ export class WorkerLoop {
   #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false, answered = false): void {
     // The session refused the run for the provider switch hold (it answers with the hold's fixed
     // text), a hold that began after the tick read it: recorded as the tick records one, with the
-    // hold's one push instead of a push for this plan.
+    // hold's one push instead of a push for this plan. A one-shot is given its retry time here
+    // (`#recordNotRun`), so its sentence says it starts once lynox has switched.
     if (said === PROVIDER_SWITCH_HELD) {
       this.#logDidNotRun(task, 'stopped by the provider switch hold');
-      this.#recordNotRun(task, { kind: 'provider_switch', once: false }, 'run', runAs, firstCheck, false, answered);
+      this.#recordNotRun(task, { kind: 'provider_switch', once: WorkerLoop.#isOneShot(task) }, 'run', runAs, firstCheck, false, answered);
       this.#tellProviderSwitchHold();
       return;
     }
