@@ -407,6 +407,16 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(lines.join('')).toContain('engine.db cannot be read');
   });
 
+  it('an engine.db that cannot be read is not taken for an open erasure: five days before the bound, with no copy due, nothing warns of the last backup going', async () => {
+    const { manager, backupDir, lynoxDir, lines, sweep } = setup();
+    const last = await made(manager);
+    writeFileSync(join(lynoxDir, 'engine.db'), 'x'.repeat(5000));
+    forward(25 * DAY);
+    expect(await sweep()).toBe('ok');
+    expect(names(backupDir)).toEqual([last]);
+    expect(lines.join('')).not.toContain('The last backup goes at its age limit');
+  });
+
   it.each([
     ['its files changed', (dir: string) => writeFileSync(join(dir, 'memory', 'facts.md'), 'changed')],
     ['its proof of origin is missing', (dir: string) => {
